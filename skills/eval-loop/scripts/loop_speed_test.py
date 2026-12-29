@@ -103,9 +103,13 @@ class Host:
 
     def __init__(self, folder: pathlib.Path):
         self.folder, self.repo, self.schema, self.tables = folder, folder, loop.schema(), {}
+        self.edits: list[tuple[str, str, str]] = []
         self.settings = {"target": "sales", "publisher": "http://here", "environment": "draft", "package": "sales", "model_path": "m.malloy",
                          "repo": str(folder), "speed": {"publisher": LIVE[0], "environment": LIVE[1], "queries": "q.jsonl"}}
         (folder / "q.jsonl").write_text('{"query": "run: s -> a", "count": 9}\n{"query": "run: s -> b"}\n')
+
+    def changed(self, kept):
+        return self.edits
 
     def rows(self, table, **where):
         return [dict(r) for r in self.tables.get(table, {}).values() if all(r.get(k) == v for k, v in where.items())]
@@ -147,7 +151,7 @@ class Steps(unittest.TestCase):
             said = test.answer.get(version) or test.answer.get(malloy.split(" +")[0]) or {}
             return {**got, **(said.pop(0) if isinstance(said, list) else said)}
 
-        def predict(rows, repo, target, publisher, environment, package, version, sign_in, refused):
+        def predict(rows, repo, target, publisher, environment, package, version, sign_in, refused, table_read_ms):
             test.asked.add((publisher, environment, package))
             return {"options": test.options, "result_skips": [], "predictions": [
                 {"option": o["option"], "qid": r["qid"], "covered": True, "cannot_tell": None, "predicted_ms": 60, "bytes": 1, "why_not": None}
@@ -288,6 +292,34 @@ class Steps(unittest.TestCase):
         self.assertEqual(loop_speed.State(self.host).picked["candidate_n"], 2)
         self.submit(pick=0, picked_by="the owner")
         self.assertEqual((loop_speed.State(self.host).picked, self.run_row()["status"]), (None, "ended"))
+
+    def test_a_pick_says_who_decided_and_counts_nothing_yet(self):
+        self.offer()
+        self.next(3)
+        with self.assertRaisesRegex(loop.Stop, "decided_by"):
+            self.submit(pick=1, picked_by="x", decided_by="nobody")
+        for said, by in (({}, "person"), ({"decided_by": "script"}, "script")):
+            self.submit(pick=1, picked_by="x", **said)
+            d = self.host.rows("decision")[0]
+            self.assertEqual((d["decided_by"], d["gained"], d["lost"]), (by, None, None))
+
+    def test_a_refused_draft_is_out_of_the_files_before_another_pick_or_run(self):
+        self.offer()
+        self.next(3)
+        self.submit(pick=1, picked_by="x")
+        self.host.edits = [("m.malloy", "source: s", "#(rollup) grain=[g]\nsource: s")]
+        for n in (1, 0):
+            with self.assertRaisesRegex(loop.Stop, "m.malloy: #\\(rollup\\)"):
+                self.submit(pick=n, picked_by="x")
+        self.host.edits = []
+        self.submit(pick=0, picked_by="x")
+        self.host.edits = [("m.malloy", "source: s", "#(rollup) grain=[g]\nsource: s")]
+        with self.assertRaisesRegex(loop.Stop, "still holds a table"):
+            self.next()
+
+    def test_a_small_table_is_not_predicted_slower_than_the_fastest_query_here(self):
+        self.assertEqual(loop_speed.table_read({"a": times(900, 910, 920), "b": times(24, 25, 26)}), 25)
+        self.assertEqual(loop_speed.table_read({"a": times(900, 910, 920)}), 40)       # a warehouse: as before
 
     def test_nothing_helps_ends_the_run_and_says_so(self):
         self.assertIn("nothing to do", self.next(3))

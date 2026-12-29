@@ -78,14 +78,15 @@ would do is a prediction until it is published.
    build reads, and how often it is built. The same queries give the same list. A table that is not predicted to help
    is listed too, and says so. One that your draft's server would not build is left out: `next` tries each on a copy
    of the model, and builds nothing. It also names the slowest queries that no table helps. A person picks one, or none. The choice is never yours. Show them the list, and submit
-   what they said: `{"pick": 1, "picked_by": "who", "reason": "what they said"}`, with `"pick": 0` for none.
+   what they said: `{"pick": 1, "picked_by": "who", "reason": "what they said"}`, with `"pick": 0` for none. A script that stands in for a person
+   adds `"decided_by": "script"`.
 2. **Draft.** Write the picked table into the model, and nothing else: `#(materialize)` on a source or view, or
    `#(rollup) grain=[...]` on a measure, with the grain and the measures the list names. The malloy-materialization
    skill has the syntax. Save, and submit one line on what you wrote. **Do not commit it first**: the
    script reads what changed since the last commit. `submit` checks that it compiles and that the server would build
    the table that was picked. It says so when something could not be checked. Pass that on to the person.
    If the table cannot be written so that the server builds it, take what you wrote out again and ask the person for
-   another pick. Submit it as the first one: it takes the place of the first, and `"pick": 0` ends the run.
+   another pick. While its lines are in the files no other pick is taken. Submit it as the first one: it takes the place of the first, and `"pick": 0` ends the run.
 3. **Publish.** Stop there: this is a person's to do, and the run waits, for days if it must. They commit the draft,
    raise `version` in `publisher.json`, publish that as a new version beside the old one, and have its tables built.
    On a Publisher they run themselves, PUBLISHER, ENV and PACKAGE being those of `[speed]`:

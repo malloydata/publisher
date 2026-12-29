@@ -296,6 +296,8 @@ def pin(s: State, kind: str) -> str:
         if s.place.version and kind == "improve_latency":
             raise Stop(f"[speed] in loop.toml names version {s.place.version}. A table is measured on the version a person publishes next, so "
                        f"improve_latency needs the latest one: take `version` out. measure_latency can time one version")
+        if kind == "improve_latency" and not s.picked:
+            no_draft_left(s, "run `next` again")
         got = s.place.status()
         run.update(base_model_version=got["sourceContentSha"], served_version=got.get("versionId"))
         if kind == "improve_latency" and not run["served_version"]:
@@ -398,6 +400,13 @@ def time_rows(row: Row) -> Rows:
     return [{**c, **same} for c in calls]
 
 
+def table_read(times: dict[str, Rows]) -> float:
+    """How long a small stored table is predicted to take. The simulator's 40 ms was measured on a hosted warehouse. A
+    server that answers a query faster than that is taken to read a small table as fast as its fastest query."""
+    here = [ms for ms in (middle(x, "ms") for x in times.values()) if ms is not None]
+    return max(1.0, min([simulate.config.BUILTIN["performance", "table_read_ms"], *here]))
+
+
 def simulated(s: State, times: dict[str, Rows]) -> dict[str, Any]:
     """simulate.py over the saved times. Each query is sent once more, for what it groups and filters by."""
     rows, at, version = [], s.place, s.run["served_version"]
@@ -413,7 +422,8 @@ def simulated(s: State, times: dict[str, Rows]) -> dict[str, Any]:
     try:
         here = s.host.settings
         ask = (lambda tables: loop_tables.refused_measures(here, s.host.repo, tables)) if simulate.local_server(here["publisher"]) else None
-        return simulate.predict(rows, s.host.repo, here["model_path"], at.publisher, at.environment, at.package, version, at.sign_in, ask)
+        return simulate.predict(rows, s.host.repo, here["model_path"], at.publisher, at.environment, at.package, version, at.sign_in, ask,
+                                table_read(times))
     except Stop:
         raise
     except (SystemExit, Exception) as e:  # noqa: BLE001
@@ -570,7 +580,8 @@ def option_said(s: State, c: Row) -> list[str]:
 def ask_pick(s: State) -> str:
     return "\n".join([
         "PICK. This choice is a person's, not yours. Show them this list and ask which one, or none. Nothing has been built, and "
-        "every number after `now` is a prediction.", "", *(x for c in s.offered for x in option_said(s, c)), *not_helped(s), "",
+        "every number after `now` is a prediction. A small table is taken to answer in 40 ms, or as fast as the fastest query here "
+        "when that is less.", "", *(x for c in s.offered for x in option_said(s, c)), *not_helped(s), "",
         "When they have answered, submit a file holding", json.dumps({"pick": 1, "picked_by": "who picked", "reason": "what they said"}),
         "or, for none, the same with", json.dumps({"pick": 0}), "If no person is here to ask, stop now. The run waits."])
 
@@ -612,11 +623,33 @@ def summary(s: State) -> str:
 
 # ------------------------------------------------------------------ what is handed in
 
+def decider(given: Row) -> str:
+    by = given.get("decided_by", "person")
+    if by not in ("person", "script"):
+        raise Stop(f'decided_by is "person", or "script" when a script stands in for one. Got {by!r}')
+    return by
+
+
+def drafted(s: State) -> list[str]:
+    """The lines that ask for a table and are in the model's files, and not in its last commit."""
+    return [f"{x[0]}: {line[1:].strip()}" for x in s.host.changed([]) if x[0].endswith(".malloy")
+            for line in loop.diff_of([x]).splitlines() if line.startswith("+") and ("#(materialize" in line or "#(rollup" in line)]
+
+
+def no_draft_left(s: State, then: str) -> None:
+    left = drafted(s)
+    if left:
+        raise Stop(f"the model in {s.host.settings['repo']} still holds a table that is not committed. A later publish would build it too:\n  "
+                   + "\n  ".join(left) + f"\nTake these lines out by hand and save, or have a person commit them if they are published. Then {then}")
+
+
 def take_pick(s: State, given: Row) -> str:
     who, n = str(given.get("picked_by") or "").strip(), given["pick"]
     if not who or n not in [0, *(c["candidate_n"] for c in s.offered)]:
         raise Stop(f"a pick needs picked_by, who picked, and pick, one of {', '.join(str(c['candidate_n']) for c in s.offered)} or 0 for none")
-    s.host.load("decision", [{"run_id": c["run_id"], "candidate_n": c["candidate_n"], "gained": 0, "lost": 0, "decided_at": now(), "decided_by": "person",
+    if s.picked:        # another pick, after a draft that was refused
+        no_draft_left(s, "submit the pick again")
+    s.host.load("decision", [{"run_id": c["run_id"], "candidate_n": c["candidate_n"], "gained": None, "lost": None, "decided_at": now(), "decided_by": decider(given),
                               "written_reason": given.get("reason"), "result": "waits" if c["candidate_n"] == n else "dropped",
                               "reason": f"picked by {who}, to be published" if c["candidate_n"] == n else f"not picked by {who}",
                               "decided_in_run": c["run_id"]} for c in s.offered])     # a second pick takes the place of the first
@@ -651,7 +684,7 @@ def take_draft(s: State, what: str) -> str:
     try:
         changed = [x for x in s.host.changed([]) if x[0].endswith((".malloy", "publisher.json"))]
         diff = loop.diff_of(changed)
-        if not any(x.startswith("+") and ("#(materialize" in x or "#(rollup" in x) for x in diff.splitlines()):
+        if not drafted(s):
             raise Stop(f"no #(materialize) or #(rollup) was added in {at['repo']} since the last commit. Write the table, save it, "
                        f"then submit. Do not commit it first")
         gate = access_gates.refusal(access_gates.last_commit(s.host.repo), access_gates.model_files(s.host.repo))
@@ -666,7 +699,7 @@ def take_draft(s: State, what: str) -> str:
     return ask_publish(State(s.host)) + (f"\nTell them: {unchecked}." if unchecked else "")
 
 
-def settle(s: State, result: str, why: str, who: str) -> str:
+def settle(s: State, result: str, why: str, who: str, by: str) -> str:
     """A person keeps or rejects a table that waits. Nobody keeps one that made a query slower or changed its rows."""
     c = s.picked
     if not c or not who:
@@ -674,7 +707,7 @@ def settle(s: State, result: str, why: str, who: str) -> str:
     bad = [q for q, r in s.changes(c).items() if r["move"] == "slower" or r["same_rows"] is False]
     if result == "kept" and (bad or not c["model_version"]):
         raise Stop(f"this table cannot be kept: {', '.join(bad)} got slower or changed rows" if bad else "this table was never measured")
-    s.host.load("decision", [{**s.of(c), "result": result, "reason": f"{result} by {who}", "written_reason": why, "decided_at": now(), "decided_by": "person"}])
+    s.host.load("decision", [{**s.of(c), "result": result, "reason": f"{result} by {who}", "written_reason": why, "decided_at": now(), "decided_by": by}])
     return end(s, f"table {c['candidate_n']} was {result} by {who}")
 
 
@@ -712,7 +745,7 @@ def cmd_submit(host: Any, file: pathlib.Path) -> str:
     if not what:
         raise Stop(f"the loop is not waiting for that. It waits for: {' or '.join(takes) or 'nothing from you'}. Run `next`")
     return (take_pick(s, given) if what == "pick" else take_draft(s, str(given["draft"])) if what == "draft" else
-            settle(s, {"keep": "kept", "reject": "dropped"}[what], str(given[what]), str(given.get("picked_by") or "").strip()))
+            settle(s, {"keep": "kept", "reject": "dropped"}[what], str(given[what]), str(given.get("picked_by") or "").strip(), decider(given)))
 
 
 def cmd_status(host: Any) -> str:
