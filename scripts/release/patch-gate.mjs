@@ -11,7 +11,8 @@
 // (an API operation, a reason value, a setting's default, a message text) and
 // the two sets are compared. A removed or changed item always fails. An added
 // item fails unless an --allow file names it: a maintainer-approved named
-// exception is additive, so only additions can be allowed. A new optional
+// exception is additive, so only additions can be allowed, and a message text
+// reworded exactly as a ledger's exception lists it. A new optional
 // property inside an API item or tool, or a new key of a golden response, is
 // an addition too, named `<id>#<path>`. Prose (a setting's description, the Meaning column of
 // docs/configuration.md) and a new message text are notices and never fail; a
@@ -871,7 +872,7 @@ function addedKeys(surfaceName, diffPath, value) {
 }
 
 /** Compare one surface: { added, removed, changed, notices }. */
-export function compareSurface(name, before, after) {
+export function compareSurface(name, before, after, rewords = []) {
   const added = [];
   const removed = [];
   const changed = [];
@@ -907,6 +908,18 @@ export function compareSurface(name, before, after) {
         target.come.splice(target.come.indexOf(text), 1);
         notices.push({ id: `moved: ${diff.key} → ${target.key}: ${text}` });
       }
+    }
+    for (const reword of rewords) {
+      const diff = diffs.find((d) => `messages:${d.key}` === reword.id);
+      const from = diff?.gone.indexOf(reword.from) ?? -1;
+      const to = diff?.come.indexOf(reword.to) ?? -1;
+      if (from < 0 || to < 0) continue;
+      reword.used = true;
+      notices.unshift({
+        id: `reworded: ${diff.key}  [${reword.origin}]`,
+        before: diff.gone.splice(from, 1),
+        after: diff.come.splice(to, 1),
+      });
     }
     for (const { key, gone, come } of diffs) {
       if (gone.length === 0) {
@@ -994,16 +1007,32 @@ function byId(a, b) {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+/** What is wrong with a named exception's `rewords`, or undefined: see {@link parseAllow}. */
+export function rewordsProblem(rewords) {
+  const KEYS = ["from", "id", "to"];
+  const exact = (r) =>
+    stable(Object.keys(r ?? {}).sort()) === stable(KEYS) &&
+    KEYS.every((key) => typeof r[key] === "string" && r[key].trim() !== "") &&
+    /^messages:[^*]+$/.test(r.id);
+  return Array.isArray(rewords) && rewords.length > 0 && rewords.every(exact)
+    ? undefined
+    : 'must be a non-empty list of {id, from, to}: "messages:<item id>" with no "*", and the whole old and new text';
+}
+
 /**
  * Read an allow file: a JSON array of ids, an object with an `allow` array, a
  * release ledger whose `namedExceptions[].adds` are arrays of ids, or plain
  * text with one id per line (`#` starts a comment). An id is
  * `<surface>:<item id>`, as the report prints it; `*` matches any run of
- * characters.
+ * characters. An exception's `rewords` lists message texts it changes, each
+ * `{id, from, to}`, matched whole and never as a pattern; one that is
+ * malformed (`problems`), or that matches no change, fails the gate.
  */
 export function parseAllow(text, source = "allow file") {
   const entries = [];
   const warnings = [];
+  const rewords = [];
+  const problems = [];
   let doc;
   try {
     doc = JSON.parse(text);
@@ -1038,13 +1067,17 @@ export function parseAllow(text, source = "allow file") {
           `${origin}: its adds is not a list of ids, so it allows nothing.`,
         );
       }
+      if (exception.rewords === undefined) continue;
+      const wrong = rewordsProblem(exception.rewords);
+      if (wrong) problems.push(`${origin}: its rewords ${wrong}.`);
+      else rewords.push(...exception.rewords.map((r) => ({ ...r, origin })));
     }
   } else {
     warnings.push(
       `${source}: not a list of ids, an {allow: […]} or a ledger with namedExceptions; it allows nothing.`,
     );
   }
-  return { entries, warnings };
+  return { entries, warnings, rewords, problems };
 }
 
 function matcher(pattern) {
@@ -1062,10 +1095,11 @@ export function compare(before, after, allow = { entries: [], warnings: [] }) {
     re: matcher(entry.pattern),
     used: false,
   }));
+  const rewords = (allow.rewords ?? []).map((r) => ({ ...r, used: false }));
   const surfaces = [];
   let failing = 0;
   for (const [name, title] of SURFACES) {
-    const result = compareSurface(name, before[name], after[name]);
+    const result = compareSurface(name, before[name], after[name], rewords);
     for (const item of result.added) {
       const hit = matchers.find((m) => m.re.test(`${name}:${item.id}`));
       if (hit) {
@@ -1080,9 +1114,16 @@ export function compare(before, after, allow = { entries: [], warnings: [] }) {
     failing += surfaceFailing;
     surfaces.push({ name, title, failing: surfaceFailing, ...result });
   }
+  const problems = [
+    ...(allow.problems ?? []),
+    ...rewords
+      .filter((r) => !r.used)
+      .map((r) => `${r.origin}: its reword of "${r.id}" matched no change.`),
+  ];
   return {
-    pass: failing === 0,
+    pass: failing + problems.length === 0,
     failing,
+    ...(problems.length ? { problems } : {}),
     surfaces,
     warnings: [
       ...allow.warnings,
@@ -1146,21 +1187,25 @@ export function formatReport(report, { limit = 15 } = {}) {
       `    + ${clip(i.id)}  [${i.allowedBy}]`,
     ]);
     list("removed", s.removed, (i) => [`    - ${clip(i.id)}`]);
+    const texts = (i) => [
+      ...i.before.map((t) => `        was: ${clip(t)}`),
+      ...i.after.map((t) => `        now: ${clip(t)}`),
+    ];
     list("changed", s.changed, (i) =>
       s.name === "messages"
-        ? [
-            `    ~ ${clip(i.id)}`,
-            ...i.before.map((t) => `        was: ${clip(t)}`),
-            ...i.after.map((t) => `        now: ${clip(t)}`),
-          ]
+        ? [`    ~ ${clip(i.id)}`, ...texts(i)]
         : [
             `    ~ ${clip(i.id)}${i.paths?.length ? `  (${clip(i.paths.join(", "), 120)})` : ""}`,
           ],
     );
-    list("notices (do not fail)", s.notices, (i) => [`    · ${clip(i.id)}`]);
+    list("notices (do not fail)", s.notices, (i) => [
+      `    · ${clip(i.id)}`,
+      ...(i.before ? texts(i) : []),
+    ]);
   }
   lines.push("");
   for (const warning of report.warnings) lines.push(`warning: ${warning}`);
+  for (const problem of report.problems ?? []) lines.push(`error: ${problem}`);
   if (report.pass) {
     lines.push(
       "Result: PASS — no surface the consumer contract lists changed, beyond allowed additions.",
@@ -1171,7 +1216,8 @@ export function formatReport(report, { limit = 15 } = {}) {
       0,
     );
     lines.push(
-      `Result: FAIL — ${report.failing} items fail the gate (${additions} additions not on an allow list, ${report.failing - additions} removals or changes).`,
+      `Result: FAIL — ${report.failing} items fail the gate (${additions} additions not on an allow list, ${report.failing - additions} removals or changes)` +
+        `${report.problems ? `, and ${report.problems.length} rewordings of an exception do not hold` : ""}.`,
     );
   }
   return lines.join("\n");
@@ -1186,11 +1232,13 @@ export function runGate({
 }) {
   // Allow files are named relative to where the command runs.
   allowFiles = allowFiles.map((file) => path.resolve(cwd, file));
-  const allow = { entries: [], warnings: [] };
+  const allow = { entries: [], warnings: [], rewords: [], problems: [] };
   for (const file of allowFiles) {
     const parsed = parseAllow(readFileSync(file, "utf8"), file);
     allow.entries.push(...parsed.entries);
     allow.warnings.push(...parsed.warnings);
+    allow.rewords.push(...parsed.rewords);
+    allow.problems.push(...parsed.problems);
   }
   const { prevSha, headSha, before, after } = snapshotsAt({ prev, head, cwd });
   return { prev, head, prevSha, headSha, ...compare(before, after, allow) };

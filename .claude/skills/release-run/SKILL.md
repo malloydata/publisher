@@ -165,7 +165,9 @@ Its files and lease are set in the process doc's
   `{ "patchGate": "pass", "run": "<link>" }`, or `ledger.mjs validate` fails. A change that fails a
   patch gate is never marked this way: it is routed out.
 - `namedExceptions` lists each small addition let past a patch gate, with its `adds` list and
-  its `consumerRow`; it is `[]` when there are none. `routedOut` lists each fix moved to another
+  its `consumerRow`; it is `[]` when there are none. One that also changes a message text lists each
+  change, written by hand, in `rewords`, as `{ "id": "messages:<item>", "from": "<whole old text>", "to": "<whole new text>" }`
+  with no wildcard, and `ledger.mjs validate` checks the shape. `routedOut` lists each fix moved to another
   release, or to `"backlog"` when no release is chosen yet, and why; it is present only when a fix
   was routed out.
 - `waivers` lists each process rule the maintainer set aside for this release, such as the

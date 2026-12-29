@@ -218,6 +218,143 @@ describe("patch gate", () => {
     expect(report.warnings.join("\n")).toContain("matched no addition");
   });
 
+  describe("an exact rewording a named exception lists", () => {
+    const FILE = `${SRC}service/admin/catalog.ts`;
+    const code = (list: string, one: string) =>
+      [
+        "class Admin {",
+        `  list(s, db) { return rows(s, "${list}"); }`,
+        `  one(s, db) { const found = rows(s, "${one}"); return found; }`,
+        "}",
+      ].join("\n");
+    const LIST = "SELECT * FROM duckdb_tables() ORDER BY 1";
+    const LIST_NEW = "SELECT *, comment FROM duckdb_tables() ORDER BY 1";
+    const ONE = "SELECT 1 FROM duckdb_tables()";
+    const ONE_NEW = "SELECT comment FROM duckdb_tables()";
+    const list = {
+      id: "messages:service/admin/catalog.ts › Admin › list",
+      from: LIST,
+      to: LIST_NEW,
+    };
+    const one = {
+      id: "messages:service/admin/catalog.ts › Admin › one › found",
+      from: ONE,
+      to: ONE_NEW,
+    };
+    const gate = (rewords?: unknown, after = code(LIST_NEW, ONE_NEW)) =>
+      compare(
+        snapshot(tree({ [FILE]: code(LIST, ONE) })),
+        snapshot(tree({ [FILE]: after })),
+        parseAllow(
+          JSON.stringify({
+            namedExceptions: [
+              { issue: 7, adds: ["reasons:ErrorReason: NONE"], rewords },
+            ],
+          }),
+          "ledger.json",
+        ),
+      );
+
+    it("passes them, each printed as a notice before the others", () => {
+      expect(gate().pass).toBe(false);
+      const report = gate([list, one]);
+      expect(report.pass).toBe(true);
+      const messages = surface(report, "messages");
+      expect(messages.changed).toEqual([]);
+      expect(messages.notices).toHaveLength(2);
+      const text = formatReport({
+        prev: "a",
+        head: "b",
+        prevSha: "1",
+        headSha: "2",
+        ...report,
+      });
+      for (const { id, from, to } of [list, one]) {
+        expect(text).toContain(`reworded: ${id.slice("messages:".length)}`);
+        expect(text).toContain(`was: ${from}`);
+        expect(text).toContain(`now: ${to}`);
+      }
+      expect(text).toContain("[ledger.json (issue 7)]");
+    });
+
+    it("fails any other text, id or surface, a wildcard, and an entry not used", () => {
+      for (const [why, entries] of [
+        ["another new text", [list, { ...one, to: `${ONE_NEW} ` }]],
+        ["another old text", [list, { ...one, from: "SELECT 1" }]],
+        ["another id", [list, { ...one, id: list.id }]],
+        [
+          "another surface",
+          [list, { ...one, id: one.id.replace("messages", "codes") }],
+        ],
+        ["no surface", [list, { ...one, id: one.id.replace("messages:", "") }]],
+        [
+          "a wildcard id",
+          [list, { ...one, id: "messages:service/admin/catalog.ts*" }],
+        ],
+        ["a wildcard text", [list, { ...one, from: "*", to: "*" }]],
+        ["no new text", [list, { id: one.id, from: one.from }]],
+        ["one key too many", [list, { ...one, why: "it is SQL" }]],
+        ["the same entry twice", [list, one, one]],
+        ["one of the two missing", [list]],
+        ["not a list", list],
+      ] as const) {
+        expect([why, gate(entries).pass]).toEqual([why, false]);
+      }
+      // Nothing changed, so the entry is stale: it fails by itself.
+      const stale = gate([one], code(LIST, ONE));
+      expect(stale.pass).toBe(false);
+      expect(stale.problems.join("\n")).toContain(one.id);
+      expect(
+        formatReport({
+          prev: "a",
+          head: "b",
+          prevSha: "1",
+          headSha: "2",
+          ...stale,
+        }),
+      ).toContain("Result: FAIL");
+    });
+
+    it("fails a later edit of the same text", () => {
+      const later = code(LIST_NEW, `${ONE_NEW} WHERE internal`);
+      expect(gate([list, one], later).pass).toBe(false);
+    });
+
+    it("still fails what else changed under the same id", () => {
+      const file = (a: string, b?: string) =>
+        snapshot(
+          tree({
+            [FILE]: `function f() { say("${a}"); ${b ? `say("${b}");` : ""} }`,
+          }),
+        );
+      const allow = parseAllow(
+        JSON.stringify({
+          namedExceptions: [
+            {
+              issue: 7,
+              adds: "none",
+              rewords: [
+                {
+                  id: "messages:service/admin/catalog.ts › f",
+                  from: "The table is gone.",
+                  to: "The table was dropped.",
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      const before = file("The table is gone.", "Try it once more.");
+      expect(
+        compare(before, file("The table was dropped.", "Try later."), allow)
+          .pass,
+      ).toBe(false);
+      expect(compare(before, file("The table was dropped."), allow).pass).toBe(
+        false,
+      );
+    });
+  });
+
   it("fails a changed default and only notes a changed description", () => {
     const defaults = run(
       edit(`${PATHS.registry}server.ts`, "default: true", "default: false"),

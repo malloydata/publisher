@@ -231,6 +231,30 @@ describe("validate", () => {
     );
   });
 
+  it("takes a named exception's exact rewordings, and refuses any other shape", () => {
+    const reword = {
+      id: "messages:service/a.ts › f",
+      from: "The table is gone.",
+      to: "The table was dropped.",
+    };
+    const found = (rewords: unknown) => {
+      const l = copy(live[1].ledger);
+      l.namedExceptions[0].rewords = rewords;
+      return validate(l, { now }).problems.join("\n");
+    };
+    expect(found([reword])).toBe("");
+    for (const wrong of [
+      reword,
+      [],
+      [{ ...reword, id: "codes:x" }],
+      [{ ...reword, id: "messages:service/*" }],
+      [{ ...reword, to: "" }],
+      [{ ...reword, why: "it is SQL" }],
+    ]) {
+      expect(found(wrong)).toContain("namedExceptions[0].rewords");
+    }
+  });
+
   it("takes a minor's train, caps and spending", () => {
     const minor = {
       release: "0.29.0",
