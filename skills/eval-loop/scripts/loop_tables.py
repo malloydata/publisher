@@ -38,6 +38,7 @@ def in_place(text: str) -> str:
 def measure_blocks(code: str, at: int, end: int) -> list[tuple[int, int]]:
     """Where each `measure:` declares its measures: from the colon to the next property, or to the end of the block it is
     in. A property inside a measure's own braces, such as its `where:`, is part of the measure. `code` is from in_place."""
+    code = re.sub(r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*\"""", lambda q: " " * len(q[0]), code)      # a brace or a colon in quotes ends nothing
     out = []
     for m in re.compile(r"\bmeasure:").finditer(code, at, end):
         depth, stop = 0, end
@@ -268,11 +269,17 @@ def is_table(built: Row, want: Row) -> bool:
             and (want["kind"] != "answer" or want["view"] == built.get("view")))
 
 
-def named(table: Row) -> set[str]:
-    """The names a refusal of this table may carry: the whole package, its source, or the server's own name for a stored
-    view or query."""
-    name = {"view": f"{table['source']}__{table.get('view')}__view", "query": f"{table.get('view')}__query"}.get(table.get("form"), table["source"])
-    return {"(package)", table["source"], name}
+def is_about(name: str, table: Row) -> bool:
+    """Whether a refusal under this name may be this table's: the whole package, its source, or the server's own name for a
+    stored view, a stored query or a rollup. A rollup's name holds its grain, in order and cut at 40 characters, then a
+    digest of where it is stored."""
+    source, view = table["source"], table.get("view")
+    if name in ("(package)", source):
+        return True
+    if table["kind"] == "rollup":
+        grain = re.sub(r"[^A-Za-z0-9_]", "_", "_".join(sorted(table.get("grain") or [])))[:40]
+        return bool(re.fullmatch(re.escape(f"{source}__rollup__{grain}__") + "[0-9a-f]{8}", name))
+    return name == {"view": f"{source}__{view}__view", "query": f"{view}__query"}.get(table.get("form"))
 
 
 def refused_measures(at: Row, repo: pathlib.Path, tables: Rows) -> dict[tuple[str, str], set[str] | None]:
@@ -353,6 +360,6 @@ def would_build(at: Row, repo: pathlib.Path, tables: Rows) -> tuple[Rows, str, d
         if found is None and any(b["kind"] == "unwritten" for b in got):
             why[n] = "not checked, because this script could not write it into a copy of the model"
         elif found is None:
-            why[n] = "; ".join([str(b.get("verdict_message")) for b in got if b["source"] in named(t) and b.get("verdict") in ("refused", "load_fails")]
-                               or [w for w in warned if any(f'"{x}"' in w for x in named(t))]) or "the server gave no reason"
+            why[n] = "; ".join([str(b.get("verdict_message")) for b in got if is_about(b["source"], t) and b.get("verdict") in ("refused", "load_fails")]
+                               or [w for w in warned if any(is_about(x, t) for x in re.findall(r'"([^"]+)"', w))]) or "the server gave no reason"
     return out, said, why

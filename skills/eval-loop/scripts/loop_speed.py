@@ -1065,7 +1065,7 @@ def check_draft(s: State) -> str:
         return NOT_LOCAL
     (tables, _, said), spec = loop_tables.plan(at, s.host.repo), json.loads(c["table_spec"])
     errors = [f"{t['source']}: {t['verdict_message']}" for t in tables if t.get("verdict") in ("refused", "load_fails")
-              and t["source"] in loop_tables.named(spec)]
+              and loop_tables.is_about(t["source"], spec)]
     if not errors and not any(loop_tables.is_table(t, spec) for t in tables):
         errors = [f"a person picked {c['title']}, and its build plan holds "
                   + ("; ".join(table_said(t) for t in tables if t["source"] == c["table_source"]) or f"no table on {c['table_source']}")]

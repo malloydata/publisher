@@ -235,6 +235,22 @@ source: child is base extend { dimension: x is 1 }
             with mock.patch.object(loop_speed.loop_tables, "plan", lambda *a: (refused, [], "")):
                 self.assertEqual(loop_speed.loop_tables.would_build({}, pathlib.Path("."), [view])[2], {0: "it needs a dataset"})
 
+    def test_the_refusal_of_a_rollup_is_found_by_its_grain_in_the_server_s_name_for_it(self):
+        wide = ["order_date.month", "customer_region_name", "a_channel_of_the_sale"]
+        rollups = [{"kind": "rollup", "source": "s", "grain": g, "measures": ["n"]} for g in (["g"], ["g", "a"], wide)]
+        names = ["s__rollup__g__ee6cc102", "s__rollup__a_g__0123abcd", "s__rollup__a_channel_of_the_sale_customer_region_na__00000000"]
+        for said in ('its name= places its table in schema "nowhere", which connection "c" does not hold', "where a table needs a dataset"):
+            refused = [{"source": x, "kind": "refused", "verdict": "refused", "verdict_message": f"{x}: {said}"} for x in names]
+            with mock.patch.object(loop_speed.loop_tables, "plan", lambda *a: (refused, [], "")):
+                _, _, why = loop_speed.loop_tables.would_build({}, pathlib.Path("."), rollups)
+            self.assertEqual(why, {n: f"{x}: {said}" for n, x in enumerate(names)})
+            self.assertTrue(all(loop_speed.loop_tables.NO_DATASET.search(w) for w in why.values()))
+
+    def test_a_brace_or_a_colon_in_quotes_does_not_end_a_measure_block(self):
+        code = "measure: a is count() { where: x = 'b } c: ' }, b is count()\n  dimension: d is 1 }"
+        self.assertEqual([code[i:j].strip() for i, j in loop_speed.loop_tables.measure_blocks(code, 0, len(code))],
+                         ["a is count() { where: x = 'b } c: ' }, b is count()"])
+
     def test_the_server_says_which_field_a_measure_needs(self):
         said = ['#(rollup) on measure "cost" of source "s" is not built, so the measure is served live: it aggregates through join `p`, whose key `pid` '
                 'is not in the grain, so a row could be counted twice.',
