@@ -64,7 +64,9 @@ Every row of the two releases serves one of these. A change that breaks one fail
 Malloy's own classes at start (`installDuckDBStatementLockdown`), and two `AsyncLocalStorage` values mark a statement as
 Publisher's own or as operator setup.
 
-**The design.** `service/sql/` (a new module) owns three statement classes and one wrapper:
+**The design.** `service/sql/` (a new module) owns three statement classes and one wrapper. It sits below
+`service/connections/` and `service/duckdb/` and imports neither: a caller hands it the connection, its scope and its
+option sets, and `service/duckdb/` opens the parsing instance for it.
 
 ```ts
 /** SQL a caller or a package shaped, after admission. Only admit() makes one. */
@@ -231,7 +233,8 @@ it leaves to the credential.
 S4 breaks author SQL that uses a function or a form outside the list. 0.34.0 runs the new admission beside the old at
 load, refuses nothing, and warns for each statement S4 would refuse (`sql-not-allowed`), counted in
 `publisher_deprecated_usage_total`, with an entry in [the deprecation register](../deprecations.md). The first list is
-approved before that row, and the counts decide what it must still cover.
+approved before that row, and the counts decide what it must still cover. The connection field `allowedFunctions` ships
+with the warning and is read only by it, so an operator can clear a warning by listing a function before the upgrade.
 
 ## 5. Publisher's own SQL
 
@@ -349,7 +352,8 @@ to it, and a lint rule refuses a new one.
   own, larger, from its own setting.
 - **Listeners.** The Host and Origin guard of the admin listener (`routes/host_origin_guard.ts`) is put on the main API
   and on MCP, each with its own allowed list. Loopback names and a `Host` that is an IP address always pass, any other name must be in the
-  listener's allowed list, and `"*"` turns the check off. As on the admin listener, a request with neither `Origin` nor
+  listener's allowed list, and `"*"` turns the check off. MCP accepts an `Origin` listed in `mcp.corsOrigins`, and `*` there accepts any; it gets no
+  setting of its own for this. As on the admin listener, a request with neither `Origin` nor
   `Sec-Fetch-Site` is not a browser's. The downstream consumer's router and probes are checked against this before the
   row merges.
 
@@ -384,17 +388,17 @@ to it, and a lint rule refuses a new one.
 None of these is approved. The Release column says when each is needed: `sql-not-allowed` before 0.34.0's plan, the
 0.35.0 names in that plan's API review, and `facts` with 0.36.0's brief.
 
-| Name                               | Kind                                  | Meaning                                                                                                 | Release                |
-| ---------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------- |
-| `allowedFunctions`                 | connection field (DuckDB)             | function names this connection allows beyond the server's list                                          | 0.35.0                 |
-| `rawSql`                           | connection field                      | `"on"` (the default) or `"off"`: whether the raw SQL routes serve it                                    | 0.35.0                 |
-| `sql-not-allowed`                  | load error and warning code           | a statement uses a function or a form that is not allowed                                               | 0.34.0, as the warning |
-| `SQL_NOT_ADMITTED`                 | error reason, 400                     | raw SQL that admission refused                                                                          | 0.35.0                 |
-| `WORK_BUDGET_EXCEEDED`             | error reason, 400                     | the request's checks cost more than its budget                                                          | 0.35.0                 |
-| `request.workBudget.*`             | settings                              | the budget's three limits; `packageLoad.workBudget.*` for a load                                        | 0.35.0                 |
-| `allowedHosts`, `mcp.allowedHosts` | settings                              | names the main API and MCP answer to, beside loopback names and IP addresses; `"*"` turns the check off | 0.35.0                 |
-| `allowedOrigins`                   | setting                               | origins the main API accepts, for a Console served from another origin                                  | 0.35.0                 |
-| `facts`                            | build record and manifest entry field | the facts of [section 8](#8-stored-answers)                                                             | 0.36.0                 |
+| Name                               | Kind                                  | Meaning                                                                                                 | Release                     |
+| ---------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `allowedFunctions`                 | connection field (DuckDB)             | function names this connection allows beyond the server's list                                          | 0.34.0, read by the warning |
+| `rawSql`                           | connection field                      | `"on"` (the default) or `"off"`: whether the raw SQL routes serve it                                    | 0.35.0                      |
+| `sql-not-allowed`                  | load error and warning code           | a statement uses a function or a form that is not allowed                                               | 0.34.0, as the warning      |
+| `SQL_NOT_ADMITTED`                 | error reason, 400                     | raw SQL that admission refused                                                                          | 0.35.0                      |
+| `WORK_BUDGET_EXCEEDED`             | error reason, 400                     | the request's checks cost more than its budget                                                          | 0.35.0                      |
+| `request.workBudget.*`             | settings                              | the budget's three limits; `packageLoad.workBudget.*` for a load                                        | 0.35.0                      |
+| `allowedHosts`, `mcp.allowedHosts` | settings                              | names the main API and MCP answer to, beside loopback names and IP addresses; `"*"` turns the check off | 0.35.0                      |
+| `allowedOrigins`                   | setting                               | origins the main API accepts, for a Console served from another origin                                  | 0.35.0                      |
+| `facts`                            | build record and manifest entry field | the facts of [section 8](#8-stored-answers)                                                             | 0.36.0                      |
 
 The 503 of a check that could not tell keeps today's status and message; whether it gains a reason value is for the
 plan's API review.
