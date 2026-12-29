@@ -24,7 +24,6 @@ import loop_agents
 import loop_host_local
 import loop_judge
 import loop_core as core
-import publisher_client
 
 R3, W3, R2, N3 = (3, 0, 3), (0, 3, 3), (2, 1, 3), (0, 0, 3)
 SAID = "orders.total | daily.total"
@@ -81,31 +80,47 @@ class DecideAnswers(unittest.TestCase):
         return core.decide_answers(split(*(q for q in base if q not in holdout), holdout=holdout), base, cand, list(aims), doubted)
 
     def test_how_one_question_counts(self):
-        for before, after, way in ((R3, W3, "lost"), (R3, (1, 2, 3), "lost"), (R3, R2, "same"), (W3, (1, 2, 3), "gained"), (R2, R3, "gained"),
-                                   (R2, W3, "same"), (R3, N3, ""), (core.NONE, R3, "")):
+        """Two tries of three either way. One is noise."""
+        for before, after, way in ((R3, W3, "lost"), (R3, (1, 2, 3), "lost"), (R3, R2, "same"), (R2, W3, "lost"), (R2, R3, "same"),
+                                   (W3, (1, 2, 3), "same"), (W3, R2, "gained"), ((1, 2, 3), R3, "gained"), (R3, N3, ""), (core.NONE, R3, "")):
             self.assertEqual(core.counted(before, after), way, (before, after))
+
+    def test_a_try_with_no_right_or_wrong_makes_neither_a_gain_nor_a_loss(self):
+        self.assertEqual(core.counted(R3, (1, 1, 2)), "same")
+        self.assertEqual(core.counted((0, 2, 3), (2, 1, 3)), "same")
+        self.assertEqual(core.tally([{"outcome": x} for x in ("right", None, "not_sure", "wrong")]), (1, 1, 3))
 
     def test_a_gain_with_nothing_lost_is_kept(self):
         got = self.decide({"a": W3, "b": R3}, {"a": R3, "b": R3})
-        self.assertEqual((got["result"], got["gained"], got["lost"], got["explain"]), ("kept", 1, 0, {}))
+        self.assertEqual((got["result"], got["gained"], got["lost"]), ("kept", 1, 0))
 
     def test_a_tie_is_dropped(self):
         self.assertEqual(self.decide({"a": W3, "b": R3}, {"a": R3, "b": W3})["result"], "dropped")
 
-    def test_flaky_questions_that_stay_flaky_decide_nothing(self):
-        got = self.decide({"a": W3, "b": R2, "c": R2}, {"a": R3, "b": W3, "c": W3})
-        self.assertEqual((got["result"], got["gained"], got["lost"]), ("kept", 1, 0))
+    def test_five_questions_that_fall_outweigh_one_that_rises(self):
+        base, cand = {"a": W3, **{q: R2 for q in "bcdef"}}, {"a": R3, **{q: W3 for q in "bcdef"}}
+        self.assertEqual(self.decide(base, cand)["result"], "dropped")
 
-    def test_a_kept_edit_that_lost_a_question_asks_why_by_name(self):
-        got = self.decide({"a": W3, "b": W3, "c": R3}, {"a": R3, "b": R3, "c": W3})
-        self.assertEqual((got["result"], got["explain"]), ("kept", {"lost": ["c"]}))
-        self.assertIn("by its id: c", core.reason_lacks(got["explain"], "it is right to keep this edit", ()))
-        self.assertIsNone(core.reason_lacks(got["explain"], "c rested on the old definition", ()))
+    def test_the_right_tries_must_rise_in_all(self):
+        base, cand = {"a": (1, 2, 3), **{q: R3 for q in "bcd"}}, {"a": R3, **{q: R2 for q in "bcd"}}
+        self.assertEqual(self.decide(base, cand)["result"], "dropped")
+
+    def test_a_gain_only_where_it_did_not_aim_is_dropped(self):
+        got = self.decide({"a": W3, "b": W3}, {"a": W3, "b": R3})
+        self.assertEqual(got["result"], "dropped")
+        self.assertIn("no question it aimed at gained", got["reason"])
 
     def test_a_held_out_question_that_broke_drops_it_and_is_not_named(self):
         got = self.decide({"a": W3, "secret": R3}, {"a": R3, "secret": W3}, holdout=("secret",))
         self.assertEqual(got["result"], "dropped")
         self.assertNotIn("secret", got["reason"])
+
+    def test_a_question_that_was_right_and_got_no_verdict_waits(self):
+        for held in ((), ("b",)):
+            for after in (core.NONE, N3, (1, 0, 1)):
+                got = self.decide({"a": W3, "b": R3}, {"a": R3, "b": after}, holdout=held)
+                self.assertEqual(got["result"], "waits", after)
+        self.assertEqual(self.decide({"a": W3, "b": W3}, {"a": core.NONE, "b": R3})["result"], "waits")
 
     def test_doubts_that_do_not_change_the_result_stop_nothing(self):
         base, cand = {q: W3 for q in "abcde"}, {q: R3 for q in "abcde"}
@@ -116,27 +131,12 @@ class DecideAnswers(unittest.TestCase):
         self.assertEqual(got["result"], "waits")
         self.assertIn("without them dropped", got["reason"])
 
-    def test_tries_with_no_verdict_are_not_wrong_answers(self):
-        self.assertEqual(core.tally([{"outcome": x} for x in ("right", None, "not_sure", "wrong")]), (1, 1, 3))
-        self.assertEqual(self.decide({"a": W3, "b": R3}, {"a": R3, "b": (0, 1, 1)})["lost"], 0)
-        self.assertEqual(self.decide({"a": W3, "b": W3}, {"a": core.NONE, "b": R3})["result"], "waits")
-
 
 class DecideSearch(unittest.TestCase):
-    def test_more_gained_than_lost_is_kept_with_a_reason_for_each_loss(self):
+    def test_more_gained_than_lost_is_kept(self):
         got = core.decide_search(split("a", "b", "c"), {"a": W3, "b": W3, "c": R3}, {"a": R3, "b": (1, 2, 3), "c": R2})
-        self.assertEqual((got["result"], got["gained"], got["lost"], got["explain"]), ("kept", 2, 1, {"lost": ["c"]}))
-
-    def test_descriptions_that_lose_nothing_go_on_to_the_answers(self):
-        same = {"a": W3}
-        self.assertEqual(core.decide_search(split("a"), same, same, only_descriptions=True)["result"], "kept")
-        self.assertEqual(core.decide_search(split("a"), same, same)["result"], "dropped")
-
-    def test_which_edits_are_only_descriptions(self):
-        head = "diff --git a/m.malloy b/m.malloy\n--- a/m.malloy\n+++ b/m.malloy\n@@ -1 +1 @@\n"
-        self.assertTrue(core.only_describes(head + "-  #(doc) sales\n+  #(doc) sales, tax left out\n"))
-        self.assertFalse(core.only_describes(head + "+  #(doc) sales\n+  measure: a is count()\n"))
-        self.assertTrue(core.only_describes("diff --git a/g.md b/g.md\n--- a/g.md\n+++ b/g.md\n+Use net sales.\n"))
+        self.assertEqual((got["result"], got["gained"], got["lost"]), ("kept", 2, 1))
+        self.assertEqual(core.decide_search(split("a"), {"a": W3}, {"a": W3})["result"], "dropped")
 
 
 def found(*sources: tuple[str, list[str], list[str]], **more: Any) -> dict[str, Any]:
@@ -168,25 +168,15 @@ class Searches(unittest.TestCase):
         self.assertEqual(self.rows("orders.buyer.state", answer)[0]["missing"], "orders.buyer.state")
         self.assertIsNotNone(self.rows("orders.buyer.state", found(("customers", ["state"], [])), reads=reads)[0]["missing"])
 
+    def test_a_field_that_came_back_under_another_name_counts_by_its_alias(self):
+        answer = found(("orders", [], []))
+        answer["sources"][0]["entities"] = [{"name": "cust_region", "aliases": ["region"]}]
+        self.assertIsNone(self.rows("orders.region", answer)[0]["missing"])
+
     def test_an_answer_that_ranked_nothing_or_another_way_is_not_known(self):
         self.assertIsNone(self.rows("orders.total", None)[0]["returned"])
         self.assertIsNone(self.rows("orders.total", found(retrieval="lexical"), mode="semantic")[0]["returned"])
         self.assertEqual(self.rows("orders.total", found(retrieval="semantic"), mode="semantic")[0]["returned"], "[]")
-
-
-class NeedsFromTheGoldensQuery(unittest.TestCase):
-    FIELDS = {"orders": {"total": "total is price.sum()", "day": "", "status": "", "buyer": "buyer is customers",
-                         "by_day": "by_day is {\n  # label=\"Status\"\n  group_by: day\n  aggregate: total\n}"}, "customers": {"state": ""}}
-
-    def needs(self, query):
-        return core.needs_of(query, self.FIELDS, {"orders": {"buyer": "customers"}})
-
-    def test_what_can_and_cannot_be_told(self):
-        self.assertEqual(self.needs("run: orders -> { where: day.year = @2025 and status != 'total'; group_by: buyer.state; aggregate: sales is total; order_by: sales desc }"),
-                         "orders.day, orders.status, orders.buyer.state, orders.total")
-        self.assertEqual(self.needs("run: orders -> by_day"), "orders.by_day | orders.day, orders.total")
-        for query in ("run: orders -> { aggregate: s is price.sum() }", "run: raw_orders -> { aggregate: total }", "run: orders extend { dimension: x is 1 } -> { aggregate: total }", None):
-            self.assertIsNone(self.needs(query), query)
 
 
 def said(who: str, *blocks: dict[str, Any]) -> dict[str, Any]:
@@ -260,12 +250,38 @@ class NoAnswerInTheModel(unittest.TestCase):
         self.assertEqual(core.holds_answer("--- a/m\n-sales were $489K\n", gs), [])
 
     def test_what_is_printed_holds_nothing_of_a_held_out_question(self):
-        g = golden(488970.54, "run: orders -> total")
-        self.assertEqual(core.hide("secret-q: 488,971 from run: orders -> total, 3 of 12", {"secret-q": g}),
-                         "[held out]: [held out] from [held out], 3 of 12")
+        held = {"q1": golden(5, "run: orders -> total")}
+        self.assertEqual(core.hide("q1: from run: orders -> total. q12 and my-q1 are others", held),
+                         "[held out]: from [held out]. q12 and my-q1 are others")
+
+
+BOTH = ["mcp__publisher__get_context", "mcp__publisher__execute_query"]
 
 
 class AnsweringAgent(unittest.TestCase):
+    def status(self, tools, *events, end=None):
+        events = [{"type": "system", "subtype": "init", "tools": tools}, *events, said("assistant", {"type": "text", "text": "it cannot be told"}),
+                  end or {"type": "result", "subtype": "success"}]
+        with mock.patch.object(loop_agents, "run_claude", side_effect=lambda *a: (events, 1.0)) as asked:
+            return loop_agents.answer("q", {"environment": "e", "package": "p", "mcp_url": "u"}, "m", ())["status"], asked.call_count
+
+    def test_an_outage_is_an_error_and_not_an_answer(self):
+        failed = "{\"error\": \"Error during executeQuery: Query execution failed: the warehouse is away\"}"
+        typo = "{\"error\": \"Error during executeQuery: line 1:34 'nope' is not defined\"}"
+
+        def ran(i, text, bad=True):
+            return said("assistant", use(i, "execute_query", query="run: a")), said("user", result(i, text, bad))
+        self.assertEqual(self.status(BOTH), ("ok", 1))
+        self.assertEqual(self.status(BOTH[:1]), ("error", 2))
+        self.assertEqual(self.status(BOTH, *ran("1", failed), *ran("2", typo)), ("error", 2))
+        self.assertEqual(self.status(BOTH, *ran("1", typo)), ("ok", 1))
+        self.assertEqual(self.status(BOTH, *ran("1", failed), *ran("2", '{"rows": []}', False)), ("ok", 1))
+
+    def test_one_that_ran_out_of_time_is_cut_off_and_not_asked_again(self):
+        self.assertEqual(self.status(BOTH, end={"type": "result", "subtype": "timeout", "is_error": True}), ("cut_off", 1))
+        with mock.patch.object(loop_agents.subprocess, "run", side_effect=loop_agents.subprocess.TimeoutExpired("claude", 1)):
+            self.assertEqual(loop_agents.run_claude("p", "m", 1, 1)[0][-1]["subtype"], "timeout")
+
     def test_what_it_is_started_with(self):
         """The real command line and prompt, taken from a stand-in `claude` on the path."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -288,27 +304,19 @@ class AnsweringAgent(unittest.TestCase):
                          ["mcp__publisher__get_context", "mcp__publisher__execute_query", "mcp__publisher__get_skill", "mcp__publisher__search_malloy_docs"])
 
     def test_one_that_left_its_fence_is_not_counted(self):
-        read = [{"type": "system", "subtype": "init", "tools": ["Read"]}, said("assistant", {"type": "text", "text": "42"}), {"type": "result", "subtype": "success"}]
+        read = [{"type": "system", "subtype": "init", "tools": ["Read", *BOTH]}, said("assistant", {"type": "text", "text": "42"}), {"type": "result", "subtype": "success"}]
         with mock.patch.object(loop_agents, "run_claude", lambda *a: (read, 1.0)):
             self.assertEqual(loop_agents.answer("q", {"environment": "e", "package": "shop", "mcp_url": "u"}, "m", ())["status"], "not_counted")
 
         def why(tools, *uses):
-            return loop_agents.strayed([{"type": "system", "subtype": "init", "tools": tools}, said("assistant", *uses)], "shop")
+            return loop_agents.strayed([{"type": "system", "subtype": "init", "tools": tools}, said("assistant", *uses)], "shops", "shop")
         mine = ["mcp__publisher__get_context"]
         self.assertEqual(why(mine, use("1", "get_context", scopes=[{"package": "shop"}])), [])
         self.assertEqual(why([*mine, "Bash"]), ["it held Bash"])
         self.assertEqual(why(mine, use("1", "Read", path="x")), ["it called Read"])
         self.assertEqual(why(mine, use("1", "get_context", scopes=[{"package": "results"}])), ["it named package results"])
-        self.assertEqual(loop_agents.strayed([], "shop"), ["it did not say what tools it held"])
-
-
-class SignIn(unittest.TestCase):
-    def test_the_header_never_goes_in_the_clear_to_another_machine(self):
-        with mock.patch.dict(os.environ, {"A_HEADER": "Bearer hush"}), mock.patch.object(publisher_client.urllib.request, "urlopen") as sent:
-            with self.assertRaises(publisher_client.CannotAsk) as e:
-                publisher_client.Package("http://far.example.com", "e", "p", "A_HEADER").get()
-            sent.assert_not_called()
-            self.assertNotIn("hush", str(e.exception))
+        self.assertEqual(why(mine, use("1", "execute_query", environmentName="other", packageName="shop")), ["it named environment other"])
+        self.assertEqual(loop_agents.strayed([], "shops", "shop"), ["it did not say what tools it held"])
 
 
 # ------------------------------------------------------------------ the host's rows and files
@@ -362,6 +370,14 @@ class Host(unittest.TestCase):
         self.assertEqual([(g["version"], g["golden_value"], g["status"], g["needs"]) for g in self.host.rows("golden")],
                          [(1, "5", "replaced", SAID), (2, "6", "approved", SAID)])
         self.assertEqual(self.host.rows("question")[0]["split"], "holdout")
+
+    def test_a_golden_with_no_value_and_its_own_needs(self):
+        given = self.top / "set"
+        given.mkdir()
+        (given / "cases.jsonl").write_text(json.dumps({"qid": "a", "question": "?", "golden": {"status": "verified", "needs": SAID}}))
+        loop_host_local.import_set(self.host, given, "the set's owner")
+        (got,) = self.host.rows("golden")
+        self.assertEqual((got["golden_value"], got["needs"]), (None, SAID))
 
     def test_rows_made_from_another_schema_are_refused(self):
         self.host.sql("alter table question drop column source;")
@@ -433,8 +449,10 @@ class PlainHost(loop_host_local.Host):
     def server_version(self):
         return self.version
 
-    def search_mode(self):
-        return "lexical"
+    mode = "lexical"
+
+    def search_mode(self, want=None):
+        return self.mode
 
     def search(self, args, mode=None):
         return found(*((x.split()[0], x.split()[1:], []) for x in self.text().splitlines() if not x.startswith("//")))
@@ -527,7 +545,7 @@ class WholeRun(unittest.TestCase):
 
     def test_search_first_then_answers_decide(self):
         self.assertEqual(self.decisions(self.plain), [("search", "summer", "kept", 1, 0), ("search", "no edit", "dropped", 0, 0),
-                                                      ("answer", "the kept search ", "kept", 1, 0), ("answer", "a note", "dropped", 0, 0),
+                                                      ("answer", "search edits 1 t", "kept", 1, 0), ("answer", "a note", "dropped", 0, 0),
                                                       ("answer", "no edit", "dropped", 0, 0)])
         self.assertEqual(self.plain.text(), "orders total summer\n")
         self.assertIn("Now: 2 of 3 working questions right on every try, 1 of 1 held out.", self.said[-1])
@@ -562,10 +580,9 @@ class WholeRun(unittest.TestCase):
         s.host.version = "2"
         self.assertIn("server was upgraded", loop.step(s)[1]["why"])
         s.host.version = "1"
-        with mock.patch.object(loop, "loop_version", lambda: "another"):
-            self.assertIn("scripts or guides changed", loop.step(s)[1]["why"])
-        with mock.patch.object(loop_agents, "version", lambda: "claude 2"):
-            self.assertIn("CLI was upgraded", loop.step(s)[1]["why"])
+        with mock.patch.object(loop, "loop_version", lambda: "another"), mock.patch.object(loop_agents, "version", lambda: "claude 2"):
+            self.assertEqual(loop.step(s)[0], "diagnose")   # these are recorded, and stop nothing
+            self.assertIn("Changed since the run started: the claude CLI and the loop's own files.", loop.cmd_status(s.host))
         s.goldens["plain"]["golden_value"] = "1"
         self.assertIn("goldens changed", loop.step(s)[1]["why"])
 
@@ -599,6 +616,33 @@ class WholeRun(unittest.TestCase):
             self.assertEqual(loop.step(loop.State(s.host))[0], "answer")   # half a try is compared with nothing
             loop.cmd_next(s.host, "improve_quality")
         self.assertEqual(asked, [list(s.questions), list(s.questions)[2:]])
+
+    def test_no_agent_is_asked_when_search_ranks_another_way(self):
+        s = self.open()
+        s.host.mode = "semantic"
+        with mock.patch.object(loop_agents, "answer_all") as asked, self.assertRaisesRegex(core.Stop, "Nothing was asked"):
+            loop.answer(s, s.host.served(), 1, ["plain"])
+        asked.assert_not_called()
+
+    def test_a_run_that_ends_puts_an_undecided_edit_back(self):
+        s = self.open()
+        before = s.host.text()
+        (s.host.repo / "m.malloy").write_text("orders total summer\n")
+        loop.take_edit(s, "search", ["summer"], {"title": "t", "aims": ["summer"]})
+        s.host.version = "2"
+        self.assertIn("server was upgraded", loop.cmd_next(s.host, "improve_quality"))
+        self.assertEqual(s.host.text(), before)
+        self.assertEqual([d["result"] for d in s.host.rows("decision")], ["dropped"])
+
+    def test_one_question_may_go_without_a_verdict(self):
+        s = self.open()
+        s.verdicts = [v for v in s.verdicts if v["question_id"] != "plain"]
+        self.assertIsNone(s.unusable(s.run["base_model_version"]))
+        s.verdicts = [v for v in s.verdicts if v["question_id"] != "net"]
+        self.assertIn("2 of 4", s.unusable(s.run["base_model_version"]))
+
+    def test_diagnose_shows_what_was_searched_for(self):
+        self.assertIn("it searched for: x", next(x for x in self.said if x.startswith("DIAGNOSE")))
 
     def test_goldens_that_name_no_field_skip_the_search_stage_and_it_says_so(self):
         s = self.open()

@@ -1,7 +1,7 @@
 # The Small Loop
 
 One script, `scripts/loop.py`, and three commands. It is not the loop `SKILL.md` describes, and its rows are not
-`R`'s: use one or the other for a target. It improves answers. It does not work on speed yet.
+`R`'s: use one or the other for a target.
 
 ```bash
 python3 loop.py next   --loop DIR          # do the next step, or say what is wanted from you
@@ -9,34 +9,49 @@ python3 loop.py submit --loop DIR FILE     # hand in what `next` asked for
 python3 loop.py status --loop DIR          # where the run stands
 ```
 
-Run `next` until it prints a task or says the run is over. A step can take ten minutes: let it finish. If one is
-cut short, run `next` again. Every answer and every verdict is saved as it ends, so only those still being worked on
-are done again.
+Run `next` until it prints a task or says the run is over. When it is over, stop: another `next` starts a new run.
+
+A step can take 20 minutes. If your shell stops a command sooner, start `next` in the background with its output in a
+file, and wait for it to end. If one is cut short, run `next` again. Every answer and every verdict is saved as it
+ends, so only those still being worked on are done again. "Another `loop.py` is at work" means the last one has not
+ended yet.
 
 ## What it does without you
 
-It answers every question three times, judges each answer against its golden, sends searches, compares, decides,
-and puts a dropped edit back. The judge reads `reference/judge.md` and nothing else. Do not put files back yourself after a decision, and do not touch the model while
-`next` runs.
+It answers every question three times, judges each answer against its golden, sends searches, compares, decides, and
+puts a dropped edit back. The judge is told `reference/judge.md` and nothing else. Do not put files back yourself
+after a decision, and do not touch the model while `next` runs.
 
 ## What is yours
 
-**Diagnose.** `next` lists each question that is not right on every try, with the judge's reason, the golden and
-what search returned. Find why. Read the model. Hand in one finding for each question: the cause, who owns the fix,
-and the evidence you saw.
+**Diagnose.** `next` lists each question that is not right on every try, with the judge's reason, the golden, what
+the agent searched for and what search returned. Find why. Hand in one finding for each question: the cause, who owns
+the fix, and the evidence you saw.
+
+- Read the model's files. `next` names the folder, and the names a query needs.
+- Run queries to see what the data says. Use the Publisher's `execute_query` tool when you have it. If not, send the
+  same query over REST:
+  `curl -s -X POST PUBLISHER/api/v0/environments/ENV/packages/PACKAGE/models/MODEL_PATH/query -H 'content-type: application/json' -d '{"query": "run: ...", "compactJson": true}'`
+- `NEVER-ASKED` is right only when none of the search texts shown asks for the missing field.
 
 **Propose.** Make one small edit to the model, save it, and submit its title and the questions it aims at. The
-script reads the change from the files. There are two stages:
+script reads the change from the files. Before the first edit, read the Malloy guides `malloy-gotchas-modeling` and
+`malloy-document` (as skills, or with the Publisher's `get_skill` tool).
+
+Do not commit. The script compares the files with the last commit, so an edit that was committed looks like no edit
+at all. The kept edits stay in the files, uncommitted, and a person commits them after the run.
+
+There are two stages, each with three edits of its own:
 
 1. *Search.* Can an agent find the fields a right answer needs? No agent runs. The searches the agents sent are
    sent again on your edit. An edit is kept when more questions gain than lose.
-2. *Answers.* Every question is answered again three times. Answers decide what the run keeps, the search edits
-   too.
+2. *Answers.* Every question is answered again three times. Answers decide what the run keeps, the search edits too.
 
-Each stage has three edits of its own.
+An answer edit is kept when all of these hold. A question gains or loses when two or more of its three tries change.
 
-**Decide.** When an edit would be kept and yet cost something, `next` lists what. Say why keeping it is right, or
-reject it.
+- A question it aims at gained. So aim at what the edit is meant to fix, and at nothing else.
+- More questions gained than lost, and right tries rose by two or more in all.
+- No held-out question was lost.
 
 ## Rules
 
@@ -49,17 +64,22 @@ reject it.
 
 ## Setting one up
 
-A person does this once. `scripts/loop_host_local.py` says what `DIR/loop.toml` holds. The model's folder is in a
-git checkout with no uncommitted change, and a Publisher serves it in watch mode. Then import the questions and
-goldens:
+A person does this once.
 
-```bash
-python3 loop_host_local.py import-set --loop DIR --set SET --approved-by "the set's owner"
-```
-
-The search stage needs to know which fields a right answer uses. They come from the set's `routes.jsonl`. For a
-golden without a route they are read out of the golden's own query, when that query runs on a source of the model and
-uses its measures. A query over the raw tables does not say. The search stage leaves such a question out, and when no
-golden says, it is skipped: `next` and `status` say so, and the run goes straight to answers.
+1. Put the model's folder in a git checkout with no uncommitted change.
+2. Serve it in watch mode, so that a saved edit is served. The config file names one environment, and the package in
+   it by the folder's path:
+   `npx @malloy-publisher/server@latest --config publisher.config.json --watch-env ENV --init`
+3. Write `DIR/loop.toml`. `scripts/loop_host_local.py` says what it holds.
+4. Import the questions and goldens:
+   `python3 loop_host_local.py import-set --loop DIR --set SET --approved-by "the set's owner"`
 
 The rows hold the goldens of held-out questions. Keep `DIR` out of the folders the conducting agent may read.
+
+The search stage needs to know which fields a right answer uses. Write them with each golden as `needs`, for example
+`"orders.total, orders.day | daily.total"`: commas between fields, a bar between two ways to the answer. Without
+`needs`, they come from the set's `routes.jsonl`. A question with neither is left out of the search stage. When no
+golden has them the stage is skipped: `next` and `status` say so, and the run goes straight to answers.
+
+To measure a model and change nothing, start the run with `next --kind measure_quality`. It ends after the first
+measurement.

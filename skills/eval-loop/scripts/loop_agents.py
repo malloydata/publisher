@@ -65,13 +65,13 @@ def run_claude(prompt: str, model: str, seconds: int, turns: int, mcp_url: str |
     cmd += ["--disallowedTools", *denied] if denied else []
     # A result over the CLI's limit is put in a file the agent cannot open, so the limit is set out of the way.
     env = {**os.environ, "MAX_MCP_OUTPUT_TOKENS": "200000", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
-    began, why = time.monotonic(), ""
+    began, why, how = time.monotonic(), "", "no_result"
     with tempfile.TemporaryDirectory(prefix="loop-agent-") as empty:
         try:
             p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=seconds, cwd=empty, env=env)
             out, why = p.stdout, p.stderr.strip()[-400:]
         except subprocess.TimeoutExpired as e:
-            out, why = (e.stdout or b"").decode(errors="replace"), f"stopped after {seconds} s"
+            out, why, how = (e.stdout or b"").decode(errors="replace"), f"stopped after {seconds} s", "timeout"
         except OSError as e:
             raise Stop(f"the claude CLI could not be started: {e}") from e
     events = []
@@ -82,7 +82,7 @@ def run_claude(prompt: str, model: str, seconds: int, turns: int, mcp_url: str |
             continue
         events += [event] if isinstance(event, dict) else []
     if not events or events[-1].get("type") != "result":
-        events.append({"type": "result", "subtype": "no_result", "is_error": True, "result": why or "it ended without a word"})
+        events.append({"type": "result", "subtype": how, "is_error": True, "result": why or "it ended without a word"})
     return events, round(time.monotonic() - began, 1)
 
 
@@ -130,19 +130,19 @@ def calls_to(steps: Rows, tool: str) -> list[tuple[Row, Row | None]]:
     return [(x, results[n] if n < len(results) else None) for n, x in enumerate(sent)]
 
 
-def _packages(value: Any) -> set[str]:
-    """Every package a tool's input names, at any depth."""
+def _named(value: Any, what: str) -> set[str]:
+    """Every package, or environment, a tool's input names, at any depth."""
     if isinstance(value, list):
-        return {p for v in value for p in _packages(v)}
+        return {p for v in value for p in _named(v, what)}
     if not isinstance(value, dict):
         return set()
-    here = {v for k, v in value.items() if k in ("package", "packageName") and isinstance(v, str) and v}
-    return here | {p for v in value.values() for p in _packages(v)}
+    here = {v for k, v in value.items() if k in (what, f"{what}Name") and isinstance(v, str) and v}
+    return here | {p for v in value.values() for p in _named(v, what)}
 
 
-def strayed(events: Rows, package: str) -> list[str]:
+def strayed(events: Rows, environment: str, package: str) -> list[str]:
     """How an answering agent left its fence, or nothing: a tool it held or called outside TOOLS, a package other
-    than the one asked about (another may hold these very rows, goldens and all), or no word of what it held."""
+    or environment than the one asked about (another may hold these very rows, goldens and all), or no word of what it held."""
     may = {f"mcp__{SERVER}__{t}" for t in TOOLS}
     began = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), None)
     if not began:
@@ -150,7 +150,22 @@ def strayed(events: Rows, package: str) -> list[str]:
     uses = [b for _, b in _blocks(events) if b.get("type") == "tool_use"]
     return [*(f"it held {t}" for t in sorted(set(began.get("tools") or []) - may)),
             *(f"it called {t}" for t in sorted({b["name"] for b in uses} - may)),
-            *(f"it named package {p}" for p in sorted(_packages([b.get("input") for b in uses]) - {package}))]
+            *(f"it named {what} {x}" for what, mine in (("package", package), ("environment", environment))
+              for x in sorted(_named([b.get("input") for b in uses], what) - {mine}))]
+
+
+def could_not_work(events: Rows, steps: Rows) -> str:
+    """Why an agent had no chance, or "": it was given no search or query tool, or the database failed every query
+    that compiled. That is an outage. Read as a wrong answer it would be blamed on the model."""
+    began = next((e for e in events if e.get("subtype") == "init"), None)
+    lacks = [t for t in TOOLS[:2] if began and f"mcp__{SERVER}__{t}" not in (began.get("tools") or [])]
+    if lacks:
+        return f"it was not given {' or '.join(lacks)}: the model server's tools did not load"
+    got = [r for _, r in calls_to(steps, "execute_query") if r]
+    # The server says so when a query compiled and the database failed it. Words that are not its JSON are the
+    # connection's own.
+    failed = [r["text"] for r in got if r["is_error"] and ("Query execution failed" in r["text"] or not payload_of(r["text"]))]
+    return f"no query it ran got an answer: {failed[-1][:300]}" if failed and all(r["is_error"] for r in got) else ""
 
 
 def one_line(query: str) -> str:
@@ -176,7 +191,8 @@ def final_query(steps: Rows) -> str | None:
 
 def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...]) -> Row:
     """One try at one question by one fresh agent: the columns of an answer row, its steps, and `why` when it did
-    not end well. One that did not is asked once more, and the second try stands."""
+    not end well. One that did not is asked once more, and the second try stands. One that ran out of time is not:
+    a step would take twice as long, and most likely say the same."""
     prompt = PROMPT.format(question=question, environment=at["environment"], package=at["package"])
     paid, out = 0.0, {}
     for _ in range(2):
@@ -184,12 +200,14 @@ def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...
         end, steps = events[-1], steps_of(events)
         paid += end.get("total_cost_usd") or 0
         said = [r["text"] for r in steps if r["kind"] == "said"]
-        broke = strayed(events, at["package"])
-        status = ("cut_off" if end.get("subtype") == "error_max_turns" else "error" if end.get("is_error") or not said else
+        broke = strayed(events, at["environment"], at["package"])
+        down = could_not_work(events, steps)
+        # Stopped by its own limits says something of the question. Everything else that ends one early does not.
+        status = ("cut_off" if end.get("subtype") in ("error_max_turns", "timeout") else "error" if end.get("is_error") or not said or down else
                   "not_counted" if broke else "ok")
         out = {"status": status, "answer_text": "\n\n".join(said), "final_query": final_query(steps), "answer_seconds": seconds,
-               "usd": paid, "steps": steps, "why": "; ".join(broke) if status == "not_counted" else str(end.get("result") or end.get("subtype"))[:300]}
-        if status == "ok":
+               "usd": paid, "steps": steps, "why": "; ".join(broke) if status == "not_counted" else down or str(end.get("result") or end.get("subtype"))[:300]}
+        if status == "ok" or end.get("subtype") == "timeout":
             break
     return out
 

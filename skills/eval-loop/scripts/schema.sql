@@ -189,7 +189,7 @@ create table decision (            -- [run_id, candidate_n]  kept, dropped, or w
   reason         varchar,          -- the rule's reason. Q8.
   gained         integer,          -- as the rule counted them. Q1 Q8, Overview.
   lost           integer,          -- net is gained minus lost: worked out, not stored.
-  written_reason varchar,          -- the reason the agent or a person wrote when the rule asked for one. Q8.
+  written_reason varchar,          -- why the agent handed in no edit, or what a person has to state. A person's own words when one decides. Q8.
   decided_at     timestamp,        -- Overview history.
   decided_by     varchar,          -- script | agent | person. Change page.
   decided_in_run varchar           -- the run that measured it. For a table this is the run after the publish. Run page, Q3.

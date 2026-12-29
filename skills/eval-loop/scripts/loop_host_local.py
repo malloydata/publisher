@@ -21,7 +21,6 @@ DIR/loop.toml:
   answerer    = "sonnet"
   judge       = "sonnet"
   parallel    = 4                          # answering agents at a time
-  sign_in     = "PUBLISHER_HEADER"         # only when the server wants one: the environment variable that holds its header
   usd_per_tib = 6.25                       # or usd_per_compute_hour: what the warehouse bills. Neither for a local file
 
 The rows folder holds goldens, held-out ones too. The conducting agent has no business there: keep it out of
@@ -44,7 +43,7 @@ import time
 import tomllib
 from typing import Any
 
-from loop_core import SCHEMA, Stop, current_goldens, needs_of, schema
+from loop_core import SCHEMA, Stop, current_goldens, schema
 from publisher_client import CannotAsk, Package, mcp_call
 
 NEEDED = ("target", "environment", "package", "model_path", "repo", "publisher", "mcp_url", "answerer", "judge")
@@ -70,7 +69,7 @@ class Host:
         self.where = (folder / settings.get("rows", "rows")).resolve()
         self.where.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.db = self.where / "rows.duckdb"
-        self.package = Package(settings["publisher"], settings["environment"], settings["package"], settings.get("sign_in", ""))
+        self.package = Package(settings["publisher"], settings["environment"], settings["package"])
         self.check_tables()
 
     # ---------------------------------------------------------------- rows
@@ -192,10 +191,10 @@ class Host:
                            f"Nothing was measured. See the server's log")
             time.sleep(2)
 
-    def search_mode(self) -> str:
-        """How the server ranks a search now: it says `retrieval` when it has an embedding provider."""
+    def search_mode(self, want: str | None = None) -> str:
+        """How the server ranks a search now: it says `retrieval` when it has an embedding provider. `want` is waited for."""
         got = self.search({"scopes": [{"environment": self.package.environment, "package": self.package.package}],
-                           "search_targets": [{"target_type": "measure", "search_text": "total"}]})
+                           "search_targets": [{"target_type": "measure", "search_text": "total"}]}, want)
         if got is None:
             raise Stop(f"a search failed on {self.settings['mcp_url']}")
         return got.get("retrieval") or "lexical"
@@ -251,29 +250,26 @@ def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
     old: dict[str, list[dict[str, Any]]] = {}
     for g in host.rows("golden"):
         old.setdefault(g["question_id"], []).append(g)
-    questions, goldens, model = [], [], None
+    questions, goldens = [], []
     for c in read("cases.jsonl"):
         q, g = c["qid"], c.get("golden") or {}
         questions.append({"question_id": q, "target": host.settings["target"], "question_text": c["question"],
                           "split": "working" if (c.get("split") or "dev") == "dev" else "holdout", "status": "active",
                           "source": "log" if c.get("timesAsked") else "import", "times_asked": c.get("timesAsked")})
-        # The fields of each way to the answer that gives the golden on this model: `measure:orders:total` is orders.total.
+        # The fields a right answer needs: the golden's own `needs` ("orders.total, orders.day | daily.total"), else those
+        # of each route that gives the golden on this model, where `measure:orders:total` is orders.total.
         ways = [", ".join(".".join(n.split(":", 2)[1:]) if n[:7] != "source:" else n.split(":")[1] for n in r["needs"]) for r in routes.get(q, [])
                 if r.get("needs") and r.get("state") in ("reproduces", "runs", "", None)]
         value = g.get("value")
         if value is None and g.get("path"):
             with (set_dir / g["path"]).open() as f:
                 value = list(csv.DictReader(f))
-        new = {"golden_value": json.dumps(value), "golden_query": g.get("canonicalQuery"),
+        new = {"golden_value": None if value is None else json.dumps(value), "golden_query": g.get("canonicalQuery"),
                "scoring_notes": json.dumps({k: g[k] for k in KEPT_NOTES if g.get(k)}, sort_keys=True),
-               "needs": " | ".join(dict.fromkeys(ways)) or None,
+               "needs": g.get("needs") or " | ".join(dict.fromkeys(ways)) or None,
                "status": "approved" if g.get("status") in ("verified", "repaired") else "proposed"}
         now_ = current_goldens(old.get(q, [])).get(q)
-        if not ways and new["golden_query"]:
-            model = model or (host._ask("fields"), host.joins())
-            new["needs"] = needs_of(new["golden_query"], *model)
-        # Fields read out of the golden's query depend on the model served now: they alone make no new version.
-        if now_ and all(now_[k] == v for k, v in new.items() if ways or k != "needs"):
+        if now_ and all(now_[k] == v for k, v in new.items()):
             continue
         if now_:
             goldens.append({**now_, "status": "replaced"})

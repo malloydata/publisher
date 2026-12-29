@@ -15,8 +15,8 @@ A run is two stages. Both go Measure, Diagnose, Propose, Compare, Decide.
             edit, and an edit is kept when more questions gain than lose. A try found its fields when its
             searches returned every field in golden.needs. Up to three edits.
   answer    always reached. The kept search edits are answered together as one candidate, then up to three
-            answer edits, each with three tries. Answers decide what the run keeps: search edits that lose on
-            answers are put back.
+            answer edits, each with three tries. Answers decide what the run keeps: search edits that do not
+            help the answers are put back. The rule is loop_core.decide_answers.
 
 RULES THIS FILE KEEPS
 - `next` starts from the rows and nothing else. Every row is saved under its key, so a step cut short is done
@@ -25,6 +25,7 @@ RULES THIS FILE KEEPS
 - An answering agent is given a question and where to ask it: no golden, no needed fields (loop_agents.py).
 - The conducting agent reads the goldens of working questions. A held-out question is counted, never named.
 - An edit that holds an answer value is refused.
+- An outage is never read as a wrong answer, and a missing verdict never as a wrong one.
 - A doubt about a golden stops nothing. The decision is worked out with the doubted questions and without
   them: the same result stands, a different one waits for a person.
 - Scripts never edit the model. A dropped edit is put back from its saved diff.
@@ -51,7 +52,7 @@ import loop_agents
 import loop_judge
 from loop_core import (CAUSES, MIN_JUDGED, NONE, FIX_OWNERS, TRIES, UNSCORED_SHARE, Row, Rows, Stop, Tally, counted, current_goldens,
                         decide_answers, decide_search, hide, holds_answer, last_search, listed, moved, names_of, notes_text,
-                        only_describes, reason_lacks, schema, search_rows, search_said, tally)
+                        schema, search_rows, search_said, tally)
 
 EDITS = 3            # edits each stage may make
 
@@ -147,7 +148,7 @@ class State:
 
     def unusable(self, version: str) -> str | None:
         none = [q for q, t in self.tallies(version).items() if not t[2]]
-        if len(none) <= UNSCORED_SHARE * len(self.questions):
+        if len(none) <= allowed(self):
             return None
         return f"{len(none)} of {len(self.questions)} questions got no verdict on any try, so it is not a measurement"
 
@@ -197,8 +198,8 @@ class State:
 
 
 def step(s: State, served: str | None = None) -> tuple[str, dict[str, Any]]:
-    """The next step, from the rows and the model being served. `diagnose`, `propose`, `served` and a `decide`
-    that asks for a reason are the conducting agent's; the rest are done by `next`."""
+    """The next step, from the rows and the model being served. `diagnose`, `propose` and `served` are
+    the conducting agent's; the rest are done by `next`."""
     if not s.run:
         return "pin", {}
     if s.set_version() != s.run["set_version"]:
@@ -206,11 +207,6 @@ def step(s: State, served: str | None = None) -> tuple[str, dict[str, Any]]:
     if s.host.server_version() != s.run["server_version"]:
         return "end", {"status": "failed", "why": "the server was upgraded during the run, and answers from two releases "
                                                   "are not compared"}
-    if loop_version() != s.run["loop_version"]:
-        return "end", {"status": "failed", "why": "the loop's own scripts or guides changed during the run, and what the agents "
-                                                  "and the judge are told with them"}
-    if loop_agents.version() != s.run["answerer"].partition(" on ")[2]:
-        return "end", {"status": "failed", "why": "the claude CLI was upgraded during the run, and answers from two releases are not compared"}
     base, open_, served = s.run["base_model_version"], s.open, served or s.host.served()
     undone = next((c for c in reversed(s.candidates) if c["diff"] and c["model_version"] == served != s.best()
                    and (s.decided.get(c["candidate_n"]) or {}).get("result") in ("dropped", "waits")), None)
@@ -280,8 +276,6 @@ def pin(s: State, kind: str) -> str:
     st = s.host.settings
     if kind not in ("improve_quality", "measure_quality"):
         raise Stop(f"{kind} is not built yet. Fix: --kind improve_quality or measure_quality")
-    if st.get("usd_per_tib") and st.get("usd_per_compute_hour"):
-        raise Stop("loop.toml has usd_per_tib and usd_per_compute_hour. A warehouse bills by one of them: leave the other out")
     if not s.questions:
         raise Stop(f"no active question for {st['target']}. A person imports the set first")
     unapproved = [q for q in s.questions if (s.goldens.get(q) or {}).get("status") != "approved"]
@@ -313,10 +307,15 @@ def without_fields(s: State) -> str:
             f" {len(none)} of {len(s.questions)} goldens do not say which fields the answer needs, so the search stage leaves those questions out.")
 
 
+def allowed(s: State) -> float:
+    """How many questions may lack something before what is left is no measurement."""
+    return max(1, UNSCORED_SHARE * len(s.questions))
+
+
 def is_outage(s: State, failed: int) -> bool:
     """One agent that fails is a try lost. Several at once is a usage limit or a server that is down, and says
     nothing about the model: those tries are not saved, and the next `next` asks them again."""
-    return failed > max(1, UNSCORED_SHARE * len(s.questions))
+    return failed > allowed(s)
 
 
 def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
@@ -337,6 +336,10 @@ def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
                          "search_result": search_rows(key, [x for x, _ in calls], got, s.needs(q), reads, s.run["search_mode"], "agent"),
                          "answer": [{**key, **{k: a[k] for k in ("status", "answer_text", "final_query", "answer_seconds", "usd")}}]})
     same_model()
+    mode = s.host.search_mode(s.run["search_mode"])
+    if mode != s.run["search_mode"]:
+        raise Stop(f"the server ranks a search by {mode} now, and by {s.run['search_mode']} when the run started, so new answers could not be "
+                   f"compared. Nothing was asked. Start the server as it was, then run `next` again")
     off, failed = 0, {}
     for q, a in loop_agents.answer_all({q: s.questions[q]["question_text"] for q in questions},
                                        {k: st[k] for k in ("environment", "package", "mcp_url")}, s.run["answerer"].partition(" on ")[0], int(st.get("parallel", 4))):
@@ -407,7 +410,7 @@ def search(s: State, version: str, tries: list[tuple[str, int]]) -> str:
 def together(s: State) -> str:
     """Stage 2 starts by answering the best model of stage 1: its kept edits become one answer candidate."""
     kept = s.edits("search", "kept")
-    n = save_candidate(s, "answer", "the kept search edits, answered together: " + "; ".join(c["title"] for c in kept),
+    n = save_candidate(s, "answer", f"search edits {' and '.join(str(c['candidate_n']) for c in kept)} together",
                        diff_of(s.host.changed([])), list(dict.fromkeys(q for c in kept for q in listed(c["aims"]))),
                        kept[-1]["model_version"], s.run["base_model_version"])
     return f"Stage 1 is done: {len(kept)} search edit(s) kept. Candidate {n} is all of them, and answers now decide it."
@@ -420,7 +423,7 @@ def compare(s: State, candidate: Row) -> str:
     rows, doubts = [], set() if searching else doubted(s, candidate)
     for q in s.questions:
         b, c = base.get(q, NONE), cand.get(q, NONE)
-        way = move(b, c) if min(b[2], c[2]) >= (1 if searching else MIN_JUDGED) else ""
+        way = move(b, c)
         rows.append({"run_id": s.run["run_id"], "candidate_n": n, "question_id": q, "base_right": b[0], "base_tries": b[2],
                      "candidate_right": c[0], "candidate_tries": c[2], "aimed": q in aims, "doubted": q in doubts,
                      "move": way or "not_compared"})
@@ -440,25 +443,18 @@ def result_of(s: State, candidate: Row) -> dict[str, Any]:
     split = {q: x["split"] for q, x in s.questions.items()}
     old, new = candidate["base_model_version"], candidate["model_version"]
     if candidate["stage"] == "search":
-        only = only_describes(candidate["diff"])
-        return decide_search(split, s.search_tallies(old), s.search_tallies(new), only)
+        return decide_search(split, s.search_tallies(old), s.search_tallies(new))
     if s.unusable(new):
-        return {"result": "waits", "reason": s.unusable(new), "explain": {}, "gained": 0, "lost": 0}
+        return {"result": "waits", "reason": s.unusable(new), "gained": 0, "lost": 0}
     return decide_answers(split, s.tallies(old), s.tallies(new), listed(candidate["aims"]), doubted(s, candidate))
 
 
-def decide(s: State, candidate: Row, written: str | None = None, reject: bool = False) -> str:
+def decide(s: State, candidate: Row) -> str:
     """Decide, once: the decision row, then the files when it is not kept."""
     got, n = result_of(s, candidate), candidate["candidate_n"]
-    if reject:
-        got = {**got, "result": "dropped", "reason": "the conducting agent rejected it"}
-    elif got["result"] == "kept" and got["explain"]:
-        lacks = reason_lacks(got["explain"], written, s.hidden)
-        if lacks:
-            raise Stop(ask_reason(s, candidate, got, lacks))
     if s.together() is candidate and got["result"] == "dropped":
         got["reason"] = "the search edits do not help the answers, so they are put back. " + got["reason"]
-    save_decision(s, n, got, written, "agent" if written else "script")
+    save_decision(s, n, got, None, "script")
     said = {"kept": "kept", "dropped": "dropped", "waits": "waits for a person"}[got["result"]]
     text = f"Candidate {n} {said}: gained {got['gained']}, lost {got['lost']}. {got['reason']}"
     return text if got["result"] == "kept" else text + "\n" + put_back(s, candidate)
@@ -481,8 +477,17 @@ def end(s: State, why: str, status: str = "ended") -> str:
     waits = [str(d["candidate_n"]) for d in s.decisions if d["result"] == "waits"]
     if status == "ended" and waits:
         status, why = "waiting_for_person", f"{why}; candidate {', '.join(waits)} waits for a person"
+    # What no answers have decided does not stay in the model: an open candidate, or search edits still to be answered.
+    if s.open or s.edits("search", "kept") and not s.together():
+        served, left = s.host.served(), s.host.changed([c["diff"] for c in s.edits("answer", "kept")])
+        if left:
+            s.host.put_back(diff_of(left))
+            s.host.wait_served(not_this=served)
+        if s.open:
+            save_decision(s, s.open["candidate_n"], {"result": "dropped", "reason": "the run ended before it was decided"}, None, "script")
     s.host.load("run", [{**s.run, "status": status, "stop_reason": why, "ended_at": now(), "final_model_version": s.answered_best()}])
-    return f"The run is over: {why}.\n\n" + summary(State(s.host))
+    kept = "\n\nThe kept edits are in the files, not committed. Leave that to a person." if s.edits("answer", "kept") else ""
+    return f"The run is over: {why}.\n\n" + summary(State(s.host)) + kept
 
 
 # ------------------------------------------------------------------ what the conducting agent is asked, and told
@@ -498,7 +503,9 @@ def meaning(g: Row) -> str:
 
 
 def ask_diagnose(s: State, version: str, questions: list[str]) -> str:
-    out = [f"DIAGNOSE. {len(questions)} questions are not right on every try. Find why each one is, then hand in a finding for each.", ""]
+    st = s.host.settings
+    out = [f"DIAGNOSE. {len(questions)} questions are not right on every try. Find why each one is, then hand in a finding for each.",
+           f"The model is in {st['repo']}. Queries go to {st['publisher']}: environment {st['environment']}, package {st['package']}, model {st['model_path']}.", ""]
     said = {(a["question_id"], a["try_n"]): a for a in s.answers if a["model_version"] == version}
     for q in questions:
         vs, g = sorted(s.judged(version)[q], key=lambda v: v["try_n"]), s.goldens[q]
@@ -509,7 +516,8 @@ def ask_diagnose(s: State, version: str, questions: list[str]) -> str:
             mine = [r for r in s.search_results if (r["model_version"], r["question_id"], r["try_n"], r["sent_by"]) == (version, q, v["try_n"], "agent")]
             out += [f"- try {v['try_n']}: {v['outcome'] or 'no verdict'}. Judge: {clip(v['reason'], 700)}",
                     f"  answer: {clip(a.get('answer_text'), 500)}", f"  last query: {clip(a.get('final_query'), 700)}",
-                    f"  search: {search_said(mine, g['needs'])}"]
+                    f"  search: {search_said(mine, g['needs'])}",
+                    f"  it searched for: {clip('; '.join(dict.fromkeys(t for r in mine for t in searched(r))), 600) or 'nothing'}"]
         out.append("")
     return "\n".join(out + ["Submit a file holding", json.dumps({"findings": [{
         "question_id": "...", "cause": "...", "owner": "model", "evidence": "what you saw that shows it"}]}),
@@ -545,18 +553,6 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
 
 def searched(row: Row) -> list[str]:
     return [t["search_text"] for t in json.loads(row["targets"]).get("search_targets") or [] if t.get("search_text")]
-
-
-def ask_reason(s: State, candidate: Row, got: dict[str, Any], lacks: str) -> str:
-    out = [f"DECIDE. Candidate {candidate['candidate_n']} ({candidate['title']}) would be kept: gained {got['gained']}, lost {got['lost']}.",
-           got["reason"], "It needs your judgement first:"]
-    before = {c["question_id"] for c in s.question_changes if c["move"] == "gained"
-              and (s.decided.get(c["candidate_n"]) or {}).get("result") == "kept"}
-    said = {"lost": "it lost", "not_sure": "right on every try before, and the judge is now not sure of"}
-    out += [f"- {said[name]} {names_of(qs, s.hidden)}" + (f" (an earlier kept change had gained {names_of(before & set(qs), s.hidden)})"
-            if before & set(qs) else "") for name, qs in got["explain"].items()]
-    return hide("\n".join(out + [f"Still needed: {lacks}.", "Submit " + json.dumps({"reason": "why keeping it is right"})
-                                    + " or " + json.dumps({"reject": "why not"})]), s.held)
 
 
 def summary(s: State) -> str:
@@ -638,7 +634,8 @@ def take_edit(s: State, stage: str, questions: list[str], edit: Any) -> str:
         raise Stop("an edit needs a title, and aims that name one or more of the questions `next` listed")
     changed = s.host.changed([c["diff"] for c in s.in_model()])
     if not changed:
-        raise Stop(f"the model in {s.host.settings['repo']} has not changed. Make the edit, save it, then submit")
+        raise Stop(f"the model in {s.host.settings['repo']} has not changed since the last kept edit. Make the edit, save it, then submit. "
+                   f"An edit that was committed counts as no change: undo the commit and keep the files")
     problems = s.host.problems()
     if problems:
         raise Stop("the edit does not compile, so it was not taken:\n  " + "\n  ".join(problems[:10]))
@@ -648,8 +645,8 @@ def take_edit(s: State, stage: str, questions: list[str], edit: Any) -> str:
         raise Stop(f"the edit holds the answer to {names_of(leaks, s.hidden)}. A model says how an answer is worked out, never the "
                    f"answer. Take out every literal result, then submit again")
     version = s.host.wait_served(not_this=s.best())
-    if any(c["model_version"] == version for c in s.candidates):
-        raise Stop("this is the same model as an earlier candidate. Make a different edit")
+    if any(c["model_version"] == version and c["stage"] == stage for c in s.candidates):
+        raise Stop("this is the same model as an earlier candidate of this stage. Make a different edit")
     n = save_candidate(s, stage, title, diff, aims, version, s.best() if stage == "search" else s.answered_best())
     return f"Candidate {n} is saved and served."
 
@@ -704,15 +701,14 @@ def cmd_submit(host: Any, file: pathlib.Path) -> str:
     name, args = step(s)
     if name == "served" and not args["candidate"]:
         name, args = step(s, served=s.best())   # the edit is on disk before it is submitted, so it is served already
-    takes = {"diagnose": ("findings",), "propose": ("edit", "needs_person", "no_edit"), "decide": ("reason", "reject")}.get(name, ())
+    takes = {"diagnose": ("findings",), "propose": ("edit", "needs_person", "no_edit")}.get(name, ())
     what = next((k for k in takes if given.get(k)), None)
     if not what:
         raise Stop(f"the loop is not waiting for that. It waits for: {' or '.join(takes) or 'nothing from you'}. Run `next`")
     value = given[what]
     said = (take_findings(s, **args, findings=value) if what == "findings" else take_edit(s, **args, edit=value) if what == "edit" else
             take_no_edit(s, **args, why=str(value)) if what == "no_edit" else
-            take_no_edit(s, **args, why=str(value), aims=list(given.get("aims") or [])) if what == "needs_person" else
-            decide(s, args["candidate"], str(value), reject=what == "reject"))
+            take_no_edit(s, **args, why=str(value), aims=list(given.get("aims") or [])))
     return hide(said, s.held) + "\nRun `next` again."
 
 
@@ -721,7 +717,10 @@ def cmd_status(host: Any) -> str:
     if not s.run:
         return summary(s)
     name = step(s)[0]
-    return summary(s) + f"\nNext: { {'diagnose': 'your findings', 'propose': 'your edit', 'served': 'your edit, or the files put back'}.get(name, name)}."
+    now_ = {"the claude CLI": f"{s.run['answerer'].partition(' on ')[0]} on {loop_agents.version()}" != s.run["answerer"],
+            "the loop's own files": loop_version() != s.run["loop_version"]}
+    drift = f"\nChanged since the run started: {' and '.join(k for k, v in now_.items() if v)}. The run goes on." if any(now_.values()) else ""
+    return summary(s) + drift + f"\nNext: { {'diagnose': 'your findings', 'propose': 'your edit', 'served': 'your edit, or the files put back'}.get(name, name)}."
 
 
 def main(argv: list[str] | None = None) -> int:
