@@ -5,6 +5,7 @@ copy, which is read once and deleted. The agent still writes the picked table in
 """
 from __future__ import annotations
 
+import difflib
 import pathlib
 import re
 import shutil
@@ -20,6 +21,10 @@ KEY = re.compile(r'on measure "([^"]+)" of source "([^"]+)" is not built.*? whos
 JOINED = re.compile(r'\bAS\s+[`"]?(\w+)[`"]?\s+ON\s+([^\n]+)', re.I)       # each join of a build's SQL: its alias, and its condition
 NEVER = re.compile(r'on measure "([^"]+)" of source "([^"]+)": [^\n]*\[rollup-not-mergeable\]')
 
+TABLE_LINE = re.compile(r"#\((?:materialize|rollup)\)")
+ROLLUP = re.compile(r"#\(rollup\)\s+grain\s*=\s*\[([^\]]*)\]")
+ACCESS = r"(?:(?:public|internal|private)\s+)?"
+
 
 def in_place(text: str) -> str:
     """The text with each comment and annotation as spaces, so a place in it is the same place in the text."""
@@ -28,7 +33,7 @@ def in_place(text: str) -> str:
 
 def note_at(text: str, table: Row, measure: str = "") -> int | None:
     """Where in one file the table's annotation goes: before the measure, the source, the view or the query. None when
-    this file does not declare it. A measure a source has from the source it extends is not declared there (write_in)."""
+    this file does not declare it. A measure a source has from the source it extends is not declared there."""
     code, name = in_place(text), table["view"] if table["kind"] == "answer" else table["source"]
     if table["kind"] == "materialized" or table.get("form") == "query":
         hit = re.search(rf"\b{'source' if table['kind'] == 'materialized' else 'query'}:\s*{re.escape(name)}\s+is\b", code)
@@ -47,54 +52,108 @@ def note_at(text: str, table: Row, measure: str = "") -> int | None:
     return None
 
 
-def source_block(text: str, source: str) -> tuple[int, str | None] | None:
-    """Just inside the brace of this file's `source: NAME is ... extend {`, and the source it extends, or None for a
-    table or a query. None when the file does not declare it so."""
-    code = in_place(text)
-    heads = [*simulate.SOURCE_HEAD.finditer(code)]
-    for head, after in zip(heads, [h.start() for h in heads[1:]] + [len(code)]):
-        if head.group(1) == source:
-            hit = re.compile(r"([^{}]*?)\bextend\s*\{").match(code, head.end(), after)
-            return (hit.end(), head.group(2) if not hit.group(1).strip() and not head.group(3) else None) if hit else None
-    return None
+def line_of(table: Row) -> str:
+    """The one line that asks for this table."""
+    return "#(rollup) grain=[" + ", ".join(f'"{g}"' for g in table["grain"]) + "]" if table["kind"] == "rollup" else "#(materialize)"
+
+
+def parts(table: Row) -> list[str]:
+    """What gets a line of its own: each measure of a rollup, or the one source, view or query, as ""."""
+    return table["measures"] if table["kind"] == "rollup" else [""]
 
 
 def write_in(repo: pathlib.Path, table: Row) -> bool:
-    """Write one table into this copy of a model. False when a part of it has no line of its own to go before. A rollup
-    answers only the source it is written on. So a measure the source has from the one it extends is taken out there and
-    declared again, the same, with the rollup. `move` is a filter the source gets from its views (view_filters)."""
-    files = simulate.config.malloy_files(repo)
-
-    def at_first(find: Any, new: Any) -> bool:
-        for f in files:
+    """Write one table into this copy of a model. False when a part of it has no line of its own to go before."""
+    for measure in parts(table):
+        for f in simulate.config.malloy_files(repo):
             text = f.read_text()
-            hit = find(text)
-            if hit is not None:
-                at = hit[0] if isinstance(hit, tuple) else hit
-                f.write_text(f"{text[:at]}\n{new(hit)}\n{text[at:]}")
-                return True
-        return False
-    if table["kind"] != "rollup":
-        return at_first(lambda text: note_at(text, table), lambda _: "#(materialize)")
-    note = "#(rollup) grain=[" + ", ".join(f'"{g}"' for g in table["grain"]) + "]"
-    if table.get("move") and not at_first(lambda text: source_block(text, table["source"]), lambda _: f"where: {table['move']['where']}"):
-        return False
-    theirs = [m for m in table["measures"] if not at_first(lambda text: note_at(text, table, m), lambda _: note)]
-    known = simulate.source_measure_defs(repo).get(table["source"], {})
-    if not set(theirs) <= set(known):
-        return False
-    again = "\n".join(f"{note}\nmeasure: {m} is {known[m]}" for m in theirs)
-
-    def extends(text: str) -> tuple[int, str | None] | None:
-        hit = source_block(text, table["source"])
-        return hit if hit and hit[1] else None
-    return not theirs or at_first(extends, lambda _: f"except: {', '.join(theirs)}\n}} extend {{\n{again}")
+            at = note_at(text, table, measure)
+            if at is not None:
+                f.write_text(f"{text[:at]}\n{line_of(table)}\n{text[at:]}")
+                break
+        else:
+            return False
+    return True
 
 
-def view_filters(repo: pathlib.Path) -> dict[str, set[str] | None]:
-    """The views whose own text reads a given, by `source.view`. No rollup answers a call of one: the server does not
-    compile it against the table. For each, its filters that read one, such as `state ~ $STATE`, or None when it reads a
-    given in any other way. A filter of the source is another matter: the server applies it when it reads the table."""
+def words(text: str) -> list[tuple[str, int]]:
+    """The text as its words and signs, each with its place. A quoted text, a comment and an annotation are one word each,
+    as written. So two texts with the same words differ in the space between them only."""
+    out, at = [], 0
+    for m in [*rules._BLOCK_OR_NOT_CODE.finditer(text), None]:
+        end = m.start() if m else len(text)
+        out += [(w.group(0), at + w.start()) for w in re.finditer(r"\w+|[^\w\s]", text[at:end])]
+        if m:
+            out.append((m.group(0).rstrip(), end))
+            at = m.end()
+    return out
+
+
+def goes_to(text: str, start: int, end: int, table: Row) -> set[str]:
+    """The parts of the table that a line at this place asks for. Nothing when it is not before one of them, or would ask for
+    more than the table."""
+    code = in_place(text)
+    for part in parts(table):
+        at = note_at(text, table, part)
+        if at is None:
+            continue
+        if table["kind"] == "rollup":
+            if end <= at and not code[end:at].strip():
+                return {part}
+            if end <= at and re.fullmatch(rf"\s*{ACCESS}measure:\s*", code[end:at]):      # before the block: for each measure in it
+                block = simulate.MEASURE_BLOCK.search(code, end)
+                names = set(re.findall(r"(\w+)`?\s+is\b", block[1]))
+                return names if names <= set(parts(table)) else set()
+        else:
+            name = code.index(":", at) + 1
+            if name <= start and not code[name:start].strip():      # after `view:`, before the name
+                return {part}
+            if end <= at and re.fullmatch(rf"\s*{ACCESS}", code[end:at]):
+                body = simulate.statement_end(code, re.compile(r"\bis\b").search(code, name).end())
+                return set() if re.match(r"\s*,?\s*`?\w+`?\s+is\b", code[body:]) else {part}      # one `view:` may declare several
+    return set()
+
+
+def beside_table(before: dict[str, str], after: dict[str, str], table: Row) -> list[str]:
+    """What differs between two texts of a model's files apart from the lines of this table, each with its file and line.
+    Nothing when the second is the first with exactly those lines added."""
+    out, left = [], set(parts(table))
+    for path in sorted({*before, *after}):
+        if path not in before or path not in after:
+            out.append(f"{path}: the file is {'new' if path in after else 'gone'}")
+            continue
+        was, now = (x[path].replace("\r\n", "\n") for x in (before, after))
+        old, notes, n = [w for w, _ in words(was)], [], 0
+        for word, at in words(now):
+            if n < len(old) and old[n] == word:
+                n += 1
+            elif TABLE_LINE.match(word):
+                notes.append((word, at))
+            else:
+                n = -1
+                break
+        if n != len(old):
+            a, b = ([x.strip() for x in t.split("\n")] for t in (was, now))
+            for op, i, j, k, m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+                if op != "equal":
+                    out += [f"{path}: taken out or changed: {x}" for x in a[i:j] if x]
+                    out += [f"{path}, line {y}: added: {x}" for y, x in enumerate(b[k:m], k + 1) if x and not TABLE_LINE.match(x)]
+            continue
+        for word, at in notes:
+            here, grain = f"{path}, line {now.count(chr(10), 0, at) + 1}: {word}", ROLLUP.fullmatch(word)
+            same = grain and table["kind"] == "rollup" and sorted(g.strip().strip("\"'") for g in grain[1].split(",") if g.strip()) == sorted(table["grain"])
+            got = goes_to(now, at, at + len(word), table)
+            if not same and word != line_of(table):
+                out.append(f"{here}: the picked table's line is {line_of(table)}")
+            elif not got or not got <= left:
+                out.append(f"{here}: this line belongs directly before {', '.join(parts(table)) if table['kind'] == 'rollup' else table.get('view') or table['source']}, once")
+            left -= got
+    return out or [f"no {line_of(table)} before {x or table.get('view') or table['source']}" for x in sorted(left)]
+
+
+def given_views(repo: pathlib.Path) -> dict[str, set[str]]:
+    """The views whose own text reads a given, or that name such a view, by `source.view`, with the givens. No rollup answers a call
+    of one, and its result is never stored. A filter of the source is another matter: the server applies it when it reads the table."""
     bodies: dict[str, dict[str, str]] = {}
     for f in simulate.config.malloy_files(repo):
         raw = f.read_text()
@@ -109,26 +168,13 @@ def view_filters(repo: pathlib.Path) -> dict[str, set[str] | None]:
         up, seen = source, set()
         while up and up not in seen:        # its own views, and those of the sources it extends
             views, up, seen = {**bodies.get(up, {}), **views}, parent.get(up), seen | {up}
-
-        def read(name: str, past: frozenset[str]) -> set[str] | None:
-            body, found = views[name], set()
-            for terms in re.findall(r"\bwhere:\s*([^\n{}]*)", body):
-                for term in [x.strip() for x in terms.split(",")]:
-                    if re.fullmatch(r"\w+\s*[~=]\s*\$\w+", term):
-                        found.add(term)
-                        body = body.replace(term, "", 1)
-            if simulate.READS_GIVEN.search(body):
-                return None
-            for other in set(re.findall(r"\w+", body)) & set(views) - past - {name}:
-                more = read(other, past | {name})
-                if more is None:
-                    return None
-                found |= more
-            return found
         for name in views:
-            got = read(name, frozenset())
-            if got is None or got:
-                out[f"{source}.{name}"] = got
+            past, todo = set(), {name}
+            while todo:
+                past |= todo
+                todo = {w for v in todo for w in re.findall(r"\w+", views[v]) if w in views} - past
+            if found := {g for v in past for g in re.findall(r"\$\w+", views[v])}:
+                out[f"{source}.{name}"] = found
     return out
 
 
@@ -138,38 +184,11 @@ def called(query: str) -> str | None:
     return f"{hit[1]}.{hit[2]}" if hit else None
 
 
-def with_filter(table: Row, queries: dict[str, str], filters: dict[str, set[str] | None], own: set[str]) -> tuple[Row, dict[str, str]]:
-    """A rollup in the form that answers these queries (id -> text), and those that no form answers, with the reason. When
-    each view that filters by a given has the same filter, on fields of the grain, that filter can move from the views to
-    the source. `own` names the views that are written on their source, and not on one it extends."""
-    stuck = {q: called(text) for q, text in queries.items() if called(text) in filters}
-    if not stuck:
-        return table, {}
-    views = sorted(set(stuck.values()))
-    terms = {frozenset(filters[v] or ()) for v in views}
-    where = sorted(next(iter(terms)))
-    if len(terms) == 1 and where and set(views) <= own and {re.match(r"\w+", w)[0] for w in where} <= set(table["grain"]):
-        return {**table, "move": {"where": ", ".join(where), "views": [v.split(".")[1] for v in views]}}, {}
-    return table, {q: f"a rollup does not answer the view {v}, because the view itself reads a given" for q, v in stuck.items()}
-
-
-def changes_with(repo: pathlib.Path, table: Row) -> list[str]:
-    """What has to change in the model beside the table's own line, in plain words."""
-    if table["kind"] != "rollup":
-        return []
-    source, out = table["source"], []
-    texts = {f.relative_to(repo).as_posix(): f.read_text() for f in simulate.config.malloy_files(repo)}
-    where = next(((name, hit[1]) for name, text in texts.items() for hit in [source_block(text, source)] if hit), ("the model", None))
-    theirs = [m for m in table["measures"] if all(note_at(text, table, m) is None for text in texts.values())]
-    if theirs:
-        out.append(f"{source} has {', '.join(theirs)} from {where[1]}, and a rollup answers only the source it is written on. So in {where[0]}, take "
-                   f"{'them' if len(theirs) > 1 else 'it'} out of {source} with `except:`, open a second `extend` block, and declare "
-                   f"{'them' if len(theirs) > 1 else 'it'} there again, the same, with the rollup")
-    if table.get("move"):
-        out.append(f"{', '.join(table['move']['views'])} on {source} {'filter' if len(table['move']['views']) > 1 else 'filters'} by `{table['move']['where']}` in the view, and a rollup does not answer such a "
-                   f"view. So in {where[0]}, move that filter from there to {source} itself, as `where: {table['move']['where']}`. From then on it "
-                   f"applies to every query on {source}")
-    return out
+def not_declared(repo: pathlib.Path, table: Row) -> list[str]:
+    """The measures of a rollup that its source has from another one. A rollup answers only the source it is written on, so
+    this one cannot be written without a change to the model."""
+    texts = [f.read_text() for f in simulate.config.malloy_files(repo)]
+    return [m for m in table["measures"] if all(note_at(text, table, m) is None for text in texts)]
 
 
 def plan(at: Row, repo: pathlib.Path, tables: Rows = ()) -> tuple[Rows, list[str], str]:
@@ -265,20 +284,22 @@ def answers(table: Row, shape: Row, unique: Any = lambda join, on: False) -> str
 
 def would_build(at: Row, repo: pathlib.Path, tables: Rows) -> tuple[Rows, str, dict[int, str]]:
     """For each table, the table the server would build for it, or None; what could not be checked; and by its place, why a
-    table is None. The rollups are asked about together, and any other table alone, since it changes what is built over it."""
+    table is None. The rollups are asked about together, and one that is missing then again alone. Any other table is asked
+    about alone, since it changes what is built over it."""
     rollups = [t for t in tables if t["kind"] == "rollup"]
     together, _, said = plan(at, repo, rollups) if rollups else ([], [], "")
     if any(t["source"] == "(package)" for t in together):       # one of them fails the whole package
         together = [b for t in rollups for b in plan(at, repo, [t])[0]]
     out, why = [], {}
     for n, t in enumerate(tables):
-        got, warned = (together, None) if t["kind"] == "rollup" else plan(at, repo, [t])[:2]
-        out.append(next((b for b in got if is_table(b, t)), None))
-        if out[-1] is None:
-            got, warned = plan(at, repo, [t])[:2] if warned is None else (got, warned)
-            if any(b["kind"] == "unwritten" for b in got):
-                why[n] = "not checked, because this script could not write it into a copy of the model"
-            else:
-                why[n] = "; ".join([str(b.get("verdict_message")) for b in got if b["source"] in ("(package)", t["source"]) and b.get("verdict") in
-                                    ("refused", "load_fails")] or [w for w in warned if f'"{t["source"]}"' in w]) or "the server gave no reason"
+        found = next((b for b in together if is_table(b, t)), None) if t["kind"] == "rollup" else None
+        if found is None:       # asked about alone: beside others the server may refuse what it builds by itself
+            got, warned, _ = plan(at, repo, [t])
+            found = next((b for b in got if is_table(b, t)), None)
+        out.append(found)
+        if found is None and any(b["kind"] == "unwritten" for b in got):
+            why[n] = "not checked, because this script could not write it into a copy of the model"
+        elif found is None:
+            why[n] = "; ".join([str(b.get("verdict_message")) for b in got if b["source"] in ("(package)", t["source"]) and b.get("verdict") in
+                                ("refused", "load_fails")] or [w for w in warned if f'"{t["source"]}"' in w]) or "the server gave no reason"
     return out, said, why

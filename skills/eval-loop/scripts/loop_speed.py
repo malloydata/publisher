@@ -48,7 +48,6 @@ import urllib.parse
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
-import access_gates
 import loop
 import loop_tables
 import publisher_client
@@ -65,7 +64,7 @@ COUNT_S = 180       # a count of a table's rows that takes longer leaves its siz
 RETRY_S = 2
 SAVE_S = 20         # timed calls are saved when a query is done, and before that once its calls have taken this long
 TOO_BIG = "QUERY_RESOURCES_EXHAUSTED"     # an HTTP 503 about this query, and not about the server
-SPEC = ("kind", "form", "name", "view", "source", "grain", "measures", "filters", "move", "changes")     # what a candidate keeps of its table
+SPEC = ("kind", "form", "name", "view", "source", "grain", "measures", "filters")     # what a candidate keeps of its table
 KINDS = ("improve_latency", "measure_latency")
 NOT_LOCAL = "the draft's server is not on this machine, so whether it would build the table was not checked"
 
@@ -123,6 +122,15 @@ class Place:
 
     def model(self) -> str:
         return self.status()["sourceContentSha"]
+
+    def model_files(self, version: str | None) -> dict[str, str]:
+        """The text of each .malloy file of one published version that the server shows. It keeps back a file the package hides."""
+        at, out = urllib.parse.urlencode({"versionId": version} if version else {}), {}
+        with contextlib.suppress(publisher_client.CannotAsk):
+            for path in [m["path"] for m in self.served.get(f"/models?{at}") if m["path"].endswith(".malloy")]:
+                with contextlib.suppress(publisher_client.CannotAsk):
+                    out[path] = self.served.get(f"/models/{urllib.parse.quote(path)}?include=content&{at}").get("sourceText")
+        return {p: text for p, text in out.items() if text is not None}
 
     def send(self, *a: Any, **k: Any) -> Row:
         """One query. A call the server failed on (HTTP 500, 502, 503, or no answer) is sent once more."""
@@ -676,20 +684,27 @@ def propose(s: State) -> str:
     if s.place.model() != r["base_model_version"]:      # the replies kept so far are the old model's
         return end(s, changed, "failed")
     sim = simulated(s, times)
-    filters, own = loop_tables.view_filters(s.host.repo), set(simulate.model_definitions(s.host.repo)["views"])
-    unanswered: set[str] = set()
+    given, needs = loop_tables.given_views(s.host.repo), {}     # needs: the queries by what keeps them from a rollup
     for o in sim["options"]:
         if len(o.get("tables") or []) != 1 or not o["feasible"] or o["changes_shape"]:
             continue
         served = {p["qid"]: p for p in sim["predictions"] if p["option"] == o["option"] and p["covered"] and not p["cannot_tell"]}
         [t] = o["tables"]
         if served and t["kind"] == "rollup":
-            t, never = loop_tables.with_filter(t, {q: s.queries[q]["query_text"] for q in served}, filters, own)
-            unanswered.update(never.values())
-            served = {q: p for q, p in served.items() if q not in never}
+            theirs = loop_tables.not_declared(s.host.repo, t)
+            for q, p in [*served.items()]:
+                view = loop_tables.called(s.queries[q]["query_text"])
+                if not theirs and view not in given:
+                    continue
+                del served[q]
+                if speed_rules.speed(middle(times[q], "ms") or least[q], p["predicted_ms"]) == "faster":
+                    for kind, name, what in (("view", view, given.get(view)), ("source", t["source"], theirs)):
+                        if what:
+                            ids, all_of = needs.setdefault((kind, name), (set(), set()))
+                            ids.add(q)
+                            all_of.update(what)
         if served:
-            changes = loop_tables.changes_with(s.host.repo, t)
-            planned.append(({**o, "tables": [{**t, "changes": changes} if changes else t]}, served))
+            planned.append((o, served))
     said, refused, built, why_none = NOT_LOCAL, [], [o["tables"][0] for o, _ in planned], {}
     if planned and simulate.local_server(s.host.settings["publisher"]):
         built, said, why_none = loop_tables.would_build(s.host.settings, s.host.repo, built)
@@ -712,12 +727,14 @@ def propose(s: State) -> str:
         return end(s, changed, "failed")
     found.sort(key=lambda x: x[:3])
     refused.sort()
+    helped = {x["query_id"] for f in found for x in f[4] if helps(x, least)}
+    waits = [model_said(kind, name, ids - helped, what) for (kind, name), (ids, what) in sorted(needs.items()) if ids - helped]
     if all(x[0] == 2 for x in found):
         why = sorted({p["why_not"] for p in sim["predictions"] if p["why_not"] and p["option"] != "baseline"}) + sim["result_skips"]
         return end(s, f"nothing to do: no table is predicted to make any of these {len(times)} queries clearly faster. "
                    + (f"Would answer some, and not clearly faster: {'; '.join(x[2] for x in found)}. " if found else "")
                    + (f"Left out, because the server would not build them, or could not be asked: {'; '.join(refused[:5])}. " if refused else "")
-                   + "; ".join([*sorted(unanswered)[:3], *why[:3]]))
+                   + "; ".join([*waits, *why[:3]]))
     offers, rows = [], []
     for n, (_, _, title, o, changes, may) in enumerate(found[:OPTIONS], 1):
         key, [t] = {"run_id": r["run_id"], "candidate_n": n}, o["tables"]
@@ -728,17 +745,26 @@ def propose(s: State) -> str:
                        "build_bytes": o["build_bytes"], "refreshes_per_day": o["refreshes_per_day"]})
         rows += [{**key, **c} for c in changes]
     out = ([f"Not listed, because the server would not build them, or could not be asked: {'; '.join(refused)}."] if refused else []) \
-        + ([f"Not answered by any table: {'; '.join(sorted(unanswered))}."] if unanswered else []) + ([f"Tell them: {said}."] if said else [])
+        + ([f"For the person to know, and nothing to pick: {'; '.join(waits)}."] if waits else []) + ([f"Tell them: {said}."] if said else [])
     if r["kind"] == "measure_latency":
         s.host.load_all({"query_change": rows, "candidate": offers})
         best, why = best_table(s, offers, rows, least)
-        told = end(s, f"{len(offers)} tables are proposed, and nothing was built. {why}")
+        told = end(s, f"{len(offers)} tables are proposed, and nothing was built. {why}" + "".join(f". {x}" for x in waits))
         return "\n".join([told, "", *option_said(State(s.host), best), *out])
     s.host.load_all({"query_change": rows, "candidate": offers,
                      "run": [ended(r, "waiting_for_person", f"a person picks one of {len(offers)} tables, or none")]})
     left = [x[2] for x in found[OPTIONS:]]
     return (ask_pick(State(s.host)) + (f"\nNot listed, for room: {'; '.join(left)}." if left else "")
             + "".join(f"\n{x}" for x in out))
+
+
+def model_said(kind: str, name: str, ids: set[str], what: set[str]) -> str:
+    """Queries that only a change to the model could help. This loop writes no such change, so it promises no time."""
+    ids, what = f"({', '.join(sorted(ids))})", sorted(what)
+    if kind == "view":
+        return f"{name.split('.')[1]} {ids} cannot use a stored table made for it while {', '.join(what)} is read inside the view"
+    return (f"queries on {name} {ids} cannot use a rollup while {', '.join(what)} {'are' if len(what) > 1 else 'is'} not declared on {name} itself: "
+            f"a rollup answers only the source it is written on")
 
 
 def best_table(s: State, offers: Rows, rows: Rows, least: dict[str, float]) -> tuple[Row, str]:
@@ -855,7 +881,6 @@ def not_helped(s: State) -> list[str]:
 def option_said(s: State, c: Row) -> list[str]:
     out = [f"{c['candidate_n']}. Store {c['title']}", f"   size {bytes_said(c['stored_bytes'])}; one build reads {bytes_said(c['build_bytes'])}; "
            f"built {c['refreshes_per_day'] or 0:g} time(s) a day"]
-    out += [f"   needs a change to the model with it: {x}" for x in json.loads(c["table_spec"]).get("changes") or []]
     least = limits(s.before(c))
     served = [r for r in s.changes(c).values() if r["predicted_ms"] is not None or r["move"] == "faster" or r["candidate_ms"] is not None and r["query_id"] in least]
     if not any(helps(r, least) for r in served):
@@ -891,12 +916,17 @@ ANOTHER = ("If this table cannot be written so that the server builds it, take w
            'another pick. Hand it in like the first one: "pick": 3 takes table 3 in its place, and "pick": 0 takes none.')
 
 
+def where_said(t: Row) -> str:
+    if t["kind"] == "rollup":
+        return f"{'each of the measures' if len(t['measures']) > 1 else 'the measure'} {', '.join(t['measures'])} of the source {t['source']}"
+    return f"the {t['form']} {t['view']}" if t["kind"] == "answer" else f"the source {t['source']}"
+
+
 def ask_draft(s: State) -> str:
-    changes = json.loads(s.picked["table_spec"]).get("changes") or []
     return "\n".join([
         f"DRAFT. A person picked: store {s.picked['title']}.", f"Write that into the model in {s.host.settings['repo']}, and nothing else: "
-        "`#(materialize)` on a source or view, `#(rollup) grain=[...]` on a measure. The malloy-materialization skill says how. Do not "
-        "build or publish it.", *([f"With it, and part of the same draft: {x}." for x in changes]), "Save, then submit a file holding", json.dumps({"draft": "one line: what you wrote, and where"}), ANOTHER])
+        f"the line `{loop_tables.line_of(json.loads(s.picked['table_spec']))}` before {where_said(json.loads(s.picked['table_spec']))}. The malloy-materialization skill says how. Do not "
+        "build or publish it.", "Save, then submit a file holding", json.dumps({"draft": "one line: what you wrote, and where"}), ANOTHER])
 
 
 def ask_publish(s: State) -> str:
@@ -980,8 +1010,21 @@ def check_draft(s: State) -> str:
     return said
 
 
+def beside_table(s: State, changed: list[tuple[str, str | None, str | None]]) -> tuple[list[str], str]:
+    """What the draft holds beside the picked table's lines, and what could not be checked, or "". Each .malloy file is compared with
+    the published one, and with the last commit when the server gives no text for it. Any other changed file is one too many."""
+    has = {f.relative_to(s.host.repo).as_posix(): f.read_text() for f in simulate.config.malloy_files(s.host.repo)}
+    committed = {**has, **{p: a for p, a, _ in changed if p.endswith(".malloy")}}
+    published = s.place.model_files(s.run["served_version"])
+    unread = sorted({*has} - {*published})
+    was = {p: a for p, a in {**committed, **published}.items() if a is not None}
+    return ([f"{p}: this file changed" for p, _, _ in changed if not p.endswith(".malloy")] + loop_tables.beside_table(was, has, json.loads(s.picked["table_spec"])),
+            f"the published text of {', '.join(unread)} could not be read from the server, so that was compared with the last commit" if unread else "")
+
+
 def take_draft(s: State, what: str) -> str:
-    """The table as the agent wrote it: it compiles, changes no access gate, and the server would build it."""
+    """The table as the agent wrote it: it is the published model with that table's lines and nothing else, it compiles, and the
+    server would build it."""
     c, at = s.picked, s.host.settings
     try:
         changed = [x for x in s.host.changed([]) if x[0].endswith((".malloy", "publisher.json"))]
@@ -989,15 +1032,11 @@ def take_draft(s: State, what: str) -> str:
         if not drafted(s):
             raise Stop(f"no #(materialize) or #(rollup) was added in {at['repo']} since the last commit. Write the table, save it, "
                        f"then submit. Do not commit it first")
-        gate = access_gates.refusal(access_gates.last_commit(s.host.repo), access_gates.model_files(s.host.repo))
-        if gate:
-            raise Stop(gate)
-        move = json.loads(c["table_spec"]).get("move")
-        left = [v for v in (move or {}).get("views", []) if f"{c['table_source']}.{v}" in loop_tables.view_filters(s.host.repo)]
-        if left:
-            raise Stop(f"{', '.join(left)} on {c['table_source']}: the view itself still filters by a given, so the table would not answer it. Move "
-                       f"`{move['where']}` from the view to {c['table_source']}")
-        unchecked = check_draft(s)
+        other, unread = beside_table(s, changed)
+        if other:
+            raise Stop(f"the draft holds more or less than the picked table. It may differ from the published model by the line "
+                       f"`{loop_tables.line_of(json.loads(c['table_spec']))}` only, before {where_said(json.loads(c['table_spec']))}:\n  " + "\n  ".join(other[:10]))
+        unchecked = ". ".join(x for x in (unread, check_draft(s)) if x)
     except Stop as e:
         save_run(s, "waiting_for_person", f"the draft of table {c['candidate_n']} was not taken: {e}")
         raise Stop(f"{e}\n{ANOTHER}") from e

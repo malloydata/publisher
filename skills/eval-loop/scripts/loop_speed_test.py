@@ -171,33 +171,57 @@ source: child is base extend { dimension: x is 1 }
         self.assertEqual(self.write(kind="materialized", source="child"), (True, self.MODEL.replace("source: child", "\n#(materialize)\nsource: child")))
         self.assertFalse(self.write(kind="rollup", source="child", measures=["none"])[0])
 
-    def test_a_rollup_on_a_measure_from_another_source_is_written_as_the_server_builds_it(self):
-        """A rollup answers only the source it is written on. The server built this form, and it answered."""
-        done, text = self.write(kind="rollup", source="child", measures=["n"], grain=["g"], move={"where": "x = $X", "views": ["v"]})
-        self.assertTrue(done)
-        self.assertEqual(" ".join(text[text.index("source: child"):].split()), 'source: child is base extend { except: n } extend { #(rollup) grain=["g"] '
-                         'measure: n is count() where: x = $X dimension: x is 1 }')
-
-    def test_a_view_that_filters_by_a_given_is_answered_only_when_the_filter_moves_to_its_source(self):
-        model = """source: base is d.table('x') extend { view: v is { aggregate: n } }
-source: child is base extend {
-  view: a is v + { where: st ~ $ST }
-  view: b is { group_by: g; where: st ~ $ST
-    aggregate: n }
-  view: c is { aggregate: m is n { where: st ~ $ST or g = 1 } }
+    def test_a_draft_is_the_published_model_with_the_picked_table_s_lines_and_nothing_else(self):
+        was = """source: s is d.table('x') extend {
+  where: st = 'NY'   -- one state
+  measure:
+    #(doc) How many.
+    #(classification) public
+    n is count(), m is sum(a)
+  view: v is { aggregate: n }  view: w is { aggregate: m }
 }
 """
-        tables = loop_speed.loop_tables
-        with tempfile.TemporaryDirectory() as tmp:
-            (pathlib.Path(tmp) / "m.malloy").write_text(model)
-            filters = tables.view_filters(pathlib.Path(tmp))
-        self.assertEqual(filters, {"child.a": {"st ~ $ST"}, "child.b": {"st ~ $ST"}, "child.c": None})
-        own, wide = set(filters), {**PICK, "source": "child", "grain": ["g", "st"]}
-        got, never = tables.with_filter(wide, {"1": "run: child -> a", "2": "run: child -> b", "3": "run: child -> v"}, filters, own)
-        self.assertEqual((got["move"], never), ({"where": "st ~ $ST", "views": ["a", "b"]}, {}))
-        for table, query in ((wide, "run: child -> c"), ({**wide, "grain": ["g"]}, "run: child -> a")):
-            got, never = tables.with_filter(table, {"1": query, "2": "run: child -> v"}, filters, own)
-            self.assertEqual((got, list(never)), (table, ["1"]))
+        note = '#(rollup) grain=["g", "h"]\n'
+        two, view = {**PICK, "grain": ["g", "h"], "measures": ["n", "m"]}, {"kind": "answer", "form": "view", "source": "s", "view": "v"}
+        one = {**two, "measures": ["n"]}
+
+        def beside(now, table=one, before=was):
+            return loop_speed.loop_tables.beside_table({"m.malloy": before}, {"m.malloy": now}, table)
+        ok = was.replace("    #(doc)", f"    {note}    #(doc)")
+        self.assertEqual(beside(ok), [])
+        self.assertEqual(beside(ok.replace('"g", "h"', "h,g").replace("\n", "\r\n")), [])
+        self.assertEqual(beside(ok.replace(", m is", f",\n{note} m is"), two), [])
+        self.assertEqual(beside(was.replace("measure:", f"{note}  measure:"), two), [])
+        self.assertEqual(beside(was.replace("view: v", "\n#(materialize)\n view: v"), view), [])
+        for now, table, said in (
+                (ok.replace("  where: st = 'NY'", "  "), one, "where: st = 'NY'"),
+                (ok.replace("sum(a)", "sum(b)"), one, "line 7: added: n is count(), m is sum(b)"),
+                (ok.replace("    #(doc) How many.\n", ""), one, "taken out or changed: #(doc) How many."),
+                (ok.replace("    #(classification) public\n", ""), one, "#(classification) public"),
+                (ok.replace("st = 'NY'", "st = 'NY '"), one, "'NY '"),
+                (ok + "// more\n", one, "// more"),
+                (was, one, "no #(rollup)"), (ok, two, "before m"),
+                (ok.replace('"g", ', ""), one, "the picked table's line is"),
+                (ok.replace('"h"]', '"h"] name="t"'), one, "the picked table's line is"),
+                (was.replace("measure:", f"{note}  measure:"), one, "belongs directly before n"),
+                (ok.replace("view: v", "\n#(materialize)\n view: v"), one, "line 9: #(materialize)"),
+                (was.replace("view: w", "\n#(materialize)\n view: w"), view, "belongs directly before v"),
+                (was.replace("view: v", "\n#(materialize)\n view: v").replace("}  view: w", "}  w"), view, "view: w")):
+            self.assertIn(said, "\n".join(beside(now, table)), now)
+        both = was.replace("}  view: w", "}  w")        # one `view:` that declares two
+        self.assertIn("belongs", beside(both.replace("view: v", "\n#(materialize)\n view: v"), view, both)[0])
+        self.assertEqual(beside(both.replace("view: v", "view:\n#(materialize)\n v"), view, both), [])
+        # A line the model already had, taken from one measure and put before another.
+        self.assertTrue(beside(was.replace("    #(doc)", f"    {note}    #(doc)"), one, was.replace("m is sum", f"\n{note} m is sum")))
+
+    def test_a_rollup_refused_beside_others_and_built_alone_is_offered(self):
+        other = {**PICK, "grain": ["h"]}
+
+        def plan(at, repo, tables):
+            return [{**t, "verdict": "serves"} for t in tables if len(tables) == 1 or t is other], [], ""
+        with mock.patch.object(loop_speed.loop_tables, "plan", plan):
+            built, _, why = loop_speed.loop_tables.would_build({}, pathlib.Path("."), [PICK, other])
+        self.assertEqual(([b["grain"] for b in built], why), ([["g"], ["h"]], {}))
 
     def test_the_server_says_which_field_a_measure_needs(self):
         said = ['#(rollup) on measure "cost" of source "s" is not built, so the measure is served live: it aggregates through join `p`, whose key `pid` '
@@ -239,6 +263,7 @@ class Steps(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.host, self.asked, self.sent = Host(pathlib.Path(tmp.name)), set(), []
+        (self.host.repo / "m.malloy").write_text("source: s is t extend { measure: n is count() }\n")
         self.model, self.built, self.options, self.answer = "m1", True, [], {}
         test = self
 
@@ -373,6 +398,48 @@ class Steps(unittest.TestCase):
         for wrong in ({"source": "t"}, {"kind": "materialized"}, {"grain": ["g", "h"]}, {"measures": []}):
             with plan(**wrong), self.assertRaisesRegex(loop.Stop, "a person picked"):
                 loop_speed.check_draft(s)
+
+    def test_submit_refuses_a_draft_that_changes_anything_else_in_the_published_model(self):
+        self.picked()
+        s, line = loop_speed.State(self.host), '#(rollup) grain=["g"]\n'
+        now = f"source: s is t extend {{ measure: {{}}\n{line} n is count() }}\n".replace("{} ", "").replace("{}", "")
+        model = now.replace(line, "")
+        (self.host.repo / "m.malloy").write_text(now)
+        changed = [("m.malloy", model, now)]
+        with mock.patch.object(loop_speed.Place, "model_files", lambda *a: {"m.malloy": model}):
+            self.assertEqual(loop_speed.beside_table(s, changed), ([], ""))
+            self.assertEqual(loop_speed.beside_table(s, [*changed, ("publisher.json", "{}", "{ }")])[0], ["publisher.json: this file changed"])
+        with mock.patch.object(loop_speed.Place, "model_files", lambda *a: {"m.malloy": model.replace("count()", "count(a)")}):   # committed, not published
+            self.host.edits = changed
+            with self.assertRaisesRegex(loop.Stop, r"(?s)more or less than the picked table.*taken out or changed: n is count\(a\)"):
+                self.submit(draft="x")
+        with mock.patch.object(loop_speed.Place, "model_files", lambda *a: {}):         # the server shows none of its files
+            self.assertEqual(loop_speed.beside_table(s, changed)[0], [])
+            self.assertIn("published text of m.malloy could not be read from the server, so that was compared with the last commit", loop_speed.beside_table(s, changed)[1])
+            self.assertIn("m.malloy: the file is new", loop_speed.beside_table(s, [("m.malloy", None, now)])[0])
+
+    def test_a_query_that_only_a_change_to_the_model_helps_is_said_and_never_offered(self):
+        model = """source: base is d.table('x') extend { measure: n is count() view: v is { aggregate: n } }
+source: s is base extend {
+  view: a is v + { where: st ~ $ST }
+  view: b is { aggregate: n }
+}
+"""
+        (self.host.repo / "m.malloy").write_text(model)
+        self.assertEqual(loop_speed.loop_tables.given_views(self.host.repo), {"s.a": {"$ST"}})
+        for text, said, offered in ((model, "queries on s (1, 2) cannot use a rollup while n is not declared on s itself", 0),
+                                    (model.replace("extend {\n", "extend {\n measure: n is count()\n"), "a (1) cannot use a stored table made for it while $ST is read inside the view", 1)):
+            self.setUp()
+            (self.host.repo / "m.malloy").write_text(text)
+            self.offer()
+            loop_speed.cmd_next(self.host, "measure_latency")
+            shown = self.next(2)
+            ids = {q["query_text"]: q["query_id"] for q in self.host.rows("query")}
+            said = said.replace("(1, 2)", f"({', '.join(sorted(ids.values()))})").replace("(1)", f"({ids['run: s -> a']})")
+            self.assertIn(said, shown)
+            self.assertIn(said, self.run_row()["stop_reason"])
+            self.assertEqual(len(self.host.rows("candidate")), offered)
+            self.assertNotIn(ids["run: s -> a"], {r["query_id"] for r in self.host.rows("query_change") if r["predicted_ms"] is not None})
 
     def test_a_draft_is_checked_without_the_extracts_its_server_has_no_place_for(self):
         def planned(got, folder):
