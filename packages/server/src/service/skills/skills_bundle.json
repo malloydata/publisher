@@ -1022,16 +1022,16 @@
                "size": 8264
             },
             "templates/results-package/public/app.js": {
-               "digest": "sha256:3536394631cea1dd094c780b9594987826e2f15665108c814c6866a8e26513ba",
-               "size": 55609
+               "digest": "sha256:c00e7f4db7b4c0a06d975cd059ee6792c50ba81a1124b69a9d9f210928e7c128",
+               "size": 55973
             },
             "templates/results-package/public/index.html": {
                "digest": "sha256:b958438f628c3a1d021df09e79c0fa78ac0980a54c2a8c1f9fbafb78f14da3b2",
                "size": 1099
             },
             "templates/results-package/public/lib.js": {
-               "digest": "sha256:8fd7a1426285d3633a6f61668d3a38b151b304bf200581f61c7581f68dc75625",
-               "size": 6000
+               "digest": "sha256:cefcdc6e58fb0aee674e97bb37c9ba1e73ceb56e45628e6b1c9186f0a084f0bd",
+               "size": 6607
             },
             "templates/results-package/publisher.json": {
                "digest": "sha256:42966f0748bcd97e5935d9d11a0297d5c1946678a92c2e328796c1b7dfa310cc",

@@ -86,6 +86,14 @@ export function long(value, draw = code, max = 700) {
 export const picker = (label, options, current) => h('label', { cls: 'pick' }, label, h('select', { onchange: (e) => { location.hash = e.target.value } },
   options.map(([href, name]) => h('option', { value: href, selected: href === current }, name))))
 
+// ---- queries, as the speed pages sort and group them
+
+/** The ones that failed first, so a short list never hides one, then the slowest. */
+export const worstFirst = (rows, failed, time) => [...rows].sort((a, b) => failed(b) - failed(a) || time(b) - time(a) || (a.query_id < b.query_id ? -1 : 1))
+
+/** What is known of a measured query: 'changed' (its time or its answer), 'same' (both seen to be the same), or else 'unknown'. */
+export const compares = (r) => (['faster', 'slower'].includes(r.move) || r.same_rows === false ? 'changed' : r.move === 'same' && r.same_rows === true ? 'same' : 'unknown')
+
 // ---- values
 
 export const count = (n) => Number(n).toLocaleString('en-US')

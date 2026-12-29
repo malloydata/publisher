@@ -9,8 +9,8 @@
 //   #/change/<run>/<n>               one change: what it changed, gained and lost, and why it was kept or dropped
 //   #/latency                        each query's time, data read and cost: before, predicted, measured
 // ?target=<package> in the address chooses the package; with none, the one with the newest run.
-import { ask, bytes, code, count, day, facts, failed, h, json, lit, long, ms, numbers, picker, percent, plural, section, share, sum,
-  table, tag, text, usd, when } from './lib.js'
+import { ask, bytes, code, compares, count, day, facts, failed, h, json, lit, long, ms, numbers, picker, percent, plural, section, share, sum,
+  table, tag, text, usd, when, worstFirst } from './lib.js'
 
 // ---- the queries
 
@@ -265,7 +265,7 @@ async function run(page, { target, runs }, id) {
       ['Answered by', r.answerer], ['Judged by', r.judge], ['Search', r.search_mode], ['Server', r.server_version], ['Published version timed', r.served_version], ['Loop', version(r.loop_version)],
       ['Price', r.loop !== 'latency' ? null : r.usd_per_tib != null ? `${usd(r.usd_per_tib)} per TiB read` : r.usd_per_compute_hour != null ? `${usd(r.usd_per_compute_hour)} an hour of running` : 'not known']]))
   if (r.loop === 'latency') {
-    page.append(section('Queries', ['The average of the timed runs, slowest first. Failed ones are left out and counted. ', costNote(r)], () => ask(timingsOf(`run_id = ${lit(r.run_id)}`)), (rows) => { say(rows); return [timings(rows, r), notTimed(r, rows)] }))
+    page.append(section('Queries', ['Queries that failed come first, then the slowest. A time is the average of the runs that worked. ', costNote(r)], () => ask(timingsOf(`run_id = ${lit(r.run_id)}`)), (rows) => { say(rows); return [timings(rows, r), notTimed(r, rows)] }))
   } else {
     const searched = () => ask(SEARCHES).then((rows) => rows.filter((x) => x.run_id === r.run_id))
     // Each model with its score, and under it its questions: one query for the two tables.
@@ -314,15 +314,15 @@ function answeredBy(q) {
 const queryLine = (q, ...more) => h('details', { cls: 'query' }, h('summary', {}, h('code', {}, queryName(q).replace(/\s+/g, ' '))),
   code(q.query_text || q.query_id), [q.runs_per_day != null && `${plural(q.runs_per_day, 'run')} a day`, ...more].filter(Boolean).map((x) => h('p', { cls: 'small muted' }, x)))
 const TOP = 10
-const slowestFirst = (rows, time) => [...rows].sort((a, b) => (time(b) ?? 0) - (time(a) ?? 0) || cmp(a.query_id, b.query_id))
 
-/** Each query a run timed, slowest first: ten, and the rest behind a line. The run after a publish times both versions, so
+/** Each query a run timed, failed ones first and then the slowest: ten, and the rest behind a line. The run after a publish times both versions, so
  *  a query has a time before and a time now, with the new table: the version that run started from is the one now. */
 function timings(rows, r) {
   if (!rows.length) return none('No query has been timed yet.')
   const both = new Set(rows.map((x) => x.model_version)).size > 1, byId = new Map()
   for (const x of rows) byId.set(x.query_id, { ...byId.get(x.query_id), query_id: x.query_id, [both && x.model_version !== r.base_model_version ? 'was' : 'now']: x })
-  const list = slowestFirst([...byId.values()], (q) => Math.max(q.was?.avg_ms ?? 0, q.now?.avg_ms ?? 0))
+  const slower = (q) => Math.max(q.was?.avg_ms ?? 0, q.now?.avg_ms ?? 0)
+  const list = worstFirst([...byId.values()], (q) => [q.was, q.now].some((x) => x?.failed_count > 0), slower)
   const time = (x) => (x ? ms(x.avg_ms) ?? tag('failed', 'bad') : 'not timed'), of = (q) => q.now ?? q.was, known = (f) => rows.some((x) => f(x) != null)
   const cost = (x) => x.avg_est_usd ?? x.avg_est_compute_usd, failures = (q) => [q.was, q.now].filter((x) => x?.failed_count).map((x) => `${x.failed_count} of ${x.timing_count}`).join(', ')
   const cols = [{ h: 'Query', get: (q) => queryLine(of(q), ['Answered by ', answeredBy(of(q)) || 'nothing: it failed'], both && q.was && q.now && known((x) => x.avg_bytes) && `Data read: ${bytes(q.was.avg_bytes) ?? 'not known'} before, ${bytes(q.now.avg_bytes) ?? 'not known'} now`) },
@@ -331,7 +331,7 @@ function timings(rows, r) {
     known((x) => x.avg_bytes) && { h: 'Data read', n: true, get: (q) => bytes(of(q).avg_bytes) ?? 'not known' },
     known(cost) && { h: 'Est. cost a run', n: true, get: (q) => usd(cost(of(q))) },
     rows.some((x) => x.failed_count) && { h: 'Failed', n: true, get: (q) => failures(q) || 'none' }].filter(Boolean)
-  return [table(cols, list.slice(0, TOP)), list.length > TOP && h('details', {}, h('summary', {}, `The other ${plural(list.length - TOP, 'query', 'queries')}, each ${ms(Math.max(of(list[TOP]).avg_ms ?? 0, list[TOP].was?.avg_ms ?? 0))} or less`), table(cols, list.slice(TOP)))]
+  return [table(cols, list.slice(0, TOP)), list.length > TOP && h('details', {}, h('summary', {}, `The other ${plural(list.length - TOP, 'query', 'queries')}, ${failures(list[TOP]) ? 'some of them failed' : `each ${ms(slower(list[TOP]))} or less`}`), table(cols, list.slice(TOP)))]
 }
 
 // ---- Question
@@ -522,12 +522,13 @@ function compared(rows) {
   const read = change('Data read', bytes, (r) => r.base_bytes, (r) => r[`${side}_bytes`]), costs = change('Estimated cost of a run', usd, cost('base'), cost(side))
   const list = (some) => table([{ h: 'Query', get: (r) => queryLine(r, read(r), costs(r)) },
     { h: measured ? 'Before' : 'Now', n: true, get: (r) => ms(r.base_ms) ?? 'not timed' }, { h: 'Predicted', n: true, get: (r) => ms(r.predicted_ms) ?? 'no change' }, measured && { h: 'Measured', n: true, get: (r) => ms(r.candidate_ms) ?? 'not timed' },
-    measured && { h: 'Result', get: (r) => [word(r.move, MOVE), r.same_rows === false && h('span', { cls: 'small bad' }, ' its answer changed')] }].filter(Boolean), slowestFirst(some, (r) => r.base_ms))
-  const first = rows.filter((r) => (measured ? ['faster', 'slower'].includes(r.move) || r.same_rows === false : r.predicted_ms != null)), rest = rows.filter((r) => !first.includes(r))
-  const closed = (some, words) => some.length > 0 && h('details', {}, h('summary', {}, `${plural(some.length, 'query', 'queries')} ${words(some.length === 1)}`), some.length > TOP && h('p', { cls: 'small muted' }, `The slowest ${TOP} of them.`), list(slowestFirst(some, (r) => r.base_ms).slice(0, TOP)))
-  return [first.length ? list(first) : none(measured ? 'No query got faster or slower.' : 'It is not predicted to serve any of these queries.'),
-    closed(rest.filter((r) => !measured || r.move === 'same'), (one) => (measured ? 'did not change' : one ? 'is not predicted to change' : 'are not predicted to change')),
-    closed(rest.filter((r) => measured && r.move !== 'same'), (one) => `could not be compared: ${one ? 'it' : 'each'} failed, was not timed, or its times varied too much`)]
+    measured && { h: 'Result', get: (r) => [word(r.move, r.same_rows == null ? { ...MOVE, same: 'same time' } : MOVE), r.same_rows === false && h('span', { cls: 'small bad' }, ' its answer changed'), r.candidate_ms != null && r.same_rows == null && h('span', { cls: 'small muted' }, ' rows not compared')] }].filter(Boolean), some)
+  const noTime = (r) => r.base_ms == null || (measured && r.candidate_ms == null), sorted = (some) => worstFirst(some, noTime, (r) => r.base_ms ?? 0)
+  const first = rows.filter((r) => (measured ? compares(r) === 'changed' : r.predicted_ms != null)), rest = rows.filter((r) => !first.includes(r))
+  const closed = (some, words) => some.length > 0 && h('details', {}, h('summary', {}, `${plural(some.length, 'query', 'queries')} ${words(some.length === 1)}`), some.length > TOP && h('p', { cls: 'small muted' }, `${some.some(noTime) ? 'The ones with no time first, then the slowest' : 'The slowest'}: ${TOP} of them.`), list(sorted(some).slice(0, TOP)))
+  return [first.length ? list(sorted(first)) : none(measured ? 'No query got faster or slower.' : 'It is not predicted to serve any of these queries.'),
+    closed(rest.filter((r) => !measured || compares(r) === 'same'), (one) => (measured ? 'did not change' : one ? 'is not predicted to change' : 'are not predicted to change')),
+    closed(rest.filter((r) => measured && compares(r) === 'unknown'), (one) => `could not be compared: ${one ? 'it' : 'each'} failed, was not timed, its times varied too much, or its rows could not be compared`)]
 }
 
 // ---- the frame
