@@ -1661,8 +1661,16 @@ describe("the admin API's documented reasons", () => {
       );
       expect(generation.message).not.toContain("/connections/");
       const head = tableOwnedElsewhere("s", "ev__x__head", "env/pkg");
-      expect(head.message).toContain("head table, which no route drops");
-      expect(head.message).not.toContain("DELETE /api/v0");
+      expect(head.message).toContain(
+         "/api/v0/environments/env/packages/pkg/storageDestinations/{destinationName}/materializedTables/{tableName}) drops it once no generation of the extract is left",
+      );
+      const mark = ownedTableComment("env/pkg", "db.s.t");
+      const drop = tableOwnedElsewhere("s", "t", "env/pkg", mark);
+      expect(drop.message).toContain("so it is not dropped. To drop it, use");
+      expect(drop.message).toEndWith(
+         `query parameter ownedBy set to the table's mark, URL-encoded: ${mark}`,
+      );
+      expect(plain.message).not.toContain("ownedBy");
       for (const owner of [
          "../x/pkg",
          "env/..",

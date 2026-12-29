@@ -97,6 +97,7 @@ import {
    loadStorageTable,
    mergeStorageTable,
    tableFileMissing,
+   tableFileUnreadable,
 } from "./storage_table_load";
 import { LoadRefusalError, quotedList } from "./storage_table_sql";
 import { runSQLBounded } from "../core/bounded_sql";
@@ -119,6 +120,7 @@ import {
    lostCreateRace,
    parseOwnedTableComment,
    readDuckLakeTableStats,
+   startsAsOwnedTableMark,
 } from "../materialization";
 import { sha256Hex, short } from "../address/digest";
 
@@ -146,13 +148,21 @@ const notFound = (name: string) =>
       "CATALOG_NOT_FOUND",
       `No DuckLake catalog named '${name}' in the catalog database.`,
    );
-/** A refusal to write a table a build marked as its own, with no `detail`: the message names the holder for the operator, as the serving API's refusal does not. */
+/**
+ * A refusal to write a table a build marked as its own or, given its `mark`
+ * (the comment whole), to drop it; `owner` is then undefined when the mark
+ * cannot be read, and `written` says that a write of the table committed
+ * during the drop. With no `detail`: the message names the holder for the
+ * operator, as the serving API's refusal does not.
+ */
 export const tableOwnedElsewhere = (
    schema: string,
    table: string,
-   owner: string,
+   owner: string | undefined,
+   mark?: string,
+   written = false,
 ) => {
-   const [environment, pkg, ...extra] = owner.split("/");
+   const [environment, pkg, ...extra] = (owner ?? "").split("/");
    // A mark can be forged through the catalog, so only two plain names make a URL.
    const plainOwner =
       extra.length === 0 &&
@@ -161,22 +171,29 @@ export const tableOwnedElsewhere = (
    const packageRoute = `/api/v0/environments/${environment}/packages/${pkg}`;
    const checks =
       "which checks whether the package still serves the table; the admin API's table DELETE does not";
-   // An extract's tables sit in a destination, and its head table is dropped by no route.
+   // An extract's tables sit in a destination.
    const drop = !plainOwner
       ? ""
       : /__head$/.test(table)
-        ? " It is an extract's head table, which no route drops: leave it alone."
+        ? ` It is an extract's head table: that package's drop route on the serving API (DELETE ${packageRoute}/storageDestinations/{destinationName}/materializedTables/{tableName}) drops it once no generation of the extract is left.`
         : ` To drop it, use that package's drop route on the serving API (DELETE ${packageRoute}/${
              /__g\d+$/.test(table)
                 ? "storageDestinations/{destinationName}"
                 : "connections/{connectionName}"
           }/materializedTables/{tableName}), ${checks}.`;
-   const named = owner.length > 200 ? `${owner.slice(0, 200)}…` : owner;
+   const named =
+      owner === undefined
+         ? "carries a materialization build's mark that this release cannot read"
+         : `is a table a materialization of '${owner.length > 200 ? `${owner.slice(0, 200)}…` : owner}' built`;
    return new CatalogAdminError(
       409,
       "TABLE_OWNED_ELSEWHERE",
-      `Table '${schema}.${table}' is a table a materialization of '${named}' built, so it is not written. ` +
-         `Write another table.${drop}`,
+      `Table '${schema}.${table}' ${named}${written ? ", and a write of it committed during this drop" : ""}, so it is not ${
+         mark === undefined ? "written. Write another table" : "dropped"
+      }.${drop}` +
+         (mark === undefined
+            ? ""
+            : ` To drop it without that check, as when the package is gone, repeat this request with the query parameter ownedBy set to the table's mark, URL-encoded: ${mark}`),
    );
 };
 /** A refusal to start or finish a load (503 `LOAD_BUSY`), counted by what was busy. */
@@ -1336,12 +1353,17 @@ export class CatalogAdmin {
    /**
     * Drops a table. A table that does not exist is not an error. A table in a
     * storage destination's build schema is refused, as a schema DELETE of it
-    * is: Publisher built it, and may be serving it.
+    * is: Publisher built it, and may be serving it. So is a table in any
+    * schema that carries a build's mark, read or not, unless `ownedBy` is
+    * that mark as the drop's own transaction reads it and no write of the
+    * table commits during the drop: a rebuild can carry the same mark. A
+    * table whose data files are lost is dropped without that last check.
     */
    async deleteTable(
       name: string,
       schema: string,
       table: string,
+      ownedBy?: string,
    ): Promise<void> {
       refuseUnderSimulation("dropping a catalog table");
       attachableCatalogName(name, "catalog");
@@ -1352,15 +1374,82 @@ export class CatalogAdmin {
          await this.requireCatalog(pg, name);
          return this.schemaOwner(pg, name);
       });
-      try {
-         await dropStorageTable({
+      let written = false;
+      let found: string | undefined;
+      let lost: string | undefined;
+      const dropTable = (deleteRows: boolean) =>
+         dropStorageTable({
             destinationName: name,
             destinationConnection: this.connection(name, owner),
             physicalTableName: `${schema}.${table}`,
             environmentPath: "",
+            check: async (session) => {
+               const [row] = (await rows(
+                  session,
+                  `SELECT schema_name, table_name, comment FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' ` +
+                     `AND lower(schema_name) = lower('${escapeSQL(schema)}') AND lower(table_name) = lower('${escapeSQL(table)}')`,
+               )) as {
+                  schema_name: string;
+                  table_name: string;
+                  comment: string | null;
+               }[];
+               if (row === undefined) return;
+               const mark = row.comment ?? undefined;
+               const id = await ducklakeTableId(
+                  session,
+                  name,
+                  row.schema_name,
+                  row.table_name,
+               );
+               // A build that put a table in the place of the one that lost its files.
+               if (lost !== undefined && lost !== id) written = true;
+               if (
+                  startsAsOwnedTableMark(mark) &&
+                  (written || mark !== ownedBy)
+               ) {
+                  throw tableOwnedElsewhere(
+                     schema,
+                     table,
+                     parseOwnedTableComment(mark),
+                     mark,
+                     written,
+                  );
+               }
+               // Checked again only after a conflict.
+               written = true;
+               if (!deleteRows) return;
+               found = id;
+               // DuckLake sees no conflict between a drop alone and rows, a merge
+               // or a mark that commits meanwhile; it does with this.
+               await session.runSQL(
+                  `DELETE FROM ${q(name)}.${q(row.schema_name)}.${q(row.table_name)}`,
+               );
+            },
+         });
+      try {
+         await dropTable(true).catch((error) => {
+            // The delete opens the table's files, and dropping the table is
+            // how one that lost them is repaired.
+            if (!tableFileUnreadable(error)) throw error;
+            written = false;
+            // An id not found (its snapshot was expired) is never the same table.
+            lost = found ?? "";
+            return dropTable(false);
          });
       } catch (error) {
-         throw this.redacted(error);
+         const mapped = this.redacted(error);
+         if (
+            mapped instanceof Error &&
+            !(mapped instanceof CatalogAdminError) &&
+            /Transaction conflict/i.test(mapped.message)
+         ) {
+            throw new CatalogAdminError(
+               409,
+               "LOAD_CONFLICT",
+               `Writes of table '${schema}.${table}' kept committing while it was dropped, so it is not dropped; retry the delete.`,
+            );
+         }
+         throw mapped;
       }
    }
 
@@ -3005,6 +3094,29 @@ async function liveTableExists(
       `SELECT 1 WHERE ${liveTable(pgIdent(catalog), schema, table, "table_id")} IS NOT NULL`,
    );
    return found.length > 0;
+}
+
+/**
+ * The id DuckLake gave the table of exactly this name, which another table put
+ * in its place does not have. Read at the snapshot of the session's
+ * transaction: the catalog's own tables can already show a later commit.
+ */
+async function ducklakeTableId(
+   session: DuckDBConnection,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<string | undefined> {
+   const meta = metadataCatalogRef(catalog, catalog);
+   const live = (row: string) =>
+      `${row}.begin_snapshot <= n.id AND (${row}.end_snapshot IS NULL OR ${row}.end_snapshot > n.id)`;
+   const [row] = (await rows(
+      session,
+      `SELECT CAST(t.table_id AS VARCHAR) AS id FROM ducklake_current_snapshot('${escapeSQL(catalog)}') n, ` +
+         `${meta}.ducklake_table t JOIN ${meta}.ducklake_schema s ON s.schema_id = t.schema_id ` +
+         `WHERE s.schema_name = '${escapeSQL(schema)}' AND t.table_name = '${escapeSQL(table)}' AND ${live("s")} AND ${live("t")}`,
+   )) as { id: string }[];
+   return row?.id;
 }
 
 /** Whether the catalog records a live table by this folded name, its name as stored (`storedName`), and the package a build's ownership mark on it names (`<environment>/<package>`), in one read. */

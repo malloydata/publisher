@@ -657,13 +657,35 @@ one, answers `409 TABLE_OWNED_ELSEWHERE` when the table carries the ownership ma
 writes as its comment ([whose table it is](materialization.md#whose-table-it-is)). The answer has no `detail`;
 its message names the package that built the table, because the admin API is the operator's surface, while the
 serving API's refusal of the same name ([the drop route](materialization.md#the-drop-route)) hides the holder.
+From 0.32.0 a table DELETE of such a table answers the same 409, and its message also names the mark.
 This holds on an admin-only listener too, because it reads the mark from the catalog, not from the loaded
 environments. Write another table. To drop the build's table, use the package's drop route on the serving
 API, which checks whether the package still serves it; a table DELETE here does not, so a DELETE followed by a
-write leaves the package serving the new rows. An extract's generation tables and each address's
+write leaves the package serving the new rows. When the package is gone, repeat the DELETE with `ownedBy` set to
+the mark from the message, whole and URL-encoded:
+
+```bash
+curl -s -G -X DELETE $A/catalogs/sales/schemas/stage/tables/orders_daily \
+  --data-urlencode "ownedBy=$MARK"   # malloy-publisher:table owner=prod%2Forders table=…
+```
+
+The mark is read and the table dropped in one transaction. A value that is not the mark read there answers the
+409 again, with the mark that is there, so a table built again since is kept, and so is one that a build swaps in
+while the drop runs. A write of the marked table that commits while the drop runs (rows, a merge of its files, a
+first mark or another one) answers the 409 too, even for the mark that `ownedBy` names, because a rebuild can
+carry the same mark: look at the table, then repeat the call. A table with no mark is dropped with the rows of
+such a write; when writes keep committing, the answer is `409 LOAD_CONFLICT`, to be retried. In a table with no
+rows, a commit that only changes the columns or puts a mark on it is not seen, because DuckLake sees no conflict
+with it, and the table is dropped. A table whose data files are gone or are not Parquet can still be dropped, and
+its mark still counts, but no write that commits during that drop is seen. A comment that starts as a mark and that this release cannot
+read is refused as a mark, and the message says so. `ownedBy` lifts
+only this refusal: `SCHEMA_IS_DESTINATION` stands. A mark can be copied, so it stops a mistake and proves no
+right.
+
+An extract's generation tables and each address's
 `<address>__head` table carry the mark too, written in the build's transaction; the answer for a generation
-table names the serving API's `drop-storage-materialized-table` route, and for a head table says that no
-route drops it. A table PUT that creates a
+table names the serving API's `drop-storage-materialized-table` route, which drops a head table once no
+generation of its address is left (from 0.32.0). A table PUT that creates a
 table, and a table PUT or load into a table whose comment is not a mark, are not affected.
 
 Not covered: an extract generation or head table an earlier release built, which carries no mark until a build
@@ -794,10 +816,11 @@ written at an older format, migrate it to a supported format with the DuckLake t
 
 ### The format of a catalog Publisher creates
 
-DuckDB 2.0's DuckLake creates format 1.1, which a server on DuckDB 1.5 (0.29.x and older) cannot attach, so
-Publisher creates its catalogs in format **1.0**, which both read and write.
-`PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT=1.1` (`ducklake.newCatalogFormat`) chooses 1.1: set it only once you
-will not roll back to 0.29.x.
+From 0.32.0 Publisher creates its catalogs in format **1.1**, the format DuckDB 2.0's DuckLake creates.
+0.30.x and 0.31.x read and write it too, and create format 1.0 by default. A server on DuckDB 1.5 (0.29.x
+and older), or another tool on it, cannot attach a 1.1 catalog: if one must attach the catalogs you create,
+set `PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT=1.0` (`ducklake.newCatalogFormat`), which every one of them reads
+and writes.
 
 It holds for each catalog Publisher creates: at the first read-write attach of a storage destination or a
 `readOnly: false` connection that has a `bucketUrl`, and at the admin API's `POST /catalogs`. A catalog that
@@ -807,7 +830,7 @@ server on 0.29.x must read that catalog.
 
 ### What a 1.0 catalog does not hold
 
-A format 1.0 catalog, which is what a server on DuckDB 1.5 made and what Publisher makes by default, takes
+A format 1.0 catalog, which is what a server on DuckDB 1.5 made and what Publisher made by default before 0.32.0, takes
 less than a 1.1 one:
 
 - **Two column types.** An untyped `NULL` (alone, in a list, a struct or a map, or as an empty list) and a

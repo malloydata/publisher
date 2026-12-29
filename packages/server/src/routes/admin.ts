@@ -270,10 +270,19 @@ function registerAdminRoutes(
    app.delete(
       table,
       adminRoute(catalogs, async (c, req, res) => {
+         const { ownedBy } = req.query;
+         if (ownedBy !== undefined && typeof ownedBy !== "string") {
+            throw new CatalogAdminError(
+               400,
+               "INVALID_REQUEST",
+               "'ownedBy' must be given once: the table's mark, as the 409 TABLE_OWNED_ELSEWHERE names it.",
+            );
+         }
          await c.deleteTable(
             req.params.catalogName,
             req.params.schemaName,
             req.params.tableName,
+            ownedBy,
          );
          res.status(204).send();
       }),

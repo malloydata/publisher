@@ -13,7 +13,7 @@
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -653,6 +653,18 @@ describe.skipIf(!SUPERUSER)(
                409,
                "SCHEMA_IS_DESTINATION",
             ]);
+            // `ownedBy` lifts the refusal of a marked table, never this one.
+            const mark = ownedTableComment("env/pkg");
+            await rawSql("ds_owned", [
+               `COMMENT ON TABLE ds_owned.materialized.built IS '${mark}'`,
+            ]);
+            const named = await refusal(
+               guarded.deleteTable("ds_owned", "materialized", "built", mark),
+            );
+            expect(named.reason).toBe("SCHEMA_IS_DESTINATION");
+            await rawSql("ds_owned", [
+               "COMMENT ON TABLE ds_owned.materialized.built IS NULL",
+            ]);
             expect(await names("materialized")).toEqual(["built", "plain"]);
          } finally {
             await admin.deleteTable("ds_owned", "materialized", "built");
@@ -745,6 +757,22 @@ describe.skipIf(!SUPERUSER)(
                `COMMENT ON TABLE ds_standalone.stage.${table} IS '${comment.replace(/'/g, "''")}'`,
             ]);
          };
+         /** Drops a case's table whatever it is marked, as the admin route does not. */
+         const cleanUp = (table: string) =>
+            rawSql("ds_standalone", [
+               `DROP TABLE IF EXISTS ds_standalone.stage.${table}`,
+            ]);
+         const drop = (table: string, ownedBy?: string) =>
+            admin.deleteTable("ds_standalone", "stage", table, ownedBy);
+         const refusedDrop = async (p: Promise<unknown>) => {
+            const error = await refusal(p);
+            expect([error.status, error.reason, error.detail]).toEqual([
+               409,
+               "TABLE_OWNED_ELSEWHERE",
+               undefined,
+            ]);
+            return error.message;
+         };
          const parquet = async (name: string) => {
             const file = join(
                root,
@@ -805,7 +833,7 @@ describe.skipIf(!SUPERUSER)(
                }
                expect(await rows("owned")).toBe(2);
             } finally {
-               await admin.deleteTable("ds_standalone", "stage", "owned");
+               await cleanUp("owned");
             }
          });
 
@@ -838,7 +866,7 @@ describe.skipIf(!SUPERUSER)(
                ]);
                expect(await rows("owned_case")).toBe(2);
             } finally {
-               await admin.deleteTable("ds_standalone", "stage", "owned_case");
+               await cleanUp("owned_case");
             }
          });
 
@@ -879,18 +907,14 @@ describe.skipIf(!SUPERUSER)(
                }
                expect(await rows("owned_schema")).toBe(2);
             } finally {
-               await admin.deleteTable(
-                  "ds_standalone",
-                  "stage",
-                  "owned_schema",
-               );
+               await cleanUp("owned_schema");
             }
          });
 
          it("writes the table again once it is dropped", async () => {
             await marked("owned_drop", ownedTableComment("env/pkg"));
             try {
-               await admin.deleteTable("ds_standalone", "stage", "owned_drop");
+               await cleanUp("owned_drop");
                const put = await admin.putTable(
                   "ds_standalone",
                   "stage",
@@ -901,7 +925,7 @@ describe.skipIf(!SUPERUSER)(
                expect(put.created).toBe(true);
                expect(await rows("owned_drop")).toBe(1);
             } finally {
-               await admin.deleteTable("ds_standalone", "stage", "owned_drop");
+               await cleanUp("owned_drop");
             }
          });
 
@@ -926,7 +950,7 @@ describe.skipIf(!SUPERUSER)(
                   }
                   expect(await rows(table)).toBeGreaterThan(0);
                } finally {
-                  await admin.deleteTable("ds_standalone", "stage", table);
+                  await cleanUp(table);
                }
             }
          });
@@ -955,7 +979,7 @@ describe.skipIf(!SUPERUSER)(
                   }
                   expect(await rows(table)).toBe(2);
                } finally {
-                  await admin.deleteTable("ds_standalone", "stage", table);
+                  await cleanUp(table);
                }
             }
          });
@@ -971,11 +995,401 @@ describe.skipIf(!SUPERUSER)(
             try {
                expect(put.created).toBe(true);
             } finally {
-               await admin.deleteTable(
-                  "ds_standalone",
-                  "stage",
-                  "owned_absent",
+               await cleanUp("owned_absent");
+            }
+         });
+
+         it("is dropped only with `ownedBy` equal to its mark", async () => {
+            const mark = ownedTableComment("env/pkg", "db.stage.owned_by");
+            await marked("owned_by", mark);
+            try {
+               for (const [table, ownedBy] of [
+                  ["owned_by", undefined],
+                  ["OWNED_By", undefined],
+                  ["owned_by", ""],
+                  ["owned_by", "env/pkg"],
+                  ["owned_by", ownedTableComment("env/other")],
+               ] as [string, string | undefined][]) {
+                  const message = await refusedDrop(drop(table, ownedBy));
+                  expect(message).toContain(mark);
+                  expect(message).toContain(
+                     "DELETE /api/v0/environments/env/packages/pkg/connections/{connectionName}/materializedTables/{tableName}",
+                  );
+               }
+               expect(await rows("owned_by")).toBe(2);
+               await drop("owned_by", mark);
+               expect(await rows("owned_by")).toBe(0);
+               // Gone, so the same call again is free.
+               await drop("owned_by", mark);
+            } finally {
+               await cleanUp("owned_by");
+            }
+         });
+
+         it("is refused by a mark it no longer carries, with the one it does", async () => {
+            const build = (generation: number) =>
+               ownedTableComment("env/pkg", "db.stage.owned_moved", {
+                  address: "a1b2c3a1b2c3",
+                  generation,
+                  reseed: false,
+               });
+            await marked("owned_moved", build(1));
+            try {
+               expect(await refusedDrop(drop("owned_moved"))).toContain(
+                  build(1),
                );
+               await rawSql("ds_standalone", [
+                  `COMMENT ON TABLE ds_standalone.stage.owned_moved IS '${build(2)}'`,
+               ]);
+               expect(
+                  await refusedDrop(drop("owned_moved", build(1))),
+               ).toContain(build(2));
+               expect(await rows("owned_moved")).toBe(2);
+            } finally {
+               await cleanUp("owned_moved");
+            }
+         });
+
+         it("a table with no mark, or another comment, is dropped as before, with or without `ownedBy`", async () => {
+            for (const [table, comment, ownedBy] of [
+               ["plain_one", undefined, undefined],
+               ["plain_two", "just a note", undefined],
+               ["plain_three", undefined, ownedTableComment("env/pkg")],
+            ] as [string, string | undefined, string | undefined][]) {
+               await marked(table, comment ?? "");
+               if (comment === undefined) {
+                  await rawSql("ds_standalone", [
+                     `COMMENT ON TABLE ds_standalone.stage.${table} IS NULL`,
+                  ]);
+               }
+               await drop(table, ownedBy);
+               expect(await rows(table)).toBe(0);
+            }
+         });
+
+         it("two drops at once: both are refused, or the table goes once", async () => {
+            const mark = ownedTableComment("env/pkg");
+            await marked("owned_twice", mark);
+            try {
+               await Promise.all([
+                  refusedDrop(drop("owned_twice")),
+                  refusedDrop(drop("owned_twice")),
+               ]);
+               expect(await rows("owned_twice")).toBe(2);
+               await Promise.all([
+                  drop("owned_twice", mark),
+                  drop("owned_twice", mark),
+               ]);
+               expect(await rows("owned_twice")).toBe(0);
+            } finally {
+               await cleanUp("owned_twice");
+            }
+         });
+
+         /** Runs `write` on another connection after each of the first `times` checks of `table`'s drop, before its commit. */
+         const during = async (
+            table: string,
+            write: (time: number) => Promise<unknown>,
+            act: () => Promise<void>,
+            times = 1,
+         ) => {
+            const proto = IsolatedSessionConnection.prototype;
+            const original = proto.runSQL;
+            let ran = 0;
+            proto.runSQL = async function (
+               this: IsolatedSessionConnection,
+               ...args: Parameters<typeof original>
+            ) {
+               if (
+                  new RegExp(`^DROP TABLE .*${table}`).test(args[0]) &&
+                  ran < times
+               ) {
+                  await write(++ran);
+               }
+               return original.apply(this, args);
+            } as typeof original;
+            try {
+               await act();
+               expect(ran).toBe(times);
+            } finally {
+               restoreOn(proto, "runSQL", original);
+               await cleanUp(table);
+            }
+         };
+
+         it("a build that swaps the table during the drop keeps its table, and the answer names its mark", async () => {
+            const old = ownedTableComment("env/pkg", "old");
+            const built = ownedTableComment("env/pkg", "new");
+            await marked("owned_raced", old);
+            await during(
+               "owned_raced",
+               () =>
+                  rawSql("ds_standalone", [
+                     "CREATE TABLE ds_standalone.stage.owned_raced_new AS SELECT 7 AS id, 70 AS amount",
+                     `COMMENT ON TABLE ds_standalone.stage.owned_raced_new IS '${built}'`,
+                     "BEGIN; DROP TABLE ds_standalone.stage.owned_raced; ALTER TABLE ds_standalone.stage.owned_raced_new RENAME TO owned_raced; COMMIT",
+                  ]),
+               async () => {
+                  expect(await refusedDrop(drop("owned_raced", old))).toContain(
+                     built,
+                  );
+                  expect(await rows("owned_raced")).toBe(1);
+               },
+            );
+         });
+
+         const mark = ownedTableComment("env/pkg", "db.stage.t");
+         const later = ownedTableComment("env/pkg", "db.stage.later");
+         const comment = (table: string, text: string) =>
+            `COMMENT ON TABLE ds_standalone.stage.${table} IS '${text}'`;
+         for (const [what, before, ownedBy, write, after, left] of [
+            [
+               "rows",
+               mark,
+               mark,
+               (t) => [`INSERT INTO ds_standalone.stage.${t} VALUES (3, 30)`],
+               mark,
+               3,
+            ],
+            [
+               "an added column",
+               mark,
+               mark,
+               (t) => [
+                  `ALTER TABLE ds_standalone.stage.${t} ADD COLUMN x INTEGER`,
+               ],
+               mark,
+               2,
+            ],
+            [
+               "a merge of its files",
+               mark,
+               mark,
+               () => ["CALL ducklake_merge_adjacent_files('ds_standalone')"],
+               mark,
+               3,
+            ],
+            ["a first mark", "", undefined, (t) => [comment(t, mark)], mark, 2],
+            [
+               "a changed mark",
+               mark,
+               mark,
+               (t) => [comment(t, later)],
+               later,
+               2,
+            ],
+         ] as [
+            string,
+            string,
+            string | undefined,
+            (table: string) => string[],
+            string,
+            number,
+         ][]) {
+            it(`${what} committed during the drop: the table is kept`, async () => {
+               const table = `owned_${what.replace(/ /g, "_")}`;
+               await marked(table, before);
+               if (what.startsWith("a merge")) {
+                  await rawSql("ds_standalone", [
+                     `INSERT INTO ds_standalone.stage.${table} VALUES (3, 30)`,
+                  ]);
+               }
+               await during(
+                  table,
+                  () => rawSql("ds_standalone", write(table)),
+                  async () => {
+                     const message = await refusedDrop(drop(table, ownedBy));
+                     expect(message).toContain(
+                        "a write of it committed during this drop",
+                     );
+                     expect(message).toEndWith(after);
+                     expect(await rows(table)).toBe(left);
+                  },
+               );
+            });
+         }
+
+         it("a table with no mark whose writes keep committing answers 409 LOAD_CONFLICT, and one write does not stop its drop", async () => {
+            const insert = (time: number) =>
+               rawSql("ds_standalone", [
+                  `INSERT INTO ds_standalone.stage.plain_busy VALUES (${time}, 1)`,
+               ]);
+            await marked("plain_busy", "");
+            await during(
+               "plain_busy",
+               insert,
+               async () => {
+                  const error = await refusal(drop("plain_busy"));
+                  expect([error.status, error.reason]).toEqual([
+                     409,
+                     "LOAD_CONFLICT",
+                  ]);
+                  expect(error.message).toContain("retry the delete");
+                  expect(await rows("plain_busy")).toBe(5);
+               },
+               3,
+            );
+            await marked("plain_busy", "");
+            await during("plain_busy", insert, async () => {
+               await drop("plain_busy");
+               expect(await rows("plain_busy")).toBe(0);
+            });
+         });
+
+         it("a table whose data file is gone or is no Parquet can still be dropped, and a mark on it still has to be named", async () => {
+            const breakFiles = (table: string, how: "gone" | "garbage") => {
+               const dir = join(root, "ds_standalone", "stage", table);
+               const files = readdirSync(dir).filter((f) =>
+                  f.endsWith(".parquet"),
+               );
+               expect(files.length).toBeGreaterThan(0);
+               for (const f of files) {
+                  if (how === "gone") rmSync(join(dir, f));
+                  else writeFileSync(join(dir, f), "x".repeat(5000));
+               }
+            };
+            const listed = async (table: string) =>
+               (await admin.listTables("ds_standalone", "stage")).some(
+                  (t) => t.name === table,
+               );
+            for (const how of ["gone", "garbage"] as const) {
+               for (const [table, comment] of [
+                  [`lost_plain_${how}`, ""],
+                  [`lost_marked_${how}`, mark],
+               ]) {
+                  await marked(table, comment);
+                  breakFiles(table, how);
+                  try {
+                     if (comment) {
+                        for (const ownedBy of [undefined, later]) {
+                           const said = await refusedDrop(drop(table, ownedBy));
+                           expect(said).toEndWith(mark);
+                        }
+                        expect(await listed(table)).toBe(true);
+                     }
+                     await drop(table, comment || undefined);
+                     expect(await listed(table)).toBe(false);
+                  } finally {
+                     await cleanUp(table);
+                  }
+               }
+            }
+         });
+
+         /** Loses `table`'s files, and runs `write` after its drop's first statement that starts with `after`: the delete that finds that, unless said. */
+         const lostThen = async (
+            table: string,
+            write: string[],
+            act: () => Promise<void>,
+            after = "DELETE FROM",
+         ) => {
+            rmSync(join(root, "ds_standalone", "stage", table), {
+               recursive: true,
+            });
+            const proto = IsolatedSessionConnection.prototype;
+            const original = proto.runSQL;
+            let ran = false;
+            proto.runSQL = async function (
+               this: IsolatedSessionConnection,
+               ...args: Parameters<typeof original>
+            ) {
+               const run = original.apply(this, args);
+               if (!ran && args[0].startsWith(after)) {
+                  ran = true;
+                  await run.catch(() => undefined);
+                  await rawSql("ds_standalone", write);
+               }
+               return run;
+            } as typeof original;
+            try {
+               await act();
+               expect(ran).toBe(true);
+            } finally {
+               restoreOn(proto, "runSQL", original);
+               await cleanUp(table);
+            }
+         };
+
+         it("a mark committed while a table with lost files is dropped again without its rows is not named by the call, so the table is kept", async () => {
+            const table = "lost_then_marked";
+            await marked(table, "");
+            await lostThen(table, [comment(table, mark)], async () => {
+               expect(await refusedDrop(drop(table))).toEndWith(mark);
+            });
+         });
+
+         for (const [when, table, after] of [
+            ["once its files are found lost", "lost_then_rebuilt", undefined],
+            [
+               "once its mark is read",
+               "lost_read_rebuilt",
+               "SELECT schema_name, table_name, comment FROM duckdb_tables()",
+            ],
+         ] as const) {
+            it(`a build that swaps a table with lost files for one with the same mark, ${when}, keeps its table`, async () => {
+               const q = `ds_standalone.stage.${table}`;
+               await marked(table, mark);
+               await lostThen(
+                  table,
+                  [
+                     `CREATE TABLE ${q}_new AS SELECT 7 AS id, 70 AS amount`,
+                     comment(`${table}_new`, mark),
+                     `BEGIN; DROP TABLE ${q}; ALTER TABLE ${q}_new RENAME TO ${table}; COMMIT`,
+                  ],
+                  async () => {
+                     const message = await refusedDrop(drop(table, mark));
+                     expect(message).toContain(
+                        "a write of it committed during this drop",
+                     );
+                     expect(message).toEndWith(mark);
+                     expect(await rows(table)).toBe(1);
+                  },
+                  after,
+               );
+            });
+         }
+
+         it("an empty table: rows committed during the drop are seen, a column or a mark is not", async () => {
+            const q = "ds_standalone.stage.owned_empty";
+            for (const [write, kept] of [
+               [`INSERT INTO ${q} VALUES (1)`, true],
+               [`ALTER TABLE ${q} ADD COLUMN x INTEGER`, false],
+               [comment("owned_empty", later), false],
+            ] as const) {
+               await rawSql("ds_standalone", [
+                  `CREATE TABLE ${q} (id INTEGER)`,
+                  comment("owned_empty", mark),
+               ]);
+               await during(
+                  "owned_empty",
+                  () => rawSql("ds_standalone", [write]),
+                  async () => {
+                     if (kept) await refusedDrop(drop("owned_empty", mark));
+                     else await drop("owned_empty", mark);
+                  },
+               );
+            }
+         });
+
+         it("a mark this release cannot read is refused, and says so, until `ownedBy` is the whole of it", async () => {
+            for (const [i, unread] of [
+               `${mark} later=1`,
+               `${mark} build=v9.x`,
+               "malloy-publisher:table owner=%",
+            ].entries()) {
+               const table = `owned_unread_${i}`;
+               await marked(table, unread);
+               try {
+                  const message = await refusedDrop(drop(table));
+                  expect(message).toContain(
+                     "mark that this release cannot read, so it is not dropped",
+                  );
+                  expect(message).toEndWith(unread);
+                  await drop(table, unread);
+                  expect(await rows(table)).toBe(0);
+               } finally {
+                  await cleanUp(table);
+               }
             }
          });
       });

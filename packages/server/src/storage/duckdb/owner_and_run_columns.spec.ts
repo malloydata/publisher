@@ -3,17 +3,17 @@
 
 // #2852, the expand half (0.29.0): a version's owner is read from
 // `versions.owner` alone, and a run's trigger, mode and scope from their
-// columns. The metadata copies are still written. `host_owned` is not, since
-// 0.31.x: every release from 0.29.0 reads the owner alone. Migration
-// `owner_and_run_columns` settles
-// the rows a release before those columns wrote after a rollback.
+// columns. The metadata copies are still written. Migration
+// `owner_and_run_columns` settles the rows a release before those columns
+// wrote after a rollback.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { CatalogDriver } from "../catalog_driver";
 import type { ResourceRepository } from "../DatabaseInterface";
 import { MIGRATIONS } from "../migrations";
 import { migrationLabel } from "../migrations/migration";
-import { LEDGER_TABLE, migrate, readLedger } from "../migrations/runner";
+import { LEDGER_TABLE, migrate } from "../migrations/runner";
+import { restoreDroppedColumns } from "../../test_helpers/pre_ledger_store";
 import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import { createDuckDBRepository } from "./DuckDBRepository";
 
@@ -25,13 +25,6 @@ const byName = (name: string) => {
    return found;
 };
 const THIS = byName("owner_and_run_columns");
-/** 0.28.x's last migration. */
-const LAST_OF_RELEASE_BEFORE = byName("empty_retired_tables");
-/** The migrations 0.28.x knows. */
-const RELEASE_BEFORE = MIGRATIONS.filter(
-   (m) => m.id <= LAST_OF_RELEASE_BEFORE.id,
-);
-
 describe("#2852: owner and the run control columns, read alone", () => {
    let close: () => Promise<void>;
    let db: CatalogDriver;
@@ -52,13 +45,15 @@ describe("#2852: owner and the run control columns, read alone", () => {
       await close().catch(() => undefined);
    });
 
-   /** As a store 0.28.x left: this migration not yet applied. */
-   const asReleaseBefore = () =>
-      db.run(`DELETE FROM ${LEDGER_TABLE} WHERE version = ${THIS.id}`);
+   /** As a store 0.28.x left: this migration and the later ones not yet applied. */
+   const asReleaseBefore = async () => {
+      await restoreDroppedColumns(db);
+      await db.run(`DELETE FROM ${LEDGER_TABLE} WHERE version >= ${THIS.id}`);
+   };
 
    const stored = async (versionId: string) =>
-      db.get<{ owner: string | null; host_owned: boolean | null }>(
-         "SELECT owner, host_owned FROM versions WHERE environment_id = ? AND package_name = 'p' AND version_id = ?",
+      db.get<{ owner: string | null }>(
+         "SELECT owner FROM versions WHERE environment_id = ? AND package_name = 'p' AND version_id = ?",
          [envId, versionId],
       );
 
@@ -113,9 +108,7 @@ describe("#2852: owner and the run control columns, read alone", () => {
             "UPDATE versions SET owner = 'host:cp-1' WHERE version_id = '5.0.0'",
          );
 
-         expect(await migrate(db)).toMatchObject({
-            applied: [migrationLabel(THIS)],
-         });
+         expect((await migrate(db)).applied[0]).toBe(migrationLabel(THIS));
 
          expect((await stored("1.0.0"))?.owner).toBe("host:legacy");
          expect((await stored("2.0.0"))?.owner).toBe("standalone");
@@ -166,74 +159,6 @@ describe("#2852: owner and the run control columns, read alone", () => {
             trigger: "on_demand",
             mode: "orchestrated",
             scope: null,
-         });
-      });
-
-      it("leaves a store 0.28.x still opens: the migration is compatible with the release before", async () => {
-         await migrate(db);
-         const ledger = await readLedger(db);
-         expect(ledger.find((r) => r.version === THIS.id)).toMatchObject({
-            compatible_with_prior: true,
-         });
-         // 0.28.x opens it as it is, and applies nothing.
-         expect((await migrate(db, RELEASE_BEFORE)).applied).toEqual([]);
-      });
-   });
-
-   describe("versions: read from the owner, host_owned left alone", () => {
-      it("reads the owner, not host_owned", async () => {
-         await publish("1.0.0");
-         await publish("2.0.0", true);
-         // A mark the owner does not say is no longer read.
-         await db.run(
-            "UPDATE versions SET host_owned = TRUE WHERE version_id = '1.0.0'",
-         );
-         await db.run(
-            "UPDATE versions SET host_owned = FALSE WHERE version_id = '2.0.0'",
-         );
-         expect((await repo.getVersion(envId, "p", "1.0.0"))?.hostOwned).toBe(
-            false,
-         );
-         expect((await repo.getVersion(envId, "p", "2.0.0"))?.hostOwned).toBe(
-            true,
-         );
-      });
-
-      it("leaves the mark an earlier release wrote as it is, on every write", async () => {
-         await publish("1.0.0");
-         await db.run(
-            "UPDATE versions SET host_owned = FALSE WHERE version_id = '1.0.0'",
-         );
-         await repo.setVersionManifestPath(envId, "p", "1.0.0", "/m.json");
-         // A manifest write leaves the owner; only a bind that bound adopts.
-         expect(await stored("1.0.0")).toEqual({
-            owner: "standalone",
-            host_owned: false,
-         });
-         await repo.markVersionHostOwned(envId, "p", "1.0.0");
-         expect(await stored("1.0.0")).toEqual({
-            owner: "host:legacy",
-            host_owned: false,
-         });
-      });
-
-      it("writes no mark on a bind or a manifest write", async () => {
-         await publish("1.0.0");
-         const bind = (hostOwned: boolean) =>
-            repo.bindVersion(envId, "p", "1.0.0", "h-1.0.0", {
-               manifestPath: "/m.json",
-               hostOwned,
-            });
-         await bind(false);
-         expect(await stored("1.0.0")).toEqual({
-            owner: "standalone",
-            host_owned: null,
-         });
-         await bind(true);
-         await repo.setVersionManifestPath(envId, "p", "1.0.0", null);
-         expect(await stored("1.0.0")).toEqual({
-            owner: "host:legacy",
-            host_owned: null,
          });
       });
    });

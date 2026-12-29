@@ -52,7 +52,9 @@ a sync's schema.
 - **Schema** and **table** (`CatalogTable`, `CatalogTableSummary`,
   `CatalogTableListing`). `main` and the reserved schema names are refused on
   a create, drop or load. A destination's build schema and a sync's schema
-  are refused for writes (`SCHEMA_IS_DESTINATION`).
+  are refused for writes (`SCHEMA_IS_DESTINATION`). A table a build marked is
+  refused for writes, and for a drop that does not name its mark
+  (`TABLE_OWNED_ELSEWHERE`).
 - **Snapshot** (`CatalogSnapshot`): DuckLake's own snapshots, listed and
   deleted (with a file-deletion grace).
 - **Load** (`LoadOptions`, `LoadFormat`: `csv`, `parquet`, `xlsx`, `json`;

@@ -578,9 +578,38 @@ paths:
         the package still serves it; that route answers `404
         TABLE_NOT_FOUND` for a table no run record names, which this route
         drops on an admin-only listener (`role: admin`), where
-        no environment is loaded and nothing refuses it. Its data files
+        no environment is loaded, given the mark (below). Its data files
         stay until a snapshot delete reclaims them, which is also the window
         in which the table can still be read at an earlier snapshot.
+
+        From 0.32.0 a table that carries a materialization build's ownership
+        mark, in any schema and on any listener, is `409
+        TABLE_OWNED_ELSEWHERE` unless `ownedBy` is that mark. Earlier releases
+        dropped it. The message names the mark and the package's own drop
+        route, which checks whether the package still serves the table: use
+        that route while the package exists. A mark this release cannot read
+        is refused too, and the message says so.
+      parameters:
+        - name: ownedBy
+          in: query
+          required: false
+          schema:
+            type: string
+          description: |
+            From 0.32.0. The table's ownership mark, whole and URL-encoded, as
+            the `409 TABLE_OWNED_ELSEWHERE` of this request names it. The mark
+            is read and the table dropped in one transaction: a value that is
+            not the mark read there answers the same 409, with the mark that
+            is there, so a table built again since is kept. So does the mark
+            itself when a write of the table (rows, a merge, a new mark)
+            commits during the drop, since a rebuild can carry the same mark;
+            where the table has no rows, a commit that only changes its
+            columns or marks it is not seen, and that table is dropped. A
+            table whose data files are gone or are not Parquet can still be
+            dropped, but no write during that drop is seen. It lifts only that
+            refusal, not `SCHEMA_IS_DESTINATION`, and proves no right to the
+            table. A table with no mark is dropped with or without it. An
+            earlier release ignores it, and drops.
       responses:
         "204":
           description: The table is dropped, or did not exist
@@ -591,7 +620,12 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/WriteRefused"
+          description: |
+            The table carries a materialization build's ownership mark and `ownedBy` is not that mark, or a write of the table committed during the drop (`TABLE_OWNED_ELSEWHERE`, from 0.32.0). Or writes of a table with no mark kept committing during the drop (`LOAD_CONFLICT`, from 0.32.0), so retry. Or the schema is one a storage destination builds into or an environment's sync lands in (`SCHEMA_IS_DESTINATION`). Or the server runs simulated materialization (`SIMULATION_ACTIVE`), or the catalog's owner role is not a plain name (`CATALOG_OWNER_UNSUPPORTED`). Nothing was dropped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -1891,7 +1925,9 @@ components:
             another table. To drop it, use the package's drop route on the
             serving API, which checks whether the package still serves the
             table: a table DELETE here does not, so a DELETE followed by a
-            write leaves the package serving the new rows. The message names
+            write leaves the package serving the new rows. From 0.32.0 a table
+            DELETE of such a table answers this too, unless its `ownedBy` is
+            the mark, which the message then names. The message names
             the package that built the table, because this API is the
             operator's surface; the serving API's reason of the same name does
             not. It does not cover an extract generation or head table an
@@ -1912,7 +1948,9 @@ components:
             committed, and otherwise runs.
             `LOAD_CONFLICT` (409): DuckLake refused the commit because
             another request (a table PUT or DELETE, a schema drop) changed
-            the table while the load ran; nothing was written, retry. A schema
+            the table while the load ran; nothing was written, retry. A table
+            DELETE answers it (from 0.32.0) when writes of the table kept
+            committing while it ran. A schema
             dropped before the load's transaction began is `SCHEMA_NOT_FOUND` (404).
             `LOAD_NOT_FOUND` (404): no load of the table has the id, or its
             snapshot was expired. `IDEMPOTENCY_KEY_REUSED` (409): a load's

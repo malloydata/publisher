@@ -94,6 +94,35 @@ describe("storage destination tables (plain DuckDB destination)", () => {
       expect(await list()).toEqual(["daily__g002"]);
    });
 
+   it("checks in the drop's own transaction: a check that throws leaves the table, and one that passes reads it before the drop", async () => {
+      await seed("CREATE TABLE daily__g001 AS SELECT 1 AS x;");
+      const checked = (check: (count: number) => void) =>
+         dropStorageTable({
+            destinationName: "lake",
+            destinationConnection: LAKE,
+            physicalTableName: "daily__g001",
+            environmentPath: envPath,
+            check: async (session) => {
+               const { rows } = await session.runSQL(
+                  "SELECT count(*)::INTEGER AS n FROM duckdb_tables() WHERE table_name = 'daily__g001'",
+               );
+               check(Number(rows[0].n));
+            },
+         });
+      await expect(
+         checked(() => {
+            throw new Error("not yours");
+         }),
+      ).rejects.toThrow("not yours");
+      expect(await list()).toEqual(["daily__g001"]);
+      const seen: number[] = [];
+      await checked((count) => seen.push(count));
+      expect(await list()).toEqual([]);
+      // A table already gone: the check says so, and the drop is a no-op.
+      await checked((count) => seen.push(count));
+      expect(seen).toEqual([1, 0]);
+   });
+
    it("drops a table in a named schema by its qualified name", async () => {
       await seed(
          "CREATE SCHEMA analytics; " +

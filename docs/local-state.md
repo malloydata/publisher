@@ -283,9 +283,9 @@ the run's id>`) while the backup is put back, then dropped.
 the same table as a build that already happened builds nothing: the entry a run on this server
 recorded for it (`swapped`) is committed again, while the table's stamp still names that build, or,
 on a server with no such record, the entry is read back from the table its stamp proves. Either
-carries `reused: "already_built"`. A table rebuilt or dropped since builds again, and an
-incremental table only its stamp proves is rebuilt in full, since its boundary cannot be proven
-from the table, with the time its stamp was written as its `builtAt`. Only a host-instructed
+carries `reused: "already_built"`. A table dropped since builds again, one a newer generation
+rebuilt is refused (`fence_stale`), and an incremental table only its stamp proves is rebuilt in
+full, since its boundary cannot be proven from the table, with the time its stamp was written as its `builtAt`. Only a host-instructed
 build proves a re-send: a standalone run mints generations from its own run store, which can meet a
 host's numbers, so neither its record nor a stamp without `:h` is ever taken for one; nor is a
 standalone run taken for a re-send. A source over a stored table this run built (rather than one it

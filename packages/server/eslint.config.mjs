@@ -228,10 +228,11 @@ const MZ_SERVE = /^service\/materialization\/serve(\/|$)/;
 const MZ_READS = /^service\/materialization\/reads(\/|$)/;
 const MZ_ENTRY = "service/materialization";
 const MZ_DECLARATION = "service/materialization/plan/declaration";
-// Plan a version's stored tables, and compile the models over them, for the maker
+// Plan a version's stored tables, make a run's build models, and compile the models over the tables, for the maker
 // of saved models (R10's other exception). The maker runs in the load worker,
 // where index.ts would load a database driver.
 const MZ_FOR_SAVES = new Set([
+   "service/materialization/plan/build_models",
    "service/materialization/plan/stored_tables",
    "service/materialization/written_compile",
 ]);
@@ -460,7 +461,7 @@ export const IMPORT_DIRECTION_RULES = [
          !(SAVES.test(f) && MZ_FOR_SAVES.has(m)),
       allowTypeImports: false,
       message:
-         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares and storageOf from the declaration reader plan/declaration.ts; from service/compile/saves, plan/stored_tables.ts and written_compile.ts)",
+         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares and storageOf from the declaration reader plan/declaration.ts; from service/compile/saves, plan/stored_tables.ts, plan/build_models.ts and written_compile.ts)",
    },
    {
       id: "R12",

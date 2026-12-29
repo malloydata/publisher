@@ -30,6 +30,7 @@ import {
    notNullViolation,
    objectUnreadable,
    tableFileMissing,
+   tableFileUnreadable,
    parquetRowBytes,
    schemaDroppedMeanwhile,
    TABLE_RECORD_PREFIX,
@@ -1755,6 +1756,52 @@ describe("checking a commit's files", () => {
             await read("http_retries"),
          ]).toEqual(before);
       }, 60_000);
+   });
+});
+
+describe("a delete that finds a table file unreadable", () => {
+   const FILE = "main/t/ducklake-0198e1a2-7c3b-7d11-9a4e-5b6f7a8b9c0d.parquet";
+   // DuckDB's messages for a DELETE from a DuckLake table, by store.
+   const said = {
+      local: `IO Error: Cannot open file "/data/${FILE}": No such file or directory`,
+      s3: `HTTP Error: HTTP GET error reading 's3://b/p/${FILE}' (HTTP 404 Not Found)\n\nNoSuchKey: m`,
+      gcs: `HTTP Error: HTTP GET error reading 'gs://b/p/${FILE}' (HTTP 404 Not Found)`,
+      azure: `IO Error: AzureBlobStorageFileSystem Read to 'az://b/p/${FILE}' failed with BlobNotFound Reason Phrase: The specified blob does not exist.`,
+      dfs: `IO Error: AzureDfsStorageFileSystem Read to 'abfss://b@a.dfs.core.windows.net/${FILE}' failed with  Reason Phrase: The specified path does not exist.`,
+      garbage: `Invalid Input Error: No magic bytes found at end of file '/data/${FILE}'`,
+      empty: `Invalid Input Error: File '/data/${FILE}' too small to be a Parquet file`,
+   };
+
+   it("is one for a file that is gone or is not Parquet", () => {
+      for (const [store, message] of Object.entries(said)) {
+         expect([store, tableFileUnreadable(new Error(message))]).toEqual([
+            store,
+            true,
+         ]);
+      }
+   });
+
+   it("is not one for a refused credential, a store that does not answer, a missing container, or a file that is not the table's", () => {
+      for (const message of [
+         said.s3.replace("404 Not Found", "403 Forbidden"),
+         said.gcs.replace("404 Not Found", "503 Service Unavailable"),
+         `IO Error: AzureBlobStorageFileSystem Read to 'az://b/p/${FILE}' failed with AuthorizationFailure Reason Phrase: This request is not authorized to perform this operation.`,
+         `IO Error: AzureBlobStorageFileSystem Read to 'az://b/p/${FILE}' failed with ContainerNotFound Reason Phrase: The specified container does not exist.`,
+         `IO Error: Cannot open file "/tmp/spill-0.tmp": No such file or directory`,
+         "TransactionContext Error: Transaction conflict - attempting to drop table",
+         // What a path says is not what the store says.
+         ...["BlobNotFound", "PathNotFound", "HTTP 404", "404 (Not Found)"].map(
+            (word) =>
+               `HTTP Error: HTTP GET error reading 's3://b/${word}/${FILE}' (HTTP 403 Forbidden)`,
+         ),
+         `IO Error: Could not read "/data/No such file or directory/${FILE}": Input/output error`,
+      ]) {
+         expect([message, tableFileUnreadable(new Error(message))]).toEqual([
+            message,
+            false,
+         ]);
+      }
+      expect(tableFileUnreadable(said.local)).toBe(false);
    });
 });
 

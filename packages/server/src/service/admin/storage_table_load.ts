@@ -251,6 +251,12 @@ async function withLoadSession<T>(
 const XLSX_CONTENT =
    /^Binder Error: (Sheet ".*" not found in xlsx file|Invalid range|No rows found in xlsx file|No sheets found|No \[Content_Types\]\.xml found)|^IO Error: Failed to open zip for reading/;
 
+/** `text` without the paths it quotes, whose own words say nothing of what failed. */
+const withoutPaths = (text: string, paths: readonly string[]): string =>
+   paths
+      .flatMap((path) => [`"${path}"`, `'${path}'`])
+      .reduce((rest, quoted) => rest.split(quoted).join(""), text);
+
 /**
  * What a reader's failure says of the objects it read: `missing` (nothing at
  * the URI) or `content` (not Parquet, or a value its column's type cannot hold),
@@ -264,6 +270,7 @@ function readerFault(
    uris: readonly string[],
 ): "missing" | "content" | null {
    const message = error.message;
+   const words = withoutPaths(message, uris);
    if (
       /^(Invalid Input|Conversion) Error:|^Invalid Error: TProtocolException/.test(
          message,
@@ -275,9 +282,9 @@ function readerFault(
    if (!/^(IO|HTTP) Error:/.test(message)) return null;
    if (
       /No files found that match the pattern|\bHTTP 404\b|\b404 \(Not Found\)/.test(
-         message,
+         words,
       ) ||
-      (/No such file or directory/.test(message) &&
+      (/No such file or directory/.test(words) &&
          uris.some((uri) => message.includes(uri)))
    ) {
       return "missing";
@@ -1540,11 +1547,37 @@ export function tableFileMissing(
    }
    const said = error.message.split(ECHOED_SQL)[0];
    if (objects.some((uri) => said.includes(uri))) return false;
+   const named = tableFilesNamed(said);
+   return named.length > 0 && readerFault(error, named) === "missing";
+}
+
+/** The DuckLake-named files a message names. */
+function tableFilesNamed(said: string): string[] {
    // DuckDB quotes a path with double quotes locally and single quotes over HTTP.
-   const named = [...said.matchAll(/(["'])([^"']+\.parquet)\1/g)]
+   return [...said.matchAll(/(["'])([^"']+\.parquet)\1/g)]
       .map((m) => m[2])
       .filter((path) => DUCKLAKE_FILE.test(path));
-   return named.length > 0 && readerFault(error, named) === "missing";
+}
+
+/** Azure's own words for a blob that is not there, which carry no HTTP status. */
+const AZURE_MISSING =
+   /\b(Blob|Path)NotFound\b|The specified (blob|path) does not exist/;
+
+/**
+ * A statement on the table that failed because one of the table's own files is
+ * gone or is not Parquet, which no retry cures. A refused credential or a
+ * store that does not answer is not that. DuckDB's client gives every failure
+ * one error class, so its message is all there is to tell them by.
+ */
+export function tableFileUnreadable(error: unknown): boolean {
+   if (!(error instanceof Error)) return false;
+   const said = error.message.split(ECHOED_SQL)[0];
+   const named = tableFilesNamed(said);
+   return (
+      named.length > 0 &&
+      (readerFault(error, named) !== null ||
+         AZURE_MISSING.test(withoutPaths(said, named)))
+   );
 }
 
 /** Defense in depth: DuckDB's NOT NULL refusal as the load's own, should a NULL get past the staged-row check. */

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { PackageRecord } from "../DatabaseInterface";
-import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
+import type { CatalogDriver } from "../catalog_driver";
 import type { RevisionedWrite } from "../revision";
 import { newId, Row, rowRevision, rowTimestamps, updateRow } from "./rows";
 
@@ -42,10 +42,9 @@ export class PackageRepository {
       const id = newId();
       const now = new Date();
 
-      const retired = await retiredManifestPath(this.db);
       await this.db.run(
-         `INSERT INTO packages (id, environment_id, name, description${retired.column}, created_at, updated_at)
-      VALUES (?, ?, ?, ?${retired.value}, ?, ?)`,
+         `INSERT INTO packages (id, environment_id, name, description, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)`,
          [
             id,
             pkg.environmentId,
@@ -94,10 +93,9 @@ export class PackageRepository {
 
    async ensurePackage(environmentId: string, name: string): Promise<void> {
       const now = new Date().toISOString();
-      const retired = await retiredManifestPath(this.db);
       await this.db.run(
-         `INSERT INTO packages (id, environment_id, name, description${retired.column}, created_at, updated_at)
-          SELECT ?, ?, ?, NULL${retired.value}, ?, ?
+         `INSERT INTO packages (id, environment_id, name, description, created_at, updated_at)
+          SELECT ?, ?, ?, NULL, ?, ?
           WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)`,
          [newId(), environmentId, name, now, now, environmentId, name],
       );
@@ -122,27 +120,6 @@ export class PackageRepository {
    async deletePackagesByEnvironmentId(id: string): Promise<void> {
       await this.db.run("DELETE FROM packages WHERE environment_id = ?", [id]);
    }
-}
-
-/**
- * What an INSERT into `packages` gives the retired `manifest_path`
- * (RETIRED_COLUMNS, #2851), spliced after `description`. Nothing reads it,
- * but it is NOT NULL with no default: while the store has it an INSERT must
- * write it (`''`, its only value), and once a later release has dropped it
- * (a rollback to this one) an INSERT must not name it. `metadata`, nullable,
- * is simply never named.
- */
-export async function retiredManifestPath(
-   q: CatalogQueries,
-): Promise<{ column: string; value: string }> {
-   const present = await q.get<{ one: number }>(
-      `SELECT 1 AS one FROM information_schema.columns
-       WHERE table_catalog = current_database() AND table_schema = current_schema()
-         AND table_name = 'packages' AND column_name = 'manifest_path'`,
-   );
-   return present
-      ? { column: ", manifest_path", value: ", ''" }
-      : { column: "", value: "" };
 }
 
 function mapToPackage(row: Row): PackageRecord {
