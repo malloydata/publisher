@@ -1,0 +1,112 @@
+/* Paper and ink, one accent, and green or red only for better or worse. Each colour is set once for light and once
+   for dark; the host's choice (data-mode) wins over the reader's system setting. */
+:root {
+  color-scheme: light;
+  --paper: #fbfbf9; --card: #ffffff; --ink: #17161c; --body: #3f3e46; --muted: #67666f; --rule: #e4e3e0; --hover: #f1f0ed;
+  --accent: #5145cd; --bar: #d5d2ef; --good: #2c7135; --good-wash: #e5f1e5; --bad: #ab3a26; --bad-wash: #f8e8e4; --watch: #855b0c; --watch-wash: #f7eed9;
+  --mast: #1b1926; --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-mode="light"]) {
+  color-scheme: dark;
+  --paper: #161519; --card: #1f1e24; --ink: #f6f5f8; --body: #d2d1d8; --muted: #a19fab; --rule: #35333d; --hover: #26252c;
+  --accent: #a79ff5; --bar: #49437c; --good: #83c98a; --good-wash: #1d3322; --bad: #f0927f; --bad-wash: #40221c; --watch: #dfb45f; --watch-wash: #392d16; --mast: #0f0e13;
+} }
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --paper: #161519; --card: #1f1e24; --ink: #f6f5f8; --body: #d2d1d8; --muted: #a19fab; --rule: #35333d; --hover: #26252c;
+  --accent: #a79ff5; --bar: #49437c; --good: #83c98a; --good-wash: #1d3322; --bad: #f0927f; --bad-wash: #40221c; --watch: #dfb45f; --watch-wash: #392d16; --mast: #0f0e13;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--body); font: 400 15px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
+.wrap { max-width: 1120px; margin: 0 auto; padding-left: 32px; padding-right: 32px; }
+a { color: var(--accent); text-underline-offset: 3px; }
+h1, h2, h3 { color: var(--ink); margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+h1 { font-size: 28px; line-height: 1.25; font-weight: 600; max-width: 44ch; }
+h2 { font-size: 18px; font-weight: 600; }
+h3 { font-size: 15px; font-weight: 600; }
+p { margin: 8px 0 0; max-width: 76ch; }
+button, select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 5px 10px; }
+button { cursor: pointer; } button:hover { background: var(--hover); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.muted { color: var(--muted); } .apart { margin-top: 28px; } .small { font-size: 13px; }
+.good { color: var(--good); } .bad { color: var(--bad); } .watch { color: var(--watch); }
+
+.mast { background: var(--mast); }
+.mast__row { display: flex; align-items: center; gap: 8px 28px; min-height: 56px; flex-wrap: wrap; }
+.mast__name { color: #fff; font-weight: 600; text-decoration: none; }
+nav { display: flex; gap: 22px; overflow-x: auto; }
+nav a { color: #b9b6c8; text-decoration: none; padding: 17px 0 14px; border-bottom: 3px solid transparent; white-space: nowrap; }
+nav a:hover { color: #fff; } nav a[aria-current] { color: #fff; border-color: #a79ff5; }
+#target { margin-left: auto; color: #b9b6c8; font-size: 13px; }
+#target select { background: transparent; color: #fff; border-color: #4a4660; } #target option { color: #17161c; }
+
+main { padding-top: 36px; padding-bottom: 96px; outline: none; }
+.lead { font-size: 16px; margin-top: 10px; } .body p + .scroll, .nums + p + .scroll { margin-top: 18px; }
+.pick { display: flex; align-items: center; gap: 10px; margin: 0 0 20px; font-size: 13px; color: var(--muted); }
+.pick select { max-width: min(560px, 100%); min-width: 0; text-overflow: ellipsis; }
+section { margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--rule); }
+section > h2 + p { margin-top: 4px; }
+section.plain { margin-top: 16px; padding-top: 0; border-top: 0; }
+.names { margin: 0; padding-left: 20px; }
+.body { margin-top: 16px; }
+.wait { color: var(--muted); min-height: 72px; }
+.failed { background: var(--bad-wash); border-radius: 8px; padding: 12px 14px; }
+.failed pre { margin: 6px 0 10px; white-space: pre-wrap; font: 12px/1.5 var(--mono); }
+.note { background: var(--watch-wash); border-radius: 8px; padding: 10px 14px; max-width: none; margin-top: 16px; }
+
+/* The headline numbers, before and now. */
+.nums { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; margin-top: 28px; }
+.num { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 16px 18px; min-height: 132px; }
+.num:only-child { max-width: 340px; }
+.num__label { font-size: 13px; color: var(--muted); }
+.num__now { font-size: 34px; line-height: 1.2; color: var(--ink); font-weight: 600; letter-spacing: -0.02em; margin-top: 4px; }
+.num__was { font-size: 14px; }
+
+.facts { display: flex; flex-wrap: wrap; gap: 10px 32px; margin: 18px 0 0; }
+.facts dt { font-size: 12px; color: var(--muted); } .facts dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+
+/* Tables scroll inside their own box, never the page. */
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 500; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--rule); padding: 6px 18px 6px 0; vertical-align: bottom; }
+td { border-bottom: 1px solid var(--rule); padding: 9px 18px 9px 0; vertical-align: top; }
+td:first-child { min-width: 170px; }
+th.n, td.n { text-align: right; white-space: nowrap; } th.fit, td.fit, .date { white-space: nowrap; }
+/* A small table inside text is as wide as what it holds. */
+.narrow table { width: auto; } .narrow td { min-width: 0; padding-right: 28px; } .narrow .scroll { margin: 6px 0; }
+/* An answer, and the golden beside it. */
+.beside > div { min-width: 0; } @media (min-width: 900px) { .beside { display: grid; grid-template-columns: 3fr 2fr; gap: 32px; } } th:last-child, td:last-child { padding-right: 0; }
+td.n .small { white-space: normal; max-width: 14rem; margin-left: auto; } @media (min-width: 1000px) { td.n .small { min-width: 11rem; } }
+.tag { display: inline-block; border-radius: 5px; padding: 1px 7px; font-size: 13px; background: var(--hover); color: var(--body); white-space: nowrap; }
+.tag.good { background: var(--good-wash); color: var(--good); } .tag.bad { background: var(--bad-wash); color: var(--bad); } .tag.watch { background: var(--watch-wash); color: var(--watch); }
+ul.plain { list-style: none; margin: 0; padding: 0; } ul.plain li { padding: 9px 0; border-bottom: 1px solid var(--rule); }
+
+pre.code { margin: 6px 0 0; padding: 10px 12px; background: var(--hover); border-radius: 6px; font: 12.5px/1.55 var(--mono); color: var(--body); white-space: pre-wrap; overflow-wrap: anywhere; max-width: none; }
+pre.code .add { color: var(--good); } pre.code .del { color: var(--bad); }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); max-width: 86ch; }
+details { margin-top: 8px; } summary { cursor: pointer; color: var(--accent); }
+.try { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 16px 18px; margin-top: 16px; }
+.try__head { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
+.label { font-size: 12px; color: var(--muted); margin: 14px 0 0; }
+.steps { list-style: none; margin: 10px 0 0; padding: 0; border-left: 2px solid var(--rule); } .steps li { padding: 0 0 14px 14px; }
+
+/* A share of a whole: the bar, then the count. */
+.share { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
+.share__bar { width: 110px; height: 8px; border-radius: 4px; background: var(--hover); overflow: hidden; } .share__bar span { display: block; height: 100%; background: var(--accent); }
+.share__bar .off { background: var(--bar); }
+/* A query on one line, cut to the room its table leaves it. Opened, all of it. */
+.tabled { white-space: normal; min-width: 9rem; max-width: 22rem; } @media (min-width: 1000px) { .tabled { min-width: 18rem; } }
+.query { margin: 0; } .query summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .query p { margin: 6px 0 0; }
+td:has(.query) { width: 100%; max-width: 0; } tr:has(.query) td { white-space: nowrap; } .query p { white-space: normal; }
+
+@media (max-width: 640px) {
+  .wrap { padding-left: 18px; padding-right: 18px; } h1 { font-size: 23px; } main { padding-top: 24px; }
+  .mast__name { padding-top: 12px; } nav { order: 3; width: 100%; gap: 9px; justify-content: space-between; } nav a { padding: 6px 0 9px; font-size: 14px; }
+  /* A table that says so (stack) turns each row into a small block: its cells one under another, each with its heading. */
+  .stack thead { display: none; } .stack tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+  .stack .tag, .stack td.fit { white-space: normal; }
+  .stack td, .stack td.n { display: flex; gap: 12px; border: 0; padding: 2px 0; text-align: left; white-space: normal; }
+  .stack td::before { content: attr(data-h); flex: 0 0 38%; color: var(--muted); font-size: 13px; } .stack td:first-child::before { display: none; }
+  .stack:has(.query), .stack:has(.query) tbody { display: block; } .stack td:has(.query) { display: block; max-width: none; }
+}

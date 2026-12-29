@@ -1,0 +1,34 @@
+##! experimental.access_modifiers
+
+#(doc) One query the latency loop times.
+source: `query` is duckdb.table('data/query.parquet') include {
+  public:
+    #(doc) The query's id. The same query keeps its id from run to run.
+    query_id
+
+    #(doc) The package the query runs against.
+    target
+
+    #(doc) The query's text.
+    query_text
+
+    #(doc) The source the query reads.
+    source_name
+
+    #(doc) How many times a day the query runs, as the list of queries to time gave it. The rows do not say whether that list came from request logs or is a set of examples.
+    runs_per_day
+
+  internal:
+    // The parameter values it ran with. They may be a person's own values, so nothing shows them.
+    givens
+
+    // The model file it runs against. Only the loop needs it, to send the query there again.
+    model_path
+}
+extend {
+  primary_key: query_id
+
+  measure:
+    #(doc) Number of queries.
+    query_count is count()
+}

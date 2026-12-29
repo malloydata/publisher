@@ -1,0 +1,1055 @@
+##! experimental.access_modifiers
+
+// The optimization results: twelve published sources over the fourteen stored tables.
+//
+// tables/*.malloy  one file per stored table: its columns, their descriptions, and what one table alone can count.
+//                  No table file imports another. They are also the only files that say where the rows are:
+//                  data/<table>.parquet, all fourteen present even when a table has no rows yet.
+// this file        the sources that join them, and the package's whole surface: what it exports at the bottom is
+//                  what people, a chat and the pages in public/ can read. Nothing else is listed or queried.
+//
+// Each source keeps its joins to itself: a field another table holds is shown as a named, documented field
+// (question_text), never as a path. A verdict is read through tries, a finding through question_results, a decision
+// through changes.
+//
+// The joined sources stay together here on purpose. An indexer reads every source each file can see, so a second
+// file that imports these lists them all again.
+
+import "tables/question.malloy"
+import "tables/golden.malloy"
+import "tables/query.malloy"
+import "tables/run.malloy"
+import "tables/answer.malloy"
+import "tables/transcript_step.malloy"
+import "tables/search_result.malloy"
+import "tables/query_time.malloy"
+import "tables/verdict.malloy"
+import "tables/finding.malloy"
+import "tables/candidate.malloy"
+import "tables/question_change.malloy"
+import "tables/query_change.malloy"
+import "tables/decision.malloy"
+
+// ------------------------------------------------------------------------ The set: what people own
+
+#|(doc)
+The questions of each package's question set. One row per question. Use it for what is asked,
+which questions came from the request logs, which are asked most, and whether a question is in
+the working part or the held-out part. The right answers are in goldens.
+|#
+source: questions is question extend {
+  internal join_one: g is golden on g.question_id = question_id and g.is_current
+
+  dimension:
+    #(doc) Where the question's golden stands now: approved, proposed (waiting for a person) or retired. Empty when it has none.
+    golden_status is g.status
+
+    #(doc) Who approved the question's golden.
+    golden_approved_by is g.approved_by
+
+    #(doc) When the question's golden was approved (UTC).
+    golden_approved_at is g.approved_at
+}
+
+#|(doc)
+The goldens: the right answer for each question, and who approved it. One row per version of
+each golden: filter on is_current for the golden as it stands. Use it for whether a golden is
+approved, by whom and when, and for what counts as right. It holds the answers, so an agent
+that is being measured never reads it.
+|#
+source: goldens is golden extend {
+  internal join_one: q is question with question_id
+
+  dimension:
+    #(doc) The question this golden answers.
+    question_text is q.question_text
+
+    #(doc) The package the golden's question is about.
+    target is q.target
+
+  #(doc) Each current golden's approval: the question, where the golden stands, who approved it and when. It leaves the answer itself out.
+  view: approvals is {
+    where: is_current
+    select: target, question_id, question_text, status, approved_by, approved_at, version
+    order_by: target, question_id
+  }
+}
+
+// ------------------------------------------------------------- Runs, and the changes they proposed
+
+// Building block, not published: when the newest run of each loop for each target started, and the newest one
+// that finished. A run still going has not settled how things stand, so "now" reads the finished one.
+source: newest_run is `run` -> {
+  group_by: target, loop
+  aggregate:
+    newest_started_at is max(started_at)
+    newest_finished_started_at is max(started_at) {
+      where: (status = 'ended' or status = 'waiting_for_person') and final_model_version is not null
+    }
+}
+
+// Building block, not published: how many goldens of each package wait for approval.
+source: goldens_waiting is goldens -> { group_by: target; aggregate: waiting is unapproved_count }
+
+#|(doc)
+Runs of the optimization loops. One row per run. Use it for what ran, on which package, when,
+how it ended, and which runs are waiting for a person. A quality run measures or improves how
+many questions an agent answers right. A latency run measures or improves how fast
+queries are.
+|#
+source: runs is `run` extend {
+  internal join_one: newest is newest_run on newest.target = target and newest.loop = loop
+  internal join_one: goldens_waiting on goldens_waiting.target = target
+
+  dimension:
+    #(doc) Whether this is the newest run of its loop for its package. Filter on it for "the last run".
+    is_newest is started_at = newest.newest_started_at
+
+    #(doc) Whether this is the newest run of its loop for its package that has finished. How things stand now is read from it.
+    is_newest_finished is (started_at = newest.newest_finished_started_at) ?? false
+
+    #(doc) How many of the package's goldens wait for a person to approve them now. The same on every run of the package.
+    goldens_to_approve is goldens_waiting.waiting ?? 0
+
+  #(doc) Each run, newest first: what it did, on which package, how it stands and why it stopped.
+  view: recent is {
+    select: started_at, run_id, kind, target, status, stop_reason, run_minutes
+    order_by: started_at desc, run_id
+    limit: 50
+  }
+}
+
+// Building block, not published: each query of each change, with what the change stored about it. A query that ran over
+// the time limit has no time, only a limit it ran past. That limit says whether a table would help, and is never added up.
+source: compared_query is query_change extend {
+  join_one: k is `query` with query_id
+  join_one: change_row is candidate on change_row.run_id = run_id and change_row.candidate_n = candidate_n
+
+  dimension: time_or_limit is base_ms ?? base_at_least_ms
+
+  dimension:
+    #(doc) For a query that ran over the time limit before the change: how long it ran before it was stopped, in milliseconds. A lower limit, not a measured time: say "at least", and never add it up or subtract from it. Empty for every other query.
+    base_at_least_ms is pick json_extract_string!string(change_row.table_spec, concat('$.at_least_ms.', query_id))::number when base_ms is null else null
+
+    #(doc) Whether the change is predicted to make this query clearly faster: by more than a fifth of its time, and by more than 30 milliseconds. A query that ran over the time limit counts with that limit. A prediction: for what was measured, read move.
+    is_predicted_faster is (time_or_limit - predicted_ms > 30 and predicted_ms < 0.8 * time_or_limit) ?? false
+}
+
+// Building block, not published: what a stored table is predicted to save a day, over every query, and how many of the
+// queries it has been measured on. A query it is not predicted to serve saves nothing.
+source: table_saving is compared_query -> {
+  group_by: run_id, candidate_n
+  aggregate:
+    timed_count is count()
+    measured_faster_count is count() { where: move = 'faster' }
+    bytes_saved_per_day is sum((base_bytes - predicted_bytes) * k.runs_per_day)
+    ms_saved_per_day is pick null when count() { where: base_ms is not null and predicted_ms is not null } = 0 else sum((base_ms - predicted_ms) * k.runs_per_day)
+    predicted_count is count() { where: predicted_ms is not null }
+    measured_count is count() { where: candidate_ms is not null }
+    faster_count is count() { where: is_predicted_faster }
+    // Only for choosing the best table, as the loop does: a limit stands for a time, and no number of runs is one a day.
+    weight is sum((time_or_limit - predicted_ms) * (k.runs_per_day ?? 1)) { where: is_predicted_faster }
+    size is max(change_row.stored_bytes)
+}
+
+// Building block, not published: the best of the tables each run proposed that nobody has decided on, chosen as the loop
+// does: the most time saved on queries it makes clearly faster, the smaller of two that save the same. When none makes one
+// faster, the first.
+source: best_table is table_saving extend {
+  join_one: d is decision on d.run_id = run_id and d.candidate_n = candidate_n
+} -> {
+  where: d.run_id is null
+  select: run_id, candidate_n, weight, tie is pick 0 when weight = 0 else size ?? 0
+  calculate: place is row_number() { partition_by: run_id order_by: weight desc, tie, candidate_n }
+} -> {
+  where: place = 1
+  select: run_id, best_n is candidate_n
+}
+
+// Building block, not published: how many queries a stored table answered, on each model of each run.
+source: table_answered is query_time -> {
+  where: served_from = 'stored_table' and error is null
+  group_by: run_id, model_version
+  aggregate: answered_count is count(query_id)
+}
+
+// Building block, not published: how many times each query was called on each model of each run, and how many of the calls
+// failed (is_failed).
+source: query_calls is query_time -> {
+  group_by: run_id, model_version, query_id
+  aggregate:
+    calls is count()
+    failed_calls is failed_count
+    an_error
+}
+
+// Building block, not published: the held-out questions each change broke. The keep rule's own counts leave them out.
+source: holdout_loss is question_change extend { join_one: q is question with question_id } -> {
+  where: q.split = 'holdout' and move = 'lost'
+  group_by: run_id, candidate_n
+  aggregate: holdout_lost_count is count()
+}
+
+// Building block, not published: the questions of each change that moved by one try. The keep rule takes two for a move, so they are
+// neither gained nor lost.
+source: one_try is question_change -> {
+  where: move = 'same' and base_tries = candidate_tries
+  group_by: run_id, candidate_n
+  aggregate:
+    up_count is count() { where: candidate_right > base_right }
+    down_count is count() { where: candidate_right < base_right }
+}
+
+#|(doc)
+Proposed changes and what was decided about each. One row per change. A change is an edit to
+the model (quality) or a stored table (latency). Use it for what changed in a run, whether it
+was kept or dropped and why, and what a stored table was predicted to cost.
+|#
+source: changes is candidate extend {
+  internal join_one: d is decision on d.run_id = run_id and d.candidate_n = candidate_n
+  internal join_one: proposed_in is runs on proposed_in.run_id = run_id
+  internal join_one: saving is table_saving on saving.run_id = run_id and saving.candidate_n = candidate_n
+  internal join_one: best is best_table on best.run_id = run_id and best.best_n = candidate_n
+  internal join_one: answered is table_answered on answered.run_id = d.decided_in_run and answered.model_version = model_version
+  internal join_one: held_out is holdout_loss on held_out.run_id = run_id and held_out.candidate_n = candidate_n
+  internal join_one: shifted is one_try on shifted.run_id = run_id and shifted.candidate_n = candidate_n
+  internal join_one: decided_in is runs on decided_in.run_id = d.decided_in_run
+
+  dimension:
+    #(doc) The package the change is for.
+    target is proposed_in.target
+
+    #(doc) When the run that proposed the change started (UTC).
+    run_started_at is proposed_in.started_at
+
+    #(doc) Whether the newest run of its loop for its package proposed the change or decided it. Filter on it for "the last run".
+    in_newest_run is proposed_in.is_newest or (decided_in.is_newest ?? false)
+
+    #(doc) For a stored table: an estimate of what one build costs, in US dollars: the bytes it reads times the warehouse's price. Not known (empty) without a price for data read, as when the warehouse bills by running time.
+    est_build_usd is build_bytes * proposed_in.usd_per_tib / 1099511627776
+
+    #(doc) For a stored table: an estimate of the query cost it was predicted to save a day, in US dollars, after paying for its rebuilds. Below zero means the rebuilds cost more than it saves. Not known (empty) without a price for data read.
+    est_usd_per_day_saved is (saving.bytes_saved_per_day - refreshes_per_day * build_bytes) * proposed_in.usd_per_tib / 1099511627776
+
+    #(doc) For a stored table: how many of the timed queries it is predicted to answer. The other queries stay as they are.
+    predicted_query_count is saving.predicted_count
+
+    #(doc) For a stored table: the query time it is predicted to save a day, in milliseconds, over every run of the queries it would answer. Queries that ran over the time limit are left out, so it can save more. A prediction, not a measurement: for measured times use query_changes.
+    predicted_ms_saved_per_day is saving.ms_saved_per_day
+
+    #(doc) For a stored table: how many queries it is predicted to make clearly faster (by more than a fifth, and by more than 30 milliseconds). Use it to compare proposed tables.
+    predicted_faster_count is saving.faster_count
+
+    #(doc) Whether this is the best of the tables its run proposed that nobody has decided on: the one predicted to save the most time a day on queries it makes clearly faster.
+    is_best_proposed is best.best_n is not null
+
+    #(doc) For a stored table: how many queries have been timed with it built. 0 means it was only proposed or picked, so nothing is known yet about what it made faster.
+    measured_query_count is saving.measured_count
+
+    #(doc) For a stored table: how many queries it was compared on, the ones it does not serve too.
+    timed_query_count is saving.timed_count
+
+    #(doc) For a stored table that was measured: how many queries got faster. 0 before it is measured: for what is predicted, read predicted_faster_count.
+    measured_faster_count is saving.measured_faster_count
+
+    #(doc) For a stored table that was measured: how many queries it really answered. Compare with predicted_query_count. Empty until it is measured.
+    answered_query_count is pick answered.answered_count ?? 0 when kind = 'table' and saving.measured_count > 0 else null
+
+    #(doc) Whether the row proposes something. False when it only records that the agent found no edit to make: then its written_reason says why, and no count or list of changes includes it.
+    is_proposal is (title = 'no edit' and diff is null) = false
+
+    #(doc) What was decided: kept, dropped or waits (for a person). When nothing has been decided: proposed for a stored table, which nobody has picked, built or measured, and undecided for an edit.
+    result is
+      pick d.result when d.result is not null
+      pick 'proposed' when kind = 'table'
+      else 'undecided'
+
+    #(doc) The keep rule's reason for the decision.
+    reason is d.reason
+
+    #(doc) The reason a person or the agent wrote, when the rule asked for one.
+    written_reason is d.written_reason
+
+    #(doc) How many questions (or queries) got better with the change, as the keep rule counted them: working questions only. Empty for a stored table that has not been measured.
+    gained is pick null when kind = 'table' and (saving.measured_count ?? 0) = 0 else d.gained
+
+    #(doc) How many questions (or queries) got worse with the change, as the keep rule counted them: working questions only. Held-out ones are in holdout_lost. Empty for a stored table that has not been measured.
+    lost is pick null when kind = 'table' and (saving.measured_count ?? 0) = 0 else d.lost
+
+    #(doc) How many held-out questions got worse with the change. One is enough for the keep rule to drop it.
+    holdout_lost is held_out.holdout_lost_count ?? 0
+
+    #(doc) How many questions, held-out ones too, were right on one more try with the change. The keep rule takes two tries for a move, so gained leaves them out.
+    up_one_try_count is shifted.up_count ?? 0
+
+    #(doc) How many questions, held-out ones too, were right on one try fewer with the change. The keep rule takes two tries for a move, so lost leaves them out: name them when you say a change made nothing worse.
+    down_one_try_count is shifted.down_count ?? 0
+
+    #(doc) Gained minus lost.
+    net is gained - lost
+
+    #(doc) Who decided: script (the keep rule), agent or person.
+    decided_by is d.decided_by
+
+    #(doc) When the change was decided (UTC).
+    decided_at is d.decided_at
+
+    #(doc) The run that measured the change and decided it. For a stored table this is the run after the publish.
+    decided_in_run is d.decided_in_run
+
+  measure:
+    #(doc) Number of changes kept.
+    kept_count is count() { where: result = 'kept' }
+
+    #(doc) Number of changes dropped.
+    dropped_count is count() { where: result = 'dropped' and is_proposal }
+
+    #(doc) Number of stored tables that are only proposed: nobody has picked, built or measured them.
+    proposed_count is count() { where: result = 'proposed' }
+
+    #(doc) Number of changes not decided yet, or waiting for a person. Tables that are only proposed are not counted.
+    open_count is count() { where: result = 'undecided' or result = 'waits' }
+
+  #(doc) Each change, newest run first: what it is, what was decided, why, and how many questions or queries it gained and lost.
+  view: decisions is {
+    where: is_proposal
+    select: run_started_at, run_id, candidate_n, kind, title, result, reason, written_reason, gained, lost, net, holdout_lost
+    order_by: run_started_at desc, run_id, candidate_n
+    limit: 100
+  }
+}
+
+// ----------------------------------------------------------------------------------------- Quality
+
+// Building block, not published: the change behind each model version. Two changes can make the same model: the edits
+// kept on search one by one, then the same edits answered together. The last one is taken, so nothing counts twice.
+// A row that made no new model, such as one that says no edit was found, is behind none.
+source: model_change is candidate -> {
+  where: model_version is not null and (model_version = base_model_version ?? false) = false
+  group_by: run_id, model_version
+  aggregate: candidate_n is max(candidate_n)
+}
+
+// Building block, not published: for each try, whether search returned every needed field, by any search and by the
+// first, and which search was its last. An agent's searches and the ones sent again are never mixed. Whether search
+// did its job is known only when the golden names the fields it needs (else found and missing are both empty on
+// every search) and no search of the try failed or was ranked in another way than the run's others (then returned is empty).
+source: try_search is search_result -> {
+  group_by: run_id, model_version, sent_by, question_id, try_n
+  aggregate:
+    complete_searches is count() { where: has_every_field }
+    complete_first_searches is count() { where: has_every_field and search_n = 1 }
+    last_n is max(search_n)
+    lost_searches is count() { where: returned is null }
+    checked_searches is count() { where: found is not null or missing is not null }
+} extend {
+  dimension: is_known is lost_searches = 0 and checked_searches > 0
+}
+
+// Building block, not published: each needed field of each try, and where in the results it came back. A search's
+// needed fields are the ones it found and the ones still missing. The position is worked out from the order of the
+// names that came back, on the try's best search for that field. It is empty when the field never came back, and when
+// it came back under another name (found on a path through a join, say), which came_back tells apart.
+source: needed_field is search_result -> {
+  select:
+    run_id, model_version, sent_by, question_id, try_n, found
+    names is returned::"VARCHAR[]"
+    needed is split!(concat_ws!(',', replace(found, ', ', ','), replace(missing, ', ', ',')), ',')::string[]
+  where: found is not null or missing is not null
+} -> {
+  group_by: run_id, model_version, sent_by, question_id, try_n
+  group_by: field is needed.each
+  aggregate:
+    position is min(list_position!number(names, needed.each))
+    found_searches is count() { where: list_contains!boolean(split!(replace(found, ', ', ','), ',')::string[], needed.each) }
+} -> {
+  // The key is made here, not as a dimension: concat skips empty values, so a try with no needed field would get one.
+  select: *, field_key is concat(run_id, '|', model_version, '|', sent_by, '|', question_id, '|', try_n::string, '|', field)
+} extend {
+  primary_key: field_key
+}
+
+// Building block, not published: the middle position of each model's needed fields. Malloy has no median, so the
+// fields are numbered in order and the middle one, or the middle two, are averaged.
+source: middle_position is needed_field -> {
+  where: position is not null
+  group_by: run_id, model_version, sent_by, field_key, position
+  calculate: in_order is row_number() { partition_by: run_id, model_version, sent_by order_by: position, field_key }
+  aggregate: positions is all(count(), run_id, model_version, sent_by)
+} -> {
+  where: in_order >= positions / 2 and in_order <= positions / 2 + 1
+  group_by: run_id, model_version, sent_by
+  aggregate: median_position is avg(position)
+}
+
+// Building block, not published: the same for each question, counting its tries.
+source: question_search is try_search -> {
+  where: is_known
+  group_by: run_id, model_version, sent_by, question_id
+  aggregate:
+    tries is count()
+    tries_found is count() { where: complete_searches > 0 }
+    tries_found_first is count() { where: complete_first_searches > 0 }
+}
+
+#|(doc)
+Every search sent for a question: what was asked for, what came back in order, and which needed
+fields were still missing. One row per search request. This is the first thing the quality loop
+checks: a right answer needs the right fields, and checking needs no answering agent. Use it for
+"did search improve" and "which fields does search miss most". A question counts as found only
+when search returned every needed field on every try. A question is left out when its
+golden names no field, or when a search failed, or was ranked in another way than the others. Where in the results a
+needed field came back is counted here too. Whether the answer was right is in question_results.
+|#
+source: searches is search_result extend {
+  internal join_one: in_run is runs on in_run.run_id = run_id
+  internal join_one: q is question with question_id
+  internal join_one: made_by is model_change on made_by.run_id = run_id and made_by.model_version = model_version
+  internal join_one: c is changes on c.run_id = run_id and c.candidate_n = made_by.candidate_n
+  internal join_one: s is question_search on s.run_id = run_id and s.model_version = model_version
+    and s.sent_by = sent_by and s.question_id = question_id
+  internal join_one: l is try_search on l.run_id = run_id and l.model_version = model_version
+    and l.sent_by = sent_by and l.question_id = question_id and l.try_n = try_n
+
+  internal join_one: mid is middle_position on mid.run_id = run_id and mid.model_version = model_version
+    and mid.sent_by = sent_by
+  // Each search of a try meets every needed field of the try, so this is many to many: a field is still counted once.
+  internal join_cross: n is needed_field on n.run_id = run_id and n.model_version = model_version
+    and n.sent_by = sent_by and n.question_id = question_id and n.try_n = try_n
+
+  internal dimension: missing_list is split!(replace(missing, ', ', ','), ',')::string[]
+
+  dimension:
+    #(doc) The question the search was for.
+    question_text is q.question_text
+
+    #(doc) The package the question is about.
+    target is in_run.target
+
+    #(doc) When the search's run started (UTC).
+    run_started_at is in_run.started_at
+
+    #(doc) Whether the search ran on the model the run started from (base) or on a proposed change (change).
+    side is pick 'base' when model_version = in_run.base_model_version else 'change'
+
+    #(doc) The number of the proposed change that made this model version, the last one when several made the same. Empty for the base model.
+    candidate_n is c.candidate_n
+
+    #(doc) What the proposed change on this model version is. Empty for the base model.
+    change_title is c.title
+
+    #(doc) Whether the proposed change on this model version was kept, dropped, waits or is undecided. Empty for the base model.
+    change_result is pick c.result when c.candidate_n is not null else null
+
+    #(doc) Whether this is the last search of its try. What it lacks is what search never returned.
+    is_last_search is search_n = l.last_n
+
+  measure:
+    #(doc) Number of questions searched for.
+    question_count is s.count()
+
+    #(doc) Number of questions where search returned every needed field, on every try.
+    found_count is s.count() { where: s.tries_found = s.tries }
+
+    #(doc) Number of questions where the first search already returned every needed field, on every try.
+    found_first_count is s.count() { where: s.tries_found_first = s.tries }
+
+    #(doc) The search score: the share of questions where search returned every needed field on every try, from 0 to 1.
+    # percent
+    share_found is s.count() { where: s.tries_found = s.tries } / nullif(s.count(), 0)
+
+    #(doc) The share of questions where the first search already returned every needed field on every try, from 0 to 1.
+    # percent
+    share_found_first is s.count() { where: s.tries_found_first = s.tries } / nullif(s.count(), 0)
+
+    #(doc) The share of needed fields that were the very first result, from 0 to 1. Counted for each try, on its best search for the field. A field that never came back, or came back under another name, is not first.
+    # percent
+    share_at_top is n.count() { where: n.position = 1 } / nullif(n.count(), 0)
+
+    #(doc) The share of needed fields that were among the first five results, from 0 to 1. Counted the same way as share_at_top.
+    # percent
+    share_in_top_5 is n.count() { where: n.position <= 5 } / nullif(n.count(), 0)
+
+    #(doc) The share of the needed fields search returned whose position is not known, because the results list them under another name. When it is high, do not trust the positions.
+    # percent
+    share_position_unknown is n.count() { where: n.found_searches > 0 and n.position is null } / nullif(n.count() { where: n.found_searches > 0 }, 0)
+
+  #(doc) The search score of each model in each run, oldest first: the base model, then each proposed change and whether it was kept.
+  view: search_score_by_run is {
+    group_by: run_started_at, run_id, target, side, candidate_n, change_title, change_result, model_version, sent_by
+    aggregate: found_count, found_first_count, question_count, share_found, share_found_first
+    order_by: run_started_at, run_id, side, candidate_n, model_version, sent_by
+  }
+
+  #|(doc)
+  The search score of each model in each run, and how high up the results the needed fields came back, oldest first: the
+  share that were first, the share in the top five, the middle position (1 is best), and the share whose
+  position is not known. Compare a change with the base model of its run.
+  |#
+  view: search_positions_by_run is {
+    group_by: run_started_at, run_id, target, side, candidate_n, change_title, change_result, model_version, sent_by
+    group_by: median_position is mid.median_position
+    aggregate: found_count, question_count, share_at_top, share_in_top_5, share_position_unknown, failed_searches is count() { where: returned is null }
+    order_by: run_started_at, run_id, side, candidate_n, model_version, sent_by
+  }
+
+  #(doc) The needed fields search never returned, most missed first: on how many tries and for how many questions.
+  view: missed_fields is {
+    where: is_last_search and l.is_known and not has_every_field
+    group_by: field is missing_list.each
+    aggregate:
+      tries_missing is count()
+      questions_missing is count(question_id)
+    order_by: tries_missing desc, field
+  }
+}
+
+#|(doc)
+Every try at a question, with the judge's verdict on it. One row per question per try per
+model version per run (each question is tried three times). Use it for what the agent answered,
+the query it ran, what the judge said, doubts about a golden, and what answering and judging
+cost. For "is this question right", use question_results, which counts a question right only
+when every try is right.
+|#
+source: tries is answer extend {
+  internal join_one: v is verdict on v.run_id = run_id and v.model_version = model_version
+    and v.question_id = question_id and v.try_n = try_n
+  internal join_one: in_run is runs on in_run.run_id = run_id
+  internal join_one: q is question with question_id
+  internal join_one: g is golden on g.question_id = question_id and g.version = v.golden_version
+  internal join_one: s is try_search on s.run_id = run_id and s.model_version = model_version
+    and s.sent_by = 'agent' and s.question_id = question_id and s.try_n = try_n
+  internal join_one: last_search is search_result on last_search.run_id = run_id and last_search.model_version = model_version
+    and last_search.sent_by = 'agent' and last_search.question_id = question_id and last_search.try_n = try_n
+    and last_search.search_n = s.last_n
+
+  dimension:
+    #(doc) The question as it was asked.
+    question_text is q.question_text
+
+    #(doc) The package the question is about.
+    target is in_run.target
+
+    #(doc) When the try's run started (UTC).
+    run_started_at is in_run.started_at
+
+    #(doc) Whether the try ran on the model the run started from (base) or on a proposed change (change).
+    side is pick 'base' when model_version = in_run.base_model_version else 'change'
+
+    #(doc) The judge's verdict: right, wrong or not_sure. Empty when the try was not judged or does not count.
+    outcome is pick v.outcome when status = 'ok' else null
+
+    #(doc) The judge's reason for the verdict.
+    judge_reason is v.reason
+
+    #(doc) Whether the judge doubts the golden. The verdict still stands.
+    golden_doubted is v.doubt ?? false
+
+    #(doc) Why the judge doubts the golden.
+    doubt_reason is v.doubt_reason
+
+    #(doc) The version of the golden the try was judged against.
+    golden_version is v.golden_version
+
+    #(doc) Whether search gave the agent every field a right answer needs: first_search, later_search, or never. When that was not measured, why: no_search (the agent sent none), no_field_named (the golden names no field to look for) or search_failed (a search failed, or was ranked in another way than the others).
+    search_outcome is
+      pick 'no_search' when s.last_n is null
+      pick 'no_field_named' when s.checked_searches = 0 and (s.lost_searches = 0 or (g.question_id is not null and (g.needs ?? '') = ''))
+      pick 'search_failed' when s.lost_searches > 0
+      pick 'first_search' when s.complete_first_searches > 0
+      pick 'later_search' when s.complete_searches > 0
+      else 'never'
+
+    #(doc) The needed fields search never returned.
+    missing_fields is last_search.missing
+
+    #(doc) The golden the try was judged against, as it was then.
+    golden_value is g.golden_value
+
+  measure:
+    #(doc) Number of tries the judge called right.
+    right_tries is count() { where: outcome = 'right' }
+
+    #(doc) Number of tries the judge called wrong.
+    wrong_tries is count() { where: outcome = 'wrong' }
+
+    #(doc) Number of tries that got a verdict.
+    scored_tries is count() { where: outcome is not null }
+
+    #(doc) Number of tries with no verdict: cut off, failed, or not judged.
+    unscored_tries is count() { where: outcome is null }
+
+    #(doc) One of the judge's reasons, among the tries that were not right.
+    a_failing_reason is max(judge_reason) { where: outcome != 'right' }
+
+    #(doc) Number of tries where search gave the agent every needed field.
+    found_tries is count() { where: search_outcome = 'first_search' or search_outcome = 'later_search' }
+
+    #(doc) Number of tries where it is known whether search gave the agent every needed field.
+    checked_tries is count() { where: search_outcome = 'first_search' or search_outcome = 'later_search' or search_outcome = 'never' }
+
+    #(doc) Number of tries whose search cannot be judged because the golden names no field to look for, whether or not the agent searched.
+    no_field_tries is count() { where: search_outcome = 'no_field_named' or (search_outcome = 'no_search' and g.question_id is not null and (g.needs ?? '') = '') }
+
+    #(doc) Number of tries where the judge doubted the golden.
+    doubted_tries is count() { where: golden_doubted }
+
+    #(doc) Number of tries where the judge doubted the golden, and nobody has looked at it since. A doubt about a golden a person has changed, approved again or retired after the run ended is left out.
+    doubted_current_tries is count() { where: golden_doubted and g.is_current and g.status != 'retired' and ((g.approved_at > in_run.ended_at) ?? false) = false }
+
+    #(doc) What judging cost, in US dollars.
+    judge_usd is v.usd.sum()
+
+    #(doc) What answering and judging cost together, in US dollars.
+    total_usd is (sum(usd) ?? 0) + (v.usd.sum() ?? 0)
+
+  #(doc) The goldens the judge doubts as they stand today: the question, how many tries raised the doubt, and one of the judge's reasons. A doubt about a golden a person has since changed is left out.
+  view: doubted_goldens is {
+    where: golden_doubted and g.is_current
+    group_by: question_id, question_text
+    aggregate:
+      doubted_tries
+      a_doubt_reason is max(doubt_reason)
+    order_by: doubted_tries desc, question_id
+  }
+}
+
+#|(doc)
+The transcript of each try, one row per step: what the agent said, each tool it called, and
+what came back. Use it to read how one try went, ordered by step_n, for one run, model version,
+question and try. The answer and the verdict are in tries.
+|#
+source: transcript_steps is transcript_step extend {}
+
+#|(doc)
+The result for each question on each measured model: right, flaky, wrong or not scored on every try, and for
+a question that is not right, the diagnosed cause and who owns the fix. One row per question per
+model version per run. A question counts as right only when all three tries are right. Use it for
+"did quality improve", "which questions still fail and why", "which questions are flaky",
+"which wrong answers had every field they needed" and the quality score over time.
+|#
+source: question_results is tries -> {
+  group_by: run_id, model_version, question_id
+  aggregate:
+    tries_asked is try_count
+    tries_right is right_tries
+    tries_scored is scored_tries
+    tries_found is found_tries
+    tries_checked is checked_tries
+    tries_no_field is no_field_tries
+    tries_search_failed is count() { where: search_outcome = 'search_failed' }
+    tries_doubted is doubted_tries
+    tries_doubted_current is doubted_current_tries
+    a_judge_reason is a_failing_reason
+}
+include {
+  public:
+    #(doc) The id of the run that measured the question.
+    run_id
+
+    #(doc) The model version the question was measured on.
+    model_version
+
+    #(doc) The id of the question.
+    question_id
+
+    #(doc) How many times the question was asked on this model in this run (three, normally).
+    tries_asked
+
+    #(doc) How many of those tries the judge called right.
+    tries_right
+
+    #(doc) How many of those tries got a verdict.
+    tries_scored
+
+    #(doc) On how many of those tries search gave the agent every needed field.
+    tries_found
+
+    #(doc) On how many of those tries it is known what search gave the agent.
+    tries_checked
+
+    #(doc) How many of those tries the judge doubted the golden on.
+    tries_doubted
+
+    #(doc) How many of those tries the judge doubted the golden on, when nobody has changed, approved or retired it since the run ended. Above 0 on the newest result (is_now), the golden is worth a look, even when it is approved.
+    tries_doubted_current
+
+    #(doc) One of the judge's reasons for a try that was not right.
+    a_judge_reason
+
+  internal:
+    tries_no_field, tries_search_failed
+}
+extend {
+  internal join_one: in_run is runs on in_run.run_id = run_id
+  internal join_one: q is question with question_id
+  internal join_one: f is finding on f.run_id = run_id and f.model_version = model_version
+    and f.question_id = question_id
+  internal join_one: made_by is model_change on made_by.run_id = run_id and made_by.model_version = model_version
+  internal join_one: c is changes on c.run_id = run_id and c.candidate_n = made_by.candidate_n
+
+  dimension:
+    #(doc) The question as it was asked.
+    question_text is q.question_text
+
+    #(doc) Which part of the set the question is in: working or holdout.
+    split is q.split
+
+    #(doc) The package the question is about.
+    target is in_run.target
+
+    #(doc) When the run started (UTC).
+    run_started_at is in_run.started_at
+
+    #(doc) What the run did: measure_quality or improve_quality.
+    run_kind is in_run.kind
+
+    #|(doc)
+    The question's result on this model: right (all three tries are), flaky (some are and some are
+    not), wrong (no scored try is) or not scored on every try (none was judged wrong, but a try got no
+    verdict or was not made). Flaky counts as failing. Not scored on every try counts as neither right nor failing.
+    |#
+    result is
+      pick 'right' when tries_right >= 3   // the loop asks each question three times
+      pick 'flaky' when tries_right > 0 and tries_right < tries_scored
+      pick 'wrong' when tries_scored > 0 and tries_right = 0
+      else 'not scored on every try'
+
+    #|(doc)
+    Whether search gave the agent every needed field: found (on every try that is known), sometimes,
+    or missed (on none). When that was not measured, why: no field named (the golden names none to look for), search failed
+    (a search failed, or was ranked in another way than the others) or no search (the agent sent none). A wrong answer with "found" had what it needed and still failed.
+    |#
+    search_result is
+      pick 'no field named' when tries_checked = 0 and tries_no_field > 0
+      pick 'search failed' when tries_checked = 0 and tries_search_failed > 0
+      pick 'no search' when tries_checked = 0
+      pick 'found' when tries_found = tries_checked
+      pick 'sometimes' when tries_found > 0
+      else 'missed'
+
+    #(doc) Whether the result is on the model the run started from (base) or on a proposed change (change).
+    side is pick 'base' when model_version = in_run.base_model_version else 'change'
+
+    #(doc) The number of the proposed change that made this model version, the last one when several made the same. Empty for the base model.
+    candidate_n is c.candidate_n
+
+    #(doc) What the proposed change on this model version is. Empty for the base model.
+    change_title is c.title
+
+    #(doc) Whether the proposed change on this model version was kept, dropped, waits or is undecided. Empty for the base model.
+    change_result is pick c.result when c.candidate_n is not null else null
+
+    #|(doc)
+    Whether this is how things stand now: the newest finished quality run for the package, on the
+    model that run ended on. Filter on it for "which questions still fail".
+    |#
+    is_now is in_run.is_newest_finished and model_version = in_run.final_model_version
+
+    #(doc) Whether a person has to look at the question's golden: in the newest finished run the judge doubted it on most tries, or on any try when that run waits for a person, and nobody has changed, approved or retired it since. Filter on it for "which goldens wait for a person".
+    golden_waits is is_now and (tries_doubted_current * 2 > tries_scored or (in_run.is_waiting and tries_doubted_current > 0))
+
+    #(doc) Why the question failed, from the diagnosis, such as "field not documented". "not diagnosed" when a failing question has no diagnosis. Empty for a question that does not fail.
+    cause is
+      pick f.cause when f.cause is not null
+      pick 'not diagnosed' when result = 'wrong' or result = 'flaky'
+      else null
+
+    #(doc) Who owns the fix: model (the model's text or docs), set (the question or its golden), agent or engine.
+    fix_owner is f.owner
+
+    #(doc) The evidence behind the diagnosed cause.
+    evidence is f.evidence
+
+  measure:
+    #(doc) Number of questions measured.
+    question_count is count()
+
+    #(doc) Number of questions right on every try.
+    right_count is count() { where: result = 'right' }
+
+    #(doc) Number of questions right on some tries but not all.
+    flaky_count is count() { where: result = 'flaky' }
+
+    #(doc) Number of questions that fail: wrong or flaky.
+    failing_count is count() { where: result = 'wrong' or result = 'flaky' }
+
+    #(doc) Number of questions with a try that got no verdict: its agent did not end well, or the judge could not be read. Unless another try was judged wrong, such a question counts as neither right nor failing.
+    not_fully_scored_count is count() { where: tries_scored < tries_asked }
+
+    #(doc) The quality score: the share of questions right on every try, from 0 to 1.
+    # percent
+    share_right is count() { where: result = 'right' } / nullif(count(), 0)
+
+    #(doc) Number of questions where the agent's own searches returned every needed field, on every try.
+    searched_right_count is count() { where: search_result = 'found' }
+
+    #(doc) Number of questions where it is known whether the agent's searches returned every needed field.
+    search_known_count is count() { where: tries_checked > 0 }
+
+  #(doc) The quality score of each measured model in each run, oldest first: the base model, then each proposed change and whether it was kept. Search is not measured on some questions: the last three columns count them by reason.
+  view: score_by_run is {
+    group_by: run_started_at, run_id, target, side, candidate_n, change_title, change_result, model_version
+    aggregate:
+      right_count, question_count, not_fully_scored_count, share_right, searched_right_count, search_known_count
+      no_field_named_count is count() { where: search_result = 'no field named' }
+      search_failed_count is count() { where: search_result = 'search failed' }
+      no_search_count is count() { where: search_result = 'no search' }
+    order_by: run_started_at, run_id, side, candidate_n, model_version
+  }
+
+  #(doc) The questions that are not right now: those that fail, and those not scored on every try, with the diagnosed cause, who owns the fix and one of the judge's reasons.
+  view: still_failing is {
+    where: is_now and result != 'right'
+    select: target, question_id, question_text, result, search_result, tries_right, tries_scored, cause, fix_owner, a_judge_reason
+    order_by: target, question_id
+  }
+
+  #(doc) How often each diagnosed cause comes up among failing questions, across every run and model, and who owns the fix.
+  view: failure_causes is {
+    where: result = 'wrong' or result = 'flaky'
+    group_by: cause, fix_owner
+    aggregate: failing_count
+    order_by: failing_count desc, cause, fix_owner
+  }
+}
+
+#|(doc)
+What a proposed model edit did to each question. One row per question per change. It compares
+the tries right before the change with the tries right with it. A change of the search stage is
+counted on what search returned, one of the answer stage on the answers. Use it for which
+questions a change gained or lost.
+|#
+source: question_changes is question_change extend {
+  internal join_one: q is question with question_id
+  internal join_one: c is changes on c.run_id = run_id and c.candidate_n = candidate_n
+
+  dimension:
+    #(doc) The question as it was asked.
+    question_text is q.question_text
+
+    #(doc) Which part of the set the question is in: working or holdout. The keep rule counts gains and losses on working ones, and drops an edit that breaks a held-out one.
+    split is q.split
+
+    #(doc) What the change is, in one line.
+    change_title is c.title
+
+    #(doc) The package the change is for.
+    target is c.target
+
+    #(doc) The stage the change was decided on: search or answer.
+    stage is c.stage
+
+    #(doc) Whether the change was kept, dropped, waits or is undecided.
+    change_result is c.result
+
+    #(doc) Whether the newest quality run for the package proposed the change or decided it.
+    in_newest_run is c.in_newest_run
+}
+
+// ----------------------------------------------------------------------------------------- Latency
+
+#|(doc)
+The queries the latency loop times. One row per query. Use it for what a query is, the
+source it reads and how often it runs. Its timings are in query_timings.
+|#
+source: queries is `query` extend {}
+
+// Building blocks, not published: the middle time, and the middle bytes read, of each query's tries on one model in one run,
+// as the loop works them out to decide on a table. One slow try does not move them. Numbered in order as in middle_position.
+source: middle_ms is query_time -> {
+  where: error is null and ms is not null
+  group_by: run_id, model_version, query_id, repeat_n, ms
+  calculate: in_order is row_number() { partition_by: run_id, model_version, query_id order_by: ms, repeat_n }
+  aggregate: tries is all(count(), run_id, model_version, query_id)
+} -> {
+  where: in_order >= tries / 2 and in_order <= tries / 2 + 1
+  group_by: run_id, model_version, query_id
+  aggregate: median_ms is avg(ms)
+}
+
+source: middle_bytes is query_time -> {
+  where: error is null and bytes is not null
+  group_by: run_id, model_version, query_id, repeat_n, bytes
+  calculate: in_order is row_number() { partition_by: run_id, model_version, query_id order_by: bytes, repeat_n }
+  aggregate: tries is all(count(), run_id, model_version, query_id)
+} -> {
+  where: in_order >= tries / 2 and in_order <= tries / 2 + 1
+  group_by: run_id, model_version, query_id
+  aggregate: median_bytes is avg(bytes)
+}
+
+#|(doc)
+Every timed run of a query. One row per query per repeat per model version per run (each
+query is timed three times). Use it for how fast queries are, which are slowest, how much the
+database reads, and whether a stored table answered a query.
+|#
+source: query_timings is query_time extend {
+  internal join_one: in_run is runs on in_run.run_id = run_id
+  internal join_one: k is `query` with query_id
+  internal join_one: mt is middle_ms on mt.run_id = run_id and mt.model_version = model_version and mt.query_id = query_id
+  internal join_one: mb is middle_bytes on mb.run_id = run_id and mb.model_version = model_version and mb.query_id = query_id
+
+  dimension:
+    #(doc) The query's text.
+    query_text is k.query_text
+
+    #(doc) The source the query reads.
+    source_name is k.source_name
+
+    #(doc) How many times a day the query runs, as the list of queries to time gave it. The rows do not say whether that list came from request logs or is a set of examples.
+    runs_per_day is k.runs_per_day
+
+    #(doc) The package the query runs against.
+    target is in_run.target
+
+    #(doc) When the run started (UTC).
+    run_started_at is in_run.started_at
+
+    #(doc) An estimate of what this timed run cost, in US dollars: bytes read times the warehouse's price. Free tiers and minimum charges are not counted. Empty when there is no price.
+    est_usd is bytes * in_run.usd_per_tib / 1099511627776
+
+    #(doc) What this timed run cost where the warehouse bills by running time, in US dollars: its time times the price. A rough figure for comparing before with after, not a bill: it assumes the query had the warehouse to itself, and leaves out idle time, minimum charges and sharing. Empty when there is no such price.
+    est_compute_usd is ms * in_run.usd_per_compute_hour / 3600000
+
+    #|(doc)
+    Whether this is how things stand now: the newest finished latency run for the package, on the
+    model that run ended on. Filter on it for "the slowest queries now".
+    |#
+    is_now is in_run.is_newest_finished and model_version = in_run.final_model_version
+
+  measure:
+    #(doc) How long a query takes, in milliseconds: the middle (median) of its tries, normally three, on one model in one run. Failed tries are left out. This is the time the loop decides on. Group by query_id: over several queries it is the average of their medians.
+    median_ms is mt.median_ms.avg()
+
+    #(doc) The bytes the database reads for one run of a query: the middle (median) of its tries. Failed tries are left out. Group by query_id, as for median_ms.
+    median_bytes is mb.median_bytes.avg()
+
+    #(doc) An estimate of what one run of a query costs, in US dollars, from its median_bytes. Empty when there is no price.
+    median_est_usd is median_bytes * max(in_run.usd_per_tib) / 1099511627776
+
+    #(doc) What one run of a query costs where the warehouse bills by running time, in US dollars, from its median_ms. As rough as est_compute_usd.
+    median_est_compute_usd is median_ms * max(in_run.usd_per_compute_hour) / 3600000
+
+  #(doc) The slowest queries now, slowest first: each query's median time, how often it runs a day, and the time and estimated cost it adds up to a day.
+  view: slowest_now is {
+    where: is_now
+    group_by: query_id, query_text, source_name, runs_per_day
+    aggregate:
+      median_ms
+      ms_per_day is median_ms * max(k.runs_per_day)
+      est_usd_per_day is median_est_usd * max(k.runs_per_day)
+      est_compute_usd_per_day is median_est_compute_usd * max(k.runs_per_day)
+    order_by: median_ms desc, query_id
+    limit: 25
+  }
+}
+
+#|(doc)
+What a stored table did, and was predicted to do, to each query. One row per query per change.
+It holds the time, the bytes read and the estimated cost before, as predicted, and as measured
+once the table is published. Use it for which queries got faster or cheaper and for predicted
+against measured.
+|#
+source: query_changes is compared_query include {
+  public: *
+  internal: time_or_limit, k, change_row
+} extend {
+  internal join_one: c is changes on c.run_id = run_id and c.candidate_n = candidate_n
+  internal join_one: in_run is runs on in_run.run_id = run_id
+  internal join_one: without_it is query_calls on without_it.run_id = run_id and without_it.model_version = c.base_model_version and without_it.query_id = query_id
+  internal join_one: with_it is query_calls on with_it.run_id = c.decided_in_run and with_it.model_version = c.model_version and with_it.query_id = query_id
+
+  dimension:
+    #(doc) The error of a call of the query that failed in the run that proposed the change. Empty when none did.
+    error_before is without_it.an_error
+
+    #(doc) The error of a call of the query that failed with the change in place. Empty when none did, or it was not measured.
+    error_with_change is with_it.an_error
+
+    #(doc) How many times the query was called with the change in place. Empty when it was not measured.
+    calls_with_change is with_it.calls
+
+    #(doc) How many of the calls with the change in place failed. Empty when it was not measured.
+    failed_calls_with_change is with_it.failed_calls
+
+    #(doc) Whether the query ran over the time limit before the change, and answered every call with it. How much faster it is was not measured, so move is not_measured. False when a call with the change failed: then failed_calls_with_change says how many.
+    answers_only_with_change is base_at_least_ms is not null and candidate_ms is not null and (failed_calls_with_change ?? 0) = 0
+
+    #(doc) The query's text.
+    query_text is k.query_text
+
+    #(doc) The source the query reads.
+    source_name is k.source_name
+
+    #(doc) How many times a day the query runs, as the list of queries to time gave it. The rows do not say whether that list came from request logs or is a set of examples.
+    runs_per_day is k.runs_per_day
+
+    #(doc) An estimate of what one run of the query cost before, in US dollars: bytes read times the warehouse's price. Empty when there is no price.
+    est_base_usd is base_bytes * in_run.usd_per_tib / 1099511627776
+
+    #(doc) An estimate of what one run of the query was predicted to cost with the change, in US dollars. Empty when there is no price or no prediction.
+    est_predicted_usd is predicted_bytes * in_run.usd_per_tib / 1099511627776
+
+    #(doc) An estimate of what one run of the query costs with the change, from the bytes measured, in US dollars. Empty when there is no price or no measurement.
+    est_candidate_usd is candidate_bytes * in_run.usd_per_tib / 1099511627776
+
+    #(doc) What one run of the query cost before where the warehouse bills by running time, in US dollars: its time times the price. A rough figure for comparing before with after, not a bill: it assumes the query had the warehouse to itself, and leaves out idle time, minimum charges and sharing. Empty when there is no such price.
+    est_base_compute_usd is base_ms * in_run.usd_per_compute_hour / 3600000
+
+    #(doc) The same rough running-time cost of one run, from the predicted time.
+    est_predicted_compute_usd is predicted_ms * in_run.usd_per_compute_hour / 3600000
+
+    #(doc) The same rough running-time cost of one run, from the time measured with the change.
+    est_candidate_compute_usd is candidate_ms * in_run.usd_per_compute_hour / 3600000
+
+    #(doc) What the change is, in one line.
+    change_title is c.title
+
+    #(doc) The package the change is for.
+    target is c.target
+
+    #(doc) The source the stored table stores.
+    table_source is c.table_source
+
+    #(doc) Whether the change was kept, dropped, waits for a person or is only proposed.
+    change_result is c.result
+
+  measure:
+    #(doc) An estimate of what the queries cost a day before the change, in US dollars. Empty when there is no price.
+    est_base_usd_per_day is pick null when count() { where: est_base_usd is not null } = 0 else sum(est_base_usd * runs_per_day)
+
+    #(doc) An estimate of what the queries were predicted to cost a day, in US dollars, over the queries that have a prediction. Empty when there is no price.
+    est_predicted_usd_per_day is pick null when count() { where: est_predicted_usd is not null } = 0 else sum(est_predicted_usd * runs_per_day)
+
+    #(doc) An estimate of what the queries cost a day with the change, in US dollars, over the queries measured so far. Empty when there is no price.
+    est_candidate_usd_per_day is pick null when count() { where: est_candidate_usd is not null } = 0 else sum(est_candidate_usd * runs_per_day)
+
+    #(doc) The rough running-time cost of the queries a day before the change, in US dollars. Empty when the warehouse does not bill by running time.
+    est_base_compute_usd_per_day is pick null when count() { where: est_base_compute_usd is not null } = 0 else sum(est_base_compute_usd * runs_per_day)
+
+    #(doc) The rough running-time cost of the queries a day with the change, in US dollars, over the queries measured so far.
+    est_candidate_compute_usd_per_day is pick null when count() { where: est_candidate_compute_usd is not null } = 0 else sum(est_candidate_compute_usd * runs_per_day)
+
+  #(doc) Predicted against measured, for each query a stored table was predicted to serve and that has been measured.
+  view: predicted_vs_measured is {
+    where: predicted_ms is not null and candidate_ms is not null
+    select: run_id, candidate_n, change_title, query_id, query_text, base_ms, predicted_ms, candidate_ms, prediction_error_ms, est_base_usd, est_predicted_usd, est_candidate_usd, est_base_compute_usd, est_predicted_compute_usd, est_candidate_compute_usd, move
+    order_by: base_ms desc, query_id, run_id, candidate_n
+  }
+}
+
+export {
+  runs,
+  questions,
+  goldens,
+  queries,
+  changes,
+  tries,
+  transcript_steps,
+  searches,
+  question_results,
+  query_timings,
+  question_changes,
+  query_changes
+}

@@ -1,0 +1,40 @@
+##! experimental.access_modifiers
+
+#(doc) What was decided about one proposed change. Its key: run_id, candidate_n.
+source: decision is duckdb.table('data/decision.parquet') include {
+  public:
+    #(doc) The id of the run that proposed the change.
+    run_id
+
+    #(doc) The change's number within its run.
+    candidate_n
+
+    #(doc) What was decided: kept, dropped or waits (for a person).
+    result
+
+    #(doc) The keep rule's reason for the decision.
+    reason
+
+    #(doc) How many questions (or queries) got better with the change, as the keep rule counted them.
+    gained
+
+    #(doc) How many questions (or queries) got worse with the change, as the keep rule counted them.
+    lost
+
+    #(doc) The reason a person or the agent wrote, when the rule asked for one.
+    written_reason
+
+    #(doc) Who decided: script (the keep rule), agent or person.
+    decided_by
+
+    #(doc) When the change was decided (UTC).
+    decided_at
+
+    #(doc) The run that measured the change and decided it. For a stored table this is the run after the publish.
+    decided_in_run
+}
+extend {
+  dimension:
+    #(doc) Gained minus lost.
+    net is gained - lost
+}
