@@ -870,8 +870,8 @@
                "size": 16603
             },
             "scripts/schema.sql": {
-               "digest": "sha256:0a205480114465b2f91ed4b2b7b2707801204291545e170d2a469edd108e5272",
-               "size": 15662
+               "digest": "sha256:3996867b592ac335cf53d93b570e1ace9910eb1e844230d43cf1144cafc59a71",
+               "size": 16212
             },
             "scripts/search_probe.py": {
                "digest": "sha256:f8d44b186dd36ab74ae276b4d452d2581be7a3b5c45e7e34fc222a38cb66ba8f",

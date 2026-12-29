@@ -1,4 +1,4 @@
--- The stored results: 14 typed tables, 139 columns. One table per thing a box reads or writes.
+-- The stored results: 14 typed tables, 141 columns. One table per thing a box reads or writes.
 -- Every row is complete when it is written, with one stated exception (query_change, below).
 -- Keys are in [brackets]. After each column: who reads it.
 --   Q1..Q15 = the chat questions in questions/questions.md
@@ -40,13 +40,15 @@ create table query (               -- [query_id]  a logged query the latency loo
   source_name  varchar,            -- the source it reads. Latency page groups by it. Propose (which table would serve it).
   runs_per_day double              -- how often the logs show it. Q14 (time a day), Pin picks the costliest.
 );
-create table run (                 -- [run_id]  one run of a loop, with everything it pinned. 18 columns.
+create table run (                 -- [run_id]  one run of a loop, with everything it pinned. 19 columns.
                                    -- Written at Pin, and written again under the same key when the run ends.
   run_id             varchar,      -- key.
   kind               varchar,      -- measure_quality | improve_quality | measure_latency | improve_latency. loop, every page.
   target             varchar,      -- every page.
   base_model_version varchar,      -- the model the run started from: its "before". Q1, loop.
   final_model_version varchar,     -- the model the run ended on: the last kept change's, else the base. Q2 Q14 ("now"), Overview, the next run's Pin.
+  served_version     varchar,      -- latency only: the published version the run's queries were sent to. The next run times it again
+                                   -- beside the new one. Null when the server has no versions.
   set_version        varchar,      -- hash of the questions and goldens pinned. loop: a new set version means measure "before" again.
   query_ids          varchar,      -- latency only: the queries pinned, a JSON list. Null for a quality run. Compare: the same queries on both sides.
   answerer           varchar,      -- answering model, and the claude CLI it ran on. Run page. Two runs with different answerers are not compared.
@@ -101,15 +103,17 @@ create table search_result (       -- [run_id, model_version, question_id, try_n
   found         varchar,           -- the needed fields this search returned.
   missing       varchar            -- the needed fields the try still lacked after this search. Its last search says what search never returned.
 );
-create table query_time (          -- [run_id, model_version, query_id, repeat_n]  one timed run of one query. 9 columns.
+create table query_time (          -- [run_id, model_version, query_id, repeat_n]  one timed run of one query. 10 columns.
   run_id        varchar,
-  model_version varchar,
+  model_version varchar,           -- in the run after a publish a query has rows for the old model and for the new one.
   query_id      varchar,
   repeat_n      integer,
   ms            double,            -- Q5 Q14, Compare.
   bytes         bigint,            -- bytes the database read. Latency page, Propose (cost).
   rows_hash     varchar,           -- Compare: are the rows the same as before.
   served_from   varchar,           -- database | stored_table. Latency page: did the new table answer it.
+  answered_by   varchar,           -- which stored table answered, JSON: its tableId, kind, source and grain. Null when the database did.
+                                   -- Decide: only the picked table gets the credit.
   error         varchar            -- loop: a failed timing is not compared.
 );
 -- ---------------------------------------------------------------- Score
