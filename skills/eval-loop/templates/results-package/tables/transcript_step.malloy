@@ -12,7 +12,7 @@ source: transcript_step is duckdb.table('data/transcript_step.parquet') include 
     #(doc) The id of the question asked.
     question_id
 
-    #(doc) Which try the step belongs to: 1, 2 or 3.
+    #(doc) Which try the step belongs to: 1, 2 or 3, or an extra try, 4 to 6.
     try_n
 
     #(doc) The step's place in the try, from 1.

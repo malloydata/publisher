@@ -12,7 +12,8 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 
 SCHEMA = pathlib.Path(__file__).resolve().parent / "schema.sql"
-TRIES = 3            # tries of each question on each model. Nothing is asked again to settle a decision.
+TRIES = 3            # tries of each question on each model: these, and no others, are its score. A question that slipped is asked
+                     # as many times more before an edit is kept (try_n above TRIES), and those tries settle that edit only.
 MIN_JUDGED = 2        # with fewer judged tries on a side a question is not compared
 MOVED_BY = 2         # a question moved when this many more, or fewer, of its tries are right. One try is noise.
 UNSCORED_SHARE = 0.05   # with more questions than this without one verdict, a measurement is not one
@@ -211,6 +212,11 @@ def comparable(before: Tally, after: Tally) -> bool:
     return min(before[0] + before[1], after[0] + after[1]) >= MIN_JUDGED
 
 
+def slipped(before: Tally, after: Tally) -> bool:
+    """Fewer tries right, by one or more. Not when a try with no right or wrong could make up for it."""
+    return change(before, after) < 0
+
+
 def counted(before: Tally, after: Tally) -> str:
     """How a question counts for keeping an edit: gained | lost | same, or "" when too few tries were judged."""
     if not comparable(before, after):
@@ -223,39 +229,55 @@ SAID = {"kept": "would be kept", "dropped": "would be dropped", "waits": "could 
 
 
 def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str, Tally], aims: list[str],
-                   doubted: Iterable[str] = ()) -> dict[str, Any]:
+                   doubted: Iterable[str] = (), again: dict[str, Tally] | None = None) -> dict[str, Any]:
     """Kept, dropped, or waits for a person. Kept when half or more of the questions it aims at gained, more
     working questions gained than lost, the working questions' right tries rose by MOVED_BY or more in all, and no held-out question was
-    lost. When goldens are doubted it is worked out twice, with every question and without the doubted ones: the
+    lost. `again` holds the extra tries of questions that slipped: one wrong try and the question is lost, all right and
+    the slip was bad luck. When goldens are doubted it is worked out twice, with every question and without the doubted ones: the
     same result stands, a different one waits."""
     both = [q for q in split if comparable(base.get(q, NONE), cand.get(q, NONE))]
     gone = [q for q in split if q not in both and base.get(q, NONE)[0] == TRIES]
+    again = again or {}
+    # One that slipped has a say with too few verdicts to be compared too: its extra tries settled it.
+    known = [q for q in split if q in both or q in again]
 
     def once(asked: list[str]) -> dict[str, Any]:
-        way = {q: counted(base[q], cand[q]) for q in asked}
+        extra = {q: again[q] for q in asked if q in again}
+        worse = [q for q, t in extra.items() if t[1]]
+        way = {q: "lost" if q in worse else counted(base[q], cand[q]) if q in both else "" for q in asked}
         mine = [q for q in asked if split[q] == "working"]
         up, down = ([q for q in mine if way[q] == w] for w in ("gained", "lost"))
         broke = [q for q in asked if split[q] != "working" and way[q] == "lost"]
-        more = sum(change(base[q], cand[q]) for q in mine)
+        more = sum(change(base[q], cand[q]) for q in mine if q in both)
         out = {"gained": len(up), "lost": len(down), "reason": (
             f"working questions gained {len(up)}" + (f" ({', '.join(up)})" if up else "") + f" and lost {len(down)}"
             + (f" ({', '.join(down)})" if down else "") + f", {more:+d} right tries in all")}
+        slips = [q for q in worse if split[q] == "working"]
+        if slips:
+            out["reason"] += f"; {len(slips)} of the lost slipped by one try and was wrong again when asked {TRIES} more times"
         if broke:
-            return {**out, "result": "dropped", "reason": f"{len(broke)} held-out question(s) broke (gained and lost count working questions only)"}
-        if not set(aims) & set(asked):
+            return {**out, "result": "dropped", "reason": (
+                f"{len(broke)} held-out question(s) broke (gained and lost count working questions only)" if not set(broke) <= set(worse) else
+                f"a held-out question got worse: {len(broke)} had fewer right tries than before, and was wrong again when asked {TRIES} more times")}
+        if not (aimed := set(aims) & set(asked) & set(both)):
             return {**out, "result": "waits", "reason": "no question it aimed at could be compared: too few tries were judged"}
         if len(up) <= len(down) or more < MOVED_BY:
             return {**out, "result": "dropped"}
-        aimed, hit = set(aims) & set(asked), set(aims) & set(up)
+        hit = aimed & set(up)
         if 2 * len(hit) < len(aimed):
             return {**out, "result": "dropped", "reason": f"{out['reason']}; only {len(hit)} of the {len(aimed)} it aimed at gained, so chance is as likely a cause"}
         if gone:
             return {**out, "result": "waits", "reason": f"{out['reason']}; {len(gone)} question(s) right on every try before got too few verdicts with it"}
+        if any(t[0] < TRIES for q, t in extra.items() if q not in worse):
+            return {**out, "result": "waits", "reason": f"{out['reason']}; a question that slipped got no verdict on one of its {TRIES} extra "
+                                                        f"tries, so it is not known whether it got worse"}
+        if len(extra) > len(worse):
+            out["reason"] += f"; {len(extra) - len(worse)} question(s) slipped and were right on all {TRIES} extra tries, so that was bad luck"
         return {**out, "result": "kept"}
 
-    full, doubts = once(both), [q for q in both if q in set(doubted)]
+    full, doubts = once(known), [q for q in known if q in set(doubted)]
     if doubts:
-        rest = once([q for q in both if q not in doubts])
+        rest = once([q for q in known if q not in doubts])
         # A gain that is not there with every question is not found by leaving some out: with too few left to say, it stays dropped.
         if rest["result"] != full["result"] and (full["result"], rest["result"]) != ("dropped", "waits"):
             return {**full, "result": "waits", "reason": (

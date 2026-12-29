@@ -12,7 +12,7 @@ source: answer is duckdb.table('data/answer.parquet') include {
     #(doc) The id of the question asked.
     question_id
 
-    #(doc) Which try this is: 1, 2 or 3.
+    #(doc) Which try this is: 1, 2 or 3. 4, 5 and 6 are extra tries of a question that slipped, asked before an edit was kept.
     try_n
 
     #(doc) What the agent answered.

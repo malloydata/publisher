@@ -60,6 +60,12 @@ An answer edit is kept when all of these hold. A question gains or loses when tw
 - More questions gained than lost, and right tries rose by two or more in all.
 - No held-out question was lost.
 
+Before an edit is kept, `next` asks some questions three more times, one try a call: a held-out question with fewer
+right tries than its best on any model this run has kept, and a working question that slipped by one try. One wrong
+answer more and the question got worse: a held-out one drops the edit, a working one counts as lost. All three right
+and it was bad luck. The extra tries settle that edit only: a model's score is its first three tries. You are told
+that a held-out question got worse, never which. Do not go looking for it: make a narrower edit.
+
 An edit that is not kept is taken out of the files. That is so when it is dropped, and also when it *waits*: the
 result rests on a golden the judge doubts, or on too few verdicts, and a person has to look.
 
@@ -177,6 +183,8 @@ start it with `--watch-env draft`. Then `environment = "draft"` in `loop.toml`, 
   Do not look for them, or for the rows.
 - When a fix needs a business meaning that neither the model nor a golden states, do not invent it. Submit
   `needs_person`, and go on with the other questions.
+- When the golden itself looks wrong, do not change the model to match it. Submit `needs_person` for that question too,
+  and say what looks wrong with the golden.
 - A golden the judge doubts does not stop the run. The judge also doubts a golden that a wrong model contradicts, so
   look at the model first. When a doubt is left at the end, the run
   ends as waiting for a person and names the question. That is not a failure: pass it on.

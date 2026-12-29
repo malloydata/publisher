@@ -16,7 +16,8 @@ A run is two stages. Both go Measure, Diagnose, Propose, Compare, Decide.
             searches returned every field in golden.needs. Up to three edits.
   answer    always reached. The kept search edits are answered together as one candidate, then up to three
             answer edits, each with three tries. Answers decide what the run keeps: search edits that do not
-            help the answers are put back. The rule is loop_core.decide_answers.
+            help the answers are put back. The rule is loop_core.decide_answers. Before an edit is kept, a
+            question that slipped is asked three more times. Those tries settle the edit, and score nothing.
 
 RULES THIS FILE KEEPS
 - `next` starts from the rows and nothing else. Every row is saved under its key, so a step cut short is done
@@ -52,7 +53,7 @@ import loop_agents
 import loop_judge
 from loop_core import (CAUSES, MIN_JUDGED, NONE, FIX_OWNERS, TRIES, UNSCORED_SHARE, Row, Rows, Stop, Tally, counted, current_goldens,
                         decide_answers, decide_search, golden_content, hide, holds_answer, last_search, listed, moved, names_of, notes_text,
-                        schema, search_rows, search_said, stored_id, tally)
+                        schema, search_rows, search_said, slipped, stored_id, tally)
 
 EDITS = 3            # edits each stage may make
 
@@ -135,15 +136,37 @@ class State:
         return [a for a in self.answers if a["model_version"] == version and a["status"] == "ok"
                 and (a["question_id"], a["try_n"]) not in have]
 
-    def judged(self, version: str) -> dict[str, Rows]:
+    def judged(self, version: str, extra: bool = False) -> dict[str, Rows]:
+        """The verdicts that score a model: those of its first three tries. With `extra`, those of the others."""
         out: dict[str, Rows] = {q: [] for q in self.questions}
         for v in self.verdicts:
-            if v["model_version"] == version and v["question_id"] in out:
+            if v["model_version"] == version and v["question_id"] in out and (v["try_n"] > TRIES) == extra:
                 out[v["question_id"]].append(v)
         return out
 
     def tallies(self, version: str) -> dict[str, Tally]:
         return {q: tally(vs) for q, vs in self.judged(version).items()}
+
+    def slips(self, candidate: Row) -> list[str]:
+        """The questions to ask again before this measured edit is kept: a held-out one with fewer right tries than its
+        best on any model this run has kept, so that small losses cannot add up; a working one that slipped by one try.
+        None when the edit would not be kept anyway. Read from the first tries only, so it stays the same as the others come in."""
+        if candidate["stage"] != "answer" or result_of(self, candidate, settled=False)["result"] != "kept":
+            return []
+        new, old = self.tallies(candidate["model_version"]), self.tallies(candidate["base_model_version"])
+        kept = [self.tallies(v) for v in (self.last["base_model_version"], *(c["model_version"] for c in self.edits("answer", "kept")))]
+        return [q for q in self.questions if (any(slipped(t[q], new[q]) for t in kept) if q in self.hidden else
+                                              slipped(old[q], new[q]) and counted(old[q], new[q]) != "lost")]
+
+    def again(self, candidate: Row) -> dict[str, Tally]:
+        """How the extra tries of each question that slipped went."""
+        extra = self.judged(candidate["model_version"], extra=True)
+        return {q: tally(extra[q]) for q in self.slips(candidate)}
+
+    def missing_extra(self, candidate: Row) -> dict[int, list[str]]:
+        have, slips = {(a["question_id"], a["try_n"]) for a in self.answers if a["model_version"] == candidate["model_version"]}, self.slips(candidate)
+        out = {n: [q for q in slips if (q, n) not in have] for n in range(TRIES + 1, 2 * TRIES + 1)}
+        return {n: qs for n, qs in out.items() if qs}
 
     def right(self, version: str) -> set[str]:
         """Right on every try: all of them, so a question with a try that was not scored is not one."""
@@ -152,7 +175,7 @@ class State:
     def unscored(self, version: str) -> set[str]:
         """Questions with a try that ended with no verdict: its agent did not end well, or no judge could be read."""
         return {r["question_id"] for r, bad in [*((a, a["status"] != "ok") for a in self.answers), *((v, not v["outcome"]) for v in self.verdicts)]
-                if bad and r["model_version"] == version and r["question_id"] in self.questions}
+                if bad and r["model_version"] == version and r["question_id"] in self.questions and r["try_n"] <= TRIES}
 
     def unusable(self, version: str) -> str | None:
         none = [q for q, t in self.tallies(version).items() if not t[2]]
@@ -160,12 +183,14 @@ class State:
             return None
         return f"{len(none)} of {len(self.questions)} questions got no verdict on any try, so it is not a measurement"
 
-    def doubts(self, version: str) -> set[str]:
-        """Questions whose golden the judge doubts when it judges the answers of this model. Not one a person has
+    def doubts(self, version: str, extra: bool = True) -> set[str]:
+        """Questions whose golden the judge doubts when it judges the answers of this model, those of extra tries too
+        unless not `extra`. Not one a person has
         approved since the run ended: they looked at it. Not one that is retired. The results page counts the same way."""
         ended = self.last and self.last["ended_at"]
         seen = {q for q, g in self.goldens.items() if ended and g["approved_at"] and g["approved_at"] > ended}
-        return {v["question_id"] for v in self.verdicts if v["doubt"] and v["model_version"] == version and v["question_id"] in self.goldens} - seen
+        tries = [self.judged(version), *([self.judged(version, extra=True)] if extra else [])]
+        return {q for of in tries for q, vs in of.items() if any(v["doubt"] for v in vs) and q in self.goldens} - seen
 
     def not_right(self, version: str) -> list[str]:
         """Working questions with something to find the cause of. One that was right on each of the two or more tries
@@ -254,8 +279,15 @@ def step(s: State, served: str | None = None) -> tuple[str, dict[str, Any]]:
             left = [k for k in first if len(have.get(k, [])) < len(first[k])]
             if left:
                 return "search", {"version": open_["model_version"], "tries": left}
-        elif measured(open_["model_version"]):
-            return measured(open_["model_version"])
+        else:
+            version = open_["model_version"]
+            todo, more = measured(version), None
+            if not todo or todo[0] == "judge" and all(a["try_n"] > TRIES for a in s.unjudged(version)):
+                more = s.missing_extra(open_)
+            if more:
+                return "answer", {"version": version, "try_n": min(more), "questions": more[min(more)]}
+            if todo:
+                return todo
         compared = any(c["candidate_n"] == open_["candidate_n"] for c in s.question_changes)
         return "decide" if compared else "compare", {"candidate": open_}
     if not s.edits("answer"):
@@ -383,7 +415,8 @@ def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
         raise Stop(f"{len(failed)} of {len(questions)} agents could not run: {hide(failed[min(failed)]['why'], s.held)}\n"
                    f"The other answers are saved. Fix what it names, then run `next` again")
     save(failed)
-    return f"Answered {len(questions)} questions, try {try_n} of {TRIES}" + (f"; {off} did not finish." if off else ".")
+    return (f"Answered {len(questions)} questions, try {try_n} of {TRIES}" if try_n <= TRIES else
+            f"The edit would be kept, but {len(questions)} question(s) slipped. Asked again, extra try {try_n - TRIES} of {TRIES}") + (f"; {off} did not finish." if off else ".")
 
 
 def time_is_up(n: int, what: str) -> str:
@@ -460,9 +493,10 @@ def compare(s: State, candidate: Row) -> str:
     read, move = (s.search_tallies, moved) if searching else (s.tallies, counted)
     base, cand, aims = read(candidate["base_model_version"]), read(candidate["model_version"]), listed(candidate["aims"])
     rows, doubts = [], set() if searching else doubted(s, candidate)
+    worse = set() if searching else {q for q, t in s.again(candidate).items() if t[1]}
     for q in s.questions:
         b, c = base.get(q, NONE), cand.get(q, NONE)
-        way = move(b, c)
+        way = "lost" if q in worse else move(b, c)
         rows.append({"run_id": s.run["run_id"], "candidate_n": n, "question_id": q, "base_right": b[0], "base_tries": b[2],
                      "candidate_right": c[0], "candidate_tries": c[2], "aimed": q in aims, "doubted": q in doubts,
                      "move": way or "not_compared"})
@@ -477,15 +511,16 @@ def doubted(s: State, candidate: Row) -> set[str]:
     return s.doubts(candidate["model_version"])
 
 
-def result_of(s: State, candidate: Row) -> dict[str, Any]:
-    """What the rule says of a measured candidate."""
+def result_of(s: State, candidate: Row, settled: bool = True) -> dict[str, Any]:
+    """What the rule says of a measured candidate. Not `settled`: before the extra tries of the questions that slipped."""
     split = {q: x["split"] for q, x in s.questions.items()}
     old, new = candidate["base_model_version"], candidate["model_version"]
     if candidate["stage"] == "search":
         return decide_search(split, s.search_tallies(old), s.search_tallies(new))
     if s.unusable(new):
         return {"result": "waits", "reason": s.unusable(new), "gained": 0, "lost": 0}
-    return decide_answers(split, s.tallies(old), s.tallies(new), listed(candidate["aims"]), doubted(s, candidate))
+    return decide_answers(split, s.tallies(old), s.tallies(new), listed(candidate["aims"]),
+                          s.doubts(new, extra=settled), s.again(candidate) if settled else None)
 
 
 def decide(s: State, candidate: Row) -> str:
@@ -755,7 +790,7 @@ def take_no_edit(s: State, stage: str, questions: list[str], why: str, aims: lis
         raise Stop("needs_person also needs aims: the questions `next` listed that wait for it")
     if s.host.changed([c["diff"] for c in s.in_model()]):
         raise Stop(f"the model in {s.host.settings['repo']} holds an edit. Put the files back, or submit it as an edit")
-    title = "no edit" if aims is None else "needs a business meaning nobody has stated"
+    title = "no edit" if aims is None else "needs a person's word"
     # Decision first: a candidate with no edit is never open.
     save_decision(s, next_n(s), {"result": "dropped" if aims is None else "waits", "reason": title}, why, "agent")
     save_candidate(s, stage, title, None, questions if aims is None else aims, s.best(), s.best())

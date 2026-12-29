@@ -190,8 +190,8 @@ source: holdout_loss is question_change extend { join_one: q is question with qu
   aggregate: holdout_lost_count is count()
 }
 
-// Building block, not published: the questions of each change that moved by one try. The keep rule takes two for a move, so they are
-// neither gained nor lost.
+// Building block, not published: the questions of each change that moved by one try and are neither
+// gained nor lost. One that slipped, was asked again and was wrong again is lost, so it is not one of these.
 source: one_try is question_change -> {
   where: move = 'same' and base_tries = candidate_tries
   group_by: run_id, candidate_n
@@ -279,10 +279,10 @@ source: changes is candidate extend {
     #(doc) How many held-out questions got worse with the change. One is enough for the keep rule to drop it.
     holdout_lost is held_out.holdout_lost_count ?? 0
 
-    #(doc) How many questions, held-out ones too, were right on one more try with the change. The keep rule takes two tries for a move, so gained leaves them out.
+    #(doc) How many questions, held-out ones too, were right on one more try with the change. One try alone is not counted as a move, so gained leaves them out.
     up_one_try_count is shifted.up_count ?? 0
 
-    #(doc) How many questions, held-out ones too, were right on one try fewer with the change. The keep rule takes two tries for a move, so lost leaves them out: name them when you say a change made nothing worse.
+    #(doc) How many questions, held-out ones too, were right on one try fewer with the change, and are not counted as lost: they were right when asked three more times, or were not asked again because the change was not going to be kept. Name them when you say a change made nothing worse.
     down_one_try_count is shifted.down_count ?? 0
 
     #(doc) Gained minus lost.
@@ -351,6 +351,7 @@ source: try_search is search_result -> {
 // names that came back, on the try's best search for that field. It is empty when the field never came back, and when
 // it came back under another name (found on a path through a join, say), which came_back tells apart.
 source: needed_field is search_result -> {
+  where: try_n <= 3   // extra tries are in no score
   select:
     run_id, model_version, sent_by, question_id, try_n, found
     names is returned::"VARCHAR[]"
@@ -384,7 +385,7 @@ source: middle_position is needed_field -> {
 
 // Building block, not published: the same for each question, counting its tries.
 source: question_search is try_search -> {
-  where: is_known
+  where: is_known, try_n <= 3   // extra tries are in no score
   group_by: run_id, model_version, sent_by, question_id
   aggregate:
     tries is count()
@@ -489,13 +490,13 @@ source: searches is search_result extend {
   view: search_positions_by_run is {
     group_by: run_started_at, run_id, target, side, candidate_n, change_title, change_result, model_version, sent_by
     group_by: median_position is mid.median_position
-    aggregate: found_count, question_count, share_at_top, share_in_top_5, share_position_unknown, failed_searches is count() { where: returned is null }
+    aggregate: found_count, question_count, share_at_top, share_in_top_5, share_position_unknown, failed_searches is count() { where: returned is null and try_n <= 3 }
     order_by: run_started_at, run_id, side, candidate_n, model_version, sent_by
   }
 
   #(doc) The needed fields search never returned, most missed first: on how many tries and for how many questions.
   view: missed_fields is {
-    where: is_last_search and l.is_known and not has_every_field
+    where: is_last_search and l.is_known and not has_every_field and try_n <= 3
     group_by: field is missing_list.each
     aggregate:
       tries_missing is count()
@@ -506,7 +507,8 @@ source: searches is search_result extend {
 
 #|(doc)
 Every try at a question, with the judge's verdict on it. One row per question per try per
-model version per run (each question is tried three times). Use it for what the agent answered,
+model version per run. Each question is tried three times, and those tries are the score. A question that slipped
+is asked three more times before an edit is kept (is_extra): they settle the edit, and are in no score. Use it for what the agent answered,
 the query it ran, what the judge said, doubts about a golden, and what answering and judging
 cost. For "is this question right", use question_results, which counts a question right only
 when every try is right.
@@ -535,6 +537,9 @@ source: tries is answer extend {
 
     #(doc) Whether the try ran on the model the run started from (base) or on a proposed change (change).
     side is pick 'base' when model_version = in_run.base_model_version else 'change'
+
+    #(doc) Whether this is an extra try (try_n 4 to 6): the question had slipped with an edit that would have been kept, and was asked again to see whether that was bad luck. The measures of right, wrong, scored and found tries leave these out; try_count, unscored_tries and the costs count them.
+    is_extra is try_n > 3
 
     #(doc) The judge's verdict: right, wrong or not_sure. Empty when the try was not judged or does not count.
     outcome is pick v.outcome when status = 'ok' else null
@@ -568,28 +573,28 @@ source: tries is answer extend {
 
   measure:
     #(doc) Number of tries the judge called right.
-    right_tries is count() { where: outcome = 'right' }
+    right_tries is count() { where: not is_extra and (outcome = 'right') }
 
     #(doc) Number of tries the judge called wrong.
-    wrong_tries is count() { where: outcome = 'wrong' }
+    wrong_tries is count() { where: not is_extra and (outcome = 'wrong') }
 
     #(doc) Number of tries that got a verdict.
-    scored_tries is count() { where: outcome is not null }
+    scored_tries is count() { where: not is_extra and (outcome is not null) }
 
-    #(doc) Number of tries with no verdict: cut off, failed, or not judged.
+    #(doc) Number of tries with no verdict: cut off, failed, or not judged. Extra tries count here too.
     unscored_tries is count() { where: outcome is null }
 
     #(doc) One of the judge's reasons, among the tries that were not right.
     a_failing_reason is max(judge_reason) { where: outcome != 'right' }
 
     #(doc) Number of tries where search gave the agent every needed field.
-    found_tries is count() { where: search_outcome = 'first_search' or search_outcome = 'later_search' }
+    found_tries is count() { where: not is_extra and (search_outcome = 'first_search' or search_outcome = 'later_search') }
 
     #(doc) Number of tries where it is known whether search gave the agent every needed field.
-    checked_tries is count() { where: search_outcome = 'first_search' or search_outcome = 'later_search' or search_outcome = 'never' }
+    checked_tries is count() { where: not is_extra and (search_outcome = 'first_search' or search_outcome = 'later_search' or search_outcome = 'never') }
 
     #(doc) Number of tries whose search cannot be judged because the golden names no field to look for, whether or not the agent searched.
-    no_field_tries is count() { where: search_outcome = 'no_field_named' or (search_outcome = 'no_search' and g.question_id is not null and (g.needs ?? '') = '') }
+    no_field_tries is count() { where: not is_extra and (search_outcome = 'no_field_named' or (search_outcome = 'no_search' and g.question_id is not null and (g.needs ?? '') = '')) }
 
     #(doc) Number of tries where the judge doubted the golden.
     doubted_tries is count() { where: golden_doubted }
@@ -629,6 +634,7 @@ model version per run. A question counts as right only when all three tries are 
 "which wrong answers had every field they needed" and the quality score over time.
 |#
 source: question_results is tries -> {
+  where: not is_extra
   group_by: run_id, model_version, question_id
   aggregate:
     tries_asked is try_count

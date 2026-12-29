@@ -143,6 +143,128 @@ class DecideAnswers(unittest.TestCase):
         self.assertEqual(self.decide({"a": W3, "b": R3}, {"a": R3, "b": R3}, doubted=["a"])["result"], "waits")
 
 
+class SlippedQuestions(unittest.TestCase):
+    """Two recorded runs, stopped where their last edit has been answered and judged and nothing has decided it."""
+    RUNS = json.loads((pathlib.Path(loop.__file__).parent / "testdata/loop_slips.json").read_text())
+
+    def run_of(self, name: str, tries: dict[str, str] | None = None, edits: int | None = None) -> loop.State:
+        got = self.RUNS[name]
+        tries, words = {**got["tries"], **(tries or {})}, {"R": "right", "W": "wrong", "N": "not_sure", "-": None}
+        edits = len(got["aims"]) if edits is None else edits
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        top = pathlib.Path(tmp.name).resolve()
+        a_model(top, {"m.malloy": "orders total\n"})
+        host = PlainHost(top, loop_host_local.open_host(top, core.schema()).settings, core.schema())
+        host.load("question", [{"question_id": q, "target": "x", "question_text": q, "status": "active",
+                                "split": "holdout" if q.startswith("held") else "working"} for q in tries])
+        host.load("golden", [{"question_id": q, **golden(1), "status": "approved"} for q in tries])
+        host.load("run", [{"run_id": "r", "target": "x", "kind": "improve_quality", "status": "running", "started_at": "2026-01-01", "answerer": "a on b",
+                           "base_model_version": "v0", "set_version": loop.State(host).set_version(), "server_version": host.server_version()}])
+        host.load("candidate", [{"run_id": "r", "candidate_n": n, "stage": "answer", "base_model_version": f"v{n - 1}", "model_version": f"v{n}",
+                                 "title": "t", "diff": "d", "aims": ", ".join(got["aims"][n - 1])} for n in range(1, edits + 1)])
+        host.load("decision", [{"run_id": "r", "candidate_n": n, "result": "kept"} for n in range(1, edits)])
+        for q, on in tries.items():
+            for v, outcomes in enumerate(on.split()[:edits + 1]):
+                self.add(host, f"v{v}", {q: outcomes}, 1, words, {q for q in tries if f"{q}@{v}" in got["doubted"]})
+        return loop.State(host)
+
+    @staticmethod
+    def add(host, version, outcomes, first, words, doubted=()):
+        for q, said_ in outcomes.items():
+            for n, x in enumerate(said_, first):
+                key = {"run_id": "r", "model_version": version, "question_id": q, "try_n": n}
+                host.load_all({"answer": [{**key, "status": "ok"}], "verdict": [{**key, "outcome": words[x], "doubt": q in doubted}]})
+
+    def after(self, s: loop.State, **outcomes: str) -> dict[str, Any]:
+        """What is decided when the extra tries of the questions that slipped went like this."""
+        version = s.open["model_version"]
+        self.add(s.host, version, outcomes, 4, {"R": "right", "W": "wrong", "N": "not_sure"})
+        now = loop.State(s.host)
+        self.assertEqual(loop.step(now, served=version)[0], "compare")
+        loop.compare(now, now.open)
+        moves = {r["question_id"]: r["move"] for r in s.host.rows("question_change")}
+        return {**loop.result_of(now, now.open), "moves": moves, "right": now.right(version), "was": s.right(version)}
+
+    def asked(self, s: loop.State) -> dict[str, Any]:
+        return loop.step(s, served=s.open["model_version"])[1]
+
+    def test_the_customer_edit_that_cost_a_held_out_question_a_try_is_asked_again(self):
+        s = self.run_of("storefront")
+        held, = s.slips(s.open)
+        self.assertIn(held, s.hidden)
+        self.assertEqual(self.asked(s), {"version": "v3", "try_n": 4, "questions": [held]})
+        got = self.after(s, **{held: "RWR"})
+        self.assertEqual((got["result"], got["moves"][held]), ("dropped", "lost"))
+        self.assertIn("a held-out question got worse", got["reason"])
+        self.assertNotIn(held, got["reason"])
+        self.assertEqual(got["right"], got["was"])     # the score of the model is its first three tries
+
+    def test_two_that_slipped_after_the_last_edit_are_kept_only_when_both_were_bad_luck(self):
+        for outcomes, result in ((("RRR", "RRR"), "kept"), (("RRR", "RRW"), "dropped"), (("RRR", "RNR"), "waits")):
+            s = self.run_of("feederwatch")
+            slips = s.slips(s.open)
+            self.assertEqual((len(slips), set(slips) <= s.hidden), (2, True))
+            got = self.after(s, **dict(zip(slips, outcomes)))
+            self.assertEqual(got["result"], result, got["reason"])
+            self.assertEqual(got["right"], got["was"])
+
+    def test_small_losses_do_not_add_up_over_edits(self):
+        """Its best on any kept model is the measure, not the model just before."""
+        held = next(q for q in self.RUNS["storefront"]["tries"] if q.startswith("held"))
+        s = self.run_of("storefront", {held: "RRR RRW RRW RRW"})
+        self.assertIn(held, s.slips(s.open))
+
+    def test_a_working_question_that_slipped_and_is_wrong_again_counts_as_lost(self):
+        s = self.run_of("feederwatch", edits=1)
+        slips = s.slips(s.open)
+        self.assertEqual((len(slips), set(slips) & s.hidden), (3, set()))
+        got = self.after(s, **{slips[0]: "WRR", slips[1]: "RRR", slips[2]: "RRR"})
+        self.assertEqual(got["moves"][slips[0]], "lost")
+        self.assertIn(f"({', '.join([q for q, m in got['moves'].items() if m == 'lost' and q not in s.hidden])})", got["reason"])
+        self.assertEqual(got["result"], "kept")
+
+    def test_one_that_slipped_counts_with_too_few_verdicts_to_be_compared(self):
+        for tries in ("RRW RN- RN- RWW", "RRW R-- R-- WWR", "RRR RRW RRW W--", "RRR RRW RRW WN-"):
+            for again, result in (("WWW", "dropped"), ("RRR", "kept"), ("RNR", "waits")):
+                with self.subTest(tries=tries, again=again):
+                    held = {q: "RRR RRR RRR RRR" for q in self.RUNS["feederwatch"]["tries"] if q.startswith("held")}
+                    one = max(held)      # its golden is not doubted
+                    s = self.run_of("feederwatch", {**held, one: tries})
+                    self.assertEqual(s.slips(s.open), [one])
+                    got = self.after(s, **{one: again})
+                    self.assertEqual((got["result"], got["moves"][one] == "lost"), (result, again == "WWW"), got["reason"])
+
+    def test_a_doubt_from_an_extra_try_waits_for_a_person_too(self):
+        s = self.run_of("storefront")
+        one, = s.slips(s.open)
+        self.add(s.host, "v3", {one: "RRR"}, 4, {"R": "right"}, {one})
+        now = loop.State(s.host)
+        self.assertEqual((now.slips(now.open), one in now.doubts("v3"), one in now.doubts("v3", extra=False)), ([one], True, False))
+
+    def test_a_cut_off_run_asks_only_for_the_extra_tries_it_lacks(self):
+        s = self.run_of("feederwatch")
+        a, b = s.slips(s.open)
+        self.add(s.host, "v3", {a: "R"}, 4, {"R": "right"})
+        self.assertEqual(self.asked(loop.State(s.host)), {"version": "v3", "try_n": 4, "questions": [b]})
+
+    def test_the_extra_tries_that_end_together_are_saved_in_one_load(self):
+        s = self.run_of("feederwatch")
+        slips = s.slips(s.open)
+
+        def answers(questions, *_):
+            yield {q: {"status": "ok", "answer_text": "1", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""} for q in questions}
+        s.host.served, s.run["search_mode"] = lambda: "v3", s.host.mode
+        with mock.patch.object(loop_agents, "answer_all", answers), mock.patch.object(s.host, "load_all", wraps=s.host.load_all) as load:
+            self.assertIn("extra try 1 of 3", loop.answer(s, **self.asked(s)))
+        self.assertEqual([[(r["question_id"], r["try_n"]) for r in c.args[0]["answer"]] for c in load.call_args_list if c.args[0].get("answer")],
+                         [[(q, 4) for q in slips]])
+
+    def test_nothing_is_asked_again_of_an_edit_that_is_not_kept(self):
+        s = self.run_of("storefront", {q: "RRR RRR RRR RRR" for q in self.RUNS["storefront"]["aims"][2]})
+        self.assertEqual((s.slips(s.open), loop.step(s, served="v3")[0]), ([], "compare"))
+
+
 class DecideSearch(unittest.TestCase):
     def test_more_gained_than_lost_is_kept(self):
         got = core.decide_search(split("a", "b", "c"), {"a": W3, "b": W3, "c": R3}, {"a": R3, "b": (1, 2, 3), "c": R2})
@@ -917,8 +1039,8 @@ class WholeRun(unittest.TestCase):
             loop.search(s, s.host.served(), [("plain", 1)])
 
     def test_only_a_doubt_that_is_left_with_the_edit_in_the_model_counts(self):
-        s, c = self.open(), {"base_model_version": "old", "model_version": "new"}
-        s.verdicts = [{"question_id": q, "model_version": v, "doubt": True} for q, v in (("plain", "old"), ("net", "new"))]
+        s, c = self.open(), {"base_model_version": "old", "model_version": "new", "stage": "answer", "aims": "net"}
+        s.verdicts = [{"question_id": q, "model_version": v, "try_n": 1, "outcome": "right", "doubt": True} for q, v in (("plain", "old"), ("net", "new"))]
         self.assertEqual(loop.doubted(s, c), {"net"})
 
     def test_a_run_with_a_doubted_golden_always_waits_for_a_person(self):

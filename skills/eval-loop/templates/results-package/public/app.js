@@ -215,7 +215,7 @@ const positions = (name = (r) => (r.candidate_n == null ? modelName(r) : changeL
   { h: 'Place not known', n: true, get: (r) => percent(r.share_position_unknown) }], rows) : none(!all.length ? 'No search was saved.' : sum(all, (r) => r.failed_searches) ? `Not measured: for ${plural(sum(all, (r) => r.failed_searches), 'search', 'searches')}, the search failed, or was ranked in another way than the others. No other search here was for a golden that names a field.` : 'Not measured: no golden named a field to look for at the time.') }
 
 const things = (c, n) => (n == null ? '' : c.kind === 'table' ? plural(n, 'query', 'queries') : plural(n, 'question'))
-/** The questions that moved by one try. The keep rule takes two for a move, so its own counts leave them out. */
+/** The questions that moved by one try. The keep rule does not count one try alone as a move, so its own counts leave them out. */
 const oneTry = (n, moved) => n > 0 && h('div', { cls: 'small muted' }, `${n} ${moved} by one try`)
 /** Changes, a line each. Given a reason, a line says under the title why an edit was not kept. */
 const changeTable = (list, why) => (list.length ? table([
@@ -512,8 +512,10 @@ function withoutQuery(t) {
     (bare(query) !== bare(t.final_query) ? all : above && !ANNOUNCES.test(above) ? `${start}${above}\n\n` : '\n\n'))
   return words.replace(/\n{3,}/g, '\n\n').trim() || t.answer_text
 }
+/** A question that slipped is asked three more times before an edit is kept. Those tries settle the edit and are in no score. */
+const tryName = (n) => (n > 3 ? `Extra try ${n - 3}, not in the score` : `Try ${n}`)
 const tryCard = (t, searches, g, where) => h('article', { cls: 'try' },
-  h('div', { cls: 'try__head' }, h('h3', {}, `Try ${t.try_n}`), t.outcome ? word(t.outcome, { not_sure: 'the judge is not sure' }) : tag(TRY[t.status] ?? t.status, 'watch'),
+  h('div', { cls: 'try__head' }, h('h3', {}, tryName(t.try_n)), t.outcome ? word(t.outcome, { not_sure: 'the judge is not sure' }) : tag(TRY[t.status] ?? t.status, 'watch'),
     h('span', { cls: 'small muted' }, [t.answer_seconds != null && ms(t.answer_seconds * 1000), t.usd != null && usd(t.usd)].filter(Boolean).join(', '))),
   labelled("The judge's reason", t.judge_reason && prose(t.judge_reason)),
   t.golden_doubted && h('p', { cls: 'note' }, 'The judge doubts the golden. The verdict still stands. ', plainCode(t.doubt_reason)),
@@ -533,7 +535,7 @@ function cameBack(s) {
   return names.length ? [list, names.length > 8 && h('button', { type: 'button', cls: 'small', onclick: (e) => { list.append(...names.slice(8).map(item)); e.target.remove() } }, `Show all ${names.length}`)] : 'nothing'
 }
 const searchTable = (searches) => table([
-  { h: 'Search', get: (s) => (s.sent_by === 'loop' ? `Try ${s.try_n}, search ${s.search_n}` : `Search ${s.search_n}`) }, { h: 'Asked for', get: askedFor }, { h: 'Came back, best first', get: cameBack },
+  { h: 'Search', get: (s) => (s.sent_by === 'loop' ? `${tryName(s.try_n)}, search ${s.search_n}` : `Search ${s.search_n}`) }, { h: 'Asked for', get: askedFor }, { h: 'Came back, best first', get: cameBack },
   { h: 'Still missing', get: (s) => (s.returned == null ? 'not known' : s.missing ? h('span', { cls: 'bad' }, s.missing) : !searches.some((x) => x.found || x.missing) ? 'not known' : 'nothing') }], searches)
 
 /** The transcript is asked for only when it is opened: one query, for this try alone. */
@@ -581,10 +583,10 @@ async function change(page, { target, runs }, runId, n) {
         const listed = (cols, all) => { const plainly = (r) => r.move === 'same' && r.base_right === r.candidate_right && !r.aimed && !r.doubted, some = all.filter((r) => !plainly(r))
           return [some.length > 0 && table(cols, some), folded(all.filter(plainly), (n) => `${plural(n, 'question')} did not change`, (rest) => table(cols, rest))] }
         const rank = { gained: 0, lost: 1 }, moved = (m) => rows.filter((r) => r.move === m).length
-        return [h('p', {}, `${plural(moved('gained'), 'question')} gained and ${moved('lost')} lost, of ${rows.filter((r) => r.move !== 'not_compared').length} compared.${moved('gained') + moved('lost') > (c.gained ?? 0) + (c.lost ?? 0) ? ' The held-out ones among them are not in the keep rule\'s count.' : ''}${c.up_one_try_count + c.down_one_try_count > 0 ? ` ${[c.up_one_try_count > 0 && `${c.up_one_try_count} rose by one try`, c.down_one_try_count > 0 && `${c.down_one_try_count} slipped by one try`].filter(Boolean).join(' and ')}: the keep rule takes two tries for a move.` : ''}`), ...listed(
+        return [h('p', {}, `${plural(moved('gained'), 'question')} gained and ${moved('lost')} lost, of ${rows.filter((r) => r.move !== 'not_compared').length} compared.${moved('gained') + moved('lost') > (c.gained ?? 0) + (c.lost ?? 0) ? ' The held-out ones among them are not in the keep rule\'s count.' : ''}${c.up_one_try_count + c.down_one_try_count > 0 ? ` ${[c.up_one_try_count > 0 && `${c.up_one_try_count} rose by one try`, c.down_one_try_count > 0 && `${c.down_one_try_count} slipped by one try`].filter(Boolean).join(' and ')}: one try alone is not counted as a move.${c.stage === 'answer' ? ' Before an edit is kept, a question that slipped is asked three more times, and is lost if it is wrong again.' : ''}` : ''}`), ...listed(
           [{ h: 'Question', get: (r) => link(r.question_text || r.question_id, 'question', r.question_id, c.run_id, c.model_version ?? '') },
           { h: 'Before', n: true, get: (r) => tally(r.base_right, r.base_tries) }, { h: 'With it', n: true, get: (r) => tally(r.candidate_right, r.candidate_tries) },
-          { h: 'Move', get: (r) => (r.move === 'same' && r.base_tries === r.candidate_tries && r.base_right !== r.candidate_right ? tag(r.candidate_right < r.base_right ? 'slipped by one try' : 'rose by one try', 'watch') : word(r.move, MOVE)) }, { h: 'Notes', get: (r) => [r.split === 'holdout' && 'held out', r.aimed && 'the change aimed at it', r.doubted && 'golden doubted'].filter(Boolean).join(', ') }],
+          { h: 'Move', get: (r) => (r.move === 'same' && r.base_tries === r.candidate_tries && r.base_right !== r.candidate_right ? tag(r.candidate_right < r.base_right ? 'slipped by one try' : 'rose by one try', 'watch') : word(r.move, MOVE)) }, { h: 'Notes', get: (r) => [r.split === 'holdout' && 'held out', r.aimed && 'the change aimed at it', r.doubted && 'golden doubted', c.stage === 'answer' && r.move === 'lost' && r.base_right - r.candidate_right < 2 && 'slipped, and wrong again when asked three more times'].filter(Boolean).join(', ') }],
         [...rows].sort((a, b) => (rank[a.move] ?? 2) - (rank[b.move] ?? 2) || (c.result === 'waits') * (Number(b.doubted ?? false) - Number(a.doubted ?? false)) || cmp(a.question_id, b.question_id)))]
       }),
     // Its own before and after. A change decided on search is measured by searches sent again, not by an agent's.

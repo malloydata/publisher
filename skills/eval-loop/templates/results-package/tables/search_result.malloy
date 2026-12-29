@@ -12,7 +12,7 @@ source: search_result is duckdb.table('data/search_result.parquet') include {
     #(doc) The id of the question the search was for.
     question_id
 
-    #(doc) The try whose agent first sent the search: 1, 2 or 3.
+    #(doc) The try whose agent first sent the search: 1, 2 or 3, or an extra try, 4 to 6.
     try_n
 
     #(doc) The search's place in its try, from 1.
