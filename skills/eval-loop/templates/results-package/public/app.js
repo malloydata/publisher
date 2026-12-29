@@ -42,7 +42,10 @@ const KIND = { measure_quality: 'Measure quality', improve_quality: 'Improve qua
 const STATUS = { running: 'still going', ended: 'finished', waiting_for_person: 'waiting for a person', failed: 'failed' }
 const RESULT = { waits: 'waits for a person', undecided: 'not decided yet' }
 const MOVE = { same: 'no change', not_compared: 'not compared', noisy: 'too noisy to tell', not_measured: 'not measured yet' }
-const SEARCHED = { found: 'found every field', sometimes: 'found them on some tries', missed: 'did not find them all' }
+const SEARCHED = { found: 'found every field', sometimes: 'found them on some tries', missed: 'did not find them all', 'no field named': 'not measured: the golden names no field to look for', 'not recorded': 'not measured: what search returned was not recorded', 'no search': 'not measured: the agent sent no search' }
+/** The questions a search score leaves out, counted by why. */
+const NOT_SEARCHED = { no_field_named_count: 'the golden names no field to look for', not_recorded_count: 'what search returned was not recorded', no_search_count: 'the agent sent no search' }
+const leftOut = (score) => Object.entries(NOT_SEARCHED).filter(([k]) => score?.[k]).map(([k, why]) => ` ${plural(score[k], 'question')} not measured: ${why}.`).join('')
 const TRY = { cut_off: 'cut off before it answered', error: 'failed', not_counted: 'not counted: it used something it may not', ok: 'not judged yet' }
 const WHO = { script: 'the keep rule', agent: 'the agent', person: 'a person' }
 const ORIGIN = { log: 'the logs', person: 'a person', import: 'an import' }
@@ -176,7 +179,7 @@ const positions = (load, name = (r) => (r.candidate_n == null ? modelName(r) : c
   { h: 'Model', get: name },
   { h: 'First', n: true, get: (r) => percent(r.share_at_top) }, { h: 'In the top five', n: true, get: (r) => percent(r.share_in_top_5) },
   { h: 'Middle position', n: true, get: (r) => r.median_position ?? 'not known' },
-  { h: 'Place not known', n: true, get: (r) => percent(r.share_position_unknown) }], rows) : none(all.length ? 'Not known: no golden here names a field to look for.' : 'No search was saved.') })
+  { h: 'Place not known', n: true, get: (r) => percent(r.share_position_unknown) }], rows) : none(!all.length ? 'No search was saved.' : sum(all, (r) => r.searches_not_recorded) ? `Not measured: what ${plural(sum(all, (r) => r.searches_not_recorded), 'search', 'searches')} returned was not recorded, and no other search here was for a golden that names a field.` : 'Not measured: no golden here names a field to look for.') })
 
 const changeTable = (list) => (list.length ? table([
   { h: 'Change', get: changeLink },
@@ -207,10 +210,10 @@ async function overview(page, { target, runs }) {
   page.append(title, ...runs.filter((r) => r.status === 'running').map((r) => h('p', { cls: 'note' }, link(runName(r), 'run', r.run_id), ` is still going.${pair ? ' The headline and the two numbers under it are from the last finished run.' : ''}`)))
   if (pair) {
     page.append(section(null, null, scores, (rows) => {
-      const [now, was] = [pair.now, pair.was].map((at) => at && answerScore(rows, ...at)), left = now ? now.question_count - now.search_known_count : 0
+      const [now, was] = [pair.now, pair.was].map((at) => at && answerScore(rows, ...at))
       title.textContent = headline(now, was)
       return [numbers([
-        scoreCard('1. Search returned every needed field', now, was, pair.since, 'searched_right_count', 'search_known_count', `Questions, on every try. Checked first: a right answer needs the right fields.${left ? ` ${plural(left, 'question')} not counted: the golden names no field to look for, or a search was not recorded.` : ''}`),
+        scoreCard('1. Search returned every needed field', now, was, pair.since, 'searched_right_count', 'search_known_count', `Questions, on every try. Checked first: a right answer needs the right fields.${leftOut(now)}`),
         scoreCard('2. The agent answered right', now, was, pair.since, 'right_count', 'question_count', `Questions, on every try.${now?.not_fully_scored_count ? ` ${plural(now.not_fully_scored_count, 'question')} not scored on every try.` : ''}`)]),
       h('p', { cls: 'small' }, 'From ', link(runName(pair.run), 'run', pair.run.run_id), '. ', pair.why)]
     }))
@@ -415,7 +418,7 @@ async function question(page, { target, runs }, id, runId, model) {
   }))
 }
 
-const SEARCH_CAME_TO = { first_search: 'The first search returned every needed field.', later_search: 'A later search returned every needed field.', never: 'Search never returned every needed field.', no_search: 'The agent sent no search.', not_known: 'Not known: the golden names no field to look for, or a search was not recorded.' }
+const SEARCH_CAME_TO = { first_search: 'The first search returned every needed field.', later_search: 'A later search returned every needed field.', never: 'Search never returned every needed field.', no_search: 'The agent sent no search.', no_field_named: 'Not measured: the golden names no field to look for.', not_recorded: 'Not measured: what a search returned was not recorded.' }
 const tryCard = (t, searches, g, where) => h('article', { cls: 'try' },
   h('div', { cls: 'try__head' }, h('h3', {}, `Try ${t.try_n}`), t.outcome ? word(t.outcome, { not_sure: 'the judge is not sure' }) : tag(TRY[t.status] ?? t.status, 'watch'),
     h('span', { cls: 'small muted' }, [t.answer_seconds != null && ms(t.answer_seconds * 1000), t.usd != null && usd(t.usd)].filter(Boolean).join(', '))),

@@ -464,7 +464,7 @@ source: searches is search_result extend {
   view: search_positions_by_run is {
     group_by: run_started_at, run_id, target, side, candidate_n, change_title, change_result, model_version, sent_by
     group_by: median_position is mid.median_position
-    aggregate: found_count, question_count, share_at_top, share_in_top_5, share_position_unknown
+    aggregate: found_count, question_count, share_at_top, share_in_top_5, share_position_unknown, searches_not_recorded is count() { where: returned is null }
     order_by: run_started_at, run_id, side, candidate_n, model_version, sent_by
   }
 
@@ -526,10 +526,11 @@ source: tries is answer extend {
     #(doc) The version of the golden the try was judged against.
     golden_version is v.golden_version
 
-    #(doc) Whether search gave the agent every field a right answer needs: first_search, later_search, never, no_search when the agent sent none, or not_known when the golden names no field or a search was not recorded.
+    #(doc) Whether search gave the agent every field a right answer needs: first_search, later_search, or never. When that was not measured, why: no_search (the agent sent none), no_field_named (the golden names no field to look for) or not_recorded (what a search returned was not saved).
     search_outcome is
       pick 'no_search' when s.last_n is null
-      pick 'not_known' when not s.is_known
+      pick 'no_field_named' when s.checked_searches = 0 and (s.lost_searches = 0 or (g.question_id is not null and (g.needs ?? '') = ''))
+      pick 'not_recorded' when s.lost_searches > 0
       pick 'first_search' when s.complete_first_searches > 0
       pick 'later_search' when s.complete_searches > 0
       else 'never'
@@ -560,7 +561,7 @@ source: tries is answer extend {
     found_tries is count() { where: search_outcome = 'first_search' or search_outcome = 'later_search' }
 
     #(doc) Number of tries where it is known whether search gave the agent every needed field.
-    checked_tries is count() { where: search_outcome != 'no_search' and search_outcome != 'not_known' }
+    checked_tries is count() { where: search_outcome = 'first_search' or search_outcome = 'later_search' or search_outcome = 'never' }
 
     #(doc) Number of tries where the judge doubted the golden.
     doubted_tries is count() { where: golden_doubted }
@@ -607,6 +608,8 @@ source: question_results is tries -> {
     tries_scored is scored_tries
     tries_found is found_tries
     tries_checked is checked_tries
+    tries_no_field is count() { where: search_outcome = 'no_field_named' }
+    tries_not_recorded is count() { where: search_outcome = 'not_recorded' }
     tries_doubted is doubted_tries
     tries_doubted_current is doubted_current_tries
     a_judge_reason is a_failing_reason
@@ -645,6 +648,9 @@ include {
 
     #(doc) One of the judge's reasons for a try that was not right.
     a_judge_reason
+
+  internal:
+    tries_no_field, tries_not_recorded
 }
 extend {
   internal join_one: in_run is runs on in_run.run_id = run_id
@@ -683,10 +689,13 @@ extend {
 
     #|(doc)
     Whether search gave the agent every needed field: found (on every try that is known), sometimes,
-    missed (on none) or not known (the golden names no field, or no search was recorded). A wrong answer with "found" had what it needed and still failed.
+    or missed (on none). When that was not measured, why: no field named (the golden names none to look for), not recorded
+    (what search returned was not saved) or no search (the agent sent none). A wrong answer with "found" had what it needed and still failed.
     |#
     search_result is
-      pick 'not known' when tries_checked = 0
+      pick 'no field named' when tries_checked = 0 and tries_no_field > 0
+      pick 'not recorded' when tries_checked = 0 and tries_not_recorded > 0
+      pick 'no search' when tries_checked = 0
       pick 'found' when tries_found = tries_checked
       pick 'sometimes' when tries_found > 0
       else 'missed'
@@ -748,12 +757,16 @@ extend {
     searched_right_count is count() { where: search_result = 'found' }
 
     #(doc) Number of questions where it is known whether the agent's searches returned every needed field.
-    search_known_count is count() { where: search_result != 'not known' }
+    search_known_count is count() { where: tries_checked > 0 }
 
-  #(doc) The quality score of each measured model in each run, oldest first: the base model, then each proposed change and whether it was kept.
+  #(doc) The quality score of each measured model in each run, oldest first: the base model, then each proposed change and whether it was kept. Search is not measured on some questions: the last three columns count them by reason.
   view: score_by_run is {
     group_by: run_started_at, run_id, target, side, candidate_n, change_title, change_result, model_version
-    aggregate: right_count, question_count, not_fully_scored_count, share_right, searched_right_count, search_known_count
+    aggregate:
+      right_count, question_count, not_fully_scored_count, share_right, searched_right_count, search_known_count
+      no_field_named_count is count() { where: search_result = 'no field named' }
+      not_recorded_count is count() { where: search_result = 'not recorded' }
+      no_search_count is count() { where: search_result = 'no search' }
     order_by: run_started_at, run_id, side, candidate_n, model_version
   }
 

@@ -1014,16 +1014,16 @@
                "size": 11413
             },
             "templates/results-package/index.malloy": {
-               "digest": "sha256:0c364225a2405c958d2c4e788d3e84728cb6817d3582bc7c95b768b091402c1d",
-               "size": 52309
+               "digest": "sha256:ec9dcfdd4bf741b8a6e4e9b4b0fa226aad9efcdd1f52ebedaf783d0a36ebeb56",
+               "size": 53396
             },
             "templates/results-package/public/app.css": {
                "digest": "sha256:1bed69e12787bb3b18b3508006c054a1f0cd62a9674e7466f5c6ca909fd10cce",
                "size": 8600
             },
             "templates/results-package/public/app.js": {
-               "digest": "sha256:8d7bdd0c2f9c2ce1acd87b8a38e3413aab64976064d6b5906fc0afd9a6d57124",
-               "size": 65026
+               "digest": "sha256:5f9b3a273001b4742b479a1b90bc16809e20181ac9b31e7d163fe0f0a2358448",
+               "size": 65760
             },
             "templates/results-package/public/index.html": {
                "digest": "sha256:b958438f628c3a1d021df09e79c0fa78ac0980a54c2a8c1f9fbafb78f14da3b2",
