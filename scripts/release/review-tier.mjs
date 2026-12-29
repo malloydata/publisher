@@ -72,7 +72,7 @@ import {
   parseCodeowners,
   patternToRegex,
 } from "./merge-when-green.mjs";
-import { closeImporters, leavesUndecided, minimumSpecs, RULES_FILE as CLOSE_RULES, storeSpecs } from "./close-specs.mjs";
+import { closeImporters, deletesSecurityPath, leavesUndecided, minimumSpecs, RULES_FILE as CLOSE_RULES, storeSpecs } from "./close-specs.mjs";
 import { goldenSpecs } from "./golden-specs.mjs";
 import { formatMarkers } from "./markers.mjs";
 import { readSpecs } from "./read-specs.mjs";
@@ -286,7 +286,8 @@ export const deriveChecks = (files, repo) => derive(files, repo).checks;
  */
 export function derive(files, repo) {
   const close = repo.exists(CLOSE_RULES);
-  const pages = close ? files.filter(leavesUndecided) : [];
+  const narrow = close && !deletesSecurityPath(files);
+  const pages = narrow ? files.filter(leavesUndecided) : [];
   const reads = readSpecs(files.filter((f) => !pages.includes(f)), repo);
   const pageReads = readSpecs(pages, repo);
   const specs = new Set([
@@ -315,7 +316,7 @@ export function derive(files, repo) {
         .grep(word === "index" ? path.posix.basename(path.posix.dirname(bare)) : word)
         .filter((spec) => isSpec(spec) && !isPlaywright(spec) && imports(spec, repo.read(spec), module));
       for (const spec of importers) far.add(spec);
-      for (const spec of close ? closeImporters(f, importers) : importers) found.add(spec);
+      for (const spec of narrow ? closeImporters(f, importers) : importers) found.add(spec);
     }
     if (close) {
       const more = minimumSpecs(f, !isModule || found.size > 0, repo.files());

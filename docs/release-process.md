@@ -685,7 +685,7 @@ enforces or keeps secret get three other controls:
   CI and the release scripts that merge, mark or publish, the image, migrations, and the listener
   and MCP boundaries, and the factory gate's own files: `review-tier.mjs`, this list,
   `branch-watch.mjs`, the ledger, REVIEW.md, the `pr-review` and `release-run` briefs and this
-  document. Gate files from PRs not merged yet are in `PENDING_SECURITY_PATHS`, which count already
+  document. Files from PRs not merged yet are in `PENDING_SECURITY_PATHS`, which count already
   and move to the main list when they land. Additions follow the 24-hour default rule
   ([Decisions](#decisions)).
 - **The release review reads them first.** The surface report opens with every security-path
@@ -719,7 +719,8 @@ Most tests of a change are small and run often. The long ones run on the release
   it does not find. It still misses a spec of the store that names neither in its path or its titles.
 
 **Nothing is narrowed** for a [security path](#security-paths), access rules and secrets included, or for a helper, a fixture or a golden
-of the specs: each keeps every importer, and every spec that may read it.
+of the specs: each keeps every importer, and every spec that may read it. A change that deletes a security path narrows nothing, since its code may now be in any
+other file.
 
 **A module that no spec imports**, such as a worker's entry or a removed file, gets the specs in its folder. In the server, when its folder has
 none, it gets the specs that start the server. A file that decides how the server is built (`build.ts`, `bun.lock`, a

@@ -57,18 +57,26 @@ const BUILD_FILE =
   /^(?:packages\/server\/)?(?:build\.ts|externals\.ts|bunfig\.toml|tsconfig[^/]*\.json|package\.json|bun\.lock)$/;
 
 let security = null;
+const isSecurity = (p) =>
+  (security ??= ALL_SECURITY_PATHS.map(patternToRegex)).some((re) =>
+    re.test(p),
+  );
 const paths = (f) => [f.file, f.previous].filter(Boolean);
 /** Whether nothing is narrowed for a changed file. */
 export const isWide = (f) =>
   paths(f).some(
     (p) =>
-      (security ??= ALL_SECURITY_PATHS.map(patternToRegex)).some((re) =>
-        re.test(p),
-      ) ||
+      isSecurity(p) ||
       (isTest(p) && !isSpec(p)) ||
       p.includes("/__fixtures__/") ||
       p.includes("/__snapshots__/"),
   );
+/**
+ * Whether the change deletes a security path. Git shows no rename for a file moved and
+ * rewritten, so any other file may hold its code now: nothing in the change is narrowed.
+ */
+export const deletesSecurityPath = (files) =>
+  files.some((f) => f.status === "removed" && isSecurity(f.file));
 /** Whether the specs that only may read a changed file are left to the branch: a page of docs. */
 export const leavesUndecided = (f) => !isWide(f) && paths(f).every(isDoc);
 

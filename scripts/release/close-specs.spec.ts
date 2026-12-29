@@ -137,6 +137,21 @@ describe("nothing is narrowed", () => {
     expect(derive([moved], repo(importers(HUB + 5))).left).toEqual([]);
   });
 
+  it("in a change that deletes a security path, whatever else it changes", () => {
+    const gone = `${S}/service/duckdb/duckdb_lockdown.ts`;
+    const files = {
+      ...importers(HUB + 5),
+      "docs/a.md": "",
+      [`${S}/a.spec.ts`]: 'readdirSync(join(ROOT, "docs"))',
+    };
+    const change = [modified(`${S}/run/hub.ts`), modified("docs/a.md")];
+    const removed = { file: gone, status: "removed", patch: "" };
+    const r = derive([...change, removed], repo(files));
+    expect(specsOf(r)).toHaveLength(HUB + 6);
+    expect(r.left).toEqual([]);
+    expect(derive(change, repo(files)).left).not.toEqual([]);
+  });
+
   it("for a module that many specs import and none in its folder", () => {
     const files: Record<string, string> = importers(HUB + 5);
     delete files[`${S}/run/beside.spec.ts`];
