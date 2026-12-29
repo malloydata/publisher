@@ -236,6 +236,7 @@ describe("a boot whose store holds two names that differ only in case", () => {
          const message = String(coded[0][0]);
          expect(message).toContain("Sales and sales");
          expect(message).toContain("--init");
+         expect(message).toContain("DELETE /api/v0/environments/<name>");
          expect(message).toContain("store_rows_missing");
          expect(second.getInitError()).toBeNull();
          expect(

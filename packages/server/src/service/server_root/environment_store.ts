@@ -5556,7 +5556,7 @@ async function warnOnCaseVariantStoreEnvironments(
       const variant = caseVariantOf(row.name, seen);
       if (variant !== undefined) {
          logger.warn(
-            `The store holds two environments whose names differ only in letter case, ${variant} and ${row.name}. Where the file system tells the names apart, both are served. Where it does not, as by default on macOS and Windows, they share one directory, and the start can fail with store_rows_missing. To clear the pair, keep only one of them in publisher.config.json, or rename one, and start once with --init, which resets the store.`,
+            `The store holds two environments whose names differ only in letter case, ${variant} and ${row.name}. Where the file system tells the names apart, both are served: to clear the pair, delete the one that publisher.config.json does not name (DELETE /api/v0/environments/<name>). Where it does not, as by default on macOS and Windows, they share one directory, and the start can fail with store_rows_missing: to clear the pair, start once with --init, which resets the store and everything created through the API.`,
             {
                code: "store_environment_name_case_variant",
                environments: [variant, row.name],
