@@ -608,6 +608,41 @@ class Steps(unittest.TestCase):
         self.assertEqual(sorted((r["query_id"], r["repeat_n"]) for r in self.host.rows("query_time")),
                          sorted((q["query_id"], n) for q in self.host.rows("query") for n in (1, 2, 3)))
 
+    def test_a_model_that_changes_while_tables_are_worked_out_fails_the_run(self):
+        for cut_short in (True, False):         # between two turns, and inside one
+            with self.subTest(cut_short=cut_short):
+                self.offer()
+                self.model = "m1"
+                self.next(2)
+                if cut_short:
+                    with mock.patch.object(loop_speed, "simulated", side_effect=loop_speed.Later):
+                        self.assertIn("not worked out yet", self.next())
+                    self.model = "m2"
+                    said = self.next()
+                else:
+                    real = loop_speed.simulated
+
+                    def changes(*a):
+                        got, self.model = real(*a), "m2"
+                        return got
+                    with mock.patch.object(loop_speed, "simulated", changes):
+                        said = self.next()
+                self.assertIn("changed while the tables were worked out", said)
+                self.assertEqual((self.run_row()["status"], self.host.rows("candidate")), ("failed", []))
+
+    def test_a_table_that_may_save_more_than_the_best_is_named_beside_it(self):
+        s = types.SimpleNamespace(queries={"slow": {"runs_per_day": 2}, "late": {"runs_per_day": 1}})
+        offers = [{"candidate_n": n, "title": f"t{n}", "stored_bytes": 1} for n in (1, 2)]
+
+        def best(*helped):
+            return loop_speed.best_table(s, offers, [{"candidate_n": n, "query_id": q, "base_ms": 20_000 if q == "slow" else None, "predicted_ms": 40}
+                                                     for n, q in helped], {"late": 35_000})
+        c, said = best((1, "slow"), (2, "late"))
+        self.assertEqual(c["candidate_n"], 1)
+        self.assertIn("The ranking is uncertain: table 2, t2, may save more", said)
+        self.assertIn("late (at least 35.0 s now, 40 ms predicted)", said)
+        self.assertNotIn("uncertain", best((1, "slow"), (1, "late"), (2, "late"))[1])      # what is not known counts for both
+
     def test_a_long_query_that_fails_does_not_hold_up_the_rest(self):
         self.answer = {"run: s -> a": {"error": "HTTP 400: x", "httpStatus": 400}}
         self.slow_server(lambda text, version: 80, step_s=130, query_s=100)      # no second call fits in a turn

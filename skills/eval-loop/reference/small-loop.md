@@ -140,7 +140,9 @@ it stops first, and one more `next` tries again. While an older run waits for a 
 **Short turns.** Timing and proposing may each take several calls of `next`. A query goes on from its saved calls, and the
 answers the proposal needs are kept in `asked-RUN.json` beside `loop.toml`. That file is on this computer only: on another
 one, every query is sent once more. A query over the time limit, or cut off by the server, is listed with the time it took
-"at least". That is a limit, not a measured time: say "at least" when you pass it on.
+"at least". That is a limit, not a measured time: say "at least" when you pass it on. When it makes the ranking
+uncertain, `next` names the other table that may save more: pass on both. When the served model changes while the tables
+are worked out, the run ends as failed. Start a new one.
 
 **Where the queries go.** A server that builds no tables cannot show what a table does. The `[speed]` part of
 `loop.toml` names the place every query is sent, when it is not the server your draft is on. It has to serve published

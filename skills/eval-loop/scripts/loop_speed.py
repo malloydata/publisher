@@ -670,7 +670,9 @@ def propose(s: State) -> str:
     after those that are, with the reason. The simulator's
     own best set of several tables is left out: it is searched for by time, and one slow moment gives another set."""
     r, times, found, planned = s.run, s.times(s.run["run_id"]), [], []
-    least = limits(times)
+    least, changed = limits(times), "the model served there changed while the tables were worked out"
+    if s.place.model() != r["base_model_version"]:      # the replies kept so far are the old model's
+        return end(s, changed, "failed")
     sim = simulated(s, times)
     for o in sim["options"]:
         if len(o.get("tables") or []) != 1 or not o["feasible"] or o["changes_shape"]:
@@ -696,6 +698,8 @@ def propose(s: State) -> str:
         if served or may:       # first what is sure to help, then what may, then the rest
             maybe = any(speed_rules.speed(middle(times[q], "ms") or least[q], hoped[q]["predicted_ms"]) == "faster" for q in may)
             found.append((0 if any(helps(x, least) for x in changes) else 1 if maybe else 2, -sum(s.queries[q]["runs_per_day"] or 1 for q in served), title, o, changes, may))
+    if s.place.model() != r["base_model_version"]:
+        return end(s, changed, "failed")
     found.sort(key=lambda x: x[:3])
     refused.sort()
     if all(x[0] == 2 for x in found):
@@ -725,7 +729,9 @@ def propose(s: State) -> str:
 
 
 def best_table(s: State, offers: Rows, rows: Rows, least: dict[str, float]) -> tuple[Row, str]:
-    """The table that is sure to save the most time a day, the smaller of two that save the same, and what to say of it."""
+    """The table that is sure to save the most time a day, the smaller of two that save the same, and what to say of it.
+    A query that timed out counts with the time it took at least. So a table that helps one which the best does not help may
+    save more than the best, and is named beside it."""
     def saved(c: Row) -> float:
         return sum((base_of(x, least) - x["predicted_ms"]) * (s.queries[x["query_id"]]["runs_per_day"] or 1)
                    for x in rows if x["candidate_n"] == c["candidate_n"] and helps(x, least))
@@ -733,8 +739,16 @@ def best_table(s: State, offers: Rows, rows: Rows, least: dict[str, float]) -> t
     sure = [x for x in rows if x["candidate_n"] == best["candidate_n"] and helps(x, least)]
     if not sure:        # the first one listed then
         return offers[0], f"None is sure to make a query clearly faster. The first that may is table 1, {offers[0]['title']}"
-    return best, (f"The best is table {best['candidate_n']}, {best['title']}. It would surely make these faster: "
-                  + ", ".join(f"{x['query_id']} ({now_said(x, least)} now, {ms_said(x['predicted_ms'])} predicted)" for x in sure))
+
+    def listed(some: Rows) -> str:
+        return ", ".join(f"{x['query_id']} ({now_said(x, least)} now, {ms_said(x['predicted_ms'])} predicted)" for x in some)
+    known, beside = {x["query_id"] for x in sure}, ""
+    for c in offers:
+        late = [x for x in rows if x["candidate_n"] == c["candidate_n"] and x["base_ms"] is None and x["query_id"] not in known and helps(x, least)]
+        if late:
+            beside += (f". The ranking is uncertain: table {c['candidate_n']}, {c['title']}, may save more, because it would answer "
+                       f"{listed(late)}, and how long that takes without a table is not known")
+    return best, f"The best is table {best['candidate_n']}, {best['title']}. It would surely make these faster: {listed(sure)}{beside}"
 
 
 def confirm(s: State) -> str:
