@@ -226,6 +226,8 @@ describe("parseRunEvent", () => {
          ["2024-01-01", instant, "timestamptz"],
          [1, instant, "date"],
          [instant, "2024-99-99", "date"],
+         [instant, "2024-02-30", "date"],
+         [instant, "2024-02-30T00:00:00Z", "timestamp"],
          [true, 1, null],
          [1, "free text", "number"],
          ["free text", 1, null],
@@ -561,9 +563,22 @@ describe("parseRunEvent", () => {
       for (const bad of [{ cursor: 7 }, { key: [3] }, { key: [""] }]) {
          expect(() => asked(planned(bad))).toThrow(PlanViolation);
       }
+      // A name the type lacks is the child's own text; a declared one is the host's.
+      const hidden = { secrets: ["hunter2-token", "updated_at", "id"] };
+      for (const holding of [
+         { cursor: "x_hunter2-token" },
+         { key: ["id", "x_hunter2-token"] },
+      ]) {
+         expect(() =>
+            parseRunEvent(line(planned(holding)), preview, hidden),
+         ).toThrow(PlanViolation);
+      }
+      expect(parseRunEvent(line(planned()), preview, hidden)).toEqual(
+         planned() as RunEvent,
+      );
    });
 
-   it("reads the fields a preview left out, and refuses one that is not a name or holds a secret", () => {
+   it("reads the fields a preview left out, and refuses one that is not a name or holds a secret, or any in a pull", () => {
       const complete = (omitted: unknown) => ({
          type: "range_complete",
          stream: "orders",
@@ -573,14 +588,19 @@ describe("parseRunEvent", () => {
          objects: [],
          omitted,
       });
-      expect(parseOne(complete(["api_token"]))).toMatchObject({
-         omitted: ["api_token"],
-      });
+      const preview = { ...ASKED, preview: true } as const;
+      const asked = (omitted: unknown) =>
+         parseRunEvent(line(complete(omitted)), preview);
+      expect(asked(["api_token"])).toMatchObject({ omitted: ["api_token"] });
       for (const bad of [[3], [""], "api_token", {}]) {
-         expect(() => parseOne(complete(bad))).toThrow(ChildProtocolViolation);
+         expect(() => asked(bad)).toThrow(ChildProtocolViolation);
       }
+      // A pull that leaves out a declared field would load it as missing.
+      expect(() => parseOne(complete(["api_token"]))).toThrow(
+         ChildProtocolViolation,
+      );
       expect(() =>
-         parseRunEvent(line(complete(["x_hunter2-token"])), ASKED, {
+         parseRunEvent(line(complete(["x_hunter2-token"])), preview, {
             secrets: ["hunter2-token"],
          }),
       ).toThrow(ChildProtocolViolation);

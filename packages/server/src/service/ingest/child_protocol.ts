@@ -349,7 +349,14 @@ function bound(
    what: string,
    cursorType: CursorType | null,
 ): Bound {
-   const real = (text: string) => !Number.isNaN(Date.parse(text));
+   // A parse rolls 30 February over into March.
+   const real = (text: string) => {
+      const at = Date.parse(text);
+      return (
+         !Number.isNaN(at) &&
+         new Date(at).toISOString().startsWith(text.slice(0, 10))
+      );
+   };
    const integer = typeof value === "number" && Number.isSafeInteger(value);
    const instant =
       typeof value === "string" && INSTANT.test(value) && real(value);
@@ -387,15 +394,17 @@ function code(value: unknown): MappedChildCode {
    return mapChildCode(value);
 }
 
-/** A column the stream's type declares; a preview's type may lack the key or the cursor, which its author is still writing. */
-function declaredColumn(
+/** A column the stream's type declares; a preview's type may lack the key or the cursor, which its author is still writing, and such a name is the child's own text, so it may hold no secret. */
+function planColumn(
    stream: RunInputStream,
    value: unknown,
-   preview?: true,
+   preview: true | undefined,
+   hidden: Hidden,
 ): string {
    const name = text(value, "column name");
-   if (!preview && !stream.type.some((column) => column.name === name)) {
-      violation("column name");
+   if (!stream.type.some((column) => column.name === name)) {
+      if (!preview) violation("column name");
+      assertNoSecrets(name, hidden);
    }
    return name;
 }
@@ -414,7 +423,7 @@ function holdsSecret(text: string, secrets: readonly string[]): boolean {
    return secrets.some((secret) => secret !== "" && text.includes(secret));
 }
 
-/** Fields that hold the host's own text, a value of a fixed list, or a name already matched against the input, so a child cannot put text in them. */
+/** Fields that hold the host's own text, a value of a fixed list, or a name already matched against the input (or checked by `planColumn`), so a child cannot put text in them. */
 const HOST_FIELDS: ReadonlySet<string> = new Set([
    "type",
    "mode",
@@ -457,19 +466,25 @@ function assertNoSecrets(value: unknown, hidden: Hidden): void {
    }
 }
 
-function planned(fields: Fields, { streams, preview }: Asked): RunEvent {
+function planned(
+   fields: Fields,
+   { streams, preview }: Asked,
+   hidden: Hidden,
+): RunEvent {
    const stream = declaredStream(streams, fields.stream);
    if (fields.mode !== "merge" && fields.mode !== "replace") violation("mode");
    const cursor =
       fields.cursor === null || fields.cursor === undefined
          ? null
-         : declaredColumn(stream, fields.cursor, preview);
+         : planColumn(stream, fields.cursor, preview, hidden);
    let key: string[] | null = null;
    if (fields.key !== null && fields.key !== undefined) {
       // Before each is looked up: a line has room for enough repeats to hold the event loop.
       if (!Array.isArray(fields.key) || fields.key.length > stream.type.length)
          violation("key");
-      key = fields.key.map((column) => declaredColumn(stream, column, preview));
+      key = fields.key.map((column) =>
+         planColumn(stream, column, preview, hidden),
+      );
       if (key.length === 0) key = null;
    }
    if (!Array.isArray(fields.ranges)) violation("ranges");
@@ -496,7 +511,7 @@ function planned(fields: Fields, { streams, preview }: Asked): RunEvent {
    };
 }
 
-function rangeComplete(fields: Fields, { streams }: Asked): RunEvent {
+function rangeComplete(fields: Fields, { streams, preview }: Asked): RunEvent {
    const stream = declaredStream(streams, fields.stream);
    if (!Array.isArray(fields.objects)) violation("objects");
    const objects = fields.objects.map((entry: unknown): StagedObject => {
@@ -508,7 +523,9 @@ function rangeComplete(fields: Fields, { streams }: Asked): RunEvent {
       };
    });
    const omitted = fields.omitted ?? [];
-   if (!Array.isArray(omitted)) violation("omitted fields");
+   if (!Array.isArray(omitted) || (!preview && omitted.length > 0)) {
+      violation("omitted fields");
+   }
    return {
       type: "range_complete",
       stream: stream.name,
@@ -641,7 +658,7 @@ function eventOf(fields: Fields, asked: Asked, hidden: Hidden): RunEvent {
       case "planned":
          try {
             noFreeText(fields);
-            const event = planned(fields, asked);
+            const event = planned(fields, asked, hidden);
             assertNoSecrets(event, hidden);
             return event;
          } catch (error) {
