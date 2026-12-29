@@ -28,6 +28,10 @@ reads no data and is free.
   still comes from the local Publisher's compile. When it skips, unknown
   bytes stay unknown.
 
+## Bytes the replays themselves read
+
+Each replay row keeps `replay_bytes`: every call's bytes, the untimed warm-up's too. `R end` adds them over the run's replays and prints the sum. It is what measuring cost, so no option's cost holds it.
+
 ## Checking reported bytes against BigQuery's job log
 
 `simulate --check <sim> --against <replay> --reconcile-jobs` also compares the bytes the replay's calls reported with BigQuery's own job log. It is optional and read-only.

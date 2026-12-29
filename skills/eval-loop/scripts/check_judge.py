@@ -56,7 +56,7 @@ sys.path.insert(0, str(HERE))
 import run_baseline as rb  # noqa: E402
 from boxes import score_answer  # noqa: E402
 import ledger  # noqa: E402
-from boxes import decide_rules, measure_rules, score_rules  # noqa: E402
+from boxes import decide_rules, score_rules  # noqa: E402
 
 DEFAULT_JUDGE = "sonnet"
 VERDICTS = score_rules.JUDGE_VERDICTS
@@ -117,22 +117,6 @@ def first_vote(e: dict) -> str | None:
     known, so the answer is not sampled."""
     votes = [v for v in str(e.get("judge_votes") or "").split(",") if v and v != "None"]
     return votes[0] if votes else None
-
-
-def judge_cost_per_answer(run: pathlib.Path) -> float | None:
-    """What the run's judge spent on one answer, from its score events; None
-    when it recorded no judge cost."""
-    spent = [float(e.get("judge_cost_usd") or 0) for e in read_jsonl(run / "events.jsonl")
-             if e.get("kind") == "score"]
-    spent = [x for x in spent if x > 0]
-    return sum(spent) / len(spent) if spent else None
-
-
-def estimate(run: pathlib.Path, answers: int, repeat: int) -> tuple[float, float]:
-    """(expected dollars, default cost cap) of judging `answers` answers
-    `repeat` times: each judgement priced at what the run's judge spent on one
-    answer (measure_rules.paid_calls)."""
-    return measure_rules.paid_calls(answers * repeat, judge_cost_per_answer(run))
 
 
 def sample_answers(run: pathlib.Path, n: int) -> list[dict]:
@@ -217,23 +201,10 @@ def judge_sample(a: argparse.Namespace) -> int:
     want = {x.strip() for x in a.only.split(",")} if a.only else None
     todo = [s for s in sample_answers(run, a.sample)
             if cases.get(s["qid"]) and (want is None or s["qid"] in want)]
-    expected, default = estimate(run, len(todo), a.repeat)
-    cap = a.max_cost_usd if a.max_cost_usd is not None else default
-    print(f"judge check: {len(todo)} answer(s), {a.repeat} judgement(s) each; expected about ${expected:.2f} "
-          f"at what this run's judge spent per answer; cost cap ${cap:g}", file=sys.stderr)
-    too_much = measure_rules.over_cap(expected, cap, len(todo), "answer")
-    if too_much:
-        print(f"refused: the judge check {too_much[0]}. Fix: run it again with "
-              + " or ".join(too_much[1]), file=sys.stderr)
-        return 2
-    not_judged: list[str] = []
+    print(f"judge check: {len(todo)} answer(s), {a.repeat} judgement(s) each", file=sys.stderr)
     held = {q for q, c in cases.items() if ledger.is_held_out(c)}
     for s in todo:
         c = cases[s["qid"]]
-        # The cap stops new answers from being judged; one started finishes its repeats.
-        if cost >= cap:
-            not_judged.append(s["qid"])
-            continue
         got = []
         for _ in range(a.repeat):
             art = pathlib.Path(tempfile.mkdtemp(prefix="judgesample-"))
@@ -275,7 +246,7 @@ def judge_sample(a: argparse.Namespace) -> int:
               "changed": sum(1 for r in rows_judged if r["changed"]),
               # Stored as `unstable` (the judge_check table's column): the mixed ones.
               "unstable": sum(1 for r in rows_judged if r["mixed"]),
-              "costUsd": round(cost, 4), "maxCostUsd": cap, "notJudged": not_judged,
+              "costUsd": round(cost, 4),
               "rows": rows}
     print(f"\n{report['sampled']} answers judged {a.repeat} times: "
           f"{report['sureChanged']} of {report['sure']} verdicts the judge was sure of "
@@ -284,11 +255,6 @@ def judge_sample(a: argparse.Namespace) -> int:
           + f" Judge spend ${cost:.2f}.")
     if a.out:
         a.out.write_text(json.dumps(report, indent=2))
-    if not_judged:
-        print(f"\nstopped at the cost cap: the judge has cost ${cost:.2f}, at or over --max-cost-usd {cap:g}, "
-              f"so {len(not_judged)} answer(s) were not judged again: {decide_rules.names_of(not_judged, held)}. Fix: R judge-check "
-              f"--again with a larger --max-cost-usd", file=sys.stderr)
-        return 1
     if not rows_judged:
         print(f"\nnothing was judged: {len(rows)} answer(s) sampled from {run.name}, "
               f"{errors} judgement(s) failed. A check of zero answers is no check. Fix: name a "
@@ -334,10 +300,6 @@ def main(argv: list[str] | None = None) -> int:
                     help="with --from-run: how many answers to judge again (R judge-check "
                          "passes every answer)")
     ap.add_argument("--out", type=pathlib.Path, default=None)
-    ap.add_argument("--max-cost-usd", type=float, default=None,
-                    help="with --from-run: stop judging new answers once the judge has cost this much, "
-                         "name the ones not judged and exit 1 (default: measure_rules.calls_cap over "
-                         "the answers times --repeat)")
     a = ap.parse_args(argv)
     # The default depends on the mode, so it is applied only when --repeat was
     # not given. This turned an explicit `--repeat 1` into 3 under --from-run,

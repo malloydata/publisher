@@ -7,7 +7,7 @@ and the improve run under optimize.py and R candidate.
 
 A loop stops at the first of these that holds (`stops`):
 
-  candidates   the most candidates it may try (its budget of tries)
+  candidates   the most candidates it may try
   no_gain      this many changes in a row gave no question a better search
                outcome (the search loop's: it is stalled)
   nothing_left no open finding the model owns is left to aim at
@@ -35,6 +35,8 @@ MAX_CANDIDATES = 3
 # bar: the share of working items search finds rose by at least five points and two items with no found
 # item lost. It is reported; it does not end the search phase (search_phase).
 SEARCH = {"max_candidates": 10, "no_gain_in_a_row": 2, "gain_points": 5.0, "gain_items": 2}
+# An unattended run stops once R refused to open this many edits running, whatever each refusal said (optimize.py).
+MAX_REFUSED_RUNNING = 4
 
 
 
@@ -152,6 +154,34 @@ def no_gain_in_a_row(gains: Iterable[int | None]) -> int:
     return n
 
 
+# ---- Which question the search phase aims at next, and what keeps it going past a stall ----
+# An answer needs its fields first, so a question answered wrongly comes before one answered right. A
+# question already aimed at waits behind those nobody tried: two dropped edits on one question must not use up
+# the phase while a wrong answer's missing field was never aimed at.
+def aim_order(*, wrong: bool, tried: int) -> tuple[bool, bool, int]:
+    """Where a question the first search did not find stands in the order to aim at, smallest first: never
+    aimed at, then answered wrongly, then aimed at the fewest times. `wrong` says the newest answer check
+    did not have it right on every try; `tried` how many decided search changes aimed at it."""
+    return tried > 0, not wrong, tried
+
+
+def untried_wrong(questions: Iterable[dict[str, Any]], wrong: Iterable[str], tried: dict[str, int]) -> list[str]:
+    """The questions the search phase must still try, in order: not left (not_found_first_state), answered wrongly,
+    with a cause a search change can act on, and aimed at by no decided search change. One an open change aims
+    at is still listed until that change is decided, so opening it does not end the phase. `questions` are
+    {"qid", "state", "causes": [{"cannot"}]}; `tried` is qid -> decided search changes that aimed at it."""
+    bad = set(wrong)
+    return [x["qid"] for x in questions if x["state"] != "left" and x["qid"] in bad and not tried.get(x["qid"])
+            and any(not c["cannot"] for c in x["causes"])]
+
+
+def past_stall(codes: Iterable[str], untried: Iterable[str]) -> bool:
+    """Whether the search phase goes on though too many changes in a row gave no gain: that is the only stop
+    that holds, and a wrong answer has a cause nobody tried (untried_wrong). The phase still ends: each change
+    takes the questions it aims at off that list, and `max_candidates` holds whatever is on it."""
+    return list(codes) == ["no_gain"] and bool(list(untried))
+
+
 # The version of the rule below (which phase a quality run is in, and why the search phase ended), to be
 # stored beside each fact it makes.
 SEARCH_PHASE_VERSION = 1
@@ -254,14 +284,26 @@ def too_easy_words(right: int, of: int) -> str:
 
 # ---- What an improve-quality run works for ----
 # Set once, when the run begins, by a person or by the workflow's inputs (R begin --objective, eval.py
-# optimize --objective), and kept on the run's row. A run that stored none reads as the default.
+# optimize --objective), and kept on the run's row. A new run that names none works for DEFAULT_OBJECTIVE; a run
+# whose row holds none reads as UNSTORED_OBJECTIVE, what every run worked for before the default changed.
 RUN_OBJECTIVES = {
     "answer_quality": "right answers: the run may stop once every working question is right on every try",
     "first_search": "right answers, and the first search: once every answer is right, the run still goes on while "
                     "the search phase is open",
 }
-DEFAULT_OBJECTIVE = "answer_quality"
+DEFAULT_OBJECTIVE = "first_search"
+UNSTORED_OBJECTIVE = "answer_quality"
 RIGHT_ANSWERS_NEXT = ("go_on", "answer_check", "end")
+
+
+def objective_words(objective: str) -> str:
+    """What R begin says an improve-quality run works for: whether it goes on once every answer is right, and how to
+    choose otherwise."""
+    other = "To choose otherwise, begin the run with --objective"
+    if objective != "first_search":
+        return f"right answers: it stops once every answer is right. {other} first_search"
+    return (f"the first search before right answers: it goes on with search when every answer is already right, for at "
+            f"most {SEARCH['max_candidates']} search changes. {other} answer_quality")
 
 
 def right_answers_next(*, all_right: bool, phase: str, objective: str, waiting: Iterable[str]) -> str:
@@ -271,7 +313,7 @@ def right_answers_next(*, all_right: bool, phase: str, objective: str, waiting: 
       go_on         they end nothing: not every working question is right (`all_right`), or the objective is
                     `first_search` and the search phase is open. What closes that phase is search_phase's: the
                     first search finds every question, the loop's limits, no cause left a search change can act
-                    on, or the conductor's written reason. The budget stops the run on its own
+                    on, or the conductor's written reason
       answer_check  nothing is left to fix, and the edits kept at search (`waiting`) still need their answer
                     check before the run ends
       end           nothing is left to do"""

@@ -174,8 +174,7 @@ with every kept edit beneath it, or `baseline`, the model before any edit of
 the run; a base that holds kept edits is served as `candidate` with the newest
 kept edit's id), `[optimize] serve` in
 eval.toml, or `[model] repo`, where it records the model's files when the
-candidate opens and writes back the side it needs. It checks the run's budget
-first. Otherwise it prints how many reruns to run, and you serve each model
+candidate opens and writes back the side it needs. Otherwise it prints how many reruns to run, and you serve each model
 and run `R measure --rerun`. `R decide --no-auto` always leaves them to you.
 Under `eval.py optimize` nobody can do that, so the candidate is undecided
 (`reruns_not_served`) and the message says what to set.

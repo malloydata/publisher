@@ -253,10 +253,6 @@ That first full run is the set's first record. From here, `team-workflow.md`
 is the day-to-day loop, `reference/running-a-run.md` says how to read a run,
 and `skill:eval-report` writes it up.
 
-Measured on the tour's local DuckDB data with sonnet: about $0.35 a case to
-run, and $0.60 and three minutes to diagnose one failed case. A warehouse over
-a proxy costs several times more.
-
 ## 8. Two workflows to run it every night
 
 A package can declare skill sets and workflows in its `publisher.json` (the

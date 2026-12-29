@@ -140,8 +140,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # copy's build reads all of it, and stores about as much.
                     "source_bytes": "sizes",
                     # How the source warehouse bills (simulate.py's costmodel):
-                    # "bytes" (BigQuery on demand), "time" (per second a query
-                    # runs), "uptime" (per second the warehouse runs:
+                    # "bytes" (BigQuery on demand), "time" (the slots or compute
+                    # units a query uses: BigQuery editions, MotherDuck Pulse;
+                    # no dollars are predicted), "uptime" (per second the warehouse runs:
                     # Snowflake, Databricks SQL) or "fixed" (Postgres and the
                     # like: no cost a query). The rest shape that bill.
                     "warehouse_billing": str, "min_bytes_per_query": "positive",
@@ -152,6 +153,13 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     "cache_hit_rate": "fractions", "cache_ms": "positive",
                     # A budget as a share of today's cost: 1.1 is 110%.
                     "max_cost_vs_baseline": "positive",
+                    # A budget in bytes the warehouse is billed for a day,
+                    # for a person who does not know their price.
+                    "max_bytes_per_day": "positive",
+                    # What the billing account scans free each month
+                    # (BigQuery on demand: 1 TiB). Set it only when this
+                    # workload is all the account runs.
+                    "free_tib_per_month": "positive",
                     "lake_free_compute_hours_per_month": "positive",
                     "lake_free_storage_gb": "positive",
                     # A table this many rows or fewer is read in about

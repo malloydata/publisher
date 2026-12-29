@@ -13,7 +13,7 @@
   python3 eval.py accept   --set <set-dir> --run fix-01 --run fix-02   # the acceptance rules
   python3 eval.py diagnose --set <set-dir> --label baseline-01
   python3 eval.py package  --set <set-dir> --label baseline-01
-  python3 eval.py optimize --set <set-dir> --budget-usd 80   # a whole improve-quality run, to a decision, unattended
+  python3 eval.py optimize --set <set-dir>   # a whole improve-quality run, to a decision, unattended
   python3 eval.py routine --kind quality --set <set-dir>   # check, verify, run, diagnose, package, share
   python3 eval.py routine --kind speed   --set <set-dir>   # check, time the stored queries, diagnose, package, share
   python3 eval.py push     --set <set-dir> --label baseline-01   # share a run ([store])
