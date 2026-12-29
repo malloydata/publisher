@@ -110,7 +110,7 @@ Each rule is stated in one file. Every other file points there.
 - Who reads which golden: `workflows/concepts.md` "Who reads which golden".
 - Pins, readiness and the two servers: `reference/pinning-a-run.md`.
 - The answerer's tools: eval-loop `SKILL.md` "Roles".
-- Voids, recovery, retries and the cost cap: `reference/measurement.md` "Voided answers".
+- Voids, recovery and retries: `reference/measurement.md` "Voided answers".
 - When an `R check` counts (no verdict, doubted goldens, a failed run): `workflows/concepts.md` "When a quality
   number counts".
 - How an answer is judged: skill:eval-judge. Writing a rubric or `mustNotUse`: eval-judge
@@ -172,6 +172,6 @@ step changes the model's code, an agent makes the change and a script checks it.
 | Decide | Keep, drop or undecided | Script (`keep_answer.py`, `decide_rules`) | Rules. |
 | Decide | The written reason the keep rule sometimes asks for | Agent or person (`R decide --explain`); script checks its length, and for a ton of movement that it names each lost question | A judgement on a trade. |
 | The loop | Which finding to act on next | Agent (the conductor) | Judgement. |
-| The loop | When to stop | Script (`loop_rules`, the budget in `optimize.py`); the conductor may also stop | Rules. |
+| The loop | When to stop | Script (`loop_rules`); the conductor may also stop | Rules. |
 | The report | Tables, case matrix, recall numbers, history app | Script (`eval.py package`, `R publish-recording`) | Computed. |
 | The report | The written summary and "What to do next" | Agent (skill:eval-report) | Writing; the next-step table is a fixed list the writer applies by hand. |

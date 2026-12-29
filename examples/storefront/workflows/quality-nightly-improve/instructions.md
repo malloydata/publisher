@@ -33,7 +33,7 @@ open one pull request for the edits that are kept.
 
        python3 <skills>/eval-loop/scripts/eval.py serve model --set <set> --watch-env <env> --reinit
        python3 <skills>/eval-loop/scripts/eval.py serve truth --set <set>
-       python3 <skills>/eval-loop/scripts/eval.py optimize --set <set> --budget-usd 25 --max-candidates 1
+       python3 <skills>/eval-loop/scripts/eval.py optimize --set <set> --max-candidates 1
 
    `<env>` is `[model] environment` in the set's `eval.toml`. The run measures
    the model, diagnoses what failed, has one agent make one edit, and measures

@@ -224,7 +224,7 @@ class Confirm(Base):
         [tool] = kw["tools"]   # no file tool is allowed beyond its own folder, so the CLI refuses the rest
         self.assertTrue(tool.startswith("Bash(python3 ") and tool.endswith(" query:*)"))
         self.assertIn(f"Read(/{self.set.resolve()}/**)", kw["blocked"])
-        self.assertEqual((kw["max_usd"], kw["retries"]), (golden_rules.CONFIRM_USD, 0))
+        self.assertEqual((kw["estimate_usd"], kw["retries"]), (golden_rules.CONFIRM_USD, 0))
 
     def test_a_comment_mark_inside_quotes_stays_in_the_query(self):
         q = "run: a -> { where: u = 'http://x', v = \"--y\", w = '#z' }"
@@ -369,21 +369,6 @@ class Confirm(Base):
                       {"status": "verified", "verifiedBy": "attested: jane"}):   # a person's word, not an agent's
             self.edit(other if "needsReviewBecause" not in other else {"status": "needs_review"})
             self.assertEqual(self.confirm(again=True), {})
-
-    def test_no_more_calls_than_allowed_and_a_kept_verdict_is_none(self):
-        self.confirm("months")
-        cases = [{**c, "golden": {**c["golden"], "status": "provisional"}} for c in CASES[:3]]
-        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
-        qids = ["rev", "months", "held"]
-        self.assertEqual(sorted(self.confirm(*qids, calls=0)), ["months"])
-        self.assertEqual(sorted(self.confirm(*qids, calls=1)), ["rev"])
-        self.assertEqual(sorted(self.confirm(*qids, calls=1)), ["held"])
-        self.assertEqual(len(self.prompts), 3)
-
-    def test_the_calls_go_to_the_goldens_in_order_however_long_each_takes_to_look_at(self):
-        slow = lambda *a, **kw: (time.sleep(0.1 if cg.bare_query(a[4]) == Q else 0), self.answers[cg.bare_query(a[4])])[1]
-        with mock.patch.object(gr, "SEND", slow):
-            self.assertEqual(list(cg.confirm(self.set, self.server, ["rev", "months"], parallel=2, calls=1)), ["rev"])
 
     def test_a_damaged_record_is_refused_by_name_and_never_read_as_none(self):
         self.confirm()
@@ -662,17 +647,6 @@ class Confirm(Base):
         self.assertEqual(re.findall(r"check \d+: .*", out.getvalue()),
                          ["check 1: 1 row(s)", "check 2: 201 row(s), cut, so this cannot be a check"])
         self.assertEqual(json.loads((folder / cg.RAN_DIR / "2.json").read_text())["outcome"], "cut")
-
-    def test_a_call_s_dollar_limit_reaches_the_cli(self):
-        cmds = []
-        with mock.patch.object(agent_harness, "run_cli",
-                               side_effect=lambda cmd, **kw: cmds.append(cmd) or ([], "", "", 1, 0.0)):
-            for usd in (0.75, None):
-                agent_harness.spawn_agent("p", skills=[], files=(), skills_root=agent_harness.skills_roots(),
-                                          model="opus", max_usd=usd)
-        self.assertEqual(cmds[0][cmds[0].index("--max-budget-usd") + 1], "0.75")
-        self.assertNotIn("--max-budget-usd", cmds[1])
-
 
 class OnAServer(unittest.TestCase):
     """The whole path on a real Publisher, with a stand-in agent that runs the real query command."""

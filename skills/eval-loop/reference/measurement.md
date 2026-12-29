@@ -1,10 +1,10 @@
-<!-- Sampling, the A/A band, reading the disagreement set, sorting a question that changes result between tries, voided answers and the cost cap, when a check counts, and targeted fixes. Read this before quoting any number. -->
+<!-- Sampling, the A/A band, reading the disagreement set, sorting a question that changes result between tries, voided answers, when a check counts, and targeted fixes. Read this before quoting any number. -->
 
 # Measurement
 
 ## Sample widely, not repeatedly
 
-Spend the budget on more and more varied cases, not on repeats of the same
+Run more and more varied cases, not repeats of the same
 case. A borderline case can be rerun on its own; the whole set should not be.
 Do not report before and after as a score delta from single runs. Whether an
 edit is kept is decided by `keep-rule.md`.
@@ -153,8 +153,7 @@ its own tag and apart from the model's failures.
 
 - `aborted`: the runner stopped before trying every answer: four answers in a
   row failed, ran out of turns or found the server dead
-  (`ABORT_AFTER_IN_A_ROW`, reason `four_strikes`), the cost cap was reached
-  (`max_cost`), the served model changed (`model_moved`), or a sign-in was
+  (`ABORT_AFTER_IN_A_ROW`, reason `four_strikes`), the served model changed (`model_moved`), or a sign-in was
   refused.
 - `incomplete`: every answer was tried and the result still cannot be used:
   the package version moved during the run, more than `VOID_SHARE_LIMIT` (half)
@@ -170,24 +169,9 @@ being printed: the question is left out of it and named.
 `R check --recover` reads nothing in the set. The harness scores each answer
 it gives again the same way it scored the first, a holdout answer included.
 
-**What a run may spend.** `R measure` caps each run at its number of questions
-times the measured cost of one answer (the mean over the set's earlier runs,
-or `DEFAULT_ANSWER_USD` before any), times `CAP_MARGIN`, with a floor of
-`CAP_FLOOR_USD` (`measure_rules.cost_cap`). A flag after `--` sets it by hand:
-`R measure -- --max-cost-usd 30`. When `R begin` or `eval.py optimize` set a
-budget for the whole run, `R measure` refuses a run whose estimate would pass
-what is left; end the run as stopped, `budget_reached`. Answering voided
-answers again is bounded by the rules above, not by a run's cap, but it is
-held to that budget: when what is left cannot pay to answer them again,
-`R measure` leaves them voided and says so, and `R check --recover` refuses.
-Its cost counts toward the run's spend afterwards.
-
-`R judge-check` and `eval.py diagnose` take `--max-cost-usd` too. With none
-given, each caps itself at `measure_rules.calls_cap`: each judgement, or each
-diagnosing agent and the grouping agent, priced as one answer. Each refuses to
-start when its estimate passes the cap (`measure_rules.over_cap`). At the cap
-neither starts new work: it names what it did not do, stores no judge check
-and no findings, and exits 1.
+**What a run spent** is recorded and shown afterwards (`R show`, `R end`, the
+history app), voided answers and their second attempts included. It is never
+estimated beforehand, and no step is skipped for it.
 
 ## The check does this part
 
@@ -212,7 +196,7 @@ python3 scripts/flip_table.py --a runs/aa-1 --b runs/aa-2 --calibration   >> <se
 Each block names the flip count and the pins it belongs to: `datasetVersion`,
 `datasetSha`, `judgeVersion`, `rubricSha`, `answererModel`, `judgeModel`,
 `answererManifest`, `retrievalMode`, `retrievalModel`, `retrievalJudgeModel`,
-`target`. A band is quotable only for a run whose pins all match a block. A
+`serverRelease`, `target`. A band is quotable only for a run whose pins all match a block. A
 set with no `CALIBRATION.md` has no band: say "unresolved" and measure one.
 
 ## Which retriever answered
@@ -235,6 +219,17 @@ targets, a run that does not report its mode or its retriever's models is
 refused: the difference could be the engine's. The record's Compare refuses the
 same pair of search Scorecards across two servers
 (`compare_rules.provenance_refusal`).
+
+Every run and search check also records `serverRelease`, the release the
+server says it runs (`version` in its status), read before and after. Search
+and ranking change between releases, so two results made on different
+releases are refused as a pair and nothing is kept or dropped on them. `R
+measure` refuses before it spends when the server's release is no longer the
+one the run began on, and names the ways out: serve that release again, or
+end the run and begin another. When the release changes during a check, that
+check cannot be compared: `R check --abandon`. A server that does not say is recorded as unknown and
+refuses nothing. A server built from source says one constant version, so a
+change to its code does not show here.
 
 ## Timings
 

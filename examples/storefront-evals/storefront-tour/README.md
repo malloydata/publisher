@@ -304,7 +304,7 @@ the history app. `skills/eval-loop/reference/optimizing-locally.md` is the
 same path for a set of your own.
 
 `skill:eval-loop`'s improve-quality workflow, or `python3 $EVAL optimize --set
-$SET --budget-usd 20` unattended, makes one pass: the model reading, the
+$SET` unattended, makes one pass: the model reading, the
 baseline check, the judge check, the free search phase (description edits
 checked by search, no answer run), one diagnose of what is still wrong, one
 candidate that carries the fixes for every failing question, and one answer

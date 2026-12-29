@@ -63,15 +63,10 @@ with the run's own judge.
   run's check it relies on. A new judge or a changed golden needs a new one.
 - **What it samples.** Answers a judge decided, `needs_human` ones
   included. Not an answer the script scored by code, nor one the `mustNotUse`
-  veto decided. `R judge-check` judges as many as about $1 buys
-  (`measure_rules.JUDGE_CHECK_USD`), each twice (`JUDGE_CHECK_REPEAT`), the
+  veto decided. `R judge-check` judges 15
+  (`measure_rules.JUDGE_CHECK_ANSWERS`), each twice (`JUDGE_CHECK_REPEAT`), the
   fewest judgements that can disagree; `--sample N` and `--repeat N` change
   both.
-- **What it costs.** Each judgement costs about what the run's judge spent
-  on one answer. It prints that estimate and its cost cap before it spends
-  (`measure_rules.paid_calls`), and refuses when the estimate passes the
-  cost cap or the run's budget, naming a `--sample` that fits the cap or a
-  higher `--max-cost-usd`. `eval.py diagnose` prints its own the same way.
 - **What it compares.** Each new judgement is one raw vote, with no veto and
   no second votes, compared with the run's first raw vote by outcome: pass,
   fail or neither (`score_rules.outcome`). `match` against `no_match` is a

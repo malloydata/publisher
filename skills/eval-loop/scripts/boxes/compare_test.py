@@ -33,6 +33,42 @@ class Refuses(unittest.TestCase):
         self.assertIsNone(compare.same_way(on("https://host/mcp", ""), on("https://host/mcp", "")))
         self.assertIsNone(compare.same_way(on("https://host/mcp", "semantic"), on("http://l/mcp", "semantic")))
 
+    def test_two_releases_of_the_server_are_refused_and_an_unknown_one_is_not(self):
+        def on(release, n, subject="sb-base", instrument="search"):
+            kw = {} if instrument == "search" else {"instrument": "answer", "statuses": ["pass", "unsure", "fail"]}
+            return scorecard([("q", "first_search" if instrument == "search" else "pass", None)],
+                             measurement_id=f"ms-{n}", subject_id=subject,
+                             totals={"settings": {"timeout": 9, **({"serverRelease": release} if release else {})}}, **kw)
+        for instrument in ("search", "answer"):
+            with self.subTest(instrument):
+                a = lambda release, n, subject="sb-base": on(release, n, subject, instrument)  # noqa: E731
+                with self.assertRaisesRegex(compare.CompareRefused, "0.30.0.*0.31.0.*not the model's alone"):
+                    compare.compare(a("0.30.0", 1), a("0.31.0", 2, "sb-edit"))
+                # A server that changed release while it was measured answered as neither.
+                with self.assertRaises(compare.CompareRefused):
+                    compare.compare(a("0.30.0", 1), a("0.30.0 then 0.31.0", 2, "sb-edit"))
+                # Nor does it match one that changed the same way, or one that does not say.
+                for other in ("0.30.0 then 0.31.0", None):
+                    with self.assertRaises(compare.CompareRefused):
+                        compare.compare(a("0.30.0 then 0.31.0", 1), a(other, 2, "sb-edit"))
+                self.assertIsNone(compare.same_way(a("0.30.0", 1), a("0.30.0", 2)))
+                self.assertIsNone(compare.same_way(a("0.30.0", 1), a(None, 2)))
+        # In a pool too: an answer check's tries on either side.
+        with self.assertRaisesRegex(compare.CompareRefused, "not the model's alone"):
+            compare.pool([on("0.30.0", n, instrument="answer") for n in (1, 2)],
+                         [on("0.30.0", 3, "sb-edit", "answer"), on("0.31.0", 4, "sb-edit", "answer")])
+        # One try whose server did not say keeps the side's settings.
+        got = compare.pool([on("0.30.0", 1, instrument="answer"), on(None, 2, instrument="answer")],
+                           [on("0.30.0", 3, "sb-edit", "answer")])
+        self.assertIsNotNone(got.base_totals["settings"])
+        # A first try whose server did not say hides nothing: the side keeps the release the others said, and
+        # another release on the other side is refused.
+        first = [on(None, 1, instrument="answer"), on("0.30.0", 2, instrument="answer")]
+        got = compare.pool(first, [on("0.30.0", 3, "sb-edit", "answer")])
+        self.assertEqual(got.base_totals["settings"]["serverRelease"], "0.30.0")
+        with self.assertRaisesRegex(compare.CompareRefused, "not the model's alone"):
+            compare.pool(first, [on("0.31.0", n, "sb-edit", "answer") for n in (3, 4)])
+
 
 class Moves(unittest.TestCase):
     def test_a_search_item_moves_by_its_search_outcome_then_by_the_mean_of_its_tries(self):

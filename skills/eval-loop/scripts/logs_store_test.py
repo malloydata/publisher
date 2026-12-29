@@ -33,7 +33,7 @@ class Response(io.BytesIO):
 
 
 # What the workload reader selects that no recorded query did.
-TIMING = ("version", "duration_ms", "decision")
+TIMING = ("version", "duration_ms", "decision", "scanned_bytes")
 
 
 def with_timing(exchange):
@@ -45,7 +45,7 @@ def with_timing(exchange):
     said = {r["event_id"]: r["record"] for e in LIVE["exchanges"] for r in json.loads(e["response"]["result"])
             if "record" in r}
     said = {k: json.loads(v) if isinstance(v, str) else v for k, v in said.items()}
-    rows = [{**r, **{k: said[r["event_id"]].get({"duration_ms": "durationMs"}.get(k, k)) for k in TIMING}} for r in rows]
+    rows = [{**r, **{k: said[r["event_id"]].get({"duration_ms": "durationMs", "scanned_bytes": "scannedBytes"}.get(k, k)) for k in TIMING}} for r in rows]
     return (exchange["query"].replace("given_names\n", f"given_names, {', '.join(TIMING)}\n"),
             {**exchange["response"], "result": json.dumps(rows)})
 

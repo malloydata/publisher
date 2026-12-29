@@ -47,7 +47,7 @@ audit it has no patterns and that its id is its family.
 
 WRITING THE GOLDENS OF AN EXISTING SET, AGAIN OR FOR THE FIRST TIME
 
-  python3 derive_keys.py --set <set> --rewrite <work folder> --max-usd 30 [--qid Q ...]
+  python3 derive_keys.py --set <set> --rewrite <work folder> [--qid Q ...]
 
 One paid call a question, on the model eval.toml's [model] serves. The agent
 is given the question, its `givens`, the questions asked before it, the set's
@@ -105,7 +105,7 @@ from boxes.collect_rules import GROUPS, LOG_TAG, question_id, split_for  # noqa:
 TOOLS = ("mcp__publisher__get_context", "mcp__publisher__execute_query",
          "mcp__publisher__compile_model", "Read", "Grep", "Glob")
 TRUTH_QUERY = HERE / "truth_query.py"
-# The most one derivation may cost under --max-usd, and so what must be left of it to start one.
+# What a derivation that reports no cost is counted at.
 DERIVE_USD = 1.5
 
 
@@ -559,13 +559,14 @@ def kept_reply(f: pathlib.Path) -> dict[str, Any]:
     held = f.parent.name == ledger.SEALED
     raise SystemExit(f"Refused before any call: {f'a held-out reply in {f.parent}' if held else f} is damaged: it is not "
                      f"a whole reply.\nFix: restore it from a backup. With no copy of it, delete it: its question is "
-                     f"asked again, a new paid call, and what the lost reply cost is no longer counted in --max-usd")
+                     f"asked again, a new paid call, and what the lost reply cost is no longer counted")
 
 
 def rewrite(a: argparse.Namespace) -> int:
     """--rewrite: each golden of the set written again, or for the first time (the module's text says how). A question's reply is one file in
     the work folder: `spentUsd` for every call it took, `for` what the reply was given, and `written` once its golden
-    is in the set. A call is there at its full limit before it is made, so one that a kill cuts off is counted."""
+    is in the set. A call is there with an estimate of its cost before it is made, so one that a kill cuts
+    off is counted."""
     set_dir, work, deadline = a.set_dir.resolve(), a.rewrite, time.monotonic() + a.minutes * 60
     conventions = conventions_text(set_dir)
     server = golden_routes.Server(set_dir)
@@ -598,27 +599,25 @@ def rewrite(a: argparse.Namespace) -> int:
         (work / name).mkdir(exist_ok=True)
     kept = {f: kept_reply(f)
             for name in ("replies", ledger.SEALED) for f in (work / name).glob("[!.]*.json")}
-    # What was paid, and what the calls now running may cost. A call that said no cost counts at its limit.
+    # What was paid. A call that said no cost counts at DERIVE_USD.
     counted, counting = sum(r["spentUsd"] for r in kept.values()), threading.Lock()
 
     def ask(c: dict[str, Any]) -> dict[str, Any] | None:
-        """The question's reply: the one kept, or a paid call's. None when there is no time or money for the call."""
+        """The question's reply: the one kept, or a paid call's. None when there is no time for the call."""
         nonlocal counted
         f = file(c["qid"])
         had, sha = kept.get(f) or {}, given(c, conventions)
         if had.get("golden") and had.get("for") == sha:
             return had
-        with counting:
-            if time.monotonic() > deadline or a.max_usd is not None and counted + DERIVE_USD > a.max_usd:
-                return None
-            counted += DERIVE_USD
+        if time.monotonic() > deadline:
+            return None
         got = {"qid": c["qid"], "for": sha, "spentUsd": had.get("spentUsd", 0) + DERIVE_USD, "outcome": "failed"}
         ledger.write_whole(f, json.dumps(got) + "\n")
         r = agent_harness.spawn_agent(
             PROMPT.format(question=c["question"]) + asked_text(c) + conventions, skills=[], files=agent_harness.role_files("deriver"),
             skills_root=agent_harness.skills_roots(), model=a.model,
             mcp_url=mcp_url, turns=30, timeout=max(60, int(deadline - time.monotonic()) + 120), **reads,
-            **({"max_usd": DERIVE_USD, "estimate_usd": DERIVE_USD} if a.max_usd is not None else {}))
+            estimate_usd=DERIVE_USD)
         case, outcome = to_case({"question": c["question"]}, agent_harness.last_json_object(r.text or ""), "")
         cost = r.cost_usd if isinstance(r.cost_usd, (int, float)) else None
         got.update(outcome=outcome, costUsd=cost, golden=case.get("golden"), note=case.get("sourceNote"),
@@ -626,7 +625,7 @@ def rewrite(a: argparse.Namespace) -> int:
                    spentUsd=got["spentUsd"] + (0 if cost is None else cost - DERIVE_USD))
         ledger.write_whole(f, json.dumps(got, ensure_ascii=False) + "\n")
         with counting:
-            counted += got["spentUsd"] - had.get("spentUsd", 0) - DERIVE_USD
+            counted += got["spentUsd"] - had.get("spentUsd", 0)
         return got
 
     came: dict[str, list[str]] = {}
@@ -657,7 +656,7 @@ def rewrite(a: argparse.Namespace) -> int:
     print(f"# {money(round(counted, 4))} in all for the replies in {work}", file=sys.stderr)
     if came.get("changed") or came.get("not asked"):
         print("Run it again for those not asked, and those whose question or conventions changed while it ran, with more "
-              "--minutes or --max-usd if one ran out")
+              "--minutes if they ran out")
         return 3
     return 0
 
@@ -674,8 +673,6 @@ def main(argv: list[str]) -> int:
                       help="write the goldens of the set's own questions, again or for the first time; the replies "
                       "are kept in this folder")
     ap.add_argument("--qid", action="append", help="with --rewrite: only this question (repeatable)")
-    ap.add_argument("--max-usd", type=float, help=f"with --rewrite: start no call that could take the total past this, "
-                    f"what the work folder's replies cost included. Each call stops at ${DERIVE_USD:.2f}")
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
     ap.add_argument("--target-dir", type=pathlib.Path, default=None,
                     help="the model's directory, when eval.toml has no [model] repo: the agent gets a copy of "
@@ -702,8 +699,8 @@ def main(argv: list[str]) -> int:
         a.rewrite.mkdir(parents=True, exist_ok=True)
         with only_one(a.set_dir), only_one(a.rewrite):
             return rewrite(a)
-    if a.qid or a.max_usd is not None or not a.source:
-        ap.error("--candidates needs --source, and takes no --qid or --max-usd")
+    if a.qid or not a.source:
+        ap.error("--candidates needs --source, and takes no --qid")
 
     out = a.candidates.parent / "new_cases.jsonl"
     done = {json.loads(l)["qid"] for l in out.read_text().splitlines() if l.strip()} if out.is_file() else set()
