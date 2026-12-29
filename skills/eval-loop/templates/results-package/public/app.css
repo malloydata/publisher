@@ -42,7 +42,7 @@ nav a:hover { color: #fff; } nav a[aria-current] { color: #fff; border-color: #a
 #target select { background: transparent; color: #fff; border-color: #4a4660; } #target option { color: #17161c; }
 
 main { padding-top: 36px; padding-bottom: 96px; outline: none; }
-.lead { font-size: 16px; }
+.lead { font-size: 16px; margin-top: 10px; } .body p + .scroll, .nums + p + .scroll { margin-top: 18px; }
 .pick { display: flex; align-items: center; gap: 10px; margin: 0 0 20px; font-size: 13px; color: var(--muted); }
 .pick select { max-width: min(560px, 100%); min-width: 0; text-overflow: ellipsis; }
 section { margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--rule); }
@@ -58,6 +58,7 @@ section.plain { margin-top: 16px; padding-top: 0; border-top: 0; }
 /* The headline numbers, before and now. */
 .nums { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; margin-top: 28px; }
 .num { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 16px 18px; min-height: 132px; }
+.num:only-child { max-width: 340px; }
 .num__label { font-size: 13px; color: var(--muted); }
 .num__now { font-size: 34px; line-height: 1.2; color: var(--ink); font-weight: 600; letter-spacing: -0.02em; margin-top: 4px; }
 .num__was { font-size: 14px; }
@@ -71,7 +72,11 @@ table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-nu
 th { text-align: left; font-weight: 500; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--rule); padding: 6px 18px 6px 0; vertical-align: bottom; }
 td { border-bottom: 1px solid var(--rule); padding: 9px 18px 9px 0; vertical-align: top; }
 td:first-child { min-width: 170px; }
-th.n, td.n { text-align: right; white-space: nowrap; } th:last-child, td:last-child { padding-right: 0; }
+th.n, td.n { text-align: right; white-space: nowrap; } th.fit, td.fit, .date { white-space: nowrap; }
+/* A small table inside text is as wide as what it holds. */
+.narrow table { width: auto; } .narrow td { min-width: 0; padding-right: 28px; } .narrow .scroll { margin: 6px 0; }
+/* An answer, and the golden beside it. */
+.beside > div { min-width: 0; } @media (min-width: 900px) { .beside { display: grid; grid-template-columns: 3fr 2fr; gap: 32px; } } th:last-child, td:last-child { padding-right: 0; }
 td.n .small { white-space: normal; max-width: 14rem; margin-left: auto; } @media (min-width: 1000px) { td.n .small { min-width: 11rem; } }
 .tag { display: inline-block; border-radius: 5px; padding: 1px 7px; font-size: 13px; background: var(--hover); color: var(--body); white-space: nowrap; }
 .tag.good { background: var(--good-wash); color: var(--good); } .tag.bad { background: var(--bad-wash); color: var(--bad); } .tag.watch { background: var(--watch-wash); color: var(--watch); }
@@ -100,7 +105,7 @@ td:has(.query) { width: 100%; max-width: 0; } tr:has(.query) td { white-space: n
   .mast__name { padding-top: 12px; } nav { order: 3; width: 100%; gap: 9px; justify-content: space-between; } nav a { padding: 6px 0 9px; font-size: 14px; }
   /* A table that says so (stack) turns each row into a small block: its cells one under another, each with its heading. */
   .stack thead { display: none; } .stack tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--rule); }
-  .stack .tag { white-space: normal; }
+  .stack .tag, .stack td.fit { white-space: normal; }
   .stack td, .stack td.n { display: flex; gap: 12px; border: 0; padding: 2px 0; text-align: left; white-space: normal; }
   .stack td::before { content: attr(data-h); flex: 0 0 38%; color: var(--muted); font-size: 13px; } .stack td:first-child::before { display: none; }
   .stack:has(.query), .stack:has(.query) tbody { display: block; } .stack td:has(.query) { display: block; max-width: none; }

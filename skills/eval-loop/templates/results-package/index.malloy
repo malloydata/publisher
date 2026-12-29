@@ -140,6 +140,8 @@ source: compared_query is query_change extend {
 source: table_saving is compared_query -> {
   group_by: run_id, candidate_n
   aggregate:
+    timed_count is count()
+    measured_faster_count is count() { where: move = 'faster' }
     bytes_saved_per_day is sum((base_bytes - predicted_bytes) * k.runs_per_day)
     ms_saved_per_day is pick null when count() { where: base_ms is not null and predicted_ms is not null } = 0 else sum((base_ms - predicted_ms) * k.runs_per_day)
     predicted_count is count() { where: predicted_ms is not null }
@@ -188,6 +190,16 @@ source: holdout_loss is question_change extend { join_one: q is question with qu
   aggregate: holdout_lost_count is count()
 }
 
+// Building block, not published: the questions of each change that moved by one try. The keep rule takes two for a move, so they are
+// neither gained nor lost.
+source: one_try is question_change -> {
+  where: move = 'same' and base_tries = candidate_tries
+  group_by: run_id, candidate_n
+  aggregate:
+    up_count is count() { where: candidate_right > base_right }
+    down_count is count() { where: candidate_right < base_right }
+}
+
 #|(doc)
 Proposed changes and what was decided about each. One row per change. A change is an edit to
 the model (quality) or a stored table (latency). Use it for what changed in a run, whether it
@@ -200,6 +212,7 @@ source: changes is candidate extend {
   internal join_one: best is best_table on best.run_id = run_id and best.best_n = candidate_n
   internal join_one: answered is table_answered on answered.run_id = d.decided_in_run and answered.model_version = model_version
   internal join_one: held_out is holdout_loss on held_out.run_id = run_id and held_out.candidate_n = candidate_n
+  internal join_one: shifted is one_try on shifted.run_id = run_id and shifted.candidate_n = candidate_n
   internal join_one: decided_in is runs on decided_in.run_id = d.decided_in_run
 
   dimension:
@@ -233,6 +246,12 @@ source: changes is candidate extend {
     #(doc) For a stored table: how many queries have been timed with it built. 0 means it was only proposed or picked, so nothing is known yet about what it made faster.
     measured_query_count is saving.measured_count
 
+    #(doc) For a stored table: how many queries it was compared on, the ones it does not serve too.
+    timed_query_count is saving.timed_count
+
+    #(doc) For a stored table that was measured: how many queries got faster. 0 before it is measured: for what is predicted, read predicted_faster_count.
+    measured_faster_count is saving.measured_faster_count
+
     #(doc) For a stored table that was measured: how many queries it really answered. Compare with predicted_query_count. Empty until it is measured.
     answered_query_count is pick answered.answered_count ?? 0 when kind = 'table' and saving.measured_count > 0 else null
 
@@ -259,6 +278,12 @@ source: changes is candidate extend {
 
     #(doc) How many held-out questions got worse with the change. One is enough for the keep rule to drop it.
     holdout_lost is held_out.holdout_lost_count ?? 0
+
+    #(doc) How many questions, held-out ones too, were right on one more try with the change. The keep rule takes two tries for a move, so gained leaves them out.
+    up_one_try_count is shifted.up_count ?? 0
+
+    #(doc) How many questions, held-out ones too, were right on one try fewer with the change. The keep rule takes two tries for a move, so lost leaves them out: name them when you say a change made nothing worse.
+    down_one_try_count is shifted.down_count ?? 0
 
     #(doc) Gained minus lost.
     net is gained - lost

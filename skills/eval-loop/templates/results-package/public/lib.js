@@ -50,10 +50,10 @@ export function section(title, about, load, draw) {
 export const failed = (e, again) => h('div', { cls: 'failed', role: 'alert' }, 'This part could not be read.',
   h('pre', {}, String(e?.message || e).slice(0, 600)), h('button', { type: 'button', onclick: again }, 'Try again'))
 
-/** A table. Each column is { h: heading, get: (row) => value or element, n: a number column }. */
+/** A table. Each column is { h: heading, get: (row) => value or element, n: a number column, fit: its values stay on one line }. */
 export const table = (cols, rows) => h('div', { cls: 'scroll', tabindex: 0, role: 'group' }, h('table', { cls: 'stack' },
-  h('thead', {}, h('tr', {}, cols.map((c) => h('th', { scope: 'col', cls: c.n && 'n' }, c.h)))),
-  h('tbody', {}, rows.map((r) => h('tr', {}, cols.map((c) => h('td', { cls: c.n && 'n', 'data-h': c.h }, h('span', {}, c.get(r)))))))))
+  h('thead', {}, h('tr', {}, cols.map((c) => h('th', { scope: 'col', cls: (c.n && 'n') || (c.fit && 'fit') }, c.h)))),
+  h('tbody', {}, rows.map((r) => h('tr', {}, cols.map((c) => h('td', { cls: (c.n && 'n') || (c.fit && 'fit'), 'data-h': c.h }, h('span', {}, c.get(r)))))))))
 
 /** Label and value pairs. A pair with no value is left out. */
 export const facts = (pairs) => h('dl', { cls: 'facts' }, pairs.filter(([, v]) => v != null && v !== '')
@@ -71,6 +71,20 @@ export const share = (n, of, tone) => (of ? h('span', { cls: 'share' }, h('span'
 export const tag = (text, tone) => h('span', { cls: `tag ${tone || ''}` }, text)
 export const code = (text) => h('pre', { cls: 'code' }, text)
 export const text = (value) => h('div', { cls: 'text' }, value)
+
+/** What an agent wrote. Its bold words and its tables are drawn, and everything else stays as it was typed. */
+export function prose(value) {
+  const inline = (s) => s.split(/\*\*(.+?)\*\*/g).map((x, i) => (i % 2 ? h('strong', {}, x) : x.replace(/`([^`\n]+)`/g, '$1')))
+  const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((x) => x.trim())
+  const parts = []
+  for (const line of value.split('\n')) {
+    const isRow = /^\s*\|/.test(line), last = parts.at(-1)
+    if (last?.isRow === isRow) last.lines.push(line)
+    else parts.push({ isRow, lines: [line] })
+  }
+  return h('div', { cls: 'narrow' }, parts.map(({ isRow, lines }) => { const rows = lines.map(cells)
+    return isRow && rows.length > 2 && rows[1].every((c) => /^:?-+:?$/.test(c)) ? table(rows[0].map((n, i) => ({ h: inline(n), get: (r) => inline(r[i] ?? '') })), rows.slice(2)) : text(inline(lines.join('\n').trim())) }))
+}
 
 /** Long text, cut, with a way to see all of it. */
 export function long(value, draw = code, max = 700) {
@@ -98,9 +112,10 @@ export const compares = (r) => (['faster', 'slower'].includes(r.move) || r.same_
 
 export const count = (n) => Number(n).toLocaleString('en-US')
 export const plural = (n, one, many = `${one}s`) => `${count(n)} ${n === 1 ? one : many}`
-const at = (v, o) => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', ...o }).format(new Date(v))
+// The rows hold UTC. A reader sees their own time.
+const at = (v, o) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', ...o }).format(new Date(v))
 export const day = (v) => (v ? at(v, { year: 'numeric' }) : null)
-export const when = (v) => (v ? `${at(v, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })} UTC` : null)
+export const when = (v) => (v ? `${at(v, { hour: 'numeric', minute: '2-digit' })}` : null)
 const short = (n) => (n >= 100 ? count(Math.round(n)) : String(Number(n.toPrecision(2))))
 export const ms = (v) => (v == null ? null : v < 995 ? `${Math.round(v)} ms` : v < 120000 ? `${Number((v / 1000).toFixed(v < 9950 ? 2 : 1))} s` : `${Math.round(v / 60000)} min`)
 export function bytes(v) {
