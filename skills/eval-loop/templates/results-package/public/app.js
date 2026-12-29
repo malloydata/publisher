@@ -198,7 +198,8 @@ async function overview(page, { target, runs }) {
       const list = runs.filter((r) => r.status === 'waiting_for_person' && !held.some((c) => c.run_id === r.run_id)).map((r) => [link(runName(r), 'run', r.run_id), ': ', reasonOf(r.stop_reason) || 'waiting'])
       if (runs[0].goldens_to_approve) list.push([link(`${plural(runs[0].goldens_to_approve, 'golden')} to approve`, 'set')])
       const going = (c) => runs.some((r) => r.run_id === c.run_id && r.status === 'running')
-      for (const c of held) list.push([changeLink(c), ', in ', link(when(c.run_started_at), 'run', c.run_id), ': waits for your decision. ', reasonOf((c.kind === 'table' && runs.find((r) => r.run_id === c.run_id && r.status === 'waiting_for_person')?.stop_reason) || c.reason)])
+      // A change that needs a business meaning has the same words as title and reason. What to decide is in the written reason.
+      for (const c of held) list.push([changeLink(c), ', in ', link(when(c.run_started_at), 'run', c.run_id), ': waits for your decision. ', reasonOf((c.kind === 'table' && runs.find((r) => r.run_id === c.run_id && r.status === 'waiting_for_person')?.stop_reason) || (c.reason === c.title && c.written_reason) || c.reason)])
       for (const c of changes) {
         if (c.result === 'undecided' && !going(c)) list.push([changeLink(c), ': not decided'])
       }
