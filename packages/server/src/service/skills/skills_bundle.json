@@ -778,8 +778,8 @@
                "size": 5381
             },
             "scripts/loop_speed.py": {
-               "digest": "sha256:74546abc49a34b7802798366179a9081321b4c14a5961853594053b560b644e8",
-               "size": 80611
+               "digest": "sha256:d90b693e231089ee5a4ac61573717d7fa9867fee33b4b81260afeda8bdd03a73",
+               "size": 80716
             },
             "scripts/loop_tables.py": {
                "digest": "sha256:c8d8e1dd595f9bd26190530f959cd7803fa6e37657f44ae90522a2994427f29b",
@@ -1074,8 +1074,8 @@
                "size": 9131
             },
             "templates/results-package/public/app.js": {
-               "digest": "sha256:3f4d389b8ee0f8dc33d42a67e84076511298ae3b7adb828ca9bec5d4d2dc3ee1",
-               "size": 79762
+               "digest": "sha256:b19541190e6fd34631a61e29e94d72a8978fb8e242bd777192da159e7527fa1c",
+               "size": 83027
             },
             "templates/results-package/public/index.html": {
                "digest": "sha256:b958438f628c3a1d021df09e79c0fa78ac0980a54c2a8c1f9fbafb78f14da3b2",

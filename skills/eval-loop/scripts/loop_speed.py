@@ -837,7 +837,8 @@ def propose(s: State) -> str:
 
 def no_place_said(tables: list[str], dataset: str | None, reason: str, predicted: str, no_gain: int, set_where: str | None = None) -> str:
     """The tables that would help and have no place to be stored, or "". None of them is offered.
-    The results page reads the opening, the sentences from "A person has to" to "a new run.", and the list after "The tables: "."""
+    The results page reads the opening, "the dataset ... cannot be used", what follows "a new run." and the list after "The tables: ".
+    It says who has to choose in words of its own, and shows this text, up to the list, in a fold."""
     if not tables:
         return ""
     place = f"the dataset {dataset} cannot be used" if dataset else "no place to store it is set, and on this warehouse a table needs a dataset"
