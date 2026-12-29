@@ -84,15 +84,28 @@ function migratedLine(out: string): { applied: string[]; newer: string[] } {
    return JSON.parse(line.slice("MIGRATED ".length));
 }
 
-/** Tables a migration drops on purpose: the workload log store 0.13.0–0.18.7 kept (0018). */
-const DROPPED = new Set(["workload_log"]);
-
 /**
- * Tables a migration empties on purpose and keeps: 0035 (#2850) deletes the
- * rows of the retrieval copies nothing reads, `dimension_values` among them,
- * which holds warehouse values. The tables stay for a rollback to 0.28.x.
+ * Tables a migration drops on purpose: the workload log store 0.13.0 to 0.18.7
+ * kept (0018), and those nothing has read since 0.29.0 (0042).
  */
-const EMPTIED = new Set(["catalog_nodes", "catalog_edges", "dimension_values"]);
+const DROPPED = new Set([
+   "workload_log",
+   "entity_embeddings",
+   "entity_keyphrases",
+   "incremental_ledger",
+   "catalog_nodes",
+   "catalog_edges",
+   "dimension_values",
+]);
+
+/** Columns a migration drops on purpose (0043, 0045), as `table.column`. */
+const DROPPED_COLUMNS = new Set([
+   "packages.metadata",
+   "packages.manifest_path",
+   "version_contracts.contracts_malloy",
+   "versions.git_commit_sha",
+   "versions.host_owned",
+]);
 
 /**
  * 0.24.0: a release with the ledger. It recorded 0001, 0009, 0010, 0011 and
@@ -102,30 +115,33 @@ const EMPTIED = new Set(["catalog_nodes", "catalog_edges", "dimension_values"]);
 const LEDGER_RELEASE = "0.24.0";
 
 /**
- * A row without the columns a migration clears by design: environment and
- * package rows carry no API-shaped JSON (migration 0024), so their
- * `metadata` is NULL after an upgrade, which {@link expectCleared} checks.
+ * A row without the columns that go: the dropped ones, and
+ * `environments.metadata`, which migration 0024 clears.
  */
-const CLEARED = new Set(["environments.metadata", "packages.metadata"]);
+const CLEARED = "environments.metadata";
 function kept(
    table: string,
    row: Record<string, unknown>,
 ): Record<string, unknown> {
    return Object.fromEntries(
-      Object.entries(row).filter(
-         ([column]) => !CLEARED.has(`${table}.${column}`),
-      ),
+      Object.entries(row).filter(([column]) => {
+         const key = `${table}.${column}`;
+         return key !== CLEARED && !DROPPED_COLUMNS.has(key);
+      }),
    );
 }
 
-/** Every cleared column, in every row, NULL. */
+/** The dropped columns are gone, and every environment's metadata is NULL. */
 function expectCleared(after: Map<string, Record<string, unknown>[]>): void {
-   for (const key of CLEARED) {
+   for (const key of DROPPED_COLUMNS) {
       const [table, column] = key.split(".");
-      expect(
-         (after.get(table) ?? []).filter((row) => row[column] != null),
-      ).toEqual([]);
+      for (const row of after.get(table) ?? []) {
+         expect(row).not.toHaveProperty(column);
+      }
    }
+   expect(
+      (after.get("environments") ?? []).filter((row) => row.metadata != null),
+   ).toEqual([]);
 }
 
 describe("opening a store a release with the ledger wrote", () => {
@@ -152,9 +168,8 @@ describe("opening a store a release with the ledger wrote", () => {
       const after = await readAll(store);
       expectCleared(after);
       for (const [table, rows] of before) {
-         if (EMPTIED.has(table)) {
-            // Present and empty: a dropped table reads as undefined here.
-            expect([table, after.get(table)]).toEqual([table, []]);
+         if (DROPPED.has(table)) {
+            expect([table, after.has(table)]).toEqual([table, false]);
             continue;
          }
          const now = after.get(table) ?? [];
@@ -194,11 +209,6 @@ describe("upgrading a store a released server wrote", () => {
                expect([table, after.has(table)]).toEqual([table, false]);
                continue;
             }
-            if (EMPTIED.has(table)) {
-               // Present and empty: a dropped table reads as undefined here.
-               expect([table, after.get(table)]).toEqual([table, []]);
-               continue;
-            }
             const now = after.get(table) ?? [];
             expect([table, now.length]).toEqual([table, rows.length]);
             rows.forEach((row, i) => {
@@ -217,16 +227,15 @@ describe("upgrading a store a released server wrote", () => {
       });
    }
 
-   it("a SIGKILL inside a migration leaves the store at the migration before it, and the next boot finishes", async () => {
-      const store = unpack("0.10.7", "publisher.db");
-      const before = await readAll(store);
-      const proc = Bun.spawn(["bun", CHILD, store, "hold-at-16"], {
+   /** Run the child on `store` and SIGKILL it inside migration `id`. */
+   async function killInside(store: string, id: number): Promise<void> {
+      const proc = Bun.spawn(["bun", CHILD, store, `hold-at-${id}`], {
          stdout: "pipe",
          stderr: "pipe",
       });
       const reader = proc.stdout.getReader();
       let seen = "";
-      while (!seen.includes("HELD 16")) {
+      while (!seen.includes(`HELD ${id}`)) {
          const { value, done } = await reader.read();
          // Reached, or failed: a child that exits before the hold never got there.
          if (done) throw new Error(`the child never reached the hold: ${seen}`);
@@ -234,6 +243,34 @@ describe("upgrading a store a released server wrote", () => {
       }
       proc.kill("SIGKILL");
       await proc.exited;
+   }
+
+   it("a SIGKILL inside each of 0042 to 0045 leaves the store at the one before it, and the next boot goes on", async () => {
+      const store = unpack("0.24.0", "publisher.db");
+      const before = await readAll(store);
+      for (const id of [42, 43, 44, 45]) {
+         await killInside(store, id);
+         expect((await readAll(store)).get("schema_migrations")).toHaveLength(
+            id - 1,
+         );
+      }
+      await child(store);
+      const after = await readAll(store);
+      expectCleared(after);
+      for (const table of ["environments", "packages", "versions"]) {
+         const rows = before.get(table) ?? [];
+         expect(rows.length).toBeGreaterThan(0);
+         expect(after.get(table)).toHaveLength(rows.length);
+         rows.forEach((row, i) =>
+            expect(after.get(table)![i]).toMatchObject(kept(table, row)),
+         );
+      }
+   });
+
+   it("a SIGKILL inside a migration leaves the store at the migration before it, and the next boot finishes", async () => {
+      const store = unpack("0.10.7", "publisher.db");
+      const before = await readAll(store);
+      await killInside(store, 16);
 
       const db = new DuckDBConnection(store);
       await db.initialize();
@@ -258,7 +295,7 @@ describe("upgrading a store a released server wrote", () => {
       );
       const after = await readAll(store);
       expectCleared(after);
-      // Every column the release had keeps its value; later migrations only add.
+      // Every column the release had keeps its value; but the dropped ones.
       for (const table of ["environments", "packages", "connections"]) {
          const rows = before.get(table) ?? [];
          expect(after.get(table)).toHaveLength(rows.length);

@@ -13,7 +13,6 @@ import {
 import { logger } from "../../logger";
 import { DuckDBConnection } from "../duckdb/DuckDBConnection";
 import { initializeSchema, RETRIEVAL_CACHE_TABLES } from "../duckdb/schema";
-import { RETIRED_TABLES } from "../duckdb/schema_shape";
 import { MIGRATIONS } from "./index";
 import { MIGRATION_CHECKSUMS, MIGRATION_PREVIOUS_CHECKSUMS } from "./checksums";
 import {
@@ -202,15 +201,22 @@ async function seedEra(db: DuckDBConnection, release: string): Promise<void> {
    }
 }
 
+/** Columns 0043 and 0045 drop, as `table.column`. */
+const DROPPED_COLUMNS = [
+   "packages.metadata",
+   "packages.manifest_path",
+   "version_contracts.contracts_malloy",
+   "versions.git_commit_sha",
+   "versions.host_owned",
+];
+
 /** Tables a migration drops on purpose, by the release whose store holds the old form. */
 function droppedOnPurpose(release: string, table: string): boolean {
    const v = release.split(".").map(Number);
    const before = (a: number, b: number, c: number) =>
       v[0] < a || (v[0] === a && (v[1] < b || (v[1] === b && v[2] < c)));
    if (before(0, 0, 196)) return true; // 0001: the projects schema
-   if (RETIRED_TABLES.has(table)) return true; // 0033 and 0035 empty them
-   if (table === "incremental_ledger") return before(0, 0, 250); // 0009, 0010
-   if (table === "entity_embeddings") return before(0, 2, 4); // 0011
+   if (RETIRED_TABLES.includes(table)) return true; // 0042
    if (table === "workload_log") return true; // 0018
    return false;
 }
@@ -235,7 +241,13 @@ describe("upgrading a store from each release before the ledger", () => {
          const after = await shapeOf(db);
          const declared = withoutRelics(SCHEMA_ERAS.at(-1)!.shape);
          for (const [key, value] of Object.entries(declared)) {
-            expect([key, after[key]]).toEqual([key, value]);
+            const table = key.split(/[.#]/)[0];
+            const gone =
+               DROPPED_COLUMNS.includes(key) || RETIRED_TABLES.includes(table);
+            expect([key, after[key] ?? "gone"]).toEqual([
+               key,
+               gone ? "gone" : value,
+            ]);
          }
 
          for (const [table, rows] of before) {
@@ -255,14 +267,18 @@ describe("upgrading a store from each release before the ledger", () => {
             }
             expect(now).toHaveLength(rows.length);
             // Every column the release had keeps its value, but the ones
-            // cleared by design: environment and package rows carry no
-            // API-shaped JSON (migration 0024).
+            // 0043 and 0045 drop, and the one cleared by design: an
+            // environment's row carries no API-shaped JSON (migration 0024).
             for (const [column, value] of Object.entries(rows[0] ?? {})) {
-               const cleared = ["environments.metadata", "packages.metadata"];
+               const key = `${table}.${column}`;
+               if (DROPPED_COLUMNS.includes(key)) {
+                  expect(now[0]).not.toHaveProperty(column);
+                  continue;
+               }
                expect([table, column, now[0][column]]).toEqual([
                   table,
                   column,
-                  cleared.includes(`${table}.${column}`) ? null : value,
+                  key === "environments.metadata" ? null : value,
                ]);
             }
          }
@@ -481,24 +497,6 @@ describe("the shape check", () => {
       await db.run("DROP TABLE themes");
       await expect(migrate(db)).rejects.toThrow("themes (table missing)");
    });
-
-   it("serves a store a later release dropped the retired tables from", async () => {
-      const db = await store();
-      await migrate(db);
-      for (const table of RETIRED_TABLES) {
-         await db.run(`DROP TABLE ${table}`);
-      }
-      expect((await migrate(db)).applied).toEqual([]);
-   });
-
-   it("still checks a retired table the store holds", async () => {
-      const db = await store();
-      await migrate(db);
-      // DuckDB will not drop a column of a table with an index: rebuild it short.
-      await db.run("DROP TABLE incremental_ledger");
-      await db.run("CREATE TABLE incremental_ledger (environment_id VARCHAR)");
-      await expect(migrate(db)).rejects.toThrow("incremental_ledger.");
-   });
 });
 
 /** One row in `table`, of the sample values for its columns. */
@@ -529,6 +527,7 @@ const RETIRED_BY_0033 = [
    "incremental_ledger",
 ];
 const RETIRED_BY_0035 = ["catalog_nodes", "catalog_edges", "dimension_values"];
+const RETIRED_TABLES = [...RETIRED_BY_0033, ...RETIRED_BY_0035];
 
 describe("0033: the retired tables", () => {
    it("empties them, and keeps them, so the release before still opens the store", async () => {
@@ -549,9 +548,9 @@ describe("0033: the retired tables", () => {
       const db = await store();
       await migrate(db, MIGRATIONS.slice(0, 32));
       await db.run("DROP TABLE entity_keyphrases");
-      expect((await migrate(db, MIGRATIONS.slice(0, 33))).applied).toEqual([
+      expect((await migrate(db)).applied).toContain(
          "0033_empty_retired_tables",
-      ]);
+      );
    });
 });
 
@@ -579,27 +578,13 @@ describe("0035: the catalog and value copies retired in 0.29.0", () => {
       expect((await migrate(db, through0035)).applied).toEqual([]);
    });
 
-   it("serves a store that holds them and one that lacks them", async () => {
-      for (const table of RETIRED_BY_0035) {
-         expect([table, RETIRED_TABLES.has(table)]).toEqual([table, true]);
-      }
-      const db = await store();
-      await migrate(db);
-      for (const table of RETIRED_BY_0035) await seedOneRow(db, table);
-      expect((await migrate(db)).applied).toEqual([]);
-      for (const table of RETIRED_BY_0035) {
-         await db.run(`DROP TABLE ${table}`);
-      }
-      expect((await migrate(db)).applied).toEqual([]);
-   });
-
    it("skips a table the store no longer holds", async () => {
       const db = await store();
       await migrate(db, before0035);
       await db.run("DROP TABLE catalog_edges");
-      expect((await migrate(db, through0035)).applied).toEqual([
+      expect((await migrate(db)).applied).toContain(
          "0035_empty_retrieval_copies",
-      ]);
+      );
    });
 });
 
