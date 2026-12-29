@@ -1022,8 +1022,8 @@
                "size": 8228
             },
             "templates/results-package/public/app.js": {
-               "digest": "sha256:0c595a85d9d9a80e189f5464631dd076b9189034a5f80d2a72c919000311e4f3",
-               "size": 44765
+               "digest": "sha256:f767de3e4a0d0213b1542a32a71742ee3810f04b955cdbb9bdee173688cb679f",
+               "size": 44851
             },
             "templates/results-package/public/index.html": {
                "digest": "sha256:b958438f628c3a1d021df09e79c0fa78ac0980a54c2a8c1f9fbafb78f14da3b2",

@@ -378,7 +378,7 @@ async function change(page, { target, runs }, runId, n) {
           { h: 'Question', get: (r) => link(r.question_text || r.question_id, 'question', r.question_id, c.run_id, c.model_version ?? '') },
           { h: 'Before', n: true, get: (r) => tally(r.base_right, r.base_tries) }, { h: 'With it', n: true, get: (r) => tally(r.candidate_right, r.candidate_tries) },
           { h: 'Move', get: (r) => word(r.move, MOVE) }, { h: 'Notes', get: (r) => [r.split === 'holdout' && 'held out', r.aimed && 'aimed at', r.doubted && 'golden doubted'].filter(Boolean).join(', ') }],
-        [...rows].sort((a, b) => (rank[a.move] ?? 2) - (rank[b.move] ?? 2) || cmp(a.question_id, b.question_id)))]
+        [...rows].sort((a, b) => (rank[a.move] ?? 2) - (rank[b.move] ?? 2) || (c.result === 'waits') * (Number(b.doubted ?? false) - Number(a.doubted ?? false)) || cmp(a.question_id, b.question_id)))]
       }),
     // Its own before and after. A change decided on search is measured by searches sent again, not by an agent's.
     positions(() => ask(POSITIONS).then((rows) => [c.base_model_version, c.model_version].map((m) => { const of = rows.filter((r) => r.run_id === c.run_id && r.model_version === m)
