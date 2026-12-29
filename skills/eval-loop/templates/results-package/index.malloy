@@ -100,6 +100,13 @@ source: runs is `run` extend {
   }
 }
 
+// Building block, not published: the bytes a stored table is predicted to save a day, over every query. A query it is
+// not predicted to serve saves nothing.
+source: table_saving is query_change extend { join_one: k is `query` with query_id } -> {
+  group_by: run_id, candidate_n
+  aggregate: bytes_saved_per_day is sum((base_bytes - predicted_bytes) * k.runs_per_day)
+}
+
 #|(doc)
 Proposed changes and what was decided about each. One row per change. A change is an edit to
 the model (quality) or a stored table (latency). Use it for what changed in a run, whether it
@@ -108,6 +115,7 @@ was kept or dropped and why, and what a stored table was predicted to cost.
 source: changes is candidate extend {
   internal join_one: d is decision on d.run_id = run_id and d.candidate_n = candidate_n
   internal join_one: proposed_in is runs on proposed_in.run_id = run_id
+  internal join_one: saving is table_saving on saving.run_id = run_id and saving.candidate_n = candidate_n
   internal join_one: decided_in is runs on decided_in.run_id = d.decided_in_run
 
   dimension:
@@ -119,6 +127,12 @@ source: changes is candidate extend {
 
     #(doc) Whether the newest run of its loop for its package proposed the change or decided it. Filter on it for "the last run".
     in_newest_run is proposed_in.is_newest or (decided_in.is_newest ?? false)
+
+    #(doc) For a stored table: an estimate of what one build costs, in US dollars: the bytes it reads times the warehouse's price. Not known (empty) without a price for data read, as when the warehouse bills by running time.
+    est_build_usd is build_bytes * proposed_in.usd_per_tib / 1099511627776
+
+    #(doc) For a stored table: an estimate of the query cost it was predicted to save a day, in US dollars, after paying for its rebuilds. Below zero means the rebuilds cost more than it saves. Not known (empty) without a price for data read.
+    est_usd_per_day_saved is (saving.bytes_saved_per_day - refreshes_per_day * build_bytes) * proposed_in.usd_per_tib / 1099511627776
 
     #(doc) What was decided: kept, dropped, waits (for a person), or undecided when nothing has been decided yet.
     result is d.result ?? 'undecided'

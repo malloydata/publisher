@@ -39,14 +39,8 @@ source: candidate is duckdb.table('data/candidate.parquet') include {
     #(doc) For a stored table: the bytes one build is predicted to read.
     build_bytes
 
-    #(doc) For a stored table: an estimate of what one build costs, in US dollars. Empty when there was no price to work from.
-    est_build_usd
-
     #(doc) For a stored table: how many times a day it would be built again.
     refreshes_per_day
-
-    #(doc) For a stored table: an estimate of what it saves a day in query cost, in US dollars, after paying for its rebuilds. Empty when there was no price to work from.
-    est_usd_per_day_saved
 }
 extend {
   measure:
