@@ -1276,11 +1276,12 @@ describe.skipIf(!SUPERUSER)(
             }
          });
 
-         /** Loses `table`'s files, and runs `write` once its drop has found that. */
+         /** Loses `table`'s files, and runs `write` after its drop's first statement that starts with `after`: the delete that finds that, unless said. */
          const lostThen = async (
             table: string,
             write: string[],
             act: () => Promise<void>,
+            after = "DELETE FROM",
          ) => {
             rmSync(join(root, "ds_standalone", "stage", table), {
                recursive: true,
@@ -1293,7 +1294,7 @@ describe.skipIf(!SUPERUSER)(
                ...args: Parameters<typeof original>
             ) {
                const run = original.apply(this, args);
-               if (!ran && args[0].startsWith("DELETE FROM")) {
+               if (!ran && args[0].startsWith(after)) {
                   ran = true;
                   await run.catch(() => undefined);
                   await rawSql("ds_standalone", write);
@@ -1317,27 +1318,36 @@ describe.skipIf(!SUPERUSER)(
             });
          });
 
-         it("a build that swaps a table with lost files for one with the same mark keeps its table", async () => {
-            const table = "lost_then_rebuilt";
-            const q = `ds_standalone.stage.${table}`;
-            await marked(table, mark);
-            await lostThen(
-               table,
-               [
-                  `CREATE TABLE ${q}_new AS SELECT 7 AS id, 70 AS amount`,
-                  comment(`${table}_new`, mark),
-                  `BEGIN; DROP TABLE ${q}; ALTER TABLE ${q}_new RENAME TO ${table}; COMMIT`,
-               ],
-               async () => {
-                  const message = await refusedDrop(drop(table, mark));
-                  expect(message).toContain(
-                     "a write of it committed during this drop",
-                  );
-                  expect(message).toEndWith(mark);
-                  expect(await rows(table)).toBe(1);
-               },
-            );
-         });
+         for (const [when, table, after] of [
+            ["once its files are found lost", "lost_then_rebuilt", undefined],
+            [
+               "once its mark is read",
+               "lost_read_rebuilt",
+               "SELECT schema_name, table_name, comment FROM duckdb_tables()",
+            ],
+         ] as const) {
+            it(`a build that swaps a table with lost files for one with the same mark, ${when}, keeps its table`, async () => {
+               const q = `ds_standalone.stage.${table}`;
+               await marked(table, mark);
+               await lostThen(
+                  table,
+                  [
+                     `CREATE TABLE ${q}_new AS SELECT 7 AS id, 70 AS amount`,
+                     comment(`${table}_new`, mark),
+                     `BEGIN; DROP TABLE ${q}; ALTER TABLE ${q}_new RENAME TO ${table}; COMMIT`,
+                  ],
+                  async () => {
+                     const message = await refusedDrop(drop(table, mark));
+                     expect(message).toContain(
+                        "a write of it committed during this drop",
+                     );
+                     expect(message).toEndWith(mark);
+                     expect(await rows(table)).toBe(1);
+                  },
+                  after,
+               );
+            });
+         }
 
          it("an empty table: rows committed during the drop are seen, a column or a mark is not", async () => {
             const q = "ds_standalone.stage.owned_empty";

@@ -1432,7 +1432,8 @@ export class CatalogAdmin {
             // how one that lost them is repaired.
             if (!tableFileUnreadable(error)) throw error;
             written = false;
-            lost = found;
+            // An id not found (its snapshot was expired) is never the same table.
+            lost = found ?? "";
             return dropTable(false);
          });
       } catch (error) {
@@ -3095,7 +3096,11 @@ async function liveTableExists(
    return found.length > 0;
 }
 
-/** The id DuckLake gave the live table of exactly this name, which another table put in its place does not have. */
+/**
+ * The id DuckLake gave the table of exactly this name, which another table put
+ * in its place does not have. Read at the snapshot of the session's
+ * transaction: the catalog's own tables can already show a later commit.
+ */
 async function ducklakeTableId(
    session: DuckDBConnection,
    catalog: string,
@@ -3103,10 +3108,13 @@ async function ducklakeTableId(
    table: string,
 ): Promise<string | undefined> {
    const meta = metadataCatalogRef(catalog, catalog);
+   const live = (row: string) =>
+      `${row}.begin_snapshot <= n.id AND (${row}.end_snapshot IS NULL OR ${row}.end_snapshot > n.id)`;
    const [row] = (await rows(
       session,
-      `SELECT CAST(t.table_id AS VARCHAR) AS id FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema s ON s.schema_id = t.schema_id ` +
-         `WHERE s.schema_name = '${escapeSQL(schema)}' AND t.table_name = '${escapeSQL(table)}' AND s.end_snapshot IS NULL AND t.end_snapshot IS NULL`,
+      `SELECT CAST(t.table_id AS VARCHAR) AS id FROM ducklake_current_snapshot('${escapeSQL(catalog)}') n, ` +
+         `${meta}.ducklake_table t JOIN ${meta}.ducklake_schema s ON s.schema_id = t.schema_id ` +
+         `WHERE s.schema_name = '${escapeSQL(schema)}' AND t.table_name = '${escapeSQL(table)}' AND ${live("s")} AND ${live("t")}`,
    )) as { id: string }[];
    return row?.id;
 }
