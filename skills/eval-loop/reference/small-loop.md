@@ -193,7 +193,15 @@ Tell the person that, and that they have to name a dataset. When they set `store
 
 With `store = "managed"`, `next` offers only what one line can keep. A source written on a table, a query that calls
 no view, and a source that is joined with another are named after the list with the reason, as a change to the model
-for a person. A predicted time there is what a small copy took when it was measured, and `next` says where that was
+for a person. A copy is never answered live, so a view is offered only when none of the timed queries would fail under
+its copy. The server answers a call of a copied view only at the head of a query, on the view's own source, on a model
+file that holds the whole of the file declaring it. A query that calls it through a source extending that one, nests
+it, or runs on a file that imports only some names (`import { a } from "m.malloy"`) would fail: the view is then named
+after the list with that query and the change that would mend it, such as importing the whole file. A query that adds
+to the call, as in `-> v + { ... }`, is answered only when it compiles against the view's own output: `next` says that
+it cannot tell, and names the query. All of this is read from the model's text by the server's rule, because the server
+says so itself only once a version with the line is loaded. If a query is refused after the publish all the same, the
+second run says go back. A predicted time there is what a small copy took when it was measured, and `next` says where that was
 measured. The first read of a copy after a build or a server start takes longer, and `next` gives that time apart.
 A copy of over a million rows gets no predicted time. A draft server with no managed database cannot check the line:
 `next` and `submit` say so, and the server that builds it has the last word. The queries come from one file, the one

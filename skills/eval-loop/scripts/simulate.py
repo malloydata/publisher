@@ -1797,7 +1797,79 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     return list(out.values())
 
 
-def managed_tables(rows: list[dict[str, Any]], obj: dict[str, Any]) -> list[dict[str, Any]]:
+def import_forms(repo: pathlib.Path | None) -> dict[str, dict[str, str | None]]:
+    """For each .malloy file, the files it imports directly, each with the names it takes as written (`a, b is c`), or
+    None when it imports the whole file."""
+    out: dict[str, dict[str, str | None]] = {}
+    for f in config.malloy_files(repo) if repo and repo.is_dir() else []:
+        file = f.relative_to(repo).as_posix()
+        out[file] = {posixpath.normpath(posixpath.join(posixpath.dirname(file), m.group(2))): m.group(1) and " ".join(m.group(1).split())
+                     for m in IMPORT.finditer(rules.code_only(f.read_text()))}
+    return out
+
+
+def built_on(repo: pathlib.Path | None, src: str, view: str, family: set[str]) -> list[str]:
+    """The model's own views and queries, other than the view itself, that name `view` on `src` or on a source that
+    extends it (`family`). The server fails the whole load over a copy of a view that another one refines or nests
+    (`extract-refined`). A query that is only a call of it, `query: q is s -> v`, is none: the server answers that from
+    the copy. Read from the text, so one that calls it at its head and goes on is named too."""
+    out = []
+    for f in config.malloy_files(repo) if repo and repo.is_dir() else []:
+        raw = f.read_text()
+        text = plain_names(rules.code_only(raw))
+        for m in NAMED_DEF.finditer(text):
+            body, line = text[m.end():statement_end(text, m.end())], text.count("\n", 0, m.start()) + 1
+            head = re.match(r"\s*\(?\s*([A-Za-z_]\w*)", body)
+            on = source_at(raw, line) if m.group(1) == "view" else head and head.group(1)
+            only_calls = m.group(1) == "query" and re.fullmatch(rf"\s*{re.escape(src)}\s*->\s*{re.escape(view)}\s*", body)
+            if (m.group(1), on, m.group(2)) != ("view", src, view) and on in family and not only_calls and re.search(rf"\b{re.escape(view)}\b", body):
+                out.append(f"{m.group(2)} ({f.relative_to(repo).as_posix()}:{line})")
+    return out
+
+
+def copy_calls(rows: list[dict[str, Any]], t: dict[str, Any], family: set[str],
+               forms: dict[str, dict[str, str | None]]) -> tuple[dict[str, str], dict[str, str]]:
+    """What the server does with each query that uses a view once the view's result is kept in managed storage: those
+    that would fail, and those it cannot be told of, each by query with the reason. The view is never run live, so a
+    query is answered from the copy or refused (400 EXTRACT_REFINEMENT_REFUSED, extract_reroot_query.ts):
+
+    - only a call at the head of the query, `run: s -> v`, on the view's own source is answered. A call through a source
+      that extends it, a nest, or any other use is refused;
+    - only on a model file that holds the copy: the file that declares the view, or one that imports that file whole.
+      `import { s } from` brings the source and not the copy, so the call is refused there;
+    - what follows the call (`+ { ... }`, `-> { ... }`) is compiled against the view's output, and refused when it
+      names anything else. That is not read here: such a query is one it cannot be told of, like a file that reaches
+      the view through another file.
+
+    The server says so only once a version with the line is loaded, so before a pick this is read from the text."""
+    src, view, file = t["source"], t["view"], t.get("file")
+    fails: dict[str, str] = {}
+    unsure: dict[str, str] = {}
+    for r in rows:
+        code = plain_names(rules.code_only(r.get("query") or "")).strip()
+        on = (r.get("shape") or {}).get("sourceName") or r.get("source")
+        if not re.search(rf"\b{re.escape(view)}\b", code) or on not in family:
+            continue
+        head = re.match(rf"run\s*:\s*{re.escape(src)}\s*->\s*{re.escape(view)}\b(.*)", code, re.S)
+        at, said = r.get("modelPath"), None
+        if on != src:
+            fails[r["qid"]] = f"it calls the view through {on}, which extends {src}, and a copy holds the rows of {src} only"
+        elif not head:
+            fails[r["qid"]] = "it uses the view other than as a call at its head (a nest, or inside another stage)"
+        elif at and file and at != file and at in forms and file in forms[at] and forms[at][file] is not None:
+            fails[r["qid"]] = (f'it runs on {at}, which takes only some names from {file} (`import {{ {forms[at][file]} }} from`), and that brings '
+                               f'the source without the copy. With `import "{posixpath.relpath(file, posixpath.dirname(at) or ".")}"` there, '
+                               f"the whole file, the copy would answer it. That is a change to the model, for a person")
+        elif not (at and file and (at == file or forms.get(at, {}).get(file, "") is None)):
+            said = f"it runs on {at or 'a file not known'}, which does not import {file or 'the file that declares the view'} itself"
+        elif head.group(1).strip():
+            said = "it adds to the call, and what it adds has to compile against the view's own output"
+        if said:
+            unsure[r["qid"]] = said
+    return fails, unsure
+
+
+def managed_tables(rows: list[dict[str, Any]], obj: dict[str, Any], repo: pathlib.Path | None) -> list[dict[str, Any]]:
     """The tables one `#(extract)` line would keep in managed storage, for the queries answered live: the result of each
     view and each named query a query calls as written (stored_results), and a copy of each source that is written as a
     query (extracts.propose). Nothing else takes the line without a change to the model, so everything else is in
@@ -1806,13 +1878,16 @@ def managed_tables(rows: list[dict[str, Any]], obj: dict[str, Any]) -> list[dict
     - a source written on a table fails the whole load under the line (`extract-not-query`);
     - a source that joins another, or that another joins, is read on two connections once it is copied, which fails the
       whole load too. Copying every one of them is several lines, and is left to a person;
-    - a rollup has no form in managed storage.
+    - a rollup has no form in managed storage;
+    - a view that another view or query of the model is built on fails the whole load too (built_on);
+    - a view that one of these queries uses in a way the copy cannot answer: that query would fail (copy_calls). A query
+      it cannot be told of is not among the view's `answers`, and is named in its `unsure`.
 
     Read from the model's text, so the server's own check of the draft is the last word. A copy is never answered live:
-    score() counts the queries that would fail under each (`queries_failing`), and an option with any is not feasible."""
+    for a copy of a source, score() counts the queries that would fail under it (`queries_failing`), and an option with
+    any is not feasible."""
     asked = {**obj, "stored_results": True}
-    results = stored_results(rows, [], asked, every=True, extract=True)
-    skips = list(asked.get("result_skips") or [])
+    skips: list[str] = []
     live = [r for r in rows if rules.kind(r) == rules.LIVE and r.get("shape") and r.get("median_ms") is not None]
     model, joins, parent = obj.get("extract_model") or {}, obj.get("joins") or {}, obj.get("extends") or {}
 
@@ -1822,6 +1897,25 @@ def managed_tables(rows: list[dict[str, Any]], obj: dict[str, Any]) -> list[dict
             seen.add(name)
             name = parent.get(name)
         return seen
+    results, forms = [], import_forms(repo)
+    for t in stored_results(rows, [], asked, every=True, extract=True):
+        if t["form"] == "view":
+            family = {s for s in {*parent, t["source"]} if t["source"] in above(s)}
+            others = built_on(repo, t["source"], t["view"], family)
+            fails, unsure = copy_calls(rows, t, family, forms)
+            if others or fails:
+                skips.append(f"the result of the view {t['source']}.{t['view']}: " + (
+                    f"{', '.join(others)} in the model {'are' if len(others) > 1 else 'is'} built on it, and the server fails the whole "
+                    f"load over a copy of a view that another one refines or nests (extract-refined)" if others else
+                    "; ".join(f"{q} would fail under a copy of it: {why}" for q, why in fails.items())))
+                continue
+            t = {**t, "answers": [q for q in t["answers"] if q not in unsure], "unsure": unsure}
+        results.append(t)
+    by_reason: dict[str, list[str]] = {}       # the queries one line keeps nothing for, by the reason
+    for x in asked.get("result_skips") or []:
+        qid, _, why = x.partition(": ")
+        by_reason.setdefault(why, []).append(qid)
+    skips += [f"{', '.join(qs)}: {why}" for why, qs in by_reason.items()]
     left: list[str] = []
     copies = []
     for t in extracts.propose(live, model, extracted_sources(obj), left):
@@ -5011,7 +5105,7 @@ def predict(rows: list[dict[str, Any]], repo: pathlib.Path, target_model: str, p
     if store == "managed":
         obj["refused_measures"] = {}
         classify_rows(rows, repo, obj)
-        tables = managed_tables(rows, obj)
+        tables = managed_tables(rows, obj, repo)
         count_rows(cfg, rows, [t for t in tables if t["kind"] == extracts.KIND], None, obj)
         opts, preds = options(rows, tables, obj, False)
         return {"options": opts, "predictions": preds, "result_skips": obj.get("result_skips") or []}

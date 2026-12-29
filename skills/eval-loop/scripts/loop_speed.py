@@ -257,12 +257,15 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
     differs between them is the publish, and not the day or the warehouse."""
     def those(test) -> list[str]:
         return [q for q, r in results.items() if test(r)]
-    by_table, broke = those(lambda r: r["table"]), those(lambda r: r["broke"])
+    by_table, broke, refused = those(lambda r: r["table"]), those(lambda r: r["broke"]), those(lambda r: r.get("refused"))
     faster, slower = those(lambda r: r["move"] == "faster" and r["table"]), those(lambda r: r["move"] == "slower")
     changed = those(lambda r: r["same_rows"] is False)
     unsure = those(lambda r: r.get("unread") or r["table"] and not r.get("late") and (r["same_rows"] is None or r["move"] == "not_measured"))
     late, said = those(lambda r: r.get("late") and r["table"]), lambda qs: ", ".join(qs)
-    if set(broke) & set(by_table):
+    if refused:
+        result, why = "dropped", (f"{said(refused)} runs without the table and is refused with it: a query on a copy in managed storage "
+                                  f"is never answered live. Its error in `status` says what the copy cannot answer")
+    elif set(broke) & set(by_table):
         result, why = "dropped", f"{said(sorted(set(broke) & set(by_table)))} runs without the table and fails with it"
     elif broke:
         result, why = "waits", (f"{said(broke)} failed on the new version and not on the old one, and nothing says that the table "
@@ -300,6 +303,13 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
                                                          ([q for q in blind if q not in never], "gave no rows that can be compared")) if qs)
     return {"result": result, "gained": len(faster), "lost": len(slower), "reason": f"{why}. The picked table answered "
             f"{len(by_table)} of {len(results)} queries" + (f": {said(by_table)}" if by_table else "")}
+
+
+def refused_by(spec: Row, calls: Rows) -> bool:
+    """Whether the server refused one of these calls for the picked copy in managed storage. Its refusal names the copy, and
+    a query on a copy is never answered live. One that is only not built yet is no refusal: it answers once it is built."""
+    return spec["kind"] == "extract" and any(f"the extract into {spec['stored_as']} " in (r["error"] or "")
+                                             and "EXTRACT_AWAITING_BUILD" not in r["error"] for r in calls)
 
 
 def answers_from(spec: Row, before: Rows) -> Any:
@@ -867,13 +877,14 @@ def propose(s: State) -> str:
             continue
         reach = {q: loop_tables.answers(table, sim["shapes"][q] or {}, unique) if table["kind"] == "rollup" else "yes" for q in served}
         hoped, may = served, sorted(q for q in served if reach[q] == "may")
+        unsure = sorted(o["tables"][0].get("unsure") or {})      # of a copy: the queries that may be refused under it
         served = {q: p for q, p in served.items() if reach[q] == "yes"}
         changes = [{"query_id": q, "base_ms": middle(x, "ms"), "base_bytes": middle(x, "bytes"), "move": "not_measured",
                     "predicted_ms": served[q]["predicted_ms"] if q in served else None,
                     "predicted_bytes": served[q]["bytes"] if q in served else None} for q, x in times.items()]
-        if served or may:       # first what is sure to help, then what may, then the rest
+        if served or may or unsure:       # first what is sure to help, then what may, then the rest
             maybe = any(speed_rules.speed(middle(times[q], "ms") or least[q], hoped[q]["predicted_ms"]) == "faster" for q in may)
-            found.append((0 if any(helps(x, least) for x in changes) else 1 if maybe else 2, -sum(s.queries[q]["runs_per_day"] or 1 for q in served), title, o, changes, may))
+            found.append((0 if any(helps(x, least) for x in changes) else 1 if maybe else 2, -sum(s.queries[q]["runs_per_day"] or 1 for q in served), title, o, changes, may or unsure))
     if s.place.model() != r["base_model_version"]:
         return end(s, changed, "failed")
     found.sort(key=lambda x: x[:3])
@@ -892,7 +903,7 @@ def propose(s: State) -> str:
     if no_place and all(x[0] == 2 for x in found):
         return end(s, ". ".join([no_place, *waits]))
     if all(x[0] == 2 for x in found):
-        why = sorted({p["why_not"] for p in sim["predictions"] if p["why_not"] and p["option"] != "baseline"}) + sim["result_skips"]
+        why = sorted({p["why_not"] for p in sim["predictions"] if p["why_not"] and p["option"] != "baseline"}) + ([] if managed else sim["result_skips"])
         return end(s, f"nothing to do: no table is predicted to make any of these {len(times)} queries clearly faster. "
                    + (f"Would answer some, and not clearly faster: {'; '.join(x[2] for x in found)}. " if found else "")
                    + (f"{no_gain} that would need a dataset would not be clearly faster either. " if no_gain else "")
@@ -975,8 +986,11 @@ def confirm(s: State) -> str:
     """The picked table's queries without it and with it, beside what was predicted; then keep it or go back."""
     c, r, until = s.picked, s.run, time.monotonic() + STEP_S
     was, old, new = s.changes(c), s.times(r["run_id"], c["base_model_version"]), s.times(r["run_id"], r["base_model_version"])
-    mine = answers_from(json.loads(c["table_spec"]), [x for rows in old.values() for x in rows])
+    spec = json.loads(c["table_spec"])
+    mine = answers_from(spec, [x for rows in old.values() for x in rows])
     results = {q: query_result(old[q], new[q], mine) for q in was}
+    for q, x in results.items():
+        x["refused"] = x["broke"] and refused_by(spec, new[q])
     compare_rows(s, results, next(x["served_version"] for x in s.runs if x["run_id"] == c["run_id"]), r["served_version"], until)
     verdict = decide(results)
     missed: dict[str, list[str]] = {}       # the queries by the server's reason
@@ -1061,11 +1075,9 @@ def not_helped(s: State) -> list[str]:
 
 def option_said(s: State, c: Row) -> list[str]:
     out = [f"{c['candidate_n']}. Store {c['title']}", f"   size {bytes_said(c['stored_bytes'])}; one build reads {bytes_said(c['build_bytes'])}; "
-           f"built {c['refreshes_per_day'] or 0:.2g} time(s) a day"]
+           f"built {round(c['refreshes_per_day'] or 0, 2):g} time(s) a day"]
     if json.loads(c["table_spec"]).get("stored_as"):
-        out.append(f"   kept as {json.loads(c['table_spec'])['stored_as']}" + (
-            ". None of these queries would fail under it. A query on it is answered from the copy only, never live"
-            if json.loads(c["table_spec"])["kind"] == "extract" and c["model_version"] is None else ""))
+        out.append(f"   kept as {json.loads(c['table_spec'])['stored_as']}" + (copy_said(json.loads(c["table_spec"])) if c["model_version"] is None else ""))
     least = limits(s.before(c))
     served = [r for r in s.changes(c).values() if r["predicted_ms"] is not None or r["move"] == "faster" or r["candidate_ms"] is not None and r["query_id"] in least]
     if not any(helps(r, least) for r in served):
@@ -1082,10 +1094,24 @@ def option_said(s: State, c: Row) -> list[str]:
                    + (f", measured {ms_said(r['candidate_ms'])} ({'it timed out before' if r['base_ms'] is None and r['query_id'] in least else r['move']})" if r["candidate_ms"] is not None else "")
                    + (f", {q['runs_per_day']:g} runs a day" if q["runs_per_day"] else "") + f"  {query_said(q, 110)}")
     may = json.loads(c["table_spec"]).get("may") or []
-    if may and c["model_version"] is None:
+    if may and c["model_version"] is None and json.loads(c["table_spec"])["kind"] != "extract":
         out.append(f"   It may answer {len(may)} more, which are not counted: {', '.join(may)}. The table holds their fields, and some of "
                    f"its fields come through a join, so the server says only after the build whether they can use it")
     return out + ([f"   and {len(flat)} more that it would answer, with no clear change"] if flat else [])
+
+
+def copy_said(spec: Row) -> str:
+    """Whether a query of the run would fail under a copy in managed storage, which is never answered live. Read from the
+    model's text by the server's rule (simulate.copy_calls): the server says so itself only once the version is loaded."""
+    if spec["kind"] != "extract":
+        return ""
+    if not spec.get("may"):
+        return (". None of these queries would fail under it: none uses it in a way the copy cannot answer, by the server's rule as read "
+                "from the model's text. A query on it is answered from the copy only, never live")
+    return (f". Whether {', '.join(spec['may'])} would still run under it cannot be told before a version with the line is loaded: "
+            f"{'each' if len(spec['may']) > 1 else 'it'} adds to a call of the view, or runs on a file that reaches the view through another "
+            f"file. The server answers that from the copy when it compiles against the view's own output, and refuses it if not: a query "
+            f"on a copy is never answered live. No other query of the run would fail under it")
 
 
 def read_said(s: State, times: dict[str, Rows]) -> str:

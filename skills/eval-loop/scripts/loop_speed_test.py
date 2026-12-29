@@ -61,6 +61,19 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.decide(a=(SLOW, FAST), b=(SLOW, times(error="HTTP 500: x")))[0], "waits")
         self.assertEqual(self.decide(a=(SLOW, FAST), b=(SLOW, times(95, table=T) + times(error="HTTP 500: x")))[0], "dropped")
 
+    def test_a_query_the_server_refuses_for_the_picked_copy_is_a_reason_to_go_back(self):
+        """A query on a copy in managed storage is never answered live. The refusal names the copy; one that is only not built is none."""
+        spec = {"kind": "extract", "stored_as": "lake.t"}
+        no = 'EXTRACT_REFINEMENT_REFUSED: HTTP 400: {"message":"EXTRACT_REFINEMENT_REFUSED: the extract into lake.t (view s.v in m.malloy) cannot answer: a refinement'
+        wait = no.replace("REFINEMENT_REFUSED", "AWAITING_BUILD")
+        for error, result in ((no, "dropped"), (no.replace("lake.t ", "lake.other "), "waits"), (wait, "waits")):
+            after = times(error=error)
+            broke = loop_speed.query_result(SLOW, after, lambda by: False)
+            broke["refused"] = broke["broke"] and loop_speed.refused_by(spec, after)
+            said = loop_speed.decide({"a": loop_speed.query_result(SLOW, FAST, bool), "b": broke})
+            self.assertEqual(said["result"], result, error)
+        self.assertIn("b runs without the table and is refused with it", loop_speed.decide({"b": {**broke, "refused": True}})["reason"])
+
     def test_a_query_that_timed_out_before_and_answers_now_is_kept_and_never_a_measured_gain(self):
         results = {"a": loop_speed.query_result(times(error="timed out after 30 s: x"), FAST, bool)}
         said = loop_speed.decide(results)

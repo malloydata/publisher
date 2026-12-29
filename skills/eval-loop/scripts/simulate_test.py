@@ -3331,14 +3331,44 @@ class ManagedStorage(unittest.TestCase):
                      "shape": {"sourceName": source, "groupedBy": ["day"], "measures": ["n"]}}
                     for q, text, source in (("q1", "run: items -> by_day", "items"), ("q2", "run: items -> one_row", "items"), ("q3", "run: daily", "items"),
                                             ("q4", "run: items -> { group_by: day; aggregate: n }", "items"), ("q5", "run: lines -> { group_by: day; aggregate: n }", "lines"))]
-            tables = sim.managed_tables(rows, obj)
+            tables = sim.managed_tables(rows, obj, repo)
         self.assertEqual(sorted((t["kind"], t["form"], t["source"], t.get("view")) for t in tables),
                          [("answer", "query", "items", "daily"), ("answer", "view", "items", "by_day"), ("answer", "view", "items", "one_row"),
                           ("extract", "source", "lines", None)])
         self.assertTrue(all(sim.table_location(t, obj) == sim.LAKE and not t["model_change"] for t in tables))
         left = "\n".join(obj["result_skips"])
-        self.assertIn("q4: an ad hoc query", left)
+        self.assertIn("q4, q5: an ad hoc query", left)
         self.assertIn("a copy of items: items is written on a table", left)
+
+    def test_a_view_is_not_offered_when_a_query_would_fail_under_its_copy(self):
+        """A view kept in managed storage is never run live, and the server answers only a call at the head of a query, on the
+        view's own source, on a file that holds the whole of the file declaring it (copy_calls). A view that fails one of the
+        timed queries is left out with the reason. One it cannot be told of is offered, and that query is named."""
+        views = "".join(f"  view: {v} is {{ group_by: day; aggregate: n }}\n" for v in ("by_day", "top", "by_cat", "wide", "deep"))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            (repo / "base.malloy").write_text(f"source: items is db.table('p.d.items') extend {{\n  measure: n is count()\n{views}}}\n"
+                                              "source: more is items extend {\n  view: tile is by_cat + { limit: 3 }\n}\n")
+            (repo / "named.malloy").write_text('import { items } from "base.malloy"\n')
+            (repo / "whole.malloy").write_text('import "base.malloy"\n')
+            obj: dict = {}
+            sim.read_model(obj, repo, repo, "base.malloy")
+            rows = [{"qid": q, "query": text, "modelPath": path, "median_ms": 900, "n_rows": 3, "served_by": {"kind": "live"},
+                     "shape": {"sourceName": source, "groupedBy": ["day"], "measures": ["n"]}}
+                    for q, text, path, source in (
+                        ("q1", "run: items -> by_day", "base.malloy", "items"), ("q2", "run: `items` -> `by_day`", "whole.malloy", "items"),
+                        ("q3", "run: items -> by_day + { limit: 3 }", "base.malloy", "items"), ("q4", "run: items -> top", "named.malloy", "items"),
+                        ("q5", "run: items -> by_cat", "base.malloy", "items"), ("q6", "run: items -> wide", "base.malloy", "items"),
+                        ("q7", "run: items -> { nest: wide }", "base.malloy", "items"), ("q8", "run: items -> deep", "base.malloy", "items"),
+                        ("q9", "run: more -> deep", "base.malloy", "more"))]
+            tables = sim.managed_tables(rows, obj, repo)
+        self.assertEqual([(t["view"], t["answers"], sorted(t["unsure"])) for t in tables], [("by_day", ["q1", "q2"], ["q3"])])
+        left = "\n".join(obj["result_skips"])
+        for said in ('items.top: q4 would fail under a copy of it: it runs on named.malloy, which takes only some names from base.malloy (`import { items } from`)',
+                     'With `import "base.malloy"` there', "items.by_cat: tile (base.malloy:10) in the model is built on it", "(extract-refined)",
+                     "items.wide: q7 would fail under a copy of it: it uses the view other than as a call at its head",
+                     "items.deep: q9 would fail under a copy of it: it calls the view through more, which extends items"):
+            self.assertIn(said, left)
 
 
 if __name__ == "__main__":
