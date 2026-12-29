@@ -85,9 +85,10 @@ This starts a run about speed. After that, plain `next` goes on with it. It time
 three times each, and works out what a stored table would save. **Nothing is built to try a table.** What a table
 would do is a prediction until it is published.
 
-**Where the tables are kept is a person's choice, made before the first run.** `store` under `[speed]` is
+**Where the tables are kept is a person's choice, made before any table is proposed.** `store` under `[speed]` is
 `"warehouse"` or `"managed"`. There is no default, and neither is the better one: they differ, and the person who
-owns the data decides. Without `store` no run starts, and `next` says what differs. Pass that on as it is, and do not
+owns the data decides. Without `store` no `improve_latency` run starts, and `next` says what differs. A `measure_latency` run still times the
+queries then: it proposes no table, and ends with the same choice. Pass that on as it is, and do not
 choose for them.
 
 | | `store = "warehouse"` | `store = "managed"` |

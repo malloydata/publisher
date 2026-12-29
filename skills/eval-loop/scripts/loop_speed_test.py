@@ -578,19 +578,32 @@ class Steps(unittest.TestCase):
         with self.assertRaisesRegex(loop.Stop, "it names one dataset"):
             self.next(3)
 
-    def test_no_run_starts_until_a_person_has_chosen_where_tables_are_kept(self):
-        """The two places are equals: the reason names both, and what differs, and neither as the one to take."""
-        for speed, said in (({}, "A person has to choose"), ({"store": "either"}, "one of two words"),
-                            ({"store": "managed", "store_in": "lake"}, "fresh_for"), ({"store": "managed", "fresh_for": "7d"}, "store_in")):
-            self.setUp()
-            self.host.settings["speed"] = {**{k: v for k, v in self.host.settings["speed"].items() if k != "store"}, **speed}
-            with self.assertRaisesRegex(loop.Stop, said) as stop:
-                self.next()
-            self.assertEqual((self.run_row()["status"], self.sent, self.host.rows("candidate")), ("failed", [], []))
-            if "store" not in speed:
-                for word in ('"warehouse": ', '"managed": ', "answered live", "never live", "allowed to write", "only read", "stays in the warehouse", "leaves the warehouse"):
-                    self.assertIn(word, str(stop.exception))
-                self.assertNotRegex(str(stop.exception), r"(?i)\b(prefer|recommend|default|better|should)\b")
+    def test_no_run_that_improves_starts_until_a_person_has_chosen_where_tables_are_kept(self):
+        """The two places are equals: the reason names both, and what differs, and neither as the one to take. A run that
+        measures needs no place: it times the queries, proposes no table and ends with the same choice. A place that is
+        set and not valid stops both."""
+        choice = ('"warehouse": ', '"managed": ', "answered live", "never live", "allowed to write", "only read", "stays in the warehouse", "leaves the warehouse")
+        for kind in ("improve_latency", "measure_latency"):
+            for speed, said in (({}, "A person has to choose"), ({"store": "either"}, "one of two words"),
+                                ({"store": "managed", "store_in": "lake"}, "fresh_for"), ({"store": "managed", "fresh_for": "7d"}, "store_in")):
+                self.setUp()
+                self.offer()
+                self.host.settings["speed"] = {**{k: v for k, v in self.host.settings["speed"].items() if k != "store"}, **speed}
+                if kind == "measure_latency" and not speed:
+                    loop_speed.cmd_next(self.host, kind)
+                    self.next(2)
+                    why = self.run_row()["stop_reason"]
+                    self.assertEqual((self.run_row()["status"], len(self.host.rows("query_time")), self.host.rows("candidate")), ("ended", 2 * loop_speed.REPEATS, []))
+                    self.assertIn("the queries are timed, and no table is proposed. To see which tables would help, a person first chooses where stored tables are kept. Set `store`", why)
+                else:
+                    with self.assertRaisesRegex(loop.Stop, said) as stop:
+                        loop_speed.cmd_next(self.host, kind)
+                    why = str(stop.exception)
+                    self.assertEqual((self.run_row()["status"], self.sent, self.host.rows("candidate")), ("failed", [], []))
+                if not speed:
+                    for word in choice:
+                        self.assertIn(word, why)
+                    self.assertNotRegex(why, r"(?i)\b(prefer|recommend|default|better|should)\b")
 
     def test_a_copy_in_managed_storage_goes_from_its_prediction_to_a_keep(self):
         """One path for both places: the same steps, and the candidate's own fields say where it is kept."""
