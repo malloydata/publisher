@@ -292,7 +292,7 @@ const timingTable = (rows, r) => { const slowest = (q) => Math.max(...rows.filte
   { h: 'Query', get: (q) => [h('code', {}, q.query_text || q.query_id), q.runs_per_day != null && h('div', { cls: 'small muted' }, `${plural(q.runs_per_day, 'run')} a day`)] },
   r && new Set(rows.map((q) => q.model_version)).size > 1 && { h: 'Version', get: (q) => (q.model_version === r.base_model_version ? 'now' : 'before') },
   { h: 'Answered by', get: answeredBy },
-  { h: 'Time', n: true, get: (q) => ms(q.avg_ms) ?? tag('failed', 'bad') }, { h: 'Data read', n: true, get: (q) => bytes(q.avg_bytes) ?? '' },
+  { h: 'Time', n: true, get: (q) => ms(q.avg_ms) ?? tag('failed', 'bad') }, { h: 'Data read', n: true, get: (q) => (q.avg_ms == null ? '' : bytes(q.avg_bytes) ?? 'not known') },
   { h: 'Est. cost a run', n: true, get: (q) => (q.avg_ms == null ? '' : usd(q.avg_est_usd ?? q.avg_est_compute_usd)) },
   { h: 'Failed', n: true, get: (q) => (q.failed_count ? `${q.failed_count} of ${q.timing_count}` : 'none') }].filter(Boolean), [...rows].sort((a, b) => slowest(b) - slowest(a) || cmp(a.query_id, b.query_id) || (a.model_version === r?.base_model_version) - (b.model_version === r?.base_model_version))) : none('No query has been timed yet.') }
 
@@ -426,7 +426,10 @@ async function latency(page, { target, runs }) {
       const of = (c) => ofChange(rows, c)
       // The newest table that was measured, or else the one that was picked, before any that was only offered.
       const c = list.find((x) => of(x).some((r) => r.candidate_ms != null)) ?? list.find((x) => of(x).length && x.result !== 'dropped') ?? list.find((x) => of(x).length)
-      if (!c) return none('No stored table has been proposed yet, so there is nothing to compare.')
+      // The newest run may have looked and found no table worth building. Its reason is the answer, so it is said here.
+      const found = newest.kind !== 'improve_latency' || list.some((x) => x.run_id === newest.run_id || x.decided_in_run === newest.run_id)
+      const why = !found && newest.stop_reason && h('p', {}, link(runName(newest), 'run', newest.run_id), ` proposed no table: ${newest.stop_reason.split('. ')[0]}.`)
+      if (!c) return why || none('No stored table has been proposed yet, so there is nothing to compare.')
       const mine = of(c), timed = mine.filter((r) => r.candidate_ms != null), use = timed.length ? timed : mine
       // A total is known only when every query's part of it is. A query the table was not predicted to serve is counted as unchanged.
       const total = (f) => (use.some((r) => f(r) == null) ? null : sum(use, f))
@@ -438,7 +441,7 @@ async function latency(page, { target, runs }) {
         return { label, now: show(timed.length ? now : was) === null || (timed.length ? now : was) == null ? unknown : show(timed.length ? now : was), tone: now != null && was != null ? (now < was ? 'good' : now > was ? 'bad' : '') : '',
           was: timed.length ? was != null && `${show(was)} before` : 'now, before it is built', more: predicted != null && `${show(predicted)} predicted` }
       })
-      return [h('p', {}, 'With ', changeLink(c), ' ', word(c.result, RESULT), ` It is predicted to serve ${servedBy(mine).length} of ${plural(mine.length, 'query', 'queries')}.`), numbers(cards),
+      return [why, h('p', {}, 'With ', changeLink(c), ' ', word(c.result, RESULT), ` It is predicted to serve ${servedBy(mine).length} of ${plural(mine.length, 'query', 'queries')}.`), numbers(cards),
         h('p', { cls: 'small muted' }, costNote(runs.find((r) => r.run_id === c.run_id))), queryTable(mine)]
     }),
     section('Stored tables', `What each would take to build, and save. Predicted. Costs are estimates.${buildNote(newest)}`, tables, (list) => (list.length ? table([
