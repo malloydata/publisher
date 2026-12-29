@@ -214,13 +214,13 @@ class Stopped(BaseException):
 class StoppingHost(loop_host_local.Host):
     """The local host, which dies at the write (or put-back) it is told to."""
     left: int | None = None      # writes still allowed; None is no limit
-    writes = 0
+    stops = 0
 
     def spend(self) -> None:
         if self.left == 0:
+            self.stops += 1
             raise Stopped
         self.left = None if self.left is None else self.left - 1
-        self.writes += 1
 
     def load(self, table, rows):
         self.spend()
@@ -346,6 +346,7 @@ class WholeRun(unittest.TestCase):
             ("answer", "no edit", "dropped", 0, 0)])
 
     def test_stopped_at_every_write_it_reaches_the_same_decisions(self):
+        self.assertGreater(self.stopped.stops, 40)
         self.assertEqual(self.decisions(self.stopped), self.decisions(self.plain))
         for table in ("answer", "verdict", "search_result", "transcript_step", "finding", "question_change"):
             key = [k for k in loop.schema()[table]["key"] if k != "run_id"]
@@ -388,6 +389,28 @@ class WholeRun(unittest.TestCase):
         self.assertEqual(files, ["cases.jsonl", "set.json"])
         self.assertEqual({k for c in cases for k in c}, {"qid", "question", "split", "tags"})
         self.assertFalse(folder.exists())
+
+    def test_agents_that_could_not_run_leave_no_row_and_are_asked_again(self):
+        s, saved = loop.State(self.plain), {}
+        s.run = s.last
+        down = {q: {"attempt": [{"run_error": "a usage limit"}]} for q in list(s.questions)[:2]}
+        fine = {q: {"attempt": [{"answer_text": "42"}], "score": [{"verdict": "match"}]} for q in list(s.questions)[2:]}
+        with mock.patch.object(loop, "harness", lambda *a: ({**down, **fine}, {"packageSha": self.plain.served()})), \
+                mock.patch.object(self.plain, "load", lambda table, rows: saved.setdefault(table, rows)):
+            with self.assertRaisesRegex(loop.Stop, "2 of 4 agents could not run"):
+                loop.answer(s, self.plain.served(), 1, list(s.questions))
+            s.verdicts = []
+            with self.assertRaisesRegex(loop.Stop, "2 of 4 answers of try 1 got no verdict"):
+                loop.judge(s, s.last["base_model_version"])
+        self.assertEqual({r["question_id"] for r in saved["answer"]}, set(fine))
+        self.assertEqual({r["question_id"] for r in saved["verdict"]}, set(fine))
+
+    def test_only_a_doubt_that_is_left_with_the_edit_in_the_model_counts(self):
+        s = loop.State(self.plain)
+        c = next(c for c in s.candidates if c["diff"])
+        s.verdicts = [{"question_id": q, "model_version": c[side], "doubt": True}
+                      for q, side in (("before", "base_model_version"), ("after", "model_version"))]
+        self.assertEqual(loop.doubted(s, c), {"after"})
 
     def test_an_edit_that_holds_an_answer_is_refused(self):
         s = loop.State(self.plain)

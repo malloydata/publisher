@@ -547,6 +547,12 @@ def transcript_of(steps: Rows) -> Rows:
     return events + [{"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0}]
 
 
+def is_outage(s: State, failed: int) -> bool:
+    """One agent that fails is a try lost. Several at once is a usage limit or a server that is down, and says
+    nothing about the model: those tries are not saved, and the next `next` asks them again."""
+    return failed > max(1, score_rules.MAX_UNSCORED_SHARE * len(s.questions))
+
+
 def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
     """Measure: one try at each question given, each by a fresh agent. A try that did not finish is asked once more
     (run_baseline.recover_voided); one that failed again is saved as what it was, and is not a try."""
@@ -563,7 +569,8 @@ def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
             if not attempt:
                 continue
             key = {"run_id": s.run["run_id"], "model_version": version, "question_id": q, "try_n": try_n}
-            mine = steps_of(ledger.read_jsonl(folder / "run" / "artifacts" / q / "answerer.jsonl"))
+            said = folder / "run" / "artifacts" / q / "answerer.jsonl"
+            mine = steps_of(ledger.read_jsonl(said)) if said.exists() else []   # none when the agent never started
             steps += [{**key, **r} for r in mine]
             sent = [json.loads(r["text"]) for r in mine if r["kind"] == "tool_call" and r["tool"].endswith("get_context")]
             calls = [e for e in events[q].get("tool_call", []) if e.get("tool") == "get_context"]
@@ -573,11 +580,16 @@ def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
                       "not_counted" if attempt.get("contaminated") is True else "ok")
             answers.append({**key, "status": status, "answer_text": attempt.get("answer_text"), "final_query": attempt.get("final_query"),
                             "answer_seconds": attempt.get("wall_seconds"), "usd": attempt.get("cost_usd")})
-    if not answers:
-        raise Stop("no question was answered. See that the model server answers, then run `next` again")
+    failed = {a["question_id"] for a in answers if a["status"] == "error"}
+    outage = is_outage(s, len(failed))
+    if outage or not answers:
+        steps, searches, answers = ([r for r in rows if r["question_id"] not in failed] for rows in (steps, searches, answers))
     # The answers go last: an answer row says its try is whole.
     for table, rows in (("transcript_step", steps), ("search_result", searches), ("answer", answers)):
         s.host.load(table, rows)
+    if outage or not answers:
+        raise Stop(f"{len(questions) - len(answers)} of {len(questions)} agents could not run: a usage limit, or a server that is "
+                   f"down. The other answers are saved. Find out why, then run `next` again")
     off = sum(a["status"] != "ok" for a in answers)
     return f"Answered {len(answers)} questions, try {try_n} of {TRIES}" + (f"; {off} did not finish." if off else ".")
 
@@ -608,7 +620,11 @@ def judge(s: State, version: str) -> str:
                            "outcome": {"match": "right", "no_match": "wrong", "needs_human": "not_sure"}.get(v.get("verdict") or ""),
                            "reason": v.get("reason"), "doubt": doubt, "doubt_reason": v.get("judge_doubt_note") if doubt else None,
                            "usd": (v.get("judge_cost_usd") or 0) + ((rows.get(q) or {}).get("usd") or 0)}
-        s.host.load("verdict", list(rows.values()))
+        none = [q for q, v in rows.items() if v["outcome"] is None]
+        s.host.load("verdict", [v for q, v in rows.items() if q not in none or not is_outage(s, len(none))])
+        if is_outage(s, len(none)):
+            raise Stop(f"{len(none)} of {len(rows)} answers of try {try_n} got no verdict: a usage limit, or a judge that cannot run. "
+                       f"The other verdicts are saved. Find out why, then run `next` again")
     return f"Judged {len(todo)} answers."
 
 
@@ -664,8 +680,10 @@ def compare(s: State, candidate: Row) -> str:
 
 
 def doubted(s: State, candidate: Row) -> set[str]:
-    return {v["question_id"] for v in s.verdicts if v["doubt"]
-            and v["model_version"] in (candidate["base_model_version"], candidate["model_version"])}
+    """Goldens the judge doubts with the edit in the model. A doubt from before it is not one of these: the judge
+    also doubts a golden that the model contradicts, and that is what an edit of a wrong model puts right. Counted,
+    it would leave every repair waiting for a person."""
+    return {v["question_id"] for v in s.verdicts if v["doubt"] and v["model_version"] == candidate["model_version"]}
 
 
 def result_of(s: State, candidate: Row) -> dict[str, Any]:
