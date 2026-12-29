@@ -86,6 +86,9 @@ class Host:
     def check_tables(self) -> None:
         """Make the tables from schema.sql the first time; after that, refuse a store made from another one."""
         if not self.db.exists():
+            if any(self.where.glob("*.parquet")):       # copied without it: new, empty tables would be written over them
+                raise Stop(f"{self.db} is missing, and the folder holds parquet files, so nothing was written. Copy rows.duckdb "
+                           f"from where those files came from, or name an empty folder as `rows` in loop.toml")
             # A page for every table, the empty ones too: the results package reads all of them.
             self.sql(SCHEMA.read_text() + "".join(f"\ncopy {t} to '{self.where}/{t}.parquet' (format parquet);" for t in self.schema))
         # One row a column, not a list a table: the CLI writes a list as text before 1.5.

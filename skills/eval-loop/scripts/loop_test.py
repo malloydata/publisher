@@ -369,6 +369,14 @@ class Host(unittest.TestCase):
     def test_the_results_package_finds_a_page_for_every_table(self):
         self.assertEqual({p.stem for p in self.host.where.glob("*.parquet")}, set(core.schema()))
 
+    def test_parquet_files_copied_without_the_database_are_left_as_they_are(self):
+        self.host.load("question", [{"question_id": "a", "target": "x"}])
+        self.host.db.unlink()
+        before = {p.name: p.read_bytes() for p in self.host.where.iterdir()}
+        with self.assertRaisesRegex(core.Stop, r"rows\.duckdb is missing, .* nothing was written"):
+            loop_host_local.open_host(self.top, core.schema())
+        self.assertEqual({p.name: p.read_bytes() for p in self.host.where.iterdir()}, before)
+
     def test_a_run_cannot_write_a_golden(self):
         with self.assertRaisesRegex(core.Stop, "does not write goldens"):
             self.host.load("golden", [{"question_id": "a", "version": 1}])
