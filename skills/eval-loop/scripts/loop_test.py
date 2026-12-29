@@ -304,6 +304,17 @@ class SlippedQuestions(unittest.TestCase):
             now = loop.State(s.host)
             self.assertEqual(loop.result_of(now, now.open)["result"], "dropped")
 
+    def test_a_slip_of_a_question_that_was_wrong_at_times_before_leaves_the_edit_to_a_person(self):
+        for flaky, result in (("RRW RWW", "waits"), ("RRR RRW", "dropped")):      # one that was never wrong before still drops it
+            s = self.edit(aim="WWW RRR", other=flaky)
+            got = self.after(s, other="RRW")
+            self.assertEqual(got["result"], result, got["reason"])
+        self.assertNotIn("a person decides", got["reason"])
+        s = self.edit(aim="WWW RRR", other="RRW RWW")
+        self.assertRegex(self.after(s, other="RRW")["reason"], r"gained 1 \(aim\).*other: right on 2 of 3 tries before, 3 of 6 with the edit")
+        s = self.edit(aim="WWW WWW", other="RRW RWW")
+        self.assertEqual(loop.result_of(s, s.open)["result"], "dropped")           # it did not gain what it aims at
+
     def test_tries_of_a_recent_run_on_the_same_model_are_not_asked_again(self):
         s = self.edit(aim="RRW RRR")
         s.host.load("run", [{**s.last, "run_id": "old", "status": "ended", "started_at": "2025-01-01", "final_model_version": "v0"}])

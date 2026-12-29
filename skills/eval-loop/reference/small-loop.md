@@ -85,6 +85,9 @@ with the edit. The edit gains it when all nine are right and three or more of th
 tries in all need only not fall. When it was wrong less often than that before and is never wrong now, a person decides.
 An edit whose agents were sent nothing it wrote gains nothing this way.
 
+When an edit gains what it aims at, and all that stands against it is a slip on a question that was already wrong at
+times before, a person decides that too. Mend that question next. Once that edit is kept, hand the first in again.
+
 The reason of a decision may say that what the edit wrote **did not come back** to the agents of a question it aims at.
 Then the edit was not tested there, and writing it better in the same place will not help. Put the rule on a field those
 agents do get back. The reason names some.

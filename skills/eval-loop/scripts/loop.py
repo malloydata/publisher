@@ -628,7 +628,8 @@ def result_of(s: State, candidate: Row, lucky: tuple[dict[str, Tally], dict[str,
     if s.unusable(new):
         return {"result": "waits", "reason": s.unusable(new), "gained": 0, "lost": 0}
     again, mended = lucky or (s.again(candidate), s.mended(candidate))
-    return decide_answers(split, s.tallies(old), s.tallies(new), listed(candidate["aims"]), s.doubts(new, extra=lucky is None), again, mended)
+    return decide_answers(split, s.tallies(old), s.tallies(new), listed(candidate["aims"]), s.doubts(new, extra=lucky is None), again, mended,
+                          {q: tally(vs) for q, vs in s.on_model(old).items()})
 
 
 def saw(s: State, candidate: Row, qid: str) -> tuple[list[bool], list[set[str]]]:

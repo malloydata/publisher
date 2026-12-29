@@ -272,13 +272,15 @@ def settled(before: Tally, after: Tally) -> str:
 
 
 def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str, Tally], aims: list[str],
-                   doubted: Iterable[str] = (), again: dict[str, Tally] | None = None, mended: dict[str, str] | None = None) -> dict[str, Any]:
+                   doubted: Iterable[str] = (), again: dict[str, Tally] | None = None, mended: dict[str, str] | None = None,
+                   before: dict[str, Tally] | None = None) -> dict[str, Any]:
     """Kept, dropped, or waits for a person. Kept when half or more of the questions it aims at gained, more
     working questions gained than lost, the working questions' right tries rose by MOVED_BY or more in all, and no held-out question was
     lost. `again` holds the extra tries of questions that slipped: one wrong try and the question is lost, all right and
     the slip was bad luck, which counts for nothing. An aim that was wrong on fewer than MOVED_BY tries cannot gain so. An edit with other aims
     is decided by those. With no other, `mended` says what PROOF tries on each side showed (`settled`): `gained` counts as a gain, and then right tries in all need only
-    not fall; when `unsure` ones are what is missing, a person decides. When goldens are doubted it is worked out twice, with every question and without the doubted ones: the
+    not fall; when `unsure` ones are what is missing, a person decides. So does one when all that stands against the edit is a slip on a question that
+    was wrong at times on the model before too (`before`: its tries there). When goldens are doubted it is worked out twice, with every question and without the doubted ones: the
     same result stands, a different one waits."""
     both = [q for q in split if comparable(base.get(q, NONE), cand.get(q, NONE))]
     gone = [q for q in split if q not in both and base.get(q, NONE)[0] == TRIES]
@@ -329,9 +331,17 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
                                                         f"tries, so it is not known whether it got worse"}
         return {**out, "result": "kept"}
 
-    full, doubts = once(known), [q for q in known if q in set(doubted)]
+    def decided(asked: list[str]) -> dict[str, Any]:
+        out = once(asked)
+        flaky = [q for q in asked if q in again and again[q][1] and split[q] == "working" and q not in aims and (before or {}).get(q, NONE)[1]]
+        if out["result"] != "dropped" or not flaky or once([q for q in asked if q not in flaky])["result"] != "kept":
+            return out
+        tries = [f"{q}: right on {before[q][0]} of {before[q][2]} tries before, {cand[q][0] + again[q][0]} of {cand[q][2] + again[q][2]} with the edit" for q in flaky]
+        return {**out, "result": "waits", "reason": f"{out['reason']}. All that stands against it is a slip on what was wrong at times before too ({'; '.join(tries)}), so a person decides"}
+
+    full, doubts = decided(known), [q for q in known if q in set(doubted)]
     if doubts:
-        rest = once([q for q in known if q not in doubts])
+        rest = decided([q for q in known if q not in doubts])
         # A gain that is not there with every question is not found by leaving some out: with too few left to say, it stays dropped.
         if rest["result"] != full["result"] and (full["result"], rest["result"]) != ("dropped", "waits"):
             return {**full, "result": "waits", "reason": (
