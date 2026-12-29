@@ -9976,7 +9976,7 @@ components:
             `#` route that it does not read: on a given, any key that is
             not a control's (`label`, `control`, `range_min`,
             `range_max`, `suggest` and its keys; `description` is
-            `description-deprecated`, which warns until 0.32.0); on
+            `description-deprecated`, which warns until 0.33.0); on
             `# drill`, any key but `to` and `given`; on the model's
             `## dashboard`, any key but `columns` (`warn`).
             `agent-hidden-invalid`: a `#(agent-hidden)` where it does not
@@ -10089,7 +10089,7 @@ components:
             `-invalid` code (`secure-invalid`, `index-invalid`,
             `classification-invalid`, `carries-invalid`,
             `markdown-invalid` (on a source, a query or a given it is
-            `markdown-misplaced`, which warns until 0.32.0),
+            `markdown-misplaced`, which warns until 0.33.0),
             `dbmeta-invalid`, `authorize-invalid`,
             `access-filter-invalid`, and `persist-invalid`,
             `materialize-invalid` and `rollup-invalid` there too), and on
@@ -10229,14 +10229,14 @@ components:
             also when it is spelled right and written inside a query,
             where annotations of its kind do not go, or when the
             annotation is a word that only says what class a field is
-            (`#(pii)`); 0.32.0 fails the load on these, versions already
+            (`#(pii)`); 0.33.0 fails the load on these, versions already
             published included. As a `code` of its own it fails the load, for
             versions already published too: the same mistakes with a
             route that governs access (`#(authorize)`,
             `#(access_filter)`, `#(secure)`), or a word that sounds like
             one (`#(private)`, `#(mask)`, `#(row_filter)`); the message
             names what to write and where. Any other
-            `annotation-near-miss` is refused on a new publish by 0.32.0,
+            `annotation-near-miss` is refused on a new publish by 0.33.0,
             and a version already published keeps loading.
             `annotation-rule-in-text`: one of those five routes, with a
             payload that would work, inside the text of another
@@ -12369,7 +12369,7 @@ components:
             Helper text from the declaration's `#(doc)`, the one description
             (each `#(doc)` note's text, joined by a newline). With no `#(doc)`,
             the deprecated `# description="…"` or `#(description="…")`,
-            which warn as `description-deprecated` from 0.30.0 until 0.32.0
+            which warn as `description-deprecated` from 0.30.0 until 0.33.0
             refuses a new publish with them.
         control:
           type: string

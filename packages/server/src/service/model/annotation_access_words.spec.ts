@@ -59,9 +59,9 @@ const kindOf = (note: string) =>
 const expectMessage = (found: AnnotationFinding, note: string) =>
    kindOf(note) === WARNS
       ? expect(found.message).toContain(EVERY_LOAD)
-      : expect(found.message).not.toMatch(/0\.3[12]\.0/);
+      : expect(found.message).not.toMatch(/0\.3[123]\.0/);
 const EVERY_LOAD =
-   "0.32.0 fails the load on it, versions already published included";
+   "0.33.0 fails the load on it, versions already published included";
 const newPublish = (release: string) =>
    `${release} refuses a new publish with it, and a version already published keeps loading, with this warning`;
 
@@ -262,7 +262,7 @@ describe("a near miss", () => {
          expect(rest).toEqual([]);
          expect(finding.code).toBe(ANNOTATION_NEAR_MISS_CODE);
          expect(finding.codes).toBeUndefined();
-         expect(finding.message).toContain(newPublish("0.32.0"));
+         expect(finding.message).toContain(newPublish("0.33.0"));
       }
    });
 
@@ -272,7 +272,7 @@ describe("a near miss", () => {
          code: "materialization-near-miss",
          outcome: "malformed",
       });
-      expect(finding.message).not.toMatch(/0\.3[12]\.0/);
+      expect(finding.message).not.toMatch(/0\.3[123]\.0/);
    });
 });
 
