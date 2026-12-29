@@ -43,7 +43,8 @@ sealed ([`secret_cipher.ts`](./secret_cipher.ts)) but writes only plaintext, so 
 as you would the credentials it holds. A connection or
 storage destination is read from its `settings` and that secret; `settings` also names the secret's
 fields (`secretFields`, never a value), so an entry whose key is lost can still say what it needs. Its `config` is written for the
-release before and never read. Rows that change concurrently carry a `revision` ([`revision.ts`](./revision.ts)).
+release before, and read only to warn of an entry whose two copies differ
+([`entry_copies.ts`](./entry_copies.ts)). Rows that change concurrently carry a `revision` ([`revision.ts`](./revision.ts)).
 
 ## Architecture
 

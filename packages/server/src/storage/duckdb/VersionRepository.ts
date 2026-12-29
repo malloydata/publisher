@@ -185,8 +185,8 @@ export class VersionRepository {
             row = await tx.get<Row>(
                // seq: the package's highest plus one (docs/publisher-v1.md,
                // Publish), in this transaction, under the package's lock.
-               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, host_owned, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files, last_compile_result, last_compile_at, last_compile_error)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, ?, ?, ?,
+               `INSERT INTO versions (version_id, environment_id, package_name, dir_name, content_hash, source_location, manifest_path, owner, archive_status, archived_at, promoted_at, demoted_at, description, git_ref, created_at, updated_at, seq, origin, parent_version, pinned, files, last_compile_result, last_compile_at, last_compile_error)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unarchive', NULL, ?, NULL, ?, ?, ?, ?,
                         (SELECT coalesce(max(seq), 0) + 1 FROM versions WHERE environment_id = ? AND package_name = ?),
                         'publish', NULL, false, ?, CAST(? AS VARCHAR), CAST(? AS TIMESTAMP), CAST(? AS VARCHAR))
                 RETURNING *`,
@@ -198,9 +198,6 @@ export class VersionRepository {
                   version.contentHash,
                   version.sourceLocation,
                   version.manifestPath,
-                  version.hostOwned === true,
-                  // Written beside `host_owned`, which the release before
-                  // reads (SD-HO-K9 says when it stops).
                   version.hostOwned === true ? "host:legacy" : "standalone",
                   promoted ? now : null,
                   version.description,
@@ -517,11 +514,9 @@ export class VersionRepository {
       manifestPath: string | null,
    ): Promise<Version> {
       // The owner is left as it is: only a bind that bound marks a host's
-      // (markHostOwned). `host_owned` is still written for the release
-      // before, which reads it (#2852): a row the backfill never reached
-      // takes the owner's reading.
+      // (markHostOwned).
       const row = await this.db.get<Row>(
-         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, owner LIKE 'host:%'), updated_at = ? WHERE ${KEY} RETURNING *`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, updated_at = ? WHERE ${KEY} RETURNING *`,
          [
             manifestPath,
             new Date().toISOString(),
@@ -562,11 +557,10 @@ export class VersionRepository {
             isLatestIfNone === true &&
             (await readLatest(tx, environmentId, packageName)) === null;
          const row = await tx.get<Row>(
-            `UPDATE versions SET revision = coalesce(revision, 1) + 1, promoted_at = coalesce(?, promoted_at), manifest_path = ?, host_owned = ? OR coalesce(host_owned, owner LIKE 'host:%'), owner = CASE WHEN ? AND coalesce(owner, '') NOT LIKE 'host:%' THEN 'host:legacy' ELSE owner END, updated_at = ? WHERE ${KEY} AND content_hash = ? AND archive_status IS DISTINCT FROM 'archive' RETURNING *`,
+            `UPDATE versions SET revision = coalesce(revision, 1) + 1, promoted_at = coalesce(?, promoted_at), manifest_path = ?, owner = CASE WHEN ? AND coalesce(owner, '') NOT LIKE 'host:%' THEN 'host:legacy' ELSE owner END, updated_at = ? WHERE ${KEY} AND content_hash = ? AND archive_status IS DISTINCT FROM 'archive' RETURNING *`,
             [
                promoted ? now : null,
                manifestPath,
-               hostOwned,
                hostOwned,
                now,
                ...key,
@@ -640,7 +634,7 @@ export class VersionRepository {
    ): Promise<void> {
       await this.db.run(
          // A v0 adopt: `host:legacy`, unless a host already owns it.
-         `UPDATE versions SET revision = coalesce(revision, 1) + 1, host_owned = TRUE, owner = CASE WHEN owner LIKE 'host:%' THEN owner ELSE 'host:legacy' END, updated_at = ? WHERE ${KEY} AND (host_owned IS NOT TRUE OR owner IS NULL OR owner NOT LIKE 'host:%')`,
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, owner = 'host:legacy', updated_at = ? WHERE ${KEY} AND (owner IS NULL OR owner NOT LIKE 'host:%')`,
          [new Date().toISOString(), environmentId, packageName, versionId],
       );
    }
@@ -808,8 +802,8 @@ function mapRow(row: Row): Version {
       contentHash: row.content_hash as string,
       sourceLocation: text(row.source_location),
       manifestPath: text(row.manifest_path),
-      // Read from the owner alone (#2852): `host_owned` is still written,
-      // for the release before, but no longer read. Migration owner_and_run_columns settled
+      // Read from the owner alone (#2852): `host_owned` is retired
+      // (RETIRED_COLUMNS). Migration owner_and_run_columns settled
       // every row a release before 0.27.0 left without an owner, or with a
       // mark its owner did not say. Any code but `standalone` (or none) is a
       // host's, as decodeOwner in service/versions/version_owner reads it.

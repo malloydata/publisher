@@ -44,6 +44,7 @@ const KEY_A = randomBytes(32).toString("hex");
 const KEY_B = randomBytes(32).toString("base64");
 const KEY_C = randomBytes(32).toString("base64url");
 const PASSWORD = "hunter2-very-secret";
+const OTHER_PASSWORD = "swordfish-other-secret";
 const SA_JSON = '{"type":"service_account","private_key":"-----BEGIN"}';
 
 const idOf = (raw: string) => makeKeyring(raw, undefined).current!.id;
@@ -507,6 +508,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
          resealed: 0,
          plaintext: 2,
          unreadable: [],
+         underPrevious: 0,
       });
    });
 
@@ -1226,40 +1228,166 @@ describe("secrets at rest in the store, in this release (step 1: read, never wri
       expect((await resealSecrets(db)).resealed).toBe(0);
    });
 
-   it("rolled back from a release that sealed: reads its values, and the boot writes them back as plaintext", async () => {
-      withKeys(KEY_A);
-      const created = await create();
-      await resealSecrets(db, sealing(KEY_A));
-      // This release reads what the sealing release wrote.
-      expect((await repo.getConnectionById(created.id))!.config).toMatchObject(
-         warehouse(PASSWORD),
-      );
-      expect(
-         (await readSecrets(db, ["connections/" + created.id])).found.size,
-      ).toBe(1);
-      // Its boot opens every sealed value, so the store opens on the release
-      // before this one too.
-      expect((await resealSecrets(db)).resealed).toBe(2);
-      const text = JSON.stringify([
-         await db.all("SELECT config FROM connections"),
-         await db.all("SELECT ciphertext, key_id FROM secrets"),
+   /** Every column that holds a secret, as text. */
+   const storedText = async () =>
+      JSON.stringify([
+         await db.all("SELECT config FROM connections ORDER BY name"),
+         await db.all("SELECT config FROM storage_destinations ORDER BY name"),
+         await db.all(
+            "SELECT ref, ciphertext, key_id FROM secrets ORDER BY ref",
+         ),
       ]);
-      expect(text).not.toContain("$pubsec$");
-      expect(text).toContain(PASSWORD);
+   const passwordOf = async (name: string) =>
+      (
+         (await repo.getConnectionByName(envId, name))!.config as ReturnType<
+            typeof warehouse
+         >
+      ).postgresConnection.password;
+   const addOther = (name: string) =>
+      repo.createConnection({
+         environmentId: envId,
+         name,
+         type: "postgres",
+         config: { ...warehouse(OTHER_PASSWORD), name },
+      });
+   /** A store a release that seals wrote, under `KEY_A`: one of each kind of entry. */
+   const sealedStore = async () => {
+      withKeys(KEY_A);
+      await create();
+      await repo.upsertStorageDestination({
+         environmentId: envId,
+         name: "lake",
+         type: "ducklake",
+         config: { ducklakeConnection: { catalog: { password: PASSWORD } } },
+      });
+      await repo.updateSyncs("env", () => [
+         {
+            name: "s",
+            source: "stripe",
+            package: "p",
+            settings: {},
+            secrets: { api_key: PASSWORD },
+         },
+      ]);
+      await resealSecrets(db, sealing(KEY_A));
+      const text = await storedText();
+      expect(text).not.toContain(PASSWORD);
+      return text;
+   };
+
+   it("leaves what a release that seals wrote sealed, over two starts, and reads it", async () => {
+      const sealed = await sealedStore();
+      for (let i = 0; i < 2; i++) {
+         expect(await resealSecrets(db)).toEqual({
+            resealed: 0,
+            plaintext: 0,
+            unreadable: [],
+            underPrevious: 0,
+         });
+         expect(await storedText()).toBe(sealed);
+         expect(await passwordOf("w")).toBe(PASSWORD);
+      }
+      expect(
+         (await repo.getStorageDestinationByName(envId, "lake"))!.config,
+      ).toMatchObject({
+         ducklakeConnection: { catalog: { password: PASSWORD } },
+      });
+      expect((await repo.getSync(envId, "s"))!.secrets).toEqual({
+         api_key: PASSWORD,
+      });
    });
 
-   it("the boot opens a sealed value under any name and names a damaged one, then settles", async () => {
+   it("leaves each entry of a mixed store as it is, and writes a new one as plaintext", async () => {
+      const sealed = await sealedStore();
+      await addOther("x");
+      const mixed = await storedText();
+      expect(mixed).toContain(OTHER_PASSWORD);
+      expect(mixed).not.toContain(PASSWORD);
+      expect((await resealSecrets(db)).resealed).toBe(0);
+      expect(await storedText()).toBe(mixed);
+      expect(await passwordOf("w")).toBe(PASSWORD);
+      expect(await passwordOf("x")).toBe(OTHER_PASSWORD);
+      // The release that seals takes the store back, whatever this one wrote.
+      const ring = sealing(KEY_A);
+      expect((await resealSecrets(db, ring)).resealed).toBe(2);
+      expect(await storedText()).not.toContain(OTHER_PASSWORD);
+      expect((await resealSecrets(db, ring)).resealed).toBe(0);
+      expect(sealed).not.toContain(OTHER_PASSWORD);
+   });
+
+   it("an edit of a sealed entry writes that entry as plaintext, and keeps a secret it does not send", async () => {
+      await sealedStore();
+      const row = (await repo.getConnectionByName(envId, "w"))!;
+      // As the connection route merges it: the stored secret carried along.
+      const kept = row.config as ReturnType<typeof warehouse>;
+      await repo.updateConnection(row.id, {
+         config: {
+            ...kept,
+            postgresConnection: { ...kept.postgresConnection, host: "new" },
+         },
+      });
+      expect(await passwordOf("w")).toBe(PASSWORD);
+      await repo.updateConnection(row.id, {
+         config: warehouse(OTHER_PASSWORD),
+      });
+      expect(await passwordOf("w")).toBe(OTHER_PASSWORD);
+      expect((await resealSecrets(db)).resealed).toBe(0);
+      const text = await storedText();
+      expect(text).toContain(OTHER_PASSWORD);
+      // The other entries are as sealed as they were.
+      expect(text).not.toContain(PASSWORD);
+   });
+
+   it("changes nothing with no key or a wrong one, and names each entry it cannot open", async () => {
+      const sealed = await sealedStore();
+      for (const key of [undefined, KEY_B]) {
+         withKeys(key);
+         for (let i = 0; i < 2; i++) {
+            const outcome = await resealSecrets(db);
+            expect(outcome.resealed).toBe(0);
+            expect(outcome.unreadable).toHaveLength(5);
+            expect(outcome.unreadable.slice(0, 2)).toEqual([
+               "connections/w (postgresConnection.password)",
+               "storage_destinations/lake (ducklakeConnection.catalog.password)",
+            ]);
+            expect(await storedText()).toBe(sealed);
+         }
+      }
+      withKeys(KEY_A);
+      expect(await passwordOf("w")).toBe(PASSWORD);
+   });
+
+   it("leaves a store sealed under the previous key as it is while a key rotates, and counts what still needs that key", async () => {
+      const sealed = await sealedStore();
+      withKeys(KEY_B, KEY_A);
+      for (let i = 0; i < 2; i++) {
+         expect(await resealSecrets(db)).toEqual({
+            resealed: 0,
+            plaintext: 0,
+            unreadable: [],
+            underPrevious: 5,
+         });
+      }
+      expect(await storedText()).toBe(sealed);
+      expect(await passwordOf("w")).toBe(PASSWORD);
+   });
+
+   it("decrypts every value back to plaintext once the key is set as the previous one alone", async () => {
+      await sealedStore();
+      withKeys(undefined, KEY_A);
+      expect((await resealSecrets(db)).resealed).toBe(5);
+      expect(await storedText()).not.toContain("$pubsec$");
+      expect((await resealSecrets(db)).resealed).toBe(0);
+      withKeys();
+      expect(await passwordOf("w")).toBe(PASSWORD);
+   });
+
+   it("the boot names a damaged value, and reads one sealed under any name", async () => {
       withKeys(KEY_A);
       const a = await create();
-      const b = await repo.createConnection({
-         environmentId: envId,
-         name: "v",
-         type: "postgres",
-         config: warehouse(PASSWORD),
-      });
+      const b = await addOther("v");
       const ring = makeKeyring(KEY_A, undefined);
-      const field = "postgresConnection.userName";
-      const withUser = {
+      const config = {
          ...warehouse(PASSWORD),
          postgresConnection: {
             host: "db.internal",
@@ -1267,24 +1395,34 @@ describe("secrets at rest in the store, in this release (step 1: read, never wri
             userName: seal(JSON.stringify("u"), ring.current!, {
                table: "connections",
                rowId: a.id,
-               field: field.split("."),
+               field: ["postgresConnection", "userName"],
             }),
          },
       };
       await db.run("UPDATE connections SET config = ? WHERE id = ?", [
-         JSON.stringify(withUser),
+         JSON.stringify(config),
          a.id,
       ]);
       await db.run("UPDATE connections SET config = ? WHERE id = ?", [
          JSON.stringify(warehouse("$pubsec$v1$damaged")),
          b.id,
       ]);
-      const first = await resealSecrets(db);
-      expect(first.resealed).toBe(1);
-      expect(first.unreadable).toEqual([
+      const before = await storedText();
+      for (let i = 0; i < 2; i++) {
+         const outcome = await resealSecrets(db);
+         expect(outcome.resealed).toBe(0);
+         expect(outcome.unreadable).toEqual([
+            "connections/v (postgresConnection.password)",
+         ]);
+         expect(await storedText()).toBe(before);
+      }
+      // Turned off, it is decrypted, whatever its name; the damaged one stays.
+      withKeys(undefined, KEY_A);
+      const off = await resealSecrets(db);
+      expect(off.resealed).toBe(1);
+      expect(off.unreadable).toEqual([
          "connections/v (postgresConnection.password)",
       ]);
-      // For the release before, which reads `config`.
       const stored = await db.get<{ config: unknown }>(
          "SELECT config FROM connections WHERE id = ?",
          [a.id],
@@ -1292,9 +1430,6 @@ describe("secrets at rest in the store, in this release (step 1: read, never wri
       expect(storedJson(stored!.config)).toMatchObject({
          postgresConnection: { userName: "u", password: PASSWORD },
       });
-      const second = await resealSecrets(db);
-      expect(second.resealed).toBe(0);
-      expect(second.unreadable).toEqual(first.unreadable);
    });
 
    it("splits a row that has no settings and holds a sealed secret once a key opens it, and opens without it", async () => {
@@ -1308,6 +1443,8 @@ describe("secrets at rest in the store, in this release (step 1: read, never wri
       expect(await db.all("SELECT ref FROM secrets")).toEqual([]);
       withKeys(KEY_A);
       expect(await rebuildMissingSettings(db)).toBe(1);
+      // Encrypted in `config`, so encrypted in the row it is split into.
+      expect(await storedText()).not.toContain(PASSWORD);
       expect((await repo.getConnectionById(created.id))!.config).toMatchObject(
          warehouse(PASSWORD),
       );

@@ -22,10 +22,11 @@
  * A two-step rollout, so each release's store opens on the release before it:
  *
  * 1. Reading ({@link SEAL_ON_WRITE} false): a sealed value is opened whenever
- *    a key that sealed it is configured, but every write, and the boot's
- *    pass over the store, writes plaintext. A release that seals can then be
- *    rolled back to the one before it, which reads what it sealed, and this
- *    release's store opens on the release before it.
+ *    a key that sealed it is configured, and stays sealed until its entry is
+ *    written, which writes plaintext. A release that seals can then be rolled
+ *    back to the one before it, which reads what it sealed. The boot's pass
+ *    over the store opens every value back to plaintext only where sealing is
+ *    turned off: `store.secretsKeyPrevious` set, and no `store.secretsKey`.
  * 2. Sealing ({@link SEAL_ON_WRITE} true), in 0.32.0: writes seal under
  *    `store.secretsKey`, and the boot seals what is not yet under it.
  *
