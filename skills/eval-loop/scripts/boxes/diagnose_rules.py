@@ -22,6 +22,8 @@ from typing import Any, Iterable
 # Measure's: the figure an answer leads with, and what a result holds. Measure is the first box
 # that reads an answer, so the rule lives there and is read here.
 from boxes import score_rules  # Score's: how a route's query is read
+from boxes.speed_rules import (NO_TABLE_ON_SOURCE, NO_TABLE_SERVES, NOT_FOR_THIS_QUERY, NOT_LISTED_BY_ANY,  # noqa: F401
+                               TABLE_MISS_ORDER, miss_code, table_miss)
 from boxes.measure_rules import (KEY_FIGURE_MIN, answer_figures, answer_values, holds_figure,  # noqa: F401
                                  lead_figure)
 
@@ -1304,114 +1306,3 @@ def unstable_half(tries: list[dict[str, Any]], flip_classes: Iterable[str] = ())
 
 
 # ------------------------------------------------------------------ why a query missed a table
-
-# Each reason a table does not answer a query has one code. They are tested
-# in this order (TABLE_MISS_ORDER), and the first that applies is the reason:
-#   ANSWERS_LISTED    (not a miss) a table that answers named queries answers this one
-#   NOT_LISTED        a table that answers named queries does not name this one
-#   NO_PATH_REPORT    the query has no path report, so its source and shape are unknown
-#   OTHER_SOURCE      the table is on another source. Tested before any reason
-#                     about the table's contents, so a query's reason never comes
-#                     from a table on another source.
-#   REFUSED           the router refused this query on this table in a replay under simulation
-#   NOT_MERGEABLE     a measure of the query cannot be added up from a rollup
-#   DISTINCT_NOT_IN_GRAIN  a distinct count whose field is not in the rollup's grain
-#   JOINED_FIELD      a named view returns a joined field under its own path
-#   REFUSED_FIELD     a built rollup of this source refused a field the query uses
-#   GRAIN_TOO_COARSE  the rollup's grain lacks a field the query groups or filters by
-#   MISSING_FIELD     the rollup does not store a measure the query reads
-#   JOIN_NOT_STORED   a stored copy answers, but a source the query joins is not stored too
-#   COLLATION_PROBE   Publisher's collation probe of the source failed and the query compares strings
-#   COLLATION         a replay ran this query live, passing over a table of this kind
-# An option can also make a query fail before any table is tried
-# (extracts.fails: EXTRACT_JOIN_LIVE, EXTRACT_MISSING_COLUMN), and an option
-# none of whose tables serve says so for every query (NO_TABLE_SERVES).
-TABLE_MISS_ORDER = ("NOT_LISTED", "NO_PATH_REPORT", "OTHER_SOURCE", "REFUSED", "NOT_MERGEABLE",
-                    "DISTINCT_NOT_IN_GRAIN", "JOINED_FIELD", "REFUSED_FIELD", "GRAIN_TOO_COARSE",
-                    "MISSING_FIELD", "JOIN_NOT_STORED", "COLLATION_PROBE", "COLLATION")
-# Reasons that say only that a table is not for this query, not why it fell short.
-NOT_FOR_THIS_QUERY = ("NOT_LISTED", "OTHER_SOURCE")
-# When every table of an option was passed over only for one of those.
-NO_TABLE_ON_SOURCE = "NO_TABLE_ON_SOURCE"
-NOT_LISTED_BY_ANY = "NOT_LISTED"
-NO_TABLE_SERVES = "NO_TABLE_SERVES"
-# A stage that reads a view by name (`-> by_species`), not one written in braces.
-NAMED_VIEW = re.compile(r"->\s*[A-Za-z_]\w*")
-
-
-def miss_code(reason: str | None) -> str | None:
-    """The code at the front of a reason (`GRAIN_TOO_COARSE: ...`)."""
-    if not reason:
-        return None
-    return reason.split(":", 1)[0].strip()
-
-
-def table_miss(table: dict[str, Any], row: dict[str, Any], *, stored_kinds: Iterable[str],
-               code_only=lambda s: s, unstored_joins: Iterable[str] = (),
-               probe_gap: str | None = None, replay_refused: dict[str, Any] | None = None) -> str | None:
-    """Why `table` does not answer this query, as `CODE: words`, or None when
-    it does. The reasons and their order are TABLE_MISS_ORDER's.
-
-    `stored_kinds` are the table kinds that hold a whole source (a stored copy,
-    an extract): they answer any query on their source. The rest are the
-    option's: `unstored_joins`, the sources the query reads through a join
-    that the option does not store; `probe_gap`, why Publisher's collation
-    probe of the query's source failed, when it did; `replay_refused`, a
-    replay that ran this query live past a table of this kind
-    ({"run", "why"}). `code_only` strips comments from query text."""
-    if table.get("answers") is not None:
-        # A table that answers named queries (a stored result, or a table a
-        # model change adds) answers those, whatever its grain.
-        return None if row.get("qid") in table["answers"] else "NOT_LISTED: not among the queries it answers"
-    shape = row.get("shape")
-    if not shape:
-        return "NO_PATH_REPORT: no path report for this query, so its source and shape are unknown"
-    if shape.get("sourceName") != table["source"]:
-        return f"OTHER_SOURCE: the table is on {table['source']}, the query reads {shape.get('sourceName')}"
-    if row.get("qid") in (table.get("served_refusals") or []):
-        return "REFUSED: refused on this source under simulated materialization"
-    rollup = table["kind"] == "rollup"
-    if rollup and row.get("unmergeable"):
-        return "NOT_MERGEABLE: " + "; ".join(row["unmergeable"])
-    lacking = sorted(set(row.get("needs_grain") or []) - set(table.get("grain") or []))
-    if rollup and lacking:
-        return f"DISTINCT_NOT_IN_GRAIN: a distinct count needs {', '.join(lacking)} in the grain"
-    grouped_filtered = set(shape.get("groupedBy") or []) | set(shape.get("filteredBy") or [])
-    if table["kind"] not in tuple(stored_kinds):
-        # A joined field returned under its own path must carry the notes live's
-        # column does. Publisher gives a rollup's stored path columns those
-        # notes before any query compiles, so a `group_by: species.x` written in
-        # the query is served bare (verified on 0.23.0). It declines only a view
-        # the rollup compiled before then, read by name, that returns an
-        # annotated path. Which paths are annotated is not read here.
-        text = row.get("query") or ""
-        bare = sorted(f for f in shape.get("groupedBy") or [] if "." in f
-                      and not re.search(r"\w\s+is\s+" + re.escape(f) + r"\b", text))
-        if bare and NAMED_VIEW.search(code_only(text)):
-            return (f"JOINED_FIELD: the query reads a named view that returns {', '.join(bare)} under its "
-                    f"own path, which the router answers live when that joined field is annotated "
-                    f"(`group_by: {bare[0]}` written in the query is served)")
-        refused = sorted(grouped_filtered & set((table.get("refused_fields") or {}).get(table["source"], [])))
-        if refused:
-            return f"REFUSED_FIELD: the router refused {', '.join(refused)} on a built rollup"
-        missing = sorted(grouped_filtered - set(table["grain"]))
-        if missing:
-            return f"GRAIN_TOO_COARSE: the grain lacks {', '.join(missing)}"
-        # A joined field a filtered measure reads is listed among the
-        # measures, but classify_rows moved it to needs_grain: the grain
-        # holds it (checked above), so it is no stored measure.
-        absent = sorted(set(shape.get("measures") or []) - set(table["measures"])
-                        - set(row.get("needs_grain") or []))
-        if absent:
-            return f"MISSING_FIELD: the table does not store {', '.join(absent)}"
-    apart = sorted(unstored_joins) if table["kind"] == "materialized" else []
-    if apart:
-        return (f"JOIN_NOT_STORED: the query reads {', '.join(apart)} through a join, and this option "
-                f"does not store {'it' if len(apart) == 1 else 'them'}")
-    if probe_gap and row.get("compares"):
-        return (f"COLLATION_PROBE: Publisher's collation probe of {table['source']} did not judge its "
-                f"strings ({probe_gap}), so a query comparing {', '.join(row['compares'][:3])} answers live")
-    if replay_refused:
-        return (f"COLLATION: replay {replay_refused['run']} ran it live, not from a {table['kind']} "
-                f"table: {replay_refused['why']}")
-    return None

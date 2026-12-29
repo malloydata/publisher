@@ -146,7 +146,7 @@ domain's target under the `targets` objective: its slowest 5% of runs, each
 report tile and each report's load must be under it.
 
 **Why a query missed a table** is Diagnose's rule (`table_miss` in
-`scripts/boxes/diagnose_rules.py`; the first reason that applies is reported):
+`scripts/boxes/speed_rules.py`; the first reason that applies is reported):
 `NOT_LISTED`, `NO_PATH_REPORT`, `OTHER_SOURCE`, `REFUSED`, `NOT_MERGEABLE`,
 `DISTINCT_NOT_IN_GRAIN`, `JOINED_FIELD`, `REFUSED_FIELD`, `GRAIN_TOO_COARSE`,
 `MISSING_FIELD`, `JOIN_NOT_STORED`, `COLLATION_PROBE`, `COLLATION`. Before any
@@ -204,8 +204,8 @@ is never chosen.
   query is **faster** only past its noise whatever answered it: a gain is a
   claim about the change, and a query that moves that far with nothing
   changed has not shown one. A query at 0 ms before is slower once it passes
-  the floor and its noise. The rules are `decide_rules.speed` and
-  `decide_rules.query_move`.
+  the floor and its noise. The rules are `speed_rules.speed` and
+  `speed_rules.query_move`.
 - **A query the change cannot have touched** was answered live before and
   with the change, and compiled to the same SQL on both sides. It is never
   faster or slower, and it is in no number the rule reads (the typical

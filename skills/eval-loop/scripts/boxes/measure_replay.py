@@ -22,11 +22,14 @@ import re
 import statistics
 import time
 import urllib.parse
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
-from boxes import measure_rules, values
+from boxes import measure_rules
 
-import ledger  # noqa: E402
+if TYPE_CHECKING:
+    from boxes import values   # built only by measurement_of
+
+import config  # noqa: E402
 import publisher_client  # noqa: E402
 import record_text  # noqa: E402
 
@@ -34,10 +37,10 @@ INSTRUMENT = "replay"
 from boxes.measure_rules import ROWS_KEPT, QUERY_TIMEOUT_S, repeats as configured_repeats  # noqa: E402
 
 # Significant digits a float keeps in `rows_sha`: Score's rule
-# (score_rules.ROWS_SHA_DIGITS). Recorded on each replay row
+# (speed_rules.ROWS_SHA_DIGITS). Recorded on each replay row
 # (`rows_sha_digits`): a hash made at another precision is not compared with
 # this one.
-from boxes.score_rules import ROWS_SHA_DIGITS  # noqa: E402
+from boxes.speed_rules import ROWS_SHA_DIGITS  # noqa: E402
 
 
 # ------------------------------------------------------------------ one query sent, and its SQL
@@ -609,6 +612,7 @@ def measurement_of(items: list[dict[str, Any]], rows: list[dict[str, Any]], sour
     the replay row whole (`event`), with `source_rows`: how many rows the
     query's source held when this replay read it (query_replay.source_rows).
     `finished` is False when any query errored."""
+    from boxes import values
     out = []
     for it, row in zip(items, rows):
         row = {**row, "source_rows": source_rows.get(row.get("source")) if row.get("source") else None}
@@ -757,7 +761,7 @@ def measure_run(run_dir: Any, w: values.Workload, subject: values.Subject) -> va
     asked = {it["qid"]: it for it in w.items}
     items, rows = [], []
     got = run_dir / "results.jsonl"
-    for r in ledger.read_jsonl(got) if got.is_file() else []:
+    for r in config.read_jsonl(got) if got.is_file() else []:
         f = run_dir / "rows" / f"{r.get('qid')}.json"
         if "rows" not in r and f.is_file():
             try:
@@ -802,6 +806,7 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
     so a later Score can tell a changed answer from data that moved. An item
     that carries rows is refused: rows are what Measure records, never what
     it is given."""
+    import ledger  # noqa: E402
     import query_replay  # noqa: E402  (imports this module; read here, at call time)
     given = [it.get("qid") for it in items if "rows" in it or "rows_sha" in it]
     if given:

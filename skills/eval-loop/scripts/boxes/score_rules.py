@@ -34,6 +34,7 @@ from typing import Any, Iterable
 
 from boxes import collect_rules  # Collect's: the groups whose goldens are held out
 from boxes import golden_rules  # Golden's: whether a golden can be scored, the one number comparison
+from boxes.speed_rules import ROWS_SHA_DIGITS  # noqa: F401
 from boxes import measure_rules  # Measure's: the figure an answer leads with, and what a result holds
 
 # ------------------------------------------------------------ the verdicts
@@ -1536,11 +1537,6 @@ def miss_cause(coverage: str | None, missing_kinds: Iterable[str], asked_kinds: 
 
 
 # ------------------------------------------------------------ latency: same rows
-# A float is rounded to this many significant digits before a replay's rows
-# are hashed, so summation-order noise past it does not change the hash.
-# Earned: measured on real replays, a difference past 12 digits was always
-# summation order.
-ROWS_SHA_DIGITS = 12
 # Two rows whose hashes differ are still the same answer when every float
 # agrees to this relative tolerance. Earned on the same replays: a difference
 # between 9 and 12 digits was summation order too.

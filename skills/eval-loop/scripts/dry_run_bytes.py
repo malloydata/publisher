@@ -36,7 +36,6 @@ from typing import Any, Callable
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
-import publisher_rest  # noqa: E402
 
 DRY_RUN = "dry_run"
 REPORTED = "reported"
@@ -49,6 +48,7 @@ def bigquery_access(base: str, environment: str, package: str,
     connections the server lists for the environment, then the package.
     Through a proxy, `project` (--bq-project) says this machine can reach
     BigQuery itself, so the dry run goes to it directly with `bq`."""
+    import publisher_rest   # only a dry run asks the server this way
     if not shutil.which("bq"):
         return None, "the bq command is not installed, so no dry run can be sent to BigQuery"
     conns: list[dict[str, Any]] = []
@@ -85,6 +85,7 @@ def compile_sql(base: str, environment: str, package: str, model: str, malloy: s
                 givens: dict[str, Any] | None = None) -> tuple[str | None, str | None]:
     """(the SQL Publisher would run for `malloy`, None), or (None, why not).
     Compiles only; nothing runs."""
+    import publisher_rest
     url = (f"{base.rstrip('/')}/api/v0/environments/{urllib.parse.quote(environment)}"
            f"/packages/{urllib.parse.quote(package)}/models/{urllib.parse.quote(model, safe='')}/compile")
     body: dict[str, Any] = {"source": malloy, "includeSql": True}

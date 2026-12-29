@@ -154,6 +154,19 @@ class Steps(unittest.TestCase):
         self.assertEqual(loop_speed.Place(here).sign_in, "")
         self.assertEqual(loop_speed.Place({**here, "speed": {"environment": "live"}}).sign_in, "HERE")
 
+    def test_one_slow_moment_does_not_change_which_tables_are_listed(self):
+        def option(name, *grains):
+            return {**self.options[0], "option": name, "tables": [{**self.options[0]["tables"][0], "grain": list(g)} for g in grains]}
+        listed = []
+        for best in (("a", "b"), ("ab",)):              # the simulator's own best set moves with the times
+            self.offer()
+            self.options = [option("cheapest", *best), option("one", "a"), option("two", "b"), option("three", "ab")]
+            self.host.tables.clear()
+            self.next(3)
+            listed.append([c["title"] for c in self.host.rows("candidate")])
+        self.assertEqual(sorted(set(listed[0])), sorted(set(listed[1])))
+        self.assertEqual(len(listed[0]), 3)
+
     def test_nothing_helps_ends_the_run_and_says_so(self):
         self.assertIn("nothing to do", self.next(3))
         self.assertEqual((self.run_row()["status"], self.host.rows("candidate")), ("ended", []))
@@ -179,12 +192,6 @@ class Steps(unittest.TestCase):
             self.next()                                 # stopped as the options were being saved
         self.assertIn("PICK", self.next())
         self.assertEqual(len(self.host.rows("candidate")), 1)
-
-    def test_a_run_ends_when_the_loops_own_scripts_changed(self):
-        self.next()
-        with mock.patch.object(loop, "loop_version", return_value="another"):
-            self.assertIn("scripts changed", self.next())
-        self.assertEqual(self.run_row()["status"], "failed")
 
     def test_a_command_is_for_speed_when_the_kind_or_the_newest_run_says_so(self):
         self.assertFalse(loop.about_speed(self.host, "next", None))

@@ -35,6 +35,8 @@ import time
 import urllib.parse
 from typing import Any, Callable, Iterable
 
+from config import read_jsonl  # noqa: F401
+
 # --- field specs -------------------------------------------------------------
 #
 # required: the key must be PRESENT (None is a legal value where the schema
@@ -527,10 +529,6 @@ def run_config(**fields: Any) -> dict[str, Any]:
 
 
 # --- io -----------------------------------------------------------------------
-
-def read_jsonl(p: pathlib.Path) -> list[dict[str, Any]]:
-    return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
-
 
 # --- the sealed held-out goldens -------------------------------------------------
 #

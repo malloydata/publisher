@@ -150,8 +150,7 @@ import extracts  # noqa: E402
 import lookups  # noqa: E402
 import shared_keys  # noqa: E402
 import rules  # noqa: E402
-import ledger  # noqa: E402
-from boxes import decide_rules, diagnose_rules  # noqa: E402
+from boxes import speed_rules  # noqa: E402
 
 OBJECTIVES = ("targets", "latency", "weighted_ms", "p95_ms")
 MAX_GRAIN = 6
@@ -198,7 +197,7 @@ def read_replay(run: pathlib.Path) -> list[dict[str, Any]]:
     if not path.is_file():
         raise SystemExit(f"{run} has no results.jsonl: --from must name a query replay. "
                          f"Fix: eval.py query-replay --set <set-dir> --label perf-01")
-    usable, unknown, timed = timed_rows(ledger.read_jsonl(path))
+    usable, unknown, timed = timed_rows(config.read_jsonl(path))
     if unknown:
         print(f"  ! {len(unknown)} of {timed} queries in {run.name} do not say what answered "
               f"them ({', '.join(unknown[:5])}); left out. Fix: replay on a server that reports "
@@ -230,7 +229,7 @@ def replays_newest_first(runs: pathlib.Path, package: str | None = None) -> list
             continue
         if package and m.get("package") not in (None, package):
             continue
-        rows = ledger.read_jsonl(res)
+        rows = config.read_jsonl(res)
         if simulated_replay(rows, m):
             continue
         if any(rules.kind(r) not in (rules.LIVE, None) for r in rows):
@@ -248,7 +247,7 @@ def sim_label(from_run: str, candidate: bool = False, label: str = "", hand: boo
     of its own too: the ending is how record.py and the app know that its
     options are not the run's to choose from."""
     out = label or f"sim-{pathlib.Path(str(from_run).rstrip('/')).name}" + ("-candidate" if candidate else "")
-    return out + decide_rules.HAND_TABLES if hand and not decide_rules.hand_written(out) else out
+    return out + speed_rules.HAND_TABLES if hand and not speed_rules.hand_written(out) else out
 
 
 CONNECTION_READ = re.compile(r"\b([A-Za-z_]\w*)\.(?:table|sql)\s*\(")
@@ -1312,12 +1311,12 @@ def dims(shape: dict[str, Any] | None) -> set[str]:
 
 def covers(table: dict[str, Any], row: dict[str, Any], **option: Any) -> tuple[bool, str | None]:
     """Would `table` answer this query? (yes, why not, as `CODE: words`).
-    Diagnose's rule (diagnose_rules.table_miss), asked here: the router's
+    Diagnose's rule (speed_rules.table_miss), asked here: the router's
     rule for a rollup (same source, grain holds every grouped and filtered
     field, every measure stored and mergeable) and for a stored copy (any
     query on its source). `option` carries what only the option knows
     (unstored_joins, probe_gap, replay_refused)."""
-    why = diagnose_rules.table_miss(table, row, stored_kinds=costmodel.STORED_KINDS,
+    why = speed_rules.table_miss(table, row, stored_kinds=costmodel.STORED_KINDS,
                                     code_only=rules.code_only, **option)
     return why is None, why
 
@@ -1464,7 +1463,8 @@ def prune_lattice(tables: list[dict[str, Any]],
     its grain answers; one whose grain holds another candidate's and covers
     the same queries is dropped (it is dominated: larger, no more useful).
     Then at most LATTICE_CAP are kept, most weighted live time covered
-    first, then fewest grain fields. Returns (kept, cut by the cap)."""
+    first, then fewest grain fields. A row's own `rank` stands in for its
+    time when the caller gives one. Returns (kept, cut by the cap)."""
     same: dict[tuple[str, ...], list[frozenset[str]]] = {}  # the grains of the candidates covering each set
     for t in tables:
         t["covers"] = sorted(str(r["qid"]) for r in rs if covers(t, r)[0])
@@ -1473,7 +1473,7 @@ def prune_lattice(tables: list[dict[str, Any]],
     # compared within its group, not with every other candidate (40 queries
     # made about 114 million pairs).
     kept = [t for t in tables if not any(g < frozenset(t["grain"]) for g in same[tuple(t["covers"])])]
-    weight = {str(r["qid"]): (r.get("median_ms") or 0) * (r.get("count") or 1) for r in rs}
+    weight = {str(r["qid"]): r["rank"] if "rank" in r else (r.get("median_ms") or 0) * (r.get("count") or 1) for r in rs}
     kept.sort(key=lambda t: (-sum(weight.get(q, 0) for q in t["covers"]), len(t["grain"]), t["grain"]))
     return kept[:LATTICE_CAP], kept[LATTICE_CAP:]
 
@@ -2319,24 +2319,24 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             no = next((x for x in evidence.get("refused") or [] if table_kind(x["kind"]) == t["kind"]), None)
             ok, w = covers(t, r, unstored_joins=joined_sources(r, obj) - stored, probe_gap=gap,
                            replay_refused=no)
-            if diagnose_rules.miss_code(w) == "COLLATION_PROBE":
+            if speed_rules.miss_code(w) == "COLLATION_PROBE":
                 probed_out = True
             if ok:
                 hit = t
                 break
             # A stored result answers only its own queries: say why the
             # other tables pass this one over instead.
-            why = why or (w if diagnose_rules.miss_code(w) not in diagnose_rules.NOT_FOR_THIS_QUERY else None)
+            why = why or (w if speed_rules.miss_code(w) not in speed_rules.NOT_FOR_THIS_QUERY else None)
         if not (fail or hit or why) and routed:
             # Every table passed it over only for being on another source or
             # for not naming it, so say that for the option. An option with
             # no tables (the baseline) has nothing to say and stays empty.
-            why = (f"{diagnose_rules.NO_TABLE_ON_SOURCE}: no table in this option reads {src}"
+            why = (f"{speed_rules.NO_TABLE_ON_SOURCE}: no table in this option reads {src}"
                    if src and all(t.get("source") != src for t in routed)
-                   else f"{diagnose_rules.NOT_LISTED_BY_ANY}: not among the queries its tables answer")
+                   else f"{speed_rules.NOT_LISTED_BY_ANY}: not among the queries its tables answer")
         why = fail or why
         if not serving and tables:
-            why = f"{diagnose_rules.NO_TABLE_SERVES}: " + "; ".join(
+            why = f"{speed_rules.NO_TABLE_SERVES}: " + "; ".join(
                 f"{t.get('name')}: {t.get('verdict_message') or t.get('verdict')}" for t in tables)
         already = rules.kind(r) not in (rules.LIVE, None)
         ms = r["median_ms"]
@@ -3514,7 +3514,7 @@ def builds_reused(built: list[dict[str, Any]], meta: dict[str, Any] | None) -> b
 def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
           builds: list[dict[str, Any]] | None = None, option: str | None = None,
           replay: str | None = None, meta: dict[str, Any] | None = None,
-          min_delta_ms: float = decide_rules.MIN_DELTA_MS) -> dict[str, Any]:
+          min_delta_ms: float = speed_rules.MIN_DELTA_MS) -> dict[str, Any]:
     """Each guess of the simulation's first non-baseline option against a
     replay of the built candidate: which table answered each query and in how
     long, and what each table took to build (`builds`, the replay's
@@ -4112,10 +4112,10 @@ def full_report(sim: dict[str, Any]) -> str:
                 f"{table_name(t)}" + (f" ({t['rows']:,.0f} rows)" if t.get("rows") is not None else "")
                 for t in best["tables"])]
         elif any(x.get("tables") for x in sim["options"]):
-            helps = decide_rules.option_help(sim["options"])
+            helps = speed_rules.option_help(sim["options"])
             over = next((x["why_not"] for x in sim["options"] if is_option(x, "baseline") and x.get("why_not")), None)
             lines += ["", ("the simulation picked no fastest set of tables, but it scored some that may help ("
-                           + decide_rules.option_help_words({**helps, "unknown": []})
+                           + speed_rules.option_help_words({**helps, "unknown": []})
                            + "). It picks a table only when the table earns its place (min_table_saved_ms_per_day, "
                              "min_table_gain), has a forecast, and changes no model (allow_model_changes)."
                            if helps["faster"] else
@@ -4968,7 +4968,7 @@ def main(argv: list[str] | None = None) -> int:
                              f"replay it with simulation off, then --against that replay")
         got = check(sim, against_rows,
                     (meta.get("materialization") or {}).get("builds"), a.option, a.against, meta,
-                    min_delta_ms=decide_rules.min_delta_of(cfg))
+                    min_delta_ms=speed_rules.min_delta_of(cfg))
         got["against"] = a.against
         import reconcile_jobs   # only this check reads the warehouse's own job log
         if a.reconcile_jobs:
@@ -4986,7 +4986,7 @@ def main(argv: list[str] | None = None) -> int:
             ended = datetime.datetime.fromtimestamp(results.stat().st_mtime, datetime.timezone.utc).isoformat()
             got["jobs_reconcile"] = reconcile_jobs.run(
                 cfg.model_publisher(), cfg.get("model", "environment"), cfg.get("model", "package"),
-                ledger.read_jsonl(results), a.bq_region, a.bq_project, meta.get("started"),
+                config.read_jsonl(results), a.bq_region, a.bq_project, meta.get("started"),
                 counts=summary.get("source_rows_calls"), ended=ended)
         out = sims / a.check / f"check-{a.against}.json"
         out.write_text(json.dumps(got, indent=1))
@@ -5141,7 +5141,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  ! {name}: another candidate of the same kind on the same source, so its "
                   f"coverage stays the grain rule's (predicted)", file=sys.stderr)
         # read_replay leaves errors out; a refusal is an error, so read them all.
-        refused = served_refusals(tables, ledger.read_jsonl(runs / a.served / "results.jsonl"))
+        refused = served_refusals(tables, config.read_jsonl(runs / a.served / "results.jsonl"))
         for x in refused:
             why = " ".join(w for w in (x["reason"], x["reason_class"]) if w) or "see the replay"
             print(f"  ! REFUSED under simulation: {x['qid']} (HTTP {x['status']} {why}"
@@ -5253,7 +5253,7 @@ def main(argv: list[str] | None = None) -> int:
            # What the log the workload came from says beside the replay (cost_report.log_lines).
            "log_cost": cost_report.log_lines(rows),
            # What the replay it reads cost to run (cost_report.not_counted).
-           "replay_bytes": cost_report.replay_bytes(ledger.read_jsonl(runs / a.from_run / "results.jsonl")),
+           "replay_bytes": cost_report.replay_bytes(config.read_jsonl(runs / a.from_run / "results.jsonl")),
            # When no option that builds a table meets every limit: the nearest one's name (cost_report.closest).
            "closest_to_limits": (cost_report.closest(opts, obj) or {}).get("option"),
            # The fastest search's Pareto front: the sets it scored that no

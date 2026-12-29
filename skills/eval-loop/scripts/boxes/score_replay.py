@@ -79,6 +79,7 @@ from typing import Any
 
 from boxes import compare_rules, measure_replay, measure_rules, values
 from boxes.measure_replay import rows_sha
+from boxes.speed_rules import answered_from  # noqa: F401
 
 import ledger  # noqa: E402
 
@@ -135,7 +136,6 @@ def same_sha(a: dict[str, Any], b: dict[str, Any]) -> bool | None:
     return None
 
 
-
 def answer(a: dict[str, Any], b: dict[str, Any], moved: dict[str, list[int]],
            touched: set[str] | None = None, rewritten: set[str] | None = None) -> tuple[str, bool]:
     """How query row `b`'s answer stands against `a`'s (the kinds above), and
@@ -184,17 +184,6 @@ def sql_same(a: dict[str, Any], b: dict[str, Any]) -> bool | None:
     replay from before rows kept it, or the compile route gave no SQL."""
     x, y = a.get("sql_sha"), b.get("sql_sha")
     return None if not x or not y else x == y
-
-
-def answered_from(row: dict[str, Any]) -> str | None:
-    """What answered one replay row: "table" when the server says a stored
-    table did (its path, or servedFrom storage, extract or database), "live"
-    when it says the query ran live, None when it said neither."""
-    kind = (row.get("served_by") or {}).get("kind")
-    froms = [f for f in row.get("served_from") or [] if f not in (None, "none")]
-    if kind not in (None, "live") or any(f in ("storage", "extract", "database") for f in froms):
-        return "table"
-    return "live" if (kind is not None or froms) else None
 
 
 def timed(r: dict[str, Any]) -> bool:

@@ -8,7 +8,8 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import reconcile_jobs as rj  # noqa: E402
+import reconcile_jobs as rj  # noqa: E402  (puts eval-answer/scripts on the path)
+import publisher_rest  # noqa: E402
 
 ROWS = [{"qid": "a", "correlation_ids": ["c1", "c2"], "cost_bytes_calls": [100, 100]},
         {"qid": "b", "correlation_ids": ["c3"], "cost_bytes_calls": [None]},
@@ -353,7 +354,7 @@ class Run(unittest.TestCase):
         drb = rj.dry_run_bytes
         proxy = [{"name": "bq", "type": "publisher"}]
         with unittest.mock.patch.object(drb.shutil, "which", return_value="/usr/bin/bq"), \
-                unittest.mock.patch.object(drb.publisher_rest, "get_json", return_value=proxy):
+                unittest.mock.patch.object(publisher_rest, "get_json", return_value=proxy):
             skipped = rj.run("http://x", "e", "p", ROWS, "us", runner=bq(json.dumps(JOBS)))
             run = bq(json.dumps(JOBS))
             got = rj.run("http://x", "e", "p", ROWS, "us", project="mine-1", runner=run)

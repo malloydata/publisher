@@ -46,17 +46,13 @@ from typing import Any, Iterable
 
 import config  # eval-answer/scripts, on the path through boxes/__init__.py
 from boxes import compare_rules, measure_rules
+from boxes.speed_rules import (HAND_TABLES, LATENCY_BAND, MIN_DELTA_MS, MOVES, band_of, hand_written,  # noqa: F401
+                               has_tables, min_delta_of, noise_allowance, option_help, option_help_words,
+                               query_move, speed, spread)
 
 OUTCOMES = ("kept", "dropped", "undecided")
 
 # ------------------------------------------------------------------ numbers
-# The latency band: a query moved only when its time changed by more than
-# this share. The default lives in the set's config (eval.toml [performance]
-# latency_band) and is read from there.
-LATENCY_BAND: float = config.BUILTIN[("performance", "latency_band")]
-# The latency floor: and by more than this many ms ([performance]
-# min_delta_ms). Below it a fast query's timed runs differ by noise alone.
-MIN_DELTA_MS: float = config.BUILTIN[("performance", "min_delta_ms")]
 
 # The latency keep rule's version, stored with each latency decision (the
 # replay rule's `version`, boxes/decide.py replay_rule). 2: a live query whose
@@ -111,19 +107,6 @@ def rerun_plan(want: dict[str, int]) -> list[list[str]]:
             for i in range(1, min(max(want.values(), default=0), RERUNS) + 1)]
 
 
-def band_of(cfg: Any = None) -> float:
-    """The latency band a set uses: its eval.toml [performance] latency_band,
-    else LATENCY_BAND."""
-    value = cfg.get("performance", "latency_band") if cfg is not None else None
-    return float(LATENCY_BAND if value is None else value)
-
-
-def min_delta_of(cfg: Any = None) -> float:
-    """The latency floor a set uses: [performance] min_delta_ms, else MIN_DELTA_MS."""
-    value = cfg.get("performance", "min_delta_ms") if cfg is not None else None
-    return float(MIN_DELTA_MS if value is None else value)
-
-
 def bounds_of(meta: dict[str, Any] | None, cfg: Any = None) -> tuple[float, float]:
     """The band and floor a replay is decided by: the ones it compared times
     by (its run.json `latencyBand` and `minDeltaMs`), else the set's
@@ -131,35 +114,6 @@ def bounds_of(meta: dict[str, Any] | None, cfg: Any = None) -> tuple[float, floa
     band, floor = (meta or {}).get("latencyBand"), (meta or {}).get("minDeltaMs")
     return (float(band) if band is not None else band_of(cfg),
             float(floor) if floor is not None else min_delta_of(cfg))
-
-
-# How a query's typical time moved (speed).
-MOVES = ("faster", "slower", "within")
-
-
-def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
-          min_delta_ms: float = MIN_DELTA_MS, noise_ms: float = 0.0) -> str:
-    """`faster`, `slower` or `within`: a query's typical time moved by more
-    than `band` of the old time AND more than `min_delta_ms` AND more than
-    `noise_ms`, the query's measured noise (query_noise, noise_allowance). An old time of 0 has no share to move by, so the
-    floor and the noise decide alone."""
-    delta = after_ms - before_ms
-    if abs(delta) <= max(min_delta_ms, noise_ms or 0.0) or (
-            before_ms and abs(after_ms / before_ms - 1) <= band):
-        return "within"
-    return "faster" if delta < 0 else "slower"
-
-
-def spread(times: Iterable[float | None]) -> float | None:
-    """The range of a query's times (largest minus smallest), the statistic
-    every part of its noise uses; None with fewer than two times. A range,
-    not a robust statistic: a replay times each query two or three times and
-    a run replays the unchanged model two or three times, and a median
-    absolute deviation or a quartile of three values is not more stable than
-    their range. The noise is meant as the largest move seen with nothing
-    changed, which is what a range is."""
-    xs = [float(x) for x in times if x is not None]
-    return max(xs) - min(xs) if len(xs) > 1 else None
 
 
 # Timed calls of one query that range over more than this share of its typical time are too noisy to rank by.
@@ -183,39 +137,6 @@ def query_noise(across: float | None, base_calls: float | None, confirm_calls: f
     alone. A part with nothing measured (one timed call, or one replay) is
     None and adds nothing; with nothing measured at all the noise is 0."""
     return max((float(x) for x in (across, base_calls, confirm_calls) if x is not None), default=0.0)
-
-
-def noise_allowance(noise_ms: float | None, answered: str | None) -> float:
-    """The measured noise a query's move must pass (speed's `noise_ms`): its
-    query_noise (compare.noise), for a query answered live. A query a stored table answered, or one the
-    server did not say, gets none: that noise was measured on the live path
-    and says nothing of the table's, so the guard against a table making an
-    answered query slower reads the band and the floor alone."""
-    return float(noise_ms or 0.0) if answered == "live" else 0.0
-
-
-def query_move(before_ms: float, after_ms: float, band: float, min_delta_ms: float,
-               noise_ms: float | None, answered: str | None) -> tuple[str, float]:
-    """A timed query's move as the keep rule counts it (MOVES), and the noise
-    it was held to.
-
-      slower  beyond the band, the floor and, when it was answered live, its
-              measured noise (`noise_allowance`: a stored table gets no
-              allowance for being slower).
-      faster  beyond the band, the floor and its measured noise, whatever
-              answered it. A gain is a claim about the change, and a query
-              whose time moves that far with nothing changed has not shown
-              one.
-      within  otherwise.
-
-    The one place a replay's query is called faster or slower: the keep
-    rule's lists and the word each item stores both ask this."""
-    allow = noise_allowance(noise_ms, answered)
-    way = speed(before_ms, after_ms, band, min_delta_ms, allow)
-    if way != "faster":
-        return way, allow
-    full = float(noise_ms or 0.0)
-    return speed(before_ms, after_ms, band, min_delta_ms, full), full
 
 
 def measured_gain(cmp_: dict[str, Any], aimed: Iterable[str] = ()) -> list[str]:
@@ -277,7 +198,6 @@ def control_words(moves: dict[str, float]) -> str | None:
     n, top = len(moves), max(abs(float(x)) for x in moves.values())
     return (f"{n} {'query' if n == 1 else 'queries'} the change cannot have touched moved by up to "
             f"{top:,.0f} ms: the machine's noise")
-
 
 
 # Why a confirm left a query out of the time comparison: neither faster,
@@ -1337,46 +1257,3 @@ def tries_side_by_side(runs: Iterable[dict[str, Any]]) -> dict[str, Any]:
             "base_right_every": base and base["every"], "base_right_some": base and base["some"],
             "cand_right_every": cand and cand["every"], "cand_right_some": cand and cand["some"],
             "baseline_tokens_per_answer": per_answer("baseline"), "candidate_tokens_per_answer": per_answer("candidate")}
-
-
-# ---------------------------------------------------------------- which options help
-
-# How the name of a simulation of tables an agent wrote by hand ends (`simulate --tables`, simulate.sim_label). Its
-# options are not the run's to choose from. templates/history-package/latency.malloy reads the same ending (hand_written).
-HAND_TABLES = "-hand-tables"
-
-
-def hand_written(simulation: str | None) -> bool:
-    """Whether a simulation scored tables an agent wrote by hand, by its name."""
-    return str(simulation or "").endswith(HAND_TABLES)
-
-
-def option_help(options: Iterable[dict[str, Any]]) -> dict[str, list[str]]:
-    """Which of these options help, by name: `faster`, the ones within every limit whose tables are forecast to make a
-    query faster by more than the noise band; `unknown`, the ones within every limit whose tables answer a query and
-    have no forecast that says so. `options` are simulate.py's or the stored rows. Read before any sentence says that
-    no table helps: an option can help and not be the simulation's pick."""
-    out: dict[str, list[str]] = {"faster": [], "unknown": []}
-    for o in options:
-        if not has_tables(o) or str(o.get("feasible")).lower() in ("false", "no") or str(o.get("covered")) in ("0", "0.0"):
-            continue
-        n = o.get("faster_queries")
-        if n in (None, ""):
-            out["unknown"].append(str(o["option"]))
-        elif float(n) > 0:
-            out["faster"].append(str(o["option"]))
-    return out
-
-
-def has_tables(option: dict[str, Any] | None) -> bool:
-    """Whether an option builds any table: false for the model as it is, and for a search that picked none."""
-    return bool(option) and (option.get("kind") or "none") != "none"
-
-
-def option_help_words(found: dict[str, list[str]]) -> str:
-    """option_help in words, the first few options named. Empty when none helps."""
-    def named(xs: list[str]) -> str:
-        return ", ".join(xs[:3]) + (f" and {len(xs) - 3} more" if len(xs) > 3 else "")
-    return "; ".join(filter(None, (
-        found["faster"] and f"forecast to make a query faster within the limits: {named(found['faster'])}",
-        found["unknown"] and f"answers a query, how fast is not known: {named(found['unknown'])}")))

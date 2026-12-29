@@ -75,8 +75,9 @@ three times each, and works out what a stored table would save. **Nothing is bui
 would do is a prediction until it is published.
 
 1. **Pick.** `next` lists a few tables: the queries each would answer, the time now and predicted, its size, what a
-   build reads, and how often it is built. A person picks one, or none. The choice is never yours. Show them the
-   list, and submit what they said.
+   build reads, and how often it is built. The same queries give the same list. A table that is not predicted to help
+   is listed too, and says so. A person picks one, or none. The choice is never yours. Show them the list, and submit
+   what they said.
 2. **Draft.** Write the picked table into the model, and nothing else: `#(materialize)` on a source or view, or
    `#(rollup) grain=[...]` on a measure, with the grain and the measures the list names. The malloy-materialization
    skill has the syntax. Save, and submit one line on what you wrote. `submit` checks that it compiles and that the

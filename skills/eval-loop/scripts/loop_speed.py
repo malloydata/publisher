@@ -35,6 +35,7 @@ import datetime
 import hashlib
 import io
 import json
+import math
 import pathlib
 import secrets
 import statistics
@@ -50,15 +51,15 @@ import loop
 import publisher_client
 import simulate
 import workload_from_logs
-from boxes import decide_rules, measure_replay, score_replay
+from boxes import measure_replay, speed_rules
 from loop import Row, Rows, Stop, listed, now
 
 REPEATS = 3
 TOP = 20            # queries timed, unless loop.toml says another number
-OPTIONS = 5         # tables shown to the person
+OPTIONS = 12        # tables shown to the person. The simulator keeps as many for one source
 STEP_S = 420        # a call of `next` starts no query after this long: a host may end a command at ten minutes
 QUERY_S = 600       # a query that takes longer failed
-SPEC = ("kind", "source", "grain", "measures", "filters")     # what a candidate keeps of each of its tables
+SPEC = ("kind", "source", "grain", "measures", "filters")     # what a candidate keeps of its table
 KINDS = ("improve_latency", "measure_latency")
 
 
@@ -110,9 +111,9 @@ def query_result(before: Rows, after: Rows) -> dict[str, Any]:
            "broke": new is None and old is not None, "move": "not_measured"}
     if old is None or new is None:
         return out
-    noise = max(decide_rules.spread([r["ms"] for r in side if not r["error"]]) or 0 for side in (before, after))
-    way, _ = decide_rules.query_move(old, new, decide_rules.LATENCY_BAND, decide_rules.MIN_DELTA_MS, noise, "table" if table else "live")
-    quiet = decide_rules.speed(old, new)     # what it would be if its times did not spread
+    noise = max(speed_rules.spread([r["ms"] for r in side if not r["error"]]) or 0 for side in (before, after))
+    way, _ = speed_rules.query_move(old, new, speed_rules.LATENCY_BAND, speed_rules.MIN_DELTA_MS, noise, "table" if table else "live")
+    quiet = speed_rules.speed(old, new)     # what it would be if its times did not spread
     return {**out, "move": way if way != "within" else "same" if quiet == "within" else "noisy"}
 
 
@@ -191,8 +192,6 @@ def step(s: State) -> str:
     """The next step. `pick`, `publish` and `go_back` are a person's, `draft` is the agent's, the rest are done by `next`."""
     r = s.run
     if r and r["status"] == "running":
-        if r["loop_version"] != loop.loop_version():
-            return "changed"
         if set(json.loads(r["query_ids"])) - set(s.times(r["run_id"])):
             return "time"
         if s.confirmed or r["kind"] == "measure_latency":
@@ -319,7 +318,7 @@ def time_rows(row: Row, key: Row) -> Rows:
     """One timed query as query_time rows. Rows that differ from one call to the next, or were cut off, have no hash."""
     if row["error"] or row.get("result_cache") == "every call":
         return [{**key, "repeat_n": 1, "error": row["error"] or "the warehouse's cached result answered every call, so no call timed the query"}]
-    table = score_replay.answered_from(row) == "table" and row["table_time"] is not False
+    table = speed_rules.answered_from(row) == "table" and row["table_time"] is not False
     same = {"served_from": "stored_table" if table else "database",
             "rows_hash": None if row["unstable_rows"] or row["rows_capped"] else row["rows_sha"], "error": None}
     calls = [{"ms": c["ms"] if c["ms"] is not None else c["round_trip_ms"], "bytes": c["bytes"]} for c in row["call_log"] if c["role"] == "timed"]
@@ -330,14 +329,14 @@ def time_rows(row: Row, key: Row) -> Rows:
 
 def simulated(s: State, times: dict[str, Rows]) -> dict[str, Any]:
     """simulate.py over the saved times. Each query is sent once more, for what it groups and filters by."""
-    rows, st = [], s.host.settings
+    rows, st, weight = [], s.host.settings, weights(s, times)
     for qid, mine in times.items():
         q, got = s.queries[qid], s.place.ask(s.queries[qid]) if middle(mine, "ms") is not None else {"error": "not timed"}
         if got["error"]:
             continue
         shape = measure_replay.shape(got["path"])
         rows.append({"qid": qid, "query": q["query_text"], "givens": json.loads(q["givens"] or "null"), "modelPath": q["model_path"],
-                     "count": q["runs_per_day"] or 1, "source": (shape or {}).get("sourceName") or q["source_name"], "error": None,
+                     "count": q["runs_per_day"] or 1, "source": (shape or {}).get("sourceName") or q["source_name"], "error": None, "rank": weight[qid],
                      "median_ms": middle(mine, "ms"), "query_cost_bytes": middle(mine, "bytes"), "n_rows": len(got["rows"]), "shape": shape,
                      "served_by": measure_replay.served_by(got["path"]), "skipped": measure_replay.skipped(got["path"])})
     with tempfile.TemporaryDirectory(prefix="loop-step-") as tmp:
@@ -368,40 +367,59 @@ def table_said(t: dict[str, Any]) -> str:
     return f"a stored copy of {t['source']}" if t["kind"] == "materialized" else f"a {t['name']}"
 
 
+def weights(s: State, times: dict[str, Rows]) -> dict[str, float]:
+    """How much each query costs a day, to rank by. The bytes it reads, which do not move from one timing to the next.
+    When they are not known, its fastest call to the nearest power of two, so that a slow moment does not reorder."""
+    size = {q: middle(x, "bytes") for q, x in times.items()}
+    if not all(size.values()):
+        fastest = {q: min((r["ms"] for r in x if not r["error"]), default=1) for q, x in times.items()}
+        size = {q: 2.0 ** round(math.log2(max(ms, 1))) for q, ms in fastest.items()}
+    return {q: n * (s.queries[q]["runs_per_day"] or 1) for q, n in size.items()}
+
+
+def helps(change: Row) -> bool:
+    """Whether a table is predicted to make this query clearly faster."""
+    return None not in (change["base_ms"], change["predicted_ms"]) and speed_rules.speed(change["base_ms"], change["predicted_ms"]) == "faster"
+
+
 def propose(s: State) -> str:
-    """Each table that is predicted to make a query faster, as a candidate with its prediction. Nothing is built."""
+    """Each table that would answer a query, one table an option, with its prediction. Nothing is built.
+    Which tables are listed comes from what the queries group by and not from their times, so the same queries give the
+    same list. A table that is not predicted to help is listed after those that are, with the reason. The simulator's
+    own best set of several tables is left out: it is searched for by time, and one slow moment gives another set."""
     r, times = s.run, s.times(s.run["run_id"])
-    sim = simulated(s, times)
+    weight, sim = weights(s, times), simulated(s, times)
     again = {c["title"] for c in s.options if (s.of(c) or {}).get("result") == "dropped" and s.of(c)["decided_in_run"] != c["run_id"]}
     found, tried = [], []
     for o in sim["options"]:
-        title = "; ".join(map(table_said, o.get("tables") or []))
-        if not title or o["option"] == "all" or not o["feasible"] or o["changes_shape"]:
+        if len(o.get("tables") or []) != 1 or not o["feasible"] or o["changes_shape"]:
             continue
-        served = {p["qid"]: p for p in sim["predictions"] if p["option"] == o["option"] and p["covered"] and not p["cannot_tell"]}
-        faster = [q for q, p in served.items() if decide_rules.speed(p["before_ms"], p["predicted_ms"]) == "faster"]
-        if faster and title in again:
+        title, served = table_said(o["tables"][0]), {p["qid"]: p for p in sim["predictions"] if p["option"] == o["option"]
+                                                     and p["covered"] and not p["cannot_tell"]}
+        changes = [{"query_id": q, "base_ms": middle(x, "ms"), "base_bytes": middle(x, "bytes"), "move": "not_measured",
+                    "predicted_ms": served[q]["predicted_ms"] if q in served else None,
+                    "predicted_bytes": served[q]["bytes"] if q in served else None} for q, x in times.items()]
+        if served and title in again:
             tried.append(title)
-        elif faster:
-            found.append((o, title, served))
-    found = sorted(found, key=lambda x: (-(x[0]["saved_ms_per_day"] or 0), len(x[0]["tables"]), x[1]))[:OPTIONS]
-    if not found:
+        elif served:
+            found.append((not any(map(helps, changes)), -sum(weight[q] for q in served), title, o, changes))
+    found.sort(key=lambda x: x[:3])
+    if all(x[0] for x in found):
         why = sorted({p["why_not"] for p in sim["predictions"] if p["why_not"] and p["option"] != "baseline"}) + (sim.get("result_skips") or [])
-        return end(s, f"nothing to do: no table is predicted to make any of these {len(times)} queries faster. "
+        return end(s, f"nothing to do: no table is predicted to make any of these {len(times)} queries clearly faster. "
+                   + (f"Would answer some, and not clearly faster: {'; '.join(x[2] for x in found)}. " if found else "")
                    + (f"Tried before, measured and not kept: {'; '.join(tried)}. " if tried else "") + "; ".join(why[:3]))
-    offers, changes = [], []
-    for n, (o, title, served) in enumerate(found, 1):
-        key = {"run_id": r["run_id"], "candidate_n": n}
-        offers.append({**key, "kind": "table", "base_model_version": r["base_model_version"], "title": title,
-                       "table_source": ", ".join(sorted({t["source"] for t in o["tables"]})),
-                       "table_spec": json.dumps([{k: t[k] for k in SPEC if t.get(k)} for t in o["tables"]]), "stored_bytes": o["stored_bytes"],
+    offers, rows = [], []
+    for n, (_, _, title, o, changes) in enumerate(found[:OPTIONS], 1):
+        key, [t] = {"run_id": r["run_id"], "candidate_n": n}, o["tables"]
+        offers.append({**key, "kind": "table", "base_model_version": r["base_model_version"], "title": title, "table_source": t["source"],
+                       "table_spec": json.dumps({k: t[k] for k in SPEC if t.get(k)}), "stored_bytes": o["stored_bytes"],
                        "build_bytes": o["build_bytes"], "refreshes_per_day": o["refreshes_per_day"]})
-        changes += [{**key, "query_id": q, "base_ms": middle(x, "ms"), "base_bytes": middle(x, "bytes"), "move": "not_measured",
-                     "predicted_ms": served[q]["predicted_ms"] if q in served else None,
-                     "predicted_bytes": served[q]["bytes"] if q in served else None} for q, x in times.items()]
-    s.host.load_all({"query_change": changes, "candidate": offers,
+        rows += [{**key, **c} for c in changes]
+    s.host.load_all({"query_change": rows, "candidate": offers,
                      "run": [ended(r, "waiting_for_person", f"a person picks one of {len(offers)} tables, or none")]})
-    return ask_pick(State(s.host))
+    left = [x[2] for x in found[OPTIONS:]]
+    return ask_pick(State(s.host)) + (f"\nNot listed, for room: {'; '.join(left)}." if left else "")
 
 
 def confirm(s: State) -> str:
@@ -463,6 +481,8 @@ def option_said(s: State, c: Row) -> list[str]:
     out = [f"{c['candidate_n']}. Store {c['title']}", f"   size {bytes_said(c['stored_bytes'])}; one build reads {bytes_said(c['build_bytes'])}; "
            f"built {c['refreshes_per_day'] or 0:g} time(s) a day"]
     served = [r for r in s.changes(c).values() if r["predicted_ms"] is not None]
+    if not any(map(helps, served)):
+        out.append(f"   Not predicted to help: no query gets faster by over {speed_rules.LATENCY_BAND:.0%} and {speed_rules.MIN_DELTA_MS:g} ms")
     for r in sorted(served, key=lambda r: r["predicted_ms"] - r["base_ms"]):
         q = s.queries[r["query_id"]]
         out.append(f"   {r['query_id']}: {ms_said(r['base_ms'])} now, {ms_said(r['predicted_ms'])} predicted"
@@ -564,8 +584,7 @@ def settle(s: State, result: str, why: str, who: str) -> str:
 
 # ------------------------------------------------------------------ the three commands
 
-DO = {"time": time_queries, "propose": propose, "confirm": confirm, "end": end,
-      "changed": lambda s: end(s, "the loop's own scripts changed during the run", "failed")}
+DO = {"time": time_queries, "propose": propose, "confirm": confirm, "end": end}
 ASK = {"pick": ask_pick, "draft": ask_draft, "publish": ask_publish, "go_back": lambda s: GO_BACK}
 TAKES = {"pick": ("pick",), "draft": ("draft", "reject"), "publish": ("draft", "reject"), "pin": ("keep", "reject")}
 

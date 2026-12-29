@@ -275,6 +275,10 @@ TABLE_STORAGE = ("warehouse", "lake", "either")
 DOMAIN_KEYS = ("freshness_hours", "tail_ms")
 
 
+def read_jsonl(p: pathlib.Path) -> list[dict[str, Any]]:
+    return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+
+
 def table_storage(cfg: Any) -> str:
     """Where a stored table may live: `[performance] serving` ("lake",
     the default, "warehouse" or "either"). `table_storage` is the older key,

@@ -381,7 +381,7 @@ class TableMiss(unittest.TestCase):
 
     def test_the_simulation_asks_this_rule_and_keeps_no_copy(self):
         simulate = (SCRIPTS / "simulate.py").read_text()
-        self.assertIn("diagnose_rules.table_miss(", simulate)
+        self.assertIn("speed_rules.table_miss(", simulate)
         self.assertNotIn('"GRAIN_TOO_COARSE: ', simulate)
         self.assertNotIn("f\"GRAIN_TOO_COARSE", simulate)
 
