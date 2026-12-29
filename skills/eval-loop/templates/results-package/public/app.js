@@ -434,7 +434,7 @@ const questionGrid = (r) => (rows) => {
   const questions = [...new Map(rows.map((x) => [x.question_id, x])).values()]
   const cell = (q, m) => rows.find((x) => x.question_id === q.question_id && x.model_version === m.model_version)
   const list = (some) => table([{ h: 'Question', get: (q) => link(q.question_text || q.question_id, 'question', q.question_id, r.run_id, models.filter((m) => cell(q, m)).at(-1).model_version) }, { h: 'Part', fit: true, get: (q) => PARTS[q.split] ?? q.split },
-    ...models.map((m) => ({ h: m.side === 'base' ? 'Before' : `Change ${m.candidate_n ?? ''}`, get: (q) => {
+    ...models.map((m) => ({ h: m.side === 'base' ? (r.kind === 'measure_quality' ? 'Right' : 'Before') : `Change ${m.candidate_n ?? ''}`, get: (q) => {
       const x = cell(q, m)
       return x && link(word(x.result, { [x.result]: triesRight(x) }), 'question', q.question_id, r.run_id, m.model_version)
     } })),
