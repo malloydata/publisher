@@ -87,11 +87,15 @@ async function openRegularFile(file: string): Promise<FileHandle> {
       }
       throw error;
    }
-   if (!(await handle.stat()).isFile()) {
+   try {
+      if (!(await handle.stat()).isFile()) {
+         throw new StagedObjectError("A staged object is not a regular file");
+      }
+      return handle;
+   } catch (error) {
       await handle.close();
-      throw new StagedObjectError("A staged object is not a regular file");
+      throw error;
    }
-   return handle;
 }
 
 /** Where to read a directory held open: its descriptor on Linux, so a path swapped afterwards is not followed; elsewhere only dlt.command runs, as Publisher's own user, so the path is safe. */
@@ -112,10 +116,13 @@ const entryOf = (via: string | Buffer, name: Buffer): Buffer =>
 /** How many directory levels a walk holds open at once. */
 const MAX_OPEN_DEPTH = 32;
 
+/** The most passes a removal takes, {@link MAX_OPEN_DEPTH} levels each: 2,048 levels, more than a path of Linux's 4,096 bytes can name, so only a child still writing reaches it. */
+const MAX_REMOVAL_PASSES = 64;
+
 /**
  * Empties `dir` without following a symlink at any level, removing what it can
  * and throwing the first failure. A directory below {@link MAX_OPEN_DEPTH} is
- * moved up into `dir` and removed on another pass, so a tree of any depth goes.
+ * moved up into `dir` and removed on another pass, {@link MAX_REMOVAL_PASSES} at most.
  * Returns false when `missingOk` and `dir` is gone.
  */
 async function removeContents(
@@ -133,8 +140,14 @@ async function removeContents(
    }
    try {
       const top = through(handle, dir);
-      while (await removeLevel(top, top, 0)) {
-         // Until a pass moves nothing up.
+      // Until a pass moves nothing up.
+      for (let pass = 1; await removeLevel(top, top, 0); pass += 1) {
+         if (pass >= MAX_REMOVAL_PASSES) {
+            throw new WorkDirUnsafeError(
+               "A directory is still being written while it is removed",
+               "ingest-staging-unreadable",
+            );
+         }
       }
    } finally {
       await handle.close();
@@ -193,6 +206,16 @@ async function removeTree(dir: string | Buffer): Promise<void> {
    if (await removeContents(dir, { missingOk: true })) await fs.rmdir(dir);
 }
 
+/** Removes `target`, whatever it is; one that is already gone is not an error. */
+async function removeEntry(target: string | Buffer): Promise<void> {
+   try {
+      if ((await fs.lstat(target)).isDirectory()) await removeTree(target);
+      else await fs.unlink(target);
+   } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+   }
+}
+
 /** Throws, logging it, unless `stat` is a real directory `bad` accepts. */
 function refuseUnsafe(
    dir: string,
@@ -217,6 +240,22 @@ function refuseUnsafe(
    }
 }
 
+/** Makes the subtree `dir` unless it exists. It gets its name only once its mode is set: a crash in between would leave a mode that is refused from then on. */
+async function makeSubtree(dir: string, mode: number): Promise<void> {
+   if (await fs.lstat(dir).catch(() => undefined)) return;
+   const unnamed = `${dir}-${crypto.randomBytes(8).toString("hex")}`;
+   await fs.mkdir(unnamed, { mode });
+   try {
+      // mkdir's mode neither keeps setgid or sticky nor escapes the umask.
+      await chmodDirectory(unnamed, mode);
+      await fs.rename(unnamed, dir);
+   } catch (error) {
+      await fs.rmdir(unnamed).catch(() => undefined);
+      // Another server made it first: the caller checks that one.
+      if (!(await fs.lstat(dir).catch(() => undefined))) throw error;
+   }
+}
+
 /** Checks the root, then creates the work directory's subtrees if missing and checks each of them, so an unsafe root is refused before anything is made in it. */
 async function ensureWorkDirs(): Promise<{
    staging: string;
@@ -227,8 +266,10 @@ async function ensureWorkDirs(): Promise<{
       staging: path.join(root, "staging"),
       host: path.join(root, "host"),
    };
-   // A root made here gets a known mode; one that was already there is the operator's.
-   if ((await fs.mkdir(root, { recursive: true })) !== undefined) {
+   // A root made here gets a known mode, never a wider one first; one that was already there is the operator's.
+   if (
+      (await fs.mkdir(root, { recursive: true, mode: ROOT_MODE })) !== undefined
+   ) {
       await chmodDirectory(root, ROOT_MODE);
    }
    // On a runner the root and staging are not owned by Publisher's UID, so only their modes are held to account.
@@ -238,18 +279,8 @@ async function ensureWorkDirs(): Promise<{
       writableByOthers,
       "is writable by its group or others",
    );
-   for (const [name, mode] of [
-      ["staging", STAGING_MODE],
-      ["host", HOST_MODE],
-   ] as const) {
-      try {
-         await fs.mkdir(roots[name], { mode });
-         // mkdir's mode neither keeps setgid or sticky nor escapes the umask.
-         await chmodDirectory(roots[name], mode);
-      } catch (error) {
-         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-   }
+   await makeSubtree(roots.staging, STAGING_MODE);
+   await makeSubtree(roots.host, HOST_MODE);
    // lstat, so a subtree that is a symlink is not mistaken for the directory it points at.
    const [stagingStat, hostStat] = await Promise.all([
       fs.lstat(roots.staging),
@@ -274,14 +305,24 @@ async function ensureWorkDirs(): Promise<{
 /** A cleanup still to be done, and the error it last failed with. */
 interface PendingCleanup {
    what: string;
+   /** The run directory it is in, for the log: a name Publisher made, never one the child chose. */
+   entry?: string;
    error: unknown;
    retry: () => Promise<unknown>;
-   codeOf: (error: unknown) => WorkDirUnsafeError["code"];
+   /** The code a run is refused with; without it retryable, as what a child left is whatever stopped its removal. */
+   codeOf?: (error: unknown) => WorkDirUnsafeError["code"];
 }
 
-/** What failed cleanups left, which the next child could reach: while any of it remains, the work directory is closed and no child runs. */
+/** What failed cleanups left, which the next child could reach: while any of it remains, the work directory is closed and no child runs. Closed until {@link prepareWorkDir} has run. */
 class WorkDirClosure {
-   #failed: PendingCleanup[] = [];
+   #failed: PendingCleanup[] = [
+      {
+         what: "The pull work directory is not prepared",
+         error: undefined,
+         retry: () =>
+            Promise.reject(new WorkDirUnsafeError("Startup has not run")),
+      },
+   ];
    readonly #lock = new Lock("dltWorkDir");
 
    /** Runs `fn` alone: a retry and a run's own removal of one tree would each fail on what the other took. */
@@ -289,17 +330,11 @@ class WorkDirClosure {
       return this.#lock.run(fn);
    }
 
-   /** `codeOf` is the code a run is refused with; what a child left is retryable whatever stopped its removal. */
-   close(
-      what: string,
-      error: unknown,
-      retry: () => Promise<unknown>,
-      codeOf: (error: unknown) => WorkDirUnsafeError["code"] = () =>
-         "ingest-staging-unreadable",
-   ): void {
-      this.#failed.push({ what, error, retry, codeOf });
-      logger.warn(`${what}; no pull child runs until it can be`, {
-         code: errorCodeOf(error),
+   close(failed: PendingCleanup): void {
+      this.#failed.push(failed);
+      logger.warn(`${failed.what}; no pull child runs until it can be`, {
+         code: errorCodeOf(failed.error),
+         ...(failed.entry !== undefined && { entry: failed.entry }),
       });
    }
 
@@ -314,12 +349,15 @@ class WorkDirClosure {
          try {
             await failed.retry();
          } catch (error) {
-            this.close(failed.what, error, failed.retry, failed.codeOf);
+            this.close({ ...failed, error });
          }
       }
       if (this.#failed.length > 0) {
          const [{ what, error, codeOf }] = this.#failed;
-         throw new WorkDirUnsafeError(what, codeOf(error));
+         throw new WorkDirUnsafeError(
+            what,
+            codeOf?.(error) ?? "ingest-staging-unreadable",
+         );
       }
    }
 }
@@ -387,11 +425,12 @@ export async function createRunDirs(runId: string): Promise<RunDirs> {
       // Only what this call made, innermost first: an entry it found is not its to remove, and a removal that fails must not hide `error`.
       for (const dir of made.reverse()) {
          await removeTree(dir).catch((rollback) =>
-            closure.close(
-               "A pull run directory could not be removed",
-               rollback,
-               () => removeTree(dir),
-            ),
+            closure.close({
+               what: "A pull run directory could not be removed",
+               entry: leaf,
+               error: rollback,
+               retry: () => removeTree(dir),
+            }),
          );
       }
       throw error;
@@ -409,16 +448,17 @@ export async function emptyStaging(dirs: RunDirs): Promise<void> {
       await removeContents(dirs.staging);
       await makeStagingDirs(dirs.staging);
    } catch (error) {
-      closure.close(
-         "A pull's staging directory could not be emptied",
+      closure.close({
+         what: "A pull's staging directory could not be emptied",
+         entry: path.basename(dirs.staging),
          error,
-         async () => {
+         retry: async () => {
             // Gone once the run's directories were removed.
             if (await removeContents(dirs.staging, { missingOk: true })) {
                await makeStagingDirs(dirs.staging);
             }
          },
-      );
+      });
       throw new WorkDirUnsafeError(
          "A pull's staging could not be emptied",
          "ingest-staging-unreadable",
@@ -432,11 +472,12 @@ export async function removeRunDirs(dirs: RunDirs): Promise<void> {
       Promise.all(
          [dirs.staging, dirs.host].map((dir) =>
             removeTree(dir).catch((error) =>
-               closure.close(
-                  "A pull run directory could not be removed",
+               closure.close({
+                  what: "A pull run directory could not be removed",
+                  entry: path.basename(dir),
                   error,
-                  () => removeTree(dir),
-               ),
+                  retry: () => removeTree(dir),
+               }),
             ),
          ),
       ),
@@ -464,6 +505,22 @@ const overLimit = () =>
       "A staged object is over the run's staging limit",
       "ingest-staging-full",
    );
+
+/** Removes what a refused claim left in the host's directory. What stays there could lead a later claim out of it, so a failure closes the work directory and ends the run. */
+async function discardClaim(destination: string, dirs: RunDirs): Promise<void> {
+   try {
+      await removeEntry(destination);
+   } catch (error) {
+      const what = "A refused staged object could not be removed";
+      closure.close({
+         what,
+         entry: path.basename(dirs.host),
+         error,
+         retry: () => removeEntry(destination),
+      });
+      throw new WorkDirUnsafeError(what, "ingest-staging-unreadable");
+   }
+}
 
 /**
  * Takes a staged object into the host's directory and checks it there. A child that runs as another user (the file is not the host's own) may keep a writable descriptor on what it staged, so the host copies the bytes and removes the original; a child that runs as Publisher's user is moved by rename and not claimed to be held back. An object over `maxBytes`, what the run has left, is refused before a byte is copied, and a copy never passes the size measured here. `hostUid` is the host's own uid. Returns the new path, and the bytes the object occupies.
@@ -517,6 +574,10 @@ export async function claimStagedObject(
       if (!measured.isFile()) {
          throw new StagedObjectError("A staged object is not a regular file");
       }
+      // A second name can be a file of the host's own, whose owner would pick the move below.
+      if (measured.nlink !== 1n) {
+         throw new StagedObjectError("A staged object has other links");
+      }
       if (occupied(measured) > maxBytes) {
          throw overLimit();
       }
@@ -539,7 +600,7 @@ export async function claimStagedObject(
       }
       await fs.rename(source, destination);
    } catch (error) {
-      if (copied) await fs.unlink(destination).catch(() => undefined);
+      if (copied) await discardClaim(destination, dirs);
       if (error instanceof StagedObjectError) throw error;
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "EEXIST") {
@@ -557,7 +618,7 @@ export async function claimStagedObject(
    } finally {
       await directory.close();
    }
-   // The move carries whatever had the name by then: a link, another file, or more bytes than were measured; and a hardlink is a second name the child keeps for the contents.
+   // The move carries whatever had the name by then: a link, a directory, another file, or more bytes than were measured; and a hardlink is a second name the child keeps for the contents.
    try {
       const handle = await openRegularFile(destination);
       try {
@@ -579,7 +640,7 @@ export async function claimStagedObject(
          await handle.close();
       }
    } catch (error) {
-      await fs.unlink(destination).catch(() => undefined);
+      await discardClaim(destination, dirs);
       if (error instanceof StagedObjectError) throw error;
       refuseUnreachable(error);
    }
@@ -638,10 +699,13 @@ async function sweepWorkDir(): Promise<void> {
    const startedAtMs = Date.now() - process.uptime() * 1000;
    let clean = true;
    let removed = 0;
-   const failed = (error: unknown) => {
+   const failed = (error: unknown, subtree: string, name?: string) => {
       clean = false;
       logger.warn("Failed to remove a stale pull work directory", {
          code: errorCodeOf(error),
+         subtree,
+         // Any other name in staging is the child's text.
+         ...(name !== undefined && RUN_LEAF.test(name) && { entry: name }),
       });
    };
    for (const subtree of ["staging", "host"]) {
@@ -672,9 +736,7 @@ async function sweepWorkDir(): Promise<void> {
                      );
                      continue;
                   }
-                  if ((await fs.lstat(child)).isDirectory())
-                     await removeTree(child);
-                  else await fs.unlink(child);
+                  await removeEntry(child);
                   removed += 1;
                } catch (error) {
                   if (
@@ -687,14 +749,14 @@ async function sweepWorkDir(): Promise<void> {
                      );
                      continue;
                   }
-                  failed(error);
+                  failed(error, subtree, name);
                }
             }
          } finally {
             await handle.close();
          }
       } catch (error) {
-         failed(error);
+         failed(error, subtree);
       }
    }
    if (removed > 0) {
@@ -749,7 +811,7 @@ const occupied = (stats: Stats | BigIntStats) => {
 /** A staging tree too deep, with too many entries, or with a name that is not UTF-8, to sum; its caller fails closed, as for a byte overflow. */
 export class StagingTreeTooLargeError extends Error {}
 
-/** The most entries a staging walk accepts: empty files weigh no blocks but each takes an inode, and a walk must not be made to list millions. */
+/** The most entries a staging walk accepts: empty files weigh no blocks but each takes an inode. It bounds what a run may keep, not the walk's memory: a directory's names are read whole before the first is counted. */
 const MAX_STAGING_ENTRIES = 100_000;
 
 /** What everything under `dir` occupies (as `occupied` counts a file), directories' own blocks and the files the child never listed included; no symlink is followed at any level. */

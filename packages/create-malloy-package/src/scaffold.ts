@@ -1970,6 +1970,8 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--materialization-scheduler-interval-ms",
    "--materialization-scheduler-max-runs",
    "--materialization-run-timeout-seconds",
+   "--dlt-command",
+   "--dlt-work-dir",
    "--allow-s3-credential-chain",
    "--allow-azure-credential-chain",
    "--logging-level",

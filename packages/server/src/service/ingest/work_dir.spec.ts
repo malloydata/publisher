@@ -48,6 +48,7 @@ beforeAll(() => {
    scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ingest-work-"));
 });
 afterEach(async () => {
+   for (const undo of hooks.splice(0)) undo();
    restore();
    // A test that failed a cleanup closed the work directory for the process: a clean startup opens it.
    restore = installSettings({
@@ -63,6 +64,39 @@ afterEach(async () => {
 afterAll(() => {
    fs.rmSync(scratch, { recursive: true, force: true });
 });
+
+const hooks: (() => void)[] = [];
+/** Runs `act` once, right after the first real `fsp[call]` of a path that ends in `suffix`, until the test ends. */
+function after(
+   call: "open" | "lstat" | "mkdir",
+   suffix: string,
+   act: (result: fsp.FileHandle) => void,
+): void {
+   const real = fsp[call].bind(fsp) as (...args: unknown[]) => Promise<never>;
+   let done = false;
+   const spy = spyOn(fsp, call).mockImplementation((async (
+      ...args: unknown[]
+   ) => {
+      const result = await real(...args);
+      if (!done && String(args[0]).endsWith(suffix)) {
+         done = true;
+         act(result);
+      }
+      return result;
+   }) as never);
+   hooks.push(() => spy.mockRestore());
+}
+
+/** What was logged as a warning while `run` ran. */
+async function warnings(run: () => Promise<unknown>): Promise<unknown[]> {
+   const warn = spyOn(logger, "warn");
+   try {
+      await run();
+      return (warn.mock.calls as unknown[][]).map(([, meta]) => meta);
+   } finally {
+      warn.mockRestore();
+   }
+}
 
 /** A claim by a run with bytes to spare, unless the test says what is left. */
 const claim = (
@@ -132,6 +166,61 @@ describePosix("emptyStaging", () => {
       await emptyStaging(dirs);
       expect(fs.readdirSync(dirs.staging).sort()).toEqual(["dlt", "out"]);
       expect(fs.readdirSync(dirs.out)).toEqual([]);
+   });
+
+   it("gives up on a tree a child still deepens, closing the work directory until it stops", async () => {
+      const dirs = await made();
+      nest(dirs.out, 40);
+      const rename = fsp.rename.bind(fsp);
+      let moves = 0;
+      const deepening = spyOn(fsp, "rename").mockImplementation(
+         async (from, to) => {
+            await rename(from, to);
+            // Ends on its own, so a removal with no bound fails the test and does not hang it.
+            if ((moves += 1) < 200) nest(String(to), 40);
+         },
+      );
+      try {
+         await expect(emptyStaging(dirs)).rejects.toMatchObject({
+            code: "ingest-staging-unreadable",
+         });
+      } finally {
+         deepening.mockRestore();
+      }
+      await reopenWorkDir();
+      expect(fs.readdirSync(dirs.staging).sort()).toEqual(["dlt", "out"]);
+   });
+
+   // Elsewhere only Publisher's own user runs a child, and a path is read as it is.
+   it.skipIf(process.platform !== "linux")(
+      "removes nothing through a directory swapped for a link while it is emptied",
+      async () => {
+         const dirs = await made();
+         const elsewhere = fs.mkdtempSync(path.join(scratch, "elsewhere-"));
+         fs.writeFileSync(path.join(elsewhere, "keep"), "k");
+         const orders = path.join(dirs.out, "orders");
+         fs.mkdirSync(orders);
+         fs.writeFileSync(path.join(orders, "keep"), "x");
+         after("open", "/orders", () => {
+            fs.renameSync(orders, `${orders}-old`);
+            fs.symlinkSync(elsewhere, orders);
+         });
+         await emptyStaging(dirs).catch(() => undefined);
+         expect(fs.readFileSync(path.join(elsewhere, "keep"), "utf8")).toBe(
+            "k",
+         );
+         await reopenWorkDir();
+      },
+   );
+
+   it("names the run directory it could not empty in the log", async () => {
+      const dirs = await made();
+      const unstick = stick(dirs.out);
+      expect(
+         await warnings(() => emptyStaging(dirs).catch(() => undefined)),
+      ).toEqual([{ code: "EACCES", entry: path.basename(dirs.staging) }]);
+      unstick();
+      await reopenWorkDir();
    });
 
    it("holds the work directory closed while staging cannot be emptied, and opens it once a retry can", async () => {
@@ -396,6 +485,57 @@ describePosix("run directories", () => {
       expect(fs.readdirSync(a.staging).sort()).toEqual(["dlt", "out"]);
       expect(modeOf(a.out)).toBe(0o2770);
       expect(modeOf(path.join(a.staging, "dlt"))).toBe(0o2770);
+   });
+
+   it("survives a crash at any step of making the work directory: no name appears with a mode that is refused from then on", async () => {
+      const root = useWorkDir();
+      const umask = process.umask(0);
+      try {
+         let rootMode: number | undefined;
+         const open = fsp.open.bind(fsp);
+         const crashed = spyOn(fsp, "open").mockImplementation(
+            async (target, ...rest) => {
+               if (target === root) rootMode = modeOf(root);
+               if (path.dirname(String(target)) === root) {
+                  // The chmod of a subtree: the process dies here, so its name must not exist yet.
+                  expect(fs.existsSync(path.join(root, "staging"))).toBe(false);
+                  throw new Error("crash");
+               }
+               return open(target, ...rest);
+            },
+         );
+         hooks.push(() => crashed.mockRestore());
+         await expect(createRunDirs("run-1")).rejects.toThrow("crash");
+         crashed.mockRestore();
+         expect(rootMode! & 0o022).toBe(0);
+         await createRunDirs("run-1");
+         expect(modeOf(path.join(root, "staging"))).toBe(0o3770);
+         expect(fs.readdirSync(root).sort()).toEqual(["host", "staging"]);
+      } finally {
+         process.umask(umask);
+      }
+   });
+
+   it("takes a subtree another server made first, and leaves what is in it", async () => {
+      const root = useWorkDir();
+      const rename = fsp.rename.bind(fsp);
+      const raced = spyOn(fsp, "rename").mockImplementation(
+         async (from, to) => {
+            const theirs = path.join(String(to), "theirs");
+            fs.mkdirSync(theirs, { recursive: true });
+            fs.chmodSync(String(to), modeOf(String(from)));
+            await rename(from, to);
+         },
+      );
+      try {
+         await createRunDirs("run-1");
+      } finally {
+         raced.mockRestore();
+      }
+      expect(fs.readdirSync(root).sort()).toEqual(["host", "staging"]);
+      for (const subtree of ["staging", "host"]) {
+         expect(fs.existsSync(path.join(root, subtree, "theirs"))).toBe(true);
+      }
    });
 
    it("removes both directories of a run, and leaves the other run's", async () => {
@@ -736,6 +876,11 @@ describePosix("run directories", () => {
          expect(fs.existsSync(path.join(outside, "stolen.parquet"))).toBe(true);
       });
 
+      // The message too: another check could refuse the same path for another reason.
+      const OUTSIDE = {
+         message: "A staged object lies outside its out directory",
+         code: "ingest-path-outside-staging",
+      };
       it("collects only from out/: an object in dlt/ or beside it in the run's staging is refused and left", async () => {
          const { dirs } = await staged();
          for (const where of [
@@ -743,9 +888,7 @@ describePosix("run directories", () => {
             path.join(dirs.staging, "x.parquet"),
          ]) {
             fs.writeFileSync(where, "x");
-            await expect(claim(where, dirs)).rejects.toBeInstanceOf(
-               StagedObjectError,
-            );
+            await expect(claim(where, dirs)).rejects.toMatchObject(OUTSIDE);
             expect(fs.existsSync(where)).toBe(true);
          }
          expect(fs.existsSync(path.join(dirs.host, "x.parquet"))).toBe(false);
@@ -760,21 +903,18 @@ describePosix("run directories", () => {
          for (const object of [
             elsewhere,
             path.join(dirs.out, "..", "elsewhere.parquet"),
-            path.join(
+            [
                dirs.out,
-               "orders",
-               "..",
-               "..",
-               path.basename(other.out),
+               "orders/../../..",
+               path.relative(path.dirname(dirs.staging), other.out),
                "o.parquet",
-            ),
+            ].join("/"),
             dirs.out,
+            dirs.staging,
             path.join(other.out, "o.parquet"),
             `${dirs.out}-evil/x.parquet`,
          ]) {
-            await expect(claim(object, dirs)).rejects.toBeInstanceOf(
-               StagedObjectError,
-            );
+            await expect(claim(object, dirs)).rejects.toMatchObject(OUTSIDE);
          }
          expect(fs.existsSync(elsewhere)).toBe(true);
          expect(fs.existsSync(path.join(other.out, "o.parquet"))).toBe(true);
@@ -790,18 +930,196 @@ describePosix("run directories", () => {
          expect(fs.existsSync(fifo)).toBe(true);
       });
 
-      it("refuses a hardlinked object, and clears the claim", async () => {
-         const { dirs, file } = await staged();
-         fs.linkSync(file, path.join(dirs.out, "alias.parquet"));
-         await expect(claim(file, dirs)).rejects.toMatchObject({
-            code: "ingest-path-outside-staging",
+      for (const [how, options] of [
+         ["moves", {}],
+         ["copies", { hostUid: (process.getuid?.() ?? 0) + 1 }],
+      ] as const) {
+         describe(`where it ${how}`, () => {
+            it("refuses a file with another name, which may be one of the host's own, and leaves nothing in host", async () => {
+               const { dirs, file } = await staged();
+               const alias = path.join(dirs.out, "alias.parquet");
+               fs.linkSync(file, alias);
+               await expect(claim(file, dirs, options)).rejects.toMatchObject({
+                  message: "A staged object has other links",
+                  code: "ingest-path-outside-staging",
+               });
+               expect(fs.readdirSync(dirs.host)).toEqual([]);
+               expect(fs.readFileSync(file, "utf8")).toBe("parquet");
+               expect(fs.existsSync(alias)).toBe(true);
+            });
+
+            it("refuses a directory swapped in after the check, and a later claim beneath its name stays in host", async () => {
+               const { dirs, file } = await staged();
+               const outside = fs.mkdtempSync(path.join(scratch, "outside-"));
+               after("lstat", "part-0.parquet", () => {
+                  fs.unlinkSync(file);
+                  fs.mkdirSync(file);
+                  fs.symlinkSync(outside, path.join(file, "link"));
+               });
+               await expect(claim(file, dirs, options)).rejects.toBeInstanceOf(
+                  StagedObjectError,
+               );
+               expect(fs.readdirSync(path.join(dirs.host, "orders"))).toEqual(
+                  [],
+               );
+
+               fs.rmSync(file, { recursive: true, force: true });
+               const beneath = path.join(file, "link", "x.parquet");
+               fs.mkdirSync(path.dirname(beneath), { recursive: true });
+               fs.writeFileSync(beneath, "later");
+               const { path: claimed } = await claim(beneath, dirs, options);
+               expect(fs.realpathSync(claimed)).toStartWith(
+                  fs.realpathSync(dirs.host),
+               );
+               expect(fs.readdirSync(outside)).toEqual([]);
+            });
+
+            it("refuses a file swapped after the check for a link to that same file", async () => {
+               const { dirs, file } = await staged();
+               const real = path.join(dirs.out, "real");
+               after("lstat", "part-0.parquet", () => {
+                  fs.renameSync(file, real);
+                  fs.symlinkSync(real, file);
+               });
+               await expect(claim(file, dirs, options)).rejects.toMatchObject({
+                  message: "A staged object is a symbolic link",
+               });
+               expect(fs.readdirSync(path.join(dirs.host, "orders"))).toEqual(
+                  [],
+               );
+            });
+
+            it("does not wait on a FIFO swapped in after the check", async () => {
+               const { dirs, file } = await staged();
+               after("lstat", "part-0.parquet", () => {
+                  fs.unlinkSync(file);
+                  execFileSync("mkfifo", [file]);
+               });
+               // A writer frees an open that does wait, so a failure ends the test and does not hang the process.
+               hooks.push(() => {
+                  for (const at of [
+                     file,
+                     path.join(dirs.host, "orders", "part-0.parquet"),
+                  ]) {
+                     if (!fs.existsSync(at)) continue;
+                     fs.closeSync(
+                        fs.openSync(
+                           at,
+                           fs.constants.O_RDWR | fs.constants.O_NONBLOCK,
+                        ),
+                     );
+                  }
+               });
+               await expect(claim(file, dirs, options)).rejects.toMatchObject({
+                  message: "A staged object is not a regular file",
+               });
+            }, 5_000);
+
+            it("refuses a path through a link above the last directory", async () => {
+               const { dirs } = await staged();
+               const outside = fs.mkdtempSync(path.join(scratch, "outside-"));
+               const theirs = path.join(outside, "sub", "x.parquet");
+               fs.mkdirSync(path.dirname(theirs));
+               fs.writeFileSync(theirs, "x");
+               fs.symlinkSync(outside, path.join(dirs.out, "linked"));
+               await expect(
+                  claim(
+                     path.join(dirs.out, "linked", "sub", "x.parquet"),
+                     dirs,
+                     options,
+                  ),
+               ).rejects.toMatchObject({
+                  message: "A staged object cannot be reached",
+               });
+               expect(fs.existsSync(theirs)).toBe(true);
+            });
+
+            // Elsewhere only Publisher's own user runs a child, and a path is read as it is.
+            it.skipIf(process.platform !== "linux")(
+               "takes the file from the directory it opened, not from a link swapped in for that directory",
+               async () => {
+                  const { dirs, file } = await staged();
+                  const outside = fs.mkdtempSync(
+                     path.join(scratch, "outside-"),
+                  );
+                  const theirs = path.join(outside, path.basename(file));
+                  fs.writeFileSync(theirs, "secret!");
+                  const orders = path.dirname(file);
+                  after("open", "/orders", () => {
+                     fs.renameSync(orders, `${orders}-old`);
+                     fs.symlinkSync(outside, orders);
+                  });
+                  const { path: claimed } = await claim(file, dirs, options);
+                  expect(fs.readFileSync(claimed, "utf8")).toBe("parquet");
+                  expect(fs.readFileSync(theirs, "utf8")).toBe("secret!");
+               },
+            );
+
+            it("closes a file it opened but could not check", async () => {
+               const { dirs, file } = await staged();
+               let closed = false;
+               after("open", "part-0.parquet", (handle) => {
+                  const close = handle.close.bind(handle);
+                  handle.close = async () => {
+                     closed = true;
+                     await close();
+                  };
+                  handle.stat = (() =>
+                     Promise.reject(
+                        Object.assign(new Error("EIO"), { code: "EIO" }),
+                     )) as never;
+               });
+               await expect(claim(file, dirs, options)).rejects.toMatchObject({
+                  code: "ingest-staging-unreadable",
+               });
+               expect(closed).toBe(true);
+            });
          });
-         expect(fs.existsSync(path.join(dirs.host, "orders"))).toBe(true);
-         expect(
-            fs.existsSync(path.join(dirs.host, "orders", "part-0.parquet")),
-         ).toBe(false);
+      }
+
+      it("refuses a file given another name between the check and the move, and clears the claim", async () => {
+         const { dirs, file } = await staged();
+         const alias = path.join(dirs.out, "alias.parquet");
+         after("lstat", "part-0.parquet", () => fs.linkSync(file, alias));
+         await expect(claim(file, dirs)).rejects.toMatchObject({
+            message: "A staged object has other links",
+         });
+         expect(fs.readdirSync(path.join(dirs.host, "orders"))).toEqual([]);
          // The child's other name is left where it is.
-         expect(fs.existsSync(path.join(dirs.out, "alias.parquet"))).toBe(true);
+         expect(fs.existsSync(alias)).toBe(true);
+      });
+
+      it("ends the run and closes the work directory while what a refused claim moved cannot be removed", async () => {
+         const { dirs, file } = await staged();
+         const next = path.join(dirs.out, "next.parquet");
+         fs.writeFileSync(next, "x");
+         // The host makes its own `orders` only once it has checked the object.
+         after("mkdir", "/orders", () => {
+            fs.unlinkSync(file);
+            fs.mkdirSync(path.join(file, "CHILD-locked"), { recursive: true });
+            fs.writeFileSync(path.join(file, "CHILD-locked", "f"), "x");
+            fs.chmodSync(path.join(file, "CHILD-locked"), 0o500);
+         });
+         const logged = await warnings(async () => {
+            await expect(
+               claimStagedObjects([file, next], dirs, 1 << 30),
+            ).rejects.toMatchObject({
+               constructor: WorkDirUnsafeError,
+               code: "ingest-staging-unreadable",
+            });
+         });
+         expect(logged).toEqual([
+            { code: "EACCES", entry: path.basename(dirs.host) },
+         ]);
+         // The run stopped: it claimed nothing after it.
+         expect(fs.readdirSync(dirs.host)).toEqual(["orders"]);
+         await expect(reopenWorkDir()).rejects.toBeInstanceOf(
+            WorkDirUnsafeError,
+         );
+         const moved = path.join(dirs.host, "orders", "part-0.parquet");
+         fs.chmodSync(path.join(moved, "CHILD-locked"), 0o700);
+         await reopenWorkDir();
+         expect(fs.existsSync(moved)).toBe(false);
       });
 
       it("refuses a file swapped for a link between the check and the move, and removes what it moved", async () => {
@@ -1023,16 +1341,6 @@ describePosix("run directories", () => {
             }
          });
 
-         it("copies a hardlinked object, so the child's other name leads nowhere the host reads", async () => {
-            const { dirs, file } = await staged();
-            const alias = path.join(dirs.out, "alias.parquet");
-            fs.linkSync(file, alias);
-            const { path: claimed } = await claim(file, dirs, other());
-            expect(fs.statSync(claimed).nlink).toBe(1);
-            fs.writeFileSync(alias, "changed");
-            expect(fs.readFileSync(claimed, "utf8")).toBe("parquet");
-         });
-
          it("refuses a symlink and an object already claimed, and leaves no partial copy", async () => {
             const { dirs, file } = await staged();
             const link = path.join(dirs.out, "link.parquet");
@@ -1223,6 +1531,15 @@ describePosix("run directories", () => {
          }
       });
 
+      it("runs no child before it is called", async () => {
+         const fresh = (await import(
+            `./work_dir?unprepared=${Date.now()}`
+         )) as { reopenWorkDir: typeof reopenWorkDir };
+         await expect(fresh.reopenWorkDir()).rejects.toMatchObject({
+            code: "ingest-staging-unreadable",
+         });
+      });
+
       it("removes nothing and runs no child until the server holds its store, and never when another server holds it", async () => {
          const root = useWorkDir({ command: ["uv"] });
          await prepare();
@@ -1289,6 +1606,52 @@ describePosix("run directories", () => {
             expect(fs.existsSync(path.join(root, subtree, LEAF))).toBe(false);
          }
          expect(fs.existsSync(path.join(root, "staging", "stray"))).toBe(false);
+      });
+
+      it("sweeps a directory of another user's that has a live process's name", async () => {
+         const root = useWorkDir({ command: ["uv"] });
+         await prepare();
+         const forged = path.join(root, "staging", LIVE);
+         fs.mkdirSync(forged);
+         const lstat = fsp.lstat.bind(fsp);
+         // A spec cannot chown.
+         const foreign = spyOn(fsp, "lstat").mockImplementation((async (
+            target: string,
+         ) => {
+            const stat = await lstat(target);
+            if (String(target).endsWith(LIVE)) {
+               stat.uid = (process.getuid?.() ?? 0) + 1;
+            }
+            return stat;
+         }) as never);
+         try {
+            await prepare();
+         } finally {
+            foreign.mockRestore();
+         }
+         expect(fs.existsSync(forged)).toBe(false);
+      });
+
+      it("names in the log a run directory it could not remove, and never a name the child chose", async () => {
+         const root = useWorkDir({ command: ["uv"] });
+         await prepare();
+         const stuck = [LEAF, "CHILD-made"].map((name) =>
+            path.join(root, "staging", name, "locked"),
+         );
+         for (const dir of stuck) {
+            fs.mkdirSync(dir, { recursive: true });
+            fs.writeFileSync(path.join(dir, "f"), "x");
+            fs.chmodSync(dir, 0o500);
+         }
+         const logged = await warnings(prepare);
+         for (const dir of stuck) fs.chmodSync(dir, 0o700);
+         expect(logged).toContainEqual({
+            code: "EACCES",
+            subtree: "staging",
+            entry: LEAF,
+         });
+         expect(logged).toContainEqual({ code: "EACCES", subtree: "staging" });
+         expect(JSON.stringify(logged)).not.toContain("CHILD");
       });
 
       it("takes a directory named for its own pid only if it is older than this process: a restarted container reuses its pids", async () => {

@@ -27,7 +27,8 @@ file's rows.
 
 - [`work_dir.ts`](./work_dir.ts):
    - `prepareWorkDir`: the startup check and sweep, once this server holds its
-     store. Until it has succeeded, `reopenWorkDir` throws.
+     store. The work directory starts closed: until this has succeeded,
+     `reopenWorkDir` throws.
    - `reopenWorkDir`: tries each failed cleanup again, and throws
      `WorkDirUnsafeError` while one still fails.
    - `createRunDirs`, `emptyStaging`, `removeRunDirs`: a run's `RunDirs`, made,
@@ -56,7 +57,11 @@ the path, which is the child's text.
 
 **A failed cleanup closes the work directory.** What an earlier child left could
 be read by the next one, so no run may start while any of it remains: the
-failure is kept and `reopenWorkDir` tries it again.
+failure is kept and `reopenWorkDir` tries it again. To recover, fix what the
+logged code says or remove the directory by hand: the warning's `entry` is its
+name under `staging/` or `host/`. The next run opens the work directory again,
+with no restart. A warning with no `entry` is about something the child named,
+or about the whole subtree.
 
 **The startup sweep** removes all of `staging`, and in `host` only names a run
 makes. It leaves the directories of a process that is still running. It runs
