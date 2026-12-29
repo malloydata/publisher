@@ -574,7 +574,7 @@
     "words": "the answer tests for no match through a join"
    },
    "never_asked": {
-    "fix": "a dimension that means the whole thing people name, so nobody has to know the second field; or name the second field in the first sentence of the #(doc) of the field people search for",
+    "fix": "a field that means the whole thing people name, so nobody has to know the second field (a dimension; for a figure per group, a measure that already groups by the key); or name the second field in the first sentence of the #(doc) of the field people search for",
     "owner": "model",
     "words": "no search asked for it"
    },
@@ -783,7 +783,6 @@
  },
  "stop_reasons": {
   "blocked": "it was blocked and needs a person",
-  "budget_reached": "the budget was reached",
   "check_invalid": "the check came out invalid",
   "crashed": "a command of the loop failed with an error of its own",
   "golden_audit_skipped": "no transcript to audit, so nobody checked the held-out goldens",
@@ -792,6 +791,7 @@
   "needs_person": "incomplete: a question needs a person",
   "no_questions": "there were no questions to work on",
   "nothing_to_do": "there was nothing to do",
+  "platform_limit": "a limit the platform sets was reached",
   "refused": "a command refused to run",
   "turn_limit": "the turn limit was reached"
  },

@@ -8,6 +8,7 @@ import {
    startMainServer,
 } from "../../src/boot/main_server";
 import { Settings } from "../../src/settings";
+import { markNotReady } from "../../src/service/server_root/health";
 import type { SettingKey, SettingValue } from "../../src/settings/registry";
 
 let booted: Promise<{ app: BuiltApp; servers: RunningServers }> | undefined;
@@ -36,7 +37,13 @@ export function onFreePorts(settings: Settings): AppSettings {
  * port-0 listeners (rest_e2e.ts, mcp_test_setup.ts), never by port.
  */
 export async function bootMainServer(): Promise<BuiltApp> {
-   booted ??= startMainServer(onFreePorts(Settings.current()));
+   if (!booted) {
+      // A suite that built an app of its own leaves this process marked ready,
+      // and the suites wait on readiness: without this they call a server that
+      // is still starting, and get 503.
+      markNotReady();
+      booted = startMainServer(onFreePorts(Settings.current()));
+   }
    return (await booted).app;
 }
 

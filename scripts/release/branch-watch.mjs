@@ -13,8 +13,10 @@
 // last run, so a merge need not have a run of its own. The watcher walks the
 // branch's first-parent history from the tip (each PR's squash and each
 // sync merge is one commit there) and reads each commit's checks; a
-// cancelled or skipped check is no verdict, and a platform roll-up that failed
-// only for want of Mac machines is no failure (macsNeverStarted). A failed
+// cancelled or skipped check is no verdict. The macOS jobs never decide: a
+// platform run is judged by its Windows jobs alone (windowsPassed), while its
+// Macs still wait or run too, and a Mac job that failed is only named in the
+// report (macFailures). The final code's Mac run is release-macs.yml's. A failed
 // check of a workflow whose newest run on the branch failed is held against
 // each newer merge that did not run it (a path-filtered suite: connection
 // integration, main thread, store migrations, skills), until it reports again.
@@ -88,7 +90,15 @@ import {
   isTransient,
   TransientError,
 } from "./required-checks.mjs";
-import { isMacJob, neverStarted, runJobs } from "./unavailable-macs.mjs";
+import {
+  everyWindowsJob,
+  GATE_PREFIX,
+  MAC_START,
+  MAC_TESTS,
+  MAC_WORKFLOW,
+  ROLLUP,
+  runJobs,
+} from "./unavailable-macs.mjs";
 import { fromCheckRun, fromStatus, newestByName } from "./watch-ci.mjs";
 
 /** Minutes from the culprit being named in which a fix-forward PR may land, before the revert. */
@@ -119,6 +129,8 @@ export const IGNORED = [
   /coderabbit/i,
   /\(not required\)/i,
   new RegExp(`^${LANDING_DRY_RUN}$`),
+  new RegExp(`^${MAC_TESTS} / `),
+  new RegExp(`^${MAC_START}$`),
 ];
 
 /** Check conclusions that are no verdict: a coalesced run dropped, a job not run. */
@@ -158,6 +170,29 @@ export const PATH_FILTERED_WORKFLOWS = [
 export const SUITE_JOB = {
   "cross-platform-nightly.yml": "Cross Platform Tests",
 };
+
+/** The platform roll-up's name in a run without the Macs (cross-platform-tests.yml, `macos: false`). */
+export const WINDOWS_ROLLUP = "Platform: (Windows)";
+
+/** The job-name prefixes of the platform suite: the branch's own runs, and the release gates'. */
+const PLATFORM_PREFIXES = [
+  PLATFORM_CHECK.slice(0, -ROLLUP.length),
+  GATE_PREFIX,
+];
+
+/** Whether a check is one of the suite's Mac jobs, by its name. */
+export const isMac = (name) =>
+  [...PLATFORM_PREFIXES, `${MAC_TESTS} / `].some((p) =>
+    name.startsWith(`${p}Platform: (macos-`),
+  );
+/** The prefix of the release gates' platform jobs when that gate runs Windows alone. */
+const WINDOWS_GATE = "Gate (Windows) / ";
+const isWindows = (name) => /Platform: \(windows-/.test(name);
+const isRollup = (name) =>
+  name.endsWith(ROLLUP) || name.endsWith(WINDOWS_ROLLUP);
+
+/** How many of the platform and gate runs are read for the Mac jobs' last results. */
+export const MAC_RUNS_READ = 20;
 
 /** Minutes merges stay held (`held`) before the watcher opens an issue. */
 export const HELD_POST_MINUTES = 60;
@@ -245,29 +280,130 @@ export const isPullRequestRun = (r) =>
   String(r.event ?? "").startsWith("pull_request") ||
   String(r.branch ?? "").startsWith("refs/pull/");
 
+/** The newest attempt of each job but the Macs and the roll-ups, of those whose name starts with `prefix`. */
+function withoutMacs(jobs, prefix) {
+  const last = new Map();
+  for (const j of jobs) {
+    if (!j.name.startsWith(prefix) || isMac(j.name) || isRollup(j.name))
+      continue;
+    const had = last.get(j.name);
+    if (!had || j.run_attempt > had.run_attempt) last.set(j.name, j);
+  }
+  return [...last.values()];
+}
+
 /**
- * Whether a run's platform roll-up failed only for want of Mac machines, from
- * the jobs of all its attempts: beside the roll-up, every job whose newest
- * attempt did not pass is a Mac job that never got a machine in any attempt it
- * did not pass. So a Mac test that ran and failed counts even when its re-run
- * got no machine, and so does any other job.
+ * Whether a platform run passed but for its Macs, from the jobs of all its
+ * attempts: it has all of its Windows jobs (everyWindowsJob), each passed in its
+ * newest attempt (one that never got a machine, or was skipped, did not), and so
+ * did every other job, the Macs and the roll-up aside.
  */
-export function macsNeverStarted(jobs) {
-  const byName = new Map();
-  for (const j of jobs)
-    if (j.name !== PLATFORM_CHECK)
-      byName.set(j.name, [...(byName.get(j.name) ?? []), j]);
-  const passed = (j) => ["success", "skipped"].includes(j.conclusion);
-  const missed = [...byName.values()].filter(
-    (of) =>
-      !passed(of.reduce((a, b) => (b.run_attempt > a.run_attempt ? b : a))),
-  );
+export function windowsPassed(jobs, prefix = "") {
+  const rest = withoutMacs(jobs, prefix);
   return (
-    missed.length > 0 &&
-    missed.every((of) =>
-      of.every((j) => passed(j) || (isMacJob(j) && neverStarted(j))),
+    everyWindowsJob(rest.map((j) => j.name)) &&
+    rest.every(
+      (j) =>
+        j.conclusion === "success" ||
+        (j.conclusion === "skipped" && !isWindows(j.name)),
     )
   );
+}
+
+/** Whether a platform run has nothing left to do but its Macs. */
+function onlyMacsLeft(jobs, prefix = "") {
+  const rest = withoutMacs(jobs, prefix);
+  return (
+    everyWindowsJob(rest.map((j) => j.name)) &&
+    rest.every((j) => !!j.conclusion)
+  );
+}
+
+/**
+ * A commit's check runs with each platform run's roll-up judged by its Windows
+ * jobs: a red one whose Windows jobs passed is neutral, and a run whose Macs
+ * still wait or run, so that it has no roll-up yet, gets one as soon as its
+ * other jobs are done, and a pending one until then. A run with no roll-up that
+ * does not list all of its Windows jobs yet gets a pending one too, Macs or none.
+ * Both roll-up names become the one, so that a later run
+ * of either shape replaces an earlier one. When a run's jobs cannot be read, a red
+ * roll-up stays red, and one still missing is an error.
+ */
+function judgeByWindows(checks, jobsOf) {
+  const out = [];
+  const byRun = new Map();
+  for (const c of checks) {
+    const prefix = [...PLATFORM_PREFIXES, WINDOWS_GATE].find((p) =>
+      c.name.startsWith(p),
+    );
+    const run = runOf(c.html_url);
+    const kind = isMac(c.name)
+      ? "macs"
+      : isRollup(c.name)
+        ? "rollups"
+        : isWindows(c.name) && "windows";
+    // A Windows job stands as itself, and is counted here.
+    if (!prefix || !run || !kind || kind === "windows") out.push(c);
+    if (!prefix || !run || !kind) continue;
+    const key = `${run} ${prefix}`;
+    const of = byRun.get(key) ?? {
+      run,
+      prefix,
+      macs: [],
+      rollups: [],
+      windows: [],
+    };
+    of[kind].push(c);
+    byRun.set(key, of);
+  }
+  for (const { run, prefix, macs, rollups, windows } of byRun.values()) {
+    const name = prefix + (prefix === WINDOWS_GATE ? WINDOWS_ROLLUP : ROLLUP);
+    const partial =
+      !rollups.length && !everyWindowsJob(windows.map((c) => c.name));
+    const red = rollups.some((c) => isRed(c.conclusion));
+    const waiting = macs.find((c) => c.status !== "completed");
+    const missing =
+      waiting &&
+      !rollups.some((c) => c.conclusion && !NO_VERDICT.has(c.conclusion));
+    let jobs = [];
+    if (red || missing) {
+      try {
+        jobs = jobsOf(run);
+      } catch (error) {
+        rethrowOutage(error);
+        if (missing) throw error;
+      }
+    }
+    const passed = windowsPassed(jobs, prefix);
+    const judged = missing && onlyMacsLeft(jobs, prefix);
+    // One not finished gives way to the verdict its Windows jobs already are.
+    for (const c of rollups)
+      if (!judged || c.conclusion)
+        out.push({
+          ...c,
+          name,
+          conclusion: isRed(c.conclusion) && passed ? "neutral" : c.conclusion,
+        });
+    if (judged) {
+      const done = withoutMacs(jobs, prefix).map((j) => j.completed_at);
+      out.push({
+        ...waiting,
+        name,
+        status: "completed",
+        conclusion: passed ? "neutral" : "failure",
+        completed_at: latest(done),
+      });
+    } else if (partial || (missing && !rollups.length))
+      out.push({
+        ...(waiting ?? windows[0] ?? macs[0]),
+        name,
+        status: "queued",
+        conclusion: null,
+        completed_at: null,
+      });
+    out.push(...macs);
+  }
+  return out;
 }
 
 /**
@@ -289,17 +425,16 @@ export function jobResults(jobs) {
 /** Reads a branch's first-parent commits, a commit's checks and its files. */
 export function branchApi(gh = defaultGh) {
   const jobsOf = (run) => runJobs(run, gh);
-  // macsNeverStarted for a run. Jobs that cannot be read leave its failure
-  // standing.
-  const onlyMacsMissing = (run) => {
-    if (!run) return false;
-    try {
-      return macsNeverStarted(jobsOf(run));
-    } catch (error) {
-      rethrowOutage(error);
-      return false;
-    }
-  };
+  // A page of a workflow's runs on a branch, newest first.
+  const runsPage = (branch, workflow, page) =>
+    lines(
+      gh([
+        "api",
+        `repos/{owner}/{repo}/actions/workflows/${workflow}/runs?branch=${encodeURIComponent(branch)}&per_page=100&page=${page}`,
+        "--jq",
+        ".workflow_runs[] | {sha: .head_sha, run: .id, attempt: .run_attempt, event, status, conclusion} | tojson",
+      ]),
+    );
   return {
     jobs: jobsOf,
     // The commits list is date-ordered over every parent, so a sync merge
@@ -337,9 +472,10 @@ export function branchApi(gh = defaultGh) {
     // failure), but those of a pull request's runs, left out
     // before the newest of each name is taken, so a PR's pass never hides a
     // push run's failure. A check with no workflow run (an App's) counts. A
-    // platform roll-up that failed only for want of Mac machines reads as
-    // passed, so it also ends an older roll-up failure's carry; a job that ran
-    // and failed is carried by its own name (failedRuns).
+    // platform roll-up is judged by its run's Windows jobs (judgeByWindows), so
+    // a pass also ends an older roll-up failure's carry; a job that ran and
+    // failed is carried by its own name (failedRuns). The Mac jobs' checks are
+    // here too, and decide nothing (kept).
     checks(sha) {
       const runs = lines(
         gh([
@@ -349,7 +485,7 @@ export function branchApi(gh = defaultGh) {
           "--jq",
           ".check_runs[] | tojson",
         ]),
-      ).filter((c) => !NO_VERDICT.has(c.conclusion));
+      );
       const prSuites = new Set(
         runs.length
           ? lines(
@@ -367,15 +503,11 @@ export function branchApi(gh = defaultGh) {
       );
       return [
         ...withFirstFailure(
-          runs
-            .filter((c) => !prSuites.has(c.check_suite?.id))
-            .map((c) =>
-              c.name === PLATFORM_CHECK &&
-              isRed(c.conclusion) &&
-              onlyMacsMissing(runOf(c.html_url))
-                ? { ...c, conclusion: "neutral" }
-                : c,
-            )
+          judgeByWindows(
+            runs.filter((c) => !prSuites.has(c.check_suite?.id)),
+            jobsOf,
+          )
+            .filter((c) => !NO_VERDICT.has(c.conclusion))
             .map(fromCheckRun),
         ),
         ...lines(
@@ -404,10 +536,11 @@ export function branchApi(gh = defaultGh) {
     //   `{ workflow, unreachable }`          no verdict within `maxPages` pages
     //       of runs that may still hold one.
     // branchState holds on the last two rather than read the branch as green.
-    // Each workflow is read on its own, page by page, so a busy one cannot push
-    // another's runs off a page. A path-filtered workflow runs only on the
-    // merges that touch its paths, so its red can sit behind newer merges that
-    // never ran it (stickyFailures).
+    // A suite's Mac jobs are left out, and a run with nothing left but them is
+    // read as finished. Each workflow is read on its own, page by page, so a
+    // busy one cannot push another's runs off a page. A path-filtered workflow
+    // runs only on the merges that touch its paths, so its red can sit behind
+    // newer merges that never ran it (stickyFailures).
     failedRuns(branch, workflows = PATH_FILTERED_WORKFLOWS, maxPages = 10) {
       const out = [];
       // The conclusion of the attempt before a re-run in progress.
@@ -423,7 +556,7 @@ export function branchApi(gh = defaultGh) {
       // A suite is judged job by job, by the last run in which each job ran to
       // a result, however many newer runs got no machine for it. The newest
       // run with results names the suite's jobs and, when it failed for more
-      // than want of Macs, is red itself; older runs are read only for the
+      // than its Macs, is red itself; older runs are read only for the
       // jobs still without a result. A job that never ran holds nothing.
       const suiteFailures = (workflow, job) => {
         const out = [];
@@ -433,11 +566,11 @@ export function branchApi(gh = defaultGh) {
         let open = null;
         let read = 0;
         for (let page = 1; page <= maxPages; page++) {
-          const rows = runsPage(workflow, page);
+          const rows = runsPage(branch, workflow, page);
           for (const r of rows) {
             if (!["push", "workflow_dispatch"].includes(r.event)) continue;
-            const going = r.status !== "completed";
-            if (going && !(r.attempt > 1)) continue;
+            let going = r.status !== "completed";
+            const concluded = !going;
             if (++read > SUITE_RUNS_READ) return hold();
             let jobs;
             try {
@@ -449,14 +582,22 @@ export function branchApi(gh = defaultGh) {
               add(r);
               return out;
             }
+            going &&= !onlyMacsLeft(jobs);
+            // A fresh run says nothing until then.
+            if (going && !(r.attempt > 1)) continue;
             const results = jobResults(
               jobs.filter(
-                (j) => j.name === job || j.name.startsWith(job + " / "),
+                (j) =>
+                  (j.name === job || j.name.startsWith(job + " / ")) &&
+                  !isMac(j.name) &&
+                  !isRollup(j.name),
               ),
             );
-            results.delete(PLATFORM_CHECK);
             const red =
-              !open && !going && isRed(r.conclusion) && !macsNeverStarted(jobs);
+              !open &&
+              !going &&
+              (!concluded || isRed(r.conclusion)) &&
+              !windowsPassed(jobs);
             // The suite skipped, or no job of it got as far as a result.
             if (!going && ![...results.values()].some(Boolean)) {
               if (!red) continue;
@@ -482,15 +623,6 @@ export function branchApi(gh = defaultGh) {
         }
         return hold();
       };
-      const runsPage = (workflow, page) =>
-        lines(
-          gh([
-            "api",
-            `repos/{owner}/{repo}/actions/workflows/${workflow}/runs?branch=${encodeURIComponent(branch)}&per_page=100&page=${page}`,
-            "--jq",
-            ".workflow_runs[] | {sha: .head_sha, run: .id, attempt: .run_attempt, event, status, conclusion} | tojson",
-          ]),
-        );
       for (const workflow of workflows) {
         if (SUITE_JOB[workflow]) {
           out.push(...suiteFailures(workflow, SUITE_JOB[workflow]));
@@ -499,7 +631,7 @@ export function branchApi(gh = defaultGh) {
         let verdict = null;
         let full = true;
         for (let page = 1; page <= maxPages && !verdict && full; page++) {
-          const rows = runsPage(workflow, page);
+          const rows = runsPage(branch, workflow, page);
           full = rows.length === 100;
           for (const r of rows) {
             if (!["push", "workflow_dispatch"].includes(r.event)) continue;
@@ -530,9 +662,35 @@ export function branchApi(gh = defaultGh) {
       }
       return out;
     },
+    // The Mac jobs of the branch's platform and release-gate runs whose last
+    // result is a failure, `{ name, url, sha }`: information for a person, never
+    // a verdict. Read from the newest MAC_RUNS_READ runs, until each Mac job has
+    // a result.
+    macFailures(branch) {
+      const last = new Map();
+      const runs = [
+        "cross-platform-nightly.yml",
+        "release-gates.yml",
+        MAC_WORKFLOW,
+      ]
+        .flatMap((workflow) => runsPage(branch, workflow, 1))
+        .filter((r) => ["push", "workflow_dispatch"].includes(r.event))
+        .sort((a, b) => b.run - a.run);
+      for (const r of runs.slice(0, MAC_RUNS_READ)) {
+        const macs = jobsOf(r.run).filter((j) => isMac(j.name));
+        for (const [name, j] of jobResults(macs)) {
+          const job = name.slice(name.indexOf("Platform: ("));
+          last.set(job, last.get(job) ?? (j && { ...j, sha: r.sha }));
+        }
+        if (last.size && [...last.values()].every(Boolean)) break;
+      }
+      return [...last.values()]
+        .filter((j) => j && isRed(j.conclusion))
+        .map((j) => ({ name: j.name, url: j.html_url ?? "", sha: j.sha }));
+    },
     // Workflow runs not finished for a commit, including one queued behind a
-    // coalesced run, which has no check run yet. The landing dry run is left
-    // out: it is advisory, and no revert waits on it. So is a PR's run.
+    // coalesced run, which has no check run yet. The landing dry run and the
+    // release's Mac tests are left out: no revert waits on them. So is a PR's run.
     activeRuns(sha) {
       let n = 0;
       for (const status of ACTIVE_RUN_STATES) {
@@ -545,7 +703,10 @@ export function branchApi(gh = defaultGh) {
             ".workflow_runs[] | {name, event, branch: .head_branch} | tojson",
           ]),
         ).filter(
-          (r) => r.name !== LANDING_DRY_RUN && !isPullRequestRun(r),
+          (r) =>
+            r.name !== LANDING_DRY_RUN &&
+            r.name !== MAC_TESTS &&
+            !isPullRequestRun(r),
         ).length;
       }
       return n;
@@ -568,7 +729,9 @@ export function branchApi(gh = defaultGh) {
 // ---- Assessing ---------------------------------------------------------------
 
 const kept = (e) =>
-  (e.checks ?? []).filter((c) => !IGNORED.some((re) => re.test(c.name)));
+  (e.checks ?? []).filter(
+    (c) => !isMac(c.name) && !IGNORED.some((re) => re.test(c.name)),
+  );
 /** A check's state, a failed check being re-run counted as failed. */
 const stateOfCheck = (c) =>
   c.state === "pending" && c.firstFailed ? "fail" : c.state;
@@ -816,8 +979,31 @@ export function branchState({
   return s;
 }
 
-/** The state as the lines a person (or an agent woken by the exit) reads. */
+/** The state as the lines a person (or an agent woken by the exit) reads, then the failed Mac jobs. */
 export function report(branch, s) {
+  return [stateLines(branch, s), ...macLines(s)].join("\n");
+}
+
+/** `s` with the branch's failed Mac jobs, for the report. A read that fails says so, and changes nothing else. */
+function withMacFailures(s, api, branch) {
+  if (!api.macFailures) return s;
+  try {
+    return { ...s, macs: api.macFailures(branch) };
+  } catch (error) {
+    return { ...s, macsUnread: error.message };
+  }
+}
+
+const macLines = (s) => [
+  ...(s.macs ?? []).map((m) =>
+    `  for information, holds no merge: ${m.name} failed at ${short(m.sha)} ${m.url}`.trimEnd(),
+  ),
+  ...(s.macsUnread
+    ? [`  the Mac jobs' results could not be read: ${s.macsUnread}`]
+    : []),
+];
+
+function stateLines(branch, s) {
   if (s.state === "green")
     return `${branch} ${short(s.tip)}: green (last finished run at ${short(s.at)})`;
   if (s.state === "pending")
@@ -1528,7 +1714,11 @@ export async function watchBranch({
     let s;
     let action = "none";
     try {
-      s = branchState({ branch, api, depth, now: clock() });
+      s = withMacFailures(
+        branchState({ branch, api, depth, now: clock() }),
+        api,
+        branch,
+      );
       if (act)
         action = actStep({ s, branch, gh, git, memo, api, log, now: clock() });
       errors = 0;
@@ -1546,8 +1736,10 @@ export async function watchBranch({
     } finally {
       if (act && file) saveMemo(file, memo);
     }
-    const line = `${s.state} ${s.tip} ${s.culprit?.sha ?? ""} ${action}`;
-    if (line !== last) log(report(branch, s).split("\n")[0]);
+    const macs = macLines(s);
+    const line = [s.state, s.tip, s.culprit?.sha, action, ...macs].join(" ");
+    if (line !== last)
+      log([report(branch, s).split("\n")[0], ...macs].join("\n"));
     last = line;
     if (once) return s;
     if (act) {

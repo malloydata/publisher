@@ -136,6 +136,23 @@ class OnePassOneUnsure(unittest.TestCase):
             self.assertEqual(hits, [], f)
 
 
+class GroupsBy(unittest.TestCase):
+    def test_a_field_is_grouped_by_as_itself_and_in_the_step_that_reads_the_source(self):
+        for query, want in (
+                ("{ group_by: order_id } -> { group_by: x }", True),
+                ("{ group_by: k is order_id, order_date.month }", True),
+                ("{ group_by: k is pick 1 when a = 1 else null order_id }", True),
+                ("{ nest: a is { group_by: z } -> { group_by: x } group_by: order_id }", True),
+                ("v -> w\nrun: orders -> { group_by: order_id }", True),
+                # A name an earlier step made, and a value worked out from the field.
+                ("{ group_by: order_id is order_id % 10 } -> { group_by: order_id }", False),
+                ("{ nest: a is { group_by: z } -> { group_by: order_id } group_by: y }", False),
+                ("{ group_by: k is pick order_id when status = 'ready' else null }", False),
+                ("{ group_by: k is pick 0 when status = 'ready' else order_id }", False)):
+            with self.subTest(query):
+                self.assertEqual(R.groups_by(f"run: orders -> {query}", "order_id"), want)
+
+
 class Outcome(unittest.TestCase):
     def test_a_fixture_s_old_outcomes_are_stored_as_today_s(self):
         # An old near match is a wrong try, and an old `not_counted` a golden that does not count: no try.

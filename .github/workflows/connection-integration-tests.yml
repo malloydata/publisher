@@ -340,7 +340,7 @@ jobs:
     # Stays on GitHub's runners: it reads repository secrets, which the donated
     # runners are kept away from. The Postgres-only jobs below run on them.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25 # Passing runs took up to 899 seconds on 28 December.
     # Every connection spec that needs a real Postgres, MySQL, Trino or BigQuery,
     # except the admin catalogs and the other Postgres-gated specs, which have
     # jobs of their own below.

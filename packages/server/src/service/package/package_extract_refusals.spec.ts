@@ -7,6 +7,7 @@
  * text alone.
  */
 import { describe, expect, it } from "bun:test";
+import { BuildPlanRefreshingError } from "../../errors";
 import { registerExtractRerooter } from "../extracts/extract_rerooter";
 import type { PlannedExtract } from "../materialization/domain/extract_generation";
 import { Package } from "./package";
@@ -44,8 +45,8 @@ function packageOver(said: {
             extractPlan: said.last ?? [],
             extractPlanFailed: said.failed ?? false,
             joinedExtracts: (planned: PlannedExtract[]) => planned,
-            replanExtracts: () => {
-               replanned++;
+            replanExtracts: (isUndecided: boolean) => {
+               if (isUndecided || said.failed) replanned++;
             },
          },
       },
@@ -84,6 +85,12 @@ describe("why a package withholds an extract's copy", () => {
       );
       const other = packageOver({ byText: [refused("read")] });
       expect(other.pkg.storedUpstreamRefusal("credible.u")).toBeUndefined();
+   });
+
+   it("is no empty plan where none could be made: a run would drop each copy", () => {
+      const { pkg, replanned } = packageOver({ failed: true });
+      expect(() => pkg.getExtractPlan()).toThrow(BuildPlanRefreshingError);
+      expect(replanned()).toBe(1);
    });
 
    it("plans again only while an extract is undecided and the package is in use", () => {

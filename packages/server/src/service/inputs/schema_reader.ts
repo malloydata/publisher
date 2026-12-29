@@ -64,7 +64,11 @@ export function dropCachedSchema(connection: object, key: string): void {
 /** What a Malloy connection remembers of a table or an SQL text; a read that succeeds puts a new one there. */
 type Remembered = { isUnread?: true };
 
-function rememberedOf(connection: object, key: string): Remembered | undefined {
+/** What `connection` remembers of `key` (a table's path, or `sqlKey` of a SQL text). */
+export function rememberedOf(
+   connection: object,
+   key: string,
+): Remembered | undefined {
    const { schemaCache } = connection as {
       schemaCache?: Record<string, Remembered | undefined>;
    };

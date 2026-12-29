@@ -30,7 +30,7 @@ import {
    withSwitch,
 } from "../../../src/test_helpers/conformance/package_runner";
 
-const MODEL = `##! experimental { persistence givens }
+const BYTES_MODEL = `##! experimental { persistence givens }
 given: ROLES :: string[]
 
 source: raw is duckdb.sql("""
@@ -41,19 +41,22 @@ source: raw is duckdb.sql("""
   primary_key: id
 }
 
-source: raw_nocase is duckdb.sql("""
-  SELECT id, category COLLATE NOCASE AS category FROM (VALUES (1, 'books'),
-    (2, 'Toys'), (3, 'apple'), (4, 'toys')) AS t(id, category)
-""") extend {
-  primary_key: id
-}
-
 #(materialize) name="lsc_db"
 source: db_s is raw -> { select: * }
 
 #(access_filter) category in $ROLES
 #(materialize) name="lsc_gated"
 source: gated_s is raw -> { select: * }
+`;
+
+/** In a database of its own: beside a `COLLATE`, text is answered live. */
+const NOCASE_MODEL = `##! experimental { persistence }
+source: raw_nocase is duckdb.sql("""
+  SELECT id, category COLLATE NOCASE AS category FROM (VALUES (1, 'books'),
+    (2, 'Toys'), (3, 'apple'), (4, 'toys')) AS t(id, category)
+""") extend {
+  primary_key: id
+}
 
 #(materialize) name="lsc_nocase"
 source: nocase_s is raw_nocase -> { select: * }
@@ -125,27 +128,34 @@ const asText = (a: Answer) =>
 
 describe("a later stage's filter on a window function an earlier stage computes", () => {
    let restore: (() => void) | undefined;
-   let fixture: LoadedFixture | undefined;
+   const fixtures: LoadedFixture[] = [];
    const live = new Map<string, Answer>();
    const served = new Map<string, Answer>();
 
    beforeAll(async () => {
       restore = withSwitch();
       await freshLoadPool();
-      const loaded = await loadFixture({ "m.malloy": MODEL });
       const answer = async (c: Case, run: LoadedFixture["run"]) => {
          const outcome = await run("m.malloy", c.query, c.givens);
          if ("error" in outcome) throw new Error(`${c.name}: ${outcome.error}`);
          return outcome.answer;
       };
-      for (const c of CASES) live.set(c.name, await answer(c, loaded.run));
-      fixture = await loaded.bind();
-      expect(fixture.buildErrors).toEqual({});
-      for (const c of CASES) served.set(c.name, await answer(c, fixture.run));
+      for (const [model, cases] of [
+         [BYTES_MODEL, CASES.filter((c) => !c.query.includes("nocase_s"))],
+         [NOCASE_MODEL, CASES.filter((c) => c.query.includes("nocase_s"))],
+      ] as const) {
+         const loaded = await loadFixture({ "m.malloy": model });
+         for (const c of cases) live.set(c.name, await answer(c, loaded.run));
+         const fixture = await loaded.bind();
+         fixtures.push(fixture);
+         expect(fixture.buildErrors).toEqual({});
+         for (const c of cases)
+            served.set(c.name, await answer(c, fixture.run));
+      }
    }, 120_000);
 
    afterAll(async () => {
-      await fixture?.dispose();
+      for (const f of fixtures) await f.dispose();
       restore?.();
       await freshLoadPool();
    });

@@ -1484,8 +1484,8 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
            hosted: dict[str, Any] | None = None,
            truth_version: str | None = None,
            show_values: bool = False, minutes: float | None = None,
-           confirm_model: str = "opus", max_usd: float = golden_rules.CONFIRM_USD,
-           for_run: str | None = None, calls: int | None = None) -> dict[str, Any]:
+           confirm_model: str = "opus",
+           for_run: str | None = None) -> dict[str, Any]:
     """Run every check. Returns a summary; `drifted` is the count that should
     stop a run.
 
@@ -1493,8 +1493,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     falls back to `set.json`'s `targetPackage`, which for a long time was the
     only way to supply it -- and that field is written by nothing and appears
     in no schema, so the guard was dead on every set. Callers that know the
-    package pass it. `minutes`, `confirm_model`, `max_usd`, `calls` and
-    `for_run` are for the confirming agents (confirm_golden.confirm). With
+    package pass it. `minutes`, `confirm_model` and `for_run` are for the confirming agents (confirm_golden.confirm). With
     `qids` and no `for_run`, a person named them: each is asked about again.
     """
     meta = json.loads((set_dir / "set.json").read_text()) if (set_dir / "set.json").exists() else {}
@@ -1770,13 +1769,13 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         again = bool(qids) and for_run is None
         waiting = confirm_golden.awaiting({c["qid"]: c for c in keyed}, again=again)
         if again and waiting and not quiet:
-            print(f"\n  {len(waiting)} named golden(s) asked about again, even where a verdict is kept: a paid call each, "
-                  f"up to ${max_usd:.2f}", flush=True)
+            print(f"\n  {len(waiting)} named golden(s) asked about again, even where a verdict is kept: a paid call each",
+                  flush=True)
         try:
             confirmed = confirm_golden.confirm(set_dir, qids=waiting, minutes=minutes,
                                                raw=None if server_absent else a, model=confirm_model,
-                                               max_usd=max_usd, calls=calls, again=again, by=for_run) if waiting else {}
-            left = "not asked yet: the time or the calls this pass may take were used up. Run --promote again"
+                                               again=again, by=for_run) if waiting else {}
+            left = "not asked yet: the time this pass may take was used up. Run --promote again"
         except SystemExit as exc:
             left = str(exc).removeprefix("Refused: ")
             golden_routes.rewrite_cases(set_dir, {   # no agent can look at these
@@ -1961,17 +1960,13 @@ def main(argv: list[str] | None = None) -> int:
                          "canonical query -- read the diff first")
     ap.add_argument("--promote", action="store_true",
                     help="mark `provisional` goldens `verified`. PAID: an agent that "
-                         "did not write a golden confirms each one that holds a value "
-                         "(about $0.20 each). Without it an imported set is never "
+                         "did not write a golden confirms each one that holds a value. "
+                         "Without it an imported set is never "
                          "scored. Prints why each unpromoted golden was left alone")
     ap.add_argument("--confirm-model", default="opus", help="with --promote: the confirming agent's model")
-    ap.add_argument("--max-usd-each", type=float, default=golden_rules.CONFIRM_USD,
-                    help="with --promote: the most confirming one golden may cost, all its tries together. The CLI "
-                         "stops after the turn that passes it")
     ap.add_argument("--minutes", type=float, default=None,
                     help="with --promote: start no agent call after this many minutes (the first few always "
                          "start). Run it again for the rest")
-    ap.add_argument("--max-calls", type=int, default=None, help="with --promote: start no more agent calls than this")
     ap.add_argument("--for-run", default=None, metavar="ID",
                     help="with --promote: the workflow run R makes this pass for. Each golden is then asked about once by "
                          "that run, and --qid only chooses which: a kept verdict is used where it still answers")
@@ -2052,8 +2047,8 @@ def main(argv: list[str] | None = None) -> int:
                verify_figures_flag=args.verify_figures,
                figure_model=args.figure_model, hosted=hosted,
                truth_version=args.truth_version, show_values=args.show_values,
-               minutes=args.minutes, confirm_model=args.confirm_model, max_usd=args.max_usd_each,
-               for_run=args.for_run, calls=args.max_calls)
+               minutes=args.minutes, confirm_model=args.confirm_model,
+               for_run=args.for_run)
     if r.get("skipped"):
         print(f"\n{r['skipped']}")
     # Drift and findings both fail: a golden that cannot be re-derived is a

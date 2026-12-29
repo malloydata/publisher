@@ -2883,8 +2883,8 @@ test("a change's status, reason, kind and stop are said from its stored codes, i
 
 test("a step, a run's kinds, its title, a measurement's selection and a timeline row are said from their codes", async () => {
   const { kindStatusWords, runTitle, selectionWords, timelineWords } = await import('./words.js')
-  assert.deepEqual(kindStatusWords({ kind: 'improve_quality', status: 'lost', reason: 'budget_reached' }),
-    { kind_label: 'Improve quality', status_label: RULES_FILE.status_words.lost, reason_label: RULES_FILE.stop_reasons.budget_reached })
+  assert.deepEqual(kindStatusWords({ kind: 'improve_quality', status: 'lost', reason: 'platform_limit' }),
+    { kind_label: 'Improve quality', status_label: RULES_FILE.status_words.lost, reason_label: RULES_FILE.stop_reasons.platform_limit })
   assert.equal(kindStatusWords({ kind: 'report', status: 'stopped', reason: 'exit 3' }).reason_label, 'its command failed (exit 3)')
   assert.equal(runTitle('improve-quality,measure-latency'), 'Improve quality, then measure latency')
   assert.equal(runTitle(null), 'Run')
@@ -2902,4 +2902,21 @@ test("a step, a run's kinds, its title, a measurement's selection and a timeline
   const set = timelineWords({ what: 'candidate', status: 'dropped', name: null, prev_outcome: 'kept', reason_code: 'score_rises' })
   assert.equal(set.label, `A change set aside, not kept: ${RULES_FILE.reasons.score_rises.words}`)
   assert.equal(timelineWords({ what: 'candidate', status: 'kept', name: 'Latency change 1', candidate_kind: 'latency' }).label, 'Latency change 1 kept, built and checked by a replay')
+})
+
+import { bytesDayWords, paysWords } from './words.js'
+test('an option says its bytes a day beside today, and an unknown end is never left out in silence', () => {
+  const o = { warehouse_bytes_per_day_low: 8.2e9, warehouse_bytes_per_day_high: 11.9e9, today_bytes_per_day: 9.3e9 }
+  assert.equal(bytesDayWords({ ...o, today_bytes_basis: 'measured' }), '8.2 GB to 12 GB (predicted), 12% less to 28% more than today; 9.3 GB today (measured)')
+  assert.equal(bytesDayWords({ ...o, warehouse_bytes_per_day_high: 8.2e9, today_bytes_basis: 'estimated' }), '8.2 GB (predicted), 12% less than today; 9.3 GB today (estimated)')
+  assert.equal(bytesDayWords({ ...o, warehouse_bytes_per_day_high: null }), 'at least 8.2 GB (predicted); 9.3 GB today')
+  assert.equal(bytesDayWords({ ...o, warehouse_bytes_per_day_low: null, warehouse_bytes_per_day_high: null }), null)
+})
+test('whether an option pays for its refreshes, and what is said when no log counted the reads', () => {
+  const o = { break_even_reads_per_refresh_low: 1.83, break_even_reads_per_refresh_high: 5.12, reads_per_refresh: 3.6, pays_for_builds: 'about even' }
+  assert.equal(paysWords(o), 'A refresh pays for itself after 1.8 to 5.1 reads; the log shows 3.6 between refreshes: about even')
+  assert.equal(paysWords({ ...o, reads_per_refresh: null, pays_for_builds: '' }), 'A refresh pays for itself after 1.8 to 5.1 reads. How many it gets is not known: no log counted them')
+  assert.equal(paysWords({ ...o, break_even_reads_per_refresh_low: 1, break_even_reads_per_refresh_high: null, pays_for_builds: null }), 'A refresh pays for itself after at least 1 read; the log shows 3.6 between refreshes: whether it pays is not known, since the most it needs is not')
+  assert.equal(paysWords({ pays_for_builds: 'never' }), 'Never, on cost alone: a read of its tables costs no less than the query does today')
+  assert.equal(paysWords({ pays_for_builds: '' }), null)
 })

@@ -2540,8 +2540,9 @@ export class MaterializationService {
    ): Promise<ExtractBuildOrder[]> {
       const { id, packageName, opts, orchestrated } = run;
       const { environmentId, environment, pkg, reader } = target;
-      const planned = pkg.getExtractPlan?.() ?? [];
       if (orchestrated) return extractInstructionsSplit(opts, pkg).extracts;
+      await pkg.planUndecidedExtracts?.();
+      const planned = pkg.getExtractPlan?.() ?? [];
       if (planned.length === 0) return [];
       return autoExtractOrders(
          planned,

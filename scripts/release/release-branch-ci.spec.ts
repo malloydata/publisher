@@ -14,7 +14,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { PATH_FILTERED_WORKFLOWS } from "./branch-watch.mjs";
+import { evaluate } from "./actions-expression";
+import { PATH_FILTERED_WORKFLOWS, WINDOWS_ROLLUP } from "./branch-watch.mjs";
+import {
+  everyWindowsJob,
+  MAC_JOBS,
+  MAC_TESTS,
+  macNames,
+  ROLLUP,
+} from "./unavailable-macs.mjs";
 
 // CI for release branches (docs/release-process.md, "What runs where"): a PR
 // into release/<minor> runs no CI (its independent reviewer's clean local run
@@ -206,6 +214,149 @@ describe("release branch CI", () => {
     );
   });
 
+  it("leaves the Macs out of a push, by a roll-up name no gate or landing takes for both", () => {
+    const suite = doc("cross-platform-tests.yml").jobs as Record<string, any>;
+    const include = suite.cross_platform.strategy.matrix.include;
+    const jobs = (macos: boolean, windows = true) =>
+      (
+        evaluate(include, { inputs: { macos, windows } }) as {
+          os: string;
+          suites: string;
+        }[]
+      ).map((r) => `${r.os} ${r.suites}`);
+    const all = "SDK, Console, skills, examples, scripts, CLI";
+    const windows = [
+      `windows-latest ${all}`,
+      ...[1, 2, 3, 4].map((n) => `windows-latest server (${n}/4)`),
+    ];
+    expect(jobs(false)).toEqual(windows);
+    // What counts as the whole Windows suite is this matrix, no job less.
+    const names = windows.map((w) => `Platform: (${w.replace(" ", ") ")}`);
+    expect(everyWindowsJob(names)).toBe(true);
+    for (const n of names)
+      expect(everyWindowsJob(names.filter((x) => x !== n))).toBe(false);
+    const macs = [
+      "macos-latest server (1/3)",
+      "macos-latest server (2/3)",
+      `macos-latest server (3/3), ${all}`,
+    ];
+    expect(jobs(true)).toEqual([...windows, ...macs]);
+    expect(jobs(true, false)).toEqual(macs);
+    // The Mac jobs a landing and a release name (macsNotPassed) are these.
+    expect(
+      macs.map((m) => macNames([`Platform: (${m.replace(" ", ") ")}`])),
+    ).toEqual(MAC_JOBS);
+    const rollup = (macos: boolean, windows = true) =>
+      evaluate(suite.cross_platform_test.name, { inputs: { macos, windows } });
+    expect(rollup(true)).toBe(ROLLUP);
+    expect(rollup(false)).toBe(WINDOWS_ROLLUP);
+    expect(rollup(true, false)).toBe("Platform: (macOS)");
+
+    // A push and the release gates leave them out; a hand dispatch runs both.
+    const called = doc("cross-platform-nightly.yml").jobs
+      .cross_platform_test as any;
+    const asks = (event_name: string) =>
+      evaluate(called.with.macos, { github: { event_name } });
+    expect(asks("push")).toBe(false);
+    expect(asks("workflow_dispatch")).toBe(true);
+    const raw = (file: string) =>
+      Bun.YAML.parse(readFileSync(path.join(WORKFLOWS, file), "utf8")) as any;
+    const { inputs } = raw("cross-platform-tests.yml").on.workflow_call;
+    expect([inputs.macos.default, inputs.windows.default]).toEqual([
+      true,
+      true,
+    ]);
+    expect(raw("release-gates.yml").jobs["cross-platform"].with).toMatchObject({
+      macos_windows: true,
+      macos: false,
+    });
+  });
+  it("runs the release's Mac tests alone, under the names that keep them from holding the branch", () => {
+    const wf = Bun.YAML.parse(
+      readFileSync(path.join(WORKFLOWS, "release-macs.yml"), "utf8"),
+    ) as any;
+    expect(Object.keys(wf.on)).toEqual(["workflow_dispatch"]);
+    expect(wf.name).toBe(MAC_TESTS);
+    expect(wf["run-name"]).toBe(
+      `${MAC_TESTS} on \${{ inputs.commit || github.sha }}`,
+    );
+    // Each job's check is under the name branch-watch.mjs ignores.
+    expect(Object.keys(wf.jobs)).toEqual(["commit", "macs"]);
+    expect(wf.jobs.commit.name).toStartWith(`${MAC_TESTS} / `);
+    expect(wf.jobs.macs).toMatchObject({
+      needs: "commit",
+      name: MAC_TESTS,
+      permissions: { contents: "read" },
+      with: {
+        linux: false,
+        macos_windows: true,
+        windows: false,
+        restore_cache: false,
+        ref: "${{ needs.commit.outputs.sha }}",
+      },
+    });
+  });
+  // Not on Windows: the script is bash, as on the workflow's Linux runner.
+  it.skipIf(process.platform === "win32")(
+    "tests on a Mac only a full sha on the ref's history, by the gates' own check",
+    () => {
+      const step = (file: string, job: string) =>
+        (
+          Bun.YAML.parse(
+            readFileSync(path.join(WORKFLOWS, file), "utf8"),
+          ) as any
+        ).jobs[job].steps.find((s: any) => s.id === "commit");
+      const { run, env } = step("release-macs.yml", "commit");
+      expect(env.COMMIT).toBe("${{ inputs.commit }}");
+      // The same two checks, but for the gates' own rule about a ref's head.
+      const upTo = (script: string, end: string) =>
+        script.slice(0, script.indexOf(end));
+      expect(upTo(run, 'echo "sha=')).toBe(
+        upTo(step("release-gates.yml", "reuse").run, "# Off main a run's"),
+      );
+      const cwd = mkdtempSync(path.join(tmpdir(), "macs-commit-"));
+      const git = (...args: string[]) => {
+        const r = spawnSync(
+          "git",
+          ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args],
+          { cwd, encoding: "utf8" },
+        );
+        expect(r.status).toBe(0);
+        return r.stdout.trim();
+      };
+      const commit = () => {
+        git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "c");
+        return git("rev-parse", "HEAD");
+      };
+      git("init", "-q");
+      const first = commit();
+      const head = commit();
+      git("checkout", "-q", "--detach", first);
+      git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "off");
+      const off = git("rev-parse", "HEAD");
+      const go = (COMMIT: string) => {
+        const out = path.join(cwd, "out");
+        writeFileSync(out, "");
+        const r = spawnSync("bash", ["-c", run], {
+          cwd,
+          env: {
+            ...process.env,
+            COMMIT,
+            GITHUB_SHA: head,
+            GITHUB_REF: "refs/heads/release/0.32",
+            GITHUB_REF_NAME: "release/0.32",
+            GITHUB_OUTPUT: out,
+          },
+        });
+        return [r.status, readFileSync(out, "utf8")];
+      };
+      expect(go("")).toEqual([0, `sha=${head}\n`]);
+      expect(go(first)).toEqual([0, `sha=${first}\n`]);
+      for (const bad of [off, first.slice(0, 10), "main", "f".repeat(40)])
+        expect(go(bad)).toEqual([1, ""]);
+    },
+  );
+
   it("never runs the platform suites on a pull request's push, labelled or not", () => {
     const wf = doc("cross-platform-nightly.yml");
     expect(on("cross-platform-nightly.yml").pull_request.types).not.toContain(
@@ -355,6 +506,7 @@ describe("the landing dry run", () => {
     const ignored = (name: string) =>
       (IGNORED as RegExp[]).some((re) => re.test(name));
     expect(ignored(dry.jobs.report.name)).toBe(true);
+    expect(ignored(`${MAC_TESTS} / Platform: (macOS)`)).toBe(true);
     expect(ignored("Build")).toBe(false);
     expect(ignored("Cross Platform Tests / Platform: (macOS, Windows)")).toBe(
       false,

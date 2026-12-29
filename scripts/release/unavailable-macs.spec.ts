@@ -5,6 +5,9 @@ import { describe, expect, it } from "bun:test";
 import {
   GATE_PREFIX as P,
   macNames,
+  macsNotPassed,
+  macTests,
+  macTestsOfGate,
   macsToSkip,
   ROLLUP,
   unavailableMacs,
@@ -98,6 +101,67 @@ describe("unavailableMacs", () => {
   });
 });
 
+describe("the Mac tests of the final code", () => {
+  const T = "Release Mac tests / Platform: (macos-latest) server ";
+  const three = (...over: (object | null)[]) =>
+    over.flatMap((o, i) =>
+      o
+        ? [
+            {
+              ...job("x", o),
+              name: `${T}(${i + 1}/3)${i === 2 ? ", SDK" : ""}`,
+            },
+          ]
+        : [],
+    );
+  it("names each job that is running, waiting, missing, cancelled or failed", () => {
+    expect(macsNotPassed(three({}, {}, {}))).toBe("");
+    expect(macsNotPassed(three(running, failed, queued))).toBe(
+      "Macs not passed: server (1/3) running, server (2/3) failed, server (3/3) waiting",
+    );
+    expect(macsNotPassed(three({ conclusion: "timed_out" }, lost, null))).toBe(
+      "Macs not passed: server (1/3) failed, server (2/3) cancelled, server (3/3) missing",
+    );
+    // A pass of another platform's job is none of theirs.
+    expect(macsNotPassed([job(WIN), job(ROLLUP)])).toBe(
+      "Macs not passed: server (1/3) missing, server (2/3) missing, server (3/3) missing",
+    );
+  });
+  it("fits a commit status, the reuse note included", () => {
+    const worst = `success; ${macsNotPassed(three(lost, lost, lost))} (reused: same tree)`;
+    expect(worst.length).toBeLessThanOrEqual(140);
+  });
+  const sha = "a".repeat(40);
+  const gh =
+    (title = `Release gates on ${sha}`) =>
+    (args: string[]) => {
+      const at = args.find((a) => a.startsWith("repos/"))!;
+      const rows = (all: object[]) =>
+        all.map((r) => JSON.stringify(r)).join("\n");
+      if (at.endsWith("/actions/runs/5")) return `${title}\n`;
+      if (at.includes("release-macs.yml/runs"))
+        return rows([
+          { id: 8, title: `Release Mac tests on ${"b".repeat(40)}`, url: "u8" },
+          { id: 6, title: `Release Mac tests on ${sha}`, url: "u6" },
+          { id: 7, title: `Release Mac tests on ${sha}`, url: "u7" },
+        ]);
+      return rows(
+        at.includes("/runs/7/") ? three({}, failed, {}) : three({}, {}, {}),
+      );
+    };
+  it("reads the newest run of that commit, by the gate run that names it", () => {
+    const said = { note: "Macs not passed: server (2/3) failed", url: "u7" };
+    expect(macTests({ gh: gh(), sha })).toEqual(said);
+    expect(macTestsOfGate({ gh: gh(), run: "5" })).toEqual(said);
+    expect(macTests({ gh: gh(), sha: "c".repeat(40) }).note).toContain(
+      "server (1/3) missing",
+    );
+    expect(() => macTestsOfGate({ gh: gh("fix: x"), run: "5" })).toThrow(
+      "names no commit",
+    );
+  });
+});
+
 describe("macsToSkip", () => {
   const sha = "a".repeat(40);
   const older = "b".repeat(40);
@@ -186,6 +250,15 @@ describe("macsToSkip", () => {
     // A run in between that got no machine says nothing.
     expect(skip([before(8, lost), before(7, failed)])).toEqual([]);
     expect(skip([before(8, {}), before(7, failed)])).toEqual([P + MAC]);
+  });
+  it("never reads a run without Macs as their pass", () => {
+    const windowsOnly = {
+      ...before(8, {}),
+      jobs: [job(WIN), job("Platform: (Windows)")],
+    };
+    expect(skip([windowsOnly, before(7, failed)])).toEqual([]);
+    // And the gates' own run, had it none, has no Mac to go without.
+    expect(macs(...windowsOnly.jobs)).toEqual([]);
   });
   it("lets the run's own earlier attempt clear a failure before it, never one after it", () => {
     const own = (more: Partial<Run> = {}, first: object = {}): Run => ({

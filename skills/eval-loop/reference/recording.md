@@ -115,11 +115,11 @@ older shape is refused, never read in part or converted: start a new record.
 | `host_build` | `run_id` and `build_id` | 23 |  |
 | `host_build_unit` | `run_id` and `build_id` and `unit_kind` and `name` | 9 |  |
 | `log_sample` | `sample_id` | 19 |  |
-| `measurement` | `run_id` | 63 |  |
+| `measurement` | `run_id` | 64 |  |
 | `measurement_item` | `run_id` and `qid` | 43 |  |
 | `message` | `run_id` and `qid` and `attempt` and `seq` and `part` | 14 |  |
 | `model_edit` | `edit_id` | 20 |  |
-| `option` | `simulation_id` and `option` | 44 |  |
+| `option` | `simulation_id` and `option` | 55 |  |
 | `option_query` | `simulation_id` and `option` and `query_id` | 15 |  |
 | `review` | `target` and `qid` and `revision` | 10 |  |
 | `route` | `routes_id` and `qid` and `seq` | 23 |  |
@@ -285,7 +285,7 @@ resume with another one adds it: `0.1.13, 0.1.14`.
 ## Ending a step early
 
 `R end --status stopped --reason <code>` (or `--status skipped`). Use one of
-`logs_unreadable`, `no_questions`, `budget_reached`, `turn_limit`, `refused`,
+`logs_unreadable`, `no_questions`, `platform_limit`, `turn_limit`, `refused`,
 `check_invalid`, `nothing_to_do`, `blocked` when it fits; any other
 `lowercase_code` of at most 40 characters is stored too. A sentence is
 refused: put it in `--why "<text>"`, which the app shows beside the reason
@@ -351,7 +351,7 @@ that knows it (`state.json` lost, or another run resumed since) is read from
 the record by the same functions (`record.stored_pin`): its base, its noise
 replays, its workload and the queries it aimed at. So it is decided as it
 would be with the state.
-The run's budget (`R begin --budget-usd`) and what it paid (`workflow_event` rows of kind `spend`) come
+What the run paid (`workflow_event` rows of kind `spend`) comes
 back too: its answers, judging, diagnosis, flip classifier and model reading, and every other agent call.
 R writes what a run folder holds the cost of as each command ends; what a script beside R paid (a diagnosis) is
 stored by the next command, `R flush` included. The total never falls on a resume: a run measured on two machines
@@ -428,6 +428,8 @@ session with the same set and out folder runs `R begin --take-over`. The run
 keeps its id and a new step begins. It refuses unless the model served has
 the content hash each run of those checks measured and the set's dataset
 hash (every golden, held-out ones included) is the one they were scored on.
+It also refuses when the server now runs another release than the one those
+runs were measured on: a new run measures the base again.
 The stopped session's audit marks are set aside, so the audit reads the
 fresh session's transcript, from the run's start. Nothing an agent of the
 stopped session chose is kept: a run that opened a candidate is not taken

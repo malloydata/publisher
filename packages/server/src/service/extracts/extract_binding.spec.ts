@@ -21,7 +21,9 @@ import {
 } from "@malloydata/malloy";
 import {
    afterAll,
+   afterEach,
    beforeAll,
+   beforeEach,
    describe,
    expect,
    it,
@@ -5295,15 +5297,400 @@ describe("what an extract keeps when compared with its live query", () => {
       await second.close();
    });
 
-   it("is loaded and never built where its text finds no source, as before", async () => {
+   it("names the table that could not be read, but no storage address", async () => {
+      // As Postgres words it.
+      const away = spyOn(origin, "fetchSchemaForTables").mockImplementation(
+         async (tables) => ({
+            schemas: {},
+            errors: Object.fromEntries(
+               Object.entries(tables).map(([key, path]) => [
+                  key,
+                  `Error fetching schema for ${path}: it is not there`,
+               ]),
+            ),
+         }),
+      );
+      try {
+         const detailOf = async (table: string) => {
+            const { refusals } = await loadOf({
+               "o.malloy": INTO_T(`pg.table('${table}') -> { select: * }`),
+            });
+            return (await refusals()).t?.detail;
+         };
+         expect(await detailOf("main.src_away")).toBe("it reads main.src_away");
+         expect(await detailOf("s3://a-bucket/a/path.parquet")).toBe(
+            "it reads '<storage path>'",
+         );
+      } finally {
+         away.mockRestore();
+      }
+   });
+
+   describe("beside a read that never ends", () => {
+      const over = (table: string, connection: string) =>
+         `#(extract) into="credible.${table}"\nquery: ${table} is ${connection}.table('main.src_orders') -> { select: id }\n`;
+      const never = () => new Promise<never>(() => {});
+      let waited = 0;
+      let declared = 0;
+      let timers: { mockRestore(): void };
+      beforeEach(() => {
+         // Each limit passes twenty times as fast, and counts in full: to the
+         // second, since a limit is the time left at a clock that runs. A
+         // timer of more than a minute is another's in this process, such as
+         // the idle close of a package that an earlier spec left open.
+         const setReal = globalThis.setTimeout;
+         waited = 0;
+         timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+            fn: () => void,
+            ms = 0,
+         ) =>
+            ms < 1_000 || ms > 60_000
+               ? setReal(fn, ms)
+               : setReal(() => {
+                    waited += Math.round(ms / 1_000) * 1_000;
+                    fn();
+                 }, ms / 20)) as never);
+      });
+      afterEach(() => {
+         timers.mockRestore();
+      });
+
+      /** `real` as a connection whose schema reads never end where `isStuck` says so. */
+      const stuckAt = (
+         real: DuckDBConnection,
+         isStuck: (asked: string) => boolean,
+      ) =>
+         new Proxy(real, {
+            get: (on, key) => {
+               const value = Reflect.get(on, key);
+               return key === "fetchSchemaForTables" ||
+                  key === "fetchSchemaForSQLStruct"
+                  ? (...args: unknown[]) =>
+                       isStuck(JSON.stringify(args[0]))
+                          ? never()
+                          : (value as (...a: unknown[]) => unknown).apply(
+                               on,
+                               args,
+                            )
+                  : value;
+            },
+         });
+      async function loaded(
+         files: Record<string, string>,
+         connections: Record<string, Connection | (() => Promise<never>)>,
+         more: Partial<ExtractEnvironment> = {},
+      ) {
+         const id = `stuck_plan_${++loadedPackages}`;
+         declared = Object.values(files).join().split("#(extract)").length - 1;
+         const binder = new ExtractBinder(
+            { packageName: id, packagePath: writePackage(id, files) },
+            { ...env, ...more },
+            async (n) => {
+               const known: typeof connections = {
+                  credible: managed,
+                  ...connections,
+               };
+               const found = known[n ?? ""];
+               if (typeof found === "function") return found();
+               if (found) return found;
+               throw new UnconfiguredConnectionError(n ?? "");
+            },
+         );
+         binder.adopt(await binder.scan());
+         return binder;
+      }
+      /** The extracts of `binder`'s next plan that can be built. */
+      async function buildable(binder: ExtractBinder) {
+         waited = 0;
+         const planned = await binder.planExtracts();
+         expect(waited).toBeGreaterThan(0);
+         expect(waited).toBeLessThanOrEqual(120_000);
+         // What was not planned is tried again.
+         expect(binder.planUndecided).toBe(true);
+         expect(planned).toHaveLength(declared);
+         const unread = planned.filter((p) => !p.sql);
+         expect(
+            unread.map((p) => [p.refusal?.code, p.refusal?.undecided]),
+         ).toEqual(unread.map(() => ["extract-origin-unreachable", "build"]));
+         return planned.filter((p) => p.sql && !p.refusal).map((p) => p.table);
+      }
+
+      for (const [what, silent] of [
+         ["takes a read and never answers", () => stuckAt(second, () => true)],
+         ["never opens", () => never],
+      ] as const) {
+         for (const describes of [true, false]) {
+            it(`is loaded, its texts too, after one wait for a database that ${what}, ${describes ? "described at the load" : "described later"}`, async () => {
+               const several = [1, 2, 3, 4, 5, 6, 7, 8];
+               const binder = await loaded(
+                  {
+                     ...Object.fromEntries(
+                        several.map((i) => [
+                           `s${i}.malloy`,
+                           i % 2
+                              ? over(`s${i}`, "pg2")
+                              : `source: d${i} is pg2.table('main.src_orders')\n#(extract) into="credible.s${i}"\nquery: s${i} is d${i} -> { select: id }\n`,
+                        ]),
+                     ),
+                     "z.malloy": over("answers", "pg"),
+                  },
+                  { pg: origin, pg2: silent() },
+                  {
+                     connections: () =>
+                        ["pg", "pg2", "credible"].map((name) => ({ name })),
+                     ...(describes
+                        ? { describe: describeExtractColumns }
+                        : { lastOriginFindings: {} }),
+                  },
+               );
+               const texts = await binder.rerootedTexts();
+               // Those described side by side wait side by side, each its own.
+               const first = describes ? LOAD_DESCRIBE_CONCURRENCY : 1;
+               expect(waited).toBeGreaterThanOrEqual(30_000);
+               expect(waited).toBeLessThanOrEqual(first * 31_000 + 5_000);
+               expect(texts.get("z.malloy")).toContain("credible.table");
+               expect(await buildable(binder)).toEqual(["answers"]);
+            }, 60_000);
+         }
+      }
+
+      it("is told by a compile check as not checked, with its connection and the limit, beside one that is", async () => {
+         let isSilent = false;
+         const files = {
+            "a.malloy": over("s1", "pg2"),
+            "z.malloy": over("answers", "pg"),
+         };
+         const binder = await loaded(
+            files,
+            { pg: origin, pg2: stuckAt(second, () => isSilent) },
+            {
+               connections: () =>
+                  ["pg", "pg2", "credible"].map((name) => ({ name })),
+               describe: describeExtractColumns,
+            },
+         );
+         isSilent = true;
+         const edited = new Map(
+            Object.entries(files).map(([file, text]) => [
+               file,
+               text.replace("select: id", "select: again is id"),
+            ]),
+         );
+         expect(
+            await binder.withWhatIf(edited, async (unchecked) => unchecked()),
+         ).toEqual([
+            {
+               modelPath: "a.malloy",
+               message:
+                  "The extract s1 was not checked, because the database of pg2 did not answer within 30 s. Check again once it does",
+            },
+         ]);
+      }, 60_000);
+
+      it("is waited for once by a check of its file, which reads a table there for the first time", async () => {
+         const text = `source: d is pg.table('main.src_orders')\n#(extract) into="credible.s1"\nquery: s1 is d -> { select: id }\n`;
+         const binder = await loaded(
+            { "a.malloy": text },
+            { pg: stuckAt(origin, (asked) => asked.includes("fresh")) },
+            {
+               connections: () => ["pg", "credible"].map((name) => ({ name })),
+               describe: describeExtractColumns,
+            },
+         );
+         const edited = `${text}source: fresh is pg.table('main.fresh')\n`;
+         waited = 0;
+         const compiled = await binder.withWhatIf(
+            new Map([["a.malloy", edited]]),
+            () => binder.rerootedText("a.malloy", edited),
+         );
+         expect(compiled).toContain("credible.table");
+         expect(waited).toBeGreaterThan(0);
+         expect(waited).toBeLessThanOrEqual(35_000);
+      }, 60_000);
+
+      it("is planned within the plan's one limit, with several extracts on a database that no longer answers", async () => {
+         let isSilent = false;
+         const binder = await loaded(
+            {
+               "a.malloy": over("s1", "pg2") + over("s2", "pg2"),
+               "b.malloy": over("s3", "pg2") + over("s4", "pg2"),
+               "c.malloy": over("s5", "pg2"),
+               "z.malloy": over("answers", "pg"),
+            },
+            { pg: origin, pg2: stuckAt(second, () => isSilent) },
+         );
+         isSilent = true;
+         expect(await buildable(binder)).toEqual(["answers"]);
+         expect(await buildable(binder)).toEqual(["answers"]);
+      }, 60_000);
+
+      it("is planned as refused for now, and by the next plan, where two other databases that never answer used up this one's waits", async () => {
+         let isSilent = false;
+         const binder = await loaded(
+            {
+               "a.malloy": over("s1", "pg2") + over("s2", "pg3"),
+               "z.malloy": over("answers", "pg"),
+            },
+            {
+               pg: origin,
+               pg2: stuckAt(second, () => isSilent),
+               pg3: stuckAt(second, () => isSilent),
+            },
+         );
+         isSilent = true;
+         const planned = await binder.planExtracts();
+         expect(
+            Object.fromEntries(planned.map((p) => [p.table, p.refusal])),
+         ).toEqual({
+            s1: {
+               code: "extract-origin-unreachable",
+               message: "s1 cannot be built now: its database did not answer",
+               undecided: "build",
+            },
+            s2: {
+               code: "extract-origin-unreachable",
+               message: "s2 cannot be built now: its database did not answer",
+               undecided: "build",
+            },
+            answers: {
+               code: "extract-origin-unreachable",
+               message:
+                  "answers cannot be built now: it is not planned yet, and is tried again",
+               undecided: "build",
+            },
+         });
+         expect(await buildable(binder)).toEqual(["answers"]);
+      }, 60_000);
+
+      it("is in no plan, rather than missing from one, while the connection it is extracted into never opens", async () => {
+         let isOpening = false;
+         const files = { "a.malloy": over("s1", "pg") };
+         const binder = new ExtractBinder(
+            {
+               packageName: "opening",
+               packagePath: writePackage("opening", files),
+            },
+            env,
+            async (n) => {
+               if (n === "credible" && isOpening) return never();
+               return n === "credible" ? managed : origin;
+            },
+         );
+         binder.adopt(await binder.scan());
+         isOpening = true;
+         waited = 0;
+         await expect(binder.planExtracts()).rejects.toThrow(
+            "credible did not answer within the describe's 30000 ms timeout",
+         );
+         expect(waited).toBe(30_000);
+         isOpening = false;
+         expect((await binder.planExtracts()).map((p) => p.table)).toEqual([
+            "s1",
+         ]);
+      }, 60_000);
+
+      for (const silentAt of ["after its load", "since its load"]) {
+         it(`is planned by the second plan, beside two databases of five extracts each that never answer ${silentAt}`, async () => {
+            let isSilent = silentAt === "since its load";
+            const five = (name: string, connection: string) =>
+               [1, 2, 3, 4, 5].map((i) => over(name + i, connection)).join("");
+            const binder = await loaded(
+               {
+                  "a.malloy": five("s", "pg2"),
+                  "b.malloy": five("t", "pg3"),
+                  "z.malloy": over("answers", "pg"),
+               },
+               {
+                  pg: origin,
+                  pg2: stuckAt(second, () => isSilent),
+                  pg3: stuckAt(second, () => isSilent),
+               },
+            );
+            isSilent = true;
+            await buildable(binder);
+            for (let plan = 2; plan <= 4; plan++) {
+               expect([plan, await buildable(binder)]).toEqual([
+                  plan,
+                  ["answers"],
+               ]);
+            }
+            // Once they answer, they are planned as any other.
+            isSilent = false;
+            let built: string[] = [];
+            for (let plan = 1; plan <= 2; plan++) {
+               waited = 0;
+               built = (await binder.planExtracts())
+                  .filter((p) => p.sql && !p.refusal)
+                  .map((p) => p.table);
+               expect(waited).toBe(0);
+            }
+            expect(built).toHaveLength(11);
+         }, 60_000);
+      }
+
+      it("asks an edited connection as one that never was silent", async () => {
+         let isSilent = false;
+         let connections = [{ name: "pg2" }];
+         const binder = await loaded(
+            {
+               "a.malloy": [1, 2, 3, 4]
+                  .map((i) => over(`s${i}`, "pg2"))
+                  .join(""),
+               "z.malloy": over("answers", "pg"),
+            },
+            { pg: origin, pg2: stuckAt(second, () => isSilent) },
+            { connections: () => connections },
+         );
+         isSilent = true;
+         const waits: number[] = [];
+         for (const isEdited of [false, false, true, false]) {
+            if (isEdited) connections = [{ name: "pg2" }];
+            expect(await buildable(binder)).toEqual(["answers"]);
+            waits.push(waited);
+         }
+         // The late ones' share alone, but where it was edited.
+         expect(waits.slice(1)).toEqual([30_000, 60_000, 30_000]);
+      }, 60_000);
+
+      for (const stuck of [1, 2]) {
+         it(`is planned from plan ${stuck + 1} on, where ${stuck} of its own database's reads never end since the load`, async () => {
+            const binder = await loaded(
+               {
+                  "a.malloy": Array.from(
+                     { length: stuck },
+                     (_, i) =>
+                        `#(extract) into="credible.stuck${i}"\nquery: stuck${i} is pg.sql("SELECT ${i} AS never_ends") -> { select: * }\n`,
+                  ).join(""),
+                  "b.malloy": over("one", "pg"),
+                  "c.malloy": over("two", "pg"),
+               },
+               { pg: stuckAt(origin, (asked) => asked.includes("never_ends")) },
+            );
+            for (let plan = 1; plan <= stuck; plan++) await buildable(binder);
+            for (let plan = stuck + 1; plan <= stuck + 2; plan++) {
+               expect([plan, await buildable(binder)]).toEqual([
+                  plan,
+                  ["one", "two"],
+               ]);
+            }
+         }, 60_000);
+      }
+   });
+
+   it("is loaded, and planned refused where its text finds no source", async () => {
       for (const file of ["g.malloy", "a b.malloy"]) {
          const { refusals } = await loadOf({
             [file]: "source: d is pg.table('main.src_orders')\n",
             "hub.malloy": `import "${file}"\nexport { d }\n`,
             "c.malloy": `import "${file === "g.malloy" ? "hub.malloy" : file}"\n${INTO_T("d -> { select: id }")}`,
          });
-         // Strict: `{ t: undefined }` would be an extract planned with no refusal.
-         expect(await refusals()).toStrictEqual({});
+         expect(await refusals()).toEqual({
+            t: {
+               code: "extract-origin-incompatible",
+               message: "t cannot be built now: it does not compile",
+               undecided: "build",
+            },
+         });
       }
    });
 

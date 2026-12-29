@@ -1531,6 +1531,12 @@ def reexecution_summary(art: pathlib.Path, qids: Iterable[str],
 # ------------------------------------------------------------------ recovery
 
 
+def server_release(a: argparse.Namespace) -> str | None:
+    """The release of the server that answers, as it says itself. None for a hosted target: `--publisher` is then not
+    the server that answers, so its release says nothing of the answers."""
+    return None if a.target == "platform" else publisher_rest.server_version(a.publisher)
+
+
 def may_leave_out(still: list[str], recovered: list[str], n_cases: int) -> bool:
     """May the cases still voided be left out of the rate, and the run recorded?
 
@@ -2367,11 +2373,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rejudge", action="store_true",
                     help="reuse the saved answers but score them again, for a "
                          "judge or rubric change. Implies --rebuild")
-    ap.add_argument("--max-cost-usd", type=float, default=None,
-                    help="stop starting answerers once they have cost this "
-                         "much. Attempts already running finish, so the run "
-                         "can pass it by up to --parallel cases. The run is "
-                         "then aborted: it has no number and is not shared")
     ap.add_argument("--conducted", action="store_true",
                     help="this run is one step of a workflow R conducts (R measure and R "
                          "decide pass it). The report leaves out the diagnose and package "
@@ -2819,12 +2820,16 @@ def main(argv: list[str] | None = None) -> int:
     version_block = ((prior_run_json(a.from_run or a.out).get("packageVersion")
                       if answers_exist else None)
                      or (None if answers_exist else version_pin(a)))
+    release = prior_run_json(a.from_run or a.out).get("serverRelease") if answers_exist \
+        else server_release(a)
     # Through Pin's one writer, which refuses a run.json missing a pin every
     # runner writes (pin_rules.PIN_KEYS).
     pin_rules.write_pins(a.out, dict(
         retrievalGate=retrieval_gate,
         # The state of the search index the run answered on, when it was read (index_pin).
         **({"searchIndex": index_pin(a, answers_exist)} if index_pin(a, answers_exist) else {}),
+        # The release of the server that answered, as it says itself; a re-score keeps its answers' one.
+        serverRelease=release,
         runId=a.out.name, label=label, target=a.target,
         targetVersion=a.target_version,
         packageVersion=version_block,
@@ -2843,9 +2848,7 @@ def main(argv: list[str] | None = None) -> int:
         # median completed-case cost of 17 turns, and nothing in the run said
         # what the cap had been.
         maxTurns=a.max_turns, answererTimeout=a.timeout,
-        # The run's cost cap and how many answered at once: both decide which
-        # cases got answered, so a run that cannot say them cannot be compared.
-        maxCostUsd=a.max_cost_usd, parallel=a.parallel,
+        parallel=a.parallel,
         started=ledger.now(),
         judgeVersion=JUDGE_VERSION, rubricSha=RUBRIC_SHA,
         # The prompt the judge is actually SHOWN, hashed. `rubricSha` covers
@@ -3222,6 +3225,10 @@ def main(argv: list[str] | None = None) -> int:
               f"this run. Its answers came from two package versions, so its "
               f"scores belong to neither. Re-run with nothing publishing.")
         ledger.update_run(a.out, packageVersionMovedTo=moved)
+    # A server that changed release during the run answered as neither; --recover asks some questions again today.
+    # When none was asked again, nothing was answered on today's release.
+    if not answers_exist or recovered:
+        ledger.update_run(a.out, serverRelease=pin_rules.release_said(release, server_release(a)))
     reported = models_reported(art, attempts)
     for used in [] if answers_exist else reported:   # a re-score asked nothing of the answerer
         agent_harness.warn_model(a.model, used)

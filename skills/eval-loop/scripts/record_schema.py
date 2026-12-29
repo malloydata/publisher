@@ -79,7 +79,7 @@ STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "run
 # run is never unable to end a step; add it here when it should read better.
 STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "no_questions": "there were no questions to work on",
-                     "budget_reached": "the budget was reached",
+                     "platform_limit": "a limit the platform sets was reached",
                      "turn_limit": "the turn limit was reached",
                      "refused": "a command refused to run",
                      "check_invalid": "the check came out invalid",
@@ -235,14 +235,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # (snapshot_tree): the model the run keeps until a candidate is kept
         # (kept_tree). Empty with no model repository, and on another task.
         ("start_tree", "varchar", V),
-        # What the whole run may spend (`R begin --budget-usd`): every step
-        # that spends is refused once it would pass it (budget_refusal). And
-        # who conducts when it is not an agent session: `optimize` for
+        # Who conducts when it is not an agent session: `optimize` for
         # `eval.py optimize`, whose conductor calls are the transcripts the
-        # golden audit reads. Both empty when not set. A resume reads them.
-        ("budget_usd", "double", V), ("conductor", "varchar", ("optimize", "")),
+        # golden audit reads. Empty when not set. A resume reads it.
+        ("conductor", "varchar", ("optimize", "")),
         # What a quality run works for (loop_rules.RUN_OBJECTIVES), set once at R begin. A resume reads it back.
-        # Empty on another kind of run, and on a row written before it was stored: loop_rules.DEFAULT_OBJECTIVE.
+        # Empty on another kind of run, and on a row written before it was stored: loop_rules.UNSTORED_OBJECTIVE.
         ("objective", "varchar", (*loop_rules.RUN_OBJECTIVES, "")),
         # The record shape the loop that began the run wrote (RECORD_SCHEMA_VERSION): a run an older loop began
         # stores rows this loop never reads, so a resume refuses it.
@@ -272,6 +270,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # What it measured: a quality run's set (set_version.set_sha,
         # ledger.dataset_sha) or a latency replay's workload file, hashed.
         ("set_sha", "varchar", V), ("workload_sha", "varchar", V), ("retrieval_mode", "varchar", V),
+        # The release of the server that answered, as the server says it (GET /api/v0/status); empty when it
+        # did not say.
+        ("server_release", "varchar", V),
         ("started_at", "timestamp", V), ("status", "varchar", V),
         # The workload file a latency replay ran (R measure --workload, else
         # the set's own), as R was given it: a confirm after a resume replays
@@ -349,7 +350,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     # optimize`), one row a payment, written when it is charged. Of what a run
     # folder holds, named in `run_id`, what was paid since the last row, written
     # as the command that paid it ends (store_folder_spend). A resume
-    # adds them up again, so the run's spend and its budget do not undercount.
+    # adds them up again, so the run's spend does not undercount.
     "spend": (("workflow_run_id", "n"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("n", "integer", V),
         ("what", "varchar", SPEND_KINDS), ("candidate_id", "varchar", V), ("run_id", "varchar", V),
@@ -672,6 +673,17 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # (its runs and its builds), in bytes read and in time.
         ("build_bytes", "double", V), ("warehouse_bytes_per_day", "double", V),
         ("warehouse_ms_per_day", "double", V),
+        # The day's least and most: before a build, what a table's read and its build cost is a range. Null when
+        # that end is unknown.
+        ("warehouse_bytes_basis", "varchar", ("measured", "estimated", "predicted", "")),
+        ("warehouse_bytes_per_day_low", "double", V), ("warehouse_bytes_per_day_high", "double", V),
+        ("warehouse_ms_per_day_low", "double", V), ("warehouse_ms_per_day_high", "double", V),
+        ("usd_per_day_low", "double", V), ("usd_per_day_high", "double", V),
+        # How many reads its tables get between two refreshes (null unless a log counted them), how many pay for
+        # one refresh, least and most, and whether they do (simulate.pays_for_itself). It never refuses an option.
+        ("reads_per_refresh", "double", V), ("break_even_reads_per_refresh_low", "double", V),
+        ("break_even_reads_per_refresh_high", "double", V),
+        ("pays_for_builds", "varchar", ("yes", "no", "about even", "never", "")),
         # When `R options` recorded the simulation: each simulation its own
         # time, so the newest of two in one run is told apart.
         ("simulated_at", "timestamp", V)]),

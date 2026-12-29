@@ -94,7 +94,7 @@ import {
   verifyRecord,
 } from "./record.mjs";
 import { GATES, latestByContext, passed, readStatuses } from "./statuses.mjs";
-import { NOTE } from "./unavailable-macs.mjs";
+import { ghOut, macTestsOfGate, NOT_PASSED } from "./unavailable-macs.mjs";
 
 const PUBLISHER_LINE = LINES.find((line) => line.id === "publisher");
 
@@ -171,10 +171,24 @@ export async function chooseCandidate({
   return sha;
 }
 
-/** What a commit's marks say of Macs its gate run went without, or null. */
-export function macsNote(latest) {
-  const said = latest.get("publisher/cross-platform")?.description ?? "";
-  return said.includes(NOTE) ? said : null;
+/**
+ * The Mac jobs that have not passed now on what a commit's platform mark
+ * tested, with their run's link, or null. They hold nothing. When GitHub
+ * cannot be read, what the mark said when it was written.
+ */
+export function macsNote(latest, gh = ghOut) {
+  const mark = latest.get("publisher/cross-platform");
+  try {
+    const run = /\/actions\/runs\/(\d+)/.exec(mark?.target_url ?? "")?.[1];
+    if (!run) throw new Error("the mark names no run");
+    const { note, url } = macTestsOfGate({ gh, run, repo: repo() });
+    return note ? `${note}${url ? ` (${url})` : ""}` : null;
+  } catch (error) {
+    const said = mark?.description ?? "";
+    const at = said.indexOf(NOT_PASSED);
+    const then = at === -1 ? "" : `; when marked: ${said.slice(at)}`;
+    return `Macs not read (${String(error.message).split("\n")[0]})${then}`;
+  }
 }
 
 /** A plan's shape for destinations(), from a release's tags alone. */
@@ -470,7 +484,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       candidate && !skipGates ? macsNote(await marksOf(candidate)) : null;
     if (macs) {
       console.error(
-        `::warning title=Release commit::${candidate.slice(0, 7)}: publisher/cross-platform is ${macs}`,
+        `::warning title=Release commit::${candidate.slice(0, 7)}: ${macs}. They hold nothing; watch them and fix what fails.`,
       );
     }
     let plan = null;

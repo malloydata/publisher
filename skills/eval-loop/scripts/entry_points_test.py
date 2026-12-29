@@ -188,8 +188,7 @@ class QualityEntryPoints(Base):
         self.plant(case, wf)
         self.R("measure"), self.R("measure"), self.R("check")
         cid = f"{wf}_c1"
-        run = optimize.Run(argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None,
-                                              budget_usd=1000.0))
+        run = optimize.Run(argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None))
         if True:
             self.R("candidate", "--targets", ",".join(case.targets), "--title", "t")
             self.R("measure"), self.R("measure"), self.R("check")
@@ -325,8 +324,7 @@ class ConfirmEntryPoints(record_test.SelectionBase):
         # no decision code of its own to send the evidence through.
         self.tearDown(), self.setUp()
         wf = self.measured()
-        run = optimize.Run(argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None,
-                                              budget_usd=1000.0))
+        run = optimize.Run(argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None))
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             self.assertIsNone(run.try_R("decide", "--no-auto"))
         row_o, _ = self.decided(wf)
@@ -355,8 +353,7 @@ class ConfirmEntryPoints(record_test.SelectionBase):
         self.assertEqual(same_row(row_box), same_row(row_r))
         self.tearDown(), self.setUp()
         wf = self.measured({"s00": None})
-        run = optimize.Run(argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None,
-                                              budget_usd=1000.0))
+        run = optimize.Run(argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None))
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             self.assertIsNone(run.try_R("decide", "--no-auto"))
         row_o, _ = self.decided(wf)
@@ -621,8 +618,7 @@ class SearchEntryPoints(unittest.TestCase):
         if by == "R":
             h.R("measure", "--search")
         else:
-            run = optimize.Run(argparse.Namespace(out=h.out, set_dir=h.set, workdir=h.work, env_file=None,
-                                                  budget_usd=1000.0))
+            run = optimize.Run(argparse.Namespace(out=h.out, set_dir=h.set, workdir=h.work, env_file=None))
             with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
                 optimize.after_search(run, f"{wf}_c1")
         (row,) = [r for r in h.rows("opt_decision__") if r["instrument"] == "search"]
@@ -697,8 +693,7 @@ class SearchEntryPoints(unittest.TestCase):
         if by == "R":
             h.R("measure", "--search")
         else:
-            run = optimize.Run(argparse.Namespace(out=h.out, set_dir=h.set, workdir=h.work, env_file=None,
-                                                  budget_usd=1000.0))
+            run = optimize.Run(argparse.Namespace(out=h.out, set_dir=h.set, workdir=h.work, env_file=None))
             with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
                 optimize.after_search(run, f"{wf}_c1")
         (row,) = [r for r in h.rows("opt_decision__") if r["instrument"] == "search"]

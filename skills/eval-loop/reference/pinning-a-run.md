@@ -52,7 +52,7 @@ tight cap fights that instruction.
 Change the model or the measuring instrument in one step, never both.
 
 - **Batching model edits is fine.** One edit per cluster is how
-  `skill:eval-improve` works. Budget about five arms for a defensible claim (a
+  `skill:eval-improve` works. Plan about five arms for a defensible claim (a
   baseline, two for the A/A, two after the edit), not one per edit.
   `running-a-run.md`, "Which run to reach for", says when a retrieval replay
   or a targeted run on a slice is enough.
