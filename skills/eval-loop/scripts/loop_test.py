@@ -789,6 +789,21 @@ class WholeRun(unittest.TestCase):
         s.verdicts = [{"question_id": q, "model_version": v, "doubt": True} for q, v in (("before", "old"), ("after", "new"))]
         self.assertEqual(loop.doubted(s, c), {"after"})
 
+    def test_a_run_with_a_doubted_golden_always_waits_for_a_person(self):
+        """However its last edit was handed in, and with a held-out question counted and not named."""
+        for who, named in (("plain", "the golden of plain, which"), ("secret-q", "the golden of 1 held out, which")):
+            for hand_in in ({"no_edit": "nothing to try"}, {"needs_person": "what net is", "aims": ["net"]}, None):
+                with self.subTest(who=who, hand_in=hand_in):
+                    s = self.open()
+                    v = next(v for v in s.verdicts if v["question_id"] == who and v["model_version"] == s.run["base_model_version"])
+                    s.host.load("verdict", [{**v, "doubt": True}])
+                    if hand_in:
+                        loop.take_no_edit(loop.State(s.host), "answer", ["net"], "why", hand_in.get("aims"))
+                    loop.end(loop.State(s.host), "done")
+                    r = loop.State(s.host).last
+                    self.assertEqual(r["status"], "waiting_for_person")
+                    self.assertIn(f"a person has to check {named} the judge doubts", r["stop_reason"])
+
     def test_status_tells_a_doubt_that_stands_from_one_a_kept_edit_ended(self):
         s = self.open()
         best = s.answered_best()

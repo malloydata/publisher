@@ -159,6 +159,10 @@ class State:
             return None
         return f"{len(none)} of {len(self.questions)} questions got no verdict on any try, so it is not a measurement"
 
+    def doubts(self, version: str) -> set[str]:
+        """Questions whose golden the judge doubts when it judges the answers of this model."""
+        return {v["question_id"] for v in self.verdicts if v["doubt"] and v["model_version"] == version}
+
     def not_right(self, version: str) -> list[str]:
         """Working questions with something to find the cause of. One that was right on each of the two or more tries
         that were scored has nothing to show, though it does not count as right on every try."""
@@ -456,7 +460,7 @@ def doubted(s: State, candidate: Row) -> set[str]:
     """Goldens the judge doubts with the edit in the model. A doubt from before it is not one of these: the judge
     also doubts a golden that the model contradicts, and that is what an edit of a wrong model puts right. Counted,
     it would leave every repair waiting for a person."""
-    return {v["question_id"] for v in s.verdicts if v["doubt"] and v["model_version"] == candidate["model_version"]}
+    return s.doubts(candidate["model_version"])
 
 
 def result_of(s: State, candidate: Row) -> dict[str, Any]:
@@ -521,8 +525,10 @@ def end(s: State, why: str, status: str = "ended") -> str:
     settle(s)
     s = State(s.host)
     waits = [str(d["candidate_n"]) for d in s.decisions if d["result"] == "waits"]
-    if status == "ended" and waits:
-        status, why = "waiting_for_person", f"{why}; candidate {', '.join(waits)} waits for a person"
+    doubts = s.doubts(s.answered_best())
+    more = [f"candidate {', '.join(waits)} waits for a person"] if waits else []
+    more += [f"a person has to check the golden of {names_of(sorted(doubts), s.hidden)}, which the judge doubts"] if doubts else []
+    status, why = "waiting_for_person" if status == "ended" and more else status, "; ".join([why, *more])
     # What no answers have decided does not stay in the model: an open candidate, or search edits still to be answered.
     if s.open or s.edits("search", "kept") and not s.together():
         served, left = s.host.served(), s.host.changed([c["diff"] for c in s.edits("answer", "kept")])
@@ -624,7 +630,7 @@ def summary(s: State) -> str:
         d = s.decided.get(c["candidate_n"])
         out.append(f"Candidate {c['candidate_n']} ({c['stage']}) {c['title']}: "
                    + (f"{d['result']}, gained {d['gained']}, lost {d['lost']}. {d['reason']}" if d else "open"))
-    now = {v["question_id"] for v in s.verdicts if v["doubt"] and v["model_version"] == best}
+    now = s.doubts(best)
     then = {v["question_id"] for v in s.verdicts if v["doubt"]} - now
     if now:
         out.append(f"The judge doubts the golden of {names_of(sorted(now), s.hidden)}. A person looks at those.")
