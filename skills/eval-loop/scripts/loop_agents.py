@@ -18,9 +18,10 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Any
 
 from loop_core import Row, Rows, Stop
@@ -31,6 +32,8 @@ SERVER = "publisher"
 TOOLS = ("get_context", "execute_query", "get_skill", "search_malloy_docs")
 TURNS, SECONDS = 60, 900          # one answer's limit of turns, and of time
 JUDGE_SECONDS = 300
+SAVE_EVERY = 2       # what ended waits to be saved until this many times as long has passed as a save takes
+SAVE_SLACK = 1.25    # how much longer than expected the last save may take, and still end in time
 PROMPT = """You are answering a business question against a published Malloy semantic model.
 
 Environment: {environment}
@@ -222,20 +225,48 @@ def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...
     return out
 
 
-def answer_all(questions: dict[str, str], at: dict[str, str], model: str, parallel: int) -> Iterator[tuple[str, Row]]:
-    """(question id, `answer`) of each question as it ends, `parallel` at a time."""
+def answer_all(questions: dict[str, str], at: dict[str, str], model: str, parallel: int, host: Any) -> Iterator[dict[str, Row]]:
+    """{question id: `answer`} of those that ended, a batch at a time, with `parallel` agents at work."""
     denied = tuple(f"mcp__{SERVER}__{t}" for t in mcp_tools(at["mcp_url"]) if t not in TOOLS)
-    return as_they_end(lambda q: answer(questions[q], at, model, denied), questions, parallel)
+    return as_they_end(lambda q: answer(questions[q], at, model, denied), questions, parallel, host)
 
 
-def as_they_end(do: Callable[[Any], Any], items: Iterable[Any], parallel: int) -> Iterator[tuple[Any, Any]]:
-    """(item, do(item)) in the order they end, so each can be saved at once. When the reader stops, those not started
-    never are."""
+def as_they_end(do: Callable[[Any], Any], items: Iterable[Any], parallel: int, host: Any) -> Iterator[dict[Any, Any]]:
+    """{item: do(item)} of all that ended, a batch at a time. The reader saves each batch, and the work goes on meanwhile.
+
+    A save of any size takes about as long, and for some hosts that is most of a minute (`host.save_s`; after that, what the
+    last one took). So the next batch waits until SAVE_EVERY times as long has passed, or all have ended. Before the
+    host's time is up (`host.left`) there is one last save, begun as late as it can be: it holds all that ended by then.
+    What has not ended is in no batch. When the reader stops, those not started never are."""
     pool = ThreadPoolExecutor(parallel)
     try:
         work = {pool.submit(do, x): x for x in items}
-        for f in as_completed(work):
-            yield work[f], f.result()
+        left, took, saved = set(work), host.save_s, time.monotonic()
+
+        def one_save() -> float:
+            return SAVE_SLACK * max(took, host.save_s)
+
+        def spare() -> float:
+            """Seconds until the last save has to begin."""
+            return max(0.0, host.left() - one_save())
+        while left:
+            wait(left, min(spare(), max(0.0, saved + SAVE_EVERY * took - time.monotonic())), ALL_COMPLETED)
+            wait(left, min(spare(), threading.TIMEOUT_MAX), FIRST_COMPLETED)
+            last = spare() < one_save()      # no time for another one after it
+            if last:
+                wait(left, spare(), ALL_COMPLETED)
+            ended = {f for f in left if f.done()}
+            left -= ended
+            broke = next((f.exception() for f in ended if f.exception()), None)
+            if got := {work[f]: f.result() for f in ended if not f.exception()}:
+                began = time.monotonic()
+                yield got
+                saved = time.monotonic()
+                took = saved - began
+            if broke:
+                raise broke
+            if last or not host.left():
+                return
     finally:
         pool.shutdown(cancel_futures=True)
 

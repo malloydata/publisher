@@ -52,6 +52,7 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
 import loop
+import loop_agents
 import loop_tables
 import publisher_client
 import rules
@@ -67,7 +68,7 @@ QUERY_S = 540       # a query that takes longer timed out. Its time is then "at 
 COUNT_S = 180       # a count of a table's rows that takes longer leaves its size unknown
 RETRY_S = 2
 BIGQUERY_MS = 1000  # on BigQuery a small table is not read faster than the fastest query here, and is taken to need no more than this
-SAVE_S = 20         # timed calls are saved when a query is done, and before that once its calls have taken this long
+SAVE_S = 20         # timed calls are saved when a query is done, and before that once its calls have taken this long. Less often where a save is slow
 TOO_BIG = "QUERY_RESOURCES_EXHAUSTED"     # an HTTP 503 about this query, and not about the server
 SPEC = ("kind", "form", "name", "view", "source", "grain", "measures", "filters", "stored_as")     # what a candidate keeps of its table
 KINDS = ("improve_latency", "measure_latency")
@@ -461,34 +462,43 @@ def time_queries(s: State) -> str:
     if first and first["served_version"] == r["served_version"]:
         return end(s, f"the model changed and its version is still {r['served_version']}, so the model without the table can no longer be timed. "
                       f"Publish the table as a new version", "waiting_for_person")
-    rows: Rows = []         # not saved yet
-    saved = time.monotonic()
+    new: dict[str, Rows] = {"query": [], "query_time": []}         # not saved yet
+    saved, took = time.monotonic(), s.host.save_s
+
+    def save() -> None:
+        nonlocal saved, took
+        began = time.monotonic()
+        s.host.load_all(new)
+        new.update(query=[], query_time=[])
+        saved = time.monotonic()
+        took = saved - began
     try:
         for qid, needs in left.items():
             warm: dict[str, Row] = {}
             while needs:
                 model = min(needs, key=lambda m: needs[m])      # the one with fewer calls, and the older one first
-                new = time_call(s, s.queries[qid], sides[model], needs[model], warm if len(sides) == 1 else None)
-                error = new[0]["error"]
+                calls, source = time_call(s, s.queries[qid], sides[model], needs[model], warm if len(sides) == 1 else None)
+                error = calls[0]["error"]
                 if first and error not in (None, CACHED) and model == first["base_model_version"] and not error.startswith("timed out") \
                         and middle(ran.get(qid) or [], "ms") is not None:
                     return end(s, f"{qid} ran on version {first['served_version']} before the publish and fails there now, so there is nothing to "
                                   f"compare the table with: {error}. Is that version still published?", "waiting_for_person")
                 if s.place.model() != r["base_model_version"]:
                     return end(s, "the model served there changed while the queries were timed", "failed")
-                rows += [{**x, "run_id": r["run_id"], "query_id": qid, "model_version": model, "repeat_n": needs[model] + n} for n, x in enumerate(new, 1)]
-                needs[model] += len(new)
+                if source and not needs[model]:
+                    new["query"] = [q for q in new["query"] if q["query_id"] != qid] + [{**s.queries[qid], "source_name": source}]
+                new["query_time"] += [{**x, "run_id": r["run_id"], "query_id": qid, "model_version": model, "repeat_n": needs[model] + n} for n, x in enumerate(calls, 1)]
+                needs[model] += len(calls)
                 if error or needs[model] >= REPEATS:
                     del needs[model]
-                if not needs or time.monotonic() - saved >= SAVE_S:
-                    s.host.load("query_time", rows)
-                    rows, saved = [], time.monotonic()
+                if time.monotonic() - saved >= max(loop_agents.SAVE_EVERY * took, SAVE_S if needs else 0):
+                    save()
             done.append(qid)
     except Later:
         late = True
     finally:
-        if rows:
-            s.host.load("query_time", rows)
+        if new["query_time"]:
+            save()
     times = s.times(r["run_id"], r["base_model_version"])
     said = [f"  {q}  {next((x['error'] for x in times[q] if x['error']), None) or ms_said(middle(times[q], 'ms'))}" for q in done]
     if not late and not any(middle(x, "ms") or at_least(x) for x in s.times(r["run_id"]).values()):
@@ -496,9 +506,9 @@ def time_queries(s: State) -> str:
     return f"Timed {len(done)} queries." + (f" {len(left) - len(done)} still to time." if late else "") + "\n" + "\n".join(said)
 
 
-def time_call(s: State, q: Row, version: str | None, n: int, warm: dict[str, Row] | None) -> Rows:
-    """One timed call of a query after one that is not counted, as query_time rows. When one version is timed, `warm` keeps
-    the uncounted call for the calls after it, and it is not sent again. The first pair of a turn always gives a time: when
+def time_call(s: State, q: Row, version: str | None, n: int, warm: dict[str, Row] | None) -> tuple[Rows, str | None]:
+    """One timed call of a query after one that is not counted, as query_time rows, and the source it reads. When
+    one version is timed, `warm` keeps the uncounted call for the calls after it, and it is not sent again. The first pair of a turn always gives a time: when
     no second call fits in the turn, the first one is taken, a failed one too. A later pair that does not fit is left to the next turn."""
     calls: Rows = []
     first = not s.clock.sent
@@ -526,9 +536,7 @@ def time_call(s: State, q: Row, version: str | None, n: int, warm: dict[str, Row
         raise Stop(f"{s.place.said} could not be asked: {e}") from e
     if warm is not None and not warm and not calls[0]["error"]:
         warm["call"] = calls[0]
-    if got.get("source") and not n:
-        s.host.load("query", [{**q, "source_name": got["source"]}])
-    return [{k: v for k, v in x.items() if k != "cached"} for x in time_rows(got, calls[-1]["took_s"])]
+    return [{k: v for k, v in x.items() if k != "cached"} for x in time_rows(got, calls[-1]["took_s"])], got.get("source")
 
 
 def time_rows(row: Row, took_s: float = 0) -> Rows:

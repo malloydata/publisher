@@ -10,11 +10,13 @@ import ast
 import hashlib
 import io
 import json
+import math
 import os
 import pathlib
 import shutil
 import sys
 import tempfile
+import time
 import tokenize
 import unittest
 from typing import Any
@@ -304,7 +306,8 @@ class AnsweringAgent(unittest.TestCase):
             fake.chmod(0o755)
             with mock.patch.dict(os.environ, {"PATH": f"{tmp}:{os.environ['PATH']}"}), \
                     mock.patch.object(loop_agents, "mcp_tools", lambda url: ["get_context", "search_database_schema", "list_packages"]):
-                got = dict(loop_agents.answer_all({"q1": "how many?"}, {"environment": "e", "package": "p", "mcp_url": "http://x/mcp"}, "sonnet", 1))
+                (got,) = loop_agents.answer_all({"q1": "how many?"}, {"environment": "e", "package": "p", "mcp_url": "http://x/mcp"}, "sonnet", 1,
+                                                mock.Mock(save_s=0.0, left=lambda: math.inf))
             argv, prompt, files = json.loads((pathlib.Path(tmp) / "seen").read_text())
         self.assertEqual((got["q1"]["status"], got["q1"]["why"], files), ("error", "a usage limit", []))
         self.assertEqual(prompt, loop_agents.PROMPT.format(question="how many?", environment="e", package="p"))
@@ -332,6 +335,54 @@ class AnsweringAgent(unittest.TestCase):
 
 
 # ------------------------------------------------------------------ the host's rows and files
+
+class Batches(unittest.TestCase):
+    """What ended is handed over in batches. A save here takes as long as the test says, and an item its own seconds."""
+
+    def batches(self, items, save_s, left=math.inf, parallel=2):
+        end, asked, out = time.monotonic() + left, [], []
+
+        def do(x):
+            asked.append(x)
+            time.sleep(x[1])
+            return x[0]
+        host = mock.Mock(save_s=save_s, left=lambda: end - time.monotonic())
+        for got in loop_agents.as_they_end(do, items, parallel, host):
+            self.assertEqual(got, {x: x[0] for x in got})
+            time.sleep(save_s)
+            out.append((sorted(x[0] for x in got), time.monotonic() < end))
+        return out, asked
+
+    def test_the_agents_go_on_while_a_batch_is_saved(self):
+        """A save each would be 12 of 0.2 s. The first waits for 0.4 s of answers."""
+        began = time.monotonic()
+        out, _ = self.batches([(n, 0.1) for n in range(12)], 0.2)
+        self.assertEqual(sorted(x for got, _ in out for x in got), list(range(12)))
+        self.assertLessEqual(len(out), 2)
+        self.assertLess(time.monotonic() - began, 1.8)
+
+    def test_with_quick_saves_each_is_saved_as_it_ends(self):
+        self.assertEqual([got for got, _ in self.batches([("a", 0), ("b", 0.2), ("c", 0.4)], 0.0)[0]], [["a"], ["b"], ["c"]])
+
+    def test_the_last_save_ends_before_the_time_is_up_and_holds_all_that_ended(self):
+        out, asked = self.batches([(n, 0.1) for n in range(80)], 0.4, left=2.0)
+        self.assertTrue(all(in_time for _, in_time in out))
+        kept = sum(len(got) for got, _ in out)
+        self.assertGreaterEqual(kept, 10)
+        self.assertLess(kept, 80)
+        self.assertLessEqual(len({x[0] for x in asked}) - kept, 2 * 6)     # what ran during the last save, and was at work before it
+
+    def test_one_that_breaks_loses_none_that_ended(self):
+        def do(x):
+            if x == 1:
+                raise core.Stop("broke")
+            return x
+        got = []
+        with self.assertRaisesRegex(core.Stop, "broke"):
+            for ended in loop_agents.as_they_end(do, [0, 1], 1, mock.Mock(save_s=0.2, left=lambda: math.inf)):
+                got.append(ended)
+        self.assertEqual(got, [{0: 0}])
+
 
 class Host(unittest.TestCase):
     def setUp(self):
@@ -401,9 +452,9 @@ class Host(unittest.TestCase):
         right = {"sales": 100, "sales-eu": 7}
         judged = []
 
-        def answers(questions, at, name, parallel):
-            return ((q, {"status": "ok", "answer_text": "a", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""})
-                    for q in questions)
+        def answers(questions, *_):
+            yield {q: {"status": "ok", "answer_text": "a", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""}
+                   for q in questions}
 
         def judge(question, g, answer, steps, files, name):
             judged.append(g["golden_value"])
@@ -516,7 +567,7 @@ class Stopped(BaseException):
 class PlainHost(loop_host_local.Host):
     """The local host with its rows in memory and a server that reads the files as they are. A source here is a line
     `source field field ...`, and a search returns every field. It dies at the write (or put-back) it is told to."""
-    left: int | None = None      # writes still allowed; None is no limit
+    writes_left: int | None = None      # writes still allowed; None is no limit
     stops = 0
     version = "1"
 
@@ -536,10 +587,10 @@ class PlainHost(loop_host_local.Host):
                 self.saved[table][tuple(row[k] for k in self.schema[table]["key"])] = row
 
     def spend(self):
-        if self.left == 0:
+        if self.writes_left == 0:
             self.stops += 1
             raise Stopped
-        self.left = None if self.left is None else self.left - 1
+        self.writes_left = None if self.writes_left is None else self.writes_left - 1
 
     def put_back(self, diff):
         self.spend()
@@ -600,11 +651,11 @@ class WholeRun(unittest.TestCase):
         host, printed = cls.host(), []
         model = host.repo / "m.malloy"
 
-        def answers(questions, at, name, parallel):
+        def answers(questions, *_):
             steps = loop_agents.steps_of([said("assistant", use("1", "get_context", search_targets=[{"search_text": "x"}])),
                                           said("user", result("1", json.dumps(host.search({}))))])
-            return ((q, {"status": "ok", "answer_text": host.text(), "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": steps, "why": ""})
-                    for q in questions)
+            for q in list(questions):       # one a batch, so that it can be stopped between them
+                yield {q: {"status": "ok", "answer_text": host.text(), "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": steps, "why": ""}}
 
         def judge(question, g, answer, steps, files, name):
             return {"outcome": "right" if g["needs"].split(".")[1] in answer["answer_text"].split() else "wrong", "reason": "r", "doubt": False,
@@ -613,7 +664,7 @@ class WholeRun(unittest.TestCase):
         def do(submit: dict[str, Any] | None = None) -> str:
             cap = 0
             while True:
-                host.left = cap if stopping else None
+                host.writes_left = cap if stopping else None
                 try:
                     if submit:
                         (host.where / "in.json").write_text(json.dumps(submit))
@@ -623,7 +674,7 @@ class WholeRun(unittest.TestCase):
                 except Stopped:
                     cap += 1
                 finally:
-                    host.left = None
+                    host.writes_left = None
         with mock.patch.object(loop_agents, "answer_all", answers), mock.patch.object(loop_judge, "judge", judge):
             for _ in range(60):
                 text = do()
@@ -699,7 +750,7 @@ class WholeRun(unittest.TestCase):
         fine = {"status": "ok", "answer_text": "42", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""}
         got = {q: {**fine, "status": "error", "why": "a usage limit"} if n < 2 else fine for n, q in enumerate(s.questions)}
         s.host.saved["answer"], s.host.saved["verdict"] = {}, {}
-        with mock.patch.object(loop_agents, "answer_all", lambda *a: iter(got.items())), self.assertRaisesRegex(core.Stop, "2 of 4 agents .*a usage limit"):
+        with mock.patch.object(loop_agents, "answer_all", lambda *a: iter([got])), self.assertRaisesRegex(core.Stop, "2 of 4 agents .*a usage limit"):
             loop.answer(s, s.host.served(), 1, list(s.questions))
         self.assertEqual({r["question_id"] for r in s.host.rows("answer")}, set(list(s.questions)[2:]))
         none = {"outcome": None, "reason": "a usage limit", "doubt": None, "doubt_reason": None, "usd": 0.0}
@@ -729,7 +780,7 @@ class WholeRun(unittest.TestCase):
 
             def answers(questions, *a):
                 asked.append(list(questions))
-                return [(q, next(agents)) for q in questions]
+                return [{q: next(agents) for q in questions}]
             with mock.patch.object(loop_agents, "answer_all", answers), mock.patch.object(loop_judge, "judge", lambda *a: next(judges)):
                 while not stop and loop.step(loop.State(host))[0] in ("answer", "judge"):
                     try:
@@ -756,18 +807,49 @@ class WholeRun(unittest.TestCase):
         s, asked = self.open(), []
         s.host.saved["answer"] = {}
 
-        def answers(questions, at, name, parallel):
+        def answers(questions, *_):
             asked.append(list(questions))
-            for n, q in enumerate(questions):
+            for n, q in enumerate(list(questions)):
                 if len(asked) == 1 and n == 2:
                     raise Stopped
-                yield q, {"status": "ok", "answer_text": "42", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""}
+                yield {q: {"status": "ok", "answer_text": "42", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""}}
         with mock.patch.object(loop_agents, "answer_all", answers):
             with self.assertRaises(Stopped):
                 loop.cmd_next(s.host, "improve_quality")
             self.assertEqual(loop.step(loop.State(s.host))[0], "answer")   # half a try is compared with nothing
             loop.cmd_next(s.host, "improve_quality")
         self.assertEqual(asked, [list(s.questions), list(s.questions)[2:]])
+
+    def test_what_a_turn_had_no_time_for_is_asked_by_the_next(self):
+        """Answers, then verdicts: the time is up soon after the first of each. Every command saves some, and none is lost."""
+        s = self.open()
+        s.host.saved["answer"], s.host.saved["verdict"], left = {}, {}, [1.0]
+        fine = {"status": "ok", "answer_text": "42", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""}
+
+        def answer(question, *_):
+            time.sleep(0.02)
+            left[0] = 0.0
+            return fine
+
+        def judge(question, *_):
+            time.sleep(0.02)
+            left[0] = 0.0
+            return {"outcome": "right", "reason": "r", "doubt": False, "doubt_reason": None, "usd": 0.0}
+        s.host.settings["parallel"], s.host.left = 1, lambda: left[0]
+        with mock.patch.object(loop_agents, "answer", answer), mock.patch.object(loop_agents, "mcp_tools", lambda url: []), \
+                mock.patch.object(loop_judge, "judge", judge):
+            for table, step_ in (("answer", "answer"), ("verdict", "judge")):
+                stops = 0
+                while loop.step(loop.State(s.host))[0] == step_:
+                    left[0], before = 1.0, len(s.host.rows(table))
+                    try:
+                        loop.cmd_next(s.host, "improve_quality")
+                    except core.Stop as e:
+                        stops += 1
+                        self.assertRegex(str(e), "time was nearly up. What had ended is saved, and \\d+ not (answered|judged) yet")
+                    self.assertGreater(len(s.host.rows(table)), before)
+                self.assertGreater(stops, 0)
+        self.assertEqual((len(s.host.rows("answer")), len(s.host.rows("verdict"))), (12, 12))
 
     def test_no_agent_is_asked_when_search_ranks_another_way(self):
         s = self.open()

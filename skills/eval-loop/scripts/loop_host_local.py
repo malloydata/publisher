@@ -6,7 +6,7 @@ answers its questions about one place and decides nothing. Stdlib only, and the 
   python3 loop_host_local.py golden-is-right --loop DIR --question ID --approved-by WHO    # a person's too, in a terminal
 
 loop.py uses `open_host` and the class below: `settings`, `rows`, `load`, `load_all`, `served`, `wait_served`, `changed`,
-`put_back`, `problems`, `search`, `joins`, `model_files`, `search_mode`, `server_version`, `one_at_a_time`.
+`put_back`, `left`, `save_s`, `problems`, `search`, `joins`, `model_files`, `search_mode`, `server_version`, `one_at_a_time`.
 Another host is another file with the same names.
 
 DIR/loop.toml:
@@ -37,6 +37,7 @@ import csv
 import fcntl
 import io
 import json
+import math
 import pathlib
 import subprocess
 import sys
@@ -66,6 +67,12 @@ def open_host(folder: pathlib.Path, schema: dict[str, dict[str, Any]]) -> Host:
 
 
 class Host:
+    save_s = 0.0      # about how long `load_all` takes, until one has been timed
+
+    def left(self) -> float:
+        """Seconds until this command is stopped from outside. Here nothing stops it."""
+        return math.inf
+
     def __init__(self, folder: pathlib.Path, settings: dict[str, Any], schema: dict[str, dict[str, Any]]):
         self.folder, self.settings, self.schema = folder, settings, schema
         self.repo = (folder / settings["repo"]).resolve()

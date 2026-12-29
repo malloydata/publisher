@@ -335,9 +335,9 @@ def is_outage(s: State, failed: int) -> bool:
 
 
 def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
-    """Measure: one try at each question given, each by a fresh agent, saved as it ends: a `next` that is cut off
-    loses only those still being answered. One that did not end well is asked once more (loop_agents.answer). One that
-    ended for a reason outside it is asked again after the others. If a limit or a refusal still stands, nothing is
+    """Measure: one try at each question given, each by a fresh agent, saved in batches (loop_agents.as_they_end): a
+    `next` that is cut off loses what is not saved yet, and it is asked again. One that did not end well is asked
+    once more (loop_agents.answer). One that ended for a reason outside it is asked again after the others. If a limit or a refusal still stands, nothing is
     saved of it and the step waits. If it failed for another reason it is saved as what it was: a try not scored."""
     st, reads = s.host.settings, s.host.joins()
 
@@ -345,13 +345,16 @@ def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
         if s.host.served() != version:
             raise Stop("the served model changed. Leave the model alone while `next` works, and run it again")
 
-    def save(a: Row, q: str) -> None:
-        key = {"run_id": s.run["run_id"], "model_version": version, "question_id": q, "try_n": try_n}
-        calls = loop_agents.calls_to(a["steps"], "get_context")
-        got = [None if not x or x["is_error"] else loop_agents.payload_of(x["text"]) for _, x in calls]
-        s.host.load_all({"transcript_step": [{**key, **r} for r in a["steps"]],
-                         "search_result": search_rows(key, [x for x, _ in calls], got, s.needs(q), reads, s.run["search_mode"], "agent"),
-                         "answer": [{**key, **{k: a[k] for k in ("status", "answer_text", "final_query", "answer_seconds", "usd")}}]})
+    def save(ended: dict[str, Row]) -> None:
+        tables: dict[str, Rows] = {"transcript_step": [], "search_result": [], "answer": []}    # the answer last: with it, the try counts
+        for q, a in ended.items():
+            key = {"run_id": s.run["run_id"], "model_version": version, "question_id": q, "try_n": try_n}
+            calls = loop_agents.calls_to(a["steps"], "get_context")
+            got = [None if not x or x["is_error"] else loop_agents.payload_of(x["text"]) for _, x in calls]
+            tables["transcript_step"] += [{**key, **r} for r in a["steps"]]
+            tables["search_result"] += search_rows(key, [x for x, _ in calls], got, s.needs(q), reads, s.run["search_mode"], "agent")
+            tables["answer"].append({**key, **{k: a[k] for k in ("status", "answer_text", "final_query", "answer_seconds", "usd")}})
+        s.host.load_all(tables)
     same_model()
     mode = s.host.search_mode(s.run["search_mode"])
     if mode != s.run["search_mode"]:
@@ -362,27 +365,33 @@ def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
         ask, failed = {q: s.questions[q]["question_text"] for q in failed}, {}
         if not ask:
             break
-        for q, a in loop_agents.answer_all(ask, {k: st[k] for k in ("environment", "package", "mcp_url")},
-                                           s.run["answerer"].partition(" on ")[0], int(st.get("parallel", 4))):
+        for ended in loop_agents.answer_all(ask, {k: st[k] for k in ("environment", "package", "mcp_url")},
+                                           s.run["answerer"].partition(" on ")[0], int(st.get("parallel", 4)), s.host):
             same_model()
-            if a["status"] == "error":
-                failed[q] = a
-            else:
-                off += a["status"] != "ok"
-                save(a, q)
+            for q in ended:
+                del ask[q]
+            failed |= {q: a for q, a in ended.items() if a["status"] == "error"}
+            ended = {q: a for q, a in ended.items() if a["status"] != "error"}
+            off += sum(a["status"] != "ok" for a in ended.values())
+            save(ended)
+        if ask:
+            raise Stop(time_is_up(len(ask) + len(failed), "answered"))
         if is_outage(s, len(failed)):
             break
     off += len(failed)
     if is_outage(s, len(failed)) or any(a.get("refused") for a in failed.values()):
         raise Stop(f"{len(failed)} of {len(questions)} agents could not run: {hide(failed[min(failed)]['why'], s.held)}\n"
                    f"The other answers are saved. Fix what it names, then run `next` again")
-    for q, a in failed.items():
-        save(a, q)
+    save(failed)
     return f"Answered {len(questions)} questions, try {try_n} of {TRIES}" + (f"; {off} did not finish." if off else ".")
 
 
+def time_is_up(n: int, what: str) -> str:
+    return f"This command's time was nearly up. What had ended is saved, and {n} not {what} yet are for the next `next`"
+
+
 def judge(s: State, version: str) -> str:
-    """Score: every answer of this model with no verdict, from the saved transcripts, each verdict saved as it comes."""
+    """Score: every answer of this model with no verdict, from the saved transcripts, the verdicts saved in batches too."""
     files, todo = s.host.model_files(), s.unjudged(version)
     if s.host.served() != version:
         raise Stop("the served model changed. Leave the model alone while `next` works, and run it again")
@@ -399,11 +408,12 @@ def judge(s: State, version: str) -> str:
     none: dict[int, Row] = dict.fromkeys(range(len(todo)), {})
     for _ in range(2):     # an answer with no verdict is judged again after the others
         ask, none = list(none), {}
-        for n, v in loop_agents.as_they_end(one, ask, int(s.host.settings.get("parallel", 4))) if ask else ():
-            if v["outcome"] is None:
-                none[n] = v
-            else:
-                s.host.load("verdict", [v])
+        for ended in loop_agents.as_they_end(one, ask, int(s.host.settings.get("parallel", 4)), s.host):
+            ask = [n for n in ask if n not in ended]
+            none |= {n: v for n, v in ended.items() if v["outcome"] is None}
+            s.host.load("verdict", [v for v in ended.values() if v["outcome"] is not None])
+        if ask:
+            raise Stop(time_is_up(len(ask) + len(none), "judged"))
         if is_outage(s, len(none)):
             break
     if is_outage(s, len(none)) or any(loop_agents.REFUSED.search(v["reason"]) for v in none.values()):

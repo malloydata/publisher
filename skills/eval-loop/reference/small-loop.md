@@ -13,8 +13,8 @@ Run `next` until it prints a task or says the run is over. When it is over, stop
 
 One round of answers takes several calls of `next`: one for each try, then the judging, the comparison and the
 decision. A step can take 20 minutes. If your shell stops a command sooner, start `next` in the background with its output in a
-file, and wait for it to end. If one is cut short, run `next` again. Every answer and every verdict is saved as it
-ends, so only those still being worked on are done again. "Another `loop.py` is at work" means the last one has not
+file, and wait for it to end. If one is cut short, run `next` again. Answers and verdicts are saved in groups
+as they end, and only those not saved yet are done again. "Another `loop.py` is at work" means the last one has not
 ended yet.
 
 To take over a run that someone else left half finished, run `status`, then `next`.

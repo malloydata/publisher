@@ -261,6 +261,7 @@ source: child is base extend { dimension: x is 1 }
 
 class Host:
     """The rows in memory, and a model no step may ask for unless the test says so."""
+    save_s = 0.0
 
     def __init__(self, folder: pathlib.Path):
         self.folder, self.repo, self.schema, self.tables = folder, folder, loop.schema(), {}
@@ -330,6 +331,15 @@ class Steps(unittest.TestCase):
                       mock.patch.object(loop_speed.measure_replay, "timed_query", timed)):
             patch.start()
             self.addCleanup(patch.stop)
+
+    def test_a_host_whose_saves_are_slow_gets_the_times_in_one(self):
+        self.host.save_s, loads, load_all = 60.0, [], self.host.load_all
+        self.host.load_all = lambda tables: (loads.append(sorted(t for t, rows in tables.items() if rows)), load_all(tables))
+        loop_speed.cmd_next(self.host, "measure_latency")
+        self.assertIn("Timed 2 queries", loop_speed.cmd_next(self.host, "measure_latency"))
+        self.assertEqual(loads, [["query", "query_time"]])
+        self.assertEqual(len(self.host.rows("query_time")), 2 * loop_speed.REPEATS)
+        self.assertEqual({q["source_name"] for q in self.host.rows("query")}, {"s"})
 
     def test_two_packages_may_time_the_same_query(self):
         for target in ("sales", "sales-eu"):
