@@ -2253,7 +2253,7 @@ below), and its stats come from the host. Reading the host's DuckLake lake, and 
 host's configuration decides, come later: those facts are `not_knowable_locally`.
 
 **What a simulated build makes.** On each load, reload and save that compiles, the package's plan is
-compiled as a run compiles it and the run's instructions derived as an auto-run derives them, so each
+made as a run's is, in a load worker, and the run's instructions derived as an auto-run derives them, so each
 table has its real content address and physical name (never a `preview_` name). Then, for each table,
 everything a build makes but the data:
 

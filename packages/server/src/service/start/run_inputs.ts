@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What a run of a held version is planned from (docs/design/storage-hierarchy.md, §8,
+ * What a run, or a simulated build, of a held version is planned from (docs/design/storage-hierarchy.md, §8,
  * "The build plan"): the facts of its version file, the settings of this moment, as a
  * bind reads them, and the build models, which the load worker makes for this run.
  * They are kept nowhere. Where the worker cannot make them the run fails: nothing

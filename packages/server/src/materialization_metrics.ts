@@ -949,17 +949,11 @@ export function recordIncrementalStep(
 
 /**
  * Record the wall-clock cost of a package's build plan at load
- * (`Package.buildPlan`). `computed_in` separates the two populations: `worker`
- * is the package-load worker deriving it from the compile it already ran (see
- * WorkerBuildPlan.durationMs); `main_thread` is the derivation that compiles
- * the package again on the event loop, which a load takes only when the
- * worker left the plan at its soft deadline.
+ * (`Package.buildPlan`). `computed_in` is always `worker`: the package-load worker
+ * derives it from the compile it already ran (see WorkerBuildPlan.durationMs).
  */
-export function recordBuildPlanComputeDuration(
-   durationMs: number,
-   computedIn: "worker" | "main_thread",
-): void {
-   buildPlanComputeDuration().record(durationMs, { computed_in: computedIn });
+export function recordBuildPlanComputeDuration(durationMs: number): void {
+   buildPlanComputeDuration().record(durationMs, { computed_in: "worker" });
 }
 
 /**

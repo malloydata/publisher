@@ -80,9 +80,13 @@ type RunPlanPackage = Parameters<typeof compilePackageBuildPlan>[0];
 export interface PackageToRun extends RunPlanPackage {
    /**
     * What a run is planned from, made for that run. It rejects where the load worker
-    * cannot make its part: the run then fails. Absent: the run compiles its plan.
+    * cannot make its part: the run then fails. `asLoaded`: of the files that the package
+    * answers from, also where it has no version. Absent: the run compiles its plan.
     */
-   runInputs?(signal?: AbortSignal): Promise<BuildPlanInputs>;
+   runInputs?(
+      signal?: AbortSignal,
+      of?: { asLoaded?: boolean },
+   ): Promise<BuildPlanInputs>;
 }
 
 /** A run's plan, and the package plan the load gate reads beside it. */
@@ -91,14 +95,15 @@ interface CompiledRunPlan {
    packagePlan: ReturnType<typeof derivePackagePlan>;
 }
 
-/** What a run builds of `pkg`. */
+/** What a run builds of `pkg`, or, with `asLoaded`, a simulated build. */
 export async function planForRun(
    pkg: PackageToRun,
    signal?: AbortSignal,
    packageName?: string,
+   of?: { asLoaded?: boolean },
 ): Promise<CompiledRunPlan> {
    return pkg.runInputs
-      ? runPlanOf(pkg, await pkg.runInputs(signal), signal, packageName)
+      ? runPlanOf(pkg, await pkg.runInputs(signal, of), signal, packageName)
       : compileRunPlan(pkg, signal, packageName);
 }
 
@@ -106,8 +111,8 @@ export async function planForRun(
  * Compile `pkg`'s plan on this thread: the package's files
  * compiled once, its {@link PackagePlan} derived from that compile as a load
  * derives it, and the run's view taken from both. The derivation's findings
- * are logged once it returns or throws, under `packageName`. A run of a held
- * version has {@link planForRun} instead; a simulated build still compiles.
+ * are logged once it returns or throws, under `packageName`. Only a spec's package has
+ * no {@link PackageToRun.runInputs}, so only a spec comes here.
  */
 export async function compileRunPlan(
    pkg: RunPlanPackage,
