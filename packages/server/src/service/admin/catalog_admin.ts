@@ -119,6 +119,7 @@ import {
    lostCreateRace,
    parseOwnedTableComment,
    readDuckLakeTableStats,
+   startsAsOwnedTableMark,
 } from "../materialization";
 import { sha256Hex, short } from "../address/digest";
 
@@ -148,16 +149,19 @@ const notFound = (name: string) =>
    );
 /**
  * A refusal to write a table a build marked as its own or, given its `mark`
- * (the comment whole), to drop it. With no `detail`: the message names the
- * holder for the operator, as the serving API's refusal does not.
+ * (the comment whole), to drop it; `owner` is then undefined when the mark
+ * cannot be read, and `written` says that a write of the table committed
+ * during the drop. With no `detail`: the message names the holder for the
+ * operator, as the serving API's refusal does not.
  */
 export const tableOwnedElsewhere = (
    schema: string,
    table: string,
-   owner: string,
+   owner: string | undefined,
    mark?: string,
+   written = false,
 ) => {
-   const [environment, pkg, ...extra] = owner.split("/");
+   const [environment, pkg, ...extra] = (owner ?? "").split("/");
    // A mark can be forged through the catalog, so only two plain names make a URL.
    const plainOwner =
       extra.length === 0 &&
@@ -176,11 +180,14 @@ export const tableOwnedElsewhere = (
                 ? "storageDestinations/{destinationName}"
                 : "connections/{connectionName}"
           }/materializedTables/{tableName}), ${checks}.`;
-   const named = owner.length > 200 ? `${owner.slice(0, 200)}…` : owner;
+   const named =
+      owner === undefined
+         ? "carries a materialization build's mark that this release cannot read"
+         : `is a table a materialization of '${owner.length > 200 ? `${owner.slice(0, 200)}…` : owner}' built`;
    return new CatalogAdminError(
       409,
       "TABLE_OWNED_ELSEWHERE",
-      `Table '${schema}.${table}' is a table a materialization of '${named}' built, so it is not ${
+      `Table '${schema}.${table}' ${named}${written ? ", and a write of it committed during this drop" : ""}, so it is not ${
          mark === undefined ? "written. Write another table" : "dropped"
       }.${drop}` +
          (mark === undefined
@@ -1346,8 +1353,9 @@ export class CatalogAdmin {
     * Drops a table. A table that does not exist is not an error. A table in a
     * storage destination's build schema is refused, as a schema DELETE of it
     * is: Publisher built it, and may be serving it. So is a table in any
-    * schema that carries a build's mark, unless `ownedBy` is that mark as the
-    * drop's own transaction reads it.
+    * schema that carries a build's mark, read or not, unless `ownedBy` is
+    * that mark as the drop's own transaction reads it and no write of the
+    * table commits during the drop: a rebuild can carry the same mark.
     */
    async deleteTable(
       name: string,
@@ -1364,6 +1372,7 @@ export class CatalogAdmin {
          await this.requireCatalog(pg, name);
          return this.schemaOwner(pg, name);
       });
+      let written = false;
       try {
          await dropStorageTable({
             destinationName: name,
@@ -1373,18 +1382,50 @@ export class CatalogAdmin {
             check: async (session) => {
                const [row] = (await rows(
                   session,
-                  `SELECT comment FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' ` +
+                  `SELECT schema_name, table_name, comment FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' ` +
                      `AND lower(schema_name) = lower('${escapeSQL(schema)}') AND lower(table_name) = lower('${escapeSQL(table)}')`,
-               )) as { comment: string | null }[];
-               const mark = row?.comment ?? undefined;
-               const marked = parseOwnedTableComment(mark);
-               if (marked !== undefined && mark !== ownedBy) {
-                  throw tableOwnedElsewhere(schema, table, marked, mark);
+               )) as {
+                  schema_name: string;
+                  table_name: string;
+                  comment: string | null;
+               }[];
+               if (row === undefined) return;
+               const mark = row.comment ?? undefined;
+               if (
+                  startsAsOwnedTableMark(mark) &&
+                  (written || mark !== ownedBy)
+               ) {
+                  throw tableOwnedElsewhere(
+                     schema,
+                     table,
+                     parseOwnedTableComment(mark),
+                     mark,
+                     written,
+                  );
                }
+               // Checked again only after a conflict.
+               written = true;
+               // DuckLake sees no conflict between a drop alone and rows, a merge
+               // or a mark that commits meanwhile; it does with this.
+               await session.runSQL(
+                  `DELETE FROM ${q(name)}.${q(row.schema_name)}.${q(row.table_name)}`,
+               );
             },
          });
       } catch (error) {
-         throw this.redacted(error);
+         const mapped = this.redacted(error);
+         if (
+            mapped instanceof Error &&
+            !(mapped instanceof CatalogAdminError) &&
+            /Transaction conflict/i.test(mapped.message)
+         ) {
+            throw new CatalogAdminError(
+               409,
+               "LOAD_CONFLICT",
+               `Writes of table '${schema}.${table}' kept committing while it was dropped, so it is not dropped; retry the delete.`,
+            );
+         }
+         throw mapped;
       }
    }
 

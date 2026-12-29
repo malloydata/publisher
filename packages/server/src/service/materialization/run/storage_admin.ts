@@ -87,8 +87,11 @@ export async function dropStorageTable(params: {
     * Read in the drop's own transaction, before it: a throw drops nothing.
     * A drop that loses to another writer of the table (a build's swap,
     * another drop) runs again from the check, on what that writer left.
-    * DuckLake sees no conflict with rows added to the table, or a comment
-    * put on it, by a commit that lands between the check and the drop's own.
+    * DuckLake sees no conflict between a drop alone and rows added to the
+    * table, a merge of its files or a comment put on it by a commit that
+    * lands between the check and the drop's own, so `check` also deletes or
+    * updates the rows, which does conflict. Still not seen: a column added,
+    * and, where the table is empty, a comment.
     */
    check?: (session: DuckDBConnection) => Promise<void>;
 }): Promise<void> {

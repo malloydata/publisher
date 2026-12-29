@@ -101,8 +101,11 @@ export {
    readManifestBytes,
 } from "./run/manifest_loader";
 export type { FetchedManifest, ManifestPreread } from "./domain/types";
-// The admin API refuses a write into a table a build marked as its own.
-export { parseOwnedTableComment } from "./run/table_mark_sql";
+// The admin API refuses to write or drop a table a build marked as its own.
+export {
+   parseOwnedTableComment,
+   startsAsOwnedTableMark,
+} from "./run/table_mark_sql";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
 export { CronEvaluator } from "./run/cron_evaluator";
 // The live-source index window rule, read by the index refresh.

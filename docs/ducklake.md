@@ -671,8 +671,13 @@ curl -s -G -X DELETE $A/catalogs/sales/schemas/stage/tables/orders_daily \
 
 The mark is read and the table dropped in one transaction. A value that is not the mark read there answers the
 409 again, with the mark that is there, so a table built again since is kept, and so is one that a build swaps in
-while the drop runs. DuckLake sees no conflict with a commit that only adds rows or changes the comment, so an
-incremental refresh that commits within the drop's own transaction is dropped with its table. `ownedBy` lifts
+while the drop runs. A write of the marked table that commits while the drop runs (rows, a merge of its files, a
+first mark or another one) answers the 409 too, even for the mark that `ownedBy` names, because a rebuild can
+carry the same mark: look at the table, then repeat the call. A table with no mark is dropped with the rows of
+such a write; when writes keep committing, the answer is `409 LOAD_CONFLICT`, to be retried. Two commits are
+still not seen, because DuckLake sees no conflict with them, and the table is dropped: one that adds a column,
+and one that puts a mark on a table with no rows. A comment that starts as a mark and that this release cannot
+read is refused as a mark, and the message says so. `ownedBy` lifts
 only this refusal: `SCHEMA_IS_DESTINATION` stands. A mark can be copied, so it stops a mistake and proves no
 right.
 

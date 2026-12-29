@@ -1086,36 +1086,165 @@ describe.skipIf(!SUPERUSER)(
             }
          });
 
-         it("a build that swaps the table during the drop keeps its table, and the answer names its mark", async () => {
-            const old = ownedTableComment("env/pkg", "old");
-            const built = ownedTableComment("env/pkg", "new");
-            await marked("owned_raced", old);
+         /** Runs `write` on another connection after each of the first `times` checks of `table`'s drop, before its commit. */
+         const during = async (
+            table: string,
+            write: (time: number) => Promise<unknown>,
+            act: () => Promise<void>,
+            times = 1,
+         ) => {
             const proto = IsolatedSessionConnection.prototype;
             const original = proto.runSQL;
-            let swaps = 0;
+            let ran = 0;
             proto.runSQL = async function (
                this: IsolatedSessionConnection,
                ...args: Parameters<typeof original>
             ) {
-               // The check has passed, and the build commits before the drop does.
-               if (/^DROP TABLE .*owned_raced/.test(args[0]) && swaps++ === 0) {
-                  await rawSql("ds_standalone", [
-                     "CREATE TABLE ds_standalone.stage.owned_raced_new AS SELECT 7 AS id, 70 AS amount",
-                     `COMMENT ON TABLE ds_standalone.stage.owned_raced_new IS '${built}'`,
-                     "BEGIN; DROP TABLE ds_standalone.stage.owned_raced; ALTER TABLE ds_standalone.stage.owned_raced_new RENAME TO owned_raced; COMMIT",
-                  ]);
+               if (
+                  new RegExp(`^DROP TABLE .*${table}`).test(args[0]) &&
+                  ran < times
+               ) {
+                  await write(++ran);
                }
                return original.apply(this, args);
             } as typeof original;
             try {
-               expect(await refusedDrop(drop("owned_raced", old))).toContain(
-                  built,
-               );
-               expect(swaps).toBe(1);
-               expect(await rows("owned_raced")).toBe(1);
+               await act();
+               expect(ran).toBe(times);
             } finally {
                restoreOn(proto, "runSQL", original);
-               await cleanUp("owned_raced");
+               await cleanUp(table);
+            }
+         };
+
+         it("a build that swaps the table during the drop keeps its table, and the answer names its mark", async () => {
+            const old = ownedTableComment("env/pkg", "old");
+            const built = ownedTableComment("env/pkg", "new");
+            await marked("owned_raced", old);
+            await during(
+               "owned_raced",
+               () =>
+                  rawSql("ds_standalone", [
+                     "CREATE TABLE ds_standalone.stage.owned_raced_new AS SELECT 7 AS id, 70 AS amount",
+                     `COMMENT ON TABLE ds_standalone.stage.owned_raced_new IS '${built}'`,
+                     "BEGIN; DROP TABLE ds_standalone.stage.owned_raced; ALTER TABLE ds_standalone.stage.owned_raced_new RENAME TO owned_raced; COMMIT",
+                  ]),
+               async () => {
+                  expect(await refusedDrop(drop("owned_raced", old))).toContain(
+                     built,
+                  );
+                  expect(await rows("owned_raced")).toBe(1);
+               },
+            );
+         });
+
+         const mark = ownedTableComment("env/pkg", "db.stage.t");
+         const later = ownedTableComment("env/pkg", "db.stage.later");
+         const comment = (table: string, text: string) =>
+            `COMMENT ON TABLE ds_standalone.stage.${table} IS '${text}'`;
+         for (const [what, before, ownedBy, write, after, left] of [
+            [
+               "rows",
+               mark,
+               mark,
+               (t) => [`INSERT INTO ds_standalone.stage.${t} VALUES (3, 30)`],
+               mark,
+               3,
+            ],
+            [
+               "a merge of its files",
+               mark,
+               mark,
+               () => ["CALL ducklake_merge_adjacent_files('ds_standalone')"],
+               mark,
+               3,
+            ],
+            ["a first mark", "", undefined, (t) => [comment(t, mark)], mark, 2],
+            [
+               "a changed mark",
+               mark,
+               mark,
+               (t) => [comment(t, later)],
+               later,
+               2,
+            ],
+         ] as [
+            string,
+            string,
+            string | undefined,
+            (table: string) => string[],
+            string,
+            number,
+         ][]) {
+            it(`${what} committed during the drop: the table is kept`, async () => {
+               const table = `owned_${what.replace(/ /g, "_")}`;
+               await marked(table, before);
+               if (what.startsWith("a merge")) {
+                  await rawSql("ds_standalone", [
+                     `INSERT INTO ds_standalone.stage.${table} VALUES (3, 30)`,
+                  ]);
+               }
+               await during(
+                  table,
+                  () => rawSql("ds_standalone", write(table)),
+                  async () => {
+                     const message = await refusedDrop(drop(table, ownedBy));
+                     expect(message).toContain(
+                        "a write of it committed during this drop",
+                     );
+                     expect(message).toEndWith(after);
+                     expect(await rows(table)).toBe(left);
+                  },
+               );
+            });
+         }
+
+         it("a table with no mark whose writes keep committing answers 409 LOAD_CONFLICT, and one write does not stop its drop", async () => {
+            const insert = (time: number) =>
+               rawSql("ds_standalone", [
+                  `INSERT INTO ds_standalone.stage.plain_busy VALUES (${time}, 1)`,
+               ]);
+            await marked("plain_busy", "");
+            await during(
+               "plain_busy",
+               insert,
+               async () => {
+                  const error = await refusal(drop("plain_busy"));
+                  expect([error.status, error.reason]).toEqual([
+                     409,
+                     "LOAD_CONFLICT",
+                  ]);
+                  expect(error.message).toContain("retry the delete");
+                  expect(await rows("plain_busy")).toBe(5);
+               },
+               3,
+            );
+            await marked("plain_busy", "");
+            await during("plain_busy", insert, async () => {
+               await drop("plain_busy");
+               expect(await rows("plain_busy")).toBe(0);
+            });
+         });
+
+         it("a mark this release cannot read is refused, and says so, until `ownedBy` is the whole of it", async () => {
+            for (const [i, unread] of [
+               `${mark} later=1`,
+               `${mark} build=v9.x`,
+               "malloy-publisher:table owner=%",
+            ].entries()) {
+               const table = `owned_unread_${i}`;
+               await marked(table, unread);
+               try {
+                  const message = await refusedDrop(drop(table));
+                  expect(message).toContain(
+                     "mark that this release cannot read, so it is not dropped",
+                  );
+                  expect(message).toEndWith(unread);
+                  await drop(table, unread);
+                  expect(await rows(table)).toBe(0);
+               } finally {
+                  await cleanUp(table);
+               }
             }
          });
       });
