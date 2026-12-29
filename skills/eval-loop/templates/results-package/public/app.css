@@ -89,19 +89,16 @@ details { margin-top: 8px; } summary { cursor: pointer; color: var(--accent); }
 .share { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
 .share__bar { width: 110px; height: 8px; border-radius: 4px; background: var(--hover); overflow: hidden; } .share__bar span { display: block; height: 100%; background: var(--accent); }
 .share__bar .off { background: var(--bar); }
-/* Three measures of one query, on three lines that line up from cell to cell. */
-.three { display: block; white-space: nowrap; } .three + .three { margin-top: 2px; }
+/* A query on one line, cut to the room its table leaves it. Opened, all of it. */
+.query { margin: 0; } .query summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .query p { margin: 6px 0 0; }
+td:has(.query) { width: 100%; max-width: 0; } tr:has(.query) td { white-space: nowrap; } .query p { white-space: normal; }
 
 @media (max-width: 640px) {
   .wrap { padding-left: 18px; padding-right: 18px; } h1 { font-size: 23px; } main { padding-top: 24px; }
-  .mast__name { padding-top: 12px; } nav { order: 3; width: 100%; gap: 14px; justify-content: space-between; } nav a { padding: 6px 0 9px; font-size: 14px; }
+  .mast__name { padding-top: 12px; } nav { order: 3; width: 100%; gap: 9px; justify-content: space-between; } nav a { padding: 6px 0 9px; font-size: 14px; }
   /* A table that says so (stack) turns each row into a small block: its cells one under another, each with its heading. */
   .stack thead { display: none; } .stack tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--rule); }
   .stack td, .stack td.n { display: flex; gap: 12px; border: 0; padding: 2px 0; text-align: left; white-space: normal; }
   .stack td::before { content: attr(data-h); flex: 0 0 38%; color: var(--muted); font-size: 13px; } .stack td:first-child::before { display: none; }
-  /* The three measures of a query carry their own labels here, so the column of labels goes. */
-  .stack td[data-h="Each run"] { display: none; } .three::before { content: attr(data-l); display: inline-block; width: 74px; color: var(--muted); font-size: 13px; }
+  .stack:has(.query), .stack:has(.query) tbody { display: block; } .stack td:has(.query) { display: block; max-width: none; }
 }
-
-/* A long query wraps, so it never pushes the numbers beside it off the page. */
-td code { overflow-wrap: anywhere; }

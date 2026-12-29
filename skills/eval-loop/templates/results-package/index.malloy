@@ -37,7 +37,19 @@ The questions of each package's question set. One row per question. Use it for w
 which questions came from the request logs, which are asked most, and whether a question is in
 the working part or the held-out part. The right answers are in goldens.
 |#
-source: questions is question extend {}
+source: questions is question extend {
+  internal join_one: g is golden on g.question_id = question_id and g.is_current
+
+  dimension:
+    #(doc) Where the question's golden stands now: approved, proposed (waiting for a person) or retired. Empty when it has none.
+    golden_status is g.status
+
+    #(doc) Who approved the question's golden.
+    golden_approved_by is g.approved_by
+
+    #(doc) When the question's golden was approved (UTC).
+    golden_approved_at is g.approved_at
+}
 
 #|(doc)
 The goldens: the right answer for each question, and who approved it. One row per version of
@@ -76,6 +88,9 @@ source: newest_run is `run` -> {
     }
 }
 
+// Building block, not published: how many goldens of each package wait for approval.
+source: goldens_waiting is goldens -> { group_by: target; aggregate: waiting is unapproved_count }
+
 #|(doc)
 Runs of the optimization loops. One row per run. Use it for what ran, on which package, when,
 how it ended, and which runs are waiting for a person. A quality run measures or improves how
@@ -84,6 +99,7 @@ queries are.
 |#
 source: runs is `run` extend {
   internal join_one: newest is newest_run on newest.target = target and newest.loop = loop
+  internal join_one: goldens_waiting on goldens_waiting.target = target
 
   dimension:
     #(doc) Whether this is the newest run of its loop for its package. Filter on it for "the last run".
@@ -91,6 +107,9 @@ source: runs is `run` extend {
 
     #(doc) Whether this is the newest run of its loop for its package that has finished. How things stand now is read from it.
     is_newest_finished is (started_at = newest.newest_finished_started_at) ?? false
+
+    #(doc) How many of the package's goldens wait for a person to approve them now. The same on every run of the package.
+    goldens_to_approve is goldens_waiting.waiting ?? 0
 
   #(doc) Each run, newest first: what it did, on which package, how it stands and why it stopped.
   view: recent is {
@@ -111,6 +130,13 @@ source: table_saving is query_change extend { join_one: k is `query` with query_
     measured_count is count() { where: candidate_ms is not null }
 }
 
+// Building block, not published: how many queries a stored table answered, on each model of each run.
+source: table_answered is query_time -> {
+  where: served_from = 'stored_table' and error is null
+  group_by: run_id, model_version
+  aggregate: answered_count is count(query_id)
+}
+
 // Building block, not published: the held-out questions each change broke. The keep rule's own counts leave them out.
 source: holdout_loss is question_change extend { join_one: q is question with question_id } -> {
   where: q.split = 'holdout' and move = 'lost'
@@ -127,6 +153,7 @@ source: changes is candidate extend {
   internal join_one: d is decision on d.run_id = run_id and d.candidate_n = candidate_n
   internal join_one: proposed_in is runs on proposed_in.run_id = run_id
   internal join_one: saving is table_saving on saving.run_id = run_id and saving.candidate_n = candidate_n
+  internal join_one: answered is table_answered on answered.run_id = d.decided_in_run and answered.model_version = model_version
   internal join_one: held_out is holdout_loss on held_out.run_id = run_id and held_out.candidate_n = candidate_n
   internal join_one: decided_in is runs on decided_in.run_id = d.decided_in_run
 
@@ -154,6 +181,9 @@ source: changes is candidate extend {
 
     #(doc) For a stored table: how many logged queries have been timed with it built. 0 means it was only proposed or picked, so nothing is known yet about what it made faster.
     measured_query_count is saving.measured_count
+
+    #(doc) For a stored table that was measured: how many logged queries it really answered. Compare with predicted_query_count. Empty until it is measured.
+    answered_query_count is pick answered.answered_count ?? 0 when kind = 'table' and saving.measured_count > 0 else null
 
     #(doc) What was decided: kept, dropped, waits (for a person), or undecided when nothing has been decided yet.
     result is d.result ?? 'undecided'
@@ -365,14 +395,14 @@ source: searches is search_result extend {
   }
 
   #|(doc)
-  How high up the results the needed fields came back, for each model in each run, oldest first: the
+  The search score of each model in each run, and how high up the results the needed fields came back, oldest first: the
   share that were first, the share in the top five, the middle position (1 is best), and the share whose
   position is not known. Compare a change with the base model of its run.
   |#
   view: search_positions_by_run is {
     group_by: run_started_at, run_id, target, side, candidate_n, change_title, change_result, model_version, sent_by
     group_by: median_position is mid.median_position
-    aggregate: share_at_top, share_in_top_5, share_position_unknown
+    aggregate: found_count, question_count, share_at_top, share_in_top_5, share_position_unknown
     order_by: run_started_at, run_id, side, candidate_n, model_version, sent_by
   }
 
@@ -638,10 +668,16 @@ extend {
     # percent
     share_right is count() { where: result = 'right' } / nullif(count(), 0)
 
+    #(doc) Number of questions where the agent's own searches returned every needed field, on every try.
+    searched_right_count is count() { where: search_result = 'found' }
+
+    #(doc) Number of questions where it is known whether the agent's searches returned every needed field.
+    search_known_count is count() { where: search_result != 'not known' }
+
   #(doc) The quality score of each measured model in each run, oldest first: the base model, then each proposed change and whether it was kept.
   view: score_by_run is {
     group_by: run_started_at, run_id, target, side, candidate_n, change_title, change_result, model_version
-    aggregate: right_count, question_count, share_right
+    aggregate: right_count, question_count, share_right, searched_right_count, search_known_count
     order_by: run_started_at, run_id, side, candidate_n, model_version
   }
 
