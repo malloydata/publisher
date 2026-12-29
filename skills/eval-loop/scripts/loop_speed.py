@@ -428,17 +428,23 @@ def not_built(s: State) -> str:
 
 # ------------------------------------------------------------------ the steps a script does
 
+def choice_said(s: State) -> tuple[str, str]:
+    """Where a person sets the place of this target's stored tables, and the two places they choose between, as equals."""
+    where = loop.clip((s.host.settings.get("speed") or {}).get("store_is_set") or "", 120).rstrip(". ") or "under [speed] in loop.toml, or where the host keeps its settings"
+    return where, (f"Set `store` {where}, then run `next` again. " + " ".join(f'"{k}": {v}.' for k, v in STORES.items())
+                   + " The malloy-materialization skill has the rules of each, and its reference/extract.md those of managed storage.")
+
+
 def kept(s: State) -> Row:
     """Where this target's stored tables are kept: `store`, `store_in` and for managed storage `fresh_for`, from [speed]. A person
-    chooses the place, so a target without one stops here, with what differs between the two."""
+    chooses the place, so a target without one stops here, with what differs between the two. Only a run that measures
+    starts without one (pin), and it proposes no table (propose)."""
     speed = s.host.settings.get("speed") or {}
     store, place, fresh = speed.get("store"), speed.get("store_in"), speed.get("fresh_for")
-    where = loop.clip(speed.get("store_is_set") or "", 120).rstrip(". ") or "under [speed] in loop.toml, or where the host keeps its settings"
+    where, choice = choice_said(s)
     if store not in STORES:
         raise Stop((f"`store` is {store!r}, and it is one of two words. " if store else "")
-                   + f"A person has to choose where this target's stored tables are kept, and has not yet. Set `store` {where}, then run `next` again. "
-                   + " ".join(f'"{k}": {v}.' for k, v in STORES.items())
-                   + " The malloy-materialization skill has the rules of each, and its reference/extract.md those of managed storage.")
+                   + f"A person has to choose where this target's stored tables are kept, and has not yet. {choice}")
     if store == "warehouse" and place and not loop_tables.DATASET.fullmatch(str(place)):
         raise Stop(f'`store_in` is {place!r}. For store = "warehouse" it names one dataset, such as "analytics" or "my-project.analytics". It is set {where}')
     if store == "managed" and not (loop_tables.CONNECTION.fullmatch(str(place or "")) and loop_tables.FRESH.fullmatch(str(fresh or ""))):
@@ -493,7 +499,8 @@ def pin(s: State, kind: str) -> str:
         if s.place.version and kind == "improve_latency":
             raise Stop(f"[speed] in loop.toml names version {s.place.version}. A table is measured on the version a person publishes next, so "
                        f"improve_latency needs the latest one: take `version` out. measure_latency can time one version")
-        if not s.picked:        # a picked table is only timed, which asks for no place
+        # A picked table is only timed, which asks for no place. Nor does a run that measures, until somebody has chosen one.
+        if not s.picked and (kind == "improve_latency" or (st.get("speed") or {}).get("store")):
             kept(s)
         if kind == "improve_latency" and not s.picked:
             no_draft_left(s, "run `next` again")
@@ -825,6 +832,9 @@ def propose(s: State) -> str:
     least, changed = limits(times), "the model served there changed while the tables were worked out"
     if s.place.model() != r["base_model_version"]:      # the replies kept so far are the old model's
         return end(s, changed, "failed")
+    if not (s.host.settings.get("speed") or {}).get("store"):       # a run that measures, and nobody has chosen a place yet
+        return end(s, "the queries are timed, and no table is proposed. To see which tables would help, a person first chooses where "
+                      f"stored tables are kept. {choice_said(s)[1]}")
     keep, sim = kept(s), simulated(s, times)
     managed, dataset = keep["store"] == "managed", keep["store_in"]
     given, needs = loop_tables.given_views(s.host.repo), {}     # needs: the queries by what keeps them from a rollup
