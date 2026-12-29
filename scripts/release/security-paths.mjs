@@ -146,6 +146,7 @@ export const SECURITY_PATHS = [
   "/scripts/release/golden-specs.mjs", // sets the checks a golden needs
   "/scripts/release/read-specs.mjs", // sets the checks a file read from disk needs
   "/scripts/release/close-specs.mjs", // sets which specs run before a merge
+  "/scripts/release/area-specs.json", // specs of an area that close-specs.mjs cannot tell by path
   "/scripts/release/security-paths.mjs", // this list
   "/scripts/release/branch-watch.mjs", // holds, bisects and reverts
   "/scripts/release/ledger.mjs", // the release run's record
@@ -233,6 +234,7 @@ export const ASK_PATHS = [
   "/scripts/release/required-checks.mjs", // which checks a merge needs
   "/scripts/release/review-tier.mjs", // how deep a review it needs
   "/scripts/release/close-specs.mjs", // which specs run before a merge
+  "/scripts/release/area-specs.json",
   "/scripts/release/release-candidate.mjs", // has --skip-gates
   "/scripts/release/unavailable-macs.mjs", // lets a merge or a gate pass without a Mac
   "/scripts/release/process-decisions.mjs",

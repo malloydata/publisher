@@ -325,7 +325,8 @@ landing report and open the landing PR while the gates run on the final tip.
   paths, storage or locks merges, and once at release on the tip the landing will merge. On a
   failure, bisect the branch's first-parent squashes since the last green run (`git bisect
 start --first-parent <bad> <good>`) and revert the PR that broke it with a PR into the branch.
-- Each night, check that the branch's newest commit has a finished run of every suite, the path-filtered ones included, and
+- Each night, and on the final version before the landing, check that the branch's newest commit has a finished run of each
+  suite of the release branch, the path-filtered ones included, record the runs in the ledger, and
   dispatch what is missing on the branch ([The test pyramid](../../../docs/release-process.md#the-test-pyramid)).
 - Load test and heavy jobs, from 0.31.0: run Publisher's own first full load test halfway through the
   minor. Run the main-thread check and a short load test on the large change as soon as it works end to end, and at the latest before the review of the PR that switches it on. Order heavy jobs by priority, as the process doc's

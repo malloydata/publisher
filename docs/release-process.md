@@ -343,13 +343,13 @@ release (section 3).
    author, runs the local checks**, on a scratch worktree of the head it reviewed. The diff derives
    them: `bun run test:drift`, the typecheck and lint, always; the specs it touches; each changed
    module's own spec; the specs that import a changed module, one hop out (a static scan of
-   their imports), or, for a module that more than 20 specs import, only those in its own folder; every spec of
-   the store, the access rules or the secrets, for a change there ([The test pyramid](#the-test-pyramid)); the golden specs that reach one through test helpers; and the specs that compare
+   their imports), or, for some modules that more than 20 specs import, only those in its own folder; the specs of
+   the store, the access rules or the secrets, for a change there ([The test pyramid](#the-test-pyramid) has the whole rule); the golden specs that reach one through test helpers; and the specs that compare
    a changed materialization golden (`scripts/release/golden-specs.mjs`, for a head whose tree has
    that file). For a changed file that is no module (an API document, a page, a golden, a fixture), at every tier,
    they are also the specs that read it from disk, by a path in their own text or a test helper's
    (`scripts/release/read-specs.mjs`, for a head whose tree has that file). A spec that builds the path when it
-   runs, and may read that file, is named in the output as undecided and left to the branch. The full suites run on the branch. `review-tier.mjs <base>..<head> --run` runs
+   runs, and may read that file, is included and named as undecided; for a page of docs it is left to the branch. The full suites run on the branch. `review-tier.mjs <base>..<head> --run` runs
    them and prints the result block: the sha, the tier, and each check with its result. Every agent
    pushes as the maintainer, so an author's own run is self-reported and counts for nothing; the
    author may run them too. The reviewer's summary at that head carries the block as its marker,
@@ -703,30 +703,44 @@ Most tests of a change are small and run often. The long ones run on the release
 | ----- | --------------------------------------------------------------------- | ----------------------------------------------------------- |
 | Fast  | Specs with no database, no server and no load worker                  | On every edit, and before each merge. Not built yet (below) |
 | Close | Drift, typecheck, lint, and the specs close to the change             | Before each merge into a release branch, by its reviewer    |
-| Full  | Every suite, Playwright and the path-filtered suites included         | On the release branch: after merges, each night, and on the final version |
+| Full  | The suites of the release branch, Playwright and path-filtered ones included | On the release branch: after merges, each night, and on the final version |
 
 **What is close to a change.** `review-tier.mjs` derives it from the diff
 ([`close-specs.mjs`](../scripts/release/close-specs.mjs)), and the merge check derives it again:
 
 - the specs that the change touches, and each changed module's own spec;
-- the specs that import a changed module. When more than 20 import it, only those in its own folder: most of the others
-  use it to set up a test;
-- the golden specs that reach a changed module, and the specs that name a changed file they read from disk;
-- **for a change to the store, the access rules or the secrets, every spec of that area,** whoever imports what. The areas and
-  their folders are `AREAS` in that file. These faults cost more when they are found late: later changes build on the
-  shape of the store, and a hole in access or a leaked secret often breaks no other spec, so a full run may not point to it.
+- the specs that import a changed module. When more than 20 import it, only those in its own folder, if it has any: most of the
+  others use it to set up a test;
+- the golden specs that reach a changed module, and the specs that read a changed file from disk. A spec that only may read a
+  changed page of docs is left to the branch;
+- **for a change to the store, the access rules or the secrets, the specs of that area,** whoever imports what. The areas are
+  `AREAS` in that file: folders, words in a spec's path, and the specs listed in
+  [`area-specs.json`](../scripts/release/area-specs.json). `close-specs.spec.ts` fails for a new spec whose titles are about an
+  area and that none of the three finds. These faults cost more when they are found late: later changes build on the shape of the
+  store, and a hole in access or a leaked secret often breaks no other spec, so a full run may not point to it.
 
-The run names the specs that it leaves to the branch. A reviewer who thinks that one of them matters runs it too and says so in
+**Nothing is narrowed** for a [security path](#security-paths), or for a helper, a fixture or a golden of the specs: each keeps every
+importer, and every spec that may read it.
+
+**A module that no spec imports**, such as a worker's entry or a removed file, gets the specs in its folder. In the server, when its folder has
+none, it gets the specs that start the server. A file that decides how the server is built (`build.ts`, `bun.lock`, a
+`tsconfig.json`) gets those too.
+
+The run names the importers and possible readers that it leaves to the branch, and the modules that no spec imports. When no
+spec is close to the change at all, it says so. A reviewer who thinks that a spec left to the branch matters runs it too and says so in
 the report, not in the marker, which holds the derived list only.
 
 **The full run.** It does not hold a merge. It runs at three times:
 
 - **After merges.** The branch's push runs stay as they are: coalesced, so every merge is covered by a run.
-- **Each night.** The coordinator checks that the branch's newest commit has a finished run of every suite. The
+- **Each night.** The coordinator checks that the branch's newest commit has a finished run of each of those suites. The
   path-filtered suites skip most merges, so the coordinator dispatches what is missing, such as
   `gh workflow run connection-integration-tests.yml --ref release/<minor>`.
 - **Before a release.** The landing needs the full run and the release gates on the final version ([section 3](#3-release)).
-  This one is never skipped.
+  The landing check requires the release gates. It does not ask for each path-filtered suite by name, so the coordinator checks that
+  each has a finished run on that version, and records the runs in the ledger.
+
+`warehouse-conformance.yml` is in none of these: no automatic run covers a release branch yet (#2952).
 
 **What this costs.** A fault outside the close specs shows up after its merge: when the next push run ends, or the next night
 for a path-filtered suite. It must then be traced to a change. [The branch watcher](#the-branch-watcher) does that: it finds
@@ -745,8 +759,8 @@ final version, the release gates on `main`, no waiting for GitHub's Macs, and th
 **Long specs get cheaper.** A spec that needs a store copies a ready-made, migrated one. Only the specs of the migrations
 themselves migrate a fresh store. The slowest files are split, so that no single file holds up a run.
 
-**Not built yet.** The fast layer's command and its first specs, the ready-made store, and the split of the slowest files come after
-0.32.0 ships. Until then no check asks for them. When the fast layer exists, `review-tier.mjs` adds it to the checks that every change runs.
+**Not built yet.** The fast layer's command and its first specs, the ready-made store, the split of the slowest files, and a script for the
+nightly check come after 0.32.0 ships. Until then the coordinator does the nightly check by hand. No check asks for the others yet. When the fast layer exists, `review-tier.mjs` adds it to the checks that every change runs.
 
 ### What runs where
 
@@ -989,11 +1003,13 @@ at its time limit.
 
 A full suite run on a shared machine always has the same setup, so that a failure is about the code:
 
-- a Postgres of its own, with a session limit (`max_connections`) above what the specs open at the same time;
+- a Postgres of its own for the suite, with a session limit (`max_connections`) above what the specs open at the same time;
+- a second, small Postgres for `transient_connection_errors`, which opens sessions until the server refuses one and gives up at 200:
+  `max_connections` 30, and `superuser_reserved_connections` and `reserved_connections` at 0;
 - the packages and the skills built first: `scripts/dev/worktree-bootstrap.sh --build`, then `bun run build:skills`;
 - more than one runner, and no other heavy job on the machine.
 
-The run's record names the commit, the runners and the session limit. A failure from the setup is fixed in the setup, and the run is
+The run's record names the commit, the runners and both session limits. A failure from the setup is fixed in the setup, and the run is
 repeated for the specs that failed. No script does this setup yet.
 
 When two jobs want the same machine or runners, the higher priority goes first:
