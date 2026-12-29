@@ -133,9 +133,6 @@ source: compared_query is query_change extend {
 
     #(doc) Whether the change is predicted to make this query clearly faster: by more than a fifth of its time, and by more than 30 milliseconds. A query that ran over the time limit counts with that limit. A prediction: for what was measured, read move.
     is_predicted_faster is (time_or_limit - predicted_ms > 30 and predicted_ms < 0.8 * time_or_limit) ?? false
-
-    #(doc) Whether the query ran over the time limit before the change, and has an answer with it. How much faster it is was not measured, so move is not_measured.
-    answers_only_with_change is base_at_least_ms is not null and candidate_ms is not null
 }
 
 // Building block, not published: what a stored table is predicted to save a day, over every query, and how many of the
@@ -172,6 +169,15 @@ source: table_answered is query_time -> {
   where: served_from = 'stored_table' and error is null
   group_by: run_id, model_version
   aggregate: answered_count is count(query_id)
+}
+
+// Building block, not published: how many times each query was called on each model of each run, and how many of the calls
+// failed. A call the warehouse's cache answered was not timed, and did not fail.
+source: query_calls is query_time -> {
+  group_by: run_id, model_version, query_id
+  aggregate:
+    calls is count()
+    failed_calls is count() { where: error is not null and not starts_with(error, "the warehouse's cached result") }
 }
 
 // Building block, not published: the held-out questions each change broke. The keep rule's own counts leave them out.
@@ -553,6 +559,9 @@ source: tries is answer extend {
     #(doc) Number of tries where the judge doubted the golden.
     doubted_tries is count() { where: golden_doubted }
 
+    #(doc) Number of tries where the judge doubted the golden that is still the current one. A doubt about a golden a person has since changed is left out.
+    doubted_current_tries is count() { where: golden_doubted and g.is_current }
+
     #(doc) What judging cost, in US dollars.
     judge_usd is v.usd.sum()
 
@@ -593,6 +602,7 @@ source: question_results is tries -> {
     tries_found is found_tries
     tries_checked is checked_tries
     tries_doubted is doubted_tries
+    tries_doubted_current is doubted_current_tries
     a_judge_reason is a_failing_reason
 }
 include {
@@ -623,6 +633,9 @@ include {
 
     #(doc) How many of those tries the judge doubted the golden on.
     tries_doubted
+
+    #(doc) How many of those tries the judge doubted the golden on, when that golden is still the current one. Above 0 on the newest result (is_now), a person should check the golden, even when it is approved.
+    tries_doubted_current
 
     #(doc) One of the judge's reasons for a try that was not right.
     a_judge_reason
@@ -858,8 +871,18 @@ source: query_changes is compared_query include {
 } extend {
   internal join_one: c is changes on c.run_id = run_id and c.candidate_n = candidate_n
   internal join_one: in_run is runs on in_run.run_id = run_id
+  internal join_one: with_it is query_calls on with_it.run_id = c.decided_in_run and with_it.model_version = c.model_version and with_it.query_id = query_id
 
   dimension:
+    #(doc) How many times the query was called with the change in place. Empty when it was not measured.
+    calls_with_change is with_it.calls
+
+    #(doc) How many of the calls with the change in place failed. Empty when it was not measured.
+    failed_calls_with_change is with_it.failed_calls
+
+    #(doc) Whether the query ran over the time limit before the change, and answered every call with it. How much faster it is was not measured, so move is not_measured. False when a call with the change failed: then failed_calls_with_change says how many.
+    answers_only_with_change is base_at_least_ms is not null and candidate_ms is not null and (failed_calls_with_change ?? 0) = 0
+
     #(doc) The query's text.
     query_text is k.query_text
 
