@@ -23,13 +23,15 @@ const SEARCHES = 'run: searches -> search_positions_by_run'
 const CHANGES = `run: changes -> {
   select: is_proposal, run_id, candidate_n, target, run_started_at, kind, stage, title, result, gained, lost, holdout_lost, base_model_version, model_version, table_source,
     stored_bytes, build_bytes, est_build_usd, refreshes_per_day, est_usd_per_day_saved, predicted_query_count, predicted_faster_count, is_best_proposed, measured_query_count, answered_query_count, predicted_ms_saved_per_day, decided_in_run, decided_by, decided_at,
-    reason, written_reason, table_spec, diff
+    reason, written_reason, table_spec
   order_by: run_started_at desc, run_id, candidate_n desc }`
 const rowsOf = (source, where, fields, order) => `run: ${source} -> { where: ${where}; select: ${fields}; order_by: ${order} }`
 const inTarget = (t) => `target = ${lit(t)}`
 const ofTry = (run, model, q) => `run_id = ${lit(run)}, model_version = ${lit(model)}, question_id = ${lit(q)}`
-const goldensOf = (t) => rowsOf('goldens', inTarget(t), `question_id, question_text, version, is_current, golden_value, golden_query,
-  scoring_notes, needs, status, approved_by, approved_at`, 'question_id, version desc')
+/** The text of one change. Only its own page reads it, and it is the longest thing here. */
+const diffOf = (c) => rowsOf('changes', `run_id = ${lit(c.run_id)}, candidate_n = ${Number(c.candidate_n)}`, 'candidate_n, diff', 'candidate_n')
+const goldenOf = (q) => rowsOf('goldens', `question_id = ${lit(q)}, is_current`, `question_id, version, golden_value, golden_query,
+  scoring_notes, needs, status, approved_by, approved_at`, 'version desc')
 const queryChangesOf = (c) => rowsOf('query_changes', `run_id = ${lit(c.run_id)}, candidate_n = ${Number(c.candidate_n)}`, `query_id, query_text, runs_per_day, base_ms,
   predicted_ms, candidate_ms, base_bytes, predicted_bytes, candidate_bytes, est_base_usd, est_predicted_usd, est_candidate_usd,
   est_base_compute_usd, est_predicted_compute_usd, est_candidate_compute_usd, same_rows, move, base_at_least_ms, answers_only_with_change, calls_with_change, failed_calls_with_change, error_before, error_with_change, is_predicted_faster`, 'query_id')
@@ -255,7 +257,7 @@ async function set(page, { target }) {
       const list = (some) => table([
         { h: 'Question', get: (q) => { const r = now.get(q.question_id)
           return [link(q.question_text || q.question_id, 'question', q.question_id, ...(r ? [r.run_id, r.model_version] : [])),
-            (q.golden_status === 'proposed' || doubted(q)) && later('Show the golden', () => ask(goldensOf(target)), (all) => goldenBody(all.find((g) => g.is_current && g.question_id === q.question_id)), 'small')] } },
+            (q.golden_status === 'proposed' || doubted(q)) && later('Show the golden', () => ask(goldenOf(q.question_id)), ([g]) => goldenBody(g), 'small')] } },
         { h: 'Part', get: (q) => (q.status === 'retired' ? 'retired' : q.split) },
         { h: 'Came from', get: (q) => [ORIGIN[q.origin] ?? q.origin, q.times_asked != null && `, asked ${plural(q.times_asked, 'time')}`] },
         { h: 'Golden', get: (q) => (doubted(q) ? tag(`${q.golden_status}, doubted by the judge on ${now.get(q.question_id).tries_doubted_current} of ${plural(now.get(q.question_id).tries_scored, 'try', 'tries')}`, 'watch') : word(q.golden_status ?? 'none')) },
@@ -386,10 +388,10 @@ function timings(rows, r) {
 // ---- Question
 
 async function question(page, { target, runs }, id, runId, model) {
-  const versions = await ask(goldensOf(target))
-  const all = versions.filter((g) => g.is_current)
-  const g = id ? all.find((x) => x.question_id === id) : all[0]
-  const q = g?.question_id ?? id
+  // The list names the questions. The golden of the one shown is asked for alone: it can be long.
+  const all = await ask(rowsOf('questions', `${inTarget(target)}, golden_status is not null`, 'question_id, question_text', 'question_id'))
+  const listed = id ? all.find((x) => x.question_id === id) : all[0], q = listed?.question_id ?? id
+  const golden = () => ask(goldenOf(q)).then(([g]) => g)
   if (!q) return page.append(h('h1', {}, 'Questions'), none('This package has no questions with a golden yet.'))
   const newest = newestOf(runs, 'quality')
   runId ??= newest?.run_id
@@ -397,8 +399,8 @@ async function question(page, { target, runs }, id, runId, model) {
   const at = runs.find((r) => r.run_id === runId)
   const history = () => ask(rowsOf('question_results', `question_id = ${lit(q)}, ${inTarget(target)}`, `run_started_at, run_id, model_version, side, candidate_n, change_title,
     result, search_result, tries_asked, tries_right, tries_scored, cause, fix_owner, evidence`, 'run_started_at desc, run_id, candidate_n desc, model_version'))
-  page.append(picker('Question', all.map((x) => [href('question', x.question_id), x.question_text || x.question_id]), href('question', q)), h('h1', {}, g?.question_text ?? q),
-    section('Golden', null, async () => g, () => (g ? [h('p', { cls: 'small muted' }, `Version ${g.version}, ${g.status}${g.approved_by ? ` by ${g.approved_by}, ${day(g.approved_at)}` : ''}`), goldenBody(g)] : none('This question has no golden.'))),
+  page.append(picker('Question', all.map((x) => [href('question', x.question_id), x.question_text || x.question_id]), href('question', q)), h('h1', {}, listed?.question_text ?? q),
+    section('Golden', null, golden, (g) => (g ? [h('p', { cls: 'small muted' }, `Version ${g.version}, ${g.status}${g.approved_by ? ` by ${g.approved_by}, ${day(g.approved_at)}` : ''}`), goldenBody(g)] : none('This question has no golden.'))),
     section('Its result each time', 'Newest first. Open one to read its tries below.', history, (rows) => (rows.length ? table([
       { h: 'Model', get: (r) => (r.run_id === runId && r.model_version === model ? h('strong', {}, `${modelName(r)} (shown below)`) : link(modelName(r), 'question', q, r.run_id, r.model_version)) },
       { h: 'Run', get: (r) => link(when(r.run_started_at), 'run', r.run_id) }, { h: 'Search', get: (r) => SEARCHED[r.search_result] },
@@ -408,10 +410,10 @@ async function question(page, { target, runs }, id, runId, model) {
   const where = ofTry(runId, model, q)
   const searches = () => ask(rowsOf('searches', where, 'try_n, search_n, sent_by, targets, returned, found, missing', 'sent_by, try_n, search_n'))
   page.append(section('Each try', `On model ${version(model)}${at ? `, in the run of ${when(at.started_at)}` : ''}.`, async () => {
-    const tries = await ask(rowsOf('tries', where, 'try_n, status, search_outcome, missing_fields, answer_text, final_query, answer_seconds, usd, outcome, judge_reason, golden_doubted, doubt_reason, golden_version, golden_value', 'try_n'))
+    const [tries, g] = await Promise.all([ask(rowsOf('tries', where, 'try_n, status, search_outcome, missing_fields, answer_text, final_query, answer_seconds, usd, outcome, judge_reason, golden_doubted, doubt_reason, golden_version, golden_value', 'try_n')), golden()])
     // A try says what its searches came to, so the searches are asked for only when opened, or when they are all there is.
-    return [tries, tries.length ? [] : await searches()]
-  }, ([tries, alone]) => {
+    return [tries, tries.length ? [] : await searches(), g]
+  }, ([tries, alone, g]) => {
     if (tries.length) return [...tries.map((t) => tryCard(t, searches, g, `${where}, try_n = ${Number(t.try_n)}`)),
       later('Searches of earlier tries, sent again on this model before any agent answered', searches, (all) => { const again = all.filter((s) => s.sent_by === 'loop'); return again.length ? searchTable(again) : none('None.') })]
     return alone.length ? [none('No agent answered on this model. The searches of earlier tries were sent again, to see what came back.'), searchTable(alone)] : none('No try was saved for this question on this model.')
@@ -493,7 +495,7 @@ async function change(page, { target, runs }, runId, n) {
     positions(() => ask(SEARCHES).then((rows) => [c.base_model_version, c.model_version].map((m) => { const of = rows.filter((r) => r.run_id === c.run_id && r.model_version === m)
       return (c.stage === 'search' && of.find((r) => r.sent_by === 'loop')) || of.find((r) => r.sent_by === 'agent') || of[0] }).filter(Boolean)), (r) => (r.model_version === c.model_version ? 'With it' : 'Before')))
   }
-  if (c.result !== 'proposed') page.append(section('What changed', null, async () => c, () => (c.diff ? long(c.diff, diff, 6000) : none('No text of the change was saved.'))))
+  if (c.result !== 'proposed') page.append(section('What changed', null, () => ask(diffOf(c)), ([{ diff: all }]) => (all ? long(all, diff, 6000) : none('No text of the change was saved.'))))
 }
 
 /** What a stored table holds, a line for each part of its plan. */
@@ -604,9 +606,9 @@ async function show() {
   const [name, ...rest] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent).map((p) => p || undefined)
   const mine = ++drawing, draw = PAGES[name ?? ''] ?? overview, main = document.getElementById('page')
   document.getElementById('nav').replaceChildren(...Object.entries(NAV).map(([p, label]) => h('a', { href: href(p), 'aria-current': PAGES[p] === draw && 'page' }, label)))
-  // The Overview's own questions go out beside the one every page needs, not after it.
-  if (draw === overview) for (const q of [SCORES, CHANGES]) ask(q).catch(() => {})
-  main.replaceChildren(h('p', { cls: 'wait' }, 'Loading'))
+  // What a page asks whatever the runs are goes out beside the question every page needs, not after it.
+  for (const q of draw === overview ? [SCORES, CHANGES] : [run, change, latency].includes(draw) ? [CHANGES] : []) ask(q).catch(() => {})
+  main.replaceChildren(h('h1', {}, NAV[name ?? ''] ?? NAV['']), h('p', { cls: 'wait' }, 'Loading'))
   const page = h('div', {})
   try {
     const all = await ask(RUNS)
