@@ -190,6 +190,16 @@ describePosix("emptyStaging", () => {
       const listing = spyOn(fsp, "readdir").mockImplementation((async (
          ...args: unknown[]
       ) => [...(await readdir(...args)), ...gone]) as never);
+      // Answered here: a slow disk takes longer than the test has to look up every one.
+      const lstat = fsp.lstat.bind(fsp);
+      const lookup = spyOn(fsp, "lstat").mockImplementation((async (
+         entry: string | Buffer,
+      ) => {
+         if (!path.basename(String(entry)).startsWith("gone-")) {
+            return lstat(entry);
+         }
+         throw Object.assign(new Error("gone"), { code: "ENOENT" });
+      }) as never);
       try {
          await expect(emptyStaging(dirs)).rejects.toMatchObject({
             code: "ingest-staging-unreadable",
@@ -198,6 +208,7 @@ describePosix("emptyStaging", () => {
       } finally {
          deepening.mockRestore();
          listing.mockRestore();
+         lookup.mockRestore();
       }
       await reopenWorkDir();
       expect(fs.readdirSync(dirs.staging).sort()).toEqual(["dlt", "out"]);
