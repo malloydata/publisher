@@ -166,6 +166,14 @@ export const UNIMPORTED_EXPORTS = {
 
 const SPEC_ONLY = "imported only by test code, and unused in its own file";
 
+/** Why the dlt child's work directory has exports no caller has yet, by the caller that takes each. */
+const NO_CHILD_YET = {
+   transport: "the dlt child's transport, a later change, imports it",
+   startup:
+      "the server's startup imports it once there is a dlt child to start",
+   run: "the run that starts a dlt child, a later change, imports it",
+};
+
 /**
  * "<path under src/>#<name>": why. An export only test code imports and its
  * own file does not use: production code kept alive by its specs. Move it to
@@ -239,6 +247,11 @@ export const SPEC_ONLY_EXPORTS = {
    "service/governance/filter_binding_guard.ts#ownCompileProofCount": SPEC_ONLY,
    "service/governance/gate_dimension.ts#containsNegatedMembership": SPEC_ONLY,
    "service/governance/given_type.ts#givenTypeIsList": SPEC_ONLY,
+   "service/ingest/work_dir.ts#claimStagedObjects": NO_CHILD_YET.transport,
+   "service/ingest/work_dir.ts#createRunDirs": NO_CHILD_YET.run,
+   "service/ingest/work_dir.ts#emptyStaging": NO_CHILD_YET.transport,
+   "service/ingest/work_dir.ts#prepareWorkDir": NO_CHILD_YET.startup,
+   "service/ingest/work_dir.ts#removeRunDirs": NO_CHILD_YET.run,
    "service/inputs/refusal.ts#BindingReason": SPEC_ONLY,
    "service/locks/index.ts#checkLockOrder": SPEC_ONLY,
    "service/locks/index.ts#heldLocks": SPEC_ONLY,

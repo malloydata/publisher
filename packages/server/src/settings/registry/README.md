@@ -33,6 +33,7 @@ does not act on a value; the subsystem that owns the setting does.
   limits, `memory.*`, `packageLoad.*`, `snowflake.applicationName`),
   [`sessions.ts`](sessions.ts), [`storage.ts`](storage.ts) (`duckdb.*`,
   `ducklake.*`, `store.*`, `materialize.simulate`, `materialization.*`),
+  [`dlt.ts`](dlt.ts) (`dlt.*`),
   [`access.ts`](access.ts) (`allow.*`, `auth.*`, `authorize.*`, `logging.*`,
   `tracing.*`, `shutdown.*`), [`retrieval.ts`](retrieval.ts) (the structured `retrieval`
   block and its leaves), [`logs.ts`](logs.ts).

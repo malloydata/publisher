@@ -3,6 +3,7 @@
 
 import { access } from "./access";
 import { admin } from "./admin";
+import { dlt } from "./dlt";
 import { launch } from "./launch";
 import { logs } from "./logs";
 import { mcp } from "./mcp";
@@ -25,6 +26,7 @@ export const REGISTRY = [
    ...query,
    ...sessions,
    ...storage,
+   ...dlt,
    ...access,
    ...retrieval,
    ...logs,

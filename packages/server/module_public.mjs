@@ -142,6 +142,7 @@ export const MODULE_PUBLIC = {
    "service/sessions": ["broker", "scope", "package_load_deadline"],
    "service/start": ["server_versions"],
    "service/syncs": ["sync_service", "sync_schemas"],
+   "service/ingest": ["work_dir"],
    "service/model": "open",
    "service/governance": "open",
    "service/reports": "open",

@@ -32,6 +32,8 @@ export const LOCK_RANKS = {
     * inside a version's locks; only the store's connection is taken under it.
     */
    packagePlacement: 47,
+   /** The dlt work directory's removals: a retry of a failed cleanup, and a run's own. */
+   dltWorkDir: 49,
    /** SD-L4: a package's table claims and run metadata. */
    tableSet: 50,
    /** SD-L5: builds at one author-chosen table name, by `leafKey`. */
