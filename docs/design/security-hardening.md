@@ -129,8 +129,9 @@ other text. **Decision to make first, by a spike:** Publisher asks Malloy for th
   methods throw. Every place that builds a runtime today gets it from one factory.
 - **On DuckDB a `CompiledStatement` is parsed too,** as every statement on a locked instance is today. The parse holds
   it to the allowed kinds, the `malloy` part of the list with the functions its admitted author SQL uses, and the tables
-  the query's model declares. The answer is remembered per instance ([section 6](#6-answers-and-state)). Whether a
-  release can drop this parse is decided on the load test's figures, never assumed.
+  the query's model declares. Whether this parse needs a memory, or
+  can be dropped, is decided on measured figures ([section 6](#6-answers-and-state)), never assumed. In 0.35.0 `reached` is
+  filled from the load's record of the model's admitted author SQL; from 0.36.0 it comes from the `GovernedQuery`.
 - **If the spike fails** (a path that needs Malloy to run the SQL itself), the change is asked of Malloy, and the switch
   and the removal wait in "Not ready yet". The classes, admission and the builder do not depend on it.
 
@@ -198,9 +199,9 @@ statement that is not a `SELECT` has no admitted form at all; Publisher's own ar
 locked configuration, a secret directory and a temp directory per instance, no extension install. Admission is the second
 layer over these, not a replacement.
 
-**Cost.** Admission runs when a package loads and when a raw SQL request arrives, and its answer for a text is remembered
-per instance. A start that loads every published version admits each distinct text once. The load test measures it before
-the switch ([section 13](#13-how-it-is-built-and-rolled-out)).
+**Cost.** Admission runs when a package loads, when a raw SQL request arrives and, on DuckDB, when a compiled statement
+runs. Nothing is remembered at first ([section 6](#6-answers-and-state)). It is timed on the first version of the door
+that works end to end, and the load test measures it again before the switch ([section 13](#13-how-it-is-built-and-rolled-out)).
 
 ### On other databases
 
@@ -251,8 +252,9 @@ type Verdict<T> = { admit: T } | { refuse: Refusal } | { unknown: Cause };
 - **Every admission check returns a `Verdict`.**
 - **Locked is asked, not remembered.** After setup and before the first admitted statement, the wrapper reads the
   engine's own settings and compares them with what the connection type declares. A difference closes the session.
-- **The memory of admitted texts is per instance,** keyed by the text, the engine's version and the connection's allowed
-  list, and dropped with the instance. It remembers the parse and what the names resolved to, never the answer of `run`.
+- **There is no memory of admitted texts at first.** Every statement is judged each time. If the timing of admission
+  shows a need, a memory is added per instance: keyed by the text, the engine's version and the connection's allowed
+  list, dropped with the instance, and holding the parse and what the names resolved to, never the answer of `run`.
 
 ## 7. One governed query
 
@@ -334,9 +336,10 @@ to it, and a lint rule refuses a new one.
   it: they are bounded by the size of the text they are given and by their own limits. A package load has a budget of its
   own, larger, from its own setting.
 - **Listeners.** The Host and Origin guard of the admin listener (`routes/host_origin_guard.ts`) is put on the main API
-  and on MCP, each with its own allowed list. As on the admin listener, loopback is always allowed, the health routes
-  answer on an IP-literal `Host`, and a request with neither `Origin` nor `Sec-Fetch-Site` is not a browser's. The default list for a server
-  bound to every interface, and the value that turns the check off, are [decisions still to make](#16-decisions-still-to-make).
+  and on MCP, each with its own allowed list. Loopback names and a `Host` that is an IP address always pass, any other name must be in the
+  listener's allowed list, and `"*"` turns the check off. As on the admin listener, a request with neither `Origin` nor
+  `Sec-Fetch-Site` is not a browser's. The downstream consumer's router and probes are checked against this before the
+  row merges.
 
 ## 12. Ratchets
 
@@ -365,7 +368,8 @@ to it, and a lint rule refuses a new one.
 
 ## 14. Names to approve
 
-None of these is approved. Each is here so the maintainer signs the list once.
+None of these is approved. The Release column says when each is needed: `sql-not-allowed` before 0.34.0's plan, the
+0.35.0 names in that plan's API review, and `facts` with 0.36.0's brief.
 
 | Name                               | Kind                                  | Meaning                                                                | Release                |
 | ---------------------------------- | ------------------------------------- | ---------------------------------------------------------------------- | ---------------------- |
@@ -392,11 +396,10 @@ plan's API review.
 
 ## 16. Decisions still to make
 
-| Decision                                                                                                                | Leaning                                                                                                                                              | Blocks |
-| ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
-| Can every query run with Malloy compiling and Publisher running the SQL ([section 3](#3-the-door-one-connection-type))? | Yes, to be shown by a spike before the plan: the model query, a stream, a build, an extract's build and the retrieval reads.                         | S6, S7 |
-| Where does admission parse: one parser instance, or the target session?                                                 | One instance per set of loaded extensions for the parse; the catalog lookups of rules 4 and 5 on the target connection, as `OwnStatement`s.          | S4     |
-| How does rule 5 treat a macro that operator `setupSQL` made?                                                            | It is the operator's: allowed when its name is in the connection's `allowedFunctions`.                                                               | S4     |
-| What is the Host check's default for a server bound to every interface?                                                 | Loopback, IP literals and the names in `allowedHosts`; `"*"` turns it off. The downstream consumer's router and probes are checked against it first. | C5     |
-| Does `allowedFunctions` accept a file reader on a connection whose engine does not confine paths?                       | No.                                                                                                                                                  | S4     |
-| Which settings does the "locked" read compare?                                                                          | Exactly the options the connection type opens with; the list lives with the option sets in `service/duckdb/duckdb_lockdown.ts`.                      | S3     |
+| Decision                                                                                                                | Leaning                                                                                                                                     | Blocks |
+| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| Can every query run with Malloy compiling and Publisher running the SQL ([section 3](#3-the-door-one-connection-type))? | Yes, to be shown by a spike before the plan: the model query, a stream, a build, an extract's build and the retrieval reads.                | S6, S7 |
+| Where does admission parse: one parser instance, or the target session?                                                 | One instance per set of loaded extensions for the parse; the catalog lookups of rules 4 and 5 on the target connection, as `OwnStatement`s. | S4     |
+| How does rule 5 treat a macro that operator `setupSQL` made?                                                            | It is the operator's: allowed when its name is in the connection's `allowedFunctions`.                                                      | S4     |
+| Does `allowedFunctions` accept a file reader on a connection whose engine does not confine paths?                       | No.                                                                                                                                         | S4     |
+| Which settings does the "locked" read compare?                                                                          | Exactly the options the connection type opens with; the list lives with the option sets in `service/duckdb/duckdb_lockdown.ts`.             | S3     |
