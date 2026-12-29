@@ -162,10 +162,10 @@ class State:
 
     def doubts(self, version: str) -> set[str]:
         """Questions whose golden the judge doubts when it judges the answers of this model. Not one a person has
-        approved since the run ended: they looked at it. The results page counts the same way."""
+        approved since the run ended: they looked at it. Not one that is retired. The results page counts the same way."""
         ended = self.last and self.last["ended_at"]
         seen = {q for q, g in self.goldens.items() if ended and g["approved_at"] and g["approved_at"] > ended}
-        return {v["question_id"] for v in self.verdicts if v["doubt"] and v["model_version"] == version} - seen
+        return {v["question_id"] for v in self.verdicts if v["doubt"] and v["model_version"] == version and v["question_id"] in self.goldens} - seen
 
     def not_right(self, version: str) -> list[str]:
         """Working questions with something to find the cause of. One that was right on each of the two or more tries
@@ -556,6 +556,9 @@ def golden_is_right(host: Any, question: str, who: str, asks: Callable[[str], bo
     if question not in doubts:
         raise Stop(f"no doubt about the golden of {question} waits. Those that wait: {', '.join(sorted(doubts)) or 'none'}")
     g = s.goldens[question]
+    if g["status"] != "approved":
+        raise Stop(f"the golden of {question} is {g['status']}, not approved yet. Mark it verified in the set and import the set again: "
+                   f"that says it is right too")
     why = [v["doubt_reason"] for v in s.verdicts if v["question_id"] == question and v["doubt"] and v["model_version"] == s.answered_best()]
     if not asks(f"{s.questions[question]['question_text']}\n\nThe golden: {g['golden_value']}\nIts query: {g['golden_query']}\n"
                 f"What counts as right: {g['scoring_notes']}\n\nWhy the judge doubts it:\n" + "\n".join(f"- {x}" for x in why if x)):

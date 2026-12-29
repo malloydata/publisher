@@ -794,8 +794,8 @@ class WholeRun(unittest.TestCase):
 
     def test_only_a_doubt_that_is_left_with_the_edit_in_the_model_counts(self):
         s, c = self.open(), {"base_model_version": "old", "model_version": "new"}
-        s.verdicts = [{"question_id": q, "model_version": v, "doubt": True} for q, v in (("before", "old"), ("after", "new"))]
-        self.assertEqual(loop.doubted(s, c), {"after"})
+        s.verdicts = [{"question_id": q, "model_version": v, "doubt": True} for q, v in (("plain", "old"), ("net", "new"))]
+        self.assertEqual(loop.doubted(s, c), {"net"})
 
     def test_a_run_with_a_doubted_golden_always_waits_for_a_person(self):
         """However its last edit was handed in, and with a held-out question counted and not named."""
@@ -834,6 +834,12 @@ class WholeRun(unittest.TestCase):
             loop.golden_is_right(s.host, "net", "the owner", lambda shown: True)
         self.assertIn("Nothing was saved", loop.golden_is_right(s.host, "plain", "the owner", lambda shown: False))
         self.assertEqual(s.host.rows("golden"), before)
+        (plain,) = [g for g in before if g["question_id"] == "plain"]
+        for status, why in (("proposed", "is proposed, not approved yet"), ("retired", "no doubt about the golden of plain waits. Those that wait: secret-q")):
+            s.host.load("golden", [{**plain, "status": status}], by_a_person=True)
+            with self.assertRaisesRegex(core.Stop, why):
+                loop.golden_is_right(s.host, "plain", "the owner", lambda shown: True)
+        s.host.load("golden", [plain], by_a_person=True)
         for q, left, status in (("plain", {"secret-q"}, "waiting_for_person"), ("secret-q", set(), "ended")):
             shown = []
             with mock.patch.object(loop, "now", lambda: "2026-01-02 00:00:00"):
