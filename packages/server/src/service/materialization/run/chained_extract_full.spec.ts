@@ -268,6 +268,26 @@ describe("a chained incremental extract", () => {
       expect(await rowsOf(second.entries[B])).toEqual(EXPECTED);
    });
 
+   it("is ordered beside an upstream that is not decided yet, which the run then fails, and without one refused for good", async () => {
+      const refusal = { code: "extract-origin-incompatible", message: "m" };
+      const ordered = async (over: Partial<PlannedExtract>) =>
+         (
+            await autoExtractOrders(
+               [{ ...upstream, ...over }, chained],
+               {},
+               {
+                  environment: context(() => FIRST).environment,
+                  runId: "run",
+                  reseed: false,
+               },
+            )
+         ).map(({ planned }) => planned.address);
+      expect(
+         await ordered({ refusal: { ...refusal, undecided: "build" } }),
+      ).toEqual([A, B]);
+      expect(await ordered({ refusal })).toEqual([B]);
+   });
+
    it("is never planned incremental, whatever its prior generation; an extract of an origin still is", () => {
       const prior = {
          target: chained.target,

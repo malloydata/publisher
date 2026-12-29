@@ -367,7 +367,7 @@ describe("normalizePackageTree", () => {
 
 describe("copyResolvedFile", () => {
    const resolved = (file: string) => {
-      const stats = fs.statSync(file);
+      const stats = fs.statSync(file, { bigint: true });
       return { file, dev: stats.dev, ino: stats.ino };
    };
 

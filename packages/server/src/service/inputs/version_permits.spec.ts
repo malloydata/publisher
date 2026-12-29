@@ -39,6 +39,8 @@ import { setInputCheckModeForTests } from "./binding_check";
 import { asReadIn, readsOf } from "./columns_read";
 import { type ConnectionSettings, LiveChecks } from "./live_checks";
 import { InputObservations } from "./observations";
+import type { ContractStanding } from "./policy";
+import { VersionPermits } from "./version_permits";
 
 usePackageLoadPool();
 
@@ -600,4 +602,39 @@ export { other, listed, less }`,
       hold();
       expect(rows().get("t")).toHaveProperty("reason", "runtime-default");
    });
+});
+
+it("sends an operator to the database for what a contract does not hold yet, and to a new version for what a whole one lacks", async () => {
+   const says = async (contract: ContractStanding) => {
+      const permits = new VersionPermits({
+         checks: {
+            permitToBuild: async () => ({
+               refused: {
+                  kind: "outside",
+                  connectionName: "lake",
+                  handle: "t",
+               },
+            }),
+         },
+         version: VERSION,
+         environmentName: "env",
+         judgedBy: () => ({ contract, hostOwned: false }),
+         loadedAt: () => new Date(0),
+         facts: () => [],
+         isPublished: () => true,
+         connectionOf: () => undefined,
+         isStored: () => false,
+      } as never);
+      const query = { query: undefined, contents: {} } as never;
+      const refusal = await permits.refusalToBuild(
+         { built: query, written: query },
+         { sourceName: "s", modelPath: "m.malloy" },
+      );
+      return (refusal as SourceRefusedError).finding;
+   };
+   const waits = await says("none");
+   expect(waits.fixedBy).toBe("operator");
+   expect(waits.why).toContain("once it can read it");
+   expect(waits.why).not.toContain("new version");
+   expect((await says("captured")).why).toContain("Publish a new version");
 });

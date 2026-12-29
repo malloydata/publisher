@@ -23,7 +23,7 @@ The short version:
   where its entry goes in the notes.
 - **A changeset is optional.** It is a small file in `.changeset/` that gives a change a narrative
   release note. Without one, the change is listed by its PR title.
-- **The release gates run on release candidates** (the whole suite on macOS and Windows, the
+- **The release gates run on release candidates** (the whole suite on Windows, the
   main-thread check and the upgrade test), not on every push: a release branch's tip and its
   landing commit, for a minor or a patch, each
   dispatched by the release's agent. They mark
@@ -273,7 +273,7 @@ person uses the merge queue, which may land several PRs in one push. The jobs li
    under `canary`, at the version the next release would give it, and builds and signs its image
    under the same version, then marks the commit `publisher/canary`. Each shipping PR since the last
    canary gets the version it published, or the failure and its run link.
-2. **On a release candidate**, the gates run on it: the whole test suite on macOS and Windows (pull
+2. **On a release candidate**, the gates run on it: the whole test suite on Windows (pull
    requests run it on Linux only), the main-thread regression check against the anchor release, and
    the upgrade test, in which the last release (npm's `latest`) builds stored tables and the
    commit's build must keep serving them from the same server root (`hammer/upgrade/run.ts`), and
@@ -282,7 +282,8 @@ person uses the merge queue, which may land several PRs in one push. The jobs li
    ([release-process.md](docs/release-process.md#roll-out)).
    Each marks the commit it tested with a commit status, `publisher/cross-platform`,
    `publisher/main-thread` and `publisher/upgrade`, success or failure. A gate passes only when its own jobs ran and passed:
-   macOS and Windows both, not just a green run, except a Mac job that never got a machine, which the mark names. They run only when dispatched, never on a push:
+   every Windows job, not just a green run. The gate run also starts the Mac tests, which hold nothing: the mark and the
+   release name each Mac job that has not passed. The gates run only when dispatched, never on a push:
    `gh workflow run release-gates.yml --ref main -f commit=<sha>` gates that commit on `main` (a
    patch's candidate, or a minor's landing merge commit), and `--ref release/<minor>` gates a
    release branch's tip, which posts no marks but records its result, so the landing commit, with
@@ -361,7 +362,7 @@ fails.
 
 From 0.29.0 a minor is built on a release branch, `release/<major>.<minor>`: its PRs squash-merge
 into it with an agent review and the reviewer's clean local run (no CI on the PR; CI runs on each
-merge, watched by `scripts/release/branch-watch.mjs`), `main` is synced into it after each patch,
+merge, watched by `scripts/release/branch-watch.mjs`), `main` is merged into it once, at the end,
 and the branch lands on `main` as one merge commit after a single release review.
 [docs/release-process.md](docs/release-process.md#2-build-the-release-branch) is the process;
 `scripts/release/merge-when-green.mjs` merges and `scripts/release/surface-report.mjs` writes the
@@ -691,7 +692,7 @@ a version published by hand carries no tag or record, and the next release would
 **What about the nightly stress and mixed-version tests?**
 They run on `main` every night, and a red run opens a `ci:red-run` issue for the triage agent
 (`.github/workflows/red-run-issue.yml`), but they gate no
-release: a release takes a commit that passed the release gates (macOS and Windows, the
+release: a release takes a commit that passed the release gates (Windows, the
 main-thread check and the upgrade test). The stress test stays informational, since one flaky night
 should not hold a release. The upgrade test used to run nightly too; it is a gate since
 [#2223](https://github.com/malloydata/publisher/issues/2223), and a commit marked before then lacks
@@ -713,12 +714,11 @@ Docker Hub under its own number, and the image's tag for a bad minor line (`0.20
 of what shipped.
 
 **A gate keeps failing for reasons that are not the code.**
-Re-run the gate run; the newest mark on a commit wins. A run takes twelve hosted runners (nine test jobs:
-seven macOS and Windows jobs, the main-thread check and the upgrade test; and three small Linux
-jobs), two of them macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
-was not acquired by Runner of type hosted"), which fails the run. A runner outage on Windows holds
-releases until it ends, minors too. One on macOS holds none: the gate's mark passes and names the Macs that never ran.
-A patch can also go out past a Mac test already on record as unreliable
+Re-run the gate run; the newest mark on a commit wins. A run's test jobs are the
+five Windows ones, the main-thread check and the upgrade test. A job that waits too long for a runner is cancelled ("The job
+was not acquired by Runner of type hosted"), which fails the run, so a runner outage on Windows holds
+releases until it ends, minors too. Nothing on macOS holds one: the Mac tests are a run of their own, and the gate's mark
+names each Mac job that has not passed
 ([Mac failures that do not hold a release](docs/release-process.md#mac-failures-that-do-not-hold-a-release)). If a fix cannot wait, a repository admin can release past the gates, on the
 maintainer's explicit yes for that one release, with the failing tests fixed right after it: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest

@@ -70,6 +70,28 @@ class NotFoundFirst(unittest.TestCase):
         self.assertIn("better search outcome", lr.STOP_WORDS["no_gain"])
 
 
+class AimFirst(unittest.TestCase):
+    """What the search phase aims at next, and what it must still try before a stall ends it."""
+
+    def test_untried_then_wrong_then_tried_the_fewest_times(self):
+        place = {"right_untried": lr.aim_order(wrong=False, tried=0), "wrong_untried": lr.aim_order(wrong=True, tried=0),
+                 "wrong_twice": lr.aim_order(wrong=True, tried=2), "right_once": lr.aim_order(wrong=False, tried=1),
+                 "wrong_once": lr.aim_order(wrong=True, tried=1)}
+        self.assertEqual(sorted(place, key=place.get),
+                         ["wrong_untried", "right_untried", "wrong_once", "wrong_twice", "right_once"])
+
+    def test_a_wrong_answer_nobody_aimed_at_goes_past_a_stall_and_past_no_other_stop(self):
+        ask = lambda q, state="open", cannot="": {"qid": q, "state": state, "causes": [{"cannot": cannot}]}  # noqa: E731
+        listed = [ask("tried"), ask("right"), ask("new"), ask("aimed", "aimed"), ask("left", "left"), ask("no", cannot="x")]
+        wrong = {"tried", "new", "aimed", "left", "no"}
+        # The one an open change aims at still counts: opening that change must not end the phase under it.
+        self.assertEqual(lr.untried_wrong(listed, wrong, {"tried": 1}), ["new", "aimed"])
+        self.assertTrue(lr.past_stall(["no_gain"], ["new"]))
+        self.assertFalse(lr.past_stall(["no_gain"], []))
+        self.assertFalse(lr.past_stall(["candidates", "no_gain"], ["new"]))
+        self.assertFalse(lr.past_stall([], ["new"]))
+
+
 class SearchPhase(unittest.TestCase):
     def phase(self, **kw):
         args = dict(open_loop=True, next_step="go_on", next_why="", not_found=3, not_left=2, ended="", reconfirm=0)

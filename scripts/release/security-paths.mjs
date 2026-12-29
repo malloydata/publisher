@@ -96,7 +96,7 @@ export const SECURITY_PATHS = [
   "/scripts/release/train.mjs", // merge train
   "/scripts/release/statuses.mjs", // requires marks from a named creator
   "/scripts/release/gate-reuse.mjs", // marks a commit from an earlier gate run
-  "/scripts/release/unavailable-macs.mjs", // lets a gate pass without a Mac that never ran
+  "/scripts/release/unavailable-macs.mjs", // names the Macs a release goes without
   "/scripts/release/check.mjs", // the Release check
   "/scripts/release/release-candidate.mjs", // has --skip-gates
   "/scripts/release/publish-npm.mjs", // npm publish

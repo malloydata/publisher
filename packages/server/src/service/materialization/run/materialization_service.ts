@@ -423,7 +423,7 @@ async function storedReadFor(
          const entry = built.entries[id];
          const dataAsOf = anchors[id]?.dataAsOf;
          // The build read: its generation; an entry written before stored
-         // generations (read through 0.30.x) is named by its builtAt.
+         // generations (read until 1.0.0) is named by its builtAt.
          // deprecation:stored-entry-without-generation
          const generation = isGeneration(entry?.generation)
             ? entry.generation
@@ -2540,8 +2540,9 @@ export class MaterializationService {
    ): Promise<ExtractBuildOrder[]> {
       const { id, packageName, opts, orchestrated } = run;
       const { environmentId, environment, pkg, reader } = target;
-      const planned = pkg.getExtractPlan?.() ?? [];
       if (orchestrated) return extractInstructionsSplit(opts, pkg).extracts;
+      await pkg.planUndecidedExtracts?.();
+      const planned = pkg.getExtractPlan?.() ?? [];
       if (planned.length === 0) return [];
       return autoExtractOrders(
          planned,

@@ -531,4 +531,160 @@ source: big_inc is big extend {
          },
          { timeout: 60_000 },
       );
+
+      if (!tier.postgres) return;
+
+      describe("a rollup of text, on a table whose spellings its GROUP BY merges", () => {
+         /** The query's rows, what answered, and what the path says of the rollup. */
+         async function asked(query: string) {
+            const { served, live } = await both(query);
+            const rows = (r: typeof served) =>
+               sortRows(r.compactResult as unknown as Row[]);
+            const rollup = served.path?.considered.find(
+               (c) => c.kind === "rollup",
+            ) as Record<string, unknown> | undefined;
+            return {
+               rows: rows(served),
+               live: rows(live),
+               servedFrom: served.servedFrom,
+               by: served.path?.servedBy.kind,
+               rollup: [
+                  rollup?.outcome,
+                  rollup?.reason,
+                  rollup?.declineCode,
+               ].filter((v) => v !== undefined),
+            };
+         }
+
+         const SKIPPED = [
+            "skipped",
+            "COMPARISON_SEMANTICS",
+            "rollup_merged_spellings",
+         ];
+
+         /** `t`: `a` and one other spelling of it (rows 1 and 2), then `b`. */
+         async function builtRollups() {
+            await sql(`CREATE EXTENSION IF NOT EXISTS citext`);
+            await sql(
+               `CREATE COLLATION ${table("ci")} (provider = icu, locale = 'und-u-ks-level2', deterministic = false)`,
+            );
+            await sql(
+               `CREATE DOMAIN ${table("ci_text")} AS text COLLATE ${table("ci")}`,
+            );
+            await sql(
+               `CREATE TABLE ${table("t")} (ci text COLLATE ${table("ci")}, ct citext, bp bpchar, dom ${table("ci_text")}, iv interval, ip inet, x text, c5 character(5), k int, n int)`,
+            );
+            await sql(
+               `INSERT INTO ${table("t")} VALUES ('a', 'a', 'a', 'a', '24 hours', '10.0.0.1', 'a', 'a', 1, 1), ('A', 'A', 'a ', 'A', '1 day', '10.0.0.1', 'A', 'a ', 1, 2), ('b', 'b', 'b', 'b', '2 days', '10.0.0.2', 'b', 'b', 2, 4)`,
+            );
+            const rollupOn = (column: string) => `
+source: t_${column} is t extend {
+  #(rollup) grain=["${column}"]
+  measure: total is n.sum()
+}`;
+            // Each measure's text is its own where the grain is: one text is one table.
+            modelOverride = (q) => `source: t is warehouse.table('${q("t")}')
+${["ci", "ct", "bp", "dom", "iv", "ip", "x", "c5", "k"].map(rollupOn).join("\n")}
+
+source: t_cast is t extend {
+  dimension: ct_text is ct::string
+  dimension: bp_text is concat(bp, '')
+  #(rollup) grain=["ct_text", "bp_text"]
+  measure: total is n.sum()
+}
+
+source: t_refuse is t extend {
+  #(rollup) grain=["ci"] freshness.window="1d" freshness.fallback="refuse"
+  measure: total is sum(n + 0)
+}
+
+#(materialize)
+source: t_base is t extend {
+  #(rollup) grain=["ci"]
+  measure: total is sum(n * 1)
+}
+`;
+            await publish("1.0.0");
+            expect((await build()).status).toBe("MANIFEST_FILE_READY");
+         }
+
+         it(
+            "is not used, and the path says why",
+            async () => {
+               await builtRollups();
+               const SOURCES = {
+                  // A collation that ignores case, `citext`, and unpadded `bpchar`.
+                  t_ci: "ascii(ci) = 97",
+                  t_ct: "ct::string = 'a'",
+                  t_bp: "bp ~ 'a'",
+                  // A domain over the collated text, and an interval's units.
+                  t_dom: "ascii(dom) = 97",
+                  t_iv: "concat(iv, '') = '24:00:00'",
+                  // Its table is there and fresh, so `refuse` refuses nothing.
+                  t_refuse: "ascii(ci) = 97",
+               };
+               for (const [source, where] of Object.entries(SOURCES)) {
+                  const query = `run: ${source} -> { where: ${where}; aggregate: total }`;
+                  const one = sortRows([{ total: 1 }]);
+                  expect({ query, ...(await asked(query)) }).toEqual({
+                     query,
+                     rows: one,
+                     live: one,
+                     servedFrom: null,
+                     by: "live",
+                     rollup: SKIPPED,
+                  });
+               }
+               // Over a stored base, whose table holds every row, that answers
+               // (the path then names no rollup).
+               expect(
+                  await asked(
+                     "run: t_base -> { where: ascii(ci) = 97; aggregate: total }",
+                  ),
+               ).toMatchObject({
+                  rows: sortRows([{ total: 1 }]),
+                  by: "materialized",
+                  rollup: [],
+               });
+            },
+            { timeout: 120_000 },
+         );
+
+         it(
+            "is used where the column's equal values are one spelling",
+            async () => {
+               await builtRollups();
+               for (const [query, rows] of Object.entries({
+                  "run: t_x -> { where: ascii(x) = 97; aggregate: total }": [
+                     { total: 1 },
+                  ],
+                  "run: t_c5 -> { group_by: c is concat(c5, '|'); aggregate: total }":
+                     [
+                        { c: "a    |", total: 3 },
+                        { c: "b    |", total: 4 },
+                     ],
+                  "run: t_cast -> { where: ct_text = 'a'; aggregate: total }": [
+                     { total: 1 },
+                  ],
+                  "run: t_cast -> { where: bp_text = 'a '; aggregate: total }":
+                     [{ total: 2 }],
+                  "run: t_ip -> { aggregate: total }": [{ total: 7 }],
+                  "run: t_k -> { group_by: k; aggregate: total }": [
+                     { k: 1, total: 3 },
+                     { k: 2, total: 4 },
+                  ],
+               })) {
+                  expect({ query, ...(await asked(query)) }).toEqual({
+                     query,
+                     rows: sortRows(rows),
+                     live: sortRows(rows),
+                     servedFrom: "database",
+                     by: "rollup",
+                     rollup: ["used"],
+                  });
+               }
+            },
+            { timeout: 120_000 },
+         );
+      });
    });

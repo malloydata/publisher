@@ -15,7 +15,12 @@ import {
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { runSavesJob, savesAnswerOf, writeVersionFile } from "./whole_saves";
+import {
+   runSavesJob,
+   type SavesJob,
+   savesAnswerOf,
+   writeVersionFile,
+} from "./whole_saves";
 import { VersionFiles } from "./version_file";
 import { describeOutputTypes } from "../../extracts/describe_extract";
 import { installSettings } from "../../../test_helpers/settings_env";
@@ -324,6 +329,81 @@ describe("captureVersion", () => {
          pool.makeSaves = real;
       }
    });
+});
+
+it("plans the stored tables a second time only where the first plan asks for types", async () => {
+   const jobs: { plansOnly?: true }[] = [];
+   const counted: typeof pool = {
+      makeSaves: (request) => {
+         jobs.push(request.job as SavesJob);
+         return pool.makeSaves(request);
+      },
+   };
+   const publish = async (text: string) => {
+      jobs.length = 0;
+      fs.writeFileSync(path.join(folder, "m.malloy"), text);
+      const result = await captureVersion({
+         capture: new Capture(async () => db),
+         pool: counted,
+         job: {
+            folder,
+            directory,
+            paths: ["m.malloy"],
+            connections: [{ name: "wh", dialect: "duckdb" }],
+            queriesLimited: false,
+            storedTables: {
+               materialization: null,
+               versionScoped: false,
+               extractReaderStored: [],
+               version: { id: "1.0.0" },
+            },
+         },
+         types: nativeTypes(async () => db, describeOutputTypes),
+         published: "now",
+      });
+      if ("refused" in result) throw new Error(JSON.stringify(result.refused));
+      return result.saves;
+   };
+   const SOURCE = "source: s is wh.table('t')\n";
+   const saves = await publish(SOURCE);
+   expect(jobs.map(({ plansOnly }) => plansOnly)).toEqual([undefined]);
+
+   // A second plan would change nothing, and the version's file has the same key.
+   const again = await pool.makeSaves({
+      job: {
+         folder,
+         directory,
+         paths: ["m.malloy"],
+         inputs: saves.inputs,
+         connections: saves.connections,
+         queriesLimited: false,
+         storedTables: {
+            materialization: null,
+            versionScoped: false,
+            extractReaderStored: [],
+            version: { id: "1.0.0" },
+         },
+         plansOnly: true,
+      } satisfies SavesJob,
+      read: async () => ({ inputs: [], connections: [] }),
+   });
+   expect(saves.inputs).toMatchObject([{ name: "t", types: {} }]);
+   expect(again.storedTables).toEqual(saves.storedTables);
+   expect(again.inputs).toEqual(saves.inputs);
+   const write = (of: typeof saves) =>
+      writeVersionFile(new VersionFiles(directory), {
+         ...saves,
+         inputs: of.inputs,
+         storedTables: of.storedTables,
+         contentHash: "content",
+      });
+   expect(await write(again)).toEqual((await write(saves))!);
+
+   const stored = await publish(
+      `${SOURCE}#(materialize) name="kept"\nsource: kept is s -> { group_by: id }\n`,
+   );
+   expect(jobs.map(({ plansOnly }) => plansOnly)).toEqual([undefined, true]);
+   expect(stored.askedTables).toEqual([{ connectionName: "wh", table: "t" }]);
 });
 
 it("says which file of its host a contract completes", async () => {

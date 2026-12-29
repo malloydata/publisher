@@ -33,12 +33,16 @@ def finish(old: values.Measurement, part: values.Measurement, w: values.Workload
     """`old` with each unfinished item replaced by `part`'s result for it."""
     if old.finished:
         raise FinishRefused(f"Refused: measurement {old.id} finished every item; there is nothing to finish.")
+    # A release one of the two did not say is unknown, not another one (compare_rules, pin_rules.release_said).
+    finishes, was, now = old.id, old.settings.get("serverRelease"), part.settings.get("serverRelease")
+    if was != now and not (was and now):
+        old, part = (dataclasses.replace(m, settings={**m.settings, "serverRelease": was or now}) for m in (old, part))
     for f, words in (("instrument", "instrument"), ("subject_id", "subject"), ("workload_id", "workload"),
                      ("settings", "settings")):
         if getattr(old, f) != getattr(part, f):
             raise FinishRefused(f"Refused: the new items were measured with another {words} "
                                 f"({getattr(part, f)!r}, not {getattr(old, f)!r}), so they do not finish "
-                                f"measurement {old.id}. Fix: measure them as it was measured.")
+                                f"measurement {finishes}. Fix: measure them as it was measured.")
     by_old = {i["qid"]: i for i in old.items}
     by_new = {i["qid"]: i for i in part.items}
     items = []
@@ -51,5 +55,5 @@ def finish(old: values.Measurement, part: values.Measurement, w: values.Workload
             items.append(by_new[q])
         elif kept is not None:
             items.append(kept)
-    return dataclasses.replace(old, items=items, ended_at=part.ended_at, finishes=old.id,
+    return dataclasses.replace(old, items=items, ended_at=part.ended_at, finishes=finishes,
                                finished=all(i.get("error") is None or measure_rules.skipped(i) for i in items))

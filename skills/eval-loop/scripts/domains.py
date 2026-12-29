@@ -282,10 +282,10 @@ def misses(results: list[dict[str, Any]]) -> list[str]:
     return [r["why_not"] for r in results if r.get("why_not")]
 
 
-def miss_key(results: list[dict[str, Any]], usd: float | None) -> tuple[int, float, float]:
+def miss_key(results: list[dict[str, Any]]) -> tuple[int, float]:
     """How far an option is from meeting every target, for picking the
     closest when none meets them: how many domains miss, then by how much
-    (each overshoot as a share of its target, summed), then the cost."""
+    (each overshoot as a share of its target, summed)."""
     over = 0.0
     for r in results:
         tail = r["tail_ms"]
@@ -294,5 +294,4 @@ def miss_key(results: list[dict[str, Any]], usd: float | None) -> tuple[int, flo
                 over += v / tail - 1
         if r["staleness_hours"] and r["staleness_hours"] > r["freshness_hours"]:
             over += r["staleness_hours"] / r["freshness_hours"] - 1
-    return (sum(1 for r in results if not r["meets"]), round(over, 6),
-            math.inf if usd is None else usd)
+    return sum(1 for r in results if not r["meets"]), round(over, 6)
