@@ -18,8 +18,8 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import (measure_answer, measure_replay, pin, pin_replay, score_answer, score_replay, score_rules,
-                   score_search, store as box_store, values)
+from boxes import (measure_answer, measure_replay, pin, pin_replay, pin_rules, score_answer, score_replay,
+                   score_rules, score_search, store as box_store, values)
 
 import ledger  # noqa: E402
 
@@ -418,7 +418,8 @@ def search_check(st: box_store.Store, w: values.Workload, k: values.Golden, s: v
     st.keep_subject_fields(s.id, fields)
     # `index`: the state of the search index the check ran on (pin_rules.index_record), kept as a setting.
     settings = {**({"timeout": timeout} if timeout else {}), **({"index": index} if index else {})}
-    m = measure_search.measure(w.items, s, w.id, send, settings=settings or None)
+    m = pin_rules.on_release(s.publisher, lambda: measure_search.measure(w.items, s, w.id, send,
+                                                                         settings=settings or None))
     by = score_search.scorer()
     routes = pin.routes_for(st, w.set_dir, w, s.id)
     sc = score_search.score(m, k, w, by, routes,

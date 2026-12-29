@@ -33,6 +33,13 @@ class Account(unittest.TestCase):
                                    "did not reach the bar (found share +0.0 points, "
                                    "+0 items, 0 lost; the bar is +5 points and +2 items with none lost), so report "
                                    "what is still missed for a person")
+        # A wrong answer nobody aimed at keeps it going, up to the most candidates and no further.
+        on = search_loop.go_past_stall(a, ["q7"])
+        self.assertEqual((on["next"], search_loop.aims_tried(a)), ("go_on", {"q9": 2}))
+        self.assertIn("the phase goes on: q7 is answered wrongly, and no search change has aimed at it yet", on["why"])
+        self.assertEqual(search_loop.go_past_stall(a, []), a)
+        full = search_loop.account(base, steps, {}, WORK, {"max_candidates": 2})
+        self.assertEqual(search_loop.go_past_stall(full, ["q7"])["next"], "stop")
         # One change that gave no question a better search outcome does not stall it.
         self.assertEqual(search_loop.account(base, steps[:1], {}, WORK)["next"], "go_on")
 
@@ -65,7 +72,7 @@ class Account(unittest.TestCase):
                          (3, 1, 1, 1, "go_on"))
         self.assertEqual((a["gained"], a["rise_points"], a["gain_reached"]), (["q5", "q6"], 20.0, True))
         a = search_loop.account(base, steps, {kept.id: kept}, WORK, {"max_candidates": 3})
-        self.assertTrue(a["why"].startswith("3 candidates tried, the budget; the gain reached the bar"))
+        self.assertTrue(a["why"].startswith("3 candidates tried, the most it may; the gain reached the bar"))
 
     def test_a_gain_that_lost_a_found_item_or_rose_by_one_item_is_not_reached(self):
         base = card(5, "base")

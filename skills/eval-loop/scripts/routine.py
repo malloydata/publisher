@@ -26,9 +26,6 @@ agent). There are two kinds, and each reports one number:
 `--queries <file>` times a file of logged queries in place of the stored
 ones, for speed.
 
-`--max-cost-usd` bounds a quality routine's model spend: answering stops once
-answerers have cost that much, and a run that reached it is not diagnosed.
-
 It stops at the first step that fails, so a broken server or a drifted key
 never produces a number. The run is shared last, once everything about it is
 written, when [store] is set and it is a record. `--serve` starts the servers
@@ -42,9 +39,8 @@ the last line printed. The exit status says whether the number can be used:
   1  a step failed; nothing after it ran
   3  could not start (the set's config, or no run to take queries from)
   4  done, and something needs a person: a case was voided twice and left
-     out, the diagnosis was skipped at the cost cap, a stored answer's rows
-     changed, or a query errored. The number is recorded
-  5  the run did not finish, stopped at the cost cap, more than half its
+     out, a stored answer's rows changed, or a query errored. The number is recorded
+  5  the run did not finish, more than half its
      cases are voided or could not be judged, or no case was decided, so
      there is no number
 """
@@ -278,8 +274,6 @@ class Routine:
         return () if self.a.no_pages else steps
 
     def quality(self) -> tuple[int, str]:
-        cap = (("--max-cost-usd", str(self.a.max_cost_usd))
-               if self.a.max_cost_usd is not None else ())
         # With no truth package, run's own golden check would fall back to the
         # server under test and refuse it as not isolated. The goldens are scored
         # as stored, and verify below records that they were not re-checked.
@@ -287,7 +281,7 @@ class Routine:
         for name, *args in (("check", "check", *self.s), ("verify", "verify", *self.s),
                             ("run", "run", *self.s, "--label", self.label, "--no-share", "--recover",
                              "--max-turns", self.a.max_turns, "--parallel", self.a.parallel,
-                             *cap, *unchecked)):
+                             *unchecked)):
             code = self.do(name, *args)
             if name == "verify" and code == 3 and not self.cfg.has_truth:
                 # No truth package to re-derive the goldens from, as on a machine
@@ -295,11 +289,6 @@ class Routine:
                 # against the goldens as stored; it says they were not re-checked.
                 self.result["keysVerified"] = False
                 continue
-            if code != 0 and name == "run" and read_json(
-                    self.run_dir / "run.json").get("abortReason") == "max_cost":
-                self.result["number"] = quality_number(self.run_dir, self.cfg.set_dir)
-                return NO_NUMBER, (f"the run stopped at --max-cost-usd {self.a.max_cost_usd:g} "
-                                   f"before every case was answered. No number is recorded")
             if code != 0:
                 return STEP_FAILED, f"stopped at {name} (exit {code}); nothing after it ran"
         status = read_json(self.run_dir / "run.json").get("status")
@@ -317,15 +306,8 @@ class Routine:
             n = self.result["number"]
             return NO_NUMBER, (f"no case was decided ({len(n['judgeErrors'])} the judge could not "
                                f"judge). No number is recorded")
-        spent = sum(self.result["number"]["costUsd"].get(k) or 0 for k in ("answerer", "judge"))
-        # The number is in hand. A diagnosis costs an agent per failure, so with
-        # the cap already reached it waits for a person to ask for it, and the
-        # run's page, which is built from the diagnosis, waits with it.
-        capped = self.a.max_cost_usd is not None and spent >= self.a.max_cost_usd
-        later = () if capped else (
-            ("diagnose", "diagnose", *self.s, "--label", self.label,
-             "--verdicts", "no_match"),
-            *self.pages(("package", "package", *self.s, "--label", self.label)))
+        later = (("diagnose", "diagnose", *self.s, "--label", self.label, "--verdicts", "no_match"),
+                 *self.pages(("package", "package", *self.s, "--label", self.label)))
         for name, *args in later:
             code = self.do(name, *args)
             if code != 0:
@@ -358,11 +340,6 @@ class Routine:
         if "test" in n["bySplit"]:
             t = n["bySplit"]["test"]
             said += f" ({t['passed']} of {t['decided']} on the test split, the number to quote)"
-        if capped:
-            return NEEDS_A_LOOK, (f"{said}. The run and its judging cost ${spent:.2f}, at or "
-                                  f"over --max-cost-usd {self.a.max_cost_usd:g}, so it was not "
-                                  f"diagnosed. Fix: eval.py diagnose --set {self.a.set_dir} "
-                                  f"--label {self.label}")
         voided = n["truncated"] + n["contaminated"] + n["failed"]
         if voided:
             # Each was answered twice and is still voided. The number stands
@@ -455,10 +432,6 @@ def main(argv: list[str] | None = None) -> int:
                     help="speed only: a workload file to time in place of the stored "
                          "queries, one JSON object per line with `query` and optionally "
                          "`count`, `modelPath`, `givens`. The day's queries from a host's logs")
-    ap.add_argument("--max-cost-usd", type=float, default=None,
-                    help="stop answering once answerers have cost this much (no number), "
-                         "and skip the diagnosis when the run and its judging already "
-                         "reached it")
     ap.add_argument("--no-pages", action="store_true",
                     help="skip building the run's page (eval.py package), as on a "
                          "hosted machine that is thrown away after the run")

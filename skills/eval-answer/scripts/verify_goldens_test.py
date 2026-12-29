@@ -1019,7 +1019,7 @@ class Promotion(PromoteBase):
                 self.assertEqual(self.promote(self.case(status=status))["promoted"], [])
                 self.assertEqual((self.golden()["status"], self.calls), (status, []))
 
-    def test_a_named_question_is_asked_about_again_and_the_cost_is_said(self):
+    def test_a_named_question_is_asked_about_again_and_the_paid_calls_are_said(self):
         self.promote(self.case())
         self.verdict = "wrong"
         for kw, calls, status in (({}, 1, "verified"), ({"qids": {"q1"}, "for_run": "w"}, 1, "verified"),
@@ -1027,7 +1027,7 @@ class Promotion(PromoteBase):
             with self.subTest(kw=kw), contextlib.redirect_stdout(io.StringIO()) as out:
                 self.promote(quiet=False, **kw)
                 self.assertEqual((len(self.calls), self.golden()["status"]), (calls, status))
-                self.assertEqual("asked about again" in out.getvalue() and "$1.00" in out.getvalue(), calls == 2)
+                self.assertEqual("asked about again" in out.getvalue() and "a paid call each" in out.getvalue(), calls == 2)
 
     def test_a_refreshed_value_is_the_one_confirmed(self):
         self.raw = self.served = [{"x": 43}]

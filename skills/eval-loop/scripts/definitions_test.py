@@ -277,12 +277,6 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertEqual(self.defined(), [])
         self.assertIn("nothing to propose, and no agent was asked", self.err)
 
-    def test_a_budget_reached_leaves_the_run_as_it_ended(self):
-        with mock.patch.object(definitions, "DEFINE_USD", 1e6):
-            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
-        self.assertEqual(self.defined(), [])
-        self.assertIn("no definition proposed: Refused: proposing definitions", self.err)
-
     def test_the_kept_model_that_cannot_be_served_again_stops_the_run(self):
         def reload(*_):
             self.served.append(self.text())
@@ -299,10 +293,21 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         d = self.state()["definitions"]
         self.assertEqual(self.git("rev-list", f"{self.head}..{d['branch']}"), d["proposed"][0]["commit"])
         self.assertIn("This run kept no fix", self.pr())
+        # Its edits were refused, and it says so, though it ends well for the definition it proposed.
+        summary = json.loads((self.out / "optimize.json").read_text())
+        self.assertIn("This run opened no edit at all.", summary["refused"])
+        self.assertIn("The run still leaves 0 kept edit(s) and 1 proposed definition(s).", self.err)
         self.R("pr", "--url", "https://example.com/pull/7")
         self.assertEqual(self.state()["definitions"]["pr_url"], "https://example.com/pull/7")
         # A second call lists them again and asks nobody.
         self.assertEqual(len(self.defined()), 1)
+
+    def test_refused_edits_and_no_definition_proposed_stop_the_run(self):
+        self.edit_targets = ["no-such-question"]
+        self.reply = [{"term": "active user", "question": "Who is active?"}, {"term": "churn"}]  # questions, no proposal
+        self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertEqual(len(self.defined()), 1)  # it was asked, and defined nothing
+        self.assertIn("This run opened no edit at all.", self.err)
 
     def test_a_person_s_agent_runs_the_same_command_after_the_last_decision(self):
         self.baseline()
