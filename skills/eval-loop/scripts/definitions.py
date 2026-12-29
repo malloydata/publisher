@@ -33,8 +33,6 @@ from typing import Any
 from boxes import propose_rules, score_rules
 from boxes.propose_rules import golden_leak
 
-# What the one agent call is expected to cost, held against the run's budget like every other step.
-DEFINE_USD = 1.0
 # A kept edit, before and after its pull request is recorded.
 KEPT = ("kept", "pr_opened")
 PR_TEXT = "pull-request.md"
@@ -264,7 +262,6 @@ def propose(R, a, st, terms: list[dict[str, Any]]) -> dict[str, Any]:
     repo = Repo(R, a)
     kept, head = R.snapshot_tree(a), repo.git("rev-parse", "HEAD")
     side, who = kept_model(R, a, st, repo, kept, head)
-    R.budget_refusal(a, st, DEFINE_USD, "proposing definitions for the terms nobody defined")
     if not R.serve_as(a, st, side, who, kept):
         raise R.Refused("the model with the kept edits is not served (the line above says why), so no definition "
                         "can be checked on it.", "fix what the line above names, then R definitions again")

@@ -261,5 +261,22 @@ class TheIndexAMeasurementRanOn(unittest.TestCase):
         self.assertEqual(P.index_reading(built())[0], "semantic")
 
 
+class ServerRelease(unittest.TestCase):
+    """The release of the server is read from the server, before and after a measurement."""
+
+    def test_the_release_a_measurement_ran_on(self):
+        import publisher_rest
+        from unittest import mock
+        from boxes import fixtures
+        with tempfile.TemporaryDirectory() as td:
+            m0 = fixtures.chain(pathlib.Path(td))[1]
+        for said, want in ((["1.0", "1.0"], "1.0"), (["1.0", "1.1"], "1.0 then 1.1"), ([None, "1.1"], "1.1"),
+                           (["1.0", None], "1.0"), ([None, None], None)):
+            with self.subTest(said), mock.patch.object(publisher_rest, "server_version",
+                                                                lambda base, it=iter(said): next(it)):
+                m = P.on_release("http://p", lambda: m0)
+                self.assertEqual(m.settings, {**m0.settings, **({"serverRelease": want} if want else {})})
+
+
 if __name__ == "__main__":
     unittest.main()

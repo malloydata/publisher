@@ -150,6 +150,12 @@ class RetrievalPinsGate(unittest.TestCase):
                 self.assertEqual(
                     self.gate(self.PINS, {**self.PINS, key: other}), 2)
 
+    def test_a_server_that_changed_release_during_a_run_is_refused_even_against_itself(self):
+        moved = {**self.PINS, "serverRelease": "0.30.0 then 0.31.0"}
+        for other in (moved, {**self.PINS, "serverRelease": "0.30.0"}, self.PINS):
+            self.assertEqual(self.gate(moved, dict(other)), 2)
+        self.assertEqual(self.gate(moved, dict(moved), True), 0)
+
     def test_a_run_whose_calls_disagreed_is_refused_even_against_itself(self):
         mixed = {**self.PINS, "retrievalModel": ["e@256", "e@512"]}
         self.assertEqual(self.gate(mixed, dict(mixed)), 2)

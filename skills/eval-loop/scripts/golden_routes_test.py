@@ -1076,7 +1076,7 @@ class AfterAnEditInTheLoop(Checked):
         self.addCleanup(p.stop)
         self.answers[self.NEW] = answer([{"n": 943}], measures=["delivered_customer_count"])
 
-    def run_after(self, base_fields, fields, aims, budget=None, kind="define"):
+    def run_after(self, base_fields, fields, aims, kind="define"):
         import argparse
         import contextlib
         import io
@@ -1089,7 +1089,7 @@ class AfterAnEditInTheLoop(Checked):
         st.write_subject(base)
         st.write_subject_fields(base.id, base_fields)
         state = record.State.load(out)
-        state.update(workflow="w1", target="p", budget_usd=budget,
+        state.update(workflow="w1", target="p",
                      candidates={"1": {"id": "c1", "kind": "quality", "last": "open", "targets": aims,
                                        "edit_kind": kind}})
         self.state, self.edit = state, edit
@@ -1149,16 +1149,6 @@ class AfterAnEditInTheLoop(Checked):
         said = record.routes_words(argparse.Namespace(set_dir=self.set), self.state["candidates"]["1"]["routes"])
         self.assertIn("wrote the routes of 0 aimed question(s) again, and NOT those of count (route check "
                       "\"not checked\"", said)
-
-    def test_the_agent_call_is_inside_the_budget(self):
-        import refusals
-        with self.assertRaises(refusals.Refused) as e:
-            self.run_after([self.F], [self.F, {**self.F, "name": "delivered_customer_count"}], ["count"],
-                           budget=0.1)
-        # Paid run 7 measured the call at $0.22, where the estimate was $1.
-        self.assertIn("the golden agent's rewrite of the routes of 1 question(s) on the edit would cost about "
-                      "$0.25", str(e.exception))
-        self.assertEqual(self.calls, [])
 
     def test_with_no_stored_fields_of_the_base_the_kind_of_edit_says_whether_fields_changed(self):
         res, _, _, _ = self.run_after([], [self.F], ["count"], kind="describe")

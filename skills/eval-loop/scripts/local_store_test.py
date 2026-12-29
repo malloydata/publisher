@@ -162,7 +162,7 @@ class StoreLock(unittest.TestCase):
 class OlderStore(unittest.TestCase):
     """A local store written before a column was added to a table: a push into it adds the column, empty on
     the rows it held, and says so. It failed with a DuckDB binder error, and nothing could be stored."""
-    ADDED = ("signoff_by", "signoff_turned_on_by", "start_tree", "budget_usd", "conductor")
+    ADDED = ("signoff_by", "signoff_turned_on_by", "start_tree", "conductor")
 
     def setUp(self):
         if not shutil.which("duckdb"):
