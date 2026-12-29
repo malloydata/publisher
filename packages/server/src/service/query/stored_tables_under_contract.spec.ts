@@ -156,7 +156,17 @@ interface Stage {
       pinned: Pinned,
       servedCopy: unknown,
    ): Promise<void>;
-   answerRefusesLive(answer: Answer, pinned: Pinned): boolean;
+   bindingsStoodFor(
+      ctx: unknown,
+      answer: Answer,
+      live: unknown,
+      pinned: Pinned,
+   ): Promise<readonly Binding[]>;
+   answerRefusesLive(
+      answer: Answer,
+      pinned: Pinned,
+      stoodFor: readonly Binding[],
+   ): boolean;
    retryLive(
       ctx: unknown,
       governed: unknown,
@@ -433,6 +443,17 @@ describe("a refusing stored table with no table serving", () => {
 
 describe("a stored answer whose fallback refuses live", () => {
    const failed = new Error("the store failed");
+   /** As a failed stored run asks it: with the tables the answer stood for. */
+   const refusesLive = async (answer: Answer, pinned: Pinned) => {
+      const serving = stage();
+      const stoodFor = await serving.bindingsStoodFor(
+         {},
+         answer,
+         undefined,
+         pinned,
+      );
+      return serving.answerRefusesLive(answer, pinned, stoodFor);
+   };
    const rollupOver = (base: Binding): Answer => ({
       leg: "rollup",
       considered: [],
@@ -451,11 +472,11 @@ describe("a stored answer whose fallback refuses live", () => {
       databaseRead: new Set(),
    });
 
-   it("is never retried on the warehouse: a rollup whose store fails over a base declared refuse", () => {
+   it("is never retried on the warehouse: a rollup whose store fails over a base declared refuse", async () => {
       const base = table(60, "refuse");
       const pinned = pin(makeSnapshot([base]), NOW);
       const answer = rollupOver(base);
-      const refuses = stage().answerRefusesLive(answer, pinned);
+      const refuses = await refusesLive(answer, pinned);
       expect(refuses).toBe(true);
       expect(
          canDegradeToLive(answer, failed, {
@@ -466,7 +487,7 @@ describe("a stored answer whose fallback refuses live", () => {
       ).toBe(false);
    });
 
-   it("is never retried on the warehouse: a rollup over a live base whose own entry declares refuse", () => {
+   it("is never retried on the warehouse: a rollup over a live base whose own entry declares refuse", async () => {
       const base = table(60, "live");
       // The rollup's own table, declared refuse.
       const own: Binding = {
@@ -494,7 +515,7 @@ describe("a stored answer whose fallback refuses live", () => {
             ],
          },
       } as unknown as Answer;
-      const refuses = stage().answerRefusesLive(answer, pinned);
+      const refuses = await refusesLive(answer, pinned);
       expect(refuses).toBe(true);
       expect(
          canDegradeToLive(answer, failed, {
@@ -505,11 +526,11 @@ describe("a stored answer whose fallback refuses live", () => {
       ).toBe(false);
    });
 
-   it("a rollup over a live base still degrades, as before", () => {
+   it("a rollup over a live base still degrades, as before", async () => {
       const base = table(60, "live");
       const pinned = pin(makeSnapshot([base]), NOW);
       const answer = rollupOver(base);
-      const refuses = stage().answerRefusesLive(answer, pinned);
+      const refuses = await refusesLive(answer, pinned);
       expect(refuses).toBe(false);
       expect(
          canDegradeToLive(answer, failed, {
