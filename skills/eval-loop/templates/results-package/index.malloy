@@ -100,11 +100,15 @@ source: runs is `run` extend {
   }
 }
 
-// Building block, not published: the bytes a stored table is predicted to save a day, over every query. A query it is
-// not predicted to serve saves nothing.
+// Building block, not published: what a stored table is predicted to save a day, over every query, and how many of the
+// queries it has been measured on. A query it is not predicted to serve saves nothing.
 source: table_saving is query_change extend { join_one: k is `query` with query_id } -> {
   group_by: run_id, candidate_n
-  aggregate: bytes_saved_per_day is sum((base_bytes - predicted_bytes) * k.runs_per_day)
+  aggregate:
+    bytes_saved_per_day is sum((base_bytes - predicted_bytes) * k.runs_per_day)
+    ms_saved_per_day is sum((base_ms - predicted_ms) * k.runs_per_day)
+    predicted_count is count() { where: predicted_ms is not null }
+    measured_count is count() { where: candidate_ms is not null }
 }
 
 // Building block, not published: the held-out questions each change broke. The keep rule's own counts leave them out.
@@ -142,6 +146,15 @@ source: changes is candidate extend {
     #(doc) For a stored table: an estimate of the query cost it was predicted to save a day, in US dollars, after paying for its rebuilds. Below zero means the rebuilds cost more than it saves. Not known (empty) without a price for data read.
     est_usd_per_day_saved is (saving.bytes_saved_per_day - refreshes_per_day * build_bytes) * proposed_in.usd_per_tib / 1099511627776
 
+    #(doc) For a stored table: how many of the logged queries it is predicted to answer. The other queries stay as they are.
+    predicted_query_count is saving.predicted_count
+
+    #(doc) For a stored table: the query time it is predicted to save a day, in milliseconds, over every run of the queries it would answer. A prediction, not a measurement: for measured times use query_changes.
+    predicted_ms_saved_per_day is saving.ms_saved_per_day
+
+    #(doc) For a stored table: how many logged queries have been timed with it built. 0 means it was only proposed or picked, so nothing is known yet about what it made faster.
+    measured_query_count is saving.measured_count
+
     #(doc) What was decided: kept, dropped, waits (for a person), or undecided when nothing has been decided yet.
     result is d.result ?? 'undecided'
 
@@ -151,17 +164,17 @@ source: changes is candidate extend {
     #(doc) The reason a person or the agent wrote, when the rule asked for one.
     written_reason is d.written_reason
 
-    #(doc) How many questions (or queries) got better with the change, as the keep rule counted them: working questions only.
-    gained is d.gained
+    #(doc) How many questions (or queries) got better with the change, as the keep rule counted them: working questions only. Empty for a stored table that has not been measured.
+    gained is pick null when kind = 'table' and (saving.measured_count ?? 0) = 0 else d.gained
 
-    #(doc) How many questions (or queries) got worse with the change, as the keep rule counted them: working questions only. Held-out ones are in holdout_lost.
-    lost is d.lost
+    #(doc) How many questions (or queries) got worse with the change, as the keep rule counted them: working questions only. Held-out ones are in holdout_lost. Empty for a stored table that has not been measured.
+    lost is pick null when kind = 'table' and (saving.measured_count ?? 0) = 0 else d.lost
 
     #(doc) How many held-out questions got worse with the change. One is enough for the keep rule to drop it.
     holdout_lost is held_out.holdout_lost_count ?? 0
 
     #(doc) Gained minus lost.
-    net is d.net
+    net is gained - lost
 
     #(doc) Who decided: script (the keep rule), agent or person.
     decided_by is d.decided_by
