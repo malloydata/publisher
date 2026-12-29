@@ -39,7 +39,7 @@ source: candidate is duckdb.table('data/candidate.parquet') include {
     #(doc) For a stored table: the bytes one build is predicted to read.
     build_bytes
 
-    #(doc) For a stored table: what it holds, as JSON: its grain, measures and filters.
+    #(doc) For a stored table: what it holds, as JSON: its grain, measures and filters. Queries it only might answer are listed by id under may: they have no prediction and no saving is counted for them.
     table_spec
 
     #(doc) For a stored table: how many times a day it would be built again.

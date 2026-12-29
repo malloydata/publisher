@@ -813,19 +813,19 @@ source: query_changes is query_change extend {
 
   measure:
     #(doc) An estimate of what the queries cost a day before the change, in US dollars. Empty when there is no price.
-    est_base_usd_per_day is sum(est_base_usd * runs_per_day)
+    est_base_usd_per_day is pick null when count() { where: est_base_usd is not null } = 0 else sum(est_base_usd * runs_per_day)
 
     #(doc) An estimate of what the queries were predicted to cost a day, in US dollars, over the queries that have a prediction. Empty when there is no price.
-    est_predicted_usd_per_day is sum(est_predicted_usd * runs_per_day)
+    est_predicted_usd_per_day is pick null when count() { where: est_predicted_usd is not null } = 0 else sum(est_predicted_usd * runs_per_day)
 
     #(doc) An estimate of what the queries cost a day with the change, in US dollars, over the queries measured so far. Empty when there is no price.
-    est_candidate_usd_per_day is sum(est_candidate_usd * runs_per_day)
+    est_candidate_usd_per_day is pick null when count() { where: est_candidate_usd is not null } = 0 else sum(est_candidate_usd * runs_per_day)
 
     #(doc) The rough running-time cost of the queries a day before the change, in US dollars. Empty when the warehouse does not bill by running time.
-    est_base_compute_usd_per_day is sum(est_base_compute_usd * runs_per_day)
+    est_base_compute_usd_per_day is pick null when count() { where: est_base_compute_usd is not null } = 0 else sum(est_base_compute_usd * runs_per_day)
 
     #(doc) The rough running-time cost of the queries a day with the change, in US dollars, over the queries measured so far.
-    est_candidate_compute_usd_per_day is sum(est_candidate_compute_usd * runs_per_day)
+    est_candidate_compute_usd_per_day is pick null when count() { where: est_candidate_compute_usd is not null } = 0 else sum(est_candidate_compute_usd * runs_per_day)
 
   #(doc) Predicted against measured, for each query a stored table was predicted to serve and that has been measured.
   view: predicted_vs_measured is {

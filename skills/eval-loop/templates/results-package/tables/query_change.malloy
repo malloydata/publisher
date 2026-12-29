@@ -55,11 +55,11 @@ extend {
     slower_count is count() { where: move = 'slower' }
 
     #(doc) Total time before the change across the queries, in milliseconds (one run of each).
-    total_base_ms is sum(base_ms)
+    total_base_ms is pick null when count() { where: base_ms is not null } = 0 else sum(base_ms)
 
     #(doc) Total predicted time across the queries that have a prediction, in milliseconds (one run of each).
-    total_predicted_ms is sum(predicted_ms)
+    total_predicted_ms is pick null when count() { where: predicted_ms is not null } = 0 else sum(predicted_ms)
 
     #(doc) Total measured time with the change across the queries measured so far, in milliseconds (one run of each).
-    total_candidate_ms is sum(candidate_ms)
+    total_candidate_ms is pick null when count() { where: candidate_ms is not null } = 0 else sum(candidate_ms)
 }

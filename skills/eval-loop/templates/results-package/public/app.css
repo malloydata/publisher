@@ -102,3 +102,6 @@ details { margin-top: 8px; } summary { cursor: pointer; color: var(--accent); }
   /* The three measures of a query carry their own labels here, so the column of labels goes. */
   .stack td[data-h="Each run"] { display: none; } .three::before { content: attr(data-l); display: inline-block; width: 74px; color: var(--muted); font-size: 13px; }
 }
+
+/* A long query wraps, so it never pushes the numbers beside it off the page. */
+td code { overflow-wrap: anywhere; }

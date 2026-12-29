@@ -58,16 +58,19 @@ const runName = (r) => `${KIND[r.kind] || r.kind}, ${when(r.started_at)}`
 const version = (v) => v?.slice(0, 12)
 /** A title cut to a line or so for a list. The change's own page has all of it. */
 const brief = (s) => (s?.length > 90 ? `${s.slice(0, 88).replace(/\s+\S*$/, '')} ...` : s)
-/** The loop's reason with its queries named, not numbered. A long one is cut after a sentence: { start, rest }. */
+/** The loop's reason with its queries named, not numbered. A long one is cut after a sentence, and a
+ * list of three or more is counted there: { start, all }. */
 async function reasonOf(said) {
   if (!said) return { start: '' }
   const names = /\bq[0-9a-f]{10}\b/.test(said) ? new Map((await ask('run: queries -> { select: query_id, query_text }')).map((q) => [q.query_id, `"${brief(q.query_text.replace(/^run:\s*/, ''))}"`])) : new Map()
-  const parts = said.replace(/\bq[0-9a-f]{10}\b/g, (id) => names.get(id) ?? id).split(/(?<=\.)\s+/)
+  const all = said.replace(/\bq[0-9a-f]{10}\b/g, (id) => names.get(id) ?? id)
+  const parts = said.replace(/(queries): q[0-9a-f]{10}(, q[0-9a-f]{10}){2,}/g, '$1').replace(/\bq[0-9a-f]{10}(, q[0-9a-f]{10}){2,}/g, (ids) => plural(ids.split(', ').length, 'query', 'queries')).replace(/\bq[0-9a-f]{10}\b/g, (id) => names.get(id) ?? id).split(/(?<=\.)\s+/)
   let n = 1
   while (n < parts.length && parts.slice(0, n + 1).join(' ').length <= 400) n++
-  return { start: parts.slice(0, n).join(' '), rest: parts.slice(n).join(' ') }
+  const start = parts.slice(0, n).join(' ')
+  return { start, all: start !== all && all }
 }
-const wholeReason = ({ start, rest }) => [start, rest && h('details', {}, h('summary', {}, 'Read the rest of the reason'), h('p', {}, rest))]
+const wholeReason = ({ start, all }) => [start, all && h('details', {}, h('summary', {}, 'Read the whole reason'), h('p', {}, all))]
 
 const changeLink = (c) => link(brief(c.title) || `Change ${c.candidate_n}`, 'change', c.run_id, c.candidate_n)
 const modelName = (r) => (r.side === 'base' ? 'The model it started from' : `Change ${r.candidate_n ?? ''}: ${brief(r.change_title) ?? r.model_version}`)
@@ -424,9 +427,9 @@ async function change(page, { target, runs }, runId, n) {
 }
 
 /** What a stored table holds, a line for each part of its plan. */
-const PART = { kind: 'Kind', name: 'Name', form: 'Form', grain: 'One row for each', measures: 'Adds up', filters: 'Only rows where' }
+const PART = { kind: 'Kind', name: 'Name', form: 'Form', grain: 'One row for each', measures: 'Adds up', filters: 'Only rows where', may: 'May also answer' }
 const holds = (spec) => { const parts = json(spec)
-  return parts ? Object.entries(parts).filter(([k, v]) => k !== 'source' && v != null && v.length !== 0).map(([k, v]) => [PART[k] ?? k, [].concat(v).map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(', ')]) : [] }
+  return parts ? Object.entries(parts).filter(([k, v]) => k !== 'source' && v != null && v.length !== 0).map(([k, v]) => [PART[k] ?? k, k === 'may' ? plural([].concat(v).length, 'other query', 'other queries') : [].concat(v).map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(', ')]) : [] }
 
 const diff = (all) => h('pre', { cls: 'code' }, all.split('\n').map((l) => h('span', { cls: /^\+(?!\+\+)/.test(l) ? 'add' : /^-(?!--)/.test(l) ? 'del' : null }, `${l}\n`)))
 
@@ -476,12 +479,15 @@ const servedBy = (rows) => rows.filter((r) => r.predicted_ms != null)
 const saved = (v) => (v == null ? 'not known' : v < 0 ? `${ms(-v)} more` : ms(v))
 
 const MEASURED = ['Time', 'Data read', 'Est. cost']
-const three = (lines) => lines.map((l, i) => h('span', { cls: 'three', 'data-l': MEASURED[i] }, l))
+const three = (lines, shown) => lines.map((l, i) => shown[i] && h('span', { cls: 'three', 'data-l': MEASURED[i] }, l))
 function queryTable(rows) {
   if (!rows.length) return none('No query has been compared yet.')
-  const cell = (side, missing) => (r) => (r[`${side}_ms`] == null ? h('span', { cls: 'muted' }, missing) : three([ms(r[`${side}_ms`]), bytes(r[`${side}_bytes`]) ?? 'not known', usd(r[`est_${side}_usd`] ?? r[`est_${side}_compute_usd`])]))
+  const known = (...units) => rows.some((r) => ['base', 'predicted', 'candidate'].some((side) => units.some((u) => r[u.replace('*', side)] != null)))
+  // Data read that is only predicted compares with nothing, so it is left to the table's own page.
+  const shown = [true, rows.some((r) => r.base_bytes != null || r.candidate_bytes != null), known('est_*_usd', 'est_*_compute_usd')]
+  const cell = (side, missing) => (r) => (r[`${side}_ms`] == null ? h('span', { cls: 'muted' }, missing) : three([ms(r[`${side}_ms`]), bytes(r[`${side}_bytes`]) ?? 'not known', usd(r[`est_${side}_usd`] ?? r[`est_${side}_compute_usd`])], shown))
   return table([{ h: 'Query', get: (r) => [h('code', {}, r.query_text || r.query_id), r.runs_per_day != null && h('div', { cls: 'small muted' }, `${plural(r.runs_per_day, 'run')} a day`)] },
-    { h: 'Each run', get: () => h('span', { cls: 'muted' }, three(MEASURED)) },
+    { h: 'Each run', get: () => h('span', { cls: 'muted' }, three(MEASURED, shown)) },
     { h: 'Before', n: true, get: cell('base', 'not timed') }, { h: 'Predicted', n: true, get: cell('predicted', 'no change') }, { h: 'Measured', n: true, get: cell('candidate', 'not yet') },
     { h: 'Result', get: (r) => [word(r.move, MOVE), r.same_rows === false && h('div', { cls: 'small bad' }, 'its answer changed')] }], [...rows].sort((a, b) => (b.predicted_ms != null) - (a.predicted_ms != null) || (b.base_ms ?? 0) - (a.base_ms ?? 0) || cmp(a.query_id, b.query_id)))
 }
