@@ -49,9 +49,13 @@ async function preparedWith(
 }
 
 describe("the dlt work directory, at boot", () => {
-   it("is made when dlt.command is set", async () => {
-      expect(await preparedWith(["uv"])).toEqual(["host", "staging"]);
-   });
+   // Windows has no modes, and a server there refuses dlt.command.
+   it.skipIf(process.platform === "win32")(
+      "is made when dlt.command is set",
+      async () => {
+         expect(await preparedWith(["uv"])).toEqual(["host", "staging"]);
+      },
+   );
 
    it("is not made when dlt.command is unset", async () => {
       expect(await preparedWith(undefined)).toBeUndefined();

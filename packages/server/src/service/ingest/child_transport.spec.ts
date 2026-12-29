@@ -42,6 +42,9 @@ import {
    type RunDirs,
 } from "./work_dir";
 
+// Windows has no modes or process groups, and a server there refuses dlt.command.
+const describePosix = describe.skipIf(process.platform === "win32");
+
 const TESTDATA = path.join(__dirname, "testdata");
 const fixture = (name: string) => path.join(TESTDATA, `${name}.ts`);
 
@@ -200,7 +203,7 @@ async function lines(file: string, count = 1): Promise<string[]> {
 
 const scratchFile = (name: string) => path.join(scratch, name);
 
-describe("runChild over a command", () => {
+describePosix("runChild over a command", () => {
    it("runs a good child: started, planned, range_complete, finished", async () => {
       useFixture("child_good");
       const { outcome, events } = await run();
@@ -947,7 +950,7 @@ describe("runChild over a command", () => {
    });
 });
 
-describe("what a child that reports done must have done", () => {
+describePosix("what a child that reports done must have done", () => {
    const DAYS = [1, 2, 3, 4].map((day) => `2024-01-0${day}T00:00:00Z`);
    const range = (at: number, over: Record<string, unknown> = {}) => ({
       range: at,
@@ -1152,7 +1155,7 @@ describe("what a child that reports done must have done", () => {
    });
 });
 
-describe("cancel", () => {
+describePosix("cancel", () => {
    it("signals SIGTERM on abort, and a child that exits on it is not killed", async () => {
       const eof = scratchFile("cancel.eof");
       const trace = scratchFile("cancel.trace");
@@ -1416,7 +1419,7 @@ describe("cancel", () => {
 });
 
 // The host resolved the run's directories before the child started, and claims only under those.
-describe("a child that swaps a staging path after it started", () => {
+describePosix("a child that swaps a staging path after it started", () => {
    for (const [what, swap] of [
       ["out/ for a link", "fs.renameSync(out, out + '-old'); link(out);"],
       [
@@ -1478,7 +1481,7 @@ describe("a child that swaps a staging path after it started", () => {
    }
 });
 
-describe("what a range staged", () => {
+describePosix("what a range staged", () => {
    /** A child that runs `stage` over its `out`, completes one range of `objects`, and says done. */
    const useStaging = (stage: string, objects: string) =>
       useScript(`
@@ -1610,7 +1613,7 @@ describe("what a range staged", () => {
    });
 });
 
-describe("one child at a time", () => {
+describePosix("one child at a time", () => {
    it("makes a second runChild wait for the first", async () => {
       const trace = scratchFile("gate.trace");
       useFixture("child_good", `--trace=${trace}`, "--delay=400");
@@ -1823,13 +1826,11 @@ describe("one child at a time", () => {
       expect(fs.readdirSync(dirs.out)).toEqual([]);
    });
 
-   it.skipIf(process.platform === "win32")(
-      "survives a spawn with no descriptors left: the run is lost, not a bad setup, and the server stays up",
-      async () => {
-         const script = path.join(scratch, "no-descriptors.ts");
-         fs.writeFileSync(
-            script,
-            `
+   it("survives a spawn with no descriptors left: the run is lost, not a bad setup, and the server stays up", async () => {
+      const script = path.join(scratch, "no-descriptors.ts");
+      fs.writeFileSync(
+         script,
+         `
             import fs from "fs";
             const { installSettings, dltFlags } = await import(${JSON.stringify(path.join(__dirname, "../../test_helpers/settings_env"))});
             const { runChild } = await import(${JSON.stringify(path.join(__dirname, "child_transport"))});
@@ -1857,28 +1858,26 @@ describe("one child at a time", () => {
             }
             void main();
             `,
-         );
-         for (const free of [0, 3, 4]) {
-            const child = Bun.spawnSync({
-               cmd: [
-                  "sh",
-                  "-c",
-                  'ulimit -n 256; exec "$0" "$@"',
-                  process.execPath,
-                  script,
-                  path.join(scratch, `no-descriptors-${free}`),
-                  String(free),
-               ],
-               env: { ...process.env, NODE_ENV: "test" },
-            });
-            expect([
-               child.exitCode,
-               /RESULT .*/.exec(child.stdout.toString())?.[0],
-            ]).toEqual([0, "RESULT ingest-child-lost ingest-child-lost"]);
-         }
-      },
-      60_000,
-   );
+      );
+      for (const free of [0, 3, 4]) {
+         const child = Bun.spawnSync({
+            cmd: [
+               "sh",
+               "-c",
+               'ulimit -n 256; exec "$0" "$@"',
+               process.execPath,
+               script,
+               path.join(scratch, `no-descriptors-${free}`),
+               String(free),
+            ],
+            env: { ...process.env, NODE_ENV: "test" },
+         });
+         expect([
+            child.exitCode,
+            /RESULT .*/.exec(child.stdout.toString())?.[0],
+         ]).toEqual([0, "RESULT ingest-child-lost ingest-child-lost"]);
+      }
+   }, 60_000);
 
    it("frees the gate of a child that closes stdout and stays alive: lost, and the child is killed after the grace", async () => {
       const pids = scratchFile("closes-stdout.pids");
