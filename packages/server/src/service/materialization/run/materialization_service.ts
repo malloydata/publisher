@@ -86,7 +86,7 @@ import type {
    MaterializationPackage,
    RunStore,
 } from "../host";
-import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
+import { planForRun, type RunPlan, runPlanGateText } from "./run_plan";
 import {
    type InputRefusals,
    inputRefusalsOf,
@@ -2205,7 +2205,7 @@ export class MaterializationService {
       // no lock; an unversioned package's can be replaced under it.
       const compilePlan = () =>
          withCompileReason("build_plan", () =>
-            compileRunPlan(pkg, signal, packageName),
+            planForRun(pkg, signal, packageName),
          ).catch(async (error: unknown) => {
             throw await planFailureOf(
                error,

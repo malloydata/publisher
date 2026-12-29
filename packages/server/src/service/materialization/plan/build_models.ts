@@ -24,6 +24,7 @@ import {
 } from "@malloydata/malloy";
 import type { StoredTableFacts } from "../../address/stored_facts";
 import { createEventLoopYielder } from "../../core/event_loop_yield";
+import { deserialize, serialize } from "v8";
 import {
    buildSQL,
    buildTargetsOf,
@@ -116,7 +117,7 @@ type RunKeyChecks = Pick<RollupVariantPlan, (typeof RUN_KEY_CHECKS)[number]>;
 
 /** Plain data: it crosses from the worker as it is. */
 export interface BuildModels {
-   models: ModelDef[];
+   models: Uint8Array[];
    /** By sourceID: each stored table that the models declare, also one the plan refuses. */
    tables: Record<
       string,
@@ -178,7 +179,9 @@ function modelsOf(
          ...(overStoredBase && { overStored: eachSource(overStoredBase, at) }),
       };
    }
-   return { models: [...models.keys()], tables: held, addressReads };
+   // Each on its own, so that the main thread reads one at a time.
+   const bytes = [...models.keys()].map((model) => serialize(model));
+   return { models: bytes, tables: held, addressReads };
 }
 
 const runKeyChecksOf = (rollup: RollupVariantPlan): RunKeyChecks =>
@@ -275,12 +278,14 @@ async function openModels(
       { materializer: ModelMaterializer; sources: Map<string, PersistSource> }
    >();
    for (const index of wanted) {
-      const modelDef = built.models[index];
-      if (!modelDef) throw new Error("A run's build model is missing.");
+      const bytes = built.models[index];
+      if (!bytes) throw new Error("A run's build model is missing.");
       // SQL is generated for each source of a model at once.
       await yielder.maybeYield();
       if (signal?.aborted) throw new BuildCancelledError();
-      const materializer = runtime._loadModelFromModelDef(modelDef);
+      const materializer = runtime._loadModelFromModelDef(
+         deserialize(bytes) as ModelDef,
+      );
       const model = await materializer.getModel();
       const sources = plannedSources(await buildTargetsOf(runtime, model));
       opened.set(index, {

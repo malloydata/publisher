@@ -90,7 +90,8 @@ The server answers each version that it holds from these files: `service/start/`
    generated models of the stored tables and the key checks of the run
    ([`plan/build_models.ts`](../../materialization/plan/build_models.ts)). They cross
    as plain data, each table with what its address is made of, and are kept nowhere. The job fails where a file has no save, since a
-   run has nothing else to build from. No run asks for them yet.
+   run has nothing else to build from. `VersionMaker.buildModels` sends the job, behind
+   the loads.
 
    **The key of a version.** `compileInputsHash` holds the inputs and the texts
    written for extracts, since the columns an extract's query gives are in no input,

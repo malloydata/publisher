@@ -258,11 +258,9 @@ export function publishedVersions() {
                if (!structDef) throw new Error(error);
                inputs.push({ ...input, schema: structDef });
             } else if (input.kind === "table") {
-               const { schemas, errors } =
-                  await connection.fetchSchemaForTables(
-                     { table: input.name },
-                     {},
-                  );
+               const { schemas, errors } = await (
+                  bound ?? connection
+               ).fetchSchemaForTables({ table: input.name }, {});
                if (!schemas.table) throw new Error(errors.table);
                const table = {
                   connectionName: input.connection,

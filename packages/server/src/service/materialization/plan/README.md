@@ -58,7 +58,8 @@ Inside materialization:
   package and derives its `PackagePlan` as a load does. Only a run's plan
   compiles the key checks its builds run (`compileRunKeyChecks`).
   `planToBuild` makes the same plan with no compile, from the version's file and the
-  build models of the load worker (`build_models.ts`). No run is given them yet.
+  build models of the load worker (`build_models.ts`). Each run of a held package is
+  planned so. A simulated build and a load whose worker left no plan still compile.
 
 Imports from outside materialization that remain are each listed, with the
 step that removes it, in `packages/server/materialization_allowlists.mjs`:
@@ -165,7 +166,7 @@ One row per file, grouped by what it serves.
 | `stored_base_copy.ts`                  | downstreams       | A `#(materialize)` upstream re-rooted on its build source                                                                               |
 | `over_stored_proof.ts`                 | downstreams       | Plan-time proof that a downstream compiled over a stored table builds its planned table                                                 |
 | `build_plan.ts`                        | package plan      | Collects `TablePlan`s model by model, finishes the package, derives the wire and package plans                                          |
-| `build_plan_compile.ts`                | package plan      | The plan compiled on the main thread against live connections, for a run or an unfinished load                                          |
+| `build_plan_compile.ts`                | package plan      | A run's plan from the version's file, and the plan compiled on the main thread, for a simulated build or an unfinished load             |
 | `stored_tables.ts`                     | package plan      | A version's plan over connections that are only a name and a dialect, for the version's own file                                        |
 | `string_reads.ts`                      | package plan      | What a database is asked about to learn how a source that reaches a stored table compares its strings, for the version's own file       |
 | `refusing_declarations.ts`             | package plan      | The sources declared never to be answered live, for a version whose stored tables cannot be planned                                     |

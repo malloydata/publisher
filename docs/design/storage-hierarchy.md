@@ -47,8 +47,8 @@ to read a stored table gives another.
 2. **A save that is missing or damaged** is made again when a query needs it. Saves may be deleted at any time, so this
    cannot be ruled out.
 3. **A build run, and a request for a build plan,** compile the generated models of the stored tables on the worker, each
-   time ([part 8](#the-build-plan)). This is planned for 0.32.0. In 0.31.0 a build run still compiles its plan on the main
-   thread, as in 0.30.0.
+   time ([part 8](#the-build-plan)). A build run does so from 0.32.0. A simulated build still compiles its plan on the
+   main thread, as every build run did in 0.31.0.
 
 There is no other. Nothing is retried by a compile after ready, no kind of package has a path of its own, and no setting
 turns saving off.
@@ -209,7 +209,7 @@ model is not served: the version reports `loaded: false` with the reason.
 
 **A guard keeps it so.** A lint rule allows two places to build a Malloy runtime: the maker, and the query compiler, which
 compiles a caller's own query text over saved models and can read no database. In 0.31.0 the rule also names two that serve
-nothing: the compile of a build run's plan on the main thread, which 0.32.0 is to delete, and the job that loads a whole
+nothing: the compile of a build's plan on the main thread, which only a simulated build uses from 0.32.0, and the job that loads a whole
 package, which 0.31.1 is to delete ([part 11](#11-how-it-is-built)). A test makes Malloy's translator throw for any text but
 a caller's query, then starts, lists, queries and binds the test packages, all but one that does not compile. It lets
 through only what its preload `no_translation.ts` names. As the server starts, that is one made-up query that warms the translator, and the texts of notebooks and reports,
@@ -397,8 +397,8 @@ that were not tried because another table answered.
 
 ### The build plan
 
-**A build run that compiles nothing on the main thread is planned for 0.32.0,** so that 0.31.0 can keep its date. The next
-paragraph and the list describe it. In 0.31.0 a build run works as in 0.30.0: it compiles its plan on the main thread.
+**From 0.32.0 a build run compiles nothing on the main thread.** The next paragraph and the list describe it. A simulated
+build still compiles its plan there, as every build run did in 0.31.0.
 
 A build plan comes from the version file and the settings of that moment, as a bind's does. So a build run and a load have
 one plan by construction, and neither a run nor a request for the plan compiles anything on the main thread.
@@ -406,8 +406,24 @@ one plan by construction, and neither a run nor a request for the plan compiles 
 - **The load worker makes only what the file lacks:** the generated models of the stored tables, sent back as data, and the
   run's key checks. These models are not saved, so each run and each request for a plan compiles them again. No start, bind
   or query pays this. Their cost is measured while building. The worker does this behind starts, publishes and loads.
-- **The main thread makes each build's SQL** from those models and the tables that the run has built.
-- **A package under development without a version file** gets its facts and its models from the same job.
+- **The main thread makes each build's SQL** from those models and the tables that the run has built. Each model crosses as
+  bytes of its own, and the main thread reads one at a time: 80 models of 81 MB in all took it 116 ms at once as objects.
+- **The two must be of one build.** The worker says of each table what its address is made of: its text and the types that it
+  reads. A run compares that with the version file and fails where one differs, or one build's address would name another's
+  rows. The keys of the saves do not serve for it: they hold the name of every connection of the environment.
+- **A package without a version** is captured again as its run starts, and the run builds that. What is served stays as it
+  was. So an edited file is built, or refused with the load's own text, before the package is loaded again. The columns
+  and types that the last load read are not read again: a changed one moves an address at the next reload. A file that
+  reads a table that is not there fails the run, by the names of both.
+- **A published version whose contract is not whole:** the run first reads what the contract lacks, and that alone, as a
+  load does. What it reads is logged and not kept. A file that reads a table that is still not there fails the run, by the
+  names of both, as in 0.31.0. With a whole contract the run succeeds, and lists the sources that read a missing table as
+  refused. Where the origin of an extract does not answer, the extract's readers are planned over the columns of its copy,
+  and the extract alone is refused, if its copy exists; otherwise the run fails.
+- **A file that does not compile.** Where the run's own reads show it, as when a column is gone, the run fails with the
+  compiler's text. Where the version was loaded without the file, as after a Malloy that no longer takes it, the run builds
+  the other files' tables and succeeds, as in 0.31.0. The run's record does not name the tables left out: its log names the
+  file, and the load, `/status` and the build plan's `omittedFiles` report it.
 - **A run uses the types in the file.** If a table has changed since, the checks at the start of a build and before the new
   table replaces the old one stop the run. It does not make another plan.
 - **If the worker cannot make its part,** the run fails and says so. It can be tried again when the cause is a timeout or a
