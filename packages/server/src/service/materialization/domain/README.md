@@ -225,16 +225,16 @@ in `mz/` are left out of the column).
 | `gate_refusal.ts`         | The one name a gate refusal takes on every mechanism (`access_filter`, `authorize`, the extract code)                                                             | `mz/plan`, `mz/run`, `extracts`, `query`                                        |
 | `number_given_literal.ts` | Whether a number given is written as an exact literal or a double, and which stored types hold an exact number                                                    | `mz/reads`                                                                      |
 | `admission.ts`            | Read admission as one pure decision (`admitRead` over `ReadFacts`): used or declined, and why                                                                     | `mz/serve` (`read_admission.ts`)                                                |
-| `leg_decline.ts`          | One table of reasons a serving leg declines a query, each with its public `SkipReason` and code                                                                   | `mz/serve`, `query`                                                             |
+| `leg_decline.ts`          | Why a stored table does not answer: each leg's check, and each serve verdict, to its `SkipReason`                                                                 | `mz/serve`, `query`                                                             |
 | `source_decline.ts`       | One table of reasons a stored source is not served (the `reason` label of the served-copy bind and outcome metrics)                                               | `mz/serve`, `package`, the metrics                                              |
 
 ### Where things are added
 
 A concept two layers share lands here, or it is not shared: a new arm of a
 union, a row of a table. A new leg decline is a row in `leg_decline.ts`; its
-public reason is an existing `SkipReason`. A new kind, or a gate a leg can
-keep, is a row in `gate_policy.ts`. A new fact a stored read is judged by is
-a field of `ReadFacts` and a rule in `admitRead`, with its rows in
+public reason is an existing `SkipReason`. A new serve verdict is a row of the
+map beside it. A new kind, or a gate a leg can keep, is a row in
+`gate_policy.ts`. A new fact a stored read is judged by is a field of `ReadFacts` and a rule in `admitRead`, with its rows in
 [`../admission_characterization.spec.ts`](../admission_characterization.spec.ts).
 A rule that holds for one mechanism only is a row of the parent README's
 per-mechanism table or a field that says which mechanism it is for, never a

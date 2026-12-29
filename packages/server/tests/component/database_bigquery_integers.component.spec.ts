@@ -208,9 +208,7 @@ async function bindWithoutNativeSchema(
          .materialization()
          .serveVerdicts()
          .find((v) => v.sourceName === "by_k"),
-      declines: (result.path?.considered ?? []).map(
-         (c) => (c as { code?: string }).code,
-      ),
+      declines: (result.path?.considered ?? []).map((c) => c.reason),
       problems: model_?.servedCopyProblems() ?? [],
       servedBy: result.path?.servedBy,
       sql: String((result.result as unknown as { sql?: string }).sql ?? ""),
@@ -239,7 +237,7 @@ describe("a database table bound with no captured warehouse types", () => {
             verdict: "live",
             reason: "contract_missing",
          });
-         expect(declines).toContain("contract_missing");
+         expect(declines).toContain("CONTRACT_MISSING");
          expect(codes).toContain("materialization-contract-missing");
          // Left out whole: no column of it is read, so none is warned of.
          expect(notices).toEqual([]);

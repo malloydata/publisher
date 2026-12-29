@@ -992,9 +992,7 @@ export function verdictWarnings(
    verdicts: readonly ServeVerdict[],
 ): ApiPackageWarning[] {
    return verdicts.flatMap((v) => {
-      const code = v.reason
-         ? verdictReasonFacts(v.reason)?.warningCode
-         : undefined;
+      const code = v.reason && verdictReasonFacts(v.reason).warningCode;
       if (!code) return [];
       return [
          {

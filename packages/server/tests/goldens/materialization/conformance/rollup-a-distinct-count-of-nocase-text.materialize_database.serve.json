@@ -47,7 +47,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_result_order_comparison",
             "detail": "the result orders or groups by a string a stored table does not compare as its source does",
             "grain": [
               "region",

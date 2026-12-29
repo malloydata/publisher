@@ -220,7 +220,7 @@ describe("compactQueryPath", () => {
       ).toEqual({ reason: "MISSING_FIELD", message: missing.detail });
    });
 
-   it("reads a NOT_SERVED skip's message off REST's warning for that table, with its code", () => {
+   it("gives a skip a verdict explains its reason and sentence, as REST does", () => {
       const compact = compactQueryPath(
          report({
             considered: [
@@ -228,8 +228,8 @@ describe("compactQueryPath", () => {
                   tableId: "t1",
                   kind: "materialized",
                   outcome: "skipped",
-                  reason: "NOT_SERVED",
-                  code: "connection_cannot_hold_table",
+                  reason: "CONNECTION_CANNOT_HOLD_TABLE",
+                  detail: "This table's connection cannot hold a table.",
                },
             ],
             warnings: [
@@ -242,13 +242,12 @@ describe("compactQueryPath", () => {
          }),
       );
       expect(compact.firstSkip).toEqual({
-         reason: "NOT_SERVED",
-         code: "connection_cannot_hold_table",
+         reason: "CONNECTION_CANNOT_HOLD_TABLE",
          message: "This table's connection cannot hold a table.",
       });
    });
 
-   it("falls back to the reason's own sentence, cuts a long detail, and drops a code that is not coded", () => {
+   it("falls back to the reason's own sentence, and cuts a long detail", () => {
       const plain = compactQueryPath(
          report({
             considered: [
@@ -273,13 +272,11 @@ describe("compactQueryPath", () => {
                   kind: "materialized",
                   outcome: "skipped",
                   reason: "MISSING_FIELD",
-                  code: "Not A Code: s3://bucket/x",
                   detail: "x".repeat(1000),
                },
             ],
          }),
       );
-      expect(long.firstSkip?.code).toBeUndefined();
       expect(long.firstSkip?.message.length).toBe(MAX_SKIP_MESSAGE);
    });
 

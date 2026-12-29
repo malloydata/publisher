@@ -165,7 +165,7 @@ describe("a database table whose build captured nothing, altered after its build
    });
 
    for (const c of CASES) {
-      it(`${c.name}: the path report says contract_missing`, async () => {
+      it(`${c.name}: the path report says CONTRACT_MISSING`, async () => {
          const result = await (await heldModel(
             fixture.pkg,
             "m.malloy",
@@ -178,10 +178,8 @@ describe("a database table whose build captured nothing, altered after its build
             QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
          );
          expect(result.path?.servedBy?.kind).toBe("live");
-         const codes = (result.path?.considered ?? []).map(
-            (x) => (x as { code?: string }).code,
-         );
-         expect(codes).toContain("contract_missing");
+         const reasons = (result.path?.considered ?? []).map((x) => x.reason);
+         expect(reasons).toContain("CONTRACT_MISSING");
       });
    }
 
