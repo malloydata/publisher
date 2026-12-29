@@ -3,8 +3,8 @@ info:
   title: Publisher's dlt child protocol
   version: "3"
   description: |
-    Status: the contract between Publisher and the hosted dlt child, which ingest's release adds
-    (docs/publisher-v1.md); `dlt_sync.py sync` in the `dlt-sync` skill is that child.
+    Status: the contract between Publisher and the hosted dlt child, which the release that ships
+    ingest adds (the release table in docs/publisher-v1.md); `dlt_sync.py sync` in the `dlt-sync` skill is that child.
 
     Internal. The contract between Publisher (the host) and the dlt child that pulls a run's streams and stages
     them as Parquet. It is a stream, not an HTTP API; OpenAPI 3.1 only describes the messages. `protocol` is `3`: a
