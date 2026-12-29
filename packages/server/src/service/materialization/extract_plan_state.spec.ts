@@ -111,6 +111,36 @@ describe("a package's extract plan", () => {
       expect(state.last).toEqual([]);
    });
 
+   it("plans what is undecided again before a run, which waits at most the bound and goes on with the plan in force", async () => {
+      const undecided = [
+         { ...PLANNED[0], refusal: { undecided: "build" } },
+      ] as never as readonly PlannedExtract[];
+      const state = stateOf(10);
+      await state.refresh(async () => undecided);
+      const slow = deferred();
+      let made = 0;
+      const settle = () =>
+         state.settle(
+            () => {
+               made++;
+               return slow.promise;
+            },
+            async () => {},
+         );
+      // The second run waits for the planning that the first one began.
+      for (let run = 0; run < 2; run++) {
+         await settle();
+         expect(made).toBe(1);
+         expect(state.current()).toEqual(undecided);
+      }
+      slow.settle(PLANNED);
+      await settle();
+      expect(state.current()).toEqual(PLANNED);
+      // Nothing is undecided now.
+      await settle();
+      expect(made).toBe(1);
+   });
+
    it("plans again in the background, one at a time and ever less often, keeping the plan until the next lands", async () => {
       const now = spyOn(Date, "now");
       let clock = 1_000_000;

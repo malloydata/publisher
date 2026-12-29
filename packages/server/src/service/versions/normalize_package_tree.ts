@@ -91,8 +91,12 @@ async function linksAndSpecials(
 /** A regular file as it was when resolved: copied only while it still is that file. */
 interface ResolvedFile {
    file: string;
-   dev: number;
-   ino: number;
+   /**
+    * Its identity, as BigInt: a Windows file id is 64 bits wide, and as a
+    * Number the ids of two files next to each other often read as equal.
+    */
+   dev: bigint;
+   ino: bigint;
    /** Its size when resolved, charged against the copy limits. */
    size?: number;
 }
@@ -165,7 +169,7 @@ export async function copyResolvedFile(
       throw error;
    }
    try {
-      const stats = await handle.stat();
+      const stats = await handle.stat({ bigint: true });
       if (
          !stats.isFile() ||
          stats.dev !== source.dev ||
@@ -264,13 +268,13 @@ export async function normalizePackageTree(
          return { drop: "link-unresolved" };
       }
       try {
-         const stats = await fs.promises.stat(real);
+         const stats = await fs.promises.stat(real, { bigint: true });
          if (stats.isFile()) {
             return {
                file: real,
                dev: stats.dev,
                ino: stats.ino,
-               size: stats.size,
+               size: Number(stats.size),
             };
          }
          if (stats.isDirectory()) return { dir: real };
@@ -314,12 +318,14 @@ export async function normalizePackageTree(
          if (entry.isSymbolicLink()) kind = await resolve(source);
          else if (entry.isDirectory()) kind = { dir: source };
          else if (entry.isFile()) {
-            const stats = await fs.promises.lstat(source).catch(treeChanged);
+            const stats = await fs.promises
+               .lstat(source, { bigint: true })
+               .catch(treeChanged);
             kind = {
                file: source,
                dev: stats.dev,
                ino: stats.ino,
-               size: stats.size,
+               size: Number(stats.size),
             };
          } else kind = { drop: "special-file" };
          if ("drop" in kind) {

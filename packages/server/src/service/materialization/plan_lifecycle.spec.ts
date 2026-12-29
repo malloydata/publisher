@@ -19,6 +19,7 @@ import {
    makeTwoConnectionPlan,
    okWorkerPlan,
 } from "../../test_helpers/materialization_test_fixtures";
+import type { PlannedExtract } from "./domain/extract_generation";
 import { PlanLifecycle } from "./plan_lifecycle";
 
 type WorkerPlan = LoadPackageOutcome["buildPlan"];
@@ -589,5 +590,67 @@ describe("why a derivation failed", () => {
          false,
       );
       expect(plan.lastDerivationError()).toBe(text);
+   });
+});
+
+describe("an extract plan kept because the next planning failed", () => {
+   const planOf = (address: string) =>
+      [{ address }] as never as readonly PlannedExtract[];
+   const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+   it("is made again though nothing in it is undecided, ever less often, until one lands", async () => {
+      const now = spyOn(Date, "now");
+      let clock = 1_000_000;
+      now.mockImplementation(() => clock);
+      try {
+         const { plan } = lifecycle();
+         let isOpen = true;
+         let made = 0;
+         const make = async () => {
+            made++;
+            if (!isOpen) throw new Error("credible did not answer");
+            return planOf(`plan${made}`);
+         };
+         const ask = async () => {
+            plan.replanExtracts(false, make, async () => {});
+            await turn();
+         };
+         await plan.refreshExtractPlan(make);
+         await ask();
+         expect(made).toBe(1);
+
+         isOpen = false;
+         await plan.refreshExtractPlan(make);
+         expect(plan.extractPlan).toEqual(planOf("plan1"));
+         await ask();
+         await ask();
+         expect(made).toBe(3);
+
+         isOpen = true;
+         clock += 4_999;
+         await ask();
+         expect(made).toBe(3);
+         clock += 1;
+         await ask();
+         expect(plan.extractPlan).toEqual(planOf("plan4"));
+         clock += 3_600_000;
+         await ask();
+         expect(made).toBe(4);
+      } finally {
+         now.mockRestore();
+      }
+   });
+
+   it("is made again before a run", async () => {
+      const { plan } = lifecycle();
+      await plan.refreshExtractPlan(async () => planOf("before"));
+      await plan.refreshExtractPlan(async () => {
+         throw new Error("credible did not answer");
+      });
+      await plan.settleExtracts(
+         async () => planOf("after"),
+         async () => {},
+      );
+      expect(plan.extractPlan).toEqual(planOf("after"));
    });
 });

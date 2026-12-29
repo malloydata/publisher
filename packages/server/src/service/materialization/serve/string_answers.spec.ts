@@ -18,6 +18,8 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { unrecordedAudit } from "../../governance/access_record";
+import type { Model } from "../../package/model";
 import { answerTo } from "../../../test_helpers/every_query";
 import {
    makeVersion,
@@ -355,6 +357,179 @@ source: mat is raw extend { measure: n is count() }`,
          await duckdb.close();
          rmSync(root, { recursive: true, force: true });
       }
+   });
+});
+
+describe("a comparison of strings over a DuckDB database", () => {
+   /** Each query's rows from the table, and where the source's column ignores case. */
+   const TEXT = {
+      "run: mat -> { where: region != 'a'; aggregate: total }": {
+         table: [{ total: 6 }],
+         ignoringCase: [{ total: 4 }],
+      },
+      "run: mat -> { group_by: region; aggregate: total; order_by: total }": {
+         table: [
+            { region: "a", total: 1 },
+            { region: "A", total: 2 },
+            { region: "b", total: 4 },
+         ],
+         ignoringCase: [
+            { region: "a", total: 3 },
+            { region: "b", total: 4 },
+         ],
+      },
+      "run: mat -> { group_by: is_a is region = 'a'; aggregate: total; order_by: total }":
+         {
+            table: [
+               { is_a: true, total: 1 },
+               { is_a: false, total: 6 },
+            ],
+            ignoringCase: [
+               { is_a: true, total: 3 },
+               { is_a: false, total: 4 },
+            ],
+         },
+   };
+   const NO_TEXT = "run: mat -> { aggregate: total }";
+   const IGNORES_CASE =
+      "ALTER TABLE raw ALTER region TYPE VARCHAR COLLATE NOCASE";
+
+   /** Asks a table built from `raw`, where `change` ran after its build. */
+   async function afterBuild(
+      change: string,
+      ask: (model: Model) => Promise<void>,
+      {
+         fallback = "live",
+         failing,
+      }: { fallback?: string; failing?: RegExp } = {},
+   ) {
+      const root = mkdtempSync(join(tmpdir(), "strings-"));
+      const duckdb = new DuckDBConnection("duckdb", join(root, "d.duckdb"));
+      try {
+         await duckdb.runSQL(
+            "CREATE TABLE raw AS SELECT * FROM (VALUES ('a', 1), ('A', 2), ('b', 4)) t(region, n)",
+         );
+         const made = await makeVersion(
+            { folder: join(root, "one"), directory: join(root, "saves") },
+            {
+               "m.malloy": `source: raw is duckdb.table("raw")
+#(materialize) freshness.window="1d" freshness.fallback="${fallback}"
+source: mat is raw extend { measure: total is n.sum() }`,
+            },
+            duckdb,
+         );
+         await duckdb.runSQL("CREATE TABLE built AS SELECT * FROM raw");
+         await duckdb.runSQL(change);
+         if (failing) {
+            const real = duckdb.runSQL.bind(duckdb);
+            duckdb.runSQL = (sql, options) =>
+               failing.test(sql)
+                  ? Promise.reject(new Error("no"))
+                  : real(sql, options);
+         }
+         const served = await servedVersion(
+            made,
+            { mat: "SELECT * FROM built" },
+            { entries: { mat: { dataAsOf: new Date().toISOString() } } },
+         );
+         await ask(await served.model("m.malloy"));
+      } finally {
+         await duckdb.close();
+         rmSync(root, { recursive: true, force: true });
+      }
+   }
+   const ran = async (model: Model, query: string) => {
+      const { compactResult, servedFrom, path } = await model.runQuery(
+         unrecordedAudit(),
+         { query },
+      );
+      return { rows: compactResult as unknown, servedFrom, path };
+   };
+
+   it("is the source's once its column ignores case, and the path says why", async () => {
+      await afterBuild(IGNORES_CASE, async (model) => {
+         for (const [query, { ignoringCase }] of Object.entries(TEXT)) {
+            const { rows, servedFrom, path } = await ran(model, query);
+            expect({ query, rows, servedFrom }).toEqual({
+               query,
+               rows: ignoringCase,
+               servedFrom: null,
+            });
+            expect(JSON.stringify(path)).toMatch(
+               /served_copy_(filter|result_order)_comparison/,
+            );
+         }
+         expect(await ran(model, NO_TEXT)).toMatchObject({
+            rows: [{ total: 7 }],
+            servedFrom: "database",
+         });
+      });
+   });
+
+   it("is the table's where no definition has a COLLATE, also with a column named like it", async () => {
+      await afterBuild(
+         "CREATE TABLE other AS SELECT 1 AS collated_at, 'x' AS uncollate",
+         async (model) => {
+            for (const [query, { table }] of Object.entries(TEXT)) {
+               const { rows, servedFrom } = await ran(model, query);
+               expect({ query, rows, servedFrom }).toEqual({
+                  query,
+                  rows: table,
+                  servedFrom: "database",
+               });
+            }
+         },
+      );
+   });
+
+   for (const [what, change] of Object.entries({
+      table: "CREATE TABLE other (x VARCHAR COLLATE NOCASE)",
+      view: "CREATE VIEW other AS SELECT region COLLATE NOCASE AS x FROM raw",
+      macro: "CREATE MACRO other(x) AS CAST(x AS VARCHAR) COLLATE NOCASE",
+   })) {
+      it(`is live once any ${what} is defined with a COLLATE`, async () => {
+         await afterBuild(change, async (model) => {
+            for (const [query, { table }] of Object.entries(TEXT)) {
+               const { rows, servedFrom } = await ran(model, query);
+               expect({ query, rows, servedFrom }).toEqual({
+                  query,
+                  rows: table,
+                  servedFrom: null,
+               });
+            }
+         });
+      });
+   }
+
+   it("is live where the definitions cannot be read", async () => {
+      await afterBuild(
+         "SELECT 1",
+         async (model) => {
+            for (const query of Object.keys(TEXT)) {
+               expect((await ran(model, query)).servedFrom).toBeNull();
+            }
+            expect((await ran(model, NO_TEXT)).servedFrom).toBe("database");
+         },
+         { failing: /duckdb_functions/ },
+      );
+   });
+
+   it("is the source's under freshness.fallback=refuse too, whose table is there and fresh", async () => {
+      await afterBuild(
+         IGNORES_CASE,
+         async (model) => {
+            for (const [query, { ignoringCase }] of Object.entries(TEXT)) {
+               const { rows, servedFrom } = await ran(model, query);
+               expect({ query, rows, servedFrom }).toEqual({
+                  query,
+                  rows: ignoringCase,
+                  servedFrom: null,
+               });
+            }
+            expect((await ran(model, NO_TEXT)).servedFrom).toBe("database");
+         },
+         { fallback: "refuse" },
+      );
    });
 });
 

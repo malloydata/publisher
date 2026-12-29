@@ -459,7 +459,7 @@ export function postgresColumnCollation(
  * Attached databases' definitions are listed too.
  */
 export const DUCKDB_COLLATE_DEFINITIONS =
-   "SELECT (SELECT count(*) FROM duckdb_tables() WHERE NOT internal AND sql ILIKE '%collate%') + (SELECT count(*) FROM duckdb_views() WHERE NOT internal AND sql ILIKE '%collate%') + (SELECT count(*) FROM duckdb_functions() WHERE NOT internal AND function_type IN ('macro', 'table_macro') AND (macro_definition IS NULL OR macro_definition ILIKE '%collate%')) AS n";
+   "SELECT (SELECT count(*) FROM duckdb_tables() WHERE NOT internal AND regexp_matches(sql, '\\bcollate\\b', 'i')) + (SELECT count(*) FROM duckdb_views() WHERE NOT internal AND regexp_matches(sql, '\\bcollate\\b', 'i')) + (SELECT count(*) FROM duckdb_functions() WHERE NOT internal AND function_type IN ('macro', 'table_macro') AND (macro_definition IS NULL OR regexp_matches(macro_definition, '\\bcollate\\b', 'i'))) AS n";
 
 /**
  * Why a build's catalog read did not prove its strings byte-exact, when it

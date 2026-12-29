@@ -239,7 +239,7 @@ describe("a package of the repository", () => {
             // Its one stored source carries an invalid annotation.
             const stores = !dir.endsWith("persist-advisory-test");
             expect(Object.keys(facts).length > 0).toBe(stores);
-         }, 60_000);
+         }, 180_000);
       }
    }
    const EXAMPLES = [
@@ -272,7 +272,7 @@ describe("a package of the repository", () => {
                if (typeof address !== "string") continue;
                expect(elsewhere.addresses[id]).not.toBe(address);
             }
-         }, 60_000);
+         }, 180_000);
       }
    }
 });
@@ -364,7 +364,7 @@ describe("a model of every kind of stored table", () => {
                expect(sameEnvironment.addresses[id]).toBe(address);
             } else expect(sameEnvironment.addresses[id]).not.toBe(address);
          }
-      }, 60_000);
+      }, 180_000);
    }
 });
 

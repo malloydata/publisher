@@ -90,6 +90,7 @@ import {
    REFUSED_STAND_IN_COLUMN,
    ExtractBinder,
    extractBinderOf,
+   extractNotBuilt,
    type ExtractEnvironment,
 } from "../extracts/extract_binding";
 import { OriginChecks } from "../extracts/origin_checks";
@@ -214,6 +215,7 @@ import {
 import {
    ConnectionSecretUnreadableError,
    BadRequestError,
+   BuildPlanRefreshingError,
    DatabaseBusyError,
    isDuckDBRefusal,
    ModelCompilationError,
@@ -3769,7 +3771,23 @@ export class Package implements LoadGatedPackage {
     */
    public getExtractPlan(): readonly PlannedExtract[] {
       this.replanUndecided();
+      // No plan is not a package without extracts.
+      if (this.mz.plan.extractPlanFailed) {
+         throw new BuildPlanRefreshingError(
+            `The extracts of package ${this.packageName} could not be planned. It is tried again. Retry shortly.`,
+         );
+      }
       return this.mz.plan.extractPlan;
+   }
+
+   /** See {@link MaterializationPackage.planUndecidedExtracts}. */
+   public async planUndecidedExtracts(): Promise<void> {
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder || this.released) return;
+      await this.mz.plan.settleExtracts(
+         () => this.planExtractsOver(binder),
+         () => this.refreshExtractStatuses(),
+      );
    }
 
    /**
@@ -3919,6 +3937,12 @@ export class Package implements LoadGatedPackage {
          planned.sourceName ?? planned.runTargetSource ?? planned.queryName;
       const unread = this.extractInputRefusal(name, planned);
       if (unread) return unread;
+      if (planned.refusal?.undecided) {
+         return extractNotBuilt(planned, planned.refusal, {
+            environment: this.environmentName,
+            package: this.packageName,
+         });
+      }
       const { permits } = this;
       if (permits) {
          const { modelPath, sql } = planned;
@@ -4130,7 +4154,7 @@ export class Package implements LoadGatedPackage {
    /**
     * Plan the extracts the served models declare again (each one's address,
     * destination, compiled query and refusal), and read their states again.
-    * Never fails the load: an extract that cannot be planned is left out of
+    * Never fails the load: an extract that cannot be planned is refused in
     * the plan, one whose planning outlasts its bound leaves the plan
     * pending, and one whose status cannot be read reports none.
     */
@@ -4207,12 +4231,12 @@ export class Package implements LoadGatedPackage {
       });
    }
 
-   /** Plan the extracts again in the background, while one is undecided. */
+   /** Plan the extracts again in the background, while one is undecided or the last planning failed. */
    private replanUndecided(): void {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder || this.released) return;
-      if (!binder.planUndecided && !this.mz.plan.extractPlanFailed) return;
       this.mz.plan.replanExtracts(
+         binder.planUndecided,
          () => this.planExtractsOver(binder),
          () => this.refreshExtractStatuses(),
       );
