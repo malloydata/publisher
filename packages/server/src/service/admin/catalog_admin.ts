@@ -1375,6 +1375,8 @@ export class CatalogAdmin {
          return this.schemaOwner(pg, name);
       });
       let written = false;
+      let found: string | undefined;
+      let lost: string | undefined;
       const dropTable = (deleteRows: boolean) =>
          dropStorageTable({
             destinationName: name,
@@ -1393,6 +1395,14 @@ export class CatalogAdmin {
                }[];
                if (row === undefined) return;
                const mark = row.comment ?? undefined;
+               const id = await ducklakeTableId(
+                  session,
+                  name,
+                  row.schema_name,
+                  row.table_name,
+               );
+               // A build that put a table in the place of the one that lost its files.
+               if (lost !== undefined && lost !== id) written = true;
                if (
                   startsAsOwnedTableMark(mark) &&
                   (written || mark !== ownedBy)
@@ -1408,6 +1418,7 @@ export class CatalogAdmin {
                // Checked again only after a conflict.
                written = true;
                if (!deleteRows) return;
+               found = id;
                // DuckLake sees no conflict between a drop alone and rows, a merge
                // or a mark that commits meanwhile; it does with this.
                await session.runSQL(
@@ -1421,6 +1432,7 @@ export class CatalogAdmin {
             // how one that lost them is repaired.
             if (!tableFileUnreadable(error)) throw error;
             written = false;
+            lost = found;
             return dropTable(false);
          });
       } catch (error) {
@@ -3081,6 +3093,22 @@ async function liveTableExists(
       `SELECT 1 WHERE ${liveTable(pgIdent(catalog), schema, table, "table_id")} IS NOT NULL`,
    );
    return found.length > 0;
+}
+
+/** The id DuckLake gave the live table of exactly this name, which another table put in its place does not have. */
+async function ducklakeTableId(
+   session: DuckDBConnection,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<string | undefined> {
+   const meta = metadataCatalogRef(catalog, catalog);
+   const [row] = (await rows(
+      session,
+      `SELECT CAST(t.table_id AS VARCHAR) AS id FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema s ON s.schema_id = t.schema_id ` +
+         `WHERE s.schema_name = '${escapeSQL(schema)}' AND t.table_name = '${escapeSQL(table)}' AND s.end_snapshot IS NULL AND t.end_snapshot IS NULL`,
+   )) as { id: string }[];
+   return row?.id;
 }
 
 /** Whether the catalog records a live table by this folded name, its name as stored (`storedName`), and the package a build's ownership mark on it names (`<environment>/<package>`), in one read. */

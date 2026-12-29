@@ -1276,9 +1276,12 @@ describe.skipIf(!SUPERUSER)(
             }
          });
 
-         it("a mark committed while a table with lost files is dropped again without its rows is not named by the call, so the table is kept", async () => {
-            const table = "lost_then_marked";
-            await marked(table, "");
+         /** Loses `table`'s files, and runs `write` once its drop has found that. */
+         const lostThen = async (
+            table: string,
+            write: string[],
+            act: () => Promise<void>,
+         ) => {
             rmSync(join(root, "ds_standalone", "stage", table), {
                recursive: true,
             });
@@ -1293,17 +1296,47 @@ describe.skipIf(!SUPERUSER)(
                if (!ran && args[0].startsWith("DELETE FROM")) {
                   ran = true;
                   await run.catch(() => undefined);
-                  await rawSql("ds_standalone", [comment(table, mark)]);
+                  await rawSql("ds_standalone", write);
                }
                return run;
             } as typeof original;
             try {
-               expect(await refusedDrop(drop(table))).toEndWith(mark);
+               await act();
                expect(ran).toBe(true);
             } finally {
                restoreOn(proto, "runSQL", original);
                await cleanUp(table);
             }
+         };
+
+         it("a mark committed while a table with lost files is dropped again without its rows is not named by the call, so the table is kept", async () => {
+            const table = "lost_then_marked";
+            await marked(table, "");
+            await lostThen(table, [comment(table, mark)], async () => {
+               expect(await refusedDrop(drop(table))).toEndWith(mark);
+            });
+         });
+
+         it("a build that swaps a table with lost files for one with the same mark keeps its table", async () => {
+            const table = "lost_then_rebuilt";
+            const q = `ds_standalone.stage.${table}`;
+            await marked(table, mark);
+            await lostThen(
+               table,
+               [
+                  `CREATE TABLE ${q}_new AS SELECT 7 AS id, 70 AS amount`,
+                  comment(`${table}_new`, mark),
+                  `BEGIN; DROP TABLE ${q}; ALTER TABLE ${q}_new RENAME TO ${table}; COMMIT`,
+               ],
+               async () => {
+                  const message = await refusedDrop(drop(table, mark));
+                  expect(message).toContain(
+                     "a write of it committed during this drop",
+                  );
+                  expect(message).toEndWith(mark);
+                  expect(await rows(table)).toBe(1);
+               },
+            );
          });
 
          it("an empty table: rows committed during the drop are seen, a column or a mark is not", async () => {

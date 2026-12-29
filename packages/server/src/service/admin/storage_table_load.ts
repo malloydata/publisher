@@ -251,6 +251,12 @@ async function withLoadSession<T>(
 const XLSX_CONTENT =
    /^Binder Error: (Sheet ".*" not found in xlsx file|Invalid range|No rows found in xlsx file|No sheets found|No \[Content_Types\]\.xml found)|^IO Error: Failed to open zip for reading/;
 
+/** `text` without the paths it quotes, whose own words say nothing of what failed. */
+const withoutPaths = (text: string, paths: readonly string[]): string =>
+   paths
+      .flatMap((path) => [`"${path}"`, `'${path}'`])
+      .reduce((rest, quoted) => rest.split(quoted).join(""), text);
+
 /**
  * What a reader's failure says of the objects it read: `missing` (nothing at
  * the URI) or `content` (not Parquet, or a value its column's type cannot hold),
@@ -264,6 +270,7 @@ function readerFault(
    uris: readonly string[],
 ): "missing" | "content" | null {
    const message = error.message;
+   const words = withoutPaths(message, uris);
    if (
       /^(Invalid Input|Conversion) Error:|^Invalid Error: TProtocolException/.test(
          message,
@@ -275,9 +282,9 @@ function readerFault(
    if (!/^(IO|HTTP) Error:/.test(message)) return null;
    if (
       /No files found that match the pattern|\bHTTP 404\b|\b404 \(Not Found\)/.test(
-         message,
+         words,
       ) ||
-      (/No such file or directory/.test(message) &&
+      (/No such file or directory/.test(words) &&
          uris.some((uri) => message.includes(uri)))
    ) {
       return "missing";
@@ -1568,7 +1575,8 @@ export function tableFileUnreadable(error: unknown): boolean {
    const named = tableFilesNamed(said);
    return (
       named.length > 0 &&
-      (readerFault(error, named) !== null || AZURE_MISSING.test(said))
+      (readerFault(error, named) !== null ||
+         AZURE_MISSING.test(withoutPaths(said, named)))
    );
 }
 

@@ -1789,6 +1789,12 @@ describe("a delete that finds a table file unreadable", () => {
          `IO Error: AzureBlobStorageFileSystem Read to 'az://b/p/${FILE}' failed with ContainerNotFound Reason Phrase: The specified container does not exist.`,
          `IO Error: Cannot open file "/tmp/spill-0.tmp": No such file or directory`,
          "TransactionContext Error: Transaction conflict - attempting to drop table",
+         // What a path says is not what the store says.
+         ...["BlobNotFound", "PathNotFound", "HTTP 404", "404 (Not Found)"].map(
+            (word) =>
+               `HTTP Error: HTTP GET error reading 's3://b/${word}/${FILE}' (HTTP 403 Forbidden)`,
+         ),
+         `IO Error: Could not read "/data/No such file or directory/${FILE}": Input/output error`,
       ]) {
          expect([message, tableFileUnreadable(new Error(message))]).toEqual([
             message,
