@@ -19,9 +19,16 @@ less, another judge is asked. Say `not_sure` only when what you were given canno
 - **The answer contains the golden.** Extra columns, extra context and another layout do no harm. Pair columns by
   what they mean, never by numbers that happen to agree. Rows are a set, unless the question asks for an order. A
   tie at the edge of a "top 5" may fall either way.
-- **Close is wrong.** A figure is right when it equals the golden's at the precision either is written: 75.7 is
-  75.74, 1.83M is 1,830,412, and 50% is 0.5. The scoring notes may set a wider tolerance. Another definition of the
-  term, or the right definition over other rows, is wrong however near the figure.
+- **Close is wrong.** A figure is right when it equals the golden's at the precision the answer gives it: 75.7 is
+  75.74, 1.83M is 1,830,412, and 50% is 0.5. That precision may be no coarser than the question or the scoring notes
+  ask for. Compare the figure it gives as its answer: the same figure with more digits in a table or a remark does not
+  make it wrong. The scoring notes may set a wider tolerance. A figure that differs at its own precision is wrong,
+  however near.
+- **The value decides, not the way to it.** When the value matches, the answer is right, even if its query skipped a
+  filter or counted some rows it should not have. Name what it skipped in `why`, after the word "Warning:". Only the
+  scoring notes can make the way count: by a trap they list, a field they say the query must not use, or words that say
+  the method itself matters. A definition, or a rule of which rows count, is none of these: it says where the golden
+  comes from.
 - **The rows are the evidence.** You see each query the agent ran and what the server sent back. Where the answer's
   words and those rows disagree, the rows decide. A figure worked out from the rows (a ratio, a total) is fine.
 - **The scoring notes say what else counts.** A right reading they list is right. A trap they list is wrong. A

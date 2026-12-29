@@ -13,10 +13,11 @@ from typing import Any
 
 SCHEMA = pathlib.Path(__file__).resolve().parent / "schema.sql"
 TRIES = 3            # tries of each question on each model: these, and no others, are its score. A question that slipped is asked
-                     # as many times more before an edit is kept (try_n above TRIES), and those tries settle that edit only.
+                     # as many times more before the edit is decided (try_n above TRIES), and those tries settle that edit only.
 MIN_JUDGED = 2        # with fewer judged tries on a side a question is not compared
 MOVED_BY = 2         # a question moved when this many more, or fewer, of its tries are right. One try is noise.
 UNSCORED_SHARE = 0.05   # with more questions than this without one verdict, a measurement is not one
+RUN = 6              # words in a row that tell an edited description from any other text
 FIX_OWNERS = ("model", "set", "agent", "engine")
 CAUSES = {
     "UNDEFINED-TERM": "the answer rests on a term the model does not define",
@@ -181,6 +182,38 @@ def search_said(rows: Rows, needs: str | None) -> str:
                                                else "on the first search")
 
 
+# ------------------------------------------------------------------ did the agents see an edit?
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def written(diff: str) -> tuple[list[str], set[str]]:
+    """What an edit wrote that an agent can be sent: each run of RUN words of its descriptions, or of a guide, that was
+    not there before, and the names it defines. Neither, for a change no reply shows, such as a filter or a line taken out."""
+    said, old, names, path = [], [], set(), ""
+    for x in diff.splitlines():
+        if x.startswith("diff --git "):
+            path = x
+        elif about := re.match(r"([-+ ])(?!-- |\+\+ )" + ("" if path.endswith(".md") else r"\s*#\|?\(doc\)") + "(.*)", x):
+            (said if about[1] == "+" else old).append(about[2])
+        elif path.endswith(".malloy") and re.match(r"\+(?!\+\+ )\s*[^#/\s]", x):
+            names |= set(re.findall(r"(\w+)`?\s+is\s+(?!null\b|not\b)", x))
+    words, before = _words(" ".join(said)).split(), f" {_words(' '.join(old))} "
+    runs = [" ".join(words[n:n + RUN]) for n in range(max(1, len(words) - RUN + 1))] if words else []
+    return [x for x in runs if f" {x} " not in before], names
+
+
+def came_back(diff: str, replies: Iterable[str], returned: Iterable[str]) -> bool | None:
+    """Whether what a try was sent (its replies as text, the names its searches returned) held anything the edit wrote.
+    None when the edit wrote nothing a reply can show."""
+    runs, names = written(diff)
+    if not runs and not names:
+        return None
+    text = f" {_words(' '.join(replies).replace(chr(92) + 'n', ' '))} "
+    return any(f" {x} " in text for x in runs) or bool(names & {n.rpartition(".")[2] for n in returned})
+
+
 # ------------------------------------------------------------------ how a question moved, and what is kept
 
 def tally(verdicts: Iterable[Row]) -> Tally:
@@ -233,7 +266,7 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
     """Kept, dropped, or waits for a person. Kept when half or more of the questions it aims at gained, more
     working questions gained than lost, the working questions' right tries rose by MOVED_BY or more in all, and no held-out question was
     lost. `again` holds the extra tries of questions that slipped: one wrong try and the question is lost, all right and
-    the slip was bad luck. When goldens are doubted it is worked out twice, with every question and without the doubted ones: the
+    the slip was bad luck, which counts for nothing. An aim that was wrong on fewer than MOVED_BY tries cannot gain, so it is not counted among the aims. When goldens are doubted it is worked out twice, with every question and without the doubted ones: the
     same result stands, a different one waits."""
     both = [q for q in split if comparable(base.get(q, NONE), cand.get(q, NONE))]
     gone = [q for q in split if q not in both and base.get(q, NONE)[0] == TRIES]
@@ -244,22 +277,28 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
     def once(asked: list[str]) -> dict[str, Any]:
         extra = {q: again[q] for q in asked if q in again}
         worse = [q for q, t in extra.items() if t[1]]
+        luck = [q for q, t in extra.items() if t[0] == TRIES]
         way = {q: "lost" if q in worse else counted(base[q], cand[q]) if q in both else "" for q in asked}
         mine = [q for q in asked if split[q] == "working"]
         up, down = ([q for q in mine if way[q] == w] for w in ("gained", "lost"))
         broke = [q for q in asked if split[q] != "working" and way[q] == "lost"]
-        more = sum(change(base[q], cand[q]) for q in mine if q in both)
+        more = sum(change(base[q], cand[q]) for q in mine if q in both and q not in luck)
         out = {"gained": len(up), "lost": len(down), "reason": (
             f"working questions gained {len(up)}" + (f" ({', '.join(up)})" if up else "") + f" and lost {len(down)}"
             + (f" ({', '.join(down)})" if down else "") + f", {more:+d} right tries in all")}
         slips = [q for q in worse if split[q] == "working"]
         if slips:
             out["reason"] += f"; {len(slips)} of the lost slipped by one try and was wrong again when asked {TRIES} more times"
+        if luck:
+            out["reason"] += f"; {len(luck)} question(s) slipped and were right on all {TRIES} extra tries: bad luck, and not counted"
         if broke:
             return {**out, "result": "dropped", "reason": (
                 f"{len(broke)} held-out question(s) broke (gained and lost count working questions only)" if not set(broke) <= set(worse) else
                 f"a held-out question got worse: {len(broke)} had fewer right tries than before, and was wrong again when asked {TRIES} more times")}
-        if not (aimed := set(aims) & set(asked) & set(both)):
+        # One wrong on fewer tries than a gain takes cannot show one, so it says nothing for or against the edit.
+        aimed = set(aims) & set(asked) & set(both)
+        aimed = {q for q in aimed if base[q][1] >= MOVED_BY} or aimed
+        if not aimed:
             return {**out, "result": "waits", "reason": "no question it aimed at could be compared: too few tries were judged"}
         if len(up) <= len(down) or more < MOVED_BY:
             return {**out, "result": "dropped"}
@@ -271,8 +310,6 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
         if any(t[0] < TRIES for q, t in extra.items() if q not in worse):
             return {**out, "result": "waits", "reason": f"{out['reason']}; a question that slipped got no verdict on one of its {TRIES} extra "
                                                         f"tries, so it is not known whether it got worse"}
-        if len(extra) > len(worse):
-            out["reason"] += f"; {len(extra) - len(worse)} question(s) slipped and were right on all {TRIES} extra tries, so that was bad luck"
         return {**out, "result": "kept"}
 
     full, doubts = once(known), [q for q in known if q in set(doubted)]

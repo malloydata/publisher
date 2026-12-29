@@ -1,0 +1,12 @@
+---
+"@malloy-publisher/skills": patch
+---
+
+The small evaluation loop fixes more of what it finds
+
+- Questions that slipped are asked again before an edit is dropped, as well as before one is kept, when they are what decides. Slips that turn out to be bad luck count for nothing.
+- A decision says when the agents were never sent what the edit wrote, and names fields they do get back.
+- A stage goes on while questions are left to fix, and ends after three edits in a row that were not kept. It was three edits in all.
+- Diagnose also lists questions that went wrong in recent runs of the same set, the most often wrong first. `submit` refuses to blame the agent when a needed field did not come back.
+- Propose says when a description is not enough and a new documented field or measure is the right edit.
+- The judge calls an answer right when its value matches the golden at the precision it gives, and names a skipped filter as a warning. Scoring notes that say the method matters still win.

@@ -87,7 +87,7 @@ function plainFor(said, questions) {
   const one = `(?:${ids.map((x) => x.replace(/[^\w-]/g, '\\$&')).join('|')})(?![\\w-])`
   return plain(said.replace(new RegExp(` \\(${one}(?:, ${one})*\\)`, 'g'), '').replace(new RegExp(one, 'g'), (id) => `"${text.get(id)}"`))
 }
-const TRIED = /^\d+ answer edits were tried(; candidate \d+ waits for a person)?[.;]?\s*/
+const TRIED = /^the last \d+ answer edits were not kept(; candidate \d+ waits for a person)?[.;]?\s*/
 /** The loop counts only the edits it tested on answers. A run's page counts every edit, each once. */
 const withoutTried = (said) => (said ?? '').replace(TRIED, '')
 function editsTried(changes) {

@@ -71,7 +71,7 @@ create table answer (              -- [run_id, model_version, question_id, try_n
   model_version varchar,           -- the model that was served for this try.
   question_id   varchar,
   try_n         integer,           -- 1, 2, 3: the score of the model reads these. 4, 5, 6 are extra tries of a question that slipped,
-                                   -- asked before an edit is kept. They settle that edit (decision.reason), and are in no score. Read with every try.
+                                   -- asked before an edit is decided. They settle that edit (decision.reason), and are in no score. Read with every try.
   status        varchar,           -- ok | cut_off | error | not_counted (it used something an answering agent may not). loop: a try that is not ok is asked again once.
   answer_text   varchar,           -- Score, Diagnose, Q10, Question page.
   final_query   varchar,           -- the last query the agent ran. Diagnose, Q10.

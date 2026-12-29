@@ -265,6 +265,94 @@ class SlippedQuestions(unittest.TestCase):
         s = self.run_of("storefront", {q: "RRR RRR RRR RRR" for q in self.RUNS["storefront"]["aims"][2]})
         self.assertEqual((s.slips(s.open), loop.step(s, served="v3")[0]), ([], "compare"))
 
+    def edit(self, **tries: str) -> loop.State:
+        """One edit that aims at `aim`, measured. Each question: its tries before and after."""
+        self.RUNS = {"one": {"tries": tries, "aims": [["aim"]], "doubted": []}}
+        return self.run_of("one")
+
+    def test_slips_that_alone_would_drop_an_edit_are_asked_again_too(self):
+        for again, result, more in ((("RRR", "RRR"), "kept", "+3"), (("RRR", "RRW"), "dropped", "+2")):
+            s = self.edit(aim="WWW RRR", a="RRR RRW", b="RRR RWR", c="RRR RRR")
+            self.assertEqual(loop.result_of(s, s.open)["result"], "dropped")      # +1 right tries in all: today's drop
+            self.assertEqual(s.slips(s.open), ["a", "b"])
+            got = self.after(s, a=again[0], b=again[1])
+            self.assertEqual(got["result"], result, got["reason"])
+            self.assertIn(f"{more} right tries in all", got["reason"])
+
+    def test_a_question_that_could_not_gain_does_not_count_against_the_edit(self):
+        self.RUNS = {"one": {"tries": {"aim": "WWW RRR", "other": "RRW RRR"}, "aims": [["aim", "other"]], "doubted": []}}
+        s = self.run_of("one")
+        self.assertEqual((s.can_gain("v0"), loop.result_of(s, s.open)["result"]), ({"aim"}, "kept"))
+
+    def stage(self, *results: str, working: int = 9) -> loop.State:
+        s = self.edit(**{"aim": "WWW WWW", **{f"q{n}": "WWW WWW" for n in range(working - 1)}})
+        s.host.load("candidate", [{"run_id": "r", "candidate_n": n, "stage": "answer", "base_model_version": "v0", "model_version": f"v{n}", "title": "t",
+                                   "diff": "d", "aims": "aim"} for n in range(1, len(results) + 1)])
+        s.host.load("decision", [{"run_id": "r", "candidate_n": n, "result": r} for n, r in enumerate(results, 1)])
+        return loop.State(s.host)
+
+    def test_a_stage_ends_after_three_in_a_row_that_were_not_kept_and_always_ends(self):
+        for results, left in ((["dropped"] * 2, 1), (["dropped"] * 3, 0), (["dropped", "dropped", "kept"], 3), (["dropped", "kept", "waits", "dropped"], 1)):
+            self.assertEqual(self.stage(*results).edits_left("answer"), left, results)
+        s = self.stage(*["dropped"] * 3)
+        self.assertIn("the last 3 answer edits were not kept", loop.step(s, served="v0")[1]["why"])
+        self.assertEqual(self.stage(*["kept"] * 4, working=4).edits_left("answer"), 0)      # one kept edit a question is the most
+
+    def test_what_went_wrong_in_recent_runs_of_the_same_set_is_looked_at(self):
+        s = self.edit(aim="RRR RRR", often="RRR RRR", mended="RRR RRR", fine="RRR RRR")
+        old = {"target": "x", "kind": "improve_quality", "status": "ended", "answerer": "a on an older b", "set_version": s.last["set_version"]}
+        s.host.load("run", [{**old, "run_id": "old", "started_at": "2025-01-01", "base_model_version": "o", "final_model_version": "p"},
+                            {**old, "run_id": "other", "started_at": "2025-01-02", "base_model_version": "o", "final_model_version": "o", "set_version": "another"}])
+        for run, version, tries in (("old", "o", {"aim": "RRW", "often": "WWR", "mended": "WWW"}), ("old", "p", {"aim": "RRR", "often": "RWR", "mended": "RRR"}),
+                                    ("other", "o", {"fine": "WWW"})):
+            s.host.load("verdict", [{"run_id": run, "model_version": version, "question_id": q, "try_n": n, "outcome": {"R": "right", "W": "wrong"}[x]}
+                                    for q, on in tries.items() for n, x in enumerate(on, 1)])
+        s = loop.State(s.host)
+        self.assertEqual((s.wrong_now("v0"), s.not_right("v0"), s.undiagnosed("v0")), ([], ["often", "aim"], ["often", "aim"]))
+        self.assertIn("right on 3 of 3 tries, and on 3 of 6 before", loop.ask_diagnose(s, "v0", ["often"]))
+        self.assertIn("- try 2 of an earlier measurement: wrong", loop.ask_diagnose(s, "v0", ["often"]))
+
+    def test_a_miss_is_the_agents_only_when_the_field_came_back(self):
+        s = self.edit(aim="WWW WWW")
+        s.host.load("golden", [{**s.goldens["aim"], "needs": "orders.net"}])
+        for came, ok in ((["orders.total"], False), (["orders.total", "orders.net"], True)):
+            s.host.load("search_result", [{"run_id": "r", "model_version": "v0", "question_id": "aim", "try_n": n, "search_n": 1, "sent_by": "agent",
+                                           "returned": json.dumps(came), "missing": "" if ok else "orders.net"} for n in (1, 2, 3)])
+            one = {"question_id": "aim", "cause": "WRONG-PICK", "owner": "agent", "evidence": "e"}
+            if ok:
+                loop.take_findings(loop.State(s.host), "v0", ["aim"], [one])
+            else:
+                with self.assertRaisesRegex(core.Stop, "search did not return orders.net"):
+                    loop.take_findings(loop.State(s.host), "v0", ["aim"], [one])
+
+    DIFF = """diff --git a/m.malloy b/m.malloy
+--- a/m.malloy
++++ b/m.malloy
+@@ -1,3 +1,4 @@
+   #(doc) The total of an order before tax.
++  #(doc) Orders that were sent back to us are left out of this figure.
+   measure: total is amount.sum() { where: not returned }
+"""
+
+    def test_whether_agents_were_sent_what_an_edit_wrote(self):
+        new = "The total of an order before tax.\\nOrders that were sent back to us are left out of this figure."
+        self.assertEqual([core.came_back(self.DIFF, [x], ["orders.total"]) for x in (new, "The total of an order before tax.")], [True, False])
+        field = self.DIFF + "+  measure: net_total is total { where: paid }\n"
+        self.assertEqual([core.came_back(field, ["x"], [x]) for x in ("orders.net_total", "orders.total")], [True, False])
+        self.assertIsNone(core.came_back(self.DIFF.replace("+  #(doc) Orders", "-  #(doc) Orders") + "+    where: paid\n", ["x"], []))
+
+    def test_an_edit_no_agent_was_sent_says_so_and_names_where_to_put_it(self):
+        s = self.edit(aim="WWW WWW")
+        s.host.load("candidate", [{**s.open, "diff": self.DIFF}])
+        s.host.load("search_result", [{"run_id": "r", "model_version": "v1", "question_id": "aim", "try_n": n, "search_n": 1, "sent_by": "agent",
+                                       "returned": '["orders.day"]', "missing": ""} for n in (1, 2, 3)])
+        s = loop.State(s.host)
+        self.assertIn("did not come back to the agents that answered aim (0 of 3 tries)", loop.not_seen(s, s.open))
+        self.assertIn("aim: orders.day", loop.not_seen(s, s.open))
+        s.host.load("transcript_step", [{"run_id": "r", "model_version": "v1", "question_id": "aim", "try_n": n, "step_n": 1, "kind": "tool_result",
+                                         "tool": "mcp__x__get_context", "text": "Orders that were sent back to us are left out"} for n in (1, 2, 3)])
+        self.assertEqual(loop.not_seen(s, s.open), "")
+
 
 class DecideSearch(unittest.TestCase):
     def test_more_gained_than_lost_is_kept(self):

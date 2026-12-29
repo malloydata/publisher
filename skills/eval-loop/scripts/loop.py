@@ -13,11 +13,13 @@ A run is two stages. Both go Measure, Diagnose, Propose, Compare, Decide.
   first     every question answered three times on the model as it is, and judged.
   search    no answering agent. The searches the agents of the first measurement sent are sent again on an
             edit, and an edit is kept when more questions gain than lose. A try found its fields when its
-            searches returned every field in golden.needs. Up to three edits.
-  answer    always reached. The kept search edits are answered together as one candidate, then up to three
-            answer edits, each with three tries. Answers decide what the run keeps: search edits that do not
-            help the answers are put back. The rule is loop_core.decide_answers. Before an edit is kept, a
-            question that slipped is asked three more times. Those tries settle the edit, and score nothing.
+            searches returned every field in golden.needs.
+  answer    always reached. The kept search edits are answered together as one candidate, then the answer
+            edits, each with three tries. Answers decide what the run keeps: search edits that do not
+            help the answers are put back. The rule is loop_core.decide_answers. When only questions that slipped
+            stand between an edit and being kept, each is asked three more times. Those tries settle the edit, and score nothing.
+
+Each stage goes on while questions are left to fix, and stops after NOT_KEPT edits in a row that were not kept.
 
 RULES THIS FILE KEEPS
 - `next` starts from the rows and nothing else. Every row is saved under its key, so a step cut short is done
@@ -47,15 +49,17 @@ import secrets
 import subprocess
 import sys
 from collections.abc import Callable, Iterable
+from functools import cached_property
 from typing import Any
 
 import loop_agents
 import loop_judge
-from loop_core import (CAUSES, MIN_JUDGED, NONE, FIX_OWNERS, TRIES, UNSCORED_SHARE, Row, Rows, Stop, Tally, counted, current_goldens,
+from loop_core import (CAUSES, MIN_JUDGED, MOVED_BY, NONE, FIX_OWNERS, TRIES, UNSCORED_SHARE, Row, Rows, Stop, Tally, came_back, counted, current_goldens,
                         decide_answers, decide_search, golden_content, hide, holds_answer, last_search, listed, moved, names_of, notes_text,
                         schema, search_rows, search_said, slipped, stored_id, tally)
 
-EDITS = 3            # edits each stage may make
+NOT_KEPT = 3         # a stage ends after this many edits in a row that were not kept
+RECENT_RUNS = 5      # earlier runs whose wrong tries are looked at too
 
 
 def now() -> str:
@@ -73,11 +77,12 @@ class State:
         t = host.settings["target"]
         self.questions = {q["question_id"]: q for q in host.rows("question", target=t) if q["status"] == "active"}
         self.goldens = current_goldens([g for g in host.rows("golden") if g["question_id"] in self.questions])
-        runs = sorted((r for r in host.rows("run", target=t) if r["kind"].endswith(kinds)), key=lambda r: (r["started_at"], r["run_id"]))
+        self.runs = runs = sorted((r for r in host.rows("run", target=t) if r["kind"].endswith(kinds)), key=lambda r: (r["started_at"], r["run_id"]))
         self.last = runs[-1] if runs else None
         self.run = self.last if self.last and self.last["status"] == "running" else None
         for name in ("answer", "verdict", "search_result", "finding", "candidate", "question_change", "decision"):
             setattr(self, name + "s", host.rows(name, run_id=self.last["run_id"]) if self.last else [])
+        self.read = {self.last["run_id"]: (self.answers, self.search_results)} if self.last else {}
         self.candidates.sort(key=lambda c: c["candidate_n"])
         self.decided = {d["candidate_n"]: d for d in self.decisions}
         self.working = [q for q, x in self.questions.items() if x["split"] == "working"]
@@ -116,9 +121,14 @@ class State:
         return (self.edits("answer", "kept") or [{"model_version": self.last["base_model_version"]}])[-1]["model_version"]
 
     def edits_left(self, stage: str) -> int:
+        """How many more edits in a row this stage may lose. It always ends: as many edits as there are working
+        questions is the most it keeps."""
         gave_up = any(c["stage"] == stage and not c["diff"] and self.decided[c["candidate_n"]]["result"] == "dropped"
                       for c in self.candidates)
-        return 0 if gave_up else EDITS - sum(c is not self.together() for c in self.edits(stage))
+        mine = [c in self.edits(stage, "kept") for c in self.edits(stage) if c is not self.together()]
+        if gave_up or sum(mine) >= len(self.working):
+            return 0
+        return NOT_KEPT - next((n for n, kept in enumerate(reversed(mine)) if kept), len(mine))
 
     def for_a_person(self) -> set[str]:
         """Questions whose fix needs a business meaning neither the model nor a golden states."""
@@ -148,15 +158,21 @@ class State:
         return {q: tally(vs) for q, vs in self.judged(version).items()}
 
     def slips(self, candidate: Row) -> list[str]:
-        """The questions to ask again before this measured edit is kept: a held-out one with fewer right tries than its
+        """The questions to ask again before this measured edit is decided: a held-out one with fewer right tries than its
         best on any model this run has kept, so that small losses cannot add up; a working one that slipped by one try.
-        None when the edit would not be kept anyway. Read from the first tries only, so it stays the same as the others come in."""
-        if candidate["stage"] != "answer" or result_of(self, candidate, settled=False)["result"] != "kept":
+        None when they do not decide: the edit would not be kept even if each slip was bad luck. Read from the first tries
+        only, so it stays the same as the others come in."""
+        if candidate["stage"] != "answer":
             return []
         new, old = self.tallies(candidate["model_version"]), self.tallies(candidate["base_model_version"])
-        kept = [self.tallies(v) for v in (self.last["base_model_version"], *(c["model_version"] for c in self.edits("answer", "kept")))]
-        return [q for q in self.questions if (any(slipped(t[q], new[q]) for t in kept) if q in self.hidden else
-                                              slipped(old[q], new[q]) and counted(old[q], new[q]) != "lost")]
+        kept = [self.tallies(v) for v in self.kept_versions()]
+        out = [q for q in self.questions if (any(slipped(t[q], new[q]) for t in kept) if q in self.hidden else
+                                             slipped(old[q], new[q]) and counted(old[q], new[q]) != "lost")]
+        return out if result_of(self, candidate, dict.fromkeys(out, (TRIES, 0, TRIES)))["result"] == "kept" else []
+
+    def kept_versions(self) -> list[str]:
+        """The models this run started from and kept, oldest first."""
+        return [self.last["base_model_version"], *(c["model_version"] for c in self.edits("answer", "kept"))]
 
     def again(self, candidate: Row) -> dict[str, Tally]:
         """How the extra tries of each question that slipped went."""
@@ -192,20 +208,66 @@ class State:
         tries = [self.judged(version), *([self.judged(version, extra=True)] if extra else [])]
         return {q for of in tries for q, vs in of.items() if any(v["doubt"] for v in vs) and q in self.goldens} - seen
 
-    def not_right(self, version: str) -> list[str]:
-        """Working questions with something to find the cause of. One that was right on each of the two or more tries
-        that were scored has nothing to show, though it does not count as right on every try."""
+    # -- what is not right, now or in a recent run
+    @cached_property
+    def past(self) -> dict[str, Rows]:
+        """The scored tries of each working question in this set's recent runs, on the models they started from and ended
+        on, oldest first. A set version is one version of the questions and goldens, so nothing is compared across a
+        change of either. What a question did before an edit mended it is left out."""
+        same = lambda r: (r["set_version"], r["judge"], r["answerer"].partition(" on ")[0])  # noqa: E731
+        at = next((n for n, r in enumerate(self.runs) if r is self.last), 0)
+        out: dict[str, Rows] = {q: [] for q in self.working}
+        for r in [r for r in self.runs[:at] if r["kind"].endswith("_quality") and same(r) == same(self.last)][-RECENT_RUNS:]:
+            self.add_tries(out, self.host.rows("verdict", run_id=r["run_id"]), [r["base_model_version"], r["final_model_version"]])
+        return out
+
+    @staticmethod
+    def add_tries(out: dict[str, Rows], verdicts: Rows, versions: Iterable[str | None]) -> None:
+        for version in dict.fromkeys(versions):
+            for q, before in out.items():
+                new = [v for v in verdicts if v["question_id"] == q and v["model_version"] == version and v["try_n"] <= TRIES and v["outcome"]]
+                mended = before and before[-1]["model_version"] != version and counted(tally(before[-TRIES:]), tally(new)) == "gained"
+                out[q] = [*([] if mended else before), *new]
+
+    def of_run(self, run_id: str) -> tuple[Rows, Rows]:
+        """The answers and the searches of a run, read once."""
+        if run_id not in self.read:
+            self.read[run_id] = (self.host.rows("answer", run_id=run_id), self.host.rows("search_result", run_id=run_id))
+        return self.read[run_id]
+
+    def seen(self, version: str) -> dict[str, Rows]:
+        """The scored tries of each working question, up to this model: this run's, after those of recent runs."""
+        out, kept = {q: list(vs) for q, vs in self.past.items()}, self.kept_versions()
+        self.add_tries(out, self.verdicts, kept[:kept.index(version) + 1])
+        return out
+
+    def wrong_now(self, version: str) -> list[str]:
+        """Working questions with something to find the cause of on this model. One that was right on each of the two or more
+        tries that were scored has nothing to show, though it does not count as right on every try."""
         t = self.tallies(version)
         return [q for q in self.working if t[q][2] < MIN_JUDGED or t[q][0] < t[q][2]]
 
+    def not_right(self, version: str) -> list[str]:
+        """The questions to look at, most often wrong first: those of `wrong_now`, and those that were wrong on a try of a recent run
+        or on an earlier model of this one, and that no edit has mended since."""
+        now_, seen = set(self.wrong_now(version)), self.seen(version)
+        often = {q: tally(vs)[1] / max(1, len(vs)) for q, vs in seen.items()}
+        return sorted((q for q in self.working if q in now_ or often[q]), key=lambda q: -often[q])
+
+    def finding(self, qid: str, version: str) -> Row | None:
+        """Why a question is not right: found on this model or, for one with no wrong try on it, earlier in the run."""
+        mine = {f["model_version"]: f for f in self.findings if f["question_id"] == qid}
+        return mine.get(version) or (None if qid in self.wrong_now(version) else next((mine[v] for v in reversed(self.kept_versions()) if v in mine), None))
+
     def undiagnosed(self, version: str) -> list[str]:
-        have = {f["question_id"] for f in self.findings if f["model_version"] == version}
-        return [q for q in self.not_right(version) if q not in have]
+        return [q for q in self.not_right(version) if not self.finding(q, version)]
 
     def to_fix(self, version: str) -> list[str]:
-        wrong = set(self.not_right(version)) - self.for_a_person()
-        return [f["question_id"] for f in self.findings if f["model_version"] == version and f["owner"] == "model"
-                and f["question_id"] in wrong]
+        return [q for q in self.not_right(version) if q not in self.for_a_person() and (self.finding(q, version) or {}).get("owner") == "model"]
+
+    def can_gain(self, version: str) -> set[str]:
+        """Questions wrong on enough tries for three more tries to show that an edit helped them."""
+        return {q for q, t in self.tallies(version).items() if t[1] >= MOVED_BY}
 
     # -- searches
     def searches(self, version: str) -> dict[tuple[str, int], Rows]:
@@ -293,7 +355,7 @@ def step(s: State, served: str | None = None) -> tuple[str, dict[str, Any]]:
     if not s.edits("answer"):
         if s.undiagnosed(base):
             return "diagnose", {"version": base, "questions": s.undiagnosed(base)}
-        if s.edits_left("search") > 0 and s.not_found():
+        if s.edits_left("search") > 0 and set(s.not_found()) & s.can_gain(base):
             return "propose", {"stage": "search", "questions": s.not_found()}
         if s.edits("search", "kept"):
             return "together", {}
@@ -302,13 +364,16 @@ def step(s: State, served: str | None = None) -> tuple[str, dict[str, Any]]:
         return "end", {"why": "every working question is right on every try" if set(s.working) <= s.right(before) else
                        "no working question was judged wrong, and not every try was scored"}
     if s.edits_left("answer") <= 0:
-        return "end", {"why": f"{EDITS} answer edits were tried" if len(s.edits("answer")) >= EDITS else
+        tries = [s.decided[c["candidate_n"]]["result"] for c in s.edits("answer") if c is not s.together()]
+        return "end", {"why": f"the last {NOT_KEPT} answer edits were not kept" if len(tries) >= NOT_KEPT and "kept" not in tries[-NOT_KEPT:] else
                        "the conducting agent has no edit left to try"}
     if s.undiagnosed(before):
         return "diagnose", {"version": before, "questions": s.undiagnosed(before)}
-    if s.to_fix(before):
-        return "propose", {"stage": "answer", "questions": s.to_fix(before)}
-    return "end", {"why": "nothing is left that an edit of the model can fix"}
+    left = s.to_fix(before)
+    if set(left) & s.can_gain(before):
+        return "propose", {"stage": "answer", "questions": left}
+    return "end", {"why": f"{', '.join(left)} went wrong on too few tries for {TRIES} more to show that an edit helps" if left else
+                   "nothing is left that an edit of the model can fix"}
 
 
 # ------------------------------------------------------------------ the steps a script does
@@ -416,7 +481,7 @@ def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
                    f"The other answers are saved. Fix what it names, then run `next` again")
     save(failed)
     return (f"Answered {len(questions)} questions, try {try_n} of {TRIES}" if try_n <= TRIES else
-            f"The edit would be kept, but {len(questions)} question(s) slipped. Asked again, extra try {try_n - TRIES} of {TRIES}") + (f"; {off} did not finish." if off else ".")
+            f"Whether the edit is kept rests on {len(questions)} question(s) that slipped. Asked again, extra try {try_n - TRIES} of {TRIES}") + (f"; {off} did not finish." if off else ".")
 
 
 def time_is_up(n: int, what: str) -> str:
@@ -511,8 +576,8 @@ def doubted(s: State, candidate: Row) -> set[str]:
     return s.doubts(candidate["model_version"])
 
 
-def result_of(s: State, candidate: Row, settled: bool = True) -> dict[str, Any]:
-    """What the rule says of a measured candidate. Not `settled`: before the extra tries of the questions that slipped."""
+def result_of(s: State, candidate: Row, again: dict[str, Tally] | None = None) -> dict[str, Any]:
+    """What the rule says of a measured candidate. With `again`, as if the extra tries of the questions that slipped had gone so."""
     split = {q: x["split"] for q, x in s.questions.items()}
     old, new = candidate["base_model_version"], candidate["model_version"]
     if candidate["stage"] == "search":
@@ -520,7 +585,28 @@ def result_of(s: State, candidate: Row, settled: bool = True) -> dict[str, Any]:
     if s.unusable(new):
         return {"result": "waits", "reason": s.unusable(new), "gained": 0, "lost": 0}
     return decide_answers(split, s.tallies(old), s.tallies(new), listed(candidate["aims"]),
-                          s.doubts(new, extra=settled), s.again(candidate) if settled else None)
+                          s.doubts(new, extra=again is None), s.again(candidate) if again is None else again)
+
+
+def not_seen(s: State, candidate: Row) -> str:
+    """Which questions an edit aims at did not gain while the replies their agents were sent, by search or as a guide, held
+    nothing the edit wrote, on one try or more. Such an edit was not tested there, and `gained 0` alone does not say so."""
+    version, out, where = candidate["model_version"], [], []
+    before, after = s.tallies(candidate["base_model_version"]), s.tallies(version)
+    sent = [r for r in s.host.rows("transcript_step", run_id=s.run["run_id"], model_version=version) if r["kind"] == "tool_result"
+            and (r["tool"] or "").endswith(("__get_context", "__get_skill"))]
+    for q in listed(candidate["aims"]):
+        tries = [a["try_n"] for a in s.answers if (a["model_version"], a["question_id"]) == (version, q) and a["status"] == "ok"]
+        got = {n: list(dict.fromkeys(x for r in s.search_results if (r["model_version"], r["question_id"], r["try_n"], r["sent_by"]) == (version, q, n, "agent")
+                                     for x in json.loads(r["returned"] or "[]"))) for n in tries}
+        saw = [came_back(candidate["diff"], [r["text"] for r in sent if (r["question_id"], r["try_n"]) == (q, n)], got[n]) for n in tries]
+        if not tries or None in saw or all(saw) or counted(before[q], after[q]) == "gained":
+            continue
+        out.append(f"{q} ({sum(saw)} of {len(tries)} tries)")
+        always = [x for x in got[tries[0]] if "." in x and all(x in g for g in got.values())]
+        where.append(f"{q}: {', '.join(always[:8]) or 'no field came back on every try'}")
+    return "" if not out else (f"what the edit wrote did not come back to the agents that answered {', '.join(out)}, so there it was not tested. "
+                               f"Put the rule on a field those agents do get back ({'; '.join(where)})")
 
 
 def decide(s: State, candidate: Row) -> str:
@@ -528,6 +614,8 @@ def decide(s: State, candidate: Row) -> str:
     got, n = result_of(s, candidate), candidate["candidate_n"]
     if s.together() is candidate and got["result"] == "dropped":
         got["reason"] = "the search edits do not help the answers, so they are put back. " + got["reason"]
+    if candidate["stage"] == "answer" and (unseen := not_seen(s, candidate)):
+        got["reason"] += f"; {unseen}"
     save_decision(s, n, got, None, "script")
     said = {"kept": "kept", "dropped": "dropped", "waits": "waits for a person"}[got["result"]]
     text = f"Candidate {n} {said}: gained {got['gained']}, lost {got['lost']}. {got['reason']}"
@@ -628,19 +716,28 @@ def meaning(g: Row) -> str:
     return clip(notes_text(g["scoring_notes"]), 1500)
 
 
+def tries_not_right(s: State, version: str, qid: str) -> list[tuple[Row, Row, Rows]]:
+    """(verdict, answer, its searches) of the tries to find the cause in: this model's, then the latest of those before it. Two at most."""
+    now_ = sorted(s.judged(version)[qid], key=lambda v: v["try_n"])
+    out = []
+    for v in [v for v in [*now_, *(v for v in reversed(s.seen(version)[qid]) if v not in now_)] if v["outcome"] != "right"][:2]:
+        answers, searches = ([r for r in rows if all(r[k] == v[k] for k in ("model_version", "question_id", "try_n"))] for rows in s.of_run(v["run_id"]))
+        out.append((v, next(iter(answers), {}), [r for r in searches if r["sent_by"] == "agent"]))
+    return out
+
+
 def ask_diagnose(s: State, version: str, questions: list[str]) -> str:
     st = s.host.settings
     out = [f"DIAGNOSE. {len(questions)} questions are not right on every try. Find why each one is, then hand in a finding for each.",
            f"The model is in {st['repo']}. Queries go to {st['publisher']}: environment {st['environment']}, package {st['package']}, model {st['model_path']}.", ""]
-    said = {(a["question_id"], a["try_n"]): a for a in s.answers if a["model_version"] == version}
     for q in questions:
-        vs, g = sorted(s.judged(version)[q], key=lambda v: v["try_n"]), s.goldens[q]
-        out += [f"## {q}", s.questions[q]["question_text"], f"right on {sum(v['outcome'] == 'right' for v in vs)} of {len(vs)} tries",
+        vs, g = s.judged(version)[q], s.goldens[q]
+        old = [v for v in s.seen(version)[q] if v not in vs]
+        out += [f"## {q}", s.questions[q]["question_text"], f"right on {sum(v['outcome'] == 'right' for v in vs)} of {len(vs)} tries"
+                + (f", and on {sum(v['outcome'] == 'right' for v in old)} of {len(old)} before, on this model or an earlier one" if old else ""),
                 f"golden: {clip(g['golden_value'], 400)}", f"what it means: {meaning(g)}", f"fields it needs: {g['needs'] or 'none named'}"]
-        for v in [v for v in vs if v["outcome"] != "right"][:2]:
-            a = said.get((q, v["try_n"])) or {}
-            mine = [r for r in s.search_results if (r["model_version"], r["question_id"], r["try_n"], r["sent_by"]) == (version, q, v["try_n"], "agent")]
-            out += [f"- try {v['try_n']}: {v['outcome'] or 'no verdict'}. Judge: {clip(v['reason'], 700)}",
+        for v, a, mine in tries_not_right(s, version, q):
+            out += [f"- try {v['try_n']}{'' if v in vs else ' of an earlier measurement'}: {v['outcome'] or 'no verdict'}. Judge: {clip(v['reason'], 700)}",
                     f"  answer: {clip(a.get('answer_text'), 500)}", f"  last query: {clip(a.get('final_query'), 700)}",
                     f"  search: {search_said(mine, g['needs'])}",
                     f"  it searched for: {clip('; '.join(dict.fromkeys(t for r in mine for t in searched(r))), 600) or 'nothing'}"]
@@ -652,14 +749,16 @@ def ask_diagnose(s: State, version: str, questions: list[str]) -> str:
 
 def ask_propose(s: State, stage: str, questions: list[str]) -> str:
     version = s.run["base_model_version"] if stage == "search" else s.answered_best()
-    found = {f["question_id"]: f for f in s.findings if f["model_version"] == version}
     what = ("make search return the needed fields. No agent answers in this stage: the saved searches are sent again"
             if stage == "search" else "make the answers right. Every question is answered again three times")
-    out = [f"PROPOSE, {stage} stage ({s.edits_left(stage)} edits left). Make one small edit to the model that will {what}.",
+    out = [f"PROPOSE, {stage} stage (it ends after {s.edits_left(stage)} more edits in a row that are not kept). Make one small edit to the model that will {what}.",
            f"The model is in {s.host.settings['repo']}. Write in what a thing means. Never write in an answer.", "", "What is wrong:"]
     for q in questions:
-        f = found.get(q) or {}
-        out += [f"- {q}: {s.questions[q]['question_text']}", f"  finding: {f.get('cause')}. {f.get('evidence')}",
+        f = s.finding(q, version) or {}
+        now_ = s.tallies(version)[q]
+        out += [f"- {q}: {s.questions[q]['question_text']}", f"  right on {now_[0]} of {now_[2]} tries now" + (
+                    "" if q in s.can_gain(version) else ": too few wrong ones to show a gain. Mend it in an edit that also aims at one with more"),
+                f"  finding: {f.get('cause')}. {f.get('evidence')}",
                 f"  what it means: {meaning(s.goldens[q])}"]
         if stage == "search":
             tries = [rows for (x, _), rows in s.searches(s.best()).items() if x == q]
@@ -673,6 +772,13 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
     if stage == "answer" and s.edits("search", "dropped"):
         out += ["An edit the search stage dropped may be handed in once more here, as it was: a better description can change an answer "
                 "without changing a search. Save it and submit it, without a `next` between: `next` puts it back."]
+    if stage == "search":
+        out += ["", "This stage sees only the fields the goldens name. A new field cannot show a gain here: keep it for the answer stage."]
+    out += ["", "What kind of edit. A description is enough when the model has a field that gives the answer, and the agents did not find it or read it "
+            "wrongly. It is not enough when no field holds the rule, so that each agent has to write the filter, the ratio or the grain by itself "
+            "from a sentence, or when agents that were sent the sentence still answered wrongly. Then add a new field or measure that "
+            "holds the rule, documented, under a name close to the words of the question, on the source the agents use. Do not change what a field gives "
+            "that others may use when a new one will do. Mend it only when its own definition is wrong."]
     return "\n".join(out + ["", "Save the edit, then submit a file holding",
                             json.dumps({"edit": {"title": "one line: what changed", "aims": questions[:2]}}),
                             "aims are the questions above it is meant to fix. If a fix needs a business meaning that neither the model "
@@ -742,13 +848,20 @@ def save_candidate(s: State, stage: str, title: str, diff: str | None, aims: lis
 
 def take_findings(s: State, version: str, questions: list[str], findings: Any) -> str:
     rows, bad = [], []
+
+    def lacked(q: str) -> str:
+        """A needed field that did not come back on a try to find the cause in. No agent can pick what it was not sent."""
+        return next((last_search(mine)["missing"] for _, _, mine in tries_not_right(s, version, q)
+                     if s.needs(q) and mine and all(r["returned"] is not None for r in mine) and last_search(mine)["missing"]), "")
     for f in findings if isinstance(findings, list) else [None]:
         f = f if isinstance(f, dict) else {}
         q = f.get("question_id")
         why = ("it is not one of the questions asked for" if q not in questions else
                f"cause {f.get('cause')!r} is not one of {', '.join(CAUSES)}" if f.get("cause") not in CAUSES else
                f"owner {f.get('owner')!r} is not one of {', '.join(FIX_OWNERS)}" if f.get("owner") not in FIX_OWNERS else
-               "it has no evidence" if not str(f.get("evidence") or "").strip() else "")
+               "it has no evidence" if not str(f.get("evidence") or "").strip() else
+               f"search did not return {lacked(q)}, so it is not the agent's to fix, and WRONG-PICK is not the cause. Say why the field did not come back"
+               if (f["owner"] == "agent" or f["cause"] == "WRONG-PICK") and lacked(q) else "")
         if why:
             bad.append(f"{q}: {why}")
         rows.append({"run_id": s.run["run_id"], "model_version": version, "question_id": q, "cause": f.get("cause"),
@@ -765,6 +878,8 @@ def take_edit(s: State, stage: str, questions: list[str], edit: Any) -> str:
     title, aims = str(edit.get("title") or "").strip(), list(edit.get("aims") or [])
     if not title or not set(aims) & set(questions) or set(aims) - set(s.working):
         raise Stop("an edit needs a title, and aims that name one or more of the questions `next` listed")
+    if not set(aims) & s.can_gain(s.run["base_model_version"] if stage == "search" else s.answered_best()):
+        raise Stop(f"none of the aims was wrong on {MOVED_BY} tries or more, so {TRIES} more could not show that the edit helps. Aim at one that was as well")
     changed = s.host.changed([c["diff"] for c in s.in_model()])
     if not changed:
         raise Stop(f"the model in {s.host.settings['repo']} has not changed since the last kept edit. Make the edit, save it, then submit. "
