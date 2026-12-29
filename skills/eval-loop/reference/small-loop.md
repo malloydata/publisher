@@ -67,8 +67,8 @@ answer without changing a search. Save it again and submit it, with no `next` in
 
 An answer edit is kept when all of these hold. A question gains or loses when two or more of its three tries change.
 
-- Half or more of the questions it aims at gained. One that was wrong on fewer than two tries before cannot gain, so
-  it is not counted here, and an edit cannot aim at such questions alone. So aim at what the edit is meant to fix, and at nothing else.
+- Half or more of the questions it aims at gained. One that was wrong on only one try cannot gain in three, so
+  it is not counted beside one that can. So aim at what the edit is meant to fix, and at nothing else.
 - More questions gained than lost, and right tries rose by two or more in all.
 - No held-out question was lost.
 
@@ -78,6 +78,12 @@ bad luck, `next` asks each question that slipped three more times, one try a cal
 held-out one drops the edit and a working one counts as lost. A held-out question slips when it has fewer right tries
 than its best on any model this run has kept. The extra tries settle that edit only: a model's score is its first three
 tries. You are told that a held-out question got worse, never which. Do not go looking for it: make a narrower edit.
+
+A question that is only sometimes wrong is a failure too. Aim an edit at it alone, or with others like it. Three tries
+cannot show that it is mended, so it gets nine on the model before, counting those of recent runs on that same model, and nine
+with the edit. The edit gains it when all nine are right and three or more of the nine before were wrong. Then right
+tries in all need only not fall. When it was wrong less often than that before and is never wrong now, a person decides.
+An edit whose agents were sent nothing it wrote gains nothing this way.
 
 The reason of a decision may say that what the edit wrote **did not come back** to the agents of a question it aims at.
 Then the edit was not tested there, and writing it better in the same place will not help. Put the rule on a field those

@@ -542,7 +542,7 @@ source: tries is answer extend {
     #(doc) Whether the try ran on the model the run started from (base) or on a proposed change (change).
     side is pick 'base' when model_version = in_run.base_model_version else 'change'
 
-    #(doc) Whether this is an extra try (try_n 4 to 6): the question had slipped with an edit that would have been kept, and was asked again to see whether that was bad luck. The measures of right, wrong, scored and found tries leave these out; try_count, unscored_tries and the costs count them.
+    #(doc) Whether this is an extra try (try_n 4 to 9): the question had slipped with an edit, and was asked again to see whether that was bad luck, or it is only sometimes wrong, and was asked more often to see whether an edit mended it. The measures of right, wrong, scored and found tries leave these out; try_count, unscored_tries and the costs count them.
     is_extra is try_n > 3
 
     #(doc) The judge's verdict: right, wrong or not_sure. Empty when the try was not judged or does not count.

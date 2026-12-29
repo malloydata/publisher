@@ -17,6 +17,8 @@ TRIES = 3            # tries of each question on each model: these, and no other
 MIN_JUDGED = 2        # with fewer judged tries on a side a question is not compared
 MOVED_BY = 2         # a question moved when this many more, or fewer, of its tries are right. One try is noise.
 UNSCORED_SHARE = 0.05   # with more questions than this without one verdict, a measurement is not one
+PROOF = 9            # tries of a question that is only sometimes wrong, on the model before and on the edit, that settle whether it is mended
+SOMETIMES = 3        # it is mended when it was wrong on this many or more of those before, and is right on all of those with the edit
 RUN = 6              # words in a row that tell an edited description from any other text
 FIX_OWNERS = ("model", "set", "agent", "engine")
 CAUSES = {
@@ -261,16 +263,26 @@ def counted(before: Tally, after: Tally) -> str:
 SAID = {"kept": "would be kept", "dropped": "would be dropped", "waits": "could not be decided"}
 
 
+def settled(before: Tally, after: Tally) -> str:
+    """Whether an edit mended a question that is only sometimes wrong: `gained`, `unsure` when it was never wrong with the edit
+    but was wrong too seldom before for that to say much, or no word when it did not mend it."""
+    if after[1] or not before[1]:
+        return ""
+    return "gained" if after[0] >= PROOF and before[1] >= SOMETIMES else "unsure"
+
+
 def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str, Tally], aims: list[str],
-                   doubted: Iterable[str] = (), again: dict[str, Tally] | None = None) -> dict[str, Any]:
+                   doubted: Iterable[str] = (), again: dict[str, Tally] | None = None, mended: dict[str, str] | None = None) -> dict[str, Any]:
     """Kept, dropped, or waits for a person. Kept when half or more of the questions it aims at gained, more
     working questions gained than lost, the working questions' right tries rose by MOVED_BY or more in all, and no held-out question was
     lost. `again` holds the extra tries of questions that slipped: one wrong try and the question is lost, all right and
-    the slip was bad luck, which counts for nothing. An aim that was wrong on fewer than MOVED_BY tries cannot gain, so it is not counted among the aims. When goldens are doubted it is worked out twice, with every question and without the doubted ones: the
+    the slip was bad luck, which counts for nothing. An aim that was wrong on fewer than MOVED_BY tries cannot gain so. An edit with other aims
+    is decided by those. With no other, `mended` says what PROOF tries on each side showed (`settled`): `gained` counts as a gain, and then right tries in all need only
+    not fall; when `unsure` ones are what is missing, a person decides. When goldens are doubted it is worked out twice, with every question and without the doubted ones: the
     same result stands, a different one waits."""
     both = [q for q in split if comparable(base.get(q, NONE), cand.get(q, NONE))]
     gone = [q for q in split if q not in both and base.get(q, NONE)[0] == TRIES]
-    again = again or {}
+    again, mended = again or {}, mended or {}
     # One that slipped has a say with too few verdicts to be compared too: its extra tries settled it.
     known = [q for q in split if q in both or q in again]
 
@@ -278,7 +290,7 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
         extra = {q: again[q] for q in asked if q in again}
         worse = [q for q, t in extra.items() if t[1]]
         luck = [q for q, t in extra.items() if t[0] == TRIES]
-        way = {q: "lost" if q in worse else counted(base[q], cand[q]) if q in both else "" for q in asked}
+        way = {q: "lost" if q in worse else mended.get(q) if mended.get(q) == "gained" else counted(base[q], cand[q]) if q in both else "" for q in asked}
         mine = [q for q in asked if split[q] == "working"]
         up, down = ([q for q in mine if way[q] == w] for w in ("gained", "lost"))
         broke = [q for q in asked if split[q] != "working" and way[q] == "lost"]
@@ -295,14 +307,19 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
             return {**out, "result": "dropped", "reason": (
                 f"{len(broke)} held-out question(s) broke (gained and lost count working questions only)" if not set(broke) <= set(worse) else
                 f"a held-out question got worse: {len(broke)} had fewer right tries than before, and was wrong again when asked {TRIES} more times")}
-        # One wrong on fewer tries than a gain takes cannot show one, so it says nothing for or against the edit.
         aimed = set(aims) & set(asked) & set(both)
         aimed = {q for q in aimed if base[q][1] >= MOVED_BY} or aimed
         if not aimed:
             return {**out, "result": "waits", "reason": "no question it aimed at could be compared: too few tries were judged"}
-        if len(up) <= len(down) or more < MOVED_BY:
+        won = [q for q in up if q in mended]
+        if won:
+            out["reason"] += f"; {', '.join(won)} was right on all of {PROOF} tries, and wrong on {SOMETIMES} or more of {PROOF} before"
+        hit, unsure = aimed & set(up), [q for q in mine if mended.get(q) == "unsure"]
+        if unsure and more >= 0 and len(up) + len(unsure) > len(down) and 2 * len(hit) < len(aimed) <= 2 * (len(hit) + len(unsure)):
+            return {**out, "result": "waits", "reason": f"{out['reason']}; {', '.join(unsure)} was not wrong on any try with the edit, but was wrong too seldom "
+                                                        "before for that to show it is mended, so a person decides"}
+        if len(up) <= len(down) or more < (0 if won else MOVED_BY):
             return {**out, "result": "dropped"}
-        hit = aimed & set(up)
         if 2 * len(hit) < len(aimed):
             return {**out, "result": "dropped", "reason": f"{out['reason']}; only {len(hit)} of the {len(aimed)} it aimed at gained, so chance is as likely a cause"}
         if gone:
