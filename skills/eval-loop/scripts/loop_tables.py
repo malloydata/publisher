@@ -22,9 +22,11 @@ KEY = re.compile(r'on measure "([^"]+)" of source "([^"]+)" is not built.*? whos
 JOINED = re.compile(r'\bAS\s+[`"]?(\w+)[`"]?\s+ON\s+([^\n]+)', re.I)       # each join of a build's SQL: its alias, and its condition
 NEVER = re.compile(r'on measure "([^"]+)" of source "([^"]+)": [^\n]*\[rollup-not-mergeable\]')
 
-TABLE_LINE = re.compile(r"#\((?:materialize|rollup)\)")
+TABLE_LINE = re.compile(r"#\((?:materialize|rollup|extract)\)")
 ROLLUP = re.compile(r"#\(rollup\)\s+grain\s*=\s*\[([^\]]*)\](?:\s+name=\"([^\"]*)\")?")
 DATASET = re.compile(r"[\w-]+(\.[\w-]+)?")
+CONNECTION = re.compile(r"[A-Za-z_]\w*")      # the managed connection an extract is kept in
+FRESH = re.compile(r"[1-9]\d*[smhdw]")        # how old a copy there may get, as `freshness.window` takes it
 # What a server says of a table whose warehouse needs a dataset, when its line names none, or one it cannot use.
 NO_DATASET = re.compile(r"places its table in|needs_qualified_name|where a table needs a dataset|dataset-qualified name")
 ACCESS = r"(?:(?:public|internal|private)\s+)?"
@@ -54,15 +56,16 @@ def measure_blocks(code: str, at: int, end: int) -> list[tuple[int, int]]:
 def note_at(text: str, table: Row, measure: str = "") -> int | None:
     """Where in one file the table's annotation goes: before the measure, the source, the view or the query. None when
     this file does not declare it. A measure a source has from the source it extends is not declared there."""
-    code, name = in_place(text), table["view"] if table["kind"] == "answer" else table["source"]
-    if table["kind"] == "materialized" or table.get("form") == "query":
-        hit = re.search(rf"\b{'source' if table['kind'] == 'materialized' else 'query'}:\s*{re.escape(name)}\s+is\b", code)
+    form = table.get("form") if table["kind"] in ("answer", "extract") else None      # an extract is on a view, a query or a source
+    code, name = in_place(text), table["view"] if form in ("view", "query") else table["source"]
+    if table["kind"] == "materialized" or form in ("query", "source"):
+        hit = re.search(rf"\b{'query' if form == 'query' else 'source'}:\s*{re.escape(name)}\s+is\b", code)
         return hit.start() if hit else None
     heads = [*simulate.SOURCE_HEAD.finditer(code)]
     for head, after in zip(heads, [h.start() for h in heads[1:]] + [len(code)]):
         if head.group(1) != table["source"]:
             continue
-        if table["kind"] == "answer":
+        if form == "view":
             hit = re.compile(rf"\bview:\s*{re.escape(name)}\s+is\b").search(code, head.end(), after)
             return hit.start() if hit else None
         for start, stop in measure_blocks(code, head.end(), after):
@@ -73,9 +76,10 @@ def note_at(text: str, table: Row, measure: str = "") -> int | None:
 
 
 def stored_as(dataset: str, environment: str, package: str, table: Row) -> str:
-    """The `name=` of a table kept in this dataset: readable, and made unique by a hash, since a dataset may be shared by packages
+    """The `name=` of a table kept in this dataset, or the `into=` of an extract kept in this managed connection: readable, and
+    made unique by a hash, since either may be shared by packages
     and environments. A rollup's name may hold no `__`, and no name may end as the server's own do."""
-    what = [table["source"], "by", *table["grain"]] if table["kind"] == "rollup" else [table["source"]] if table["kind"] == "materialized" \
+    what = [table["source"], "by", *table["grain"]] if table["kind"] == "rollup" else [table["source"]] if table["kind"] == "materialized" or table["form"] == "source" \
         else [table["source"], table["view"]] if table["form"] == "view" else [table["view"]]
     own = hashlib.sha256("\0".join([environment, package, table["kind"], *what]).encode()).hexdigest()[:6]
     said = re.sub(r"[\W_]+", "_", "_".join([package, *what]), flags=re.A).strip("_").lower()[:48].rstrip("_")
@@ -83,7 +87,9 @@ def stored_as(dataset: str, environment: str, package: str, table: Row) -> str:
 
 
 def line_of(table: Row) -> str:
-    """The one line that asks for this table."""
+    """The one line that asks for this table. An extract's says where it is kept and how old it may get, and nothing else."""
+    if table["kind"] == "extract":
+        return f'#(extract) into="{table["stored_as"]}" freshness.window="{table["fresh_for"]}"'
     name = f' name="{table["stored_as"]}"' if table.get("stored_as") else ""
     return ("#(rollup) grain=[" + ", ".join(f'"{g}"' for g in table["grain"]) + "]" if table["kind"] == "rollup" else "#(materialize)") + name
 
@@ -260,7 +266,12 @@ def plan(at: Row, repo: pathlib.Path, tables: Rows = ()) -> tuple[Rows, list[str
 
 
 def is_table(built: Row, want: Row) -> bool:
-    """Whether a table the server would build is the wanted one: its source, kind, grain and measures."""
+    """Whether a table the server would build is the wanted one: its source, kind, grain and measures. For an extract:
+    what its line is on, and where it is kept."""
+    if want["kind"] == "extract":
+        on = ("source", "view") if want["form"] == "view" else ("view",) if want["form"] == "query" else ("source",)
+        return ((built.get("kind"), built.get("verdict"), built.get("form"), built.get("target")) == ("extract", "planned", want["form"], want["stored_as"])
+                and all(built.get(k) == want[k] for k in on))
     if want["kind"] == "answer" and want.get("form") == "query":       # a named query belongs to no source
         return built.get("verdict") not in ("refused", "load_fails") and (built.get("form"), built.get("view")) == ("query", want["view"])
     return (built.get("verdict") not in ("refused", "load_fails") and (built["kind"], built["source"]) == (want["kind"], want["source"])
@@ -274,7 +285,7 @@ def is_about(name: str, table: Row) -> bool:
     stored view, a stored query or a rollup. A rollup's name holds its grain, in order and cut at 40 characters, then a
     digest of where it is stored."""
     source, view = table["source"], table.get("view")
-    if name in ("(package)", source):
+    if name in ("(package)", source) or table["kind"] == "extract" and name in (view, f"{source}.{view}"):
         return True
     if table["kind"] == "rollup":
         grain = re.sub(r"[^A-Za-z0-9_]", "_", "_".join(sorted(table.get("grain") or [])))[:40]
@@ -337,7 +348,8 @@ def answers(table: Row, shape: Row, unique: Any = lambda join, on: False) -> str
 def would_build(at: Row, repo: pathlib.Path, tables: Rows) -> tuple[Rows, str, dict[int, str]]:
     """For each table, the table the server would build for it, or None; what could not be checked; and by its place, why a
     table is None. The rollups are asked about together, and one that is missing then again alone. Any other table is asked
-    about alone, since it changes what is built over it."""
+    about alone, since it changes what is built over it. An extract that this server has no managed database for is given back as
+    it is, with NO_PLACE as what could not be checked."""
     rollups = [t for t in tables if t["kind"] == "rollup"]
     together, warned_together, said = plan(at, repo, rollups) if rollups else ([], [], "")
     if any(t["source"] == "(package)" for t in together):       # one of them fails the whole package
@@ -346,8 +358,13 @@ def would_build(at: Row, repo: pathlib.Path, tables: Rows) -> tuple[Rows, str, d
     for n, t in enumerate(tables):
         found = next((b for b in together if is_table(b, t)), None) if t["kind"] == "rollup" else None
         if found is None:       # asked about alone: beside others the server may refuse what it builds by itself
-            got, warned, _ = plan(at, repo, [t])
+            got, warned, unchecked = plan(at, repo, [t])
             found = next((b for b in got if is_table(b, t)), None)
+            no = any(is_about(b["source"], t) and b.get("verdict") in ("refused", "load_fails") for b in got)
+            if found is None and not no and t["kind"] == "extract" and unchecked == NO_PLACE:     # this server keeps no extract, so it cannot say. The table stays, unchecked
+                out.append(t)
+                said = said or unchecked
+                continue
         else:
             warned = warned_together
         # The plan keeps a table whose dataset is missing, or is in another place, and only warns. Its build would fail.

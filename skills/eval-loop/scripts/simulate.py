@@ -1669,7 +1669,7 @@ def fast_elsewhere(r: dict[str, Any], tables: list[dict[str, Any]], obj: dict[st
 
 def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                    obj: dict[str, Any], every: bool = False,
-                   ad_hoc: bool = False) -> list[dict[str, Any]]:
+                   ad_hoc: bool = False, extract: bool = False) -> list[dict[str, Any]]:
     """An exact stored result for each slow live query (over `slow_query_ms`)
     that no candidate rollup or fast copy serves (fast_elsewhere), proposed
     by default (`[performance] stored_results = false` or `--no-answers`
@@ -1690,7 +1690,12 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     never builds those (persisted_view_compile.ts). Each one left out, and
     why, is in `obj["result_skips"]`. Scored like any table: read time from
     its rows (the replay's row count of the answer), build time the query's
-    own live time."""
+    own live time.
+
+    `extract` asks for the same results kept in managed storage, by
+    `#(extract)` on the view or the named query (managed_tables). A result of
+    one row is kept there like any other. An ad hoc query never is: the line
+    goes on something the model already names."""
     if obj.get("stored_results") is False:
         return []
     slow = obj.get("slow_query_ms") or SLOW_QUERY_MS
@@ -1723,7 +1728,10 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         else:
             form, key = "answer", f"answer:{r['qid']}"
         why = None
-        if form == "answer" and not (every or ad_hoc):
+        if form == "answer" and extract:
+            why = ("an ad hoc query: one line keeps the result of a view or a named query, and this calls neither. "
+                   "A named query for it is a change to the model, for a person")
+        elif form == "answer" and not (every or ad_hoc):
             # The answer form serves only `run: <new query>`, and the workload
             # sends the query as written, so a confirm replay can never see
             # the table: the forecast would promise what no replay confirms.
@@ -1734,12 +1742,14 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             why = f"the model already stores {key.split(':', 1)[1]}"
         elif (d["nests"] if d else bool(NESTS.search(code))):
             why = "its result nests (nested_result)"
-        elif d["one_row"] if d else groups_by_nothing(code):
+        elif not extract and (d["one_row"] if d else groups_by_nothing(code)):
             why = ONE_ROW_WHY
         elif r.get("givens") or (d["reads_given"] if d else bool(READS_GIVEN.search(code))):
             why = "it reads a given (reads_given)"
         elif src in gated:
             why = f"{src} has {gated[src]} (a stored result is never built over a gated source)"
+        elif extract and src in extracted_sources(obj):
+            why = f"{src} is already kept in managed storage, so this would be a copy made from that copy: a change for a person to weigh"
         elif r.get("n_rows") is None and form == "answer" and every:
             why = "the replay did not count its rows"
         if why:
@@ -1750,16 +1760,17 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             t["answers"].append(r["qid"])
             t["build_ms"] = max(t["build_ms"], r["median_ms"])
             continue
+        line = "#(extract)" if extract else "#(materialize)"
         if form == "view":
             name = f"stored view {view.group(1)}.{view.group(2)}"
-            note = (f"#(materialize) on the line above `view: {view.group(2)} is` in {d['file']}:{d['line']} "
+            note = (f"{line} on the line above `view: {view.group(2)} is` in {d['file']}:{d['line']} "
                     f"(source {view.group(1)}); it serves `run: {view.group(1)} -> {view.group(2)}` as written")
-            annotation = "#(materialize)"
+            annotation = line
         elif form == "query":
             name = f"stored query {query.group(1)}"
-            note = (f"#(materialize) on the line above `query: {query.group(1)} is` in "
+            note = (f"{line} on the line above `query: {query.group(1)} is` in "
                     f"{d['file']}:{d['line']}; it serves `run: {query.group(1)}` as written")
-            annotation = "#(materialize)"
+            annotation = line
         else:
             ident = query_ident(r["qid"])
             body = re.sub(r"^\s*run\s*:\s*", "", text.strip())
@@ -1780,10 +1791,54 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                     "tier": "annotation" if form in ("view", "query") else "model change",
                     "view": (view.group(2) if form == "view" else query.group(1) if form == "query" else ident),
                     "model_change": form not in ("view", "query"), "stored_result": True,
-                    "annotation": annotation, "change": note,
+                    "annotation": annotation, "change": note, **({"location": LAKE} if extract else {}),
                     **({"file": d["file"], "line": d["line"]} if d else {})}
     obj["result_skips"] = skips
     return list(out.values())
+
+
+def managed_tables(rows: list[dict[str, Any]], obj: dict[str, Any]) -> list[dict[str, Any]]:
+    """The tables one `#(extract)` line would keep in managed storage, for the queries answered live: the result of each
+    view and each named query a query calls as written (stored_results), and a copy of each source that is written as a
+    query (extracts.propose). Nothing else takes the line without a change to the model, so everything else is in
+    `obj["result_skips"]` with its reason:
+
+    - a source written on a table fails the whole load under the line (`extract-not-query`);
+    - a source that joins another, or that another joins, is read on two connections once it is copied, which fails the
+      whole load too. Copying every one of them is several lines, and is left to a person;
+    - a rollup has no form in managed storage.
+
+    Read from the model's text, so the server's own check of the draft is the last word. A copy is never answered live:
+    score() counts the queries that would fail under each (`queries_failing`), and an option with any is not feasible."""
+    asked = {**obj, "stored_results": True}
+    results = stored_results(rows, [], asked, every=True, extract=True)
+    skips = list(asked.get("result_skips") or [])
+    live = [r for r in rows if rules.kind(r) == rules.LIVE and r.get("shape") and r.get("median_ms") is not None]
+    model, joins, parent = obj.get("extract_model") or {}, obj.get("joins") or {}, obj.get("extends") or {}
+
+    def above(name: str | None) -> set[str]:
+        seen: set[str] = set()
+        while name and name not in seen:
+            seen.add(name)
+            name = parent.get(name)
+        return seen
+    left: list[str] = []
+    copies = []
+    for t in extracts.propose(live, model, extracted_sources(obj), left):
+        src = t["source"]
+        family = {s for s in {*joins, *parent, src} if src in above(s)}        # the source, and each one that extends it
+        joined = sorted({j for s in family for j in joins.get(s, set())} | {s for s, js in joins.items() if js & family and s not in family})
+        if not t.get("query_shaped"):
+            skips.append(f"a copy of {src}: {src} is written on a table, and the line is taken only by a source written as a query "
+                         f"(extract-not-query). Rewriting it is a change to the model, for a person")
+        elif joined or t.get("requires"):
+            skips.append(f"a copy of {src}: it is joined with {', '.join(joined) or ', '.join(t['requires'])}, which would stay in "
+                         f"the warehouse, and a join across the two fails the whole load. Copying each of them is a change for a person")
+        else:
+            copies.append({**t, "form": "source", "location": LAKE, "tier": "annotation", "model_change": False,
+                           "annotation": "#(extract)", "change": f"#(extract) on the line above `source: {src} is`"})
+    obj["result_skips"] = skips + left
+    return results + copies
 
 
 def local_server(base: str) -> bool:
@@ -1910,6 +1965,9 @@ def planned_tables(d: dict[str, Any], location: pathlib.Path) -> tuple[list[dict
             # Planned: a host builds it. It is never live, and nothing here
             # builds it, so no serve verdict applies.
             t.update(kind=extracts.KIND, source=ex.get("sourceName") or ex.get("queryName") or s.get("name"),
+                     # What its line is on: a view of a source, a named query, or a source written as a query.
+                     form="view" if ex.get("viewName") else "query" if ex.get("queryName") else "source",
+                     view=ex.get("viewName") or ex.get("queryName"),
                      grain=[], measures=[], target=ex.get("target"), verdict="planned",
                      verdict_message=f"planned into {ex.get('target')}: built on a host, never here")
         elif pre:
@@ -4932,10 +4990,13 @@ def read_model(obj: dict[str, Any], repo: pathlib.Path | None, text: pathlib.Pat
 
 def predict(rows: list[dict[str, Any]], repo: pathlib.Path, target_model: str, publisher: str, environment: str, package: str,
             version: str | None = None, sign_in: str = "", refused: Any = None, table_read_ms: float | None = None,
-            send: Any = None, file_of: Any = None) -> dict[str, Any]:
-    """What `simulate --from ... --count-rows` works out for tables in the source's own warehouse, for a caller that
-    holds the timed rows and wants no file written: `options`, `predictions` and `result_skips`. Lookups, shared keys
-    and extracts are left out. `refused` asks a server which measures of these tables it will not store at their grain
+            send: Any = None, file_of: Any = None, store: str = "warehouse") -> dict[str, Any]:
+    """What `simulate --from ... --count-rows` works out for tables in one place, for a caller that
+    holds the timed rows and wants no file written: `options`, `predictions` and `result_skips`. `store` is the place:
+    "warehouse" for tables in the source's own warehouse (rollups, stored copies and stored results; lookups, shared keys
+    and extracts are left out), or "managed" for the tables one `#(extract)` line keeps in managed storage
+    (managed_tables), where `table_read_ms` is how long a small table there takes to read.
+    `refused` asks a server which measures of these tables it will not store at their grain
     ((source, measure) -> the fields the grain needs, or None): the tables are then proposed again with what it said.
     `table_read_ms` is how long a small table takes to read here, when the built-in 40 is not it. `send` sends each count in place of
     measure_replay.timed_query. `file_of` gives the model file to count a source through ((source, the file it would go to) -> a file, or
@@ -4947,6 +5008,13 @@ def predict(rows: list[dict[str, Any]], repo: pathlib.Path, target_model: str, p
     rows, obj = timed_rows(rows)[0], objective(cfg)
     obj.update(probe_gaps={}, propose_extracts=False)
     read_model(obj, repo, repo, target_model)
+    if store == "managed":
+        obj["refused_measures"] = {}
+        classify_rows(rows, repo, obj)
+        tables = managed_tables(rows, obj)
+        count_rows(cfg, rows, [t for t in tables if t["kind"] == extracts.KIND], None, obj)
+        opts, preds = options(rows, tables, obj, False)
+        return {"options": opts, "predictions": preds, "result_skips": obj.get("result_skips") or []}
     known: dict[tuple[str, str], set[str] | None] = {}
     for _ in range(4):      # a wider grain can bring in a measure that was not asked about
         obj["refused_measures"] = known

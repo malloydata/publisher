@@ -267,7 +267,7 @@ class Host:
         self.folder, self.repo, self.schema, self.tables = folder, folder, loop.schema(), {}
         self.edits: list[tuple[str, str, str]] = []
         self.settings = {"target": "sales", "publisher": "http://here", "environment": "draft", "package": "sales", "model_path": "m.malloy",
-                         "repo": str(folder), "speed": {"publisher": LIVE[0], "environment": LIVE[1], "queries": "q.jsonl"}}
+                         "repo": str(folder), "speed": {"publisher": LIVE[0], "environment": LIVE[1], "queries": "q.jsonl", "store": "warehouse"}}
         (folder / "q.jsonl").write_text('{"query": "run: s -> a", "count": 9}\n{"query": "run: s -> b"}\n')
 
     def changed(self, kept):
@@ -315,7 +315,8 @@ class Steps(unittest.TestCase):
             said = test.answer.get(version) or test.answer.get(malloy.split(" +")[0]) or {}
             return {**got, **(said.pop(0) if isinstance(said, list) else said)}
 
-        def predict(rows, repo, target, publisher, environment, package, version, sign_in, refused, table_read_ms, send=None, file_of=None):
+        def predict(rows, repo, target, publisher, environment, package, version, sign_in, refused, table_read_ms, send=None, file_of=None, store="warehouse"):
+            test.store = store
             test.asked.add((publisher, environment, package))
             return {"options": test.options, "result_skips": [], "predictions": [
                 {"option": o["option"], "qid": r["qid"], "covered": True, "cannot_tell": None, "predicted_ms": 60, "bytes": 1, "why_not": None}
@@ -477,7 +478,7 @@ class Steps(unittest.TestCase):
         wrong = 'its name= places its table in dataset "d", which connection "w" does not hold.'
         for local, kind, dataset in ((True, "improve_latency", None), (True, "measure_latency", None), (False, "improve_latency", None), (True, "improve_latency", "d")):
             self.setUp()
-            self.host.settings["speed"]["dataset"] = dataset
+            self.host.settings["speed"]["store_in"] = dataset
             self.offer()
             self.host.settings["publisher"], self.bytes = "http://localhost:1" if local else "http://draft.example.com", 5
             loop_speed.cmd_next(self.host, kind)
@@ -494,18 +495,18 @@ class Steps(unittest.TestCase):
 
     def test_what_a_person_has_to_do_is_in_the_part_of_the_reason_a_page_shows(self):
         tables = [f"a rollup of s by g{n}, holding n: " + "q0123456789 (900 ms now, 60 ms predicted), " * 5 for n in range(3)]
-        for dataset, where in ((None, None), ("my-project.analytics", None), ("my-project.analytics", "in the settings of the package. " * 9)):
+        for dataset, where in ((None, "under [speed] in loop.toml"), ("my-project.analytics", "in the settings of the package " * 4)):
             said = loop_speed.no_place_said(tables, dataset, "the server's long reason " * 40, "How it was predicted.", 2, where)
             self.assertIn(" How it was predicted. 2 others would not be clearly faster. The tables: a rollup of s by g0", said)
             self.assertTrue(said.startswith("3 tables would help, and none can be picked. Not checked by the server: "))
             self.assertLess(said.index("Then start a new run.") + len("Then start a new run."), 400)
             self.assertLess(said.index("Then start a new run."), said.index("a rollup of s by g0"))
 
-    def test_a_host_says_where_the_dataset_is_set_and_a_table_with_no_gain_is_counted(self):
+    def test_a_host_says_where_the_place_is_set_and_a_table_with_no_gain_is_counted(self):
         self.offer()
         self.bytes = 5
         self.host.settings.update(publisher="http://draft.example.com")
-        self.host.settings["speed"]["dataset_is_set"] = "under `store_in` in the settings."
+        self.host.settings["speed"]["store_is_set"] = "in the settings of the package."
         self.answer = {"run: s -> b": {"executionTimeMs": 62}}
         self.next(2)
         slow, quick = [{**self.options[0], "option": o} for o in ("slow", "quick")]
@@ -519,7 +520,7 @@ class Steps(unittest.TestCase):
         with mock.patch.object(simulate, "predict", predict):
             self.next()
         said = self.run_row()["stop_reason"]
-        self.assertIn("may write to, under `store_in` in the settings. Then start a new run. A small stored table is assumed to answer as fast as "
+        self.assertIn("may write to, as `store_in` in the settings of the package. Then start a new run. A small stored table is assumed to answer as fast as "
                       "the fastest query of this run (62 ms). 1 other would not be clearly faster. The tables: a rollup of s by g, holding n: ", said)
         self.assertTrue(said.startswith("1 table would help, and none can be picked. "))
 
@@ -548,7 +549,7 @@ class Steps(unittest.TestCase):
         self.assertEqual([t["rows"] for t in tables], [7, None])
 
     def test_a_named_dataset_is_on_the_line_the_agent_writes(self):
-        self.host.settings["speed"]["dataset"] = "my-project.scratch"
+        self.host.settings["speed"]["store_in"] = "my-project.scratch"
         self.bytes = 5
         self.offer()
         self.assertRegex(self.next(3), r"kept as my-project\.scratch\.sales_s_by_g_[0-9a-f]{6}\n")
@@ -559,10 +560,71 @@ class Steps(unittest.TestCase):
         beside = loop_speed.loop_tables.beside_table
         self.assertEqual(beside({"m": was}, {"m": now}, spec), [])
         self.assertIn("the picked table's line is", beside({"m": was}, {"m": re.sub(' name="[^"]*"', "", now)}, spec)[0])
-        self.host.settings["speed"]["dataset"] = 'x" y'
+        self.host.settings["speed"]["store_in"] = 'x" y'
         self.host.tables.clear()
-        with self.assertRaisesRegex(loop.Stop, "It names one dataset"):
+        with self.assertRaisesRegex(loop.Stop, "it names one dataset"):
             self.next(3)
+
+    def test_no_run_starts_until_a_person_has_chosen_where_tables_are_kept(self):
+        """The two places are equals: the reason names both, and what differs, and neither as the one to take."""
+        for speed, said in (({}, "A person has to choose"), ({"store": "either"}, "one of two words"),
+                            ({"store": "managed", "store_in": "lake"}, "fresh_for"), ({"store": "managed", "fresh_for": "7d"}, "store_in")):
+            self.setUp()
+            self.host.settings["speed"] = {**{k: v for k, v in self.host.settings["speed"].items() if k != "store"}, **speed}
+            with self.assertRaisesRegex(loop.Stop, said) as stop:
+                self.next()
+            self.assertEqual((self.run_row()["status"], self.sent, self.host.rows("candidate")), ("failed", [], []))
+            if "store" not in speed:
+                for word in ('"warehouse": ', '"managed": ', "answered live", "never live", "allowed to write", "only read", "stays in the warehouse", "leaves the warehouse"):
+                    self.assertIn(word, str(stop.exception))
+                self.assertNotRegex(str(stop.exception), r"(?i)\b(prefer|recommend|default|better|should)\b")
+
+    def test_a_copy_in_managed_storage_goes_from_its_prediction_to_a_keep(self):
+        """One path for both places: the same steps, and the candidate's own fields say where it is kept."""
+        self.host.settings["speed"].update(store="managed", store_in="lake", fresh_for="7d")
+        self.options = [{"option": "o1", "feasible": True, "changes_shape": False, "saved_ms_per_day": 5, "stored_bytes": 1, "build_bytes": 1,
+                         "refreshes_per_day": 1, "tables": [{"kind": "answer", "form": "view", "source": "s", "view": "a", "grain": [], "measures": []}]}]
+        shown = self.next(3)
+        [c] = self.host.rows("candidate")
+        spec = json.loads(c["table_spec"])
+        self.assertEqual((self.store, spec["kind"], spec["form"], c["title"]), ("managed", "extract", "view", "the result of the view s.a, in managed storage"))
+        self.assertRegex(spec["stored_as"], r"^lake\.sales_s_a_[0-9a-f]{6}$")
+        self.assertEqual(sorted(spec), ["form", "kind", "source", "stored_as", "view"])     # the candidate keeps no field a warehouse table lacks
+        self.assertAlmostEqual(c["refreshes_per_day"], 1 / 7)
+        for word in ("in managed storage is predicted to answer in 170 ms", "measured once", "never live", "built 0.14 time(s) a day"):
+            self.assertIn(word, shown)
+        line = f'#(extract) into="{spec["stored_as"]}" freshness.window="7d"'
+        self.assertIn(f"the line `{line}` before the view a.", self.submit(pick=1, picked_by="the owner"))
+        self.host.load("candidate", [{**c, "diff": f"+{line}"}])
+        self.model = "m2"
+        with mock.patch.object(publisher_client.Package, "get", lambda *a, **k: {"sourceContentSha": "m2", "versionId": "v-m2", "manifestBindingStatus": "unbound",
+                                                                               "serveVerdicts": [{"sourceName": "s.a", "verdict": "awaiting_build"}]}):
+            self.assertIn(f"its copy in {spec['stored_as']} does not serve yet (awaiting_build)", self.next())
+        # A server that names no copy serves a version only once its copies are built; its other tables being unbound says nothing.
+        self.built = False
+        copy = {"servedFrom": "extract", "path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "extract", "extracts": [{"target": spec["stored_as"]}]}}}
+        self.answer = {"v-m2": copy}
+        self.assertIn("keep the table", self.next(3))
+        by = lambda target: json.dumps({"tableId": target, "kind": "extract", "source": None, "grain": None})  # noqa: E731
+        mine = loop_speed.answers_from(spec, [])
+        self.assertEqual([mine(by(spec["stored_as"])), mine(by("lake.another")), mine(json.dumps(T))], [True, False, False])
+        self.assertFalse(loop_speed.answers_from(spec, times(5, table=json.loads(by(spec["stored_as"]))))(by(spec["stored_as"])))     # it answered before too
+
+    def test_the_line_of_a_copy_is_checked_like_any_other(self):
+        tables, was = loop_speed.loop_tables, "source: s is t extend {\n  view: a is { group_by: g }\n  view: b is { group_by: g }\n}\nquery: q is s -> a\nsource: c is t -> { select: * }\n"
+        for form, before in (("view", "  view: a is"), ("query", "query: q is"), ("source", "source: c is")):
+            spec = {"kind": "extract", "form": form, "source": "c" if form == "source" else "s", "view": {"view": "a", "query": "q"}.get(form),
+                    "stored_as": "lake.x", "fresh_for": "7d"}
+            line = tables.line_of(spec)
+            self.assertEqual(line, '#(extract) into="lake.x" freshness.window="7d"')
+            self.assertEqual(tables.beside_table({"m": was}, {"m": was.replace(before, f"{line}\n{before}")}, spec), [])
+            for wrong in (was.replace(before, f'{line[:-4]}30d"\n{before}'), was.replace("  view: b is", f"{line}\n  view: b is"),
+                          was.replace(before, f'{line} refresh="incremental"\n{before}'), was):
+                self.assertNotEqual(tables.beside_table({"m": was}, {"m": wrong}, spec), [])
+            built = {"kind": "extract", "verdict": "planned", "form": form, "source": spec["source"], "view": spec["view"], "target": "lake.x"}
+            self.assertTrue(tables.is_table(built, spec))
+            self.assertFalse(tables.is_table({**built, "target": "lake.y"}, spec))
+            self.assertFalse(tables.is_table({**built, "verdict": "refused"}, spec))
 
     def test_the_names_of_two_tables_differ(self):
         name = lambda e, p, **t: loop_speed.loop_tables.stored_as("d", e, p, {**PICK, **t})  # noqa: E731

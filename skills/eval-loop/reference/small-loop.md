@@ -85,6 +85,25 @@ This starts a run about speed. After that, plain `next` goes on with it. It time
 three times each, and works out what a stored table would save. **Nothing is built to try a table.** What a table
 would do is a prediction until it is published.
 
+**Where the tables are kept is a person's choice, made before the first run.** `store` under `[speed]` is
+`"warehouse"` or `"managed"`. There is no default, and neither is the better one: they differ, and the person who
+owns the data decides. Without `store` no run starts, and `next` says what differs. Pass that on as it is, and do not
+choose for them.
+
+| | `store = "warehouse"` | `store = "managed"` |
+|---|---|---|
+| The tables | built in the source's own database, by `#(materialize)` and `#(rollup)` | copies in a managed database beside the server, by `#(extract)` |
+| Access to the warehouse | its connection writes there | it is only read |
+| A query the table cannot answer, or whose table is not built or too old | is answered live | fails: a copy is never answered live |
+| Where the data is | it stays in the warehouse | the copied data leaves it |
+| What can be kept | a rollup of measures, a copy of a source, the result of a view or a named query | the result of a view or a named query, or a source written as a query. No rollup |
+| `store_in` | the dataset, where a table needs one | the name of the managed connection |
+| `fresh_for` | not read | how old a copy may get, such as `"7d"`. Past twice that, its queries fail |
+
+The rules of each annotation are the `malloy-materialization` skill's: its `SKILL.md` for `#(materialize)` and
+`#(rollup)`, and its `reference/extract.md` for `#(extract)`. Read the one for the place that was chosen before you
+write a line. This page repeats none of them.
+
 1. **Pick.** `next` lists a few tables: the queries each would answer, the time now and predicted, its size, what a
    build reads, and how often it is built. The same queries give the same list. A table that is not predicted to help
    is listed too, and says so. A query is predicted, and counted, only when the table is sure to answer it. One that
@@ -98,7 +117,8 @@ would do is a prediction until it is published.
    adds `"decided_by": "script"`.
 2. **Draft.** Write the picked table into the model, and nothing else: `#(materialize)` directly before the
    source, view or query, or `#(rollup) grain=[...]` directly before each measure, with the grain and the measures the
-   list names. `next` prints the whole line, with a `name=` when a dataset is set. Write it so, with no other key. The malloy-materialization
+   list names. In managed storage it is one line, `#(extract) into="..." freshness.window="..."`, directly before the
+   view, the named query, or the source written as a query. `next` prints the whole line, with a `name=` when a dataset is set. Write it so, with no other key. The `malloy-materialization`
    skill has the syntax. Save, and submit one line on what you wrote. **Do not commit it first**: the
    script reads what changed since the last commit. `submit` checks that the draft is the published model with
    exactly those lines added, that it compiles, and that the server would build the table that was picked. Any other
@@ -117,7 +137,8 @@ would do is a prediction until it is published.
    ```
 
    Publishing needs a higher `version` than the last one, and the build takes a moment: wait for `bound` before `next`.
-   Until then `next` says what is missing.
+   Until then `next` says what is missing. A copy in managed storage is built by the same command, and the status
+   names it under `serveVerdicts`: built when its `verdict` is `serves`. Until then every query on it fails.
 
    The built-in `duckdb` keeps stored tables in memory. After a server restart, run the materializations command
    again, wait until `GET $P/PACKAGE/materializations/ID`, with the id it returned, says `MANIFEST_FILE_READY`, then
@@ -165,10 +186,17 @@ are worked out, the run ends as failed. Start a new one.
 `loop.toml` names the place every query is sent, when it is not the server your draft is on. It has to serve published
 versions. Your draft's server is asked one thing only: which tables it would build.
 `scripts/loop_speed.py` lists what `[speed]` holds.
-On a warehouse where a table needs a dataset, such as BigQuery, `dataset` names one that the connection may write to.
+With `store = "warehouse"`, on a warehouse where a table needs a dataset, such as BigQuery, `store_in` names one that the connection may write to.
 Without it `next` names the tables that would help and their predicted times, which no server has checked, and offers none.
-Tell the person that, and that they have to name a dataset. When they set it somewhere else than in `loop.toml`,
-`dataset_is_set` says where, and `next` repeats it. Do not choose one yourself. The queries come from one file, the one
+Tell the person that, and that they have to name a dataset. When they set `store`, `store_in` and `fresh_for` somewhere else than in `loop.toml`,
+`store_is_set` says where, and `next` repeats it. Do not choose any of them yourself.
+
+With `store = "managed"`, `next` offers only what one line can keep. A source written on a table, a query that calls
+no view, and a source that is joined with another are named after the list with the reason, as a change to the model
+for a person. A predicted time there is what a small copy took when it was measured, and `next` says where that was
+measured. The first read of a copy after a build or a server start takes longer, and `next` gives that time apart.
+A copy of over a million rows gets no predicted time. A draft server with no managed database cannot check the line:
+`next` and `submit` say so, and the server that builds it has the last word. The queries come from one file, the one
 `scripts/workload_from_logs.py` writes, or one you write: a JSON object on each line,
 `{"query": "run: orders -> by_day", "count": 120}`, where `count` is how often it runs in a day.
 

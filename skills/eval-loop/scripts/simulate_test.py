@@ -3315,5 +3315,31 @@ class Pareto(unittest.TestCase):
         self.assertEqual((lead["pareto"], lead["sets_scored"]), ([{"tables": ["rollup of order_items by x"]}], 4))
 
 
+class ManagedStorage(unittest.TestCase):
+    def test_one_line_keeps_a_view_a_named_query_or_a_source_written_as_a_query_and_nothing_else(self):
+        """What takes `#(extract)` as it is written is offered. Everything else is left out with its reason."""
+        model = ("source: items is db.table('p.d.items') extend {\n  join_one: makers is db.table('p.d.makers') on maker_id = makers.id\n"
+                 "  measure: n is count()\n  view: by_day is { group_by: day; aggregate: n }\n  view: one_row is { aggregate: n }\n}\n"
+                 "source: lines is db.table('p.d.items') -> { select: id, day } extend {\n  measure: n is count()\n}\n"
+                 "query: daily is items -> by_day\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            (repo / "m.malloy").write_text(model)
+            obj: dict = {}
+            sim.read_model(obj, repo, repo, "m.malloy")
+            rows = [{"qid": q, "query": text, "median_ms": 900, "n_rows": 3, "served_by": {"kind": "live"},
+                     "shape": {"sourceName": source, "groupedBy": ["day"], "measures": ["n"]}}
+                    for q, text, source in (("q1", "run: items -> by_day", "items"), ("q2", "run: items -> one_row", "items"), ("q3", "run: daily", "items"),
+                                            ("q4", "run: items -> { group_by: day; aggregate: n }", "items"), ("q5", "run: lines -> { group_by: day; aggregate: n }", "lines"))]
+            tables = sim.managed_tables(rows, obj)
+        self.assertEqual(sorted((t["kind"], t["form"], t["source"], t.get("view")) for t in tables),
+                         [("answer", "query", "items", "daily"), ("answer", "view", "items", "by_day"), ("answer", "view", "items", "one_row"),
+                          ("extract", "source", "lines", None)])
+        self.assertTrue(all(sim.table_location(t, obj) == sim.LAKE and not t["model_change"] for t in tables))
+        left = "\n".join(obj["result_skips"])
+        self.assertIn("q4: an ad hoc query", left)
+        self.assertIn("a copy of items: items is written on a table", left)
+
+
 if __name__ == "__main__":
     unittest.main()

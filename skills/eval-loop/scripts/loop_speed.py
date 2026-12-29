@@ -21,12 +21,17 @@ What it reads from loop.toml:
   package = "..."                    # serves the published package. Every step that sends a query asks this
   sign_in = "NAME"                   # place. sign_in: the environment variable that holds its Authorization header
   version = "1.2.0"                  # time this version, not the latest. For measure_latency only
-  dataset = "analytics"              # where stored tables go, on a warehouse where a table needs a dataset: one the
-                                     # connection may write to, or "project.dataset". Not set: the connection's own place
-  dataset_is_set = "in ..."          # where a person sets `dataset`, in a few words with no full stop, when it is not in this file
+  store = "warehouse"                # where stored tables are kept, which a person chooses: "warehouse", the source's own
+                                     # database, or "managed", a managed database beside the server. No run starts without it
+  store_in = "analytics"             # for "warehouse": the dataset, where a table needs one, that the connection may write to,
+                                     # or "project.dataset". Not set: the connection's own place.
+                                     # for "managed": the name of the managed connection
+  fresh_for = "7d"                   # for "managed": how old a copy may get before it is due again. A number and s, m, h, d or w
+  store_is_set = "in ..."            # where a person sets these three, in a few words with no full stop, when it is not in this file
   top = 20                           # how many queries to time, the ones run most first
 
 RULES THIS FILE KEEPS
+- A person chooses where stored tables are kept. The two places are equals here: no default, and no recommendation.
 - Nothing is built to try it. What a table would do is worked out (simulate.py) and said to be a prediction.
 - A person picks the table and a person publishes it.
 - No script writes Malloy into the model.
@@ -73,6 +78,20 @@ TOO_BIG = "QUERY_RESOURCES_EXHAUSTED"     # an HTTP 503 about this query, and no
 SPEC = ("kind", "form", "name", "view", "source", "grain", "measures", "filters", "stored_as")     # what a candidate keeps of its table
 KINDS = ("improve_latency", "measure_latency")
 NOT_LOCAL = "the draft's server is not on this machine, so whether it would build the table was not checked"
+# What differs between the two places a table can be kept in. Neither is the default.
+STORES = {
+    "warehouse": "the tables are built in the source's own database, by #(materialize) and #(rollup). Its connection has to be allowed to write "
+                 "there, and `store_in` names the dataset where a table needs one. A query that a table cannot answer, or whose table is not "
+                 "built or is too old, is answered live. The data stays in the warehouse. A table can be a rollup of measures, a copy of a "
+                 "source, or the result of a view or of a named query",
+    "managed": "copies are kept in a managed database beside the server, by #(extract). `store_in` names its connection, and `fresh_for` how "
+               'old a copy may get, such as "7d". The warehouse is only read. A query on a copy is answered from the copy and never live: it '
+               "fails until the first build, and again once the copy is older than twice `fresh_for`. The copied data leaves the warehouse. A "
+               "copy can be the result of a view or of a named query, or a source that is written as a query. It cannot be a rollup"}
+# How long a small copy in managed storage takes to read, and its first read after a build or a server start, with how each is
+# known. Nothing here is a warehouse's time: the copy is read by the server's own engine. By whether [speed] is on this machine.
+MANAGED_MS = {True: (40, 100, "measured on a local Publisher with its managed database on local files: 23 to 61 ms, and 98 ms on the first read"),
+              False: (170, 2500, "measured once, on one stored chart of a hosted Publisher")}
 
 
 class Later(Exception):
@@ -292,6 +311,8 @@ def answers_from(spec: Row, before: Rows) -> Any:
         by = json.loads(said or "null")
         if not by or by["tableId"] in old:
             return False
+        if spec["kind"] == "extract":
+            return by["kind"] == "extract" and by["tableId"] == spec["stored_as"]
         kind = by["kind"] in (None, spec.get("form") if spec["kind"] == "answer" else spec["kind"])
         return kind and by["source"] in (None, spec["source"]) and (by["grain"] is None or set(by["grain"]) == set(spec.get("grain") or []))
     return mine
@@ -386,11 +407,46 @@ def not_built(s: State) -> str:
     got = s.place.status()
     if got["sourceContentSha"] == s.picked["base_model_version"]:
         return f"{s.place.said} still serves the model without it"
+    t = json.loads(s.picked["table_spec"])
+    if t["kind"] == "extract":      # the server says of each copy whether it serves. One that does not say serves a version only once it is built
+        name = f"{t['source']}.{t['view']}" if t["form"] == "view" else t["view"] if t["form"] == "query" else t["source"]
+        said = next((v.get("verdict") for v in got.get("serveVerdicts") or [] if v.get("sourceName") == name), "serves")
+        return "" if said == "serves" else f"version {got.get('versionId')} is published, and its copy in {t['stored_as']} does not serve yet ({said})"
     return (f"version {got.get('versionId')} is published, and none of its tables is built yet (manifestBindingStatus is unbound)"
             if got.get("manifestBindingStatus") == "unbound" else "")
 
 
 # ------------------------------------------------------------------ the steps a script does
+
+def kept(s: State) -> Row:
+    """Where this target's stored tables are kept: `store`, `store_in` and for managed storage `fresh_for`, from [speed]. A person
+    chooses the place, so a target without one stops here, with what differs between the two."""
+    speed = s.host.settings.get("speed") or {}
+    store, place, fresh = speed.get("store"), speed.get("store_in"), speed.get("fresh_for")
+    where = loop.clip(speed.get("store_is_set") or "", 120).rstrip(". ") or "under [speed] in loop.toml, or where the host keeps its settings"
+    if store not in STORES:
+        raise Stop((f"`store` is {store!r}, and it is one of two words. " if store else "")
+                   + f"A person has to choose where this target's stored tables are kept, and has not yet. Set `store` {where}, then run `next` again. "
+                   + " ".join(f'"{k}": {v}.' for k, v in STORES.items())
+                   + " The malloy-materialization skill has the rules of each, and its reference/extract.md those of managed storage.")
+    if store == "warehouse" and place and not loop_tables.DATASET.fullmatch(str(place)):
+        raise Stop(f'`store_in` is {place!r}. For store = "warehouse" it names one dataset, such as "analytics" or "my-project.analytics". It is set {where}')
+    if store == "managed" and not (loop_tables.CONNECTION.fullmatch(str(place or "")) and loop_tables.FRESH.fullmatch(str(fresh or ""))):
+        raise Stop(f'store = "managed" needs `store_in`, the name of the managed connection, and `fresh_for`, how old a copy may get, such as "7d". '
+                   f"Got store_in = {place!r} and fresh_for = {fresh!r}. They are set {where}")
+    return {"store": store, "store_in": place, "fresh_for": fresh, "where": where}
+
+
+def due_per_day(fresh_for: str) -> float:
+    """How often a copy that may get this old is built again."""
+    return 86400 / (int(fresh_for[:-1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}[fresh_for[-1]])
+
+
+def spec_of(s: State, c: Row) -> Row:
+    """A candidate's table as it is written. An extract's line says how old the copy may get, which is this target's setting."""
+    t = json.loads(c["table_spec"])
+    return {**t, "fresh_for": kept(s)["fresh_for"]} if t["kind"] == "extract" else t
+
 
 def read_queries(s: State) -> Rows:
     """The queries to time as `query` rows, those run most often first."""
@@ -427,6 +483,8 @@ def pin(s: State, kind: str) -> str:
         if s.place.version and kind == "improve_latency":
             raise Stop(f"[speed] in loop.toml names version {s.place.version}. A table is measured on the version a person publishes next, so "
                        f"improve_latency needs the latest one: take `version` out. measure_latency can time one version")
+        if not s.picked:        # a picked table is only timed, which asks for no place
+            kept(s)
         if kind == "improve_latency" and not s.picked:
             no_draft_left(s, "run `next` again")
         got = s.place.status()
@@ -542,6 +600,8 @@ def time_call(s: State, q: Row, version: str | None, n: int, warm: dict[str, Row
 def time_rows(row: Row, took_s: float = 0) -> Rows:
     """One timed query as query_time rows. Rows that differ from one call to the next, or were cut off, have no hash."""
     said = row.get("served_by") or next(({"tableId": c["table_id"]} for c in row["call_log"] if c["table_id"]), {})
+    if said.get("kind") == "extract" and said.get("extracts"):      # a copy in managed storage has no table id: it is known by where it is kept
+        said = {**said, "tableId": said["extracts"][0].get("target")}
     by = json.dumps({"tableId": said["tableId"], "kind": said.get("kind"), "source": said.get("sourceName"), "grain": said.get("grain")}) \
         if said.get("tableId") else None
     empty = dict.fromkeys(("ms", "bytes", "rows_hash", "served_from"))
@@ -567,6 +627,17 @@ def table_read(times: dict[str, Rows], bigquery: bool = False) -> float:
     if bigquery:
         return max(1.0, min([BIGQUERY_MS, *here]))
     return max(1.0, min([simulate.config.BUILTIN["performance", "table_read_ms"], *here]))
+
+
+def managed_read(s: State, times: dict[str, Rows]) -> tuple[float, str]:
+    """How long a small copy in managed storage is predicted to take, and how that is known: what a copy took in this run when
+    one answered, else MANAGED_MS."""
+    here = [ms for rows in times.values() if any((json.loads(x["answered_by"] or "null") or {}).get("kind") == "extract" for x in rows)
+            and (ms := middle(rows, "ms")) is not None]
+    if here:
+        return statistics.median(here), f"what the {len(here)} of these queries that a copy already answers took in this run"
+    ms, first, how = MANAGED_MS[simulate.local_server(s.place.publisher)]
+    return ms, f"{how}. Its first read after a build or a server start is another matter: about {ms_said(first)}"
 
 
 def on_bigquery(s: State, times: dict[str, Rows]) -> bool:
@@ -639,8 +710,10 @@ def simulated(s: State, times: dict[str, Rows]) -> dict[str, Any]:
     try:
         here = s.host.settings
         ask = (lambda tables: loop_tables.refused_measures(here, s.host.repo, tables)) if simulate.local_server(here["publisher"]) else None
+        managed = kept(s)["store"] == "managed"
         sim = simulate.predict(rows, s.host.repo, here["model_path"], at.publisher, at.environment, at.package, version, at.sign_in, ask,
-                              table_read(times, on_bigquery(s, times)), asked.send, asked.file_of)
+                               managed_read(s, times)[0] if managed else table_read(times, on_bigquery(s, times)), asked.send, asked.file_of,
+                               "managed" if managed else "warehouse")
         return {**sim, "shapes": {x["qid"]: x["shape"] for x in rows}}
     except (Stop, Later):
         raise
@@ -655,6 +728,9 @@ def table_said(t: dict[str, Any]) -> str:
         return f"a rollup of {t['source']} by {', '.join(t['grain']) or 'nothing'}, holding {', '.join(t['measures'])}"
     if t["kind"] == "materialized":
         return f"a stored copy of {t['source']}"
+    if t["kind"] == "extract":
+        return (f"a copy of {t['source']}" if t["form"] == "source" else f"the result of the {t['form']} "
+                + (f"{t['source']}.{t['view']}" if t["form"] == "view" else t["view"])) + ", in managed storage"
     return f"the result of the view {t['source']}.{t['view']}" if t.get("form") == "view" else f"the result of the query {t['view']}"
 
 
@@ -734,11 +810,12 @@ def propose(s: State) -> str:
     prediction: one that waits on what the build finds is named under `may` and counts for nothing. One that is not predicted to help is listed
     after those that are, with the reason. The simulator's
     own best set of several tables is left out: it is searched for by time, and one slow moment gives another set."""
-    r, times, found, planned = s.run, s.times(s.run["run_id"]), [], []
+    r, times, found, planned, unnamed = s.run, s.times(s.run["run_id"]), [], [], []
     least, changed = limits(times), "the model served there changed while the tables were worked out"
     if s.place.model() != r["base_model_version"]:      # the replies kept so far are the old model's
         return end(s, changed, "failed")
-    sim = simulated(s, times)
+    keep, sim = kept(s), simulated(s, times)
+    managed, dataset = keep["store"] == "managed", keep["store_in"]
     given, needs = loop_tables.given_views(s.host.repo), {}     # needs: the queries by what keeps them from a rollup
     for o in sim["options"]:
         if len(o.get("tables") or []) != 1 or not o["feasible"] or o["changes_shape"]:
@@ -760,13 +837,12 @@ def propose(s: State) -> str:
                             all_of.update(what)
         if served:
             planned.append((o, served))
-    dataset = (s.host.settings.get("speed") or {}).get("dataset")
+    if managed:     # the simulator's result of a view or a query, kept in managed storage, is an extract on it
+        planned = [({**o, "tables": [{**t, "kind": "extract", "fresh_for": keep["fresh_for"]} for t in o["tables"]]}, x) for o, x in planned]
     if dataset:
-        if not loop_tables.DATASET.fullmatch(str(dataset)):
-            raise Stop(f'[speed] dataset in loop.toml is {dataset!r}. It names one dataset, such as "analytics" or "my-project.analytics"')
         planned = [({**o, "tables": [{**t, "stored_as": loop_tables.stored_as(dataset, s.place.environment, s.place.package, t)} for t in o["tables"]]}, x) for o, x in planned]
     said, refused, built, why_none, homeless, no_gain = NOT_LOCAL, [], [o["tables"][0] for o, _ in planned], {}, [], 0
-    if planned and not simulate.local_server(s.host.settings["publisher"]) and not dataset and on_bigquery(s, times):
+    if planned and not managed and not simulate.local_server(s.host.settings["publisher"]) and not dataset and on_bigquery(s, times):
         built, why_none = [None] * len(planned), dict.fromkeys(range(len(planned)), "needs_qualified_name")
     elif planned and simulate.local_server(s.host.settings["publisher"]):
         built, said, why_none = loop_tables.would_build(s.host.settings, s.host.repo, built)
@@ -781,6 +857,10 @@ def propose(s: State) -> str:
             else:
                 homeless.append((-sum((now_[q] - ms) * (s.queries[q]["runs_per_day"] or 1) for q, ms in faster.items()), title + ": " + ", ".join(
                     f"{q} ({'at least ' if q in least else ''}{ms_said(now_[q])} now, {ms_said(ms)} predicted)" for q, ms in sorted(faster.items()))))
+            continue
+        if table is None and "extract-table-unqualified" in why_none.get(n, ""):        # only a change to the model's text would let it be built
+            unnamed.append(f"{title} cannot be kept until the model names the table it reads in full, which is a change for a person to approve "
+                           f"({loop.clip(why_none[n], 300)})")
             continue
         if table is None:
             refused.append(f"{title} ({loop.clip(why_none.get(n, 'no reason given'), 400)})")
@@ -799,10 +879,16 @@ def propose(s: State) -> str:
     found.sort(key=lambda x: x[:3])
     refused.sort()
     helped = {x["query_id"] for f in found for x in f[4] if helps(x, least)}
-    waits = [model_said(kind, name, ids - helped, what) for (kind, name), (ids, what) in sorted(needs.items()) if ids - helped]
+    waits = [model_said(kind, name, ids - helped, what) for (kind, name), (ids, what) in sorted(needs.items()) if ids - helped] + unnamed
+    if managed:     # what one line cannot keep there, and why
+        large = sorted({f"{table_said({**t, 'kind': 'extract'})}: {p['cannot_tell']}" for o in sim["options"] if len(o.get("tables") or []) == 1
+                        for t in o["tables"] for p in sim["predictions"] if p["option"] == o["option"] and p["covered"] and p["cannot_tell"]})
+        failing = sorted({f"{table_said({**t, 'kind': 'extract'})}: {o['queries_failing']} of these queries would fail, since a copy is never answered live"
+                          for o in sim["options"] if len(o.get("tables") or []) == 1 and o.get("queries_failing") for t in o["tables"]})
+        waits += [loop.clip(x, 400) for x in [*failing, *large, *sim["result_skips"]][:OPTIONS]]
     homeless.sort()
     no_place = no_place_said([x[1] for x in homeless], dataset, next((x for x in why_none.values() if loop_tables.NO_DATASET.search(x)), ""),
-                             read_said(s, times), no_gain, (s.host.settings.get("speed") or {}).get("dataset_is_set"))
+                             read_said(s, times), no_gain, keep["where"])
     if no_place and all(x[0] == 2 for x in found):
         return end(s, ". ".join([no_place, *waits]))
     if all(x[0] == 2 for x in found):
@@ -819,7 +905,7 @@ def propose(s: State) -> str:
         offers.append({**key, "kind": "table", "base_model_version": r["base_model_version"], "title": title, "table_source": t["source"],
                        "table_spec": json.dumps({**{k: t[k] for k in SPEC if t.get(k)}, **({"may": may} if may else {}),
                                               **({"at_least_ms": slow} if slow else {})}), "stored_bytes": o["stored_bytes"],
-                       "build_bytes": o["build_bytes"], "refreshes_per_day": o["refreshes_per_day"]})
+                       "build_bytes": o["build_bytes"], "refreshes_per_day": due_per_day(keep["fresh_for"]) if managed else o["refreshes_per_day"]})
         rows += [{**key, **c} for c in changes]
     out = ([f"{no_place}."] if no_place else []) + ([f"Not listed, because the server would not build them, or could not be asked: {'; '.join(refused)}."] if refused else []) \
         + ([f"For the person to know, and nothing to pick: {'; '.join(waits)}."] if waits else []) + ([f"Tell them: {said}."] if said else [])
@@ -835,7 +921,7 @@ def propose(s: State) -> str:
             + "".join(f"\n{x}" for x in out))
 
 
-def no_place_said(tables: list[str], dataset: str | None, reason: str, predicted: str, no_gain: int, set_where: str | None = None) -> str:
+def no_place_said(tables: list[str], dataset: str | None, reason: str, predicted: str, no_gain: int, set_where: str) -> str:
     """The tables that would help and have no place to be stored, or "". None of them is offered.
     The results page reads the opening, "the dataset ... cannot be used", what follows "a new run." and the list after "The tables: ".
     It says who has to choose in words of its own, and shows this text, up to the list, in a fold."""
@@ -845,10 +931,9 @@ def no_place_said(tables: list[str], dataset: str | None, reason: str, predicted
     server = f" The server says: {loop.clip(reason, 400).rstrip('.')}." if dataset else ""
     more = f"; and {len(tables) - OPTIONS} more" if len(tables) > OPTIONS else ""
     others = f" {no_gain} {'others' if no_gain > 1 else 'other'} would not be clearly faster." if no_gain else ""
-    set_where = loop.clip(set_where, 120).rstrip(". ") if set_where else "as `dataset` under [speed] in loop.toml, or where the host keeps its settings"
     # What a person has to do comes before the long parts: a page may show only the first 400 characters.
     return (f"{len(tables)} {'tables' if len(tables) > 1 else 'table'} would help, and none can be picked. Not checked by the server: {place}. "
-            f"A person has to name one that the connection may write to, {set_where}. "
+            f"A person has to name one that the connection may write to, as `store_in` {set_where}. "
             f"Then start a new run.{server} {predicted}{others} The tables: {'; '.join(tables[:OPTIONS])}{more}")
 
 
@@ -976,9 +1061,11 @@ def not_helped(s: State) -> list[str]:
 
 def option_said(s: State, c: Row) -> list[str]:
     out = [f"{c['candidate_n']}. Store {c['title']}", f"   size {bytes_said(c['stored_bytes'])}; one build reads {bytes_said(c['build_bytes'])}; "
-           f"built {c['refreshes_per_day'] or 0:g} time(s) a day"]
+           f"built {c['refreshes_per_day'] or 0:.2g} time(s) a day"]
     if json.loads(c["table_spec"]).get("stored_as"):
-        out.append(f"   kept as {json.loads(c['table_spec'])['stored_as']}")
+        out.append(f"   kept as {json.loads(c['table_spec'])['stored_as']}" + (
+            ". None of these queries would fail under it. A query on it is answered from the copy only, never live"
+            if json.loads(c["table_spec"])["kind"] == "extract" and c["model_version"] is None else ""))
     least = limits(s.before(c))
     served = [r for r in s.changes(c).values() if r["predicted_ms"] is not None or r["move"] == "faster" or r["candidate_ms"] is not None and r["query_id"] in least]
     if not any(helps(r, least) for r in served):
@@ -1003,6 +1090,9 @@ def option_said(s: State, c: Row) -> list[str]:
 
 def read_said(s: State, times: dict[str, Rows]) -> str:
     """What every predicted time rests on."""
+    if kept(s)["store"] == "managed":
+        took, how = managed_read(s, times)
+        return f"A copy of up to a million rows in managed storage is predicted to answer in {ms_said(took)}: {how}. A larger one gets no prediction."
     took, fastest = table_read(times, on_bigquery(s, times)), min((ms for x in times.values() if (ms := middle(x, "ms")) is not None), default=None)
     if fastest is not None and fastest <= took:
         return f"A small stored table is assumed to answer as fast as the fastest query of this run ({ms_said(took)})."
@@ -1024,13 +1114,14 @@ ANOTHER = ("If this table cannot be written so that the server builds it, take w
 def where_said(t: Row) -> str:
     if t["kind"] == "rollup":
         return f"{'each of the measures' if len(t['measures']) > 1 else 'the measure'} {', '.join(t['measures'])} of the source {t['source']}"
-    return f"the {t['form']} {t['view']}" if t["kind"] == "answer" else f"the source {t['source']}"
+    return f"the {t['form']} {t['view']}" if t.get("form") in ("view", "query") else f"the source {t['source']}"
 
 
 def ask_draft(s: State) -> str:
     return "\n".join([
         f"DRAFT. A person picked: store {s.picked['title']}.", f"Write that into the model in {s.host.settings['repo']}, and nothing else: "
-        f"the line `{loop_tables.line_of(json.loads(s.picked['table_spec']))}` before {where_said(json.loads(s.picked['table_spec']))}. The malloy-materialization skill says how. Do not "
+        f"the line `{loop_tables.line_of(spec_of(s, s.picked))}` before {where_said(spec_of(s, s.picked))}. The malloy-materialization skill says how"
+        + (", and its reference/extract.md has the rules of a copy in managed storage" if spec_of(s, s.picked)["kind"] == "extract" else "") + ". Do not "
         "build or publish it.", "Save, then submit a file holding", json.dumps({"draft": "one line: what you wrote, and where"}), ANOTHER])
 
 
@@ -1070,7 +1161,7 @@ def decider(given: Row) -> str:
 def drafted(s: State) -> list[str]:
     """The lines that ask for a table and are in the model's files, and not in its last commit."""
     return [f"{x[0]}: {line[1:].strip()}" for x in s.host.changed([]) if x[0].endswith(".malloy")
-            for line in loop.diff_of([x]).splitlines() if line.startswith("+") and ("#(materialize" in line or "#(rollup" in line)]
+            for line in loop.diff_of([x]).splitlines() if line.startswith("+") and loop_tables.TABLE_LINE.search(line)]
 
 
 def no_draft_left(s: State, then: str) -> None:
@@ -1104,9 +1195,11 @@ def check_draft(s: State) -> str:
         if problems:
             raise Stop("the draft does not compile:\n  " + "\n  ".join(problems[:10]))
         return NOT_LOCAL
-    (tables, _, said), spec = loop_tables.plan(at, s.host.repo), json.loads(c["table_spec"])
+    (tables, _, said), spec = loop_tables.plan(at, s.host.repo), spec_of(s, c)
     errors = [f"{t['source']}: {t['verdict_message']}" for t in tables if t.get("verdict") in ("refused", "load_fails")
               and loop_tables.is_about(t["source"], spec)]
+    if not errors and spec["kind"] == "extract" and said == loop_tables.NO_PLACE:      # a server that keeps no extract cannot say whether it would build one
+        return said
     if not errors and not any(loop_tables.is_table(t, spec) for t in tables):
         errors = [f"a person picked {c['title']}, and its build plan holds "
                   + ("; ".join(table_said(t) for t in tables if t["source"] == c["table_source"]) or f"no table on {c['table_source']}")]
@@ -1123,7 +1216,7 @@ def beside_table(s: State, changed: list[tuple[str, str | None, str | None]]) ->
     published = s.place.model_files(s.run["served_version"])
     unread = sorted({*has} - {*published})
     was = {p: a for p, a in {**committed, **published}.items() if a is not None and simulate.config.is_model_file(s.host.repo, p)}
-    return ([f"{p}: this file changed" for p, _, _ in changed if not p.endswith(".malloy")] + loop_tables.beside_table(was, has, json.loads(s.picked["table_spec"])),
+    return ([f"{p}: this file changed" for p, _, _ in changed if not p.endswith(".malloy")] + loop_tables.beside_table(was, has, spec_of(s, s.picked)),
             f"the published text of {', '.join(unread)} could not be read from the server, so that was compared with the model as it was before the draft" if unread else "")
 
 
@@ -1137,12 +1230,12 @@ def take_draft(s: State, what: str) -> str:
         more = [x[0] for x in every if x not in changed]
         diff = loop.diff_of(changed)
         if not drafted(s):
-            raise Stop(f"no #(materialize) or #(rollup) was added in {at['repo']} since the last commit. Write the table, save it, "
+            raise Stop(f"no #(materialize), #(rollup) or #(extract) was added in {at['repo']} since the last commit. Write the table, save it, "
                        f"then submit. Do not commit it first")
         other, unread = beside_table(s, changed)
         if other:
             raise Stop(f"the draft holds more or less than the picked table. It may differ from the published model by the line "
-                       f"`{loop_tables.line_of(json.loads(c['table_spec']))}` only, before {where_said(json.loads(c['table_spec']))}:\n  " + "\n  ".join(other[:10]))
+                       f"`{loop_tables.line_of(spec_of(s, c))}` only, before {where_said(spec_of(s, c))}:\n  " + "\n  ".join(other[:10]))
         unchecked = ". ".join(x for x in (unread, more and f"these files changed too, and were not checked: {', '.join(more[:10])}", check_draft(s)) if x)
     except Stop as e:
         save_run(s, "waiting_for_person", f"the draft of table {c['candidate_n']} was not taken: {e}")
