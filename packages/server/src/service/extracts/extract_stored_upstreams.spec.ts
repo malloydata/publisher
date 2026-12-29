@@ -65,6 +65,68 @@ const plan = (sources: Source[], refusedSources: Refused[] = []) => ({
    ),
 });
 
+describe("which stored upstreams an extract reads only inside another", () => {
+   const read = (is: string[], runs?: number, mayBe: string[] = []) => ({
+      is,
+      mayBe,
+      ...(runs !== undefined && { runs }),
+   });
+   type Reads = ReturnType<typeof read>[][];
+   /** `outer` is a stored source over the stored `inner`. */
+   const nestedOf = (
+      sourceReads: Reads | undefined,
+      names: { name: string; modelPath?: string }[] = [],
+   ) =>
+      storedUpstreamsOf(
+         {
+            ...extract([{ name: "inner" }, { name: "outer" }, ...names]),
+            ...(sourceReads && {
+               sourceReads: sourceReads.map((reads) => ({ reads })),
+            }),
+         },
+         plan([source({ name: "inner" }), source({ name: "outer" })]),
+      )
+         .upstreams.filter((u) => u.nested)
+         .map((u) => u.label);
+
+   it("is the one the other was built from", () => {
+      expect(nestedOf([[read(["outer"], 1)], [read(["inner"])]])).toEqual([
+         "inner",
+      ]);
+      // An extension of a table's source: Malloy does not show its base.
+      expect(nestedOf([[read(["outer"], undefined, ["inner"])]])).toEqual([
+         "inner",
+      ]);
+   });
+
+   it("is none that the query also reads itself, or may", () => {
+      const inside = [read(["inner"])];
+      for (const also of [
+         read(["inner"]),
+         read(["mine", "inner"]),
+         read(["mine"], undefined, ["inner"]),
+      ]) {
+         expect(nestedOf([[read(["outer"], 1), also], inside])).toEqual([]);
+      }
+      // The same query, run by a source that no table answers too.
+      expect(
+         nestedOf([[read(["outer"], 1), read(["plain"], 1)], inside]),
+      ).toEqual([]);
+      // A query that no source is known to compute.
+      expect(nestedOf([[read(["outer"])], inside])).toEqual([]);
+   });
+
+   it("is none where the reads are not known, or a name is another file's too", () => {
+      expect(nestedOf(undefined)).toEqual([]);
+      expect(
+         nestedOf(
+            [[read(["outer"], 1)], [read(["inner"])]],
+            [{ name: "outer", modelPath: "n.malloy" }],
+         ),
+      ).toEqual([]);
+   });
+});
+
 describe("an extract's stored upstreams", () => {
    it("reads a #(materialize) or #(materialize) source it names, in its declaring file", () => {
       const p = plan([

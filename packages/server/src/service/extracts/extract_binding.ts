@@ -280,7 +280,11 @@ import {
    LOAD_DESCRIBE_CONCURRENCY,
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
-import { argumentReadsOf, viewReadsOf } from "../model/ir/extract_view_reads";
+import {
+   argumentReadsOf,
+   sourceReadsOf,
+   viewReadsOf,
+} from "../model/ir/extract_view_reads";
 import { ColumnReads, inputKey } from "../model/ir/column_reads";
 import { sourceColumnReads } from "../address/source_column_reads";
 import { tableColumnsOf } from "../inputs/untyped_reads";
@@ -7001,6 +7005,14 @@ export class ExtractBinder {
             ...(compiled ? await this.viewReadsOf(d, scan) : {}),
             ...(compiled ? await this.inputsOf(d, scan) : {}),
             ...(compiled?.view ? argumentReadsIn(d, compiled.view) : {}),
+            ...(compiled?.view?.modelDef
+               ? {
+                    sourceReads: sourceReadsOf(
+                       compiled.view,
+                       compiled.view.modelDef,
+                    ),
+                 }
+               : {}),
             ...(argumentsUnread
                ? { argumentsUnread, ...(unreadWhy ? { unreadWhy } : {}) }
                : {}),
