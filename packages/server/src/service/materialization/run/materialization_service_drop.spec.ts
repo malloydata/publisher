@@ -186,7 +186,7 @@ describe("deleteMaterialization", () => {
                   entries: {
                      b1: {
                         sourceEntityId: "b1",
-                        physicalTableName: "orders_mz",
+                        physicalTableName: "orders_mz__p0123abcd",
                         connectionName: "duckdb",
                      },
                   },
@@ -218,7 +218,7 @@ describe("dropManifestEntries", () => {
 
    const ORDERS = {
       sourceEntityId: "b1",
-      physicalTableName: "orders_mz",
+      physicalTableName: "orders_mz__p0123abcd",
       connectionName: "duckdb",
    };
 
@@ -263,7 +263,7 @@ describe("dropManifestEntries", () => {
       const entry = {
          sourceEntityId: "se1",
          sourceName: "daily",
-         physicalTableName: "daily__mabc123",
+         physicalTableName: "daily__p0123abcd",
          connectionName: "wh",
          storageDestinationName: "lake",
       };
@@ -311,16 +311,75 @@ describe("dropManifestEntries", () => {
       expect(skipped).toEqual([landed, inConnection]);
       expect(environment.getStorageDestination.called).toBe(false);
       const sent = runSQL.getCalls().map((c) => c.args[0] as string);
-      expect(sent).toContain('DROP TABLE IF EXISTS "orders_mz"');
+      expect(sent).toContain('DROP TABLE IF EXISTS "orders_mz__p0123abcd"');
       expect(sent.filter((q) => q.includes("shop"))).toEqual([]);
    });
+
+   it("drops nothing at an author's name whose place was not reached when its mark was asked for, though it is reached after", async () => {
+      const runSQL = sinon.stub().resolves({ rows: [] });
+      let reaches = 0;
+      const skipped: Parameters<Reclaimer["dropManifestEntries"]>[5] = [];
+      const named = { ...ORDERS, physicalTableName: "orders_report" };
+      const owed = await reclaimer().dropManifestEntries(
+         { getApiConnection: () => undefined } as never,
+         "my-env",
+         "pkg",
+         "mat-1",
+         "reclaim",
+         [named],
+         new Set(),
+         async () =>
+            reaches++ === 0
+               ? undefined
+               : ({ runSQL, dialectName: "duckdb" } as never),
+         skipped,
+      );
+      expect(owed).toEqual([]);
+      expect(skipped).toEqual([named]);
+      expect(runSQL.called).toBe(false);
+   });
+
+   for (const deletes of [false, true]) {
+      it(`${deletes ? "leaves" : "owes"} a table at an author's name in a destination no longer configured${deletes ? ", when a delete asks" : ""}`, async () => {
+         const named = {
+            ...ORDERS,
+            physicalTableName: "orders_report",
+            storageDestinationName: "gone",
+         };
+         const skipped: Parameters<Reclaimer["dropManifestEntries"]>[5] = [];
+         const owed = await reclaimer().dropManifestEntries(
+            {
+               ...UNVERSIONED_ENVIRONMENT,
+               ...buildEnvironmentStub({
+                  destinations: {},
+                  environmentPath: "/test",
+               }),
+            } as never,
+            "my-env",
+            "pkg",
+            "mat-1",
+            "reclaim",
+            [named],
+            new Set(),
+            async () => undefined,
+            skipped,
+            false,
+            undefined,
+            deletes,
+         );
+         expect(owed).toEqual(deletes ? [] : [named]);
+         expect(skipped).toEqual(deletes ? [named] : []);
+      });
+   }
 
    it("drops a manifest table and its staging", async () => {
       const runSQL = sinon.stub().resolves();
       expect(await drop(runSQL, [ORDERS])).toEqual([]);
       const dropped = runSQL.getCalls().map((c) => c.args[0] as string);
-      expect(dropped).toContain('DROP TABLE IF EXISTS "orders_mz"');
-      expect(dropped.some((s) => s.includes('"orders_mz_'))).toBe(true);
+      expect(dropped).toContain('DROP TABLE IF EXISTS "orders_mz__p0123abcd"');
+      expect(dropped.some((s) => s.includes('"orders_mz__p0123abcd_'))).toBe(
+         true,
+      );
    });
 
    it("dialect-quotes the drop DDL from the live connection (backtick + container path)", async () => {
@@ -332,7 +391,7 @@ describe("dropManifestEntries", () => {
          [
             {
                sourceEntityId: "b1",
-               physicalTableName: "my-proj.ds.engaged",
+               physicalTableName: "my-proj.ds.engaged__p0123abcd",
                connectionName: "bq",
             },
          ],
@@ -340,7 +399,7 @@ describe("dropManifestEntries", () => {
       );
       const dropped = runSQL.getCalls().map((c) => c.args[0] as string);
       expect(dropped).toContain(
-         "DROP TABLE IF EXISTS `my-proj`.`ds`.`engaged`",
+         "DROP TABLE IF EXISTS `my-proj`.`ds`.`engaged__p0123abcd`",
       );
    });
 
@@ -386,7 +445,7 @@ describe("table drop telemetry", () => {
          [
             {
                sourceEntityId: "b1",
-               physicalTableName: "orders_mz",
+               physicalTableName: "orders_mz__p0123abcd",
                connectionName: "duckdb",
             },
          ],
@@ -412,7 +471,7 @@ describe("table drop telemetry", () => {
          [
             {
                sourceEntityId: "b1",
-               physicalTableName: "orders_mz",
+               physicalTableName: "orders_mz__p0123abcd",
                connectionName: "duckdb",
             },
          ],

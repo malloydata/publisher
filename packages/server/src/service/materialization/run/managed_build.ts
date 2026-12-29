@@ -72,6 +72,32 @@ function readableSchemasOf(connection: ApiConnection): Set<string> {
    ]);
 }
 
+/** A table a statement names outside what a managed connection may write. */
+export class OutsideManagedSchemasError extends BadRequestError {}
+
+/**
+ * Whether `physicalTableName` is in managed connection `connection`'s catalog
+ * and one of the schemas a build may write there ({@link readableSchemasOf}).
+ * `<alias>.t` is the catalog's `main`, as DuckDB resolves it (and as
+ * managed_catalog_scope.ts reads it); DuckDB refuses it as ambiguous should
+ * the catalog hold a schema of the catalog's name.
+ */
+function inManagedSchemas(
+   connection: ApiConnection,
+   physicalTableName: string,
+): boolean {
+   const name = (connection.name ?? "").toLowerCase();
+   const parts = (
+      TablePath.parts(physicalTableName, STORAGE_DIALECT) ?? []
+   ).map((part) => part.toLowerCase());
+   if (parts.length === 0 || parts.length > 3) return false;
+   if (parts.length === 3 && parts[0] !== name) return false;
+   const named = parts.length >= 2 ? parts[parts.length - 2] : "main";
+   return readableSchemasOf(connection).has(
+      parts.length === 2 && named === name ? "main" : named,
+   );
+}
+
 /** A DuckLake config's data path as {@link isSameCatalog} compares it: no trailing slash, empty when unstated. */
 function dataPathOf(connection: ApiConnection): string {
    return (connection.ducklakeConnection?.storage?.bucketUrl ?? "").replace(
@@ -230,19 +256,7 @@ export async function withManagedBuildSession<T>(
    const { connection } = args;
    const name = connection.name ?? "";
    const readable = readableSchemasOf(connection);
-   const parts = TablePath.parts(args.physicalTableName, STORAGE_DIALECT) ?? [];
-   // `<alias>.t` is the catalog's `main`, as DuckDB resolves it (and as
-   // managed_catalog_scope.ts reads it); DuckDB refuses it as ambiguous
-   // should the catalog hold a schema of the catalog's name.
-   const named = (
-      parts.length >= 2 ? parts[parts.length - 2] : "main"
-   ).toLowerCase();
-   const schema =
-      parts.length === 2 && named === name.toLowerCase() ? "main" : named;
-   const inCatalog =
-      parts.length < 3 ||
-      (parts.length === 3 && parts[0].toLowerCase() === name.toLowerCase());
-   if (parts.length === 0 || !inCatalog || !readable.has(schema)) {
+   if (!inManagedSchemas(connection, args.physicalTableName)) {
       throw new BadRequestError(
          `Source '${args.sourceName}' cannot be built: its table ` +
             `'${args.physicalTableName}' would be written outside the schemas ` +
@@ -365,14 +379,47 @@ interface ConnectionConfigs {
  * `connectionName`'s tables (a drop, an ownership mark) must run on:
  * `connection` itself, or, for a managed DuckLake connection, whose serve
  * attach is read-only, a session holding its catalog read-write
- * ({@link withManagedWriteSession}), as its build does.
+ * ({@link withManagedWriteSession}), as its build does, and only for a table
+ * a build may write there ({@link managedConfigFor}).
  */
 export async function onWritableConnection<T>(
    environment: ConnectionConfigs,
    connectionName: string,
+   physicalTableName: string,
    connection: MalloyConnection,
    fn: (connection: MalloyConnection) => Promise<T>,
 ): Promise<T> {
+   const config = managedConfigFor(
+      environment,
+      connectionName,
+      physicalTableName,
+   );
+   if (!config) return fn(connection);
+   return withManagedWriteSession(
+      {
+         connection: config,
+         environmentPath: environment.getEnvironmentPath(),
+         purpose: "write_managed",
+         destinations: environment.listStorageDestinations?.() ?? [],
+      },
+      (session) => fn(session),
+   );
+}
+
+/**
+ * The config of connection `connectionName` when it is a managed DuckLake
+ * catalog, for a statement that reads or writes table `physicalTableName`
+ * there; undefined for any other connection.
+ *
+ * @throws {OutsideManagedSchemasError} when the table is outside the catalog
+ * and the schemas a build may write ({@link inManagedSchemas}): Publisher
+ * never made it, and it may be the catalog's own metadata.
+ */
+export function managedConfigFor(
+   environment: Pick<ConnectionConfigs, "getApiConnection">,
+   connectionName: string,
+   physicalTableName: string,
+): ApiConnection | undefined {
    let config: ApiConnection | undefined;
    try {
       config = environment.getApiConnection(connectionName);
@@ -390,16 +437,16 @@ export async function onWritableConnection<T>(
       }
       config = undefined;
    }
-   if (!isManagedCatalog(config)) return fn(connection);
-   return withManagedWriteSession(
-      {
-         connection: config!,
-         environmentPath: environment.getEnvironmentPath(),
-         purpose: "write_managed",
-         destinations: environment.listStorageDestinations?.() ?? [],
-      },
-      (session) => fn(session),
-   );
+   if (!isManagedCatalog(config)) return undefined;
+   if (!inManagedSchemas(config!, physicalTableName)) {
+      throw new OutsideManagedSchemasError(
+         `Table '${physicalTableName}' is outside the schemas managed ` +
+            `connection '${connectionName}' reads ` +
+            `(${[...readableSchemasOf(config!)].join(", ")}), where no build ` +
+            `writes.`,
+      );
+   }
+   return config;
 }
 
 /**

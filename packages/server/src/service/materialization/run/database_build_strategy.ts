@@ -165,7 +165,7 @@ export class DatabaseTier {
       };
       let dropErr: unknown;
       try {
-         await dropTable(table.physicalTableName);
+         if (!table.leftoversOnly) await dropTable(table.physicalTableName);
       } catch (err) {
          dropErr = err;
       }
@@ -177,9 +177,11 @@ export class DatabaseTier {
          )) {
             await dropTable(staging);
          }
-         await dropTable(
-            backupNameOf(table.physicalTableName, table.leftoversOf),
-         );
+         if (table.leftoversOnly !== "staging") {
+            await dropTable(
+               backupNameOf(table.physicalTableName, table.leftoversOf),
+            );
+         }
       }
       if (dropErr !== undefined) throw dropErr;
    }

@@ -128,6 +128,7 @@ import {
 import {
    markedElsewhere,
    markedFor,
+   probeTableHolder,
    probeAt,
    tableExistsAt,
    type TableHolder,
@@ -135,7 +136,10 @@ import {
 } from "./table_ownership";
 import { ownedTableProbeSql } from "./warehouse_sql";
 import { dependedOn } from "./database_build_strategy";
-import { onWritableConnection } from "./managed_build";
+import {
+   onWritableConnection,
+   OutsideManagedSchemasError,
+} from "./managed_build";
 import {
    atTableSite,
    databaseTableSite,
@@ -618,6 +622,8 @@ function dropReach(
             packageName,
             materializationId,
          ),
+      apiConnectionFor: (name: string) => environment.getApiConnection(name),
+      storageDestinations: () => environment.listStorageDestinations?.() ?? [],
    };
    const owner = packageOwner(environmentName, packageName);
    return {
@@ -869,13 +875,18 @@ function heldByIngest(keep: Set<string>, entry: ManifestEntry): boolean {
  * committed run still references its table, or another package has marked
  * the table as its own since this run built it (it holds that package's
  * `name=` now), so it is no longer this package's to drop: retired, not owed
- * (table_ownership.ts). `owed` when the ownership probe could not be read
- * (its catalog connection busy or refusing, or the site not reached at all):
+ * (table_ownership.ts). So is a table at a name Publisher did not choose,
+ * unless it carries this package's mark for that very place: a run records a
+ * table before it builds it, and one it built may since have been replaced
+ * by another's under the same name. And so is one outside the schemas a
+ * managed connection's builds write. `leftovers` when nothing holds such a
+ * name: only the staging and backup copies a crash can leave beside it are
+ * dropped (`staging`: not the backup, see {@link backupIsOwn}). `owed` when
+ * the ownership probe could not be read (its catalog connection busy or refusing, or the site not reached at all):
  * the drop waits for a sweep that can read it, since the table may be
  * another package's by now. `unreachable`, for a delete only
  * (`leaveUnreachable`), when the table's connection is no longer configured:
- * left, and not owed. A dataset or schema found gone is no mark: `drop`, as
- * otherwise. Logged each way.
+ * left, and not owed. `drop` otherwise. Logged each way it is kept.
  */
 async function keptInPlace(
    entry: ManifestEntry,
@@ -888,7 +899,7 @@ async function keptInPlace(
       leaveUnreachable,
    }: ReturnType<typeof dropReach> & { leaveUnreachable: boolean },
    materializationId: string,
-): Promise<"kept" | "owed" | "drop" | "unreachable"> {
+): Promise<"kept" | "owed" | "drop" | "leftovers" | "staging" | "unreachable"> {
    const destForKey = entryDestination(entry) ?? connectionName;
    const verdict = dropVerdict({
       referencedThere: stillReferenced.has(
@@ -923,41 +934,56 @@ async function keptInPlace(
       unread,
       unreadCode,
       unreachable,
+      own,
+      gone,
+      outside,
+      unreached,
    }: {
       markedBy?: string;
       unread?: string;
       unreadCode?: string;
       unreachable?: true;
-   } =
-      (await atTableSite(
-         {
-            connectionName,
-            ...(entryDestination(entry)
-               ? { storageDestinationName: entryDestination(entry) }
-               : {}),
-         },
-         siteContext,
-         (site) => markedElsewhere(site, physicalTableName, owner),
-      ).catch(
-         // Reaching the site failed before the probe ran (a destination
-         // session or attach that would not open, a connection that would
-         // not resolve): ownership is unread too, so the drop stays owed.
-         // Two exceptions: a delete whose connection is no longer configured
-         // leaves the table (nothing can reach it), and a dataset or schema
-         // found gone holds no mark.
-         (
-            err: unknown,
-         ): { unread?: string; unreadCode?: string; unreachable?: true } => {
-            if (
-               leaveUnreachable &&
-               err instanceof UnconfiguredConnectionError
-            ) {
-               return { unreachable: true };
-            }
-            if (isContainerGone(err)) return {};
-            return { unread: errMessage(err), unreadCode: errorCodeOf(err) };
-         },
-      )) ?? {};
+      own?: true;
+      gone?: true;
+      outside?: true;
+      unreached?: true;
+   } = (await atTableSite(
+      {
+         physicalTableName,
+         connectionName,
+         ...(entryDestination(entry)
+            ? { storageDestinationName: entryDestination(entry) }
+            : {}),
+      },
+      siteContext,
+      (site) => markedElsewhere(site, physicalTableName, owner),
+   ).catch(
+      // Reaching the site failed before the probe ran (a destination
+      // session or attach that would not open, a connection that would
+      // not resolve): ownership is unread too, so the drop stays owed.
+      // Three exceptions: a delete whose connection is no longer configured
+      // leaves the table (nothing can reach it), a dataset or schema
+      // found gone holds no table, and a name outside the schemas a build
+      // writes is never this package's.
+      (
+         err: unknown,
+      ): {
+         unread?: string;
+         unreadCode?: string;
+         unreachable?: true;
+         gone?: true;
+         outside?: true;
+      } => {
+         if (leaveUnreachable && err instanceof UnconfiguredConnectionError) {
+            return { unreachable: true };
+         }
+         if (isContainerGone(err)) return { gone: true };
+         if (err instanceof OutsideManagedSchemasError) {
+            return { outside: true };
+         }
+         return { unread: errMessage(err), unreadCode: errorCodeOf(err) };
+      },
+   )) ?? { unreached: true };
    if (unreachable) {
       logger.warn(
          "Skipping drop: the table's connection is no longer configured",
@@ -997,12 +1023,181 @@ async function keptInPlace(
       );
       return "owed";
    }
-   return "drop";
+   if (outside) {
+      logger.warn(
+         "Keeping a table a reclaim would drop: it is outside the schemas its managed connection's builds write",
+         {
+            runId: materializationId,
+            physicalTableName,
+            connectionName,
+            guard: "outside_managed_schemas",
+         },
+      );
+      return "kept";
+   }
+   if (own || publisherNamed(entry)) return "drop";
+   return unprovenInPlace(
+      entry,
+      connectionName,
+      physicalTableName,
+      { siteContext, owner, leaveUnreachable },
+      { gone, unreached },
+      materializationId,
+   );
+}
+
+/**
+ * {@link keptInPlace} for a table at a name Publisher did not choose, with
+ * no mark that says this package built it there.
+ */
+async function unprovenInPlace(
+   entry: ManifestEntry,
+   connectionName: string,
+   physicalTableName: string,
+   {
+      siteContext,
+      owner,
+      leaveUnreachable,
+   }: Pick<ReturnType<typeof dropReach>, "siteContext" | "owner"> & {
+      leaveUnreachable: boolean;
+   },
+   { gone, unreached }: { gone?: true; unreached?: true },
+   materializationId: string,
+): Promise<"kept" | "owed" | "leftovers" | "staging" | "unreachable"> {
+   const context = {
+      runId: materializationId,
+      physicalTableName,
+      destinationName: entryDestination(entry) ?? connectionName,
+   };
+   if (unreached) {
+      // Its mark was not read, so it is not dropped, even if its place can
+      // be reached a moment later.
+      if (entryDestination(entry) === undefined) {
+         logger.info(
+            "Skipping drop: the table lived in an unloaded version's in-memory duckdb",
+            context,
+         );
+         return "kept";
+      }
+      logger.warn(
+         "Skipping drop: the table's storage destination is no longer configured",
+         { ...context, code: "destination_missing" },
+      );
+      return leaveUnreachable ? "unreachable" : "owed";
+   }
+   // The run's own backup name, its swap's: no reclaim reads or drops it.
+   const runBackup = runBackupNameOf(physicalTableName, materializationId);
+   if (gone) {
+      const ownBackup = await backupIsOwn(
+         entry,
+         connectionName,
+         { siteContext, owner },
+         context,
+      );
+      if (ownBackup === "unread") return "owed";
+      logger.info(
+         "No table found at the name an author chose: only the copies a crash can leave beside it are dropped",
+         {
+            ...context,
+            copiesNotChecked: [
+               ...(ownBackup === "gone"
+                  ? [backupNameOf(physicalTableName, entry.sourceEntityId)]
+                  : []),
+               runBackup,
+            ],
+         },
+      );
+      return ownBackup === true ? "leftovers" : "staging";
+   }
+   // The copies a crash can leave beside it are named, not dropped: the
+   // backup may be the only copy of a table that held the name before.
+   logger.warn(
+      "Keeping the table at a name an author chose: it carries no mark that says this package built it there",
+      {
+         ...context,
+         guard: "not_marked",
+         copiesNotChecked: [...leftoverNamesOf(entry), runBackup],
+      },
+   );
+   return "kept";
+}
+
+/**
+ * Whether the backup copy a crash can leave beside an entry's table may be
+ * dropped: it carries this package's mark, or there is none. It may be the
+ * only copy of a table that held the name before, which a build moved aside.
+ * The owner alone is compared: the mark's place is the name it was moved
+ * from. `gone` when its dataset or schema reads as gone, `unread` when it
+ * could not be read. Logged here when it is kept, but for `gone`, which the
+ * caller logs.
+ */
+async function backupIsOwn(
+   entry: ManifestEntry,
+   connectionName: string,
+   {
+      siteContext,
+      owner,
+   }: Pick<ReturnType<typeof dropReach>, "siteContext" | "owner">,
+   context: Record<string, unknown>,
+): Promise<boolean | "gone" | "unread"> {
+   const backup = backupNameOf(entry.physicalTableName, entry.sourceEntityId);
+   const destination = entryDestination(entry);
+   let holder: TableHolder | undefined;
+   let code: string | undefined;
+   try {
+      holder = await atTableSite(
+         {
+            physicalTableName: backup,
+            connectionName,
+            ...(destination ? { storageDestinationName: destination } : {}),
+         },
+         siteContext,
+         (site) => probeTableHolder(site, backup, owner),
+      );
+   } catch (err) {
+      // An error's text is no proof that there is no copy.
+      if (isContainerGone(err)) return "gone";
+      code = errorCodeOf(err);
+   }
+   if (holder?.state === "free" || holder?.state === "ours") return true;
+   logger.warn(
+      holder
+         ? "Keeping a backup copy a reclaim would drop: it carries no mark of this package"
+         : "Keeping a backup copy a reclaim would drop: its ownership could not be read, so it stays owed",
+      { ...context, backup, ...(holder ? { guard: "not_marked" } : { code }) },
+   );
+   return holder ? false : "unread";
+}
+
+/** The staging and backup names a crash can leave beside an entry's table. */
+function leftoverNamesOf(entry: ManifestEntry): string[] {
+   return [
+      ...stagingNamesOf(
+         entry.physicalTableName,
+         entry.sourceEntityId,
+         isGeneration(entry.generation) ? entry.generation : undefined,
+      ),
+      backupNameOf(entry.physicalTableName, entry.sourceEntityId),
+   ];
+}
+
+/**
+ * Whether Publisher chose the entry's table name: an extract's generation,
+ * or a name that ends as an author's `name=` may not. Any other name may
+ * hold a table Publisher never made.
+ */
+function publisherNamed(entry: ManifestEntry): boolean {
+   return (
+      entry.extract !== undefined ||
+      (entryDestination(entry) !== undefined && isExtractGeneration(entry)) ||
+      hasReservedTableSuffix(entry.physicalTableName)
+   );
 }
 
 /**
  * Drop one database table, with its staging and backup names, on its own
- * connection. Best-effort: `owed` when the drop failed, which is logged;
+ * connection; or only those of its copies `leftoversOnly` names.
+ * Best-effort: `owed` when the drop failed, which is logged;
  * `skipped` when the table lived in an unloaded version's in-memory duckdb,
  * or, for a delete (`leaveUnreachable`), its connection is no longer
  * configured; `dropped` too when its dataset
@@ -1022,6 +1217,7 @@ async function dropDatabaseTable(
       occasion,
       leaveUnreachable,
    }: ReturnType<typeof dropReach> & { leaveUnreachable: boolean },
+   leftoversOnly: "all" | "staging" | undefined,
 ): Promise<"dropped" | "owed" | "skipped" | "unquotable"> {
    const physicalTableName = entry.physicalTableName;
    try {
@@ -1036,6 +1232,7 @@ async function dropDatabaseTable(
       await onWritableConnection(
          environment,
          connectionName,
+         physicalTableName,
          connection,
          (writable) =>
             DATABASE.drop(
@@ -1058,15 +1255,17 @@ async function dropDatabaseTable(
                   ...(isGeneration(entry.generation)
                      ? { leftoverGeneration: entry.generation }
                      : {}),
+                  ...(leftoversOnly ? { leftoversOnly } : {}),
                },
             ),
       );
       recordDropTables("success", "database", occasion);
-      logger.info("Dropped materialized table on delete", {
-         runId: materializationId,
-         physicalTableName,
-         connectionName,
-      });
+      logger.info(
+         leftoversOnly
+            ? "No table found at the name: dropped only the copies a crash can leave beside it"
+            : "Dropped materialized table on delete",
+         { runId: materializationId, physicalTableName, connectionName },
+      );
       return "dropped";
    } catch (err) {
       if (err instanceof UnquotableIdentifierError) {
@@ -1862,8 +2061,14 @@ export class Reclaimer {
                      settledName = true;
                      settledAny = true;
                   },
-                  onWritable: (name, connection, fn) =>
-                     onWritableConnection(environment, name, connection, fn),
+                  onWritable: (table, connection, fn) =>
+                     onWritableConnection(
+                        environment,
+                        table.connectionName,
+                        table.physicalTableName,
+                        connection,
+                        fn,
+                     ),
                });
                // Marked once nothing of it is open, settled now or left
                // open by nothing, so no later load reads its targets again;
@@ -2172,10 +2377,11 @@ export class Reclaimer {
     *
     * - The package's: a table marked as another package's, or a view
     *   Publisher did not make or another package's, is
-    *   `TABLE_OWNED_ELSEWHERE`. A table with no mark is dropped only when the
-    *   terminal run `materializationId` names records exactly this table on
-    *   this connection; otherwise, or when the probe fails or the dialect
-    *   cannot be asked, `TABLE_OWNERSHIP_UNVERIFIED`.
+    *   `TABLE_OWNED_ELSEWHERE`. A table with no mark is dropped only when
+    *   `materializationId` names the committed run that built exactly this
+    *   table on this connection; otherwise, or when the probe fails or the
+    *   dialect cannot be asked, `TABLE_OWNERSHIP_UNVERIFIED`. So is a table
+    *   outside the schemas a managed connection's builds write.
     * - No table at the name: "absent" when a terminal run of the package
     *   records the table on this connection (a retried drop), else
     *   `TableNotFoundError`: nothing proves it was ever the package's.
@@ -2215,6 +2421,7 @@ export class Reclaimer {
             onWritableConnection(
                request.environment,
                connectionName,
+               physicalTableName,
                request.connection,
                (connection) =>
                   this.probeAndDrop(
@@ -2224,7 +2431,15 @@ export class Reclaimer {
                         recorded: evidence.recorded ?? evidence.written,
                      },
                   ),
-            ),
+            ).catch((err: unknown) => {
+               if (!(err instanceof OutsideManagedSchemasError)) throw err;
+               throw new MaterializedTableDropRefusedError(
+                  "TABLE_OWNERSHIP_UNVERIFIED",
+                  `Table '${physicalTableName}' on connection ` +
+                     `'${connectionName}' is not dropped ` +
+                     `(TABLE_OWNERSHIP_UNVERIFIED): ${err.message}`,
+               );
+            }),
       });
    }
 
@@ -2672,7 +2887,12 @@ export class Reclaimer {
       return {
          namedRecordsIt:
             named !== undefined &&
-            reclaimableEntries(named).some(site.recordsHere),
+            named.status === "MANIFEST_FILE_READY" &&
+            // What it built: an entry a reclaim left to try again may only
+            // be a write the run recorded, and has no `realization`.
+            entriesOf(named).some(
+               (e) => e.realization !== undefined && site.recordsHere(e),
+            ),
          ...(recorded ? { recorded } : {}),
          ...(written ? { written } : {}),
       };
@@ -3205,7 +3425,9 @@ export class Reclaimer {
                     `run's record exists`
                : `it carries no Publisher ownership mark this route can ` +
                     `match to where the table is, and run ` +
-                    `${materializationId} does not record it on this connection`,
+                    `${materializationId} did not commit it on this ` +
+                    `connection. Name the run that built it, or drop the ` +
+                    `table in the database if it is yours`,
          );
       }
       const leftoversOf = evidence.recorded?.sourceEntityId;
@@ -3379,6 +3601,12 @@ export class Reclaimer {
             owed.push(entry);
             continue;
          }
+         const leftoversOnly =
+            kept === "leftovers"
+               ? "all"
+               : kept === "staging"
+                 ? "staging"
+                 : undefined;
 
          // A table in a storage destination lives there, not in the source
          // warehouse. A failure is logged and the sweep continues.
@@ -3401,16 +3629,23 @@ export class Reclaimer {
             skipped?.push(entry);
             continue;
          }
+         // A build there left no staging copy.
+         if (destination && leftoversOnly === "staging") continue;
          if (destination) {
             const dropped = await reclaimStorageTable(
                environment,
                destination,
-               {
-                  physicalTableName,
-                  // Its backup name, which an earlier release's build could
-                  // leave after a crash or a failed restore.
-                  leftoversOf: entry.sourceEntityId,
-               },
+               // Its backup name too, which an earlier release's build could
+               // leave after a crash or a failed restore; alone when no
+               // table held the name.
+               leftoversOnly
+                  ? {
+                       physicalTableName: backupNameOf(
+                          physicalTableName,
+                          entry.sourceEntityId,
+                       ),
+                    }
+                  : { physicalTableName, leftoversOf: entry.sourceEntityId },
                occasion,
                m.id,
             );
@@ -3426,6 +3661,7 @@ export class Reclaimer {
             entry,
             connectionName,
             reach,
+            leftoversOnly,
          );
          if (dropped === "skipped") skipped?.push(entry);
          if (dropped === "owed") owed.push(entry);
@@ -3704,6 +3940,7 @@ export class Reclaimer {
                         await onWritableConnection(
                            environment,
                            table.connectionName,
+                           name,
                            connection,
                            (writable) =>
                               DATABASE.drop(
@@ -5557,7 +5794,7 @@ type ManifestEntryPlace = Pick<
 
 /** What the run records say about a table a caller drops. */
 interface DropEvidence {
-   /** The run `materializationId` names records it at the site. */
+   /** The run `materializationId` names committed, and built it at the site. */
    namedRecordsIt: boolean;
    /** A terminal run's manifest entry recording it at the site. */
    recorded?: ManifestEntry;

@@ -51,12 +51,12 @@ describe("a database drop of an unquotable name", () => {
          [
             {
                sourceEntityId: "bad",
-               physicalTableName: "ds.a\nb",
+               physicalTableName: "ds.a\nb__p0123abcd",
                connectionName: "bq",
             } as never,
             {
                sourceEntityId: "good",
-               physicalTableName: "ds.t",
+               physicalTableName: "ds.t__p0123abcd",
                connectionName: "bq",
             } as never,
          ],
@@ -66,7 +66,7 @@ describe("a database drop of an unquotable name", () => {
       expect(owed).toEqual([]);
       const drops = statements.filter((s) => s.startsWith("DROP"));
       expect(drops.some((s) => s.includes("a\nb"))).toBe(false);
-      expect(statements).toContain("DROP TABLE IF EXISTS `ds`.`t`");
+      expect(statements).toContain("DROP TABLE IF EXISTS `ds`.`t__p0123abcd`");
       expect(
          (quiet[0].getCalls() ?? []).some((c) =>
             String(c.args[0]).includes("cannot be written as SQL"),

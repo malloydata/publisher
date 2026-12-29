@@ -402,6 +402,7 @@ describe("whose name a table is", () => {
                      sourceEntityId: "a",
                      physicalTableName: "named_t",
                      connectionName: "wh",
+                     realization: "COPY",
                      ...entry,
                   },
                },
@@ -414,6 +415,8 @@ describe("whose name a table is", () => {
          { physicalTableName: "s.named_t" },
          { connectionName: "wh2" },
          { storageDestinationName: "lake" },
+         // Only recorded as a write, and left in a manifest to try again.
+         { realization: undefined },
       ]) {
          expect(packageRecordsName([run(entry)], target)).toBe(false);
       }

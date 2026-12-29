@@ -55,30 +55,39 @@ export async function mintPastStamps(
          connectionOf.set(address, table.source.connectionName);
       }
    }
-   const onConnection = new Map<string, BuildInstruction[]>();
+   // By connection and schema: a managed connection refuses a table outside
+   // the schemas its builds write (table_site.ts), and only that schema's.
+   const atPlace = new Map<string, BuildInstruction[]>();
    for (const instruction of instructions) {
       const name = connectionOf.get(instruction.sourceEntityId);
       if (name === undefined || !isGeneration(instruction.generation)) continue;
-      onConnection.set(name, [...(onConnection.get(name) ?? []), instruction]);
+      const table = instruction.physicalTableName;
+      const place = JSON.stringify([
+         name,
+         table.slice(0, Math.max(0, table.lastIndexOf("."))),
+      ]);
+      atPlace.set(place, [...(atPlace.get(place) ?? []), instruction]);
    }
    await Promise.all(
-      [...onConnection].map(([connectionName, built]) =>
+      [...atPlace.values()].map((built) => {
+         const { sourceEntityId, physicalTableName } = built[0];
+         const connectionName = connectionOf.get(sourceEntityId)!;
          // Where the build reads the stamp it refuses an older generation
          // by: the view of a managed connection that a package with an
          // extract has refuses the probe (extract_binding.ts).
-         atTableSite(
-            { connectionName },
+         return atTableSite(
+            { connectionName, physicalTableName },
             siteContext,
             (site) =>
                Promise.all(built.map((i) => mintPastStamp(site, i, resumed))),
             { write: true },
          ).catch((error: unknown) =>
             logger.warn(
-               "Could not read the build stamps of a connection's tables before a run; the run's own generations stand",
+               "Could not read the build stamps of a schema's tables before a run; the run's own generations stand",
                { connectionName, code: errorCodeOf(error) },
             ),
-         ),
-      ),
+         );
+      }),
    );
 }
 
