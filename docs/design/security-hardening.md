@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Security hardening by construction
 
-> **Status: proposed, for 0.35.0 and 0.36.0. Not built.** Sections 7 (but for G1), 8 and 9 are 0.36.0's. [The 0.35.0 brief](../plans/0.35.0-brief.md) lists the rows. Nothing here
+> **Status: proposed, for 0.35.0 and 0.36.0. Not built.** Sections 7 (but for G1), 8 and 9 are 0.36.0's. G1 (section 7) and C3 (section 10) ship from `main` when ready, in 0.35.0 at the latest. [The 0.35.0 brief](../plans/0.35.0-brief.md) lists the rows. Nothing here
 > is decided until that brief is approved, and the 0.36.0 parts (those sections, and their lines in sections 12 to 14) are
 > decided by 0.36.0's own brief. Every new name is in [section 14](#14-names-to-approve) for the maintainer to
 > approve, and every decision still to make is in [section 16](#16-decisions-still-to-make).
@@ -172,7 +172,7 @@ The text is parsed by DuckDB (`json_serialize_sql`). The statement is admitted w
 
 **Paths are the engine's to judge.** Publisher does not compare a path in the text with the allowed directories: DuckDB's
 own allowed directories and paths are the authority, and a reader is allowed only on a connection where the engine
-confines paths. Each function in `readers` is listed by name, and T2 records for each one why it is
+confines paths. Each function in `readers` is listed by name, and the function catalog spec records for each one why it is
 there. Admission may say early that a literal path is outside the allowed ones, as a better message and
 never as the rule.
 
@@ -188,7 +188,7 @@ A raw SQL expression (`sql_number("…")`) is admitted as the one expression of 
 | `readers` | the file readers (`read_parquet`, `read_csv`, `read_json`, their `_auto` forms, `read_xlsx`, `glob`)       | caller and author SQL where the engine confines paths |
 
 A function in none of them is refused with a message that names it and the connection field that would allow it. A spec
-([T2](#12-ratchets)) reads the function catalog of the shipped DuckDB with every extension Publisher loads, and fails
+([the function catalog spec](#12-ratchets)) reads the function catalog of the shipped DuckDB with every extension Publisher loads, and fails
 when a function is in no part and not on a list of "refused, with the reason". So an engine upgrade cannot add a function
 silently in either direction.
 
@@ -343,11 +343,12 @@ to it, and a lint rule refuses a new one.
 
 ## 12. Ratchets
 
-- **T1.** `security_ratchet.spec.ts` counts, and lets each count only fall: calls of a Malloy connection's run methods
-  outside `service/sql/`; direct use of a database driver; `escapeSQL`; SQL keywords in template strings outside the
-  builder; `redactSecrets` outside the listed exits; hand-written path checks; context values that grant a privilege. At
-  each release, each count that one of its rows was meant to end is zero.
-- **T2.** `duckdb_function_catalog.spec.ts` places every function of the shipped DuckDB and its extensions
+- **The ratchet.** `security_ratchet.spec.ts`, added by S1, counts, and lets each count only fall: calls of a Malloy
+  connection's run methods outside `service/sql/`; direct use of a database driver; `escapeSQL`; SQL keywords in template
+  strings outside the builder. The row that ends a form lowers its count, and S7 asserts zero for the door. G1 and C3
+  each add the count they end, with the spec if it does not exist yet (context values that grant a privilege;
+  hand-written path checks). C2 adds `redactSecrets` outside the listed exits in 0.36.0.
+- **The function catalog spec,** part of S4. `duckdb_function_catalog.spec.ts` places every function of the shipped DuckDB and its extensions
   ([section 4](#4-admission)).
 - **Security paths.** `service/sql/`, with the builder, is added to `scripts/release/security-paths.mjs` in 0.35.0, and
   `service/connections/fields.ts` in 0.36.0.
@@ -371,17 +372,17 @@ to it, and a lint rule refuses a new one.
 None of these is approved. The Release column says when each is needed: `sql-not-allowed` before 0.34.0's plan, the
 0.35.0 names in that plan's API review, and `facts` with 0.36.0's brief.
 
-| Name                               | Kind                                  | Meaning                                                                | Release                |
-| ---------------------------------- | ------------------------------------- | ---------------------------------------------------------------------- | ---------------------- |
-| `allowedFunctions`                 | connection field (DuckDB)             | function names this connection allows beyond the server's list         | 0.35.0                 |
-| `rawSql`                           | connection field                      | `"on"` (the default) or `"off"`: whether the raw SQL routes serve it   | 0.35.0                 |
-| `sql-not-allowed`                  | load error and warning code           | a statement uses a function or a form that is not allowed              | 0.34.0, as the warning |
-| `SQL_NOT_ADMITTED`                 | error reason, 400                     | raw SQL that admission refused                                         | 0.35.0                 |
-| `WORK_BUDGET_EXCEEDED`             | error reason, 400                     | the request's checks cost more than its budget                         | 0.35.0                 |
-| `request.workBudget.*`             | settings                              | the budget's three limits; `packageLoad.workBudget.*` for a load       | 0.35.0                 |
-| `allowedHosts`, `mcp.allowedHosts` | settings                              | names the main API and MCP answer to, beside loopback                  | 0.35.0                 |
-| `allowedOrigins`                   | setting                               | origins the main API accepts, for a Console served from another origin | 0.35.0                 |
-| `facts`                            | build record and manifest entry field | the facts of [section 8](#8-stored-answers)                            | 0.36.0                 |
+| Name                               | Kind                                  | Meaning                                                                                                 | Release                |
+| ---------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------- |
+| `allowedFunctions`                 | connection field (DuckDB)             | function names this connection allows beyond the server's list                                          | 0.35.0                 |
+| `rawSql`                           | connection field                      | `"on"` (the default) or `"off"`: whether the raw SQL routes serve it                                    | 0.35.0                 |
+| `sql-not-allowed`                  | load error and warning code           | a statement uses a function or a form that is not allowed                                               | 0.34.0, as the warning |
+| `SQL_NOT_ADMITTED`                 | error reason, 400                     | raw SQL that admission refused                                                                          | 0.35.0                 |
+| `WORK_BUDGET_EXCEEDED`             | error reason, 400                     | the request's checks cost more than its budget                                                          | 0.35.0                 |
+| `request.workBudget.*`             | settings                              | the budget's three limits; `packageLoad.workBudget.*` for a load                                        | 0.35.0                 |
+| `allowedHosts`, `mcp.allowedHosts` | settings                              | names the main API and MCP answer to, beside loopback names and IP addresses; `"*"` turns the check off | 0.35.0                 |
+| `allowedOrigins`                   | setting                               | origins the main API accepts, for a Console served from another origin                                  | 0.35.0                 |
+| `facts`                            | build record and manifest entry field | the facts of [section 8](#8-stored-answers)                                                             | 0.36.0                 |
 
 The 503 of a check that could not tell keeps today's status and message; whether it gains a reason value is for the
 plan's API review.
