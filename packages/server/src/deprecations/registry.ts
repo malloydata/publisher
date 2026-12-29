@@ -411,10 +411,10 @@ export const DEPRECATIONS = [
             {
                from: "0.32.0",
                to: "1.0.0",
-               date: "2026-12-28",
+               date: "2026-12-29",
                reason:
                   "the refusal is not in 0.32.0, and a third slip goes to 1.0.0",
-               approvedBy: "pending",
+               approvedBy: "Kyle Nesbit",
             },
          ],
       },
@@ -494,10 +494,10 @@ export const DEPRECATIONS = [
             {
                from: "0.32.0",
                to: "0.33.0",
-               date: "2026-12-28",
+               date: "2026-12-29",
                reason:
                   "the refusal is not in 0.32.0: it ships with the other annotation refusals",
-               approvedBy: "pending",
+               approvedBy: "Kyle Nesbit",
             },
          ],
       },
@@ -531,10 +531,10 @@ export const DEPRECATIONS = [
             {
                from: "0.32.0",
                to: "0.33.0",
-               date: "2026-12-28",
+               date: "2026-12-29",
                reason:
                   "the refusal is not in 0.32.0: it ships with the other annotation refusals",
-               approvedBy: "pending",
+               approvedBy: "Kyle Nesbit",
             },
          ],
       },
