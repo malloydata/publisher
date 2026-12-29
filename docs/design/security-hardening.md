@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Security hardening by construction
 
-> **Status: proposed, for 0.35.0. Not built.** [The 0.35.0 brief](../plans/0.35.0-brief.md) lists the rows. Nothing here
+> **Status: proposed, for 0.35.0 and 0.36.0. Not built.** Sections 7 (but for G1), 8 and 9 are 0.36.0's. [The 0.35.0 brief](../plans/0.35.0-brief.md) lists the rows. Nothing here
 > is decided until that brief is approved. Every new name is in [section 14](#14-names-to-approve) for the maintainer to
 > approve, and every decision still to make is in [section 16](#16-decisions-still-to-make).
 
