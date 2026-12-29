@@ -148,7 +148,6 @@ import {
 } from "./inline_uniqueness";
 import { InstructedBuild, tableSiteContext } from "./instructed_build";
 import { mintPastStamps } from "./stamped_generations";
-import { statementRunOptions } from "./build_query_tag";
 import {
    ManifestCommitter,
    rebindsOwnVersionAfter,
@@ -2426,6 +2425,16 @@ export class MaterializationService {
             hold,
             packageName,
          ));
+         const siteContext = () =>
+            tableSiteContext({
+               compiled,
+               environment,
+               buildMetadata: {
+                  packageMaterialization: pkg.getMaterializationConfig(),
+                  context: runQueryContext(run),
+                  publisherRunId: run.id,
+               },
+            });
          skipped = await recheckCarried({
             recheck,
             confirmExists,
@@ -2434,23 +2443,14 @@ export class MaterializationService {
             skipped,
             resettleSkips,
             owner: packageOwner(environmentName, packageName),
-            siteContext: () =>
-               tableSiteContext({
-                  compiled,
-                  environment,
-                  buildMetadata: {
-                     packageMaterialization: pkg.getMaterializationConfig(),
-                     context: runQueryContext(run),
-                     publisherRunId: run.id,
-                  },
-               }),
+            siteContext,
          });
          // Last, so a table moved back to the build has its stamp read too.
          await mintPastStamps(
             instructions,
             compiled,
             resumedGenerations,
-            (at) => statementRunOptions(environment, at, runQueryContext(run)),
+            siteContext(),
          );
       }
       const stood = skipsThatStood(skipped, carried, run);

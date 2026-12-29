@@ -22,6 +22,7 @@ import { modelTextOutOfScope } from "../../connections/managed_catalog_scope";
 import { entryDestination, type BuildInstruction } from "../domain/types";
 import { onWritableConnection } from "./managed_build";
 import { buildSource } from "./source_build";
+import { mintPastStamps } from "./stamped_generations";
 import { markOwnedTable, probeTableHolder } from "./table_ownership";
 import { atTableSite } from "./table_site";
 
@@ -41,11 +42,11 @@ describe.skipIf(process.platform === "win32")(
 
       afterAll(() => lake?.restore());
 
-      function build(sql: string, physicalTableName: string) {
+      function build(sql: string, physicalTableName: string, generation = 1) {
          const instruction: BuildInstruction = {
             sourceEntityId: "abcdef1234567890",
             materializedTableId: "mt-1",
-            generation: 1,
+            generation,
             physicalTableName,
             realization: "COPY",
          };
@@ -82,6 +83,7 @@ describe.skipIf(process.platform === "win32")(
                managedStorageScope: async () => [lake.environmentPath],
             },
             builtEntries: {},
+            stampAs: { owner: "env/pkg", address: "abcdef1234567890" },
          });
       }
 
@@ -270,6 +272,63 @@ describe.skipIf(process.platform === "win32")(
             { write: true },
          );
          expect(holder?.state).toBe("ours");
+      }, 60_000);
+
+      /** The generation a standalone run whose store knows none gives the build of `table`. */
+      async function counted(
+         table: string,
+         apiConnectionFor = environment().getApiConnection,
+      ) {
+         const instruction: BuildInstruction = {
+            sourceEntityId: "abcdef1234567890",
+            materializedTableId: "mt-1",
+            generation: 1,
+            physicalTableName: table,
+            realization: "COPY",
+         };
+         await mintPastStamps(
+            [instruction],
+            {
+               addresses: { s: "abcdef1234567890" },
+               tables: { s: { source: { connectionName: "lake" } } },
+            } as never,
+            [],
+            {
+               connectionFor: readOnlyServe,
+               destinationFor: () => undefined,
+               environmentPath: lake.environmentPath,
+               apiConnectionFor,
+            },
+         );
+         return instruction.generation!;
+      }
+
+      it("counts a standalone run's generation on from the stamp of a table the run store does not know", async () => {
+         await build("SELECT id FROM orders", "orders_counted", 3);
+         expect(await counted("orders_counted")).toBe(4);
+         expect(await counted("orders_never_built")).toBe(1);
+      }, 60_000);
+
+      it("refuses the build when only the count could not read the stamp, and the next run counts on", async () => {
+         await build("SELECT id FROM orders", "orders_unread", 3);
+         const unread = await counted("orders_unread", () => {
+            throw new Error("config store unreadable");
+         });
+         expect(unread).toBe(1);
+         await expect(
+            build(
+               "SELECT id FROM orders WHERE id = 1",
+               "orders_unread",
+               unread,
+            ),
+         ).rejects.toThrow(/generation 1 is older than generation 3/);
+         const rows = await lake.query(
+            "SELECT count(*) AS n FROM lake.main.orders_unread",
+         );
+         expect(Number(rows[0].n)).toBe(3);
+         const next = await counted("orders_unread");
+         expect(next).toBe(4);
+         await build("SELECT id FROM orders", "orders_unread", next);
       }, 60_000);
 
       it("drops a managed connection's table on a read-write session, not the read-only serve connection", async () => {

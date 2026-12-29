@@ -510,8 +510,8 @@ side of it is written in [host-integration.md](../host-integration.md#what-a-hos
 extract generation claim (inside the DuckLake transaction), at in-place writes (deltas, in-place full refreshes at
 the serving name; atomic only on Postgres and DuckDB), and on a stale commit or ledger advance (Publisher echoes the
 epoch in `metadata.fence`, the host refuses the stale one). The in-place epoch lives in a `publisher_fences` table in
-the written table's schema, raised in the write's own transaction; an extract's in its address's commit tags. Under a
-fence, a stored instruction older than its table's build is refused (stored-generations W4). Stored tables on BigQuery
+the written table's schema, raised in the write's own transaction; an extract's in its address's commit tags. From
+0.32.0 a stored instruction older than its table's build is refused with or without a fence (stored-generations W4). Stored tables on BigQuery
 and Snowflake have no epoch check at the write and rely on the fresh generation; the W4 check still applies. A run without a fence is not checked, over a fenced table too, so that a
 run without one is unchanged. Built after K-E, outside the flip release, in 0.29.0; the API change is additive (an
 optional request field and a new `reason`, `FENCE_STALE`).
