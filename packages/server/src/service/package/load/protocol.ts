@@ -923,7 +923,8 @@ interface ReadyMessage {
 
 /**
  * The saves a package's model files need: compiled, encoded and written on the
- * worker, which asks for the inputs that the job lacks ({@link ReadInputsRequest}).
+ * worker, which asks for the inputs that the job lacks, and for the types that its
+ * plan needs ({@link ReadInputsRequest}).
  * What the job, its answer and those inputs hold is between the maker and its
  * caller (compile/saves/), and each checks what it gets. Answered by a
  * {@link MakeSavesResult}, or by a {@link LoadPackageError} when the job failed.
@@ -936,7 +937,7 @@ export interface MakeSavesRequest {
    job: unknown;
 }
 
-/** Read the inputs that a {@link MakeSavesRequest} lacks: a worker runs no SQL. */
+/** Read the inputs, or the types, that a {@link MakeSavesRequest} lacks: a worker runs no SQL. */
 export interface ReadInputsRequest {
    type: "read-inputs";
    requestId: string;

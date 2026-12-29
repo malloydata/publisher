@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { TableSourceDef } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
@@ -11,12 +12,21 @@ import {
    type MakeSavesJob,
 } from "../../package/load/package_load_pool";
 import { withSettings } from "../../../test_helpers/settings_env";
+import {
+   measurePackageLoad,
+   packageLoadTimes,
+} from "../../../package_load_metrics";
+import { describeOutputTypes } from "../../extracts/describe_extract";
+import { Capture, type NativeTypeReader } from "../../inputs/capture";
+import { nativeTypes } from "../../inputs/read_inputs";
 import { withPackageLoadDeadline } from "../../sessions/package_load_deadline";
 import type { GivenInput } from "./given_schemas";
 import type { SavesJob } from "./make_saves";
 import { SaveStore } from "./save_store";
+import { captureVersion } from "./version_capture";
 import { VersionFiles } from "./version_file";
 import { VersionMaker, type VersionToMake } from "./version_maker";
+import type { WantedTypes } from "./whole_saves";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "version-maker-"));
 const pools: PackageLoadPool[] = [];
@@ -359,4 +369,136 @@ describe("the maker of versions", () => {
          saves: { made: [{ state: "saved" }, { state: "saved" }] },
       });
    }, 30_000);
+});
+
+describe("a capture on a worker, whose plan asks for types", () => {
+   const pool = poolOf(1);
+   let folder = 0;
+
+   /**
+    * Captures a stored table, its types read by `read`, whose `real` answers at once.
+    * `answered`: a job has ended. `waitMs`: how long one waits for the types.
+    */
+   async function capture(
+      read: (
+         real: () => ReturnType<NativeTypeReader["tables"]>,
+      ) => ReturnType<NativeTypeReader["tables"]>,
+      {
+         answered = () => {},
+         waitMs,
+      }: { answered?: () => void; waitMs?: number } = {},
+   ) {
+      const at = path.join(root, `capture-${folder++}`);
+      fs.mkdirSync(at);
+      fs.writeFileSync(
+         path.join(at, "m.malloy"),
+         `source: s is wh.table('t')
+#(materialize) name="kept"
+source: kept is s -> { group_by: id }
+`,
+      );
+      const db = new DuckDBConnection("wh", path.join(at, "wh.duckdb"));
+      let jobs = 0;
+      let reads = 0;
+      try {
+         await db.runSQL("CREATE TABLE t (id INT)");
+         const real = nativeTypes(async () => db, describeOutputTypes);
+         const held = await real.tables([{ connectionName: "wh", table: "t" }]);
+         const result = await captureVersion({
+            capture: new Capture(async () => db),
+            pool: {
+               makeSaves: async (request) => {
+                  jobs++;
+                  const answer = await pool.makeSaves({
+                     ...request,
+                     packageName: "p",
+                     read: (missing) =>
+                        request.read(
+                           Array.isArray(missing) || waitMs === undefined
+                              ? missing
+                              : { ...(missing as WantedTypes), waitMs },
+                        ),
+                  });
+                  answered();
+                  return answer;
+               },
+            },
+            job: {
+               folder: at,
+               directory: path.join(at, ".saves"),
+               paths: ["m.malloy"],
+               connections: [{ name: "wh", dialect: "duckdb" }],
+               queriesLimited: false,
+               storedTables: {
+                  materialization: null,
+                  versionScoped: false,
+                  extractReaderStored: [],
+                  version: { id: "1.0.0" },
+               },
+            },
+            types: {
+               ...real,
+               tables: () => {
+                  reads++;
+                  return read(async () => held);
+               },
+            },
+            published: "now",
+         });
+         if ("refused" in result) throw new Error(JSON.stringify(result));
+         return { ...result, jobs, reads };
+      } finally {
+         await db.close();
+      }
+   }
+
+   it("plans in a second job over types that come once the first has ended", async () => {
+      const inTime = await capture((real) => real());
+      let end = () => {};
+      const ended = new Promise<void>((resolve) => (end = resolve));
+      const late = await capture((real) => ended.then(real), {
+         answered: end,
+      });
+      expect([inTime.jobs, inTime.reads]).toEqual([1, 1]);
+      expect([late.jobs, late.reads]).toEqual([2, 1]);
+      expect(late.saves.storedTables).toEqual(inTime.saves.storedTables);
+      expect(late.saves.askedTables).toEqual(inTime.saves.askedTables);
+      expect(late.saves.inputs).toEqual(inTime.saves.inputs);
+      expect(late.knownText).toBe(inTime.knownText);
+   }, 60_000);
+
+   it("counts the wait for types in neither the compile nor the plan", async () => {
+      const WAIT = 2_000;
+      const broken = new Error("the read broke");
+      const slow = async <T>(then: () => Promise<T>) => {
+         await new Promise((resolve) => setTimeout(resolve, WAIT));
+         return then();
+      };
+      /** How much of the worker's time is not the compile's. */
+      const waited = async (load: () => Promise<unknown>) => {
+         let times: ReturnType<typeof packageLoadTimes>;
+         const ended = measurePackageLoad(
+            "p",
+            () => "compilation_error",
+            () => {
+               times = packageLoadTimes();
+               return load();
+            },
+         );
+         await ended.catch((error) => expect(error).toBe(broken));
+         return times!.phases.worker! - times!.compileMs!;
+      };
+      let planMs: number | undefined;
+      const read = await waited(async () => {
+         ({ planMs } = (
+            await capture((real) => slow(real), { waitMs: 9_000 })
+         ).saves);
+      });
+      expect(read).toBeGreaterThan(WAIT - 50);
+      expect(planMs).toBeLessThan(WAIT - 50);
+      const failed = await waited(() =>
+         capture(() => slow(() => Promise.reject(broken)), { waitMs: 9_000 }),
+      );
+      expect(failed).toBeGreaterThan(WAIT - 50);
+   }, 60_000);
 });

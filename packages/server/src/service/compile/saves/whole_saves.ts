@@ -26,15 +26,25 @@ import {
    type GivenConnection,
    type GivenInput,
 } from "./given_schemas";
-import { makeSaves, type MadeSave, type SavesJob } from "./make_saves";
+import {
+   makeSaves,
+   type MadeSave,
+   type ReadTypes,
+   type SavesJob,
+} from "./make_saves";
 import type { MissingInput, ParsedTexts } from "./model_keys";
 import type { BoundExtracts } from "./package_files";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
+import type {
+   UpstreamSchemaReadings,
+   UpstreamTable,
+} from "../../materialization/domain/upstream_schemas";
 import type { AskedTable } from "../../materialization/plan/stored_tables";
 import {
    hashedOf,
    type PlannedTables,
    type StoredTablesJob,
+   withTypes,
 } from "./stored_tables_job";
 import { SaveStore } from "./save_store";
 import type { SavedFailure, SavedModel } from "./saved_model";
@@ -58,6 +68,13 @@ export const MOST_READS = 20;
 export interface ReadInputs {
    inputs: GivenInput[];
    connections: GivenConnection[];
+}
+
+/** What a job with `asksTypes` asks for in place of inputs. */
+export interface WantedTypes {
+   typesOf: readonly UpstreamTable[];
+   /** How long the job waits for them, at most. */
+   waitMs: number;
 }
 
 /** Reads inputs. What it does not answer counts as refused. */
@@ -87,15 +104,27 @@ export type WholeSaves = {
 export async function makeWholeSaves(
    job: SavesJob,
    read: Read<ReadInputs>,
+   /** For a job with `asksTypes`. */
+   readTypes?: ReadTypes,
 ): Promise<WholeSaves> {
    let { inputs, connections } = job;
+   let readings: UpstreamSchemaReadings | undefined;
+   const typesNow =
+      readTypes &&
+      (async (tables: readonly UpstreamTable[], waitMs: number) =>
+         (readings = await readTypes(tables, waitMs)));
    const parsed: ParsedTexts = new Map();
    const rewritten = (job.extracts?.rewrites ?? []).map(
       ({ modelPath, source }) => ({ path: modelPath, hash: sha256Hex(source) }),
    );
    for (let reads = 0; ; reads++) {
-      const answer = await makeSaves({ ...job, inputs, connections }, parsed);
+      const answer = await makeSaves(
+         { ...job, inputs, connections },
+         parsed,
+         typesNow,
+      );
       if ("made" in answer) {
+         if (readings) inputs = withTypes(inputs, readings);
          const {
             made,
             dialects,
@@ -161,7 +190,7 @@ export async function makeWholeSaves(
  */
 export async function runSavesJob(
    message: unknown,
-   read: Read<unknown>,
+   read: (wanted: MissingInput[] | WantedTypes) => Promise<unknown>,
 ): Promise<WholeSaves | WrittenSave[]> {
    const written = (message as Partial<WrittenJob> | null)?.written;
    const job = (message ?? {}) as Partial<Record<keyof SavesJob, unknown>>;
@@ -193,9 +222,23 @@ export async function runSavesJob(
       }
       return found;
    };
+   const readTypes: ReadTypes = async (tables, waitMs) => {
+      const found = await read({
+         typesOf: tables,
+         waitMs,
+      } satisfies WantedTypes);
+      if (typeof found !== "object" || found === null) {
+         throw new Error("The read of a plan's types gave no valid answer.");
+      }
+      return found as UpstreamSchemaReadings;
+   };
    return written
       ? await makeWrittenSaves(message as WrittenJob, readInputs)
-      : await makeWholeSaves(job as SavesJob, readInputs);
+      : await makeWholeSaves(
+           job as SavesJob,
+           readInputs,
+           job.asksTypes === true ? readTypes : undefined,
+        );
 }
 
 /** What the answer of a job on the worker says. Throws for one of another shape. */

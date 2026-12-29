@@ -312,6 +312,9 @@ export class Capture {
    readonly #ofExtracts: ModelDef[] = [];
    /** The SQL texts that those queries read. */
    readonly #sqlOfExtracts = new Set<string>();
+   /** The tables whose types were asked for, by `upstreamTableKey`, and those reads. */
+   readonly #typesAsked = new Set<string>();
+   readonly #typeReads: Promise<UpstreamSchemaReadings>[] = [];
    /** The connections that it logged as not opened. */
    readonly #notOpened = new Set<string>();
    #finished = false;
@@ -583,6 +586,74 @@ export class Capture {
          .map(credentialRefusal);
    }
 
+   /**
+    * The types that a plan of the stored tables is made over, once every file has
+    * compiled, from the file where it has them. It reads those of the tables that the
+    * compiles read with those of `planTables`, so that `finish` has them and reads none
+    * again.
+    */
+   async typesFor(
+      planTables: readonly UpstreamTable[],
+      types: NativeTypeReader,
+   ): Promise<UpstreamSchemaReadings> {
+      return this.#typesOf(this.#untyped(planTables), types);
+   }
+
+   /** The tables that {@link typesFor} would read and whose path has a credential. */
+   untypedWithCredential(planTables: readonly UpstreamTable[]): RefusedInput[] {
+      return this.#untyped(planTables)
+         .filter(({ table }) => hasCredential(table))
+         .map(({ connectionName, table }) =>
+            credentialRefusal({ connectionName, kind: "table", asked: table }),
+         );
+   }
+
+   /** `planTables` and the tables of schemas read now, whose types no file holds. */
+   #untyped(planTables: readonly UpstreamTable[]): UpstreamTable[] {
+      const inFile = new Set(
+         this.file?.inputs.map((i) => inputKey(i.connectionName, i.handle)),
+      );
+      const tables = [...this.#asked.values()].flatMap(({ answer }) =>
+         answer &&
+         "schema" in answer &&
+         answer.schema.type === "table" &&
+         !inFile.has(
+            inputKey(answer.schema.connection, answer.schema.tablePath),
+         )
+            ? [upstreamTableOf(answer.schema)]
+            : [],
+      );
+      const typesInFile = this.file?.upstreamSchemas ?? {};
+      const all = [...tables, ...planTables].map(
+         (table) => [upstreamTableKey(table), table] as const,
+      );
+      return [...new Map(all)].flatMap(([key, table]) =>
+         Object.hasOwn(typesInFile, key) ? [] : [table],
+      );
+   }
+
+   /** Every reading of types so far, after one read of those of `tables` not asked for. */
+   async #typesOf(
+      tables: readonly UpstreamTable[],
+      types: NativeTypeReader,
+   ): Promise<UpstreamSchemaReadings> {
+      const unasked = tables.filter(
+         (table) => !this.#typesAsked.has(upstreamTableKey(table)),
+      );
+      if (unasked.length > 0) {
+         this.asks.types += unasked.length;
+         for (const table of unasked) {
+            this.#typesAsked.add(upstreamTableKey(table));
+         }
+         this.#typeReads.push(types.tables(unasked));
+      }
+      return Object.assign(
+         {},
+         ...(await Promise.all(this.#typeReads)),
+         this.file?.upstreamSchemas,
+      );
+   }
+
    /** What the compiles asked for and no file held, in a fixed order. */
    get requests(): CaptureRequest[] {
       const all: CaptureRequest[] = [];
@@ -804,13 +875,10 @@ export class Capture {
             .filter((table) => !isTyped(table)),
          ...planOnly,
       ];
-      this.asks.types +=
-         toType.length +
-         toStore.filter(({ schema }) => schema.type !== "table").length;
-      const readings = {
-         ...(toType.length > 0 ? await types.tables(toType) : {}),
-         ...typesInFile,
-      };
+      this.asks.types += toStore.filter(
+         ({ schema }) => schema.type !== "table",
+      ).length;
+      const readings = await this.#typesOf(toType, types);
       // Of a version published before 0.31.0, only what its plan asks for
       // counts: another reading could move an address, and a table that nothing
       // stored reads keeps Malloy's types where its own cannot be read.

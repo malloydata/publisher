@@ -168,7 +168,7 @@ class PackageLoadTimes {
    readonly phases: Partial<Record<PackageLoadPhase, number>> = {};
    schemaFetches = 0;
    schemaFetchMs = 0;
-   /** The part of {@link schemaFetchMs} that a worker's job waited for. */
+   /** What a worker's job waited for: its part of {@link schemaFetchMs}, and types. */
    private fetchMsOfWorker = 0;
    private fetching = 0;
    private fetchingSince = 0;
@@ -212,7 +212,12 @@ class PackageLoadTimes {
       }
    }
 
-   /** The worker's time without its waits for schemas; undefined where no worker ran. */
+   /** A worker's job waited `ms` for the types of tables. */
+   workerWaited(ms: number): void {
+      if (this.working > 0) this.fetchMsOfWorker += ms;
+   }
+
+   /** The worker's time without its waits for schemas and types; undefined where no worker ran. */
    get compileMs(): number | undefined {
       const { worker } = this.phases;
       return worker && Math.max(0, worker - this.fetchMsOfWorker);
