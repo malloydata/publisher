@@ -145,7 +145,13 @@ class State:
         return {q: tally(vs) for q, vs in self.judged(version).items()}
 
     def right(self, version: str) -> set[str]:
-        return {q for q, (p, _, n) in self.tallies(version).items() if n >= MIN_JUDGED and p == n}
+        """Right on every try: all of them, so a question with a try that was not scored is not one."""
+        return {q for q, (p, _, _) in self.tallies(version).items() if p == TRIES}
+
+    def unscored(self, version: str) -> set[str]:
+        """Questions with a try that ended with no verdict: its agent did not end well, or no judge could be read."""
+        return {r["question_id"] for r, bad in [*((a, a["status"] != "ok") for a in self.answers), *((v, not v["outcome"]) for v in self.verdicts)]
+                if bad and r["model_version"] == version and r["question_id"] in self.questions}
 
     def unusable(self, version: str) -> str | None:
         none = [q for q, t in self.tallies(version).items() if not t[2]]
@@ -154,8 +160,10 @@ class State:
         return f"{len(none)} of {len(self.questions)} questions got no verdict on any try, so it is not a measurement"
 
     def not_right(self, version: str) -> list[str]:
-        right = self.right(version)
-        return [q for q in self.working if q not in right]
+        """Working questions with something to find the cause of. One that was right on each of the two or more tries
+        that were scored has nothing to show, though it does not count as right on every try."""
+        t = self.tallies(version)
+        return [q for q in self.working if t[q][2] < MIN_JUDGED or t[q][0] < t[q][2]]
 
     def undiagnosed(self, version: str) -> list[str]:
         have = {f["question_id"] for f in self.findings if f["model_version"] == version}
@@ -251,7 +259,8 @@ def step(s: State, served: str | None = None) -> tuple[str, dict[str, Any]]:
             return "together", {}
     before = s.answered_best()
     if not s.not_right(before):
-        return "end", {"why": "every working question is right on every try"}
+        return "end", {"why": "every working question is right on every try" if set(s.working) <= s.right(before) else
+                       "no working question was judged wrong, and not every try was scored"}
     if s.edits_left("answer") <= 0:
         return "end", {"why": f"{EDITS} answer edits were tried" if len(s.edits("answer")) >= EDITS else
                        "the conducting agent has no edit left to try"}
@@ -319,8 +328,9 @@ def is_outage(s: State, failed: int) -> bool:
 
 def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
     """Measure: one try at each question given, each by a fresh agent, saved as it ends: a `next` that is cut off
-    loses only those still being answered. One that did not end well is asked once more (loop_agents.answer); one that
-    failed again is saved, at the end, as what it was, and is not a try."""
+    loses only those still being answered. One that did not end well is asked once more (loop_agents.answer). One that
+    ended for a reason outside it is asked again after the others. If a limit or a refusal still stands, nothing is
+    saved of it and the step waits. If it failed for another reason it is saved as what it was: a try not scored."""
     st, reads = s.host.settings, s.host.joins()
 
     def same_model() -> None:
@@ -339,16 +349,23 @@ def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
     if mode != s.run["search_mode"]:
         raise Stop(f"the server ranks a search by {mode} now, and by {s.run['search_mode']} when the run started, so new answers could not be "
                    f"compared. Nothing was asked. Start the server as it was, then run `next` again")
-    off, failed = 0, {}
-    for q, a in loop_agents.answer_all({q: s.questions[q]["question_text"] for q in questions},
-                                       {k: st[k] for k in ("environment", "package", "mcp_url")}, s.run["answerer"].partition(" on ")[0], int(st.get("parallel", 4))):
-        same_model()
-        off += a["status"] != "ok"
-        if a["status"] == "error":
-            failed[q] = a
-        else:
-            save(a, q)
-    if is_outage(s, len(failed)):
+    off, failed = 0, dict.fromkeys(questions, {})
+    for _ in range(2):
+        ask, failed = {q: s.questions[q]["question_text"] for q in failed}, {}
+        if not ask:
+            break
+        for q, a in loop_agents.answer_all(ask, {k: st[k] for k in ("environment", "package", "mcp_url")},
+                                           s.run["answerer"].partition(" on ")[0], int(st.get("parallel", 4))):
+            same_model()
+            if a["status"] == "error":
+                failed[q] = a
+            else:
+                off += a["status"] != "ok"
+                save(a, q)
+        if is_outage(s, len(failed)):
+            break
+    off += len(failed)
+    if is_outage(s, len(failed)) or any(a.get("refused") for a in failed.values()):
         raise Stop(f"{len(failed)} of {len(questions)} agents could not run: {hide(failed[min(failed)]['why'], s.held)}\n"
                    f"The other answers are saved. Fix what it names, then run `next` again")
     for q, a in failed.items():
@@ -371,16 +388,20 @@ def judge(s: State, version: str) -> str:
         q = a["question_id"]
         return {**{k: a[k] for k in ("run_id", "model_version", "question_id", "try_n")}, "golden_version": s.goldens[q]["version"],
                 **loop_judge.judge(s.questions[q]["question_text"], s.goldens[q], a, steps[(q, a["try_n"])], files, s.run["judge"])}
-    none = []
-    for _, v in loop_agents.as_they_end(one, range(len(todo)), int(s.host.settings.get("parallel", 4))):
-        if v["outcome"] is None:
-            none.append(v)
-        else:
-            s.host.load("verdict", [v])
-    if is_outage(s, len(none)):
-        raise Stop(f"{len(none)} of {len(todo)} answers got no verdict: {hide(none[0]['reason'], s.held)}\n"
+    none: dict[int, Row] = dict.fromkeys(range(len(todo)), {})
+    for _ in range(2):     # an answer with no verdict is judged again after the others
+        ask, none = list(none), {}
+        for n, v in loop_agents.as_they_end(one, ask, int(s.host.settings.get("parallel", 4))) if ask else ():
+            if v["outcome"] is None:
+                none[n] = v
+            else:
+                s.host.load("verdict", [v])
+        if is_outage(s, len(none)):
+            break
+    if is_outage(s, len(none)) or any(loop_agents.REFUSED.search(v["reason"]) for v in none.values()):
+        raise Stop(f"{len(none)} of {len(todo)} answers got no verdict: {hide(none[min(none)]['reason'], s.held)}\n"
                    f"The other verdicts are saved. Fix what it names, then run `next` again")
-    s.host.load("verdict", none)
+    s.host.load("verdict", list(none.values()))
     return f"Judged {len(todo)} answers."
 
 
@@ -591,7 +612,8 @@ def summary(s: State) -> str:
     def score(version: str) -> str:
         right = s.right(version)
         return f"{len(right - s.hidden)} of {len(s.working)} working questions right on every try" + (
-            f", {len(right & s.hidden)} of {len(s.hidden)} held out" if s.hidden else "")
+            f", {len(right & s.hidden)} of {len(s.hidden)} held out" if s.hidden else "") + (
+            f", {len(s.unscored(version))} not scored on every try ({names_of(sorted(s.unscored(version)), s.hidden)})" if s.unscored(version) else "")
     out = [f"Run {r['run_id']} ({r['kind']}), {r['status']}" + (f": {r['stop_reason']}." if r["stop_reason"] else ".") + without_fields(s)]
     base, best = r["base_model_version"], s.answered_best()
     if any(v["model_version"] == base for v in s.verdicts):
@@ -609,7 +631,7 @@ def summary(s: State) -> str:
     if then:
         out.append(f"With another version of the model, and not with this one, it doubted the golden of {names_of(sorted(then), s.hidden)}.")
     if s.verdicts and not s.run:
-        out.append(f"Still not right on every try: {', '.join(s.not_right(best)) or 'none'}.")
+        out.append(f"Still not right on every try: {', '.join(q for q in s.working if q not in s.right(best)) or 'none'}.")
     return hide("\n".join(out), s.held)
 
 

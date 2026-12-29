@@ -171,6 +171,12 @@ def could_not_work(events: Rows, steps: Rows) -> str:
     return f"no query it ran got an answer: {failed[-1][:300]}" if failed and all(r["is_error"] for r in got) else ""
 
 
+# The CLI's own words when it is the account or the service that said no. It says so for as long as that lasts, so
+# asking again at once does not help, and it never says anything of the question.
+REFUSED = re.compile(r"hit your .{0,40}limit|(?:usage|spend|rate|session|weekly).limit|credit balance|overloaded|API Error: (?:401|403|429|5\d\d)"
+                     r"|/login|invalid api key", re.I)
+
+
 def one_line(query: str) -> str:
     """A query as one line, so a printed one can be found among those that ran. Malloy ends a clause by a line's
     end or by a semicolon."""
@@ -209,7 +215,8 @@ def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...
         status = ("cut_off" if end.get("subtype") in ("error_max_turns", "timeout") else "error" if end.get("is_error") or not said or down else
                   "not_counted" if broke else "ok")
         out = {"status": status, "answer_text": "\n\n".join(said), "final_query": final_query(steps), "answer_seconds": seconds,
-               "usd": paid, "steps": steps, "why": "; ".join(broke) if status == "not_counted" else down or str(end.get("result") or end.get("subtype"))[:300]}
+               "usd": paid, "steps": steps, "why": "; ".join(broke) if status == "not_counted" else down or str(end.get("result") or end.get("subtype"))[:300],
+               "refused": bool(status == "error" and end.get("is_error") and REFUSED.search(str(end.get("result"))))}
         if status == "ok" or end.get("subtype") == "timeout":
             break
     return out

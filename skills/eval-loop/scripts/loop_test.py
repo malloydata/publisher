@@ -236,6 +236,8 @@ class Judging(unittest.TestCase):
         self.assertEqual(self.judge(v("wrong", 5), v("right"), v("right")), ("right", 3))
         self.assertEqual(self.judge(v("wrong", 5), v("right"), v("not_sure")), ("not_sure", 3))
         self.assertEqual(self.judge(None), (None, 1))
+        with mock.patch.object(loop_judge, "ask_judge", side_effect=[(v("wrong", 5), 0.1, ""), (None, 0.1, "You've hit your limit")]):
+            self.assertIsNone(loop_judge.judge("q", golden(1), {"answer_text": "1", "final_query": None}, [], {}, "m")["outcome"])
 
     def test_a_long_model_is_cut_to_what_the_question_is_about_and_says_so(self):
         files = {"a.malloy": "".join(f"source: s{n} is x extend {{ {'y' * 9000} }}\n" for n in range(9)) + "source: orders is s3 extend {}\n"}
@@ -655,6 +657,50 @@ class WholeRun(unittest.TestCase):
         with mock.patch.object(loop_judge, "judge", lambda *a: none), self.assertRaisesRegex(core.Stop, "2 of 2 answers got no verdict: a usage limit"):
             loop.judge(s, s.host.served())
         self.assertEqual(s.host.rows("verdict"), [])
+
+    def test_a_try_that_was_killed_is_asked_again_and_is_never_taken_for_right(self):
+        """One try of all of them: too few to look like an outage. `plain` was right on every try before."""
+        limit = "You've hit your individual spend limit, run /usage-credits. Your 5-hour limit resets 10:10am (UTC)"
+        events = [{"type": "system", "subtype": "init", "tools": BOTH}, said("assistant", {"type": "text", "text": limit}),
+                  {"type": "result", "subtype": "success", "is_error": True, "result": limit}]
+        with mock.patch.object(loop_agents, "run_claude", lambda *a: (events, 1.0)):
+            refused = loop_agents.answer("q", {"environment": "e", "package": "p", "mcp_url": "u"}, "m", ())
+        killed = {**refused, "why": "it ended without a word", "refused": False}
+        fine = {**killed, "status": "ok", "answer_text": "orders total"}
+        right = {"outcome": "right", "reason": "r", "doubt": False, "doubt_reason": None, "usd": 0.0}
+        unread = {**right, "outcome": None, "reason": "the judge's reply could not be read: hm"}
+
+        def run(agents, judges=(right,)):
+            """Commands until the try is settled or one stops, from a run that lacks try 2 of `plain`."""
+            s, asked, stop = self.open(), [], None
+            host, base, agents, judges = s.host, s.run["base_model_version"], iter(agents), iter(judges)
+            for t in ("answer", "verdict"):
+                host.saved[t] = {k: r for k, r in host.saved[t].items() if (r["question_id"], r["try_n"], r["model_version"]) != ("plain", 2, base)}
+
+            def answers(questions, *a):
+                asked.append(list(questions))
+                return [(q, next(agents)) for q in questions]
+            with mock.patch.object(loop_agents, "answer_all", answers), mock.patch.object(loop_judge, "judge", lambda *a: next(judges)):
+                while not stop and loop.step(loop.State(host))[0] in ("answer", "judge"):
+                    try:
+                        loop.cmd_next(host, "improve_quality")
+                    except core.Stop as e:
+                        stop = str(e)
+            s = loop.State(host)
+            return s, asked, stop, "plain" in s.right(base), loop.summary(s)
+        s, asked, stop, right_, _ = run([refused, refused])
+        self.assertIn("1 of 1 agents could not run: You've hit your", stop)
+        self.assertEqual((asked, right_, s.missing_answers(s.run["base_model_version"])), ([["plain"]] * 2, False, {2: ["plain"]}))
+        _, asked, stop, right_, text = run([killed, fine])
+        self.assertEqual((asked, stop, right_, "not scored" in text), ([["plain"]] * 2, None, True, False))
+        for given in (([killed, killed],), ([fine], [unread, unread])):
+            s, _, stop, right_, text = run(*given)
+            self.assertEqual((stop, right_), (None, False))
+            self.assertIn("0 of 3 working questions right on every try, 1 of 1 held out, 1 not scored on every try (plain).", text)
+            self.assertNotIn("plain", loop.step(s)[1]["questions"])     # it has no wrong answer to find the cause of
+        s, _, stop, _, _ = run([fine], [{**unread, "reason": limit}] * 2)
+        self.assertIn("1 of 1 answers got no verdict", stop)
+        self.assertEqual(len(s.unjudged(s.run["base_model_version"])), 1)
 
     def test_a_step_that_is_cut_off_keeps_every_answer_that_ended(self):
         s, asked = self.open(), []

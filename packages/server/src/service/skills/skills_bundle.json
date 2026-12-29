@@ -758,12 +758,12 @@
                "size": 8161
             },
             "scripts/loop.py": {
-               "digest": "sha256:1a998e97712863b6a5266aefb01c809328947df64444ac159122602b774eaebb",
-               "size": 46325
+               "digest": "sha256:c972df1035afb1aaf7be2fc65e6ad829eb5e81731553ce2d13807ffa355eef61",
+               "size": 48161
             },
             "scripts/loop_agents.py": {
-               "digest": "sha256:001ed77a4fbdd098d61d5fd2ca81d224e34361fb8ccf5166196e54bc7d17abc6",
-               "size": 13793
+               "digest": "sha256:3451dee80d0085b889eacc8bb93d92da541e689c1034e454513ccc8167db4e8c",
+               "size": 14312
             },
             "scripts/loop_core.py": {
                "digest": "sha256:ffe7f4b8d4a5622e1c176625906f8ef6a565f5ae3d3440d623e7a3c3cfb6c2dc",
@@ -774,8 +774,8 @@
                "size": 17411
             },
             "scripts/loop_judge.py": {
-               "digest": "sha256:550b9f1e867c76da97473cc939d0ac34aa9ce890b6598f21970311131ae40945",
-               "size": 5273
+               "digest": "sha256:2129d150601044e54a648acd70440a88ecc32ed1858ad5773461023e8f4c8605",
+               "size": 5381
             },
             "scripts/loop_speed.py": {
                "digest": "sha256:2bdc492c41ffce6ce149c0420c3474460f263473d63318dbe0d1203f70e2cf8e",
