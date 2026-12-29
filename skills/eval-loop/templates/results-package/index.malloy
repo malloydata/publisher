@@ -551,7 +551,7 @@ source: tries is answer extend {
     #(doc) The version of the golden the try was judged against.
     golden_version is v.golden_version
 
-    #(doc) Whether search gave the agent every field a right answer needs: first_search, later_search, or never. When that was not measured, why: no_search (the agent sent none), no_field_named (the golden names no field to look for) or search_failed (a search failed, or was ranked in another way than the others).
+    #(doc) Whether search gave the agent every field a right answer needs: first_search, later_search, or never. When that was not measured, why: no_search (the agent sent none), no_field_named (the golden the try was judged against named no field to look for; a later version may) or search_failed (a search failed, or was ranked in another way than the others).
     search_outcome is
       pick 'no_search' when s.last_n is null
       pick 'no_field_named' when s.checked_searches = 0 and (s.lost_searches = 0 or (g.question_id is not null and (g.needs ?? '') = ''))

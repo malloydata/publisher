@@ -70,12 +70,17 @@ export const share = (n, of, tone) => (of ? h('span', { cls: 'share' }, h('span'
 
 export const tag = (text, tone) => h('span', { cls: `tag ${tone || ''}` }, text)
 export const code = (text) => h('pre', { cls: 'code' }, text)
-export const text = (value) => h('div', { cls: 'text' }, value)
+/** Words with the marks around code taken off. */
+export const plainCode = (s) => (typeof s === 'string' ? s.replace(/`([^`\n]+)`/g, '$1') : s)
+export const text = (value) => h('div', { cls: 'text' }, plainCode(value))
 
 /** What an agent wrote. Its bold words and its tables are drawn, and everything else stays as it was typed. */
 export function prose(value) {
-  const inline = (s) => s.split(/\*\*(.+?)\*\*/g).map((x, i) => (i % 2 ? h('strong', {}, x) : x.replace(/`([^`\n]+)`/g, '$1')))
+  const inline = (s) => s.split(/\*\*(.+?)\*\*/g).map((x, i) => (i % 2 ? h('strong', {}, plainCode(x)) : plainCode(x)))
   const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((x) => x.trim())
+  // A query in a fence is drawn as code. A cut answer may have lost the end of the last one.
+  const blocks = value.split(/```\w*\n([\s\S]*?)(?:```|$)/g)
+  if (blocks.length > 1) return h('div', {}, blocks.map((b, i) => (i % 2 ? code(b.trimEnd()) : b.trim() && prose(b.trim()))))
   const parts = []
   for (const line of value.split('\n')) {
     const isRow = /^\s*\|/.test(line), last = parts.at(-1)
@@ -115,7 +120,11 @@ export const plural = (n, one, many = `${one}s`) => `${count(n)} ${n === 1 ? one
 // The rows hold UTC. A reader sees their own time.
 const at = (v, o) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', ...o }).format(new Date(v))
 export const day = (v) => (v ? at(v, { year: 'numeric' }) : null)
-export const when = (v) => (v ? `${at(v, { hour: 'numeric', minute: '2-digit' })}` : null)
+const toMinute = (v) => at(v, { year: 'numeric', hour: 'numeric', minute: '2-digit' })
+let twins = new Set()
+/** Takes the times the runs started. Those that share a minute are written with their seconds, wherever they stand. */
+export function tellApart(times) { const seen = times.map(toMinute); twins = new Set(times.filter((v) => seen.filter((m) => m === toMinute(v)).length > 1)) }
+export const when = (v) => (v ? at(v, { hour: 'numeric', minute: '2-digit', ...(twins.has(v) && { second: '2-digit' }) }) : null)
 const short = (n) => (n >= 100 ? count(Math.round(n)) : String(Number(n.toPrecision(2))))
 export const ms = (v) => (v == null ? null : v < 995 ? `${Math.round(v)} ms` : v < 120000 ? `${Number((v / 1000).toFixed(v < 9950 ? 2 : 1))} s` : `${Math.round(v / 60000)} min`)
 export function bytes(v) {
