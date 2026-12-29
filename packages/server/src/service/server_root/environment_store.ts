@@ -2203,7 +2203,7 @@ export class EnvironmentStore
             typeof code === "string" &&
             code.startsWith("PUBLISHER_STORE_")
          ) {
-            logger.error("publisher.db refused at startup", {
+            logger.error("Startup failed at the store", {
                code,
                reason: this.initError,
             });

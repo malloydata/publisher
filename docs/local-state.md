@@ -640,17 +640,24 @@ Keep the key outside the server root and its backups.
 
 **If a secret cannot be encrypted**, the start fails: the server prints `PUBLISHER_INIT_FAILED` with
 `PUBLISHER_STORE_SECRETS_NOT_SEALED` and the code of the cause, and is not ready. The store is sound, so
-`store.onUnusable: recreate` does not set it aside. What was encrypted stays encrypted, and the next start
-goes on from there. A Postgres store that cannot be reached is no such failure: the start waits for it.
+`store.onUnusable: recreate` does not set it aside. What was encrypted stays encrypted, and nothing is lost.
+Find the cause by its code, mend it, and start again: that start encrypts the rest. From Postgres the code is a
+SQLSTATE, such as `53100` for a full disk. From `publisher.db` it can be only `Error`: look first at the free
+space and the permissions of the server root. A Postgres store that cannot be reached is no such failure: the
+start waits for it.
 
-**Encrypting does not reach old copies.** Backups, stores under `.unusable/`, and space the database has
-freed and not yet reused can still hold the plaintext. So can a Postgres store's write-ahead log, its
-archives and its replicas. After the first start with a key, make new credentials, send them, and revoke
+**Encrypting does not reach old copies.** The live store itself, `publisher.db` or the Postgres database, can
+still hold the old plaintext in space it has freed and not yet reused. So can backups, stores under
+`.unusable/`, and a Postgres store's write-ahead log, its archives and its replicas. After the first start
+with a key, make new credentials, send them, and revoke
 the old ones. Then delete those backups and `.unusable/`.
 
 **Rolling back** goes to 0.31.3 or later, with the same key set: that release reads what this one
 encrypted, and stores as plaintext what is written while it runs. The next start of this release encrypts
-it. An older release refuses the store ([migrations.md](migrations.md#rolling-back-a-release)).
+it. An older release refuses the store ([migrations.md](migrations.md#rolling-back-a-release)) and leaves it
+unchanged: start 0.31.3 or this release on it. Do not use `--initialize-storage`, although the older release's
+message offers it: it discards what was created through the API. Only with the store in `publisher.db` and
+`store.onUnusable: recreate` do 0.30.x and 0.29.x set the store aside instead, and start with an empty one.
 
 Each encrypted value is a versioned envelope that names its key by an id derived from the key
 (`$pubsec$v1$<key id>$…`), so the key id appears in the store and in errors and the key never does.

@@ -58,7 +58,13 @@ startup limit that waits for readiness has to allow for it.
 
 ### Rolling back
 
-Roll back to 0.31.3 or a later 0.31.x, with the same `store.secretsKey`.
+**You started 0.31.2 or older on the store by mistake, and it refused.** The store is unchanged: start 0.31.3 or
+0.32.0 on it. Do not use `--initialize-storage`, although that release's own message offers it: it discards what
+was created through the API.
+
+Roll back to 0.31.3 or a later 0.31.x, with the same `store.secretsKey`. That release reads the
+encrypted secrets, but stores each secret written while it runs as plaintext, until 0.32.0 starts again and
+encrypts it.
 
 What else changes when you go back:
 
