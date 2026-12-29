@@ -41,6 +41,9 @@ const timingsOf = (where) => `run: query_timings -> { where: ${where}; group_by:
 
 // ---- words
 
+/** What a reader with no results yet can do about it. */
+const TO_START = 'To measure quality, a package needs questions with approved goldens. Run Measure quality: if there are none, it proposes some for you to approve.'
+const TO_TIME = 'Run Measure latency: it reads the queries people ran, and times them.'
 const KIND = { measure_quality: 'Measure quality', improve_quality: 'Improve quality', measure_latency: 'Measure latency', improve_latency: 'Improve latency' }
 const STATUS = { running: 'still going', ended: 'finished', waiting_for_person: 'waiting for a person', failed: 'failed' }
 const RESULT = { waits: 'waits for a person', undecided: 'not decided yet' }
@@ -310,7 +313,7 @@ async function set(page, { target }) {
       ask(rowsOf('questions', inTarget(target), 'question_id, question_text, split, status, origin, times_asked, golden_status, golden_approved_by, golden_approved_at', 'question_id')),
       ask(rowsOf('question_results', `${inTarget(target)}, is_now`, 'question_id, result, run_id, model_version, tries_scored, tries_doubted_current', 'question_id'))]),
     ([questions, results]) => {
-      if (!questions.length) return none('This package has no questions yet.')
+      if (!questions.length) return none(`This package has no questions yet. ${TO_START}`)
       const now = new Map(results.map((r) => [r.question_id, r]))
       const used = questions.filter((q) => q.status !== 'retired'), approved = used.filter((q) => q.golden_status === 'approved').length
       const doubted = (q) => now.get(q.question_id)?.tries_doubted_current > 0, check = used.filter(doubted).length
@@ -463,7 +466,7 @@ async function question(page, { target, runs }, id, runId, model) {
   const all = await ask(rowsOf('questions', `${inTarget(target)}, golden_status is not null`, 'question_id, question_text', 'question_id'))
   const listed = id ? all.find((x) => x.question_id === id) : all[0], q = listed?.question_id ?? id
   const golden = () => ask(goldenOf(q)).then(([g]) => g)
-  if (!q) return page.append(h('h1', {}, 'Questions'), none('This package has no questions with a golden yet.'))
+  if (!q) return page.append(h('h1', {}, 'Questions'), none(`This package has no questions with a golden yet. ${TO_START}`))
   const newest = newestOf(runs, 'quality')
   runId ??= newest?.run_id
   model ??= newest?.final_model_version
@@ -591,7 +594,7 @@ const diff = (all) => h('pre', { cls: 'code' }, all.split('\n').filter((l) => !/
 async function latency(page, { target, runs }) {
   const title = h('h1', {}, 'How fast are the queries?'), newest = newestOf(runs, 'latency')
   page.append(title, h('p', { cls: 'lead' }, 'Queries timed on the model as it is, and what a stored table does to them.'))
-  if (!newest) return page.append(none('No latency run has finished yet.'))
+  if (!newest) return page.append(none(`No latency run has finished yet. ${TO_TIME}`))
   const homeless = noPlace(newest)
   const tables = () => ask(CHANGES).then((rows) => rows.filter((c) => c.target === target && c.kind === 'table'))
   page.append(
@@ -697,7 +700,7 @@ async function show() {
     showTarget([...new Set(all.map((r) => r.target))].sort(), target)
     const runs = all.filter((r) => r.target === target)
     if (runs.length) await draw(page, { target, runs }, ...rest)
-    else page.append(h('h1', {}, 'Nothing has been measured yet'), h('p', { cls: 'lead' }, 'Results show here once a loop has run. Start with a run that measures quality or latency.'))
+    else page.append(h('h1', {}, 'Nothing has been measured yet'), h('p', { cls: 'lead' }, draw === latency ? TO_TIME : TO_START))
   } catch (e) {
     page.append(failed(e, show))
   }
