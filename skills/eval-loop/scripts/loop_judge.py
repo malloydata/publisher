@@ -12,7 +12,7 @@ import re
 from collections import Counter
 from typing import Any
 
-from loop_agents import ask_judge, calls_to, query_of
+from loop_agents import REFUSED, ask_judge, calls_to, query_of
 from loop_core import Row, Rows, notes_text
 from publisher_client import payload_of
 
@@ -77,7 +77,7 @@ def judge(question: str, golden: Row, answer: Row, steps: Rows, files: dict[str,
         reply, paid, said = ask_judge(prompt, model)
         usd += paid
         if not reply or reply["outcome"] not in ("right", "wrong", "not_sure"):
-            if not votes:
+            if not votes or not reply and REFUSED.search(said):   # a limit that stops the second judge is no verdict either
                 return {"outcome": None, "reason": f"the judge's reply could not be read: {said[:300]}", "doubt": None, "doubt_reason": None, "usd": usd}
             break
         votes.append(reply)
