@@ -54,7 +54,7 @@ options)`, `ChildOutcome`, `RunChildOptions`, `ChildRuns`, `killChildren`,
 
 ## Domain model
 
-**A child run** is one process for one group of a pull. The host writes a
+**A child run** is one process, for one table a run pulls. The host writes a
 `RunInput` line to its stdin and closes it; the child answers with `started`,
 then `planned`, `progress`, `range_complete`, `node` and `stream_failed` lines, and ends with
 `finished`. A line the protocol does not allow, or a `started` naming another

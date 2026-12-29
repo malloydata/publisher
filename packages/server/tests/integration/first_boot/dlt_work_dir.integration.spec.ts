@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The dlt work directory is closed until the boot has prepared it, so a server
- * that never did would refuse every pull. A server with no `dlt.command` makes
- * no directory.
+ * The boot prepares the dlt work directory, which refuses every pull until then.
+ * A server with no `dlt.command` makes no directory.
  */
 
 import { describe, expect, it, spyOn } from "bun:test";
@@ -50,9 +49,8 @@ async function preparedWith(
 }
 
 describe("the dlt work directory, at boot", () => {
-   it("is made and opened when dlt.command is set", async () => {
+   it("is made when dlt.command is set", async () => {
       expect(await preparedWith(["uv"])).toEqual(["host", "staging"]);
-      await workDirs.reopenWorkDir();
    });
 
    it("is not made when dlt.command is unset", async () => {

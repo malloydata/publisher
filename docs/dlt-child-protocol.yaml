@@ -81,9 +81,9 @@ info:
     - The child runs `source` from its own `sources/` and nowhere else: `url` or `rest_api`. It stages only under
       `staging.dir/out`, which is the child's to write and the host's to remove: create every file and
       directory group-writable (umask 002) so the host, in the child's group, can.
-    - The host makes every (run, group) directory of a run, `staging.dir` included, before it sends the run's first
+    - The host makes one run directory for each table a run pulls, `staging.dir` included, before it sends that table's first
       input, and never reuses a name that already exists: do not create entries in `staging` outside your own
-      `staging.dir`. A group is the streams of a run with equal source, settings and credential. The directory names are random; use the paths in `RunInput`. The host also makes, exclusively,
+      `staging.dir`. The directory names are random; use the paths in `RunInput`. The host also makes, exclusively,
       `staging.dir/dlt` (dlt's own files: `DLT_DATA_DIR`, its pipelines, `TMPDIR`, and the directory the host starts the child in) and `staging.dir/out` (the staged
       objects), and between two child calls of one process it empties `staging.dir` and makes them again. The child
       points `HOME`, dlt's project directory and its working directory at one fresh temporary directory of its own (made in its process's temp directory, `staging.dir/dlt` when the host starts it; never inherited), so no `.dlt/secrets.toml` or `config.toml` of an operator's is read, and removes it on exit.
@@ -248,7 +248,7 @@ components:
               type: integer
               minimum: 1
             dir:
-              description: Absolute; one directory per (run, group), created by the host before the first child of the run starts and writable by the child. A child the host starts again for the same group is given the same directory, emptied, so no directory the child can see is made after any child has started.
+              description: Absolute; one directory for each table a run pulls, created by the host before that table's first child starts and writable by the child. A child the host starts again for the same table is given the same directory, emptied.
               type: string
         streams:
           type: array

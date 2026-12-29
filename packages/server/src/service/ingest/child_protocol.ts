@@ -75,7 +75,7 @@ export interface RunInput {
    credential?: RunCredential;
    /** Each secret's name and the environment variable of the child that holds its value, `DLT_SECRET_<n>`: never a value. */
    secrets: Record<string, string>;
-   /** Absolute; one per (run, group). `maxBytes` is the most the child may stage before it fails the stream `staging-full`. */
+   /** Absolute; one for each table a run pulls. `maxBytes` is the most the child may stage before it fails the stream `staging-full`. */
    staging: { dir: string; maxBytes: number };
    streams: RunInputStream[];
    /** Asks for a sample with nothing to load: a type may lack columns, the key and the cursor among them, though a value no pull could take still fails. */
