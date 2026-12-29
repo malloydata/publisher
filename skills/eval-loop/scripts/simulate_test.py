@@ -3321,7 +3321,7 @@ class ManagedStorage(unittest.TestCase):
         model = ("source: items is db.table('p.d.items') extend {\n  join_one: makers is db.table('p.d.makers') on maker_id = makers.id\n"
                  "  measure: n is count()\n  view: by_day is { group_by: day; aggregate: n }\n  view: one_row is { aggregate: n }\n}\n"
                  "source: lines is db.table('p.d.items') -> { select: id, day } extend {\n  measure: n is count()\n}\n"
-                 "query: daily is items -> by_day\n")
+                 "query: daily is items -> { group_by: day; aggregate: n }\n")
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp)
             (repo / "m.malloy").write_text(model)
@@ -3340,34 +3340,43 @@ class ManagedStorage(unittest.TestCase):
         self.assertIn("q4, q5: an ad hoc query", left)
         self.assertIn("a copy of items: items is written on a table", left)
 
-    def test_a_view_is_not_offered_when_a_query_would_fail_under_its_copy(self):
-        """A view kept in managed storage is never run live, and the server answers only a call at the head of a query, on the
-        view's own source, on a file that holds the whole of the file declaring it (copy_calls). A view that fails one of the
-        timed queries is left out with the reason. One it cannot be told of is offered, and that query is named."""
+    def test_a_copy_is_offered_as_safe_only_for_plain_calls_the_rule_knows(self):
+        """A view or named query kept in managed storage is never run live. Only a plain call, on its own source, on a file
+        that holds the whole declaring file, is taken to be answered (copy_calls). One with a query known to be refused is
+        left out with the reason, and so is one the model names again. Any other query that names it is in `unsure`."""
         views = "".join(f"  view: {v} is {{ group_by: day; aggregate: n }}\n" for v in ("by_day", "top", "by_cat", "wide", "deep"))
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp)
             (repo / "base.malloy").write_text(f"source: items is db.table('p.d.items') extend {{\n  measure: n is count()\n{views}}}\n"
-                                              "source: more is items extend {\n  view: tile is by_cat + { limit: 3 }\n}\n")
-            (repo / "named.malloy").write_text('import { items } from "base.malloy"\n')
+                                              "source: more is items extend {\n  view: tile is by_cat + { limit: 3 }\n}\n"
+                                              "query: daily is items -> { group_by: day; aggregate: n }\n")
+            (repo / "named.malloy").write_text('import { items, daily } from "base.malloy"\n')
             (repo / "whole.malloy").write_text('import "base.malloy"\n')
+            (repo / "renamed.malloy").write_text('import { it is items, d is daily } from "base.malloy"\n')
             obj: dict = {}
             sim.read_model(obj, repo, repo, "base.malloy")
             rows = [{"qid": q, "query": text, "modelPath": path, "median_ms": 900, "n_rows": 3, "served_by": {"kind": "live"},
                      "shape": {"sourceName": source, "groupedBy": ["day"], "measures": ["n"]}}
                     for q, text, path, source in (
                         ("q1", "run: items -> by_day", "base.malloy", "items"), ("q2", "run: `items` -> `by_day`", "whole.malloy", "items"),
-                        ("q3", "run: items -> by_day + { limit: 3 }", "base.malloy", "items"), ("q4", "run: items -> top", "named.malloy", "items"),
-                        ("q5", "run: items -> by_cat", "base.malloy", "items"), ("q6", "run: items -> wide", "base.malloy", "items"),
-                        ("q7", "run: items -> { nest: wide }", "base.malloy", "items"), ("q8", "run: items -> deep", "base.malloy", "items"),
-                        ("q9", "run: more -> deep", "base.malloy", "more"))]
-            tables = sim.managed_tables(rows, obj, repo)
-        self.assertEqual([(t["view"], t["answers"], sorted(t["unsure"])) for t in tables], [("by_day", ["q1", "q2"], ["q3"])])
+                        ("q3", "run: items -> by_day + { limit: 3 }", "base.malloy", "items"), ("q4", "run: items -> by_day -> { select: day }", "base.malloy", "items"),
+                        ("q5", "run: it -> by_day", "renamed.malloy", "items"), ("q6", "run: items extend { } -> by_day", "base.malloy", None),
+                        ("q7", "run: items -> top", "named.malloy", "items"), ("q8", "run: items -> by_cat", "base.malloy", "items"),
+                        ("q9", "run: items -> wide", "base.malloy", "items"), ("q10", "run: items -> { nest: wide }", "base.malloy", "items"),
+                        ("q11", "run: items -> deep", "base.malloy", "items"), ("q12", "run: more -> deep", "base.malloy", "more"),
+                        ("q13", "run: daily", "base.malloy", "items"), ("q14", "run: daily", "named.malloy", "items"),
+                        ("q15", "run: daily + { where: day = 1 }", "base.malloy", "items"), ("q16", "run: d", "renamed.malloy", "items"))]
+            tables, too = sim.managed_tables(rows, obj, repo), {**obj}
+            fewer = sim.managed_tables(rows, too, repo, [{"qid": "q17", "query": "run: items -> { nest: by_day }", "modelPath": "base.malloy"}])
+        self.assertEqual([t["view"] for t in fewer], ["daily"])        # a query that could not be timed counts too
+        self.assertIn("items.by_day: q17 would fail under a copy of it: it nests the view", "\n".join(too["result_skips"]))
+        self.assertEqual([(t["view"], t["answers"], sorted(t["unsure"])) for t in tables],
+                         [("by_day", ["q1", "q2"], ["q3", "q4", "q5", "q6"]), ("daily", ["q13", "q14"], ["q15"])])
         left = "\n".join(obj["result_skips"])
-        for said in ('items.top: q4 would fail under a copy of it: it runs on named.malloy, which takes only some names from base.malloy (`import { items } from`)',
-                     'With `import "base.malloy"` there', "items.by_cat: tile (base.malloy:10) in the model is built on it", "(extract-refined)",
-                     "items.wide: q7 would fail under a copy of it: it uses the view other than as a call at its head",
-                     "items.deep: q9 would fail under a copy of it: it calls the view through more, which extends items"):
+        for said in ('items.top: q7 would fail under a copy of it: it runs on named.malloy, which takes only some names from base.malloy (`import { items, daily } from`)',
+                     'With `import "base.malloy"` there', "items.by_cat: the model names it again at base.malloy:10", "cannot be told from the text",
+                     "items.wide: q10 would fail under a copy of it: it nests the view",
+                     "items.deep: q12 would fail under a copy of it: it calls the view through more, which extends items"):
             self.assertIn(said, left)
 
 

@@ -703,14 +703,15 @@ class Asked:
 def simulated(s: State, times: dict[str, Rows]) -> dict[str, Any]:
     """simulate.py over the saved times. Each query is sent once more, for what it groups and filters by. One that timed
     out counts with the time it took at least, and is sent in a form that reads no rows."""
-    rows, at, version, asked = [], s.place, s.run["served_version"], Asked(s)
+    rows, at, version, asked, unread = [], s.place, s.run["served_version"], Asked(s), []
     for qid, mine in times.items():
         q, slow, got = s.queries[qid], at_least(mine) if middle(mine, "ms") is None else None, {"error": "not timed"}
         for text in no_rows(q["query_text"]) if slow else [q["query_text"]] if middle(mine, "ms") is not None else []:
             got = asked.send(None, None, None, q["model_path"], text, givens=json.loads(q["givens"] or "null"), version=version, most=QUERY_S)
             if not got["error"]:
                 break
-        if got["error"]:
+        if got["error"]:        # not timed, or it fails: no table is predicted for it, and a copy must not break it either
+            unread.append({"qid": qid, "query": q["query_text"], "modelPath": q["model_path"], "source": q["source_name"]})
             continue
         shape = measure_replay.shape(got["path"])
         rows.append({"qid": qid, "query": q["query_text"], "givens": json.loads(q["givens"] or "null"), "modelPath": q["model_path"],
@@ -723,7 +724,7 @@ def simulated(s: State, times: dict[str, Rows]) -> dict[str, Any]:
         managed = kept(s)["store"] == "managed"
         sim = simulate.predict(rows, s.host.repo, here["model_path"], at.publisher, at.environment, at.package, version, at.sign_in, ask,
                                managed_read(s, times)[0] if managed else table_read(times, on_bigquery(s, times)), asked.send, asked.file_of,
-                               "managed" if managed else "warehouse")
+                               "managed" if managed else "warehouse", unread)
         return {**sim, "shapes": {x["qid"]: x["shape"] for x in rows}}
     except (Stop, Later):
         raise
@@ -1102,16 +1103,15 @@ def option_said(s: State, c: Row) -> list[str]:
 
 def copy_said(spec: Row) -> str:
     """Whether a query of the run would fail under a copy in managed storage, which is never answered live. Read from the
-    model's text by the server's rule (simulate.copy_calls): the server says so itself only once the version is loaded."""
+    model's text (simulate.copy_calls): the server says so itself only once the version is loaded."""
     if spec["kind"] != "extract":
         return ""
     if not spec.get("may"):
-        return (". None of these queries would fail under it: none uses it in a way the copy cannot answer, by the server's rule as read "
-                "from the model's text. A query on it is answered from the copy only, never live")
-    return (f". Whether {', '.join(spec['may'])} would still run under it cannot be told before a version with the line is loaded: "
-            f"{'each' if len(spec['may']) > 1 else 'it'} adds to a call of the view, or runs on a file that reaches the view through another "
-            f"file. The server answers that from the copy when it compiles against the view's own output, and refuses it if not: a query "
-            f"on a copy is never answered live. No other query of the run would fail under it")
+        return (". None of these queries would fail under it: each either does not name it, or is a plain call of it where the server "
+                "answers from the copy. A query on it is answered from the copy only, never live")
+    return (f". Whether {', '.join(spec['may'])} would still run under it cannot be told before a version with the line is loaded. "
+            f"The server answers a plain call of it, with nothing added, on its own source, on a file that holds the whole of the file "
+            f"declaring it. Anything else it may refuse, and a query on a copy is never answered live. No other query of the run names it")
 
 
 def read_said(s: State, times: dict[str, Rows]) -> str:

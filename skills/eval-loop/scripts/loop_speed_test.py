@@ -328,7 +328,7 @@ class Steps(unittest.TestCase):
             said = test.answer.get(version) or test.answer.get(malloy.split(" +")[0]) or {}
             return {**got, **(said.pop(0) if isinstance(said, list) else said)}
 
-        def predict(rows, repo, target, publisher, environment, package, version, sign_in, refused, table_read_ms, send=None, file_of=None, store="warehouse"):
+        def predict(rows, repo, target, publisher, environment, package, version, sign_in, refused, table_read_ms, send=None, file_of=None, store="warehouse", unread=()):
             test.store = store
             test.asked.add((publisher, environment, package))
             return {"options": test.options, "result_skips": [], "predictions": [
