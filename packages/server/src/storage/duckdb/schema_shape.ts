@@ -250,7 +250,7 @@ export const RETIRED_TABLES: ReadonlySet<string> = new Set([
  * - `versions.git_commit_sha`: always NULL, retired in 0.29.0 (#2851);
  *   0.32.0 drops it.
  *
- * Retired in 0.31.2 and dropped by 0.32.0 (#2852):
+ * Retired in 0.31.3 and dropped by 0.32.0 (#2852):
  * - `versions.host_owned`: `versions.owner` says it. Every release from
  *   0.29.0 reads the owner alone. Nullable, so an INSERT never names it.
  */

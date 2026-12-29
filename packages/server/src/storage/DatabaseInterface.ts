@@ -813,6 +813,12 @@ export interface EnvironmentChange {
     * standing in for a missing directory, must not delete what it lacks.
     */
    prune?: { connections?: boolean; storageDestinations?: boolean };
+   /**
+    * Whether a request sent the lists, rather than the server writing what it
+    * already holds. An entry sent as it is in use settles a row whose two
+    * copies differ (entry_copies.ts).
+    */
+   sent?: boolean;
 }
 
 /**
