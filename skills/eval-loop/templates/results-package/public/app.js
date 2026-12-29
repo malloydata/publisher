@@ -503,11 +503,13 @@ function goldenBeside(t, g) {
   if (t.golden_version != null && t.golden_version !== g.version) return labelled(`Judged against version ${t.golden_version} of the golden, which has changed since`, t.golden_value ? value(t.golden_value) : text('That version was not kept.'))
   return labelled('The golden', g.golden_value && g.golden_value !== 'null' ? value(g.golden_value) : text('It has no single value. See "What counts as right" above.'))
 }
-/** An answer often repeats its last query. That has its own place below, so the answer leaves it out, with the line that announces it.
- *  Any other query in it stays. */
+/** An answer often repeats its last query. That has its own place below, so the answer leaves it out, with a line above it that only
+ *  announces it, such as "Final query (model `orders.malloy`):". A line that says more is part of the answer, and so is any other query. */
+const ANNOUNCES = /^[\s*#_-]*(final|last) query(`[^`]*`|[\w-]+\.malloy|\b(run|ran|I|against|on|in|the|model|package|environment|and|from|file)\b|[\s*_(),./:])*$/i
 function withoutQuery(t) {
   const bare = (q) => (q ?? '').replace(/[\s;,]+/g, '')
-  const words = t.answer_text.replace(/((?:^|\n)[^\n]*quer[^\n]*:[ *]*)?\n*```malloy\n([\s\S]*?)(?:```|$)/gi, (all, said, query) => (bare(query) === bare(t.final_query) ? '\n\n' : all))
+  const words = t.answer_text.replace(/(?:(^|\n)([^\n]+))?\n*```malloy\n([\s\S]*?)(?:```|$)/g, (all, start, above, query) =>
+    (bare(query) !== bare(t.final_query) ? all : above && !ANNOUNCES.test(above) ? `${start}${above}\n\n` : '\n\n'))
   return words.replace(/\n{3,}/g, '\n\n').trim() || t.answer_text
 }
 const tryCard = (t, searches, g, where) => h('article', { cls: 'try' },
