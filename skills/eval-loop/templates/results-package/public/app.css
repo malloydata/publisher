@@ -72,6 +72,7 @@ th { text-align: left; font-weight: 500; font-size: 12px; color: var(--muted); b
 td { border-bottom: 1px solid var(--rule); padding: 9px 18px 9px 0; vertical-align: top; }
 td:first-child { min-width: 170px; }
 th.n, td.n { text-align: right; white-space: nowrap; } th:last-child, td:last-child { padding-right: 0; }
+td.n .small { white-space: normal; max-width: 14rem; margin-left: auto; } @media (min-width: 1000px) { td.n .small { min-width: 11rem; } }
 .tag { display: inline-block; border-radius: 5px; padding: 1px 7px; font-size: 13px; background: var(--hover); color: var(--body); white-space: nowrap; }
 .tag.good { background: var(--good-wash); color: var(--good); } .tag.bad { background: var(--bad-wash); color: var(--bad); } .tag.watch { background: var(--watch-wash); color: var(--watch); }
 ul.plain { list-style: none; margin: 0; padding: 0; } ul.plain li { padding: 9px 0; border-bottom: 1px solid var(--rule); }
@@ -98,6 +99,7 @@ td:has(.query) { width: 100%; max-width: 0; } tr:has(.query) td { white-space: n
   .mast__name { padding-top: 12px; } nav { order: 3; width: 100%; gap: 9px; justify-content: space-between; } nav a { padding: 6px 0 9px; font-size: 14px; }
   /* A table that says so (stack) turns each row into a small block: its cells one under another, each with its heading. */
   .stack thead { display: none; } .stack tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+  .stack .tag { white-space: normal; }
   .stack td, .stack td.n { display: flex; gap: 12px; border: 0; padding: 2px 0; text-align: left; white-space: normal; }
   .stack td::before { content: attr(data-h); flex: 0 0 38%; color: var(--muted); font-size: 13px; } .stack td:first-child::before { display: none; }
   .stack:has(.query), .stack:has(.query) tbody { display: block; } .stack td:has(.query) { display: block; max-width: none; }

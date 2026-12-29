@@ -27,22 +27,26 @@ source: query_time is duckdb.table('data/query_time.parquet') include {
     #(doc) Which stored table answered the query, as JSON: its id, kind, source and grain. Read it only where served_from is stored_table.
     answered_by
 
-    #(doc) The error, when the query failed. A failed timing is not compared.
+    #(doc) Why the timed run has no time: the error when the query failed, or a note that the warehouse's cache answered it. Such a run is not compared. Use is_failed for whether it failed.
     error
 
   internal:
     rows_hash
 }
 extend {
+  dimension:
+    #(doc) Whether the timed run failed. One the warehouse's cache answered was not timed, and did not fail.
+    is_failed is error is not null and not starts_with(error, "the warehouse's cached result")
+
   measure:
     #(doc) Number of timed runs.
     timing_count is count()
 
     #(doc) Number of timed runs that failed.
-    failed_count is count() { where: error is not null }
+    failed_count is count() { where: is_failed }
 
     #(doc) The error of one of the timed runs that failed. Empty when none did.
-    an_error is max(error)
+    an_error is max(error) { where: is_failed }
 
     #(doc) The fastest timed run, in milliseconds. Failed ones are left out.
     fastest_ms is min(ms) { where: error is null }

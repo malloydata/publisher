@@ -324,7 +324,7 @@ function notTimed(r, rows) {
 
 /** What answered a query: the database, or a stored table by what it holds. */
 function answeredBy(q) {
-  if (q.failed_count === q.timing_count) return ''
+  if (q.median_ms == null) return ''
   if (!q.stored_table_count) return 'the database'
   const t = json(q.answering_table) ?? {}, some = q.stored_table_count + q.failed_count < q.timing_count && ', on some runs'
   return ['a stored table', t.source && ` of ${t.source}`, t.grain?.length > 0 && ` by ${t.grain.join(', ')}`, some]
@@ -337,7 +337,8 @@ const TOP = 10
 /** Why a timing failed, as the run saved it: the server's own message when it sent one, without the address, cut to a line. */
 function errorOf(said) {
   if (!said) return null
-  const message = json(said.replace(/^HTTP \d+: /, ''))?.message ?? said.match(/"message"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1]
+  const cut = said.match(/"message"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1]
+  const message = json(said.replace(/^HTTP \d+: /, ''))?.message ?? (cut && (json(`"${cut}"`) ?? cut.replaceAll('\\"', '"')))
   return brief((message ?? said).replace(/: https?:\/\/.*$/s, '').replace(/^Query execution failed: /, ''))
 }
 const failure = (said) => [tag('failed', 'bad'), said && h('div', { cls: 'small muted' }, errorOf(said))]
@@ -350,15 +351,15 @@ function timings(rows, r) {
   for (const x of rows) byId.set(x.query_id, { ...byId.get(x.query_id), query_id: x.query_id, [both && x.model_version !== r.base_model_version ? 'was' : 'now']: x })
   const slower = (q) => Math.max(q.was?.median_ms ?? 0, q.now?.median_ms ?? 0)
   const list = worstFirst([...byId.values()], (q) => [q.was, q.now].some((x) => x?.failed_count > 0), slower)
-  const time = (x) => (x ? ms(x.median_ms) ?? failure(x.an_error) : 'not timed'), of = (q) => q.now ?? q.was, known = (f) => rows.some((x) => f(x) != null)
+  const time = (x) => (x ? ms(x.median_ms) ?? (x.failed_count ? failure(x.an_error) : 'not timed') : 'not timed'), of = (q) => q.now ?? q.was, known = (f) => rows.some((x) => f(x) != null)
   const cost = (x) => x.median_est_usd ?? x.median_est_compute_usd, failures = (q) => [q.was, q.now].filter((x) => x?.failed_count).map((x) => `${x.failed_count} of ${x.timing_count}`).join(', ')
-  const cols = [{ h: 'Query', get: (q) => queryLine(of(q), ['Answered by ', answeredBy(of(q)) || 'nothing: it failed'], both && q.was && q.now && known((x) => x.median_bytes) && `Data read: ${bytes(q.was.median_bytes) ?? 'not known'} before, ${bytes(q.now.median_bytes) ?? 'not known'} now`) },
+  const cols = [{ h: 'Query', get: (q) => queryLine(of(q), ['Answered by ', answeredBy(of(q)) || (of(q).failed_count ? 'nothing: it failed' : 'the warehouse\'s cache, so it was not timed')], both && q.was && q.now && known((x) => x.median_bytes) && `Data read: ${bytes(q.was.median_bytes) ?? 'not known'} before, ${bytes(q.now.median_bytes) ?? 'not known'} now`) },
     both && { h: 'Before', n: true, get: (q) => time(q.was) }, { h: both ? 'Now' : 'Time', n: true, get: (q) => time(q.now) },
-    { h: 'Answered by', get: (q) => (of(q).failed_count === of(q).timing_count ? '' : of(q).stored_table_count ? 'a stored table' : 'the database') },
+    { h: 'Answered by', get: (q) => (of(q).median_ms == null ? '' : of(q).stored_table_count ? 'a stored table' : 'the database') },
     known((x) => x.median_bytes) && { h: 'Data read', n: true, get: (q) => bytes(of(q).median_bytes) ?? 'not known' },
     known(cost) && { h: 'Est. cost a run', n: true, get: (q) => usd(cost(of(q))) },
     rows.some((x) => x.failed_count) && { h: 'Failed', n: true, get: (q) => failures(q) || 'none' }].filter(Boolean)
-  return [table(cols, list.slice(0, TOP)), list.length > TOP && h('details', {}, h('summary', {}, `The other ${plural(list.length - TOP, 'query', 'queries')}, ${failures(list[TOP]) ? 'some of them failed' : `each ${ms(slower(list[TOP]))} or less`}`), table(cols, list.slice(TOP)))]
+  return [table(cols, list.slice(0, TOP)), list.length > TOP && h('details', {}, h('summary', {}, `The other ${plural(list.length - TOP, 'query', 'queries')}, ${failures(list[TOP]) ? 'some of them failed' : slower(list[TOP]) ? `each ${ms(slower(list[TOP]))} or less` : 'not timed'}`), table(cols, list.slice(TOP)))]
 }
 
 // ---- Question
@@ -508,7 +509,7 @@ async function latency(page, { target, runs }) {
       if (timed.length) title.textContent = `${moved('faster')} of ${plural(rows.length, 'query', 'queries')} got faster${answers ? `, ${answers} more ${answers === 1 ? 'answers' : 'answer'} now` : ''}${moved('slower') ? `, ${moved('slower')} slower` : ''}${c.result === 'kept' ? '' : c.result === 'dropped' ? ', but the table was dropped' : ', not decided yet'}`
       else if (c.result === 'proposed') title.textContent = c.predicted_faster_count ? `One stored table would make ${c.predicted_faster_count} of ${plural(rows.length, 'query', 'queries')} faster, predicted` : 'No proposed table is sure to make a query faster'
       return [why, h('p', {}, c.result === 'proposed' ? 'The best table proposed: ' : 'With ', changeLink(c), ' ', word(c.result, RESULT), ` It ${timed.length ? 'was' : 'is'} predicted to serve ${c.predicted_query_count} of ${plural(rows.length, 'query', 'queries')}${c.answered_query_count != null ? `, and served ${c.answered_query_count}` : ''}.${changed ? ` ${plural(changed, 'query', 'queries')} gave a different answer with it.` : ''}`), numbers(totals(timed.length ? timed : rows, timed.length > 0)),
-        h('p', { cls: 'small muted' }, 'Each time is the middle of 3 tries. ', untimed > 0 && `These numbers leave out ${plural(untimed, 'query', 'queries')} that did not finish or failed. `, costNote(runs.find((r) => r.run_id === c.run_id))), compared(rows)]
+        h('p', { cls: 'small muted' }, 'Each time is the middle of 3 tries. ', untimed > 0 && `These numbers leave out ${plural(untimed, 'query', 'queries')} that did not finish, failed or were not timed. `, costNote(runs.find((r) => r.run_id === c.run_id))), compared(rows)]
     }),
     section('Stored tables', `What each would take to build, and save. Predicted. Costs are estimates.${buildNote(newest)}`, tables, (list) => [storedTables(list),
       // The loop ends its reason with the queries that only a change to the model could help. So it is here in full.
