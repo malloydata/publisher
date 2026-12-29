@@ -1661,8 +1661,9 @@ describe("the admin API's documented reasons", () => {
       );
       expect(generation.message).not.toContain("/connections/");
       const head = tableOwnedElsewhere("s", "ev__x__head", "env/pkg");
-      expect(head.message).toContain("head table, which no route drops");
-      expect(head.message).not.toContain("DELETE /api/v0");
+      expect(head.message).toContain(
+         "/api/v0/environments/env/packages/pkg/storageDestinations/{destinationName}/materializedTables/{tableName}) drops it once no generation of the extract is left",
+      );
       for (const owner of [
          "../x/pkg",
          "env/..",
