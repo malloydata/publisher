@@ -37,7 +37,7 @@ def split(*qids: str, holdout: tuple[str, ...] = ()) -> dict[str, str]:
 class Schema(unittest.TestCase):
     def test_every_table_is_read_with_its_key(self):
         s = loop.schema()
-        self.assertEqual((len(s), sum(len(t["columns"]) for t in s.values())), (14, 136))
+        self.assertEqual((len(s), sum(len(t["columns"]) for t in s.values())), (14, 139))
         for name, t in s.items():
             self.assertLessEqual(set(t["key"]), set(t["columns"]), name)
 

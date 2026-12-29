@@ -7,6 +7,7 @@ and hands back what it said, or raises CannotAsk with the reason.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 import urllib.error
@@ -16,21 +17,32 @@ from typing import Any
 
 
 class CannotAsk(Exception):
-    """The server could not be asked, or refused. `payload` is what it sent with a refusal, when that was JSON."""
+    """The server could not be asked, or refused. `payload` is all it sent with a refusal, when that was JSON, and
+    `status` the HTTP status. None when it did not answer."""
 
-    def __init__(self, why: str, payload: Any = None):
+    def __init__(self, why: str, payload: Any = None, status: int | None = None):
         super().__init__(why)
-        self.payload = payload
+        self.payload, self.status = payload, status
 
 
-def _send(url: str, body: Any = None, timeout: int = 60, headers: dict[str, str] | None = None) -> str:
+def _send(url: str, body: Any = None, timeout: int = 60, headers: dict[str, str] | None = None, sign_in: str = "") -> str:
+    """`sign_in` names an environment variable that holds the Authorization header, for a server that wants one. Its
+    value is never printed, sent in the clear to another machine, or passed on when the server redirects."""
     req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                  headers={**({"Content-Type": "application/json"} if body is not None else {}), **(headers or {})})
+    if sign_in:
+        at = urllib.parse.urlsplit(url)
+        if not os.environ.get(sign_in):
+            raise CannotAsk(f"{sign_in} is not set. It holds the Authorization header for {at.hostname}")
+        if at.scheme != "https" and at.hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise CannotAsk(f"{sign_in} is not sent to {at.hostname} over plain http. Fix: name the server with https://")
+        req.add_unredirected_header("Authorization", os.environ[sign_in])
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.read().decode()
     except urllib.error.HTTPError as e:
-        raise CannotAsk(f"HTTP {e.code} from {url}: {e.read().decode(errors='replace')[:400]}") from e
+        said = e.read().decode(errors="replace")
+        raise CannotAsk(f"HTTP {e.code} from {url}: {said[:400]}", payload_of(said), e.code) from e
     except OSError as e:
         raise CannotAsk(f"{url} did not answer: {getattr(e, 'reason', None) or e}") from e
 
@@ -45,25 +57,26 @@ def _json(text: str, url: str) -> Any:
 # ------------------------------------------------------------------ REST
 
 class Package:
-    """One package of one Publisher."""
+    """One package of one Publisher. `sign_in`: see _send."""
 
-    def __init__(self, base: str, environment: str, package: str):
+    def __init__(self, base: str, environment: str, package: str, sign_in: str = ""):
+        self.sign_in = sign_in
         self.base, self.environment, self.package = base.rstrip("/"), environment, package
         self.path = f"api/v0/environments/{_q(environment)}/packages/{_q(package)}"
 
     def get(self, path: str = "", timeout: int = 60) -> Any:
         """GET a path under the package: `get("/status")`."""
         url = f"{self.base}/{self.path}{path}"
-        return _json(_send(url, timeout=timeout), url)
+        return _json(_send(url, timeout=timeout, sign_in=self.sign_in), url)
 
     def post(self, path: str, body: Any, timeout: int = 180) -> Any:
         url = f"{self.base}/{self.path}{path}"
-        return _json(_send(url, body, timeout), url)
+        return _json(_send(url, body, timeout, sign_in=self.sign_in), url)
 
     def server(self) -> dict[str, Any]:
         """The server's own status: `version`, `loadErrors`, `environments`."""
         url = f"{self.base}/api/v0/status"
-        return _json(_send(url), url)
+        return _json(_send(url, sign_in=self.sign_in), url)
 
     def model_version(self) -> str | None:
         """A hash of every model file the server answers from. It moves when any of them does."""
@@ -153,24 +166,25 @@ def mcp_tools(url: str) -> list[str]:
 # ------------------------------------------------------------------ what query_replay.py took from run_baseline.py
 # The loop does not use these.
 
-def served_package_dir(base: str, environment: str, package: str) -> pathlib.Path | None:
+def served_package_dir(base: str, environment: str, package: str, sign_in: str = "") -> pathlib.Path | None:
     """The folder the server serves the package from, or None when it does not say. A published version has a folder
-    of its own, named by its id with every `+` made `_`."""
-    p = Package(base, environment, package)
+    of its own, named by its id with every `+` made `_`; a watched package is served from where it lies."""
+    p = Package(base, environment, package, sign_in)
     try:
         url = f"{p.base}/api/v0/environments"
-        at = next((x["location"] for x in _json(_send(url), url) if x.get("name") == environment and x.get("location")), None)
+        env = next((x for x in _json(_send(url, sign_in=sign_in), url) if x.get("name") == environment), {})
         version = p.get().get("versionId")
     except CannotAsk:
         return None
-    folder = pathlib.Path(at or "/nowhere") / package / (version or "").replace("+", "_")
-    return folder if folder.is_dir() else None
+    lies = next((x.get("location") for x in env.get("packages") or [] if x.get("name") == package), None)
+    at = pathlib.Path(env.get("location") or "/nowhere") / package / version.replace("+", "_") if version else lies
+    return pathlib.Path(at) if at and pathlib.Path(at).is_dir() else None
 
 
-def served_model_bytes(base: str, environment: str, package: str, model_path: str) -> bytes | None:
+def served_model_bytes(base: str, environment: str, package: str, model_path: str, sign_in: str = "") -> bytes | None:
     """One model file as the server answers from it, never as the working tree has it."""
     try:
-        text = Package(base, environment, package).get(f"/models/{_q(model_path)}").get("sourceText")
+        text = Package(base, environment, package, sign_in).get(f"/models/{_q(model_path)}").get("sourceText")
     except CannotAsk:
         return None
     return text.encode() if text else None

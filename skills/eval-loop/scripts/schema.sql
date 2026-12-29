@@ -1,4 +1,4 @@
--- The stored results: 14 typed tables, 136 columns. One table per thing a box reads or writes.
+-- The stored results: 14 typed tables, 139 columns. One table per thing a box reads or writes.
 -- Every row is complete when it is written, with one stated exception (query_change, below).
 -- Keys are in [brackets]. After each column: who reads it.
 --   Q1..Q15 = the chat questions in questions/questions.md
@@ -31,15 +31,16 @@ create table golden (              -- [question_id, version]  the right answer. 
   approved_by   varchar,           -- Q4.
   approved_at   timestamp          -- Q4.
 );
-create table query (               -- [query_id]  a logged query the latency loop times. 6 columns.
+create table query (               -- [query_id]  a logged query the latency loop times. 7 columns.
   query_id     varchar,            -- key: a hash of the text and the givens, so the same query keeps its id across runs.
   target       varchar,            -- Latency page filter.
   query_text   varchar,            -- Measure runs it. Q5 Q14, Latency page.
   givens       varchar,            -- the parameter values it ran with, JSON. Null for none. Without them a replay is a different query. Measure.
+  model_path   varchar,            -- the model file it ran against. Measure sends it there again.
   source_name  varchar,            -- the source it reads. Latency page groups by it. Propose (which table would serve it).
   runs_per_day double              -- how often the logs show it. Q14 (time a day), Pin picks the costliest.
 );
-create table run (                 -- [run_id]  one run of a loop, with everything it pinned. 17 columns.
+create table run (                 -- [run_id]  one run of a loop, with everything it pinned. 18 columns.
                                    -- Written at Pin, and written again under the same key when the run ends.
   run_id             varchar,      -- key.
   kind               varchar,      -- measure_quality | improve_quality | measure_latency | improve_latency. loop, every page.
@@ -47,6 +48,7 @@ create table run (                 -- [run_id]  one run of a loop, with everythi
   base_model_version varchar,      -- the model the run started from: its "before". Q1, loop.
   final_model_version varchar,     -- the model the run ended on: the last kept change's, else the base. Q2 Q14 ("now"), Overview, the next run's Pin.
   set_version        varchar,      -- hash of the questions and goldens pinned. loop: a new set version means measure "before" again.
+  query_ids          varchar,      -- latency only: the queries pinned, a JSON list. Null for a quality run. Compare: the same queries on both sides.
   answerer           varchar,      -- answering model. Run page. Two runs with different answerers are not compared.
   judge              varchar,      -- judging model. Run page. Same reason.
   search_mode        varchar,      -- how the server searched (semantic | lexical). Run page. Same reason.
@@ -133,7 +135,7 @@ create table finding (             -- [run_id, model_version, question_id]  why 
   evidence      varchar            -- Q2, Change page.
 );
 -- ---------------------------------------------------------------- Propose
-create table candidate (           -- [run_id, candidate_n]  one proposed change: a model edit or a stored table. 13 columns.
+create table candidate (           -- [run_id, candidate_n]  one proposed change: a model edit or a stored table. 14 columns.
   run_id             varchar,
   candidate_n        integer,
   kind               varchar,      -- edit | table.
@@ -144,6 +146,7 @@ create table candidate (           -- [run_id, candidate_n]  one proposed change
   diff               varchar,      -- the change itself. loop puts the files back from it when the change is dropped. Change page.
   aims               varchar,      -- the question ids it aims at. Compare sets question_change.aimed from it.
   table_source       varchar,      -- table only: the source it stores. Q6, Latency page.
+  table_spec         varchar,      -- table only: what it holds, JSON: its grain, measures and filters. Change page.
   stored_bytes       bigint,       -- table only: predicted size. Latency page.
   build_bytes        bigint,       -- table only: bytes one build reads, the cost to build. Latency page.
   refreshes_per_day  double        -- table only: how often it is built again. What a build costs and what the table saves a day are worked
