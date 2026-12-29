@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT
 > contract, `docs/dlt-child-protocol.yaml`; its scripts go once Publisher pulls by itself ([Appendix
 > B](#appendix-b-retiring-the-skills-loader)). The admin fixes it needs (#2459, 0.25.0) and the `role` setting (#2583,
 > 0.26.3) ship. The environment's `syncs` field, shipped in 0.27.3 (#2687), goes ([Appendix
-> M](#appendix-m-removing-syncs)). dlt ingest itself is planned for a later release and is proposed here: routes, fields
+> M](#appendix-m-removing-syncs)). dlt ingest itself ships in [the release planned for it](publisher-v1.md#which-release-each-piece-ships-in) and is proposed here: routes, fields
 > and codes of the proposed part are sketches until they are built, and a name in [Names](#names) is unconfirmed. This page
 > owns what an ingest adds: the `#(pipeline) dlt=` declaration, its sources and credentials, who owns a landing schema,
 > a stream's table and its commit, progress, the stop signal, what is dlt's own in the child, and what the `dlt-sync`
@@ -1084,10 +1084,10 @@ them; response actions, which can hide a failed page; and processing steps, whic
 (`migrations/0033_empty_retired_tables.ts`):
 
 1. **The release that ships ingest.** Nothing reads or writes the `syncs` table. A migration empties it and deletes its
-   rows in `secrets`; the table stays, so releases from 0.28 on start against the store, and it joins `RETIRED_TABLES`,
+   rows in `secrets`; the table stays, so the releases before it start against the store, and it joins `RETIRED_TABLES`,
    so this release starts against a store that lacks it. A config or an environment write that carries `syncs` is
    refused, pointing at the upgrade note.
-   **Rollback floor: 0.28.**
+   **Rollback floor: 0.31.3,** which 0.32.0's store already sets.
 2. **The release after.** The table is dropped and leaves `RETIRED_TABLES`. **Rollback floor: the release that ships
    ingest.**
 
