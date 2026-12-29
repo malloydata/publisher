@@ -350,11 +350,16 @@ def side_totals(scs: list[values.Scorecard], best: str, aside: set[str] = frozen
         return {f"{prefix}tries": t[2], f"{prefix}passes": t[0], f"{prefix}fails": t[1],
                 f"{prefix}unsure": compare_rules.neither(t), f"{prefix}pass_rate": compare_rules.share(t)}
     sets = [s.totals.get("settings") for s in scs]
-    differ = sorted({k for x in sets for k in (x or {}) if any((y or {}).get(k) != x.get(k) for y in sets)})
+    # A release the server did not say is unknown, not another one: it moves nothing.
+    differ = sorted({k for x in sets for k in (x or {}) if any((y or {}).get(k) != x.get(k) for y in sets)
+                     and not (k == "serverRelease" and len({(y or {}).get(k) for y in sets} - {None}) < 2)})
+    released = {k: v for x in sets for k, v in (x or {}).items() if k == "serverRelease" and v}
     return {"measurements": len(scs), "scorecards": [s.id for s in scs], **rate(every, ""),
             **rate([v for v in every if (v.get("split") or "dev") == "dev"], "working_"),
             **rate([v for v in every if v.get("split") == "holdout"], "held_out_"),
-            "settings": None if differ else sets[0], "settings_differ": differ,
+            # The first card's settings stand for the side's, with the release any of them said.
+            "settings": None if differ else {**(sets[0] or {}), **released} if released else sets[0],
+            "settings_differ": differ,
             **({"set_aside": len(aside), "totals_over": "the rest"} if aside else {})}
 
 
@@ -378,6 +383,12 @@ def pool(bases: list[values.Scorecard], cands: list[values.Scorecard],
                 raise CompareRefused(why)
     for s in [*bases[1:], *cands]:
         why = refusal(bases[0], s)
+        if why:
+            raise CompareRefused(why)
+    # A first card whose server did not say its release matches any: the others are held to the first that did.
+    said = next((s for s in [*bases, *cands] if (s.totals.get("settings") or {}).get("serverRelease")), bases[0])
+    for s in [*bases, *cands]:
+        why = same_way(said, s)
         if why:
             raise CompareRefused(why)
     for side, scs in (("base", bases), ("candidate", cands)):

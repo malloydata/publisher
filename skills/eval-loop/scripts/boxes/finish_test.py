@@ -1,4 +1,5 @@
 """Finishing a Measurement measures only the items with no result, and makes a new Measurement that names the old."""
+import dataclasses
 import pathlib
 import shutil
 import tempfile
@@ -43,6 +44,12 @@ class Search(unittest.TestCase):
             st.write_measurement(new, fixtures.SUBJECT, w)
             self.assertEqual(st.measurement(new.id), new)
             self.assertEqual(st.lineage(old.id), [("measurement", new.id)])
+            # A release the server did not say the first time is unknown, not another setting; another one is.
+            on = lambda m, r: dataclasses.replace(m, settings={**m.settings, "serverRelease": r})  # noqa: E731
+            got = finish.finish(old, on(part, "0.31.0"), w)
+            self.assertEqual((got.finishes, got.settings["serverRelease"]), (old.id, "0.31.0"))
+            with self.assertRaisesRegex(finish.FinishRefused, "another settings"):
+                finish.finish(on(old, "0.30.0"), on(part, "0.31.0"), w)
 
     def test_items_measured_another_way_do_not_finish_it(self):
         with tempfile.TemporaryDirectory() as t:

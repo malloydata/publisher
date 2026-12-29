@@ -517,9 +517,7 @@ export interface ResourceRepository
       bind: VersionBindWrite,
    ): Promise<{ version: Version; promoted: boolean } | undefined>;
    /**
-    * Record the version's manifest. Leaves `hostOwned` as it is, except on
-    * a row the backfill never reached (NULL), which takes whether it named
-    * a manifest before this write.
+    * Record the version's manifest. Leaves who owns the version as it is.
     */
    setVersionManifestPath(
       environmentId: string,
@@ -530,8 +528,8 @@ export interface ResourceRepository
    /**
     * Mark a version host-owned (`Version.hostOwned`): a host bound it to a
     * manifest that bound, or built it. Writes its owner `host:legacy` (v0's
-    * implicit adopt) unless a host owns it already, and `host_owned` beside
-    * it. Never cleared on v0. A version with no row (yet) is left alone.
+    * implicit adopt) unless a host owns it already. Never cleared on v0. A
+    * version with no row (yet) is left alone.
     */
    markVersionHostOwned(
       environmentId: string,
@@ -815,6 +813,12 @@ export interface EnvironmentChange {
     * standing in for a missing directory, must not delete what it lacks.
     */
    prune?: { connections?: boolean; storageDestinations?: boolean };
+   /**
+    * Whether a request sent the lists, rather than the server writing what it
+    * already holds. An entry sent as it is in use settles a row whose two
+    * copies differ (entry_copies.ts).
+    */
+   sent?: boolean;
 }
 
 /**

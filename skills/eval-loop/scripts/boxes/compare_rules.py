@@ -209,9 +209,13 @@ SETTING_RULES: dict[str, dict[str, tuple[str, str]]] = {
     "answer": {
         "tally": ("refuse", "a verdict read off the first judge reply and one read off the majority are two "
                             "ways of scoring the same replies"),
+        "serverRelease": ("refuse", "another release of the server may search and rank differently, so the difference "
+                                    "is not the model's alone"),
         "veto": ("refuse", "with the `mustNotUse` veto off, an answer the veto fails on the other side passes"),
     },
     "search": {
+        "serverRelease": ("refuse", "another release of the server may search and rank differently, so the difference "
+                                    "is not the model's alone"),
         "joins": ("refuse", "Score counts a field on a joined source's own card only when it has the model's "
                             "joins, so the side read without them would show a gain or a loss no edit made"),
     },
@@ -242,10 +246,16 @@ NONE_IS_A_VALUE = ("as_of",)
 UNRECORDED = {("search", "joins"): "not_known"}
 
 
+def two_releases(said: object) -> bool:
+    """Was a measurement's `serverRelease` two releases ("A then B", pin_rules.release_said)? Which of its answers came
+    from which is not known, so it matches nothing: not one that says the same, nor one that does not say."""
+    return " then " in str(said or "")
+
+
 def setting_differences(instrument: str, base: dict | None, cand: dict | None) -> list[tuple[str, object, object, str]]:
     """Each setting SETTING_RULES refuses that both sides recorded with another value: (name, the base's,
     the candidate's, why it matters). A side that never recorded a setting says nothing of it, except
-    where what it ran with is known (UNRECORDED)."""
+    where what it ran with is known (UNRECORDED). A side measured on two releases differs from any (two_releases)."""
     base, cand, out = dict(base or {}), dict(cand or {}), []
 
     def recorded(side: dict, k: str) -> bool:
@@ -255,8 +265,9 @@ def setting_differences(instrument: str, base: dict | None, cand: dict | None) -
             if of == instrument and not recorded(side, name):
                 side[name] = value
     for name, (way, why) in (SETTING_RULES.get(instrument) or {}).items():
-        if way == "refuse" and recorded(base, name) and recorded(cand, name) and base[name] != cand[name]:
-            out.append((name, base[name], cand[name], why))
+        if way == "refuse" and (recorded(base, name) and recorded(cand, name) and base[name] != cand[name]
+                                or name == "serverRelease" and any(two_releases(x.get(name)) for x in (base, cand))):
+            out.append((name, base.get(name), cand.get(name), why))
     return out
 
 

@@ -193,9 +193,9 @@ function three() {
 
 describe("the arguments", () => {
   it("take one listed base and 1 to 5 PRs, in order", () => {
-    expect(GROUP_BASES).toEqual([BASE]);
+    expect(GROUP_BASES).toEqual([BASE, "release/0.32"]);
     expect(parseArgs(["--base", BASE, "--merge", "9", "7"])).toEqual({ base: BASE, mode: "merge", dryRun: false, prs: [9, 7] });
-    for (const base of ["main", "release/0.32", "release/0.31.1"]) {
+    for (const base of ["main", "release/0.33", "release/0.31.1"]) {
       expect(() => parseArgs(["--base", base, "1"])).toThrow("a group lands only on release/0.31");
     }
     expect(() => parseArgs(["1"])).toThrow("a group lands only on");
