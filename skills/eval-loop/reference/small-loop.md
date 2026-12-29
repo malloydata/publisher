@@ -17,6 +17,8 @@ file, and wait for it to end. If one is cut short, run `next` again. Every answe
 ends, so only those still being worked on are done again. "Another `loop.py` is at work" means the last one has not
 ended yet.
 
+To take over a run that someone else left half finished, run `status`, then `next`.
+
 ## What it does without you
 
 It answers every question three times, judges each answer against its golden, sends searches, compares, decides, and
@@ -60,6 +62,9 @@ An answer edit is kept when all of these hold. A question gains or loses when tw
 
 An edit that is not kept is taken out of the files. That is so when it is dropped, and also when it *waits*: the
 result rests on a golden the judge doubts, or on too few verdicts, and a person has to look.
+
+When no edit can help in a stage, submit `{"no_edit": "why"}`. It ends that stage: the edits it had left are gone. When
+only some questions cannot be helped, because a meaning is not stated, submit `needs_person` for those. It uses up no edit.
 
 One mistake can hide another. An edit that is right gains nothing while a second mistake still spoils the same answer.
 Mend the second one first. Once that edit is kept, hand the first in again as a new answer edit.
@@ -172,7 +177,8 @@ start it with `--watch-env draft`. Then `environment = "draft"` in `loop.toml`, 
 - When a fix needs a business meaning that neither the model nor a golden states, do not invent it. Submit
   `needs_person`, and go on with the other questions.
 - A golden the judge doubts does not stop the run. The judge also doubts a golden that a wrong model contradicts, so
-  look at the model first. A person looks at the doubts that are left after the run.
+  look at the model first. When a doubt is left at the end, the run
+  ends as waiting for a person and names the question. That is not a failure: pass it on.
 
 ## Setting one up
 
