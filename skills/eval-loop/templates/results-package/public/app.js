@@ -57,13 +57,14 @@ const runName = (r) => `${KIND[r.kind] || r.kind}, ${when(r.started_at)}`
 const version = (v) => v?.slice(0, 12)
 /** A title cut to a line or so for a list. The change's own page has all of it. */
 const brief = (s) => (s?.length > 90 ? `${s.slice(0, 88).replace(/\s+\S*$/, '')} ...` : s)
+const queryName = (r) => r.query_text?.replace(/^run:\s*/, '') ?? r.query_id
+const namesOf = (rows) => new Map(rows.map((q) => [q.query_id, `"${brief(queryName(q))}"`]))
+const namedIn = (said, rows) => { const names = namesOf(rows); return said.replace(/\bq[0-9a-f]{10}\b/g, (id) => names.get(id) ?? id) }
 /** The loop's reason, cut after a sentence when it is long. It names queries by id: rows that hold their text turn the ids
  *  into it, and a list of three or more, or one with no text at hand, is counted. */
-const queryName = (r) => r.query_text?.replace(/^run:\s*/, '') ?? r.query_id
 function reasonOf(said, rows = []) {
   if (!said) return ''
-  const names = new Map(rows.map((q) => [q.query_id, `"${brief(queryName(q))}"`])), ID = /\bq[0-9a-f]{10}\b/g
-  const all = said.replace(ID, (id) => names.get(id) ?? id)
+  const names = namesOf(rows), all = namedIn(said, rows)
   const parts = said.replace(/(queries): q[0-9a-f]{10}(, q[0-9a-f]{10})*/g, '$1').replace(/\bq[0-9a-f]{10}(, q[0-9a-f]{10})*/g, (list) => { const ids = list.split(', ')
     return ids.length > 2 || ids.some((id) => !names.has(id)) ? plural(ids.length, 'query', 'queries') : ids.map((id) => names.get(id)).join(', ') }).split(/(?<=\.)\s+/)
   let n = 1
@@ -494,7 +495,9 @@ async function latency(page, { target, runs }) {
       return [why, h('p', {}, c.result === 'proposed' ? 'The best table proposed: ' : 'With ', changeLink(c), ' ', word(c.result, RESULT), ` It ${timed.length ? 'was' : 'is'} predicted to serve ${c.predicted_query_count} of ${plural(rows.length, 'query', 'queries')}${c.answered_query_count != null ? `, and served ${c.answered_query_count}` : ''}.${changed ? ` ${plural(changed, 'query', 'queries')} gave a different answer with it.` : ''}`), numbers(totals(timed.length ? timed : rows, timed.length > 0)),
         h('p', { cls: 'small muted' }, 'Each time is the middle of 3 tries. ', untimed > 0 && `These numbers leave out ${plural(untimed, 'query', 'queries')} that did not finish or failed. `, costNote(runs.find((r) => r.run_id === c.run_id))), compared(rows)]
     }),
-    section('Stored tables', `What each would take to build, and save. Predicted. Costs are estimates.${buildNote(newest)}`, tables, storedTables))
+    section('Stored tables', `What each would take to build, and save. Predicted. Costs are estimates.${buildNote(newest)}`, tables, (list) => [storedTables(list),
+      // The loop ends its reason with the queries that only a change to the model could help. So it is here in full.
+      newest.stop_reason && later('What the last run said, in full', () => ask(timingsOf(`run_id = ${lit(newest.run_id)}`)), (rows) => h('p', {}, namedIn(newest.stop_reason, rows)))]))
 }
 
 /** The tables proposed: the ones measured, kept or waiting, then by the time each would save. Five, and the rest behind a line. */
