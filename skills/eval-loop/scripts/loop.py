@@ -645,12 +645,12 @@ def saw(s: State, candidate: Row, qid: str) -> tuple[list[bool], list[set[str]]]
 
 def not_seen(s: State, candidate: Row) -> str:
     """Which questions an edit aims at did not gain while the replies their agents were sent, by search or as a guide, held
-    nothing the edit wrote, on one try or more. Such an edit was not tested there, and `gained 0` alone does not say so."""
+    nothing the edit wrote, on all tries but one or on all. Such an edit was not tested there, and `gained 0` alone does not say so."""
     out, where = [], []
     before, after = s.tallies(candidate["base_model_version"]), s.tallies(candidate["model_version"])
     for q in listed(candidate["aims"]):
         seen, got = saw(s, candidate, q)
-        if all(seen) or counted(before[q], after[q]) == "gained":
+        if not seen or sum(seen) >= MOVED_BY or counted(before[q], after[q]) == "gained":
             continue
         out.append(f"{q} ({sum(seen)} of {len(seen)} tries)")
         always = sorted(x for x in set.intersection(*got) if "." in x)
