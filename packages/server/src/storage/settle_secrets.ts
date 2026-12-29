@@ -69,7 +69,7 @@ class StoreSecretsNotSealedError extends Error {
    readonly code = "PUBLISHER_STORE_SECRETS_NOT_SEALED";
    constructor(cause: unknown) {
       super(
-         `PUBLISHER_STORE_SECRETS_NOT_SEALED: ${KEY_SETTING} is set, and the stored secrets could not all be encrypted under it (${errorCodeOf(cause)}). What was encrypted stays so, and the next start goes on. See docs/local-state.md#secrets-at-rest`,
+         `PUBLISHER_STORE_SECRETS_NOT_SEALED: ${KEY_SETTING} is set, and the stored secrets could not all be encrypted under it (${errorCodeOf(cause)}). What was encrypted stays so. Mend the cause, then start again. See docs/local-state.md#secrets-at-rest`,
          { cause: withoutText(cause) },
       );
       this.name = "StoreSecretsNotSealedError";

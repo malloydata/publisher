@@ -835,6 +835,8 @@ describe("a start that is stopped inside the settle", () => {
          stops++;
          expect(error!.code).toBe("PUBLISHER_STORE_SECRETS_NOT_SEALED");
          expect(error!.message).toContain("53100");
+         // A restart alone does not mend it.
+         expect(error!.message).toContain("Mend the cause, then start again.");
          // The cause says what failed and where, and quotes nothing, as a log
          // line prints it.
          expect(error!.cause).toMatchObject({ code: "53100" });
