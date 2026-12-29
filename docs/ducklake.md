@@ -666,19 +666,6 @@ table names the serving API's `drop-storage-materialized-table` route, which dro
 generation of its address is left (from 0.32.0). A table PUT that creates a
 table, and a table PUT or load into a table whose comment is not a mark, are not affected.
 
-From 0.32.1 the table read and both table lists answer the mark as `ownedBy`, the comment whole, so an operator or
-a host can tell a build's table from any other before it writes or drops:
-
-```json
-{ "name": "orders_daily", "sizeBytes": 52311, "fileCount": 1, "deleteFileCount": 0,
-  "ownedBy": "malloy-publisher:table owner=prod%2Forders table=sales.stage.orders_daily" }
-```
-
-The field is absent when the table carries no mark, and any other comment is not answered. It comes with the read
-of the table's name, so a list costs the same with it. Keep it as one text: a later release may add fields. An
-absent `ownedBy` does not prove that no build wrote the table, as the next paragraph says, and a mark can be
-copied, so it proves no right.
-
 Not covered: an extract generation or head table an earlier release built, which carries no mark until a build
 of its address writes one (a head table at any build, an incremental generation table at its next delta). A full
 generation is written once, so a legacy full-generation table stays unmarked until a later generation replaces it
@@ -690,6 +677,20 @@ lockdown) between them, so a build that replaces the table in that window is ove
 after the transaction began fails a load with `409 LOAD_CONFLICT`, and a table PUT's commit failure answers
 500. And a database-tier build writes its mark after it commits its table, best-effort, so a write in that
 unmarked stretch passes, and the build's late mark then names the written table as the package's.
+
+From 0.32.1 the table read and both table lists answer the mark as `ownedBy`, the comment whole, so an operator or
+a host can tell a build's table from any other before it writes or drops:
+
+```json
+{ "name": "orders_daily", "sizeBytes": 52311, "fileCount": 1, "deleteFileCount": 0,
+  "ownedBy": "malloy-publisher:table owner=prod%2Forders table=sales.stage.orders_daily" }
+```
+
+A table PUT's answer, which reads the table after the write, can carry it too. The field is absent when the
+table carries no mark: a comment that does not start with `malloy-publisher:table` is not answered. It comes with
+the read of the table's name, so a list costs the same with it. Keep it as one text: a later release may add
+fields. In a query string, URL-encode it whole, since it holds `%2F` as text. An absent `ownedBy` does not prove
+that no build wrote the table (see "Not covered" above), and a mark can be copied, so it proves no right.
 
 A connection's `readableSchemas` may not list a schema a storage destination of its environment builds
 into, when both name the same catalog (database and metadata schema; a connection that only shares a data

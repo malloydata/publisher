@@ -1386,7 +1386,10 @@ describe("a table's ownership mark, as the table reads answer it", () => {
                   .map(([table_name, comment]) => ({
                      schema_name: "stage",
                      table_name,
-                     comment,
+                     // As the engine does: only what the statement selects.
+                     ...(/^SELECT [^]*\bcomment\b[^]* FROM /.test(sql)
+                        ? { comment }
+                        : {}),
                   })),
             };
          },
