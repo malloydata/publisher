@@ -1022,8 +1022,8 @@
                "size": 8228
             },
             "templates/results-package/public/app.js": {
-               "digest": "sha256:19123aedde3425f4fa31ee85f4839590b691c87a3d163c9245c757368325ca94",
-               "size": 42983
+               "digest": "sha256:0c595a85d9d9a80e189f5464631dd076b9189034a5f80d2a72c919000311e4f3",
+               "size": 44765
             },
             "templates/results-package/public/index.html": {
                "digest": "sha256:b958438f628c3a1d021df09e79c0fa78ac0980a54c2a8c1f9fbafb78f14da3b2",
@@ -1066,8 +1066,8 @@
                "size": 2490
             },
             "templates/results-package/tables/query_time.malloy": {
-               "digest": "sha256:110ca5abf3263f8bc1a53e3ccc6539fdfbe778b38cab5bc4b4a713f3a9eab0ee",
-               "size": 1550
+               "digest": "sha256:d485fc4507f09a8ee1bbef0268adbb53c0e194ddb409c643da85bb203e553f63",
+               "size": 2193
             },
             "templates/results-package/tables/question.malloy": {
                "digest": "sha256:a9ae244ed346f297d8b9beaf391b6905c3896b3f1ec86c3ed3f4bf5595840306",
@@ -1078,8 +1078,8 @@
                "size": 1428
             },
             "templates/results-package/tables/run.malloy": {
-               "digest": "sha256:691424b6202be93363b86abd4b3f78ebe3802eb49ac330bb1e2cff73170dacc0",
-               "size": 2467
+               "digest": "sha256:7fa7c93d1cb23c6acd73fa963516141851409ece4da24a830c92130559e3195a",
+               "size": 2626
             },
             "templates/results-package/tables/search_result.malloy": {
                "digest": "sha256:31da60ef9972f70aca5cbdb9bb2e21fa8616823acd2489d5d4b084f63c3e2701",

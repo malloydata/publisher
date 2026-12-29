@@ -30,6 +30,9 @@ source: `run` is duckdb.table('data/run.parquet') include {
     #(doc) The version of the model the run ended on: the last kept change's, or the starting one when nothing was kept.
     final_model_version
 
+    #(doc) The published version of the package the run's queries were sent to. A latency run only. Empty when the server has no versions.
+    served_version
+
     #(doc) The version of the question set the run pinned. A quality run only.
     set_version
 

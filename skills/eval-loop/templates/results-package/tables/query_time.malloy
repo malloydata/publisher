@@ -6,7 +6,7 @@ source: query_time is duckdb.table('data/query_time.parquet') include {
     #(doc) The id of the run that timed the query.
     run_id
 
-    #(doc) The model version the query ran against.
+    #(doc) The model version the query ran against. A latency run after a publish times each query on the old model and on the new one: never average over both.
     model_version
 
     #(doc) The id of the query.
@@ -23,6 +23,9 @@ source: query_time is duckdb.table('data/query_time.parquet') include {
 
     #(doc) What answered the query: database (the live tables) or stored_table (a table built for speed).
     served_from
+
+    #(doc) Which stored table answered the query, as JSON: its id, kind, source and grain. Read it only where served_from is stored_table.
+    answered_by
 
     #(doc) The error, when the query failed. A failed timing is not compared.
     error
@@ -46,6 +49,12 @@ extend {
 
     #(doc) The slowest timed run, in milliseconds. Failed ones are left out.
     slowest_ms is max(ms) { where: error is null }
+
+    #(doc) Number of timed runs a stored table answered.
+    stored_table_count is count() { where: served_from = 'stored_table' and error is null }
+
+    #(doc) The stored table that answered, as JSON: its id, kind, source and grain. Empty when the database answered every time.
+    answering_table is max(answered_by) { where: served_from = 'stored_table' and error is null }
 
     #(doc) Average bytes the database read per run. Failed ones are left out.
     avg_bytes is avg(bytes) { where: error is null }
