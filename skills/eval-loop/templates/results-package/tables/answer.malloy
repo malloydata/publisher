@@ -1,0 +1,46 @@
+##! experimental.access_modifiers
+
+#(doc) One try at one question, on one model, in one run. Its key: run_id, model_version, question_id, try_n.
+source: answer is duckdb.table('data/answer.parquet') include {
+  public:
+    #(doc) The id of the run the try belongs to.
+    run_id
+
+    #(doc) The model version that was served for the try.
+    model_version
+
+    #(doc) The id of the question asked.
+    question_id
+
+    #(doc) Which try this is: 1, 2 or 3.
+    try_n
+
+    #(doc) What the agent answered.
+    answer_text
+
+    #(doc) The last query the agent ran before answering.
+    final_query
+
+    #(doc) How long the try took, in seconds.
+    answer_seconds
+
+    #(doc) How the try ended: ok, cut_off (the agent ran out of turns), error, or not_counted (it used something an answering agent may not). Only an ok try is judged.
+    status
+
+    #(doc) What the try cost, in US dollars.
+    usd
+}
+extend {
+  measure:
+    #(doc) Number of tries.
+    try_count is count()
+
+    #(doc) What answering cost, in US dollars.
+    answer_usd is sum(usd)
+
+    #(doc) Average time a try took, in seconds.
+    avg_seconds is avg(answer_seconds)
+
+    #(doc) Total time the tries took, in seconds.
+    total_seconds is sum(answer_seconds)
+}

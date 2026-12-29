@@ -1,0 +1,52 @@
+##! experimental.access_modifiers
+
+#(doc) One timed run of one query, on one model, in one run. Its key: run_id, model_version, query_id, repeat_n.
+source: query_time is duckdb.table('data/query_time.parquet') include {
+  public:
+    #(doc) The id of the run that timed the query.
+    run_id
+
+    #(doc) The model version the query ran against.
+    model_version
+
+    #(doc) The id of the query.
+    query_id
+
+    #(doc) Which repeat this is: 1, 2 or 3.
+    repeat_n
+
+    #(doc) How long the query took, in milliseconds.
+    ms
+
+    #(doc) The bytes the database read to answer the query.
+    bytes
+
+    #(doc) What answered the query: database (the live tables) or stored_table (a table built for speed).
+    served_from
+
+    #(doc) The error, when the query failed. A failed timing is not compared.
+    error
+
+  internal:
+    rows_hash
+}
+extend {
+  measure:
+    #(doc) Number of timed runs.
+    timing_count is count()
+
+    #(doc) Number of timed runs that failed.
+    failed_count is count() { where: error is not null }
+
+    #(doc) Average time of the timed runs, in milliseconds. Failed ones are left out.
+    avg_ms is avg(ms) { where: error is null }
+
+    #(doc) The fastest timed run, in milliseconds. Failed ones are left out.
+    fastest_ms is min(ms) { where: error is null }
+
+    #(doc) The slowest timed run, in milliseconds. Failed ones are left out.
+    slowest_ms is max(ms) { where: error is null }
+
+    #(doc) Average bytes the database read per run. Failed ones are left out.
+    avg_bytes is avg(bytes) { where: error is null }
+}

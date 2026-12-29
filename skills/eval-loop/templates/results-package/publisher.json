@@ -1,0 +1,5 @@
+{
+  "name": "optimization",
+  "version": "0.0.1",
+  "description": "What the optimization loops measured and decided for the packages in this environment: runs, questions and their goldens, each try with its transcript and verdict, each question's result and diagnosed cause, each proposed change and its decision, and query timings. The pages in public/ show it. It holds the goldens, so it is never served to an agent that is being measured."
+}
