@@ -8,13 +8,19 @@
  * longer records. One catalog probe per table built; reads only, never throws.
  */
 
+import { errorCodeOf } from "../../../error_code";
+import { logger } from "../../../logger";
 import { isGeneration } from "../domain/generation";
 import type { WrittenGeneration } from "../domain/serving_line";
 import type { BuildInstruction } from "../domain/types";
 import type { RunPlan } from "./run_plan";
 import { readBuildStamp } from "./table_ownership";
 import { stampAddress } from "./table_mark_sql";
-import { databaseTableSite } from "./table_site";
+import {
+   atTableSite,
+   type TableSite,
+   type TableSiteContext,
+} from "./table_site";
 
 /**
  * Raise, in place, the generation of each of a standalone run's
@@ -33,14 +39,14 @@ import { databaseTableSite } from "./table_site";
  *
  * Best-effort: a dialect whose stamps Publisher cannot read, a table that is
  * not there or a probe that fails reads as nothing, and the generation minted
- * from the run store stands.
+ * from the run store stands. Where the build can then read a newer stamp, it
+ * refuses to write (database_build_strategy.ts), and the next run counts on.
  */
 export async function mintPastStamps(
    instructions: readonly BuildInstruction[],
-   compiled: Pick<RunPlan, "addresses" | "tables" | "connections">,
+   compiled: Pick<RunPlan, "addresses" | "tables">,
    resumed: readonly WrittenGeneration[],
-   /** The options a probe on a connection carries: the run's query metadata. */
-   runOptions: (connectionName: string) => Record<string, unknown>,
+   siteContext: TableSiteContext,
 ): Promise<void> {
    const connectionOf = new Map<string, string>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
@@ -49,32 +55,51 @@ export async function mintPastStamps(
          connectionOf.set(address, table.source.connectionName);
       }
    }
+   const onConnection = new Map<string, BuildInstruction[]>();
+   for (const instruction of instructions) {
+      const name = connectionOf.get(instruction.sourceEntityId);
+      if (name === undefined || !isGeneration(instruction.generation)) continue;
+      onConnection.set(name, [...(onConnection.get(name) ?? []), instruction]);
+   }
    await Promise.all(
-      instructions.map(async (instruction) => {
-         const address = instruction.sourceEntityId;
-         const minted = instruction.generation;
-         const name = connectionOf.get(address);
-         if (name === undefined || !isGeneration(minted)) return;
-         const connection = compiled.connections.get(name);
-         if (connection === undefined) return;
-         const stamp = await readBuildStamp(
-            databaseTableSite(connection, runOptions(name)),
-            instruction.physicalTableName,
-         );
-         if (
-            typeof stamp !== "object" ||
-            stamp.address !== stampAddress(address) ||
-            !isGeneration(stamp.generation) ||
-            stamp.generation < minted
-         ) {
-            return;
-         }
-         const keeps =
-            stamp.generation === minted &&
-            resumed.some(
-               (r) => r.address === address && r.generation === minted,
-            );
-         if (!keeps) instruction.generation = stamp.generation + 1;
-      }),
+      [...onConnection].map(([connectionName, built]) =>
+         // Where the build reads the stamp it refuses an older generation
+         // by: the view of a managed connection that a package with an
+         // extract has refuses the probe (extract_binding.ts).
+         atTableSite(
+            { connectionName },
+            siteContext,
+            (site) =>
+               Promise.all(built.map((i) => mintPastStamp(site, i, resumed))),
+            { write: true },
+         ).catch((error: unknown) =>
+            logger.warn(
+               "Could not read the build stamps of a connection's tables before a run; the run's own generations stand",
+               { connectionName, code: errorCodeOf(error) },
+            ),
+         ),
+      ),
    );
+}
+
+/** {@link mintPastStamps} for the one table `instruction` builds, at `site`. */
+async function mintPastStamp(
+   site: TableSite,
+   instruction: BuildInstruction,
+   resumed: readonly WrittenGeneration[],
+): Promise<void> {
+   const { sourceEntityId: address, generation: minted } = instruction;
+   const stamp = await readBuildStamp(site, instruction.physicalTableName);
+   if (
+      typeof stamp !== "object" ||
+      stamp.address !== stampAddress(address) ||
+      !isGeneration(stamp.generation) ||
+      stamp.generation < minted!
+   ) {
+      return;
+   }
+   const keeps =
+      stamp.generation === minted &&
+      resumed.some((r) => r.address === address && r.generation === minted);
+   if (!keeps) instruction.generation = stamp.generation + 1;
 }
