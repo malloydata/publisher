@@ -232,6 +232,42 @@ describe("summarize", () => {
   });
 });
 
+describe("summarize, attempts of one run", () => {
+  const attempt = (n: number, conclusion: string) =>
+    run(7, conclusion, { run_attempt: n });
+
+  it("follows a run's newest attempt, whatever order they are listed in", () => {
+    for (const [older, newer, state] of [
+      ["success", "failure", "red"],
+      ["failure", "success", "green"],
+    ]) {
+      const rows = [attempt(1, older), attempt(2, newer)];
+      for (const listed of [rows, rows.toReversed()]) {
+        const s = summarize([...listed, run(6, "failure")], R);
+        expect(s.state).toBe(state);
+        expect(s.newest.run_attempt).toBe(2);
+      }
+    }
+  });
+
+  it("counts a run once, however many attempts are listed", () => {
+    const s = summarize(
+      [attempt(1, "failure"), attempt(2, "failure"), run(6, "success")],
+      R,
+    );
+    expect(s.count).toBe(1);
+  });
+
+  it("keeps an attempt's result when a later one was cancelled", () => {
+    const s = summarize(
+      [attempt(2, "cancelled"), attempt(1, "failure"), run(6, "success")],
+      R,
+    );
+    expect(s.state).toBe("red");
+    expect(s.newest.run_attempt).toBe(1);
+  });
+});
+
 describe("summarize, startup failures", () => {
   it("counts a startup failure as red, in the same streak as a failure", () => {
     const s = summarize(
@@ -648,6 +684,24 @@ describe("report", () => {
     useGitHubKeeping([run(5, "failure"), run(4, "success")]);
     expect((await report(run(4, "success"))).action).toBe("update");
     expect(gh.issues[0].state).toBe("open");
+  });
+
+  it("does not close for an older green attempt of a run whose newest attempt is red", async () => {
+    const red = run(5, "failure", { run_attempt: 2 });
+    useGitHub([red]);
+    await report(red);
+    useGitHubKeeping([red]);
+    expect((await report(run(5, "success"))).action).toBe("update");
+    expect(gh.issues[0].state).toBe("open");
+    expect(gh.issues[0].comments).toEqual([]);
+  });
+
+  it("closes for a run whose newest attempt is green, woken by an older red one", async () => {
+    useGitHub([run(5, "failure")]);
+    await report(run(5, "failure"));
+    useGitHubKeeping([run(5, "success", { run_attempt: 2 })]);
+    expect((await report(run(5, "failure"))).action).toBe("close");
+    expect(gh.issues[0].state).toBe("closed");
   });
 
   it("reads nothing more for a green run when no issue is open", async () => {
