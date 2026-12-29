@@ -16,8 +16,8 @@ tables exactly as an authored persisted source is, and the query is answered fro
 the base instead.
 
 Worth its own scenario because a rollup's fallback takes a different path from an
-ordinary source's. When a stored source is left out, the served copy keeps that source
-as written and the query reads its own definition. When a rollup is left out, the
+ordinary source's. When a stored source has expired, the whole query is answered by the
+model as written, which reads no stored table. When a rollup is left out, the
 rollup leg has no table to read and declines (`rollup_stale`), and the query is
 answered from the base. Two different mechanisms reaching the same place, and only one
 of them is exercised by `freshness-window`.
