@@ -12,7 +12,7 @@ source: query_change is duckdb.table('data/query_change.parquet') include {
     #(doc) The id of the query.
     query_id
 
-    #(doc) The query's time before the change, in milliseconds.
+    #(doc) The query's time before the change, in milliseconds. Empty when it failed, or ran over the time limit: then base_at_least_ms says how long it ran.
     base_ms
 
     #(doc) The time the change was predicted to give, in milliseconds. Empty when the table was not expected to serve this query.
@@ -38,9 +38,6 @@ source: query_change is duckdb.table('data/query_change.parquet') include {
 }
 extend {
   dimension:
-    #(doc) Whether the change is predicted to make this query clearly faster: by more than a fifth of its time, and by more than 30 milliseconds. A prediction: for what was measured, read move.
-    is_predicted_faster is (base_ms - predicted_ms > 30 and predicted_ms < 0.8 * base_ms) ?? false
-
     #(doc) The time the change saved on this query, in milliseconds: before minus measured.
     saved_ms is base_ms - candidate_ms
 

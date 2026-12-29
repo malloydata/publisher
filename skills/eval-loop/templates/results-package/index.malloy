@@ -119,18 +119,52 @@ source: runs is `run` extend {
   }
 }
 
+// Building block, not published: each query of each change, with what the change stored about it. A query that ran over
+// the time limit has no time, only a limit it ran past. That limit says whether a table would help, and is never added up.
+source: compared_query is query_change extend {
+  join_one: k is `query` with query_id
+  join_one: change_row is candidate on change_row.run_id = run_id and change_row.candidate_n = candidate_n
+
+  dimension: time_or_limit is base_ms ?? base_at_least_ms
+
+  dimension:
+    #(doc) For a query that ran over the time limit before the change: how long it ran before it was stopped, in milliseconds. A lower limit, not a measured time: say "at least", and never add it up or subtract from it. Empty for every other query.
+    base_at_least_ms is pick json_extract_string!string(change_row.table_spec, concat('$.at_least_ms.', query_id))::number when base_ms is null else null
+
+    #(doc) Whether the change is predicted to make this query clearly faster: by more than a fifth of its time, and by more than 30 milliseconds. A query that ran over the time limit counts with that limit. A prediction: for what was measured, read move.
+    is_predicted_faster is (time_or_limit - predicted_ms > 30 and predicted_ms < 0.8 * time_or_limit) ?? false
+
+    #(doc) Whether the query ran over the time limit before the change, and has an answer with it. How much faster it is was not measured, so move is not_measured.
+    answers_only_with_change is base_at_least_ms is not null and candidate_ms is not null
+}
+
 // Building block, not published: what a stored table is predicted to save a day, over every query, and how many of the
 // queries it has been measured on. A query it is not predicted to serve saves nothing.
-source: table_saving is query_change extend { join_one: k is `query` with query_id } -> {
+source: table_saving is compared_query -> {
   group_by: run_id, candidate_n
   aggregate:
     bytes_saved_per_day is sum((base_bytes - predicted_bytes) * k.runs_per_day)
-    ms_saved_per_day is sum((base_ms - predicted_ms) * k.runs_per_day)
+    ms_saved_per_day is pick null when count() { where: base_ms is not null and predicted_ms is not null } = 0 else sum((base_ms - predicted_ms) * k.runs_per_day)
     predicted_count is count() { where: predicted_ms is not null }
     measured_count is count() { where: candidate_ms is not null }
     faster_count is count() { where: is_predicted_faster }
-    // A query that was given no number of runs counts as one a day, as the loop counts it when it names the best table.
-    faster_ms_saved_per_day is sum((base_ms - predicted_ms) * (k.runs_per_day ?? 1)) { where: is_predicted_faster }
+    // Only for choosing the best table, as the loop does: a limit stands for a time, and no number of runs is one a day.
+    weight is sum((time_or_limit - predicted_ms) * (k.runs_per_day ?? 1)) { where: is_predicted_faster }
+    size is max(change_row.stored_bytes)
+}
+
+// Building block, not published: the best of the tables each run proposed that nobody has decided on, chosen as the loop
+// does: the most time saved on queries it makes clearly faster, the smaller of two that save the same. When none makes one
+// faster, the first.
+source: best_table is table_saving extend {
+  join_one: d is decision on d.run_id = run_id and d.candidate_n = candidate_n
+} -> {
+  where: d.run_id is null
+  select: run_id, candidate_n, weight, tie is pick 0 when weight = 0 else size ?? 0
+  calculate: place is row_number() { partition_by: run_id order_by: weight desc, tie, candidate_n }
+} -> {
+  where: place = 1
+  select: run_id, best_n is candidate_n
 }
 
 // Building block, not published: how many queries a stored table answered, on each model of each run.
@@ -156,6 +190,7 @@ source: changes is candidate extend {
   internal join_one: d is decision on d.run_id = run_id and d.candidate_n = candidate_n
   internal join_one: proposed_in is runs on proposed_in.run_id = run_id
   internal join_one: saving is table_saving on saving.run_id = run_id and saving.candidate_n = candidate_n
+  internal join_one: best is best_table on best.run_id = run_id and best.best_n = candidate_n
   internal join_one: answered is table_answered on answered.run_id = d.decided_in_run and answered.model_version = model_version
   internal join_one: held_out is holdout_loss on held_out.run_id = run_id and held_out.candidate_n = candidate_n
   internal join_one: decided_in is runs on decided_in.run_id = d.decided_in_run
@@ -179,14 +214,14 @@ source: changes is candidate extend {
     #(doc) For a stored table: how many of the timed queries it is predicted to answer. The other queries stay as they are.
     predicted_query_count is saving.predicted_count
 
-    #(doc) For a stored table: the query time it is predicted to save a day, in milliseconds, over every run of the queries it would answer. A prediction, not a measurement: for measured times use query_changes.
+    #(doc) For a stored table: the query time it is predicted to save a day, in milliseconds, over every run of the queries it would answer. Queries that ran over the time limit are left out, so it can save more. A prediction, not a measurement: for measured times use query_changes.
     predicted_ms_saved_per_day is saving.ms_saved_per_day
 
     #(doc) For a stored table: how many queries it is predicted to make clearly faster (by more than a fifth, and by more than 30 milliseconds). Use it to compare proposed tables.
     predicted_faster_count is saving.faster_count
 
-    #(doc) For a stored table: the query time it is predicted to save a day on the queries it would make clearly faster, in milliseconds. The best proposed table of a run is the one that saves the most.
-    predicted_faster_ms_saved_per_day is saving.faster_ms_saved_per_day
+    #(doc) Whether this is the best of the tables its run proposed that nobody has decided on: the one predicted to save the most time a day on queries it makes clearly faster.
+    is_best_proposed is best.best_n is not null
 
     #(doc) For a stored table: how many queries have been timed with it built. 0 means it was only proposed or picked, so nothing is known yet about what it made faster.
     measured_query_count is saving.measured_count
@@ -817,8 +852,10 @@ It holds the time, the bytes read and the estimated cost before, as predicted, a
 once the table is published. Use it for which queries got faster or cheaper and for predicted
 against measured.
 |#
-source: query_changes is query_change extend {
-  internal join_one: k is `query` with query_id
+source: query_changes is compared_query include {
+  public: *
+  internal: time_or_limit, k, change_row
+} extend {
   internal join_one: c is changes on c.run_id = run_id and c.candidate_n = candidate_n
   internal join_one: in_run is runs on in_run.run_id = run_id
 

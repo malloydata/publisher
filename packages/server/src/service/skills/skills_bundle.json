@@ -1014,16 +1014,16 @@
                "size": 11413
             },
             "templates/results-package/index.malloy": {
-               "digest": "sha256:d7d4c707225bcd9bfc9bd3abbd1fedc1e53b73f79e45259d1cc533b98ba32b8c",
-               "size": 44331
+               "digest": "sha256:fd1d4ec21e077622a210e796afb4b93df0022a89553507d047c317565bb4452d",
+               "size": 46760
             },
             "templates/results-package/public/app.css": {
                "digest": "sha256:46416fdda3691c15270606b374f2e92edd10a0f95c15e888a5d0135415efdbd3",
                "size": 8264
             },
             "templates/results-package/public/app.js": {
-               "digest": "sha256:85fcaf31d51a1d3ac6642ac6aa05e30ae616fc034ec43b963de77d62cb21d7f2",
-               "size": 56148
+               "digest": "sha256:4f22e154c15b7b515b352d6dc0e49016c0defa250f892bfcfe728a28aab48811",
+               "size": 57732
             },
             "templates/results-package/public/index.html": {
                "digest": "sha256:b958438f628c3a1d021df09e79c0fa78ac0980a54c2a8c1f9fbafb78f14da3b2",
@@ -1042,8 +1042,8 @@
                "size": 1226
             },
             "templates/results-package/tables/candidate.malloy": {
-               "digest": "sha256:84814c87fe0d02cd54484b6e5fd020236a9bb0e676f3f65bd252b1949e55a8df",
-               "size": 1696
+               "digest": "sha256:975bdad5b45d84f992cb9f77337f113edca43a90b62391268f05839bfaf51648",
+               "size": 1780
             },
             "templates/results-package/tables/decision.malloy": {
                "digest": "sha256:3c841f59ccad2c0b66d045354752029175a9d7f4df93ebbcb78396569ccb225c",
@@ -1062,8 +1062,8 @@
                "size": 926
             },
             "templates/results-package/tables/query_change.malloy": {
-               "digest": "sha256:c8b1c18e4c691e57f31566c0f5e7157b16b8941c72519a2e61dde625123ce884",
-               "size": 2983
+               "digest": "sha256:ed695ba109b3738283447c005ed000093e17519bf5f18bb7acfbd32a303803d3",
+               "size": 2783
             },
             "templates/results-package/tables/query_time.malloy": {
                "digest": "sha256:d485fc4507f09a8ee1bbef0268adbb53c0e194ddb409c643da85bb203e553f63",
