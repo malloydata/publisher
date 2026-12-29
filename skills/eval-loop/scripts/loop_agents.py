@@ -50,7 +50,7 @@ to run a Malloy query against the model. Base the answer only on what the model 
 question, say so plainly and name the data that is missing rather than using something else in its place.
 
 Finish with the number or rows you found, and the final Malloy query you ran."""
-# Sent once, in the same conversation, to an agent that ended its turn and printed no query. It says nothing of right or wrong.
+# Sent once, in the same conversation, to an agent that ran a query, ended its turn and printed none. It says nothing of right or wrong.
 FINISH = "Give your final answer now: the number or rows you found, and the final Malloy query you ran."
 
 
@@ -226,12 +226,13 @@ def final_query(steps: Rows) -> str | None:
 
 
 def finish(events: Rows, seconds: float, go_on: Callable[[str, int], tuple[Rows, float]]) -> tuple[Rows, float]:
-    """The events and seconds of an agent that ended its turn without printing a query, as every agent is told to, after
-    it was asked once for its final answer. `go_on(session, seconds left)` asks. When that fails, or brings no words, what
-    the agent said before stands, and the transcript still says that it was asked."""
+    """The events and seconds of an agent that ran a query and ended its turn without printing one, as every agent is told
+    to, after it was asked once for its final answer. One that no query worked for has none to print: it had finished.
+    `go_on(session, seconds left)` asks. When that fails, or brings no words, what the agent said before stands, and the
+    transcript still says that it was asked."""
     end, words = events[-1], [b["text"] for who, b in _blocks(events) if who == "assistant" and b.get("type") == "text"]
     if end.get("is_error") or end.get("subtype") != "success" or not end.get("session_id") or "```" in "".join(words) \
-            or could_not_work(events, steps_of(events)):
+            or not final_query(steps_of(events)):
         return events, seconds
     more, took = go_on(end["session_id"], max(1, int(SECONDS - seconds)))
     failed = bool(more[-1].get("is_error")) or not any(r["kind"] == "said" for r in steps_of(more))
@@ -249,9 +250,9 @@ def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...
     paid, out = 0.0, {}
     for _ in range(2):
         with tempfile.TemporaryDirectory(prefix="loop-agent-") as folder:
-            def ask(text: str, limit: int, session: str | None = None, where: str = folder) -> tuple[Rows, float]:
-                return run_claude(text, model, limit, TURNS, at["mcp_url"], (at["environment"], at["package"]), denied, where, session)
-            events, seconds = finish(*ask(prompt, SECONDS), lambda session, left: ask(FINISH, left, session))
+            # The follow-up has no tools: it can only write down what was found, not work on it again.
+            events, seconds = finish(*run_claude(prompt, model, SECONDS, TURNS, at["mcp_url"], (at["environment"], at["package"]), denied, folder),
+                                     lambda session, left, where=folder: run_claude(FINISH, model, left, 1, None, (), (), where, session))
         end, steps = events[-1], steps_of(events)
         paid += end.get("total_cost_usd") or 0
         said = [r["text"] for r in steps if r["kind"] == "said"]

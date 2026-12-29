@@ -547,8 +547,9 @@ class AnsweringAgent(unittest.TestCase):
 
     def test_one_that_ends_without_its_query_is_asked_once_for_its_final_answer(self):
         """Whatever it says then stands, with a query or without one. When asking fails, what it said before stands."""
-        def turn(text, **end):
-            return [{"type": "system", "subtype": "init", "tools": BOTH}, *([said("assistant", {"type": "text", "text": text})] if text else []),
+        def turn(text, bad=False, **end):
+            return [{"type": "system", "subtype": "init", "tools": BOTH}, said("assistant", use("1", "execute_query", query="run: a")),
+                    said("user", result("1", "'a' is not defined" if bad else '{"rows": []}', bad)), *([said("assistant", {"type": "text", "text": text})] if text else []),
                     {"type": "result", "subtype": "success", "session_id": "s1", "total_cost_usd": 1.0, **end}], 2.0
         final = "42\n```\nrun: a\n```"
         for then, text, failed in ((turn(final, total_cost_usd=1.5), f"Writing it up.\n\n{final}", False), (turn("It is 42.", total_cost_usd=1.5), "Writing it up.\n\nIt is 42.", False),
@@ -558,12 +559,13 @@ class AnsweringAgent(unittest.TestCase):
             first, second = (c.args for c in ran.call_args_list)
             self.assertEqual((got["status"], got["answer_text"], got["usd"], got["answer_seconds"]), ("ok", text, 1.5, 4.0))
             self.assertEqual([(r["text"], r["is_error"]) for r in got["steps"] if r["kind"] == "asked"], [(loop_agents.FINISH, failed)])
-            self.assertEqual((second[0], second[-1], first[-1]), (loop_agents.FINISH, "s1", None))
-            self.assertEqual((second[1], second[3:-1]), (first[1], first[3:-1]))      # the same model, tools, fence and folder
-            self.assertEqual(second[2], loop_agents.SECONDS - 2)
-        with mock.patch.object(loop_agents, "run_claude", side_effect=[turn(final)]) as ran:
-            loop_agents.answer("q", {"environment": "e", "package": "p", "mcp_url": "u"}, "m", ())
-        self.assertEqual(ran.call_count, 1)
+            # The same model, folder and conversation, in the time that is left, with no server to work with.
+            self.assertEqual(second, (loop_agents.FINISH, first[1], loop_agents.SECONDS - 2, 1, None, (), (), first[7], "s1"))
+        # One that printed its query had finished, and so had one that no query worked for: it has none to print.
+        for done in (turn(final), turn("The model cannot answer: it has no such field. Final query: none.", bad=True)):
+            with mock.patch.object(loop_agents, "run_claude", side_effect=[done]) as ran:
+                got = loop_agents.answer("q", {"environment": "e", "package": "p", "mcp_url": "u"}, "m", ())
+            self.assertEqual((ran.call_count, got["status"], [r for r in got["steps"] if r["kind"] == "asked"]), (1, "ok", []))
 
     def test_what_it_is_started_with(self):
         """The real command line and prompt, taken from a stand-in `claude` on the path."""
