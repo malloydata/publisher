@@ -453,7 +453,7 @@ The change to `publisher.db` only adds, so 0.30.x can still open it.
 9. the measurement of each database;
 10. checks around builds;
 11. what a host needs;
-12. a warning at a publish when an input column's type differs from the version before it. Moved to 0.32.0, to hold the date.
+12. a warning at a publish when an input column's type differs from the version before it. Planned for 0.33.0.
 
 Items 3, 5 and 9 can be built side by side after 2, and items 7 and 8 after 5. Item 6 also needs the maker of the storage
 design. Hashes are made only in `packages/server/src/service/address/`, by the rules of [hashing](hashing.md).

@@ -11,6 +11,7 @@ import {
    ConnectionSaveError,
    internalErrorToHttpError,
 } from "../../errors";
+import { logger } from "../../logger";
 import { resetInstrumentsForTesting } from "../../telemetry";
 import {
    type MetricsHarness,
@@ -139,6 +140,144 @@ async function repositoryCalls(
    return calls;
 }
 
+describe("an entry whose two stored copies differ", () => {
+   const warnings = () => {
+      const spy = spyOn(logger, "warn");
+      return {
+         taken: () =>
+            spy.mock.calls
+               .map((call) => String(call[0]))
+               .filter((line) => line.includes("two copies that differ")),
+         done: () => spy.mockRestore(),
+      };
+   };
+   const lake = {
+      name: "lake",
+      type: "ducklake",
+      ducklakeConnection: {
+         catalog: {
+            postgresConnection: { host: "127.0.0.1", userName: "u" },
+         },
+         storage: { bucketUrl: "s3://made-up/lake" },
+      },
+   };
+
+   /** A store whose `a` and `lake` differ, opened again, with what its start warned. */
+   async function differing() {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a"), pg("b")],
+         storageDestinations: [lake],
+      } as never);
+      const db = first.storageManager.getCatalogDriver();
+      await db.run("UPDATE connections SET config = ? WHERE name = 'a'", [
+         JSON.stringify(pg("a", 6543)),
+      ]);
+      await db.run("UPDATE storage_destinations SET config = ?", [
+         JSON.stringify({ ...lake, ducklakeConnection: {} }),
+      ]);
+      return restarted();
+   }
+
+   async function restarted() {
+      const log = warnings();
+      try {
+         return { store: await restart(), warned: log.taken() };
+      } finally {
+         log.done();
+      }
+   }
+
+   it("is warned of at each start, and a PATCH that leaves both lists out keeps the warning", async () => {
+      const { store: second, warned } = await differing();
+      expect(warned).toHaveLength(2);
+      await second.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
+      expect((await restarted()).warned).toEqual(warned);
+      expect((await restarted()).warned).toEqual(warned);
+   });
+
+   it("is not warned of once a PATCH sent the entries as they are in use", async () => {
+      const { store: second } = await differing();
+      await second.updateEnvironment(ENV, {
+         name: ENV,
+         connections: [pg("a"), pg("b")],
+         storageDestinations: [lake],
+      } as never);
+      const { store: third, warned } = await restarted();
+      expect(warned).toEqual([]);
+      const env = await third.getEnvironment(parseEnvironmentName(ENV));
+      expect(env.getApiConnection("a").postgresConnection?.port).toBe(5432);
+   });
+
+   it("keeps encrypted secrets encrypted through a PATCH that sends its entries unchanged", async () => {
+      const key = randomBytes(32).toString("hex");
+      const env = { PUBLISHER_STORE_SECRETS_KEY: key };
+      const withSecret = (name: string) => ({
+         name,
+         type: "postgres",
+         postgresConnection: {
+            host: "127.0.0.1",
+            userName: "u",
+            password: "made-up-pw",
+         },
+      });
+      const first = await openStore(env);
+      await first.addEnvironment({
+         name: ENV,
+         connections: [withSecret("a"), withSecret("b")],
+      } as never);
+      // Stored without the attributes a loaded environment gives its entries.
+      await new ConnectionService(first).addConnection(
+         ENV,
+         "c",
+         withSecret("c") as never,
+      );
+      await closeStore();
+      const second = await openStore(env);
+      const db = second.storageManager.getCatalogDriver();
+      await resealSecrets(db, makeKeyring(key, undefined, true));
+      const { password: _taken, ...other } = withSecret("a").postgresConnection;
+      await db.run("UPDATE connections SET config = ? WHERE name <> 'b'", [
+         JSON.stringify({ postgresConnection: { ...other, host: "other" } }),
+      ]);
+      // As a client that read the entries sends them back: no secret.
+      const echoed = (name: string) => ({
+         name,
+         type: "postgres",
+         postgresConnection: other,
+      });
+      await second.updateEnvironment(ENV, {
+         name: ENV,
+         connections: [echoed("a"), echoed("b"), echoed("c")],
+      } as never);
+      const stored = JSON.stringify([
+         await db.all("SELECT name, config FROM connections ORDER BY name"),
+         await db.all("SELECT ciphertext FROM secrets"),
+      ]);
+      expect(stored).not.toContain("made-up-pw");
+      const { config } = (await second.storageManager
+         .getRepository()
+         .getConnectionByName(
+            (await second.storageManager
+               .getRepository()
+               .getEnvironmentByName(ENV))!.id,
+            "c",
+         ))!;
+      expect(config).toMatchObject({
+         postgresConnection: { host: "127.0.0.1", password: "made-up-pw" },
+      });
+   });
+
+   it("is not warned of once the connection route sent the entry", async () => {
+      const { store: second } = await differing();
+      await new ConnectionService(second).updateConnection(ENV, "a", pg("a"));
+      const { warned } = await restarted();
+      expect(warned).toHaveLength(1);
+      expect(warned[0]).toStartWith('Storage destination "lake"');
+   });
+});
+
 describe("an environment PATCH writes what it carried, and nothing else", () => {
    it("a readme alone writes the environment's change and no connection, destination or package row", async () => {
       const first = await openStore();
@@ -167,7 +306,10 @@ describe("an environment PATCH writes what it carried, and nothing else", () => 
          } as never),
       );
       expect(calls).toEqual(["applyEnvironmentChange"]);
-      expect(Object.keys(changes[0][1] as object)).toEqual(["connections"]);
+      expect(Object.keys(changes[0][1] as object)).toEqual([
+         "connections",
+         "sent",
+      ]);
    });
 
    it("answers 400, not a failure to retry, for a secret the store refuses, and changes nothing", async () => {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -16,6 +16,8 @@ import { installSettings } from "../test_helpers/settings_env";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
 import { MaterializationRepository } from "./duckdb/MaterializationRepository";
 import { createRunLeasePolicy } from "./duckdb/run_lease";
+import { makeKeyring } from "./secret_cipher";
+import { resealSecrets } from "./secrets";
 import {
    StorageManager,
    SWEPT_HELD_FULL_CODE,
@@ -256,5 +258,104 @@ describe("the swept runs held for a run layer not yet listening", () => {
       const heard: string[] = [];
       manager.onRunsSwept((runs) => heard.push(...runs.map((r) => r.id)));
       expect(heard).toHaveLength(SWEPT_HELD_MAX);
+   });
+});
+
+/** What a start says of the secrets a release that encrypts left in the store. */
+describe("StorageManager.initialize on a store that holds encrypted secrets", () => {
+   const PASSWORD = "hunter2-very-secret";
+   const [KEY, NEXT_KEY] = [randomBytes(32), randomBytes(32)].map((key) =>
+      key.toString("hex"),
+   );
+   let dir: string;
+   let manager: StorageManager | undefined;
+   let restoreSettings: (() => void) | undefined;
+
+   /** One start under these keys, and all it logged. */
+   async function start(current?: string, previous?: string): Promise<string> {
+      await manager?.close();
+      restoreSettings?.();
+      restoreSettings = installSettings({
+         env: {
+            ...(current ? { PUBLISHER_STORE_SECRETS_KEY: current } : {}),
+            ...(previous
+               ? { PUBLISHER_STORE_SECRETS_KEY_PREVIOUS: previous }
+               : {}),
+         },
+      }).restore;
+      const spies = (["info", "warn", "error"] as const).map((level) =>
+         spyOn(logger, level),
+      );
+      try {
+         manager = new StorageManager({
+            type: "duckdb",
+            duckdb: { path: path.join(dir, "publisher.db") },
+         });
+         await manager.initialize();
+         const logged = JSON.stringify(spies.map((spy) => spy.mock.calls));
+         for (const secret of [PASSWORD, KEY, NEXT_KEY]) {
+            expect(logged).not.toContain(secret);
+         }
+         return logged;
+      } finally {
+         for (const spy of spies) spy.mockRestore();
+      }
+   }
+
+   beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "storage-manager-"));
+   });
+
+   afterEach(async () => {
+      await manager?.close();
+      manager = undefined;
+      restoreSettings?.();
+      restoreSettings = undefined;
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+
+   it("leaves them encrypted, warns while they need the previous key, and decrypts them only when encryption is turned off", async () => {
+      await start(KEY);
+      const env = await manager!
+         .getRepository()
+         .createEnvironment({ name: "env", path: "/tmp/env" });
+      await manager!.getRepository().createConnection({
+         environmentId: env.id,
+         name: "w",
+         type: "postgres",
+         config: { postgresConnection: { host: "h", password: PASSWORD } },
+      });
+      await resealSecrets(
+         manager!.getCatalogDriver(),
+         makeKeyring(KEY, undefined, true),
+      );
+      const stored = async () =>
+         JSON.stringify([
+            await manager!
+               .getCatalogDriver()
+               .all("SELECT config FROM connections"),
+            await manager!
+               .getCatalogDriver()
+               .all("SELECT ciphertext FROM secrets"),
+         ]);
+      const sealed = await stored();
+      expect(sealed).not.toContain(PASSWORD);
+
+      for (let i = 0; i < 2; i++) {
+         const logged = await start(KEY);
+         expect(logged).not.toContain("stored secret entries");
+         expect(await stored()).toBe(sealed);
+      }
+      expect(await start(NEXT_KEY, KEY)).toContain(
+         "2 stored secret entries are encrypted under store.secretsKeyPrevious (PUBLISHER_STORE_SECRETS_KEY_PREVIOUS), and this release does not encrypt them again: keep that key set",
+      );
+      expect(await start(NEXT_KEY)).toContain(
+         "2 stored secret entries cannot be decrypted",
+      );
+      expect(await stored()).toBe(sealed);
+      expect(await start(undefined, KEY)).toContain(
+         "Decrypted 2 stored secret entries to plaintext",
+      );
+      expect(await stored()).not.toContain("$pubsec$");
    });
 });
