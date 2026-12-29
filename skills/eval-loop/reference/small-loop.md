@@ -113,19 +113,25 @@ write a line. This page repeats none of them.
    query could be helped only by a change to the model, `next` says so after the list, with no predicted time: a rollup
    answers only the source it is written on, and no view that reads a given in its own text. Tell the person. It is
    nothing to pick, and you do not make that change here. Every time shown is the median of the query's timed calls, and each query is shown with
-   the model file it runs on: name that file, not another. It also names the slowest queries that no table helps. A person picks one, or none. The choice is never yours. Show them the list, and submit
-   what they said: `{"pick": 1, "picked_by": "who", "reason": "what they said"}`, with `"pick": 0` for none. A script that stands in for a person
-   adds `"decided_by": "script"`.
-2. **Draft.** Write the picked table into the model, and nothing else: `#(materialize)` directly before the
+   the model file it runs on: name that file, not another. It also names the slowest queries that no table helps.
+   After the list `next` recommends a set of tables to take together, with what the set is predicted to do as a whole.
+   A table is in the set only when it makes a query faster by more than that query's own times spread, and no table
+   of the set is one the others make needless. The set's prediction counts the same gains and no other. A table with
+   a query of which `next` cannot tell whether it would still run is not in the set, and is named. Each table listed
+   helps by itself and needs no other, so any part of the set can be taken. A person takes the set, some of the
+   numbers, or none. The choice is never yours. Show them the list and the set, and submit what they said:
+   `{"pick": [1, 3], "picked_by": "who", "reason": "what they said"}`, with `"pick": []` for none. One publish adds
+   every table picked. A script that stands in for a person adds `"decided_by": "script"`.
+2. **Draft.** Write each picked table into the model, and nothing else: `#(materialize)` directly before the
    source, view or query, or `#(rollup) grain=[...]` directly before each measure, with the grain and the measures the
    list names. In managed storage it is one line, `#(extract) into="..." freshness.window="..."`, directly before the
-   view, the named query, or the source written as a query. `next` prints the whole line, with a `name=` when a dataset is set. Write it so, with no other key. The `malloy-materialization`
+   view, the named query, or the source written as a query. `next` prints the whole line of each table, with a `name=` when a dataset is set. Write it so, with no other key. The `malloy-materialization`
    skill has the syntax. Save, and submit one line on what you wrote. **Do not commit it first**: the
    script reads what changed since the last commit. `submit` checks that the draft is the published model with
-   exactly those lines added, that it compiles, and that the server would build the table that was picked. Any other
+   exactly those lines added, that it compiles, and that the server would build each table that was picked. Any other
    change is refused, and the line is named: a filter, a doc, a comment, or `publisher.json`, whose version the person raises. It says so when something could not be checked. Pass that on to the person.
-   If the table cannot be written so that the server builds it, take what you wrote out again and ask the person for
-   another pick. While its lines are in the files no other pick is taken. Submit it as the first one: it takes the place of the first, and `"pick": 0` ends the run.
+   If a table cannot be written so that the server builds it, take what you wrote out again and ask the person for
+   another pick. While its lines are in the files no other pick is taken. Submit it as the first one: the new list takes the place of the first, and `"pick": []` ends the run.
 3. **Publish.** Stop there: this is a person's to do, and the run waits, for days if it must. They commit the draft,
    raise `version` in `publisher.json`, publish that as a new version beside the old one, and have its tables built.
    On a Publisher they run themselves, PUBLISHER, ENV and PACKAGE being those of `[speed]`:
@@ -146,33 +152,40 @@ write a line. This page repeats none of them.
    run `next`. Until then no query uses the table, and the reason a query gives is `NOT_BUILT`, although the package
    status still says `bound`.
 4. **Measure.** After that, `next` starts a second run. It times the same queries on the version before the publish
-   and on the new one, in turns, so a busy hour slows both. It says keep the table or go back. The old version has to
-   stay published until this is done.
+   and on the new one, in turns, so a busy hour slows both. Every query is timed once for all the picked tables, and
+   `next` says for each table: keep it or go back. The old version has to stay published until this is done.
 
 A table is kept when a query it answers got faster by more than the query's own times spread, no query got slower,
 and every row is the same. The last digits of a decimal number may differ, by up to a billionth of its value: a table
 adds the same numbers in another order. The reason then says so, with the largest difference. Whole numbers, text,
 dates and the number of rows have to be equal, and so does the order when the query sets one. A query
 that timed out before and has an answer now is a reason to keep the table, but what it saves was not measured, and the
-reason says so. Only the picked table gets
-the credit, not one that was there before. A table whose only gain is inside the spread of the query's times is not
-sent back: it waits for a person, with the times in the reason, and one more `next` times both versions afresh. A query that fails on both versions blocks nothing. The reason counts it with the
+reason says so. Each picked table gets the credit for the queries it answered, and none for a query that another
+picked table answered or one that was there before. An older server does not say which stored view answered. The credit
+then goes to the table whose view or named query the query calls by name. When that settles nothing, as for two rollups
+it does not name, the query is a gain for neither and, if it got slower, counts against both. The reason says so, and
+such tables are published one at a time.
+A query that looks slower on the new version is timed again on both, in turns, before it counts. If it is still slower
+and no picked table answered it, no table is dropped for it: nothing in the publish changes how it runs. The tables
+wait for a person, and the reason names the query. A query a table answers that looks faster by less than its times
+spread is timed again the same way. It then counts as faster when every time with the table is under every time
+without it. If not, the table waits for a person, with the times in the reason, and is not sent back. Go back is for a
+query that fails, returns other rows or got slower, and for a table that makes no query faster. A query that fails on both versions blocks nothing. The reason counts it with the
 others whose rows could not be compared. When rows differed and could not be read again to settle it, the table
 waits for a person. A query can go on without the table: `status` names each one that was predicted to use it
 and did not, with the server's reason. When no timing can settle it, such as a query whose rows change from one call to
 the next, a person may settle it: submit `{"keep": "what they said", "picked_by": "who"}`, or the same with
-`"reject"`. A table that made a query slower or changed its rows cannot be kept. If the data was loaded after the
+`"reject"`. A table that made a query it answered slower, or changed rows, cannot be kept. If the data was loaded after the
 table was built, its rows can differ for that reason alone: have it built again, then offer it in a new run.
 
 If it says keep, two things are a person's. The old version is no longer needed for measuring and can be retired. The
 table is not built again by itself: after each data load they run the build of step 3 again, or give the package a schedule.
 
-If it says go back, `next` prints the lines the draft added. Take them out of the model by hand, and have a person
-publish that as a new version. No script does it.
+If it says go back for a table, `next` prints that table's line. Take it out of the model by hand, and have a person
+publish that as a new version. The tables it says to keep stay. No script does it.
 
 `next --kind measure_latency` times the queries, works out the same tables and saves them as proposals, then ends. It
-names the best table, the queries it is sure to make faster, and their time now and predicted, or says that no table
-clearly helps. Nobody is asked to pick, nothing is written in the model, and nothing is built. To act on a proposal,
+names the recommended set and what it is predicted to do, or says that no table clearly helps. Nobody is asked to pick, nothing is written in the model, and nothing is built. To act on a proposal,
 start an `improve_latency` run: it times the queries again and lists the tables for a person.
 When the tables cannot be worked out, the run keeps the times and ends with the reason. If a server only did not answer,
 it stops first, and one more `next` tries again. While an older run waits for a person, no measuring run starts.

@@ -35,7 +35,7 @@ This file is the core. The details live beside it, one topic per file, and each 
 | To store | Write |
 |---|---|
 | a source, in its own warehouse | `#(materialize)`, or `#(materialize) name="schema.table"` to name and place the table |
-| a copy of a query's rows in a managed DuckLake database, never answered live: its readers get a 409 until it is built and once it expires | `#(extract) into="lake.orders"` on a query-shaped target, not a materialization; only when the warehouse must not be written, two connections must join, or reads should leave the warehouse (`reference/extract.md`) |
+| a copy of a query's rows in a managed DuckLake database, never answered live: its readers get a 409 until it is built and once it expires | `#(extract) into="lake.orders"` on a query-shaped target, not a materialization; the user's choice, with no live fallback, and the one that fits when the warehouse must not be written, two connections must join, or reads should leave the warehouse (`reference/extract.md`) |
 | a measure rolled up to a coarse grain | `#(rollup) grain=["a", "b"]` on the measure, one line per grain |
 | a view's result | `#(materialize)` on the `view:` |
 | a named query's result | `#(materialize)` on the top-level `query:` |

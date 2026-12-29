@@ -44,15 +44,22 @@ class Decide(unittest.TestCase):
     def test_a_faster_query_with_the_same_rows_is_kept(self):
         self.assertEqual(self.decide(a=(SLOW, FAST), b=(times(500, 505, 510), times(500, 505, 510))), ("kept", {"a": "faster", "b": "same"}))
 
-    def test_a_gain_inside_the_spread_of_the_times_waits_for_a_person_and_is_no_reason_to_go_back(self):
-        got = loop_speed.query_result(times(361, 166, 189), times(54, 58, 48, table=T), loop_speed.answers_from(PICK, []))      # seen on a busy machine
-        found = loop_speed.decide({"a": got})
-        self.assertEqual((got["move"], found["result"]), ("noisy", "waits"))
-        self.assertIn("a took 189 ms before (166 ms to 361 ms), 54 ms now (48 ms to 58 ms). That is no reason to go back", found["reason"])
+    def test_a_gain_inside_the_spread_of_the_times_waits_for_a_person_unless_the_times_lie_apart(self):
+        """A gain the spread hides is no keep and no reason to go back. Timed again, it is a gain when no time with the table reaches one without."""
+        self.assertEqual(self.decide(a=(times(600, 1000, 1500), times(500, 700, 900, table=T))), ("waits", {"a": "noisy"}))
+        wide, low = times(361, 166, 189, 185, 190, 200), times(54, 58, 48, 52, 55, 50, table=T)        # the first three of each were seen on a busy machine
+        self.assertEqual(self.decide(a=(wide, low)), ("kept", {"a": "faster"}))
+        self.assertEqual(self.decide(a=(wide[:3], low[:3])), ("waits", {"a": "noisy"}))                   # not timed again yet
+        got = loop_speed.query_result(wide, low[:5] + times(170, table=T), loop_speed.answers_from(PICK, wide))
+        self.assertEqual(got["move"], "noisy")
+        reason = loop_speed.decide({"a": got})["reason"]
+        self.assertIn("a took 190 ms before (166 ms to 361 ms), 54 ms now (48 ms to 170 ms). That is no reason to go back: a person decides", reason)
         self.assertEqual(self.decide(a=(SLOW, times(900, 910, 920, table=T)))[0], "dropped")                # it clearly gains nothing
 
     def test_slower_or_different_rows_are_never_a_keep(self):
-        self.assertEqual(self.decide(a=(SLOW, FAST), b=(times(100, 101, 102), times(400, 401, 402)))[0], "dropped")
+        self.assertEqual(self.decide(a=(SLOW, times(1500, 1510, 1520, table=T)))[0], "dropped")
+        # A query no picked table answered: nothing in the publish changed how it runs. It keeps the table from a keep, and drops none.
+        self.assertEqual(self.decide(a=(SLOW, FAST), b=(times(100, 101, 102), times(400, 401, 402)))[0], "waits")
         self.assertEqual(self.decide(a=(SLOW, times(90, 95, 99, h="other", table=T)))[0], "dropped")
         self.assertEqual(self.decide(a=(SLOW, times(90, 95, 99, h=None, table=T)))[0], "waits")
 
@@ -204,7 +211,7 @@ source: child is base extend { dimension: x is 1 }
         one = {**two, "measures": ["n"]}
 
         def beside(now, table=one, before=was):
-            return loop_speed.loop_tables.beside_table({"m.malloy": before}, {"m.malloy": now}, table)
+            return loop_speed.loop_tables.beside_table({"m.malloy": before}, {"m.malloy": now}, [table])
         ok = was.replace("    #(doc)", f"    {note}    #(doc)")
         self.assertEqual(beside(ok), [])
         self.assertEqual(beside(ok.replace('"g", "h"', "h,g").replace("\n", "\r\n")), [])
@@ -483,7 +490,7 @@ class Steps(unittest.TestCase):
             self.assertEqual(loop_speed.beside_table(s, [*changed, ("publisher.json", "{}", "{ }")])[0], ["publisher.json: this file changed"])
         with mock.patch.object(loop_speed.Place, "model_files", lambda *a: {"m.malloy": model.replace("count()", "count(a)")}):   # committed, not published
             self.host.edits = changed
-            with self.assertRaisesRegex(loop.Stop, r"(?s)more or less than the picked table.*taken out or changed: n is count\(a\)"):
+            with self.assertRaisesRegex(loop.Stop, r"(?s)more or less than what was picked.*taken out or changed: n is count\(a\)"):
                 self.submit(draft="x")
         with mock.patch.object(loop_speed.Place, "model_files", lambda *a: {}):         # the server shows none of its files
             self.assertEqual(loop_speed.beside_table(s, changed)[0], [])
@@ -575,8 +582,8 @@ class Steps(unittest.TestCase):
         was = (self.host.repo / "m.malloy").read_text()
         now, spec = was.replace("measure:", f"\n{line}\n measure:"), json.loads(self.host.rows("candidate")[0]["table_spec"])
         beside = loop_speed.loop_tables.beside_table
-        self.assertEqual(beside({"m": was}, {"m": now}, spec), [])
-        self.assertIn("the picked table's line is", beside({"m": was}, {"m": re.sub(' name="[^"]*"', "", now)}, spec)[0])
+        self.assertEqual(beside({"m": was}, {"m": now}, [spec]), [])
+        self.assertIn("the picked table's line is", beside({"m": was}, {"m": re.sub(' name="[^"]*"', "", now)}, [spec])[0])
         self.host.settings["speed"]["store_in"] = 'x" y'
         self.host.tables.clear()
         with self.assertRaisesRegex(loop.Stop, "it names one dataset"):
@@ -624,7 +631,7 @@ class Steps(unittest.TestCase):
         for word in ("in managed storage is predicted to answer in 170 ms", "measured once", "never live", "built 0.14 time(s) a day"):
             self.assertIn(word, shown)
         line = f'#(extract) into="{spec["stored_as"]}" freshness.window="7d"'
-        self.assertIn(f"the line `{line}` before the view a.", self.submit(pick=1, picked_by="the owner"))
+        self.assertIn(f"the line `{line}` before the view a\n", self.submit(pick=1, picked_by="the owner"))
         self.host.load("candidate", [{**c, "diff": f"+{line}"}])
         self.model = "m2"
         with mock.patch.object(publisher_client.Package, "get", lambda *a, **k: {"sourceContentSha": "m2", "versionId": "v-m2", "manifestBindingStatus": "unbound",
@@ -640,18 +647,136 @@ class Steps(unittest.TestCase):
         self.assertEqual([mine(by(spec["stored_as"])), mine(by("lake.another")), mine(json.dumps(T))], [True, False, False])
         self.assertFalse(loop_speed.answers_from(spec, times(5, table=json.loads(by(spec["stored_as"]))))(by(spec["stored_as"])))     # it answered before too
 
-    def test_a_table_whose_gain_the_spread_hides_waits_and_next_times_both_versions_afresh(self):
-        live = {"executionTimeMs": 900, "servedFrom": None, "path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "live"}}}
+    def test_several_tables_go_in_one_publish_and_each_is_decided_on_the_queries_it_answered(self):
+        self.host.settings["speed"].update(store="managed", store_in="lake", fresh_for="7d")
+        self.options = [{"option": f"o{v}", "feasible": True, "changes_shape": False, "saved_ms_per_day": 5, "stored_bytes": 1, "build_bytes": 1, "refreshes_per_day": 1,
+                         "tables": [{"kind": "answer", "form": "view", "source": "s", "view": v, "grain": [], "measures": []}]} for v in "ab"]
+        shown = self.next(3)
+        a, b = (json.loads(c["table_spec"]) for c in sorted(self.host.rows("candidate"), key=lambda c: c["candidate_n"]))
+        # The stand-in predicts both tables for both queries, so the smaller of two sets that do the same is one table.
+        for word in ("the recommended set, some of the numbers, or none", "Recommended: table 1.", '{"pick": [1]'):
+            self.assertIn(word, shown)
+        with self.assertRaisesRegex(loop.Stop, "each once"):
+            self.submit(pick=[1, 1], picked_by="the owner")
+        said = self.submit(pick=[1, 2], picked_by="the owner")
+        lines = [f'#(extract) into="{t["stored_as"]}" freshness.window="7d"' for t in (a, b)]
+        for line, view in zip(lines, "ab"):
+            self.assertIn(f"the line `{line}` before the view {view}\n", said)
+        self.assertEqual([c["candidate_n"] for c in loop_speed.State(self.host).picked], [1, 2])
+        was = "source: s is t extend {\n  view: a is { group_by: g }\n  view: b is { group_by: g }\n}\n"
+        both = was.replace("  view: a", f"  {lines[0]}\n  view: a").replace("  view: b", f"  {lines[1]}\n  view: b")
+        specs, beside = [{**a, "fresh_for": "7d"}, {**b, "fresh_for": "7d"}], loop_speed.loop_tables.beside_table
+        self.assertEqual(beside({"m": was}, {"m": both}, specs), [])
+        self.assertNotEqual(beside({"m": was}, {"m": both.replace(f"  {lines[1]}\n", "")}, specs), [])      # one picked line is missing
+        self.host.load("candidate", [{**c, "diff": "+both lines"} for c in self.host.rows("candidate")])
+        self.model = "m2"
+        copy = {"servedFrom": "extract", "path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "extract", "extracts": [{"target": a["stored_as"]}]}}}
+        no = f'HTTP 400: {{"message":"EXTRACT_REFINEMENT_REFUSED: the extract into {b["stored_as"]} (view s.b in m.malloy) cannot answer: a refinement'
+        self.answer = {("run: s -> a", "v-m2"): copy, ("run: s -> b", "v-m2"): {"error": no, "httpStatus": 400}}
+        said = self.next(3)         # one publish for both, and one second run
+        self.assertEqual({d["candidate_n"]: (d["result"], d["gained"]) for d in self.host.rows("decision")}, {1: ("kept", 1), 2: ("dropped", 0)})
+        for word in ("Table 1: keep the table", "Table 2: go back", "GO BACK. Take this line out", f"  {lines[1]}   before the view b", "The other tables of this publish stay"):
+            self.assertIn(word, said)
+        self.assertNotIn(f"  {lines[0]}   before", said)
+        moves = {(x["candidate_n"], self.host.rows("query", query_id=x["query_id"])[0]["query_text"][-1]): x["move"] for x in self.host.rows("query_change")}
+        self.assertEqual(moves, {(1, "a"): "faster", (1, "b"): "not_measured", (2, "a"): "not_measured", (2, "b"): "not_measured"})     # each table's own queries
+
+    def views(self, *names: str) -> None:
+        self.options = [{"option": f"o{v}", "feasible": True, "changes_shape": False, "saved_ms_per_day": 5, "stored_bytes": 1, "build_bytes": 1, "refreshes_per_day": 1,
+                         "tables": [{"kind": "answer", "form": "view", "source": "s", "view": v, "grain": [], "measures": []}]} for v in names]
+
+    def test_a_table_the_server_does_not_name_is_credited_by_the_view_the_query_calls(self):
+        """An older server names no view for a stored result. Two picked ones then fit the same reply: the query's own call says which."""
+        unnamed = lambda ms: {"executionTimeMs": ms, "servedFrom": "database", "path": {"query": {"sourceName": "s"}, "servedBy": {"tableId": f"t{ms}"}}}  # noqa: E731
+        live = {"servedFrom": None, "path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "live"}}}
+        for b, turns, found in ((unnamed(51), 3, {1: "kept", 2: "kept"}), (unnamed(5000), 4, {1: "kept", 2: "dropped"}), (live, 3, {1: "kept", 2: "waits"})):
+            self.setUp()
+            self.views("a", "b")
+            self.next(3)
+            self.submit(pick=[1, 2], picked_by="the owner")
+            self.host.load("candidate", [{**c, "diff": "+lines"} for c in self.host.rows("candidate")])
+            self.model, self.answer = "m2", {("run: s -> a", "v-m2"): unnamed(50), ("run: s -> b", "v-m2"): b}
+            self.next(turns)       # a query that looks slower is timed again, in a turn of its own
+            self.assertEqual({d["candidate_n"]: d["result"] for d in self.host.rows("decision")}, found)
+        # Two rollups it does not name cannot be told apart by a call: the query counts for neither, and neither is kept.
+        self.setUp()
+        self.offer()
+        self.options = [{**self.options[0], "option": f"o{g}", "tables": [{**PICK, "grain": [g]}]} for g in "gh"]
+        self.next(3)
+        self.submit(pick=[1, 2], picked_by="the owner")
+        self.host.load("candidate", [{**c, "diff": "+lines"} for c in self.host.rows("candidate")])
+        self.model, self.answer = "m2", {"v-m2": unnamed(50)}
+        self.next(3)
+        self.assertEqual({d["result"] for d in self.host.rows("decision")}, {"waits"})
+        self.assertIn("the server did not say which of the picked ones, so it is a gain for none", self.host.rows("decision")[0]["reason"])
+
+    def test_a_query_that_a_table_answers_already_is_not_counted_for_a_new_one(self):
+        self.offer()
+        real = simulate.predict
+
+        def already(*a, **k):
+            got = real(*a, **k)
+            return {**got, "predictions": [{**p, "method": simulate.ALREADY} for p in got["predictions"]]}
+        with mock.patch.object(simulate, "predict", already):
+            self.assertIn("nothing to do", self.next(3))
+        self.assertEqual(self.host.rows("candidate"), [])
+
+    def test_a_query_that_looks_slower_is_timed_again_and_then_waits_for_a_person(self):
         self.picked()
-        self.model, self.answer = "m2", {("run: s -> b", "v-m2"): live, ("run: s -> a", "v-m1"): [{"executionTimeMs": ms} for ms in (100, 400, 700)] * 4,
-                                         ("run: s -> a", "v-m2"): [{"executionTimeMs": ms} for ms in (50, 60, 150)] * 4}
-        said = self.next(3)
-        self.assertEqual(self.host.rows("decision")[0]["result"], "waits")
-        self.assertIn("took 400 ms before (100 ms to 700 ms), 60 ms now (50 ms to 150 ms). That is no reason to go back", said)
-        self.assertNotIn("GO BACK", said)
-        first, self.answer = self.run_row()["run_id"], {("run: s -> b", "v-m2"): live}
-        self.assertIn("keep the table", self.next(3))          # a new run, with times of its own
-        self.assertNotEqual(self.run_row()["run_id"], first)
+        self.model, self.answer = "m2", {("run: s -> b", "v-m2"): {"executionTimeMs": 2000, "servedFrom": None, "path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "live"}}}}
+        said = self.next(4)         # the second turn of timing is for the query that looked slower
+        calls = {(self.host.rows("query", query_id=r["query_id"])[0]["query_text"][-1], r["model_version"]) for r in self.host.rows("query_time", run_id=self.run_row()["run_id"])}
+        count = lambda q: len([r for r in self.host.rows("query_time", run_id=self.run_row()["run_id"]) if self.host.rows("query", query_id=r["query_id"])[0]["query_text"].endswith(q)])  # noqa: E731
+        self.assertEqual((len(calls), count("a"), count("b")), (4, 2 * loop_speed.REPEATS, 4 * loop_speed.REPEATS))
+        d = self.host.rows("decision")[0]
+        self.assertEqual((d["result"], d["gained"], d["lost"]), ("waits", 1, 0))
+        self.assertIn("got slower on the new version, also when timed again, and no picked table answered it", said)
+        self.assertIn("kept by the owner", self.submit(keep="it runs the same way", picked_by="the owner"))
+
+    def test_a_gain_the_spread_hides_is_timed_again_and_is_kept_or_waits_and_is_never_sent_back(self):
+        live = {"executionTimeMs": 900, "servedFrom": None, "path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "live"}}}
+        for with_table, found in ((50, "kept"), (150, "waits")):
+            self.setUp()
+            self.picked()
+            self.model, self.answer = "m2", {("run: s -> b", "v-m2"): live, ("run: s -> a", "v-m1"): [{"executionTimeMs": ms} for ms in (100, 400, 700)] * 9,
+                                             ("run: s -> a", "v-m2"): [{"executionTimeMs": ms} for ms in (50, 60, with_table)] * 9}
+            said = self.next(4)         # the second turn of timing is for the query whose gain the spread hid
+            rows = self.host.rows("query_time", run_id=self.run_row()["run_id"])
+            count = lambda q: len([r for r in rows if self.host.rows("query", query_id=r["query_id"])[0]["query_text"].endswith(q)])  # noqa: E731
+            self.assertEqual((count("a"), count("b")), (4 * loop_speed.REPEATS, 2 * loop_speed.REPEATS))
+            self.assertEqual(self.host.rows("decision")[0]["result"], found)
+            self.assertNotIn("GO BACK", said)
+        self.assertIn("took 400 ms before (100 ms to 700 ms), 60 ms now (50 ms to 150 ms). That is no reason to go back: a person decides", said)
+        self.assertIn("kept by the owner", self.submit(keep="it is faster every day", picked_by="the owner"))
+
+    def test_a_slower_query_that_a_table_the_server_did_not_name_answered_counts_against_each_that_fits(self):
+        unnamed = lambda ms: {"executionTimeMs": ms, "servedFrom": "database", "path": {"query": {"sourceName": "s"}, "servedBy": {"tableId": "t"}}}  # noqa: E731
+        self.offer()
+        self.options = [{**self.options[0], "option": f"o{g}", "tables": [{**PICK, "grain": [g]}]} for g in "gh"]
+        self.next(3)
+        self.submit(pick=[1, 2], picked_by="the owner")
+        self.host.load("candidate", [{**c, "diff": "+lines"} for c in self.host.rows("candidate")])
+        self.model, self.answer = "m2", {"v-m2": unnamed(5000)}
+        self.next(4)
+        self.assertEqual({d["lost"] for d in self.host.rows("decision")}, {2})
+        with self.assertRaisesRegex(loop.Stop, "cannot be kept"):
+            self.submit(keep="x", picked_by="the owner")
+
+    def test_the_set_counts_no_gain_inside_a_query_s_spread_and_holds_no_needless_table(self):
+        (self.host.folder / "q.jsonl").write_text("".join(f'{{"query": "run: s -> {v}"}}\n' for v in "abcd"))
+        self.views("a", "b", "c")
+        self.next(3)
+        s = loop_speed.State(self.host)
+        q = {x["query_text"][-1]: x["query_id"] for x in s.queries.values()}
+        helps = {1: "ab", 2: "ac", 3: "bd"}
+        self.host.load("query_change", [{**x, "predicted_ms": 60 if x["query_id"] in [q[v] for v in helps[x["candidate_n"]]] else None} for x in self.host.rows("query_change")])
+        taken, best, _ = loop_speed.recommended(loop_speed.State(self.host))
+        self.assertEqual(([c["candidate_n"] for c in taken], sorted(best)), ([2, 3], sorted(q.values())))        # table 1 adds nothing to these two
+        wide = iter((400, 900, 1500))
+        self.host.load("query_time", [{**r, "ms": next(wide)} for r in self.host.rows("query_time", query_id=q["d"])])
+        taken, best, _ = loop_speed.recommended(loop_speed.State(self.host))
+        self.assertEqual(([c["candidate_n"] for c in taken], q["d"] in best), ([1, 2], False))          # 900 to 60 ms is inside 400 to 1,500
+        self.assertIn("predicted to make 3 of the 4 queries faster", loop_speed.set_said(loop_speed.State(self.host)))
 
     def test_the_line_of_a_copy_is_checked_like_any_other(self):
         tables, was = loop_speed.loop_tables, "source: s is t extend {\n  view: a is { group_by: g }\n  view: b is { group_by: g }\n}\nquery: q is s -> a\nsource: c is t -> { select: * }\n"
@@ -660,10 +785,10 @@ class Steps(unittest.TestCase):
                     "stored_as": "lake.x", "fresh_for": "7d"}
             line = tables.line_of(spec)
             self.assertEqual(line, '#(extract) into="lake.x" freshness.window="7d"')
-            self.assertEqual(tables.beside_table({"m": was}, {"m": was.replace(before, f"{line}\n{before}")}, spec), [])
+            self.assertEqual(tables.beside_table({"m": was}, {"m": was.replace(before, f"{line}\n{before}")}, [spec]), [])
             for wrong in (was.replace(before, f'{line[:-4]}30d"\n{before}'), was.replace("  view: b is", f"{line}\n  view: b is"),
                           was.replace(before, f'{line} refresh="incremental"\n{before}'), was):
-                self.assertNotEqual(tables.beside_table({"m": was}, {"m": wrong}, spec), [])
+                self.assertNotEqual(tables.beside_table({"m": was}, {"m": wrong}, [spec]), [])
             built = {"kind": "extract", "verdict": "planned", "form": form, "source": spec["source"], "view": spec["view"], "target": "lake.x"}
             self.assertTrue(tables.is_table(built, spec))
             self.assertFalse(tables.is_table({**built, "target": "lake.y"}, spec))
@@ -775,8 +900,8 @@ source: s is base extend {
     def test_measuring_proposes_tables_and_asks_nobody(self):
         self.offer()
         loop_speed.cmd_next(self.host, "measure_latency")
-        self.assertIn("The best is table 1, a rollup of s by g, holding n. It would surely make these faster: ", self.next(2))
-        self.assertIn("(900 ms now, 60 ms predicted)", self.run_row()["stop_reason"])
+        self.assertIn("Recommended: table 1. It is predicted to make 2 of the 2 queries faster: over a day's runs these take 9,000 ms now and 600 ms predicted", self.next(2))
+        self.assertIn("1 tables are proposed, and nothing was built. Recommended: table 1. It is predicted", self.run_row()["stop_reason"])
         self.assertEqual((self.run_row()["status"], len(self.host.rows("candidate")), self.host.rows("decision")), ("ended", 1, []))
         self.assertEqual({r["predicted_ms"] for r in self.host.rows("query_change")}, {60})
         self.assertEqual(loop_speed.step(loop_speed.State(self.host)), "pin")       # no pick waits
@@ -809,7 +934,7 @@ source: s is base extend {
     def test_measuring_says_that_an_older_run_waits(self):
         self.offer()
         self.next(3)
-        with self.assertRaisesRegex(loop.Stop, r"nothing was measured: run \S+ \(improve_latency\) is still open: a person picks one"):
+        with self.assertRaisesRegex(loop.Stop, r"nothing was measured: run \S+ \(improve_latency\) is still open: a person picks from"):
             loop_speed.cmd_next(self.host, "measure_latency")
         self.assertIn("PICK", self.next())
 
@@ -880,9 +1005,9 @@ source: s is base extend {
         self.picked()
         self.host.load("candidate", [{**c, **other} for c in self.host.rows("candidate") for other in ({"diff": None}, {"candidate_n": 2, "diff": None})])
         self.submit(pick=2, picked_by="the owner")
-        self.assertEqual(loop_speed.State(self.host).picked["candidate_n"], 2)
+        self.assertEqual([c["candidate_n"] for c in loop_speed.State(self.host).picked], [2])
         self.submit(pick=0, picked_by="the owner")
-        self.assertEqual((loop_speed.State(self.host).picked, self.run_row()["status"]), (None, "ended"))
+        self.assertEqual((loop_speed.State(self.host).picked, self.run_row()["status"]), ([], "ended"))
 
     def test_a_pick_says_who_decided_and_counts_nothing_yet(self):
         self.offer()
@@ -1002,19 +1127,6 @@ source: s is base extend {
                 self.assertIn("changed while the tables were worked out", said)
                 self.assertEqual((self.run_row()["status"], self.host.rows("candidate")), ("failed", []))
 
-    def test_a_table_that_may_save_more_than_the_best_is_named_beside_it(self):
-        s = types.SimpleNamespace(queries={"slow": {"runs_per_day": 2}, "late": {"runs_per_day": 1}})
-        offers = [{"candidate_n": n, "title": f"t{n}", "stored_bytes": 1} for n in (1, 2)]
-
-        def best(*helped):
-            return loop_speed.best_table(s, offers, [{"candidate_n": n, "query_id": q, "base_ms": 20_000 if q == "slow" else None, "predicted_ms": 40}
-                                                     for n, q in helped], {"late": 35_000})
-        c, said = best((1, "slow"), (2, "late"))
-        self.assertEqual(c["candidate_n"], 1)
-        self.assertIn("The ranking is uncertain: table 2, t2, may save more", said)
-        self.assertIn("late (at least 35.0 s now, 40 ms predicted)", said)
-        self.assertNotIn("uncertain", best((1, "slow"), (1, "late"), (2, "late"))[1])      # what is not known counts for both
-
     def test_a_long_query_that_fails_does_not_hold_up_the_rest(self):
         self.answer = {"run: s -> a": {"error": "HTTP 400: x", "httpStatus": 400}}
         self.slow_server(lambda text, version: 80, step_s=130, query_s=100)      # no second call fits in a turn
@@ -1055,12 +1167,11 @@ source: s is base extend {
         self.assertIn("not decided", self.next(3))      # published, and no table answers
         with self.assertRaisesRegex(loop.Stop, "picked_by"):
             self.submit(keep="fine")
-        change = self.host.rows("query_change")[0]
-        self.host.load("query_change", [{**change, "move": "slower"}])
-        with self.assertRaisesRegex(loop.Stop, "cannot be kept"):
+        self.host.load("decision", [{**self.host.rows("decision")[0], "lost": 1}])
+        with self.assertRaisesRegex(loop.Stop, "cannot be kept: a query it answered got slower"):
             self.submit(keep="fine", picked_by="the owner")
         self.submit(reject="not worth it", picked_by="the owner")
-        self.assertIn("+#(rollup)", self.next())        # it is still in the served model, so its lines are shown
+        self.assertIn("  #(rollup) grain=", self.next())        # it is still in the served model, so its line is shown
         self.model = "m3"
         self.assertIn("started", self.next())
 

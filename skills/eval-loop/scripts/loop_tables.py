@@ -151,10 +151,13 @@ def goes_to(text: str, start: int, end: int, table: Row) -> set[str]:
     return set()
 
 
-def beside_table(before: dict[str, str], after: dict[str, str], table: Row) -> list[str]:
-    """What differs between two texts of a model's files apart from the lines of this table, each with its file and line.
-    Nothing when the second is the first with exactly those lines added."""
-    out, left = [], set(parts(table))
+def beside_table(before: dict[str, str], after: dict[str, str], tables: Rows) -> list[str]:
+    """What differs between two texts of a model's files apart from the lines of these tables, each with its file and line.
+    Nothing when the second is the first with exactly those lines added, each once."""
+    out, left = [], [set(parts(t)) for t in tables]
+
+    def said(t: Row) -> str:
+        return ", ".join(parts(t)) if t["kind"] == "rollup" else t.get("view") or t["source"]
     for path in sorted({*before, *after}):
         if path not in before or path not in after:
             out.append(f"{path}: the file is {'new' if path in after else 'gone'}")
@@ -178,15 +181,19 @@ def beside_table(before: dict[str, str], after: dict[str, str], table: Row) -> l
             continue
         for word, at in notes:
             here, grain = f"{path}, line {now.count(chr(10), 0, at) + 1}: {word}", ROLLUP.fullmatch(word)
-            same = grain and table["kind"] == "rollup" and sorted(g.strip().strip("\"'") for g in grain[1].split(",") if g.strip()) == sorted(table["grain"]) \
-                and grain[2] == table.get("stored_as")
-            got = goes_to(now, at, at + len(word), table)
-            if not same and word != line_of(table):
-                out.append(f"{here}: the picked table's line is {line_of(table)}")
-            elif not got or not got <= left:
-                out.append(f"{here}: this line belongs directly before {', '.join(parts(table)) if table['kind'] == 'rollup' else table.get('view') or table['source']}, once")
-            left -= got
-    return out or [f"no {line_of(table)} before {x or table.get('view') or table['source']}" for x in sorted(left)]
+
+            def same(t: Row) -> bool:       # a rollup's grain may be written in another order
+                return word == line_of(t) or bool(grain and t["kind"] == "rollup" and grain[2] == t.get("stored_as")
+                                                  and sorted(g.strip().strip("\"'") for g in grain[1].split(",") if g.strip()) == sorted(t["grain"]))
+            theirs = [n for n, t in enumerate(tables) if same(t)]
+            got = next(((n, g) for n in theirs if (g := goes_to(now, at, at + len(word), tables[n])) and g <= left[n]), None)
+            if not theirs:
+                out.append(f"{here}: " + (f"the picked table's line is {line_of(tables[0])}" if len(tables) == 1 else "no picked table has this line"))
+            elif not got:
+                out.append(f"{here}: this line belongs directly before {' or '.join(said(tables[n]) for n in theirs)}, once")
+            else:
+                left[got[0]] -= got[1]
+    return out or [f"no {line_of(t)} before {x or t.get('view') or t['source']}" for t, rest in zip(tables, left) for x in sorted(rest)]
 
 
 def given_views(repo: pathlib.Path) -> dict[str, set[str]]:
@@ -214,6 +221,13 @@ def given_views(repo: pathlib.Path) -> dict[str, set[str]]:
             if found := {g for v in past for g in re.findall(r"\$\w+", views[v])}:
                 out[f"{source}.{name}"] = found
     return out
+
+
+def calls(query: str, table: Row) -> bool:
+    """Whether a query calls this table's view or named query by name, at its head."""
+    if table.get("form") == "view":
+        return called(query) == f"{table['source']}.{table['view']}"
+    return table.get("form") == "query" and bool(re.match(rf"\s*run\s*:\s*{re.escape(table['view'])}\b", simulate.plain_names(rules.code_only(query))))
 
 
 def called(query: str) -> str | None:
