@@ -12,6 +12,7 @@ import io
 import json
 import os
 import pathlib
+import shutil
 import sys
 import tempfile
 import tokenize
@@ -135,6 +136,8 @@ class DecideAnswers(unittest.TestCase):
         got = self.decide({"a": W3, "b": W3, "c": R3}, {"a": R3, "b": R3, "c": W3}, aims=("b",), doubted=["a"])
         self.assertEqual(got["result"], "waits")
         self.assertIn("without them dropped", got["reason"])
+        self.assertEqual(self.decide({"a": W3, "b": R3}, {"a": W3, "b": R3}, doubted=["a"])["result"], "dropped")
+        self.assertEqual(self.decide({"a": W3, "b": R3}, {"a": R3, "b": R3}, doubted=["a"])["result"], "waits")
 
 
 class DecideSearch(unittest.TestCase):
@@ -387,6 +390,23 @@ class Host(unittest.TestCase):
         loop_host_local.import_set(self.host, given, "the set's owner")
         (got,) = self.host.rows("golden")
         self.assertEqual((got["golden_value"], got["needs"]), (None, SAID))
+
+    def test_it_reads_what_an_older_duckdb_prints(self):
+        """Before 1.5 the CLI wrote a list as text, no rows as nothing, and true as true. The stand-in does that to the
+        real one's output."""
+        old = self.top / "bin" / "duckdb"
+        old.parent.mkdir()
+        old.write_text(f"#!{sys.executable}\nimport json, subprocess, sys\n"
+                       f"p = subprocess.run([{shutil.which('duckdb')!r}, *sys.argv[1:]], input=sys.stdin.read(), capture_output=True, text=True)\n"
+                       "out = '' if p.stdout.strip() in ('', '[{]') else json.dumps([{k: '[' + ', '.join(v) + ']' if isinstance(v, list) else\n"
+                       "    {'true': True, 'false': False}.get(v, v) for k, v in r.items()} for r in json.loads(p.stdout)])\n"
+                       "print(out)\nsys.stderr.write(p.stderr)\nsys.exit(p.returncode)\n")
+        old.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{old.parent}:{os.environ['PATH']}"}):
+            host = loop_host_local.open_host(self.top, core.schema())
+            self.assertEqual(host.rows("verdict"), [])
+            host.load("verdict", [{"run_id": "r", "model_version": "m", "question_id": "a", "try_n": 1, "doubt": True}])
+            self.assertIs(host.rows("verdict")[0]["doubt"], True)
 
     def test_rows_made_from_another_schema_are_refused(self):
         self.host.sql("alter table question drop column source;")

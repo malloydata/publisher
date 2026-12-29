@@ -240,7 +240,8 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
     full, doubts = once(both), [q for q in both if q in set(doubted)]
     if doubts:
         rest = once([q for q in both if q not in doubts])
-        if rest["result"] != full["result"]:
+        # A gain that is not there with every question is not found by leaving some out: with too few left to say, it stays dropped.
+        if rest["result"] != full["result"] and (full["result"], rest["result"]) != ("dropped", "waits"):
             return {**full, "result": "waits", "reason": (
                 f"it depends on {len(doubts)} question(s) whose golden the judge doubts: with them it would be "
                 f"{full['result']}, without them {rest['result']}. A person looks at those goldens")}

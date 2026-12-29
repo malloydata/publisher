@@ -85,9 +85,12 @@ class Host:
         if not self.db.exists():
             # A page for every table, the empty ones too: the results package reads all of them.
             self.sql(SCHEMA.read_text() + "".join(f"\ncopy {t} to '{self.where}/{t}.parquet' (format parquet);" for t in self.schema))
-        got = json.loads(self.sql("select table_name t, list(column_name order by column_index) c from duckdb_columns() "
-                                  "where not internal group by 1 union all select '', [];", True))
-        have, want = {r["t"]: r["c"] for r in got if r["t"]}, {t: list(x["columns"]) for t, x in self.schema.items()}
+        # One row a column, not a list a table: the CLI writes a list as text before 1.5.
+        out = self.sql("select table_name t, column_name c from duckdb_columns() where not internal order by table_name, column_index;", True).strip()
+        have: dict[str, list[str]] = {}
+        for r in json.loads(out) if out not in ("", "[{]") else []:
+            have.setdefault(r["t"], []).append(r["c"])
+        want = {t: list(x["columns"]) for t, x in self.schema.items()}
         if have != want:
             wrong = sorted(t for t in {*have, *want} if have.get(t) != want.get(t))
             raise Stop(f"the tables {', '.join(wrong)} in {self.db} are not as schema.sql has them. Rows are not converted: "
