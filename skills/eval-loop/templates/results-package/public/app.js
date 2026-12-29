@@ -21,7 +21,7 @@ const RUNS = `run: runs -> {
 const SCORES = 'run: question_results -> score_by_run'
 const SEARCHES = 'run: searches -> search_positions_by_run'
 const CHANGES = `run: changes -> {
-  select: run_id, candidate_n, target, run_started_at, kind, stage, title, result, gained, lost, holdout_lost, base_model_version, model_version, table_source,
+  select: is_proposal, run_id, candidate_n, target, run_started_at, kind, stage, title, result, gained, lost, holdout_lost, base_model_version, model_version, table_source,
     stored_bytes, build_bytes, est_build_usd, refreshes_per_day, est_usd_per_day_saved, predicted_query_count, predicted_faster_count, is_best_proposed, measured_query_count, answered_query_count, predicted_ms_saved_per_day, decided_in_run, decided_by, decided_at,
     reason, written_reason, table_spec, diff
   order_by: run_started_at desc, run_id, candidate_n desc }`
@@ -32,9 +32,9 @@ const goldensOf = (t) => rowsOf('goldens', inTarget(t), `question_id, question_t
   scoring_notes, needs, status, approved_by, approved_at`, 'question_id, version desc')
 const queryChangesOf = (c) => rowsOf('query_changes', `run_id = ${lit(c.run_id)}, candidate_n = ${Number(c.candidate_n)}`, `query_id, query_text, runs_per_day, base_ms,
   predicted_ms, candidate_ms, base_bytes, predicted_bytes, candidate_bytes, est_base_usd, est_predicted_usd, est_candidate_usd,
-  est_base_compute_usd, est_predicted_compute_usd, est_candidate_compute_usd, same_rows, move, base_at_least_ms, answers_only_with_change, calls_with_change, failed_calls_with_change, is_predicted_faster`, 'query_id')
+  est_base_compute_usd, est_predicted_compute_usd, est_candidate_compute_usd, same_rows, move, base_at_least_ms, answers_only_with_change, calls_with_change, failed_calls_with_change, error_before, error_with_change, is_predicted_faster`, 'query_id')
 const timingsOf = (where) => `run: query_timings -> { where: ${where}; group_by: model_version, query_id, query_text, runs_per_day
-  aggregate: median_ms, median_bytes, median_est_usd, median_est_compute_usd, timing_count, failed_count, stored_table_count, answering_table; order_by: median_ms desc, query_id, model_version }`
+  aggregate: median_ms, median_bytes, median_est_usd, median_est_compute_usd, timing_count, failed_count, an_error, stored_table_count, answering_table; order_by: median_ms desc, query_id, model_version }`
 
 // ---- words
 
@@ -184,7 +184,7 @@ const folded = (rows, words, list) => rows.length > 0 && h('details', {}, h('sum
 // ---- Overview
 
 async function overview(page, { target, runs }) {
-  const mine = (query) => ask(query).then((rows) => rows.filter((r) => r.target === target))
+  const mine = (query) => ask(query).then((rows) => rows.filter((r) => r.target === target && r.is_proposal !== false))
   const scores = () => mine(SCORES)
   const pair = beforeAndNow(runs)
   const title = h('h1', {}, pair ? 'Did quality improve?' : 'No quality run has finished yet')
@@ -200,10 +200,11 @@ async function overview(page, { target, runs }) {
     }))
   }
   page.append(
-    section('Waiting for a person', null, () => mine(CHANGES), (changes) => {
+    section('Waiting for a person', null, () => Promise.all([mine(CHANGES), ask(rowsOf('question_results', `${inTarget(target)}, golden_waits`, 'question_id, question_text, run_id, model_version, tries_doubted_current, tries_scored', 'question_id'))]), ([changes, doubted]) => {
       const held = changes.filter((c) => c.result === 'waits')
       const list = runs.filter((r) => r.status === 'waiting_for_person' && !held.some((c) => c.run_id === r.run_id)).map((r) => [link(runName(r), 'run', r.run_id), ': ', reasonOf(r.stop_reason) || 'waiting'])
       if (runs[0].goldens_to_approve) list.push([link(`${plural(runs[0].goldens_to_approve, 'golden')} to approve`, 'set')])
+      for (const q of doubted) list.push([link(q.question_text || q.question_id, 'question', q.question_id, q.run_id, q.model_version), ` The judge doubted its golden on ${q.tries_doubted_current} of ${plural(q.tries_scored, 'try', 'tries')}. Is the golden right?`])
       const going = (c) => runs.some((r) => r.run_id === c.run_id && r.status === 'running')
       // A change that needs a business meaning has the same words as title and reason. What to decide is in the written reason.
       for (const c of held) list.push([changeLink(c), ', in ', link(when(c.run_started_at), 'run', c.run_id), ': waits for your decision. ', reasonOf((c.kind === 'table' && runs.find((r) => r.run_id === c.run_id && r.status === 'waiting_for_person')?.stop_reason) || (c.reason === c.title && c.written_reason) || c.reason)])
@@ -295,7 +296,9 @@ async function run(page, { target, runs }, id) {
         ? facts([['Tries', count(c.try_count)], ['With no verdict', c.unscored_tries || null], ['Answering', usd(c.answer_usd)], ['Judging', usd(c.judge_usd)], ['Together', usd(c.total_usd)], ['Average try', c.avg_seconds == null ? null : ms(c.avg_seconds * 1000)]])
         : none('No question has been asked yet.'))))
   }
-  page.append(section('Changes it proposed or decided', null, () => ask(CHANGES), (list) => changeTable(list.filter((c) => c.run_id === r.run_id || c.decided_in_run === r.run_id))))
+  page.append(section('Changes it proposed or decided', null, () => ask(CHANGES).then((all) => all.filter((c) => c.run_id === r.run_id || c.decided_in_run === r.run_id)), (list) => [changeTable(list.filter((c) => c.is_proposal)),
+    // Where the agent found no edit to make, its reason is worth reading, and it is not a change.
+    list.filter((c) => !c.is_proposal && c.written_reason).map((c) => h('p', {}, `No edit was found to make on ${c.stage === 'search' ? 'search' : 'answers'}. In the agent's words: ${c.written_reason}`))]))
 }
 
 const questionGrid = (r) => (rows) => {
@@ -331,6 +334,13 @@ function answeredBy(q) {
 const queryLine = (q, ...more) => h('details', { cls: 'query' }, h('summary', {}, h('code', {}, queryName(q).replace(/\s+/g, ' '))),
   code(q.query_text || q.query_id), [q.runs_per_day != null && `${plural(q.runs_per_day, 'run')} a day`, ...more].filter(Boolean).map((x) => h('p', { cls: 'small muted' }, x)))
 const TOP = 10
+/** Why a timing failed, as the run saved it: the server's own message when it sent one, without the address, cut to a line. */
+function errorOf(said) {
+  if (!said) return null
+  const message = json(said.replace(/^HTTP \d+: /, ''))?.message ?? said.match(/"message"\s*:\s*"((?:[^"\\]|\\.)*)/)?.[1]
+  return brief((message ?? said).replace(/: https?:\/\/.*$/s, '').replace(/^Query execution failed: /, ''))
+}
+const failure = (said) => [tag('failed', 'bad'), said && h('div', { cls: 'small muted' }, errorOf(said))]
 
 /** Each query a run timed, failed ones first and then the slowest: ten, and the rest behind a line. The run after a publish times both versions, so
  *  a query has a time before and a time now, with the new table: the version that run started from is the one now. */
@@ -340,7 +350,7 @@ function timings(rows, r) {
   for (const x of rows) byId.set(x.query_id, { ...byId.get(x.query_id), query_id: x.query_id, [both && x.model_version !== r.base_model_version ? 'was' : 'now']: x })
   const slower = (q) => Math.max(q.was?.median_ms ?? 0, q.now?.median_ms ?? 0)
   const list = worstFirst([...byId.values()], (q) => [q.was, q.now].some((x) => x?.failed_count > 0), slower)
-  const time = (x) => (x ? ms(x.median_ms) ?? tag('failed', 'bad') : 'not timed'), of = (q) => q.now ?? q.was, known = (f) => rows.some((x) => f(x) != null)
+  const time = (x) => (x ? ms(x.median_ms) ?? failure(x.an_error) : 'not timed'), of = (q) => q.now ?? q.was, known = (f) => rows.some((x) => f(x) != null)
   const cost = (x) => x.median_est_usd ?? x.median_est_compute_usd, failures = (q) => [q.was, q.now].filter((x) => x?.failed_count).map((x) => `${x.failed_count} of ${x.timing_count}`).join(', ')
   const cols = [{ h: 'Query', get: (q) => queryLine(of(q), ['Answered by ', answeredBy(of(q)) || 'nothing: it failed'], both && q.was && q.now && known((x) => x.median_bytes) && `Data read: ${bytes(q.was.median_bytes) ?? 'not known'} before, ${bytes(q.now.median_bytes) ?? 'not known'} now`) },
     both && { h: 'Before', n: true, get: (q) => time(q.was) }, { h: both ? 'Now' : 'Time', n: true, get: (q) => time(q.now) },
@@ -424,7 +434,7 @@ function transcript(where) {
 // ---- Change
 
 async function change(page, { target, runs }, runId, n) {
-  const list = (await ask(CHANGES)).filter((c) => c.target === target)
+  const list = (await ask(CHANGES)).filter((c) => c.target === target && c.is_proposal)
   const c = runId ? list.find((x) => x.run_id === runId && String(x.candidate_n) === n) : list[0]
   if (list.length) page.append(picker('Change', list.map((x) => [href('change', x.run_id, x.candidate_n), `${when(x.run_started_at)}, change ${x.candidate_n}: ${brief(x.title)}`]), c && href('change', c.run_id, c.candidate_n)))
   if (!c) return page.append(h('h1', {}, 'Changes'), none(list.length ? 'There is no such change.' : 'No change has been proposed yet.'))
@@ -550,7 +560,7 @@ function compared(rows) {
   const side = measured ? 'candidate' : 'predicted', cost = (which) => (r) => r[`est_${which}_usd`] ?? r[`est_${which}_compute_usd`]
   const read = change('Data read', bytes, (r) => r.base_bytes, (r) => r[`${side}_bytes`]), costs = change('Estimated cost of a run', usd, cost('base'), cost(side))
   const list = (some) => table([{ h: 'Query', get: (r) => queryLine(r, read(r), costs(r)) },
-    { h: measured ? 'Before' : 'Now', n: true, get: (r) => ms(r.base_ms) ?? (r.base_at_least_ms != null ? `at least ${ms(r.base_at_least_ms)}` : 'not timed') }, { h: 'Predicted', n: true, get: (r) => ms(r.predicted_ms) ?? 'no change' }, measured && { h: 'Measured', n: true, get: (r) => ms(r.candidate_ms) ?? 'not timed' },
+    { h: measured ? 'Before' : 'Now', n: true, get: (r) => ms(r.base_ms) ?? (r.base_at_least_ms != null ? `at least ${ms(r.base_at_least_ms)}` : r.error_before ? failure(r.error_before) : 'not timed') }, { h: 'Predicted', n: true, get: (r) => ms(r.predicted_ms) ?? 'no change' }, measured && { h: 'Measured', n: true, get: (r) => ms(r.candidate_ms) ?? (r.error_with_change ? failure(r.error_with_change) : 'not timed') },
     measured && { h: 'Result', get: (r) => (r.answers_only_with_change ? tag('answers now; it did not finish before', 'good')
       : sometimes(r) ? tag(`answers sometimes, ${r.calls_with_change - r.failed_calls_with_change} of ${plural(r.calls_with_change, 'call')}; it did not finish before`, 'watch') : [word(r.move, r.same_rows == null ? { ...MOVE, same: 'same time' } : MOVE), r.same_rows === false && h('span', { cls: 'small bad' }, ' its answer changed'), r.candidate_ms != null && r.same_rows == null && h('span', { cls: 'small muted' }, ' rows not compared')]) }].filter(Boolean), some)
   const noTime = (r) => r.base_ms == null || (measured && r.candidate_ms == null), sorted = (some) => worstFirst(some, noTime, (r) => r.base_ms ?? r.base_at_least_ms ?? 0)

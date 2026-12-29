@@ -178,6 +178,7 @@ source: query_calls is query_time -> {
   aggregate:
     calls is count()
     failed_calls is count() { where: error is not null and not starts_with(error, "the warehouse's cached result") }
+    an_error is max(error)
 }
 
 // Building block, not published: the held-out questions each change broke. The keep rule's own counts leave them out.
@@ -235,6 +236,9 @@ source: changes is candidate extend {
     #(doc) For a stored table that was measured: how many queries it really answered. Compare with predicted_query_count. Empty until it is measured.
     answered_query_count is pick answered.answered_count ?? 0 when kind = 'table' and saving.measured_count > 0 else null
 
+    #(doc) Whether the row proposes something. False when it only records that the agent found no edit to make: then its written_reason says why, and no count or list of changes includes it.
+    is_proposal is (title = 'no edit' and diff is null) = false
+
     #(doc) What was decided: kept, dropped or waits (for a person). When nothing has been decided: proposed for a stored table, which nobody has picked, built or measured, and undecided for an edit.
     result is
       pick d.result when d.result is not null
@@ -273,7 +277,7 @@ source: changes is candidate extend {
     kept_count is count() { where: result = 'kept' }
 
     #(doc) Number of changes dropped.
-    dropped_count is count() { where: result = 'dropped' }
+    dropped_count is count() { where: result = 'dropped' and is_proposal }
 
     #(doc) Number of stored tables that are only proposed: nobody has picked, built or measured them.
     proposed_count is count() { where: result = 'proposed' }
@@ -283,6 +287,7 @@ source: changes is candidate extend {
 
   #(doc) Each change, newest run first: what it is, what was decided, why, and how many questions or queries it gained and lost.
   view: decisions is {
+    where: is_proposal
     select: run_started_at, run_id, candidate_n, kind, title, result, reason, written_reason, gained, lost, net, holdout_lost
     order_by: run_started_at desc, run_id, candidate_n
     limit: 100
@@ -293,8 +298,9 @@ source: changes is candidate extend {
 
 // Building block, not published: the change behind each model version. Two changes can make the same model: the edits
 // kept on search one by one, then the same edits answered together. The last one is taken, so nothing counts twice.
+// A row that made no new model, such as one that says no edit was found, is behind none.
 source: model_change is candidate -> {
-  where: model_version is not null
+  where: model_version is not null and (model_version = base_model_version ?? false) = false
   group_by: run_id, model_version
   aggregate: candidate_n is max(candidate_n)
 }
@@ -559,8 +565,8 @@ source: tries is answer extend {
     #(doc) Number of tries where the judge doubted the golden.
     doubted_tries is count() { where: golden_doubted }
 
-    #(doc) Number of tries where the judge doubted the golden that is still the current one. A doubt about a golden a person has since changed is left out.
-    doubted_current_tries is count() { where: golden_doubted and g.is_current }
+    #(doc) Number of tries where the judge doubted the golden, and nobody has looked at it since. A doubt about a golden a person has changed, approved again or retired after the run ended is left out.
+    doubted_current_tries is count() { where: golden_doubted and g.is_current and g.status != 'retired' and ((g.approved_at > in_run.ended_at) ?? false) = false }
 
     #(doc) What judging cost, in US dollars.
     judge_usd is v.usd.sum()
@@ -634,7 +640,7 @@ include {
     #(doc) How many of those tries the judge doubted the golden on.
     tries_doubted
 
-    #(doc) How many of those tries the judge doubted the golden on, when that golden is still the current one. Above 0 on the newest result (is_now), a person should check the golden, even when it is approved.
+    #(doc) How many of those tries the judge doubted the golden on, when nobody has changed, approved or retired it since the run ended. Above 0 on the newest result (is_now), the golden is worth a look, even when it is approved.
     tries_doubted_current
 
     #(doc) One of the judge's reasons for a try that was not right.
@@ -702,6 +708,9 @@ extend {
     model that run ended on. Filter on it for "which questions still fail".
     |#
     is_now is in_run.is_newest_finished and model_version = in_run.final_model_version
+
+    #(doc) Whether a person has to look at the question's golden: in the newest finished run the judge doubted it on most tries, and nobody has changed, approved or retired it since. Filter on it for "which goldens wait for a person".
+    golden_waits is is_now and tries_doubted_current * 2 > tries_scored
 
     #(doc) Why the question failed, from the diagnosis, such as "field not documented". "not diagnosed" when a failing question has no diagnosis. Empty for a question that does not fail.
     cause is
@@ -907,9 +916,16 @@ source: query_changes is compared_query include {
 } extend {
   internal join_one: c is changes on c.run_id = run_id and c.candidate_n = candidate_n
   internal join_one: in_run is runs on in_run.run_id = run_id
+  internal join_one: without_it is query_calls on without_it.run_id = run_id and without_it.model_version = c.base_model_version and without_it.query_id = query_id
   internal join_one: with_it is query_calls on with_it.run_id = c.decided_in_run and with_it.model_version = c.model_version and with_it.query_id = query_id
 
   dimension:
+    #(doc) The error of a call of the query that failed in the run that proposed the change. Empty when none did.
+    error_before is without_it.an_error
+
+    #(doc) The error of a call of the query that failed with the change in place. Empty when none did, or it was not measured.
+    error_with_change is with_it.an_error
+
     #(doc) How many times the query was called with the change in place. Empty when it was not measured.
     calls_with_change is with_it.calls
 

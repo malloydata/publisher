@@ -41,6 +41,9 @@ extend {
     #(doc) Number of timed runs that failed.
     failed_count is count() { where: error is not null }
 
+    #(doc) The error of one of the timed runs that failed. Empty when none did.
+    an_error is max(error)
+
     #(doc) The fastest timed run, in milliseconds. Failed ones are left out.
     fastest_ms is min(ms) { where: error is null }
 
