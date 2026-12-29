@@ -21,7 +21,7 @@ A run is two stages. Both go Measure, Diagnose, Propose, Compare, Decide.
 RULES THIS FILE KEEPS
 - `next` starts from the rows and nothing else. Every row is saved under its key, so a step cut short is done
   again and saves the same rows. No folder has to survive between two calls.
-- No command writes `golden`. A person imports the set.
+- No command here writes `golden`. A person does, with the two commands of loop_host_local.py.
 - An answering agent is given a question and where to ask it: no golden, no needed fields (loop_agents.py).
 - The conducting agent reads the goldens of working questions. A held-out question is counted, never named.
 - An edit that holds an answer value is refused.
@@ -66,12 +66,13 @@ def now() -> str:
 class State:
     """One run read from the rows, and every question the loop asks of them."""
 
-    def __init__(self, host: Any):
+    def __init__(self, host: Any, kinds: str = ""):
+        """Of the newest run, or the newest whose kind ends in `kinds`."""
         self.host = host
         t = host.settings["target"]
         self.questions = {q["question_id"]: q for q in host.rows("question", target=t) if q["status"] == "active"}
         self.goldens = current_goldens([g for g in host.rows("golden") if g["question_id"] in self.questions])
-        runs = sorted(host.rows("run", target=t), key=lambda r: (r["started_at"], r["run_id"]))
+        runs = sorted((r for r in host.rows("run", target=t) if r["kind"].endswith(kinds)), key=lambda r: (r["started_at"], r["run_id"]))
         self.last = runs[-1] if runs else None
         self.run = self.last if self.last and self.last["status"] == "running" else None
         for name in ("answer", "verdict", "search_result", "finding", "candidate", "question_change", "decision"):
@@ -160,8 +161,11 @@ class State:
         return f"{len(none)} of {len(self.questions)} questions got no verdict on any try, so it is not a measurement"
 
     def doubts(self, version: str) -> set[str]:
-        """Questions whose golden the judge doubts when it judges the answers of this model."""
-        return {v["question_id"] for v in self.verdicts if v["doubt"] and v["model_version"] == version}
+        """Questions whose golden the judge doubts when it judges the answers of this model. Not one a person has
+        approved since the run ended: they looked at it. The results page counts the same way."""
+        ended = self.last and self.last["ended_at"]
+        seen = {q for q, g in self.goldens.items() if ended and g["approved_at"] and g["approved_at"] > ended}
+        return {v["question_id"] for v in self.verdicts if v["doubt"] and v["model_version"] == version} - seen
 
     def not_right(self, version: str) -> list[str]:
         """Working questions with something to find the cause of. One that was right on each of the two or more tries
@@ -542,6 +546,27 @@ def end(s: State, why: str, status: str = "ended") -> str:
     return f"The run is over: {why}.\n\n" + summary(State(s.host)) + kept
 
 
+def golden_is_right(host: Any, question: str, who: str, asks: Callable[[str], bool]) -> str:
+    """A person's word that a golden the judge doubts is right. It is the same version, approved again now, by them.
+    `asks` shows a person the golden and the doubt, and gives their answer. It must never be an agent's."""
+    s = State(host, "_quality")
+    if any(r["status"] == "running" for r in host.rows("run", target=host.settings["target"])):
+        raise Stop("a run is going on. Finish it first, or its own doubts would come after this")
+    doubts = s.doubts(s.answered_best()) if s.last else set()
+    if question not in doubts:
+        raise Stop(f"no doubt about the golden of {question} waits. Those that wait: {', '.join(sorted(doubts)) or 'none'}")
+    g = s.goldens[question]
+    why = [v["doubt_reason"] for v in s.verdicts if v["question_id"] == question and v["doubt"] and v["model_version"] == s.answered_best()]
+    if not asks(f"{s.questions[question]['question_text']}\n\nThe golden: {g['golden_value']}\nIts query: {g['golden_query']}\n"
+                f"What counts as right: {g['scoring_notes']}\n\nWhy the judge doubts it:\n" + "\n".join(f"- {x}" for x in why if x)):
+        return "Nothing was saved. To change a golden, change it in the set and import the set again."
+    rows = {"golden": [{**g, "approved_by": who, "approved_at": now()}]}
+    if doubts == {question} and s.last["status"] == "waiting_for_person" and all(d["result"] != "waits" for d in s.decisions):
+        rows["run"] = [{**s.last, "status": "ended", "stop_reason": f"{s.last['stop_reason']}. A person has looked since, and nothing waits any more"}]
+    host.load_all(rows, by_a_person=True)
+    return f"Saved: {who} looked at the golden of {question}, and it is right."
+
+
 # ------------------------------------------------------------------ what the conducting agent is asked, and told
 
 def clip(text: str | None, n: int) -> str:
@@ -631,7 +656,7 @@ def summary(s: State) -> str:
         out.append(f"Candidate {c['candidate_n']} ({c['stage']}) {c['title']}: "
                    + (f"{d['result']}, gained {d['gained']}, lost {d['lost']}. {d['reason']}" if d else "open"))
     now = s.doubts(best)
-    then = {v["question_id"] for v in s.verdicts if v["doubt"]} - now
+    then = {q for m in {v["model_version"] for v in s.verdicts} for q in s.doubts(m)} - now
     if now:
         out.append(f"The judge doubts the golden of {names_of(sorted(now), s.hidden)}. A person looks at those.")
     if then:

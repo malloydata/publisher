@@ -179,6 +179,9 @@ start it with `--watch-env draft`. Then `environment = "draft"` in `loop.toml`, 
 - A golden the judge doubts does not stop the run. The judge also doubts a golden that a wrong model contradicts, so
   look at the model first. When a doubt is left at the end, the run
   ends as waiting for a person and names the question. That is not a failure: pass it on.
+- Never say for a person that a golden is right. When it is, they run this in their own terminal, and the question
+  waits no longer: `python3 loop_host_local.py golden-is-right --loop DIR --question ID --approved-by "the set's owner"`.
+  It shows them the golden and the judge's doubt first. To change a golden, they change the set and import it again.
 
 ## Setting one up
 

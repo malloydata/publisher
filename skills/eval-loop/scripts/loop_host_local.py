@@ -2,7 +2,8 @@
 """Where the small loop's rows and model are when both are on this machine. loop.py is the loop; a host file
 answers its questions about one place and decides nothing. Stdlib only, and the DuckDB CLI.
 
-  python3 loop_host_local.py import-set --loop DIR --set SET --approved-by WHO    # a person's command
+  python3 loop_host_local.py import-set --loop DIR --set SET --approved-by WHO           # a person's command
+  python3 loop_host_local.py golden-is-right --loop DIR --question ID --approved-by WHO    # a person's too, in a terminal
 
 loop.py uses `open_host` and the class below: `settings`, `rows`, `load`, `load_all`, `served`, `wait_served`, `changed`,
 `put_back`, `problems`, `search`, `joins`, `model_files`, `search_mode`, `server_version`, `one_at_a_time`.
@@ -289,17 +290,37 @@ def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
     return f"{len(questions)} questions, {sum(g['status'] != 'replaced' for g in goldens)} new or changed goldens."
 
 
+def ask_a_person(shown: str) -> bool:
+    print(shown)
+    return input("\nType right if the golden is right, or press Enter to leave it: ").strip().lower() == "right"
+
+
+def only_a_person() -> None:
+    """An agent's commands have no terminal. Asked before anything is read: what follows may name held-out questions."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise Stop("only a person can say that a golden is right, at a terminal. An agent must not run this: tell the person")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    ap.add_argument("cmd", choices=["import-set"])
+    ap.add_argument("cmd", choices=["import-set", "golden-is-right"])
     ap.add_argument("--loop", type=pathlib.Path, required=True)
-    ap.add_argument("--set", type=pathlib.Path, required=True)
+    ap.add_argument("--set", type=pathlib.Path, help="import-set: the folder of the set")
+    ap.add_argument("--question", help="golden-is-right: the question whose golden the judge doubts")
     ap.add_argument("--approved-by", required=True, help="who approved the goldens, as the results page says it")
     a = ap.parse_args(argv)
+    if not (a.set if a.cmd == "import-set" else a.question):
+        ap.error(f"{a.cmd} needs {'--set' if a.cmd == 'import-set' else '--question'}")
     try:
+        if a.cmd == "golden-is-right":
+            only_a_person()
         host = open_host(a.loop, schema())
         with host.one_at_a_time():
-            print(import_set(host, a.set, a.approved_by))
+            if a.cmd == "import-set":
+                print(import_set(host, a.set, a.approved_by))
+            else:
+                import loop     # what a doubt is, and what waits on it, is the loop's to say
+                print(loop.golden_is_right(host, a.question, a.approved_by, ask_a_person))
         return 0
     except Stop as e:
         print(e)

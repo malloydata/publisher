@@ -804,6 +804,40 @@ class WholeRun(unittest.TestCase):
                     self.assertEqual(r["status"], "waiting_for_person")
                     self.assertIn(f"a person has to check {named} the judge doubts", r["stop_reason"])
 
+    def test_an_agent_cannot_say_that_a_golden_is_right(self):
+        """Its commands have no terminal. It is told so before a row is read: the folder here does not exist."""
+        with mock.patch.object(sys, "stdin", io.StringIO("right\n")), mock.patch.object(sys, "stdout", io.StringIO()) as said:
+            code = loop_host_local.main(["golden-is-right", "--loop", "/nowhere", "--question", "x", "--approved-by", "the set's owner"])
+        self.assertEqual(code, 1)
+        self.assertIn("An agent must not run this", said.getvalue())
+
+    def test_a_person_can_say_that_a_doubted_golden_is_right(self):
+        s = self.open()
+        best = s.run["base_model_version"]
+        s.host.load("verdict", [{**v, "doubt": True, "doubt_reason": f"{v['question_id']} looks wrong"} for v in s.verdicts
+                                if v["question_id"] in ("plain", "secret-q") and v["model_version"] == best])
+        with self.assertRaisesRegex(core.Stop, "a run is going on"):
+            loop.golden_is_right(s.host, "plain", "the owner", lambda shown: True)
+        with mock.patch.object(loop, "now", lambda: "2026-01-01 00:00:00"):
+            loop.end(loop.State(s.host), "done")
+        s.host.load("run", [{"run_id": "later", "kind": "measure_latency", "target": "x", "status": "ended", "started_at": "2027-01-01 00:00:00"}])
+        stamp, before = s.set_version(), s.host.rows("golden")
+        with self.assertRaisesRegex(core.Stop, "no doubt about the golden of net waits. Those that wait: plain, secret-q"):
+            loop.golden_is_right(s.host, "net", "the owner", lambda shown: True)
+        self.assertIn("Nothing was saved", loop.golden_is_right(s.host, "plain", "the owner", lambda shown: False))
+        self.assertEqual(s.host.rows("golden"), before)
+        for q, left, status in (("plain", {"secret-q"}, "waiting_for_person"), ("secret-q", set(), "ended")):
+            shown = []
+            with mock.patch.object(loop, "now", lambda: "2026-01-02 00:00:00"):
+                loop.golden_is_right(s.host, q, "the owner", lambda text: not shown.append(text))
+            self.assertIn(f"- {q} looks wrong", shown[0])
+            after = loop.State(s.host, "_quality")
+            self.assertEqual((after.doubts(best), after.last["status"], after.set_version()), (left, status, stamp))
+            self.assertEqual({k: v for k, v in after.goldens[q].items() if k[:9] != "approved_"},
+                             {k: v for k, v in s.goldens[q].items() if k[:9] != "approved_"})
+            self.assertEqual((after.goldens[q]["approved_by"], after.goldens[q]["approved_at"]), ("the owner", "2026-01-02 00:00:00"))
+        self.assertNotIn("doubted", loop.summary(after))
+
     def test_status_tells_a_doubt_that_stands_from_one_a_kept_edit_ended(self):
         s = self.open()
         best = s.answered_best()
