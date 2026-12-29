@@ -234,7 +234,7 @@ export const DEPRECATIONS = [
       replacement:
          "`POST …/catalogs/{catalogName}/snapshot-expirations` with `olderThan`",
       stage: "accepted",
-      deprecatedIn: "0.32.0",
+      deprecatedIn: "0.33.0",
       removeIn: "1.0.0",
       uses: [
          {
