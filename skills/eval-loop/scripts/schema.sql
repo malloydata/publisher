@@ -70,8 +70,8 @@ create table answer (              -- [run_id, model_version, question_id, try_n
   run_id        varchar,
   model_version varchar,           -- the model that was served for this try.
   question_id   varchar,
-  try_n         integer,           -- 1, 2, 3: the score of the model reads these. 4, 5, 6 are extra tries of a question that slipped,
-                                   -- asked before an edit is kept. They settle that edit (decision.reason), and are in no score. Read with every try.
+  try_n         integer,           -- 1, 2, 3: the score of the model reads these. 4 to 9 are extra tries of a question that slipped, or is only sometimes wrong,
+                                   -- asked to decide an edit. They settle that edit (decision.reason), and are in no score. Read with every try.
   status        varchar,           -- ok | cut_off | error | not_counted (it used something an answering agent may not). loop: a try that is not ok is asked again once.
   answer_text   varchar,           -- Score, Diagnose, Q10, Question page.
   final_query   varchar,           -- the last query the agent ran. Diagnose, Q10.
@@ -85,7 +85,7 @@ create table transcript_step (     -- [run_id, model_version, question_id, try_n
   question_id   varchar,
   try_n         integer,
   step_n        integer,           -- 1, 2, 3 ... in the order it happened.
-  kind          varchar,           -- said | tool_call | tool_result.
+  kind          varchar,           -- said | tool_call | tool_result | asked (the loop asked for the final answer. is_error: that brought none).
   tool          varchar,           -- the tool's name, for a call and its result.
   is_error      boolean,           -- the tool call failed.
   text          varchar            -- what was said, what was sent (JSON), or what came back. Whole; where the host cuts it, it says so.

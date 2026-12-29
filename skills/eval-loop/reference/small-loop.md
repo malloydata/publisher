@@ -30,11 +30,15 @@ after a decision, and do not touch the model while `next` runs.
 **Diagnose.** `next` lists each question that is not right on every try, with the judge's reason, the golden, what
 the agent searched for and what search returned. Find why. Hand in one finding for each question: the cause, who owns
 the fix, and the evidence you saw. After a kept edit you are asked again, for the questions that are still not right.
+A question that was wrong on a try in the last few runs of the same set, or on an earlier model of this one, is listed
+too, though it may be right now. The most often wrong comes first.
 
 - Read the model's files. `next` names the folder, and the names a query needs.
 - Run queries to see what the data says. Use the Publisher's `execute_query` tool when you have it. If not, send the
   same query over REST:
   `curl -s -X POST PUBLISHER/api/v0/environments/ENV/packages/PACKAGE/models/MODEL_PATH/query -H 'content-type: application/json' -d '{"query": "run: ...", "compactJson": true}'`
+- The agent owns a miss only when search did return the needed fields and it used another. `submit` refuses that finding
+  when one of them did not come back: then say why it did not.
 - `NEVER-ASKED` is right only when none of the search texts shown asks for the missing field.
 
 **Propose.** Make one small edit to the model, save it, and submit its title and the questions it aims at. The
@@ -42,35 +46,59 @@ script reads the change from the files. `submit` also checks that the model comp
 if it does not. Before the first edit, read the Malloy guides `malloy-gotchas-modeling` and
 `malloy-document` (as skills, or with the Publisher's `get_skill` tool).
 
+A description is enough when the model has a field that gives the answer, and the agents did not find it or read it
+wrongly. It is not enough when no field holds the rule, so that each agent writes the filter, the ratio or the grain by
+itself from a sentence, or when agents that were sent the sentence still answered wrongly. Then add a new field or
+measure that holds the rule, with a description, on the source the agents use. Do not change what a field gives when others
+may use it and a new one will do. Change it only when its own definition is wrong.
+
 Do not commit. The script compares the files with the last commit, so an edit that was committed looks like no edit
 at all. The kept edits stay in the files, uncommitted, and a person commits them after the run.
 
-There are two stages, each with three edits of its own:
+There are two stages. Each goes on while questions are left to fix, and ends after three edits in a row that were not
+kept. It keeps at most as many edits as there are working questions, so it always ends:
 
 1. *Search.* Can an agent find the fields a right answer needs? No agent runs. The searches the agents sent are
    sent again on your edit. An edit is kept when more questions gain than lose.
 2. *Answers.* Every question is answered again three times. Answers decide what the run keeps, the search edits too.
+   An agent that ends its turn without printing its query, on any model and any question, is asked once for its final
+   answer. What it says then stands. `status` says how many had to be asked.
 
 An edit the search stage dropped may be handed in once more in the answer stage: a better description can change an
 answer without changing a search. Save it again and submit it, with no `next` in between, since `next` puts it back.
 
 An answer edit is kept when all of these hold. A question gains or loses when two or more of its three tries change.
 
-- Half or more of the questions it aims at gained. So aim at what the edit is meant to fix, and at nothing else.
+- Half or more of the questions it aims at gained. One that was wrong on only one try cannot gain in three, so
+  it is not counted beside one that can. So aim at what the edit is meant to fix, and at nothing else.
 - More questions gained than lost, and right tries rose by two or more in all.
 - No held-out question was lost.
 
-Before an edit is kept, `next` asks some questions three more times, one try a call: a held-out question with fewer
-right tries than its best on any model this run has kept, and a working question that slipped by one try. One wrong
-answer more and the question got worse: a held-out one drops the edit, a working one counts as lost. All three right
-and it was bad luck. The extra tries settle that edit only: a model's score is its first three tries. You are told
-that a held-out question got worse, never which. Do not go looking for it: make a narrower edit.
+A question that slipped is asked again before the edit is decided. One wrong answer more than before is often bad
+luck, so it neither drops an edit nor lets it pass until it is checked. When the edit would be kept if every slip were
+bad luck, `next` asks each question that slipped three more times, one try a call. All three right: it was bad luck, and the slip is not counted, not in the total either. One wrong: the question got worse, so a
+held-out one drops the edit and a working one counts as lost. A held-out question slips when it has fewer right tries
+than its best on any model this run has kept. The extra tries settle that edit only: a model's score is its first three
+tries. You are told that a held-out question got worse, never which. Do not go looking for it: make a narrower edit.
+
+A question that is only sometimes wrong is a failure too. Aim an edit at it alone, or with others like it. Three tries
+cannot show that it is mended, so it gets nine on the model before, counting those of recent runs on that same model, and nine
+with the edit. The edit gains it when all nine are right and three or more of the nine before were wrong. Then right
+tries in all need only not fall. When it was wrong less often than that before and is never wrong now, a person decides.
+An edit whose agents were sent nothing it wrote gains nothing this way.
+
+When an edit gains what it aims at, and all that stands against it is a slip on a question that was already wrong at
+times before, a person decides that too. Mend that question next. Once that edit is kept, hand the first in again.
+
+The reason of a decision may say that what the edit wrote **did not come back** to the agents of a question it aims at.
+Then the edit was not tested there, and writing it better in the same place will not help. Put the rule on a field those
+agents do get back. The reason names some.
 
 An edit that is not kept is taken out of the files. That is so when it is dropped, and also when it *waits*: the
 result rests on a golden the judge doubts, or on too few verdicts, and a person has to look.
 
-When no edit can help in a stage, submit `{"no_edit": "why"}`. It ends that stage: the edits it had left are gone. When
-only some questions cannot be helped, because a meaning is not stated, submit `needs_person` for those. It uses up no edit.
+When no edit can help in a stage, submit `{"no_edit": "why"}`. It ends that stage. When
+only some questions cannot be helped, because a meaning is not stated, submit `needs_person` for those. It does not count as an edit.
 
 One mistake can hide another. An edit that is right gains nothing while a second mistake still spoils the same answer.
 Mend the second one first. Once that edit is kept, hand the first in again as a new answer edit.

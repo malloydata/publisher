@@ -194,7 +194,7 @@ class SlippedQuestions(unittest.TestCase):
         s = self.run_of("storefront")
         held, = s.slips(s.open)
         self.assertIn(held, s.hidden)
-        self.assertEqual(self.asked(s), {"version": "v3", "try_n": 4, "questions": [held]})
+        self.assertEqual(self.asked(s), {"version": "v3", "tries": [(held, 4), (held, 5), (held, 6)]})
         got = self.after(s, **{held: "RWR"})
         self.assertEqual((got["result"], got["moves"][held]), ("dropped", "lost"))
         self.assertIn("a held-out question got worse", got["reason"])
@@ -247,7 +247,7 @@ class SlippedQuestions(unittest.TestCase):
         s = self.run_of("feederwatch")
         a, b = s.slips(s.open)
         self.add(s.host, "v3", {a: "R"}, 4, {"R": "right"})
-        self.assertEqual(self.asked(loop.State(s.host)), {"version": "v3", "try_n": 4, "questions": [b]})
+        self.assertEqual(self.asked(loop.State(s.host)), {"version": "v3", "tries": [(a, 5), (a, 6), (b, 4), (b, 5), (b, 6)]})
 
     def test_the_extra_tries_that_end_together_are_saved_in_one_load(self):
         s = self.run_of("feederwatch")
@@ -257,13 +257,139 @@ class SlippedQuestions(unittest.TestCase):
             yield {q: {"status": "ok", "answer_text": "1", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""} for q in questions}
         s.host.served, s.run["search_mode"] = lambda: "v3", s.host.mode
         with mock.patch.object(loop_agents, "answer_all", answers), mock.patch.object(s.host, "load_all", wraps=s.host.load_all) as load:
-            self.assertIn("extra try 1 of 3", loop.answer(s, **self.asked(s)))
+            self.assertIn("Asked 6 extra tries", loop.answer(s, **self.asked(s)))
         self.assertEqual([[(r["question_id"], r["try_n"]) for r in c.args[0]["answer"]] for c in load.call_args_list if c.args[0].get("answer")],
-                         [[(q, 4) for q in slips]])
+                         [[(q, n) for q in slips for n in (4, 5, 6)]])
 
     def test_nothing_is_asked_again_of_an_edit_that_is_not_kept(self):
         s = self.run_of("storefront", {q: "RRR RRR RRR RRR" for q in self.RUNS["storefront"]["aims"][2]})
         self.assertEqual((s.slips(s.open), loop.step(s, served="v3")[0]), ([], "compare"))
+
+    def edit(self, **tries: str) -> loop.State:
+        """One edit that aims at `aim`, measured. Each question: its tries before and after."""
+        self.RUNS = {"one": {"tries": tries, "aims": [["aim"]], "doubted": []}}
+        return self.run_of("one")
+
+    def test_slips_that_alone_would_drop_an_edit_are_asked_again_too(self):
+        for again, result, more in ((("RRR", "RRR"), "kept", "+3"), (("RRR", "RRW"), "dropped", "+2")):
+            s = self.edit(aim="WWW RRR", a="RRR RRW", b="RRR RWR", c="RRR RRR")
+            self.assertEqual(loop.result_of(s, s.open)["result"], "dropped")      # +1 right tries in all: today's drop
+            self.assertEqual(s.slips(s.open), ["a", "b"])
+            got = self.after(s, a=again[0], b=again[1])
+            self.assertEqual(got["result"], result, got["reason"])
+            self.assertIn(f"{more} right tries in all", got["reason"])
+
+    def test_a_question_that_could_not_gain_does_not_count_against_the_edit(self):
+        self.RUNS = {"one": {"tries": {"aim": "WWW RRR", "other": "RRW RRR"}, "aims": [["aim", "other"]], "doubted": []}}
+        s = self.run_of("one")
+        self.assertEqual((s.can_gain("v0"), loop.result_of(s, s.open)["result"]), ({"aim"}, "kept"))
+
+    def test_a_question_that_is_only_sometimes_wrong_is_settled_by_nine_tries_on_each_side(self):
+        for before, after, result in (("RWRWRR", "RRRRRR", "kept"), ("RWRWRR", "RRRWRR", "dropped"), ("RRRRRR", "RRRRRR", "waits")):
+            s = self.edit(aim="RRW RRR", a="RRR RRR")
+            s.host.load("candidate", [{**s.open, "diff": self.DIFF}])      # edit still open: the tries before it are asked first
+            s = loop.State(s.host)
+            self.assertEqual(s.missing_before("v0", ["aim", "a"])[:6], [("aim", n) for n in range(4, 10)])
+            self.add(s.host, "v0", {"aim": before}, 4, {"R": "right", "W": "wrong"})
+            s = loop.State(s.host)
+            self.assertEqual(s.missing_before("v0", ["aim"]), [])
+            s.host.load("search_result", [{"run_id": "r", "model_version": "v1", "question_id": "aim", "try_n": n, "search_n": 1, "sent_by": "agent",
+                                           "returned": '["orders.total"]', "missing": ""} for n in range(1, 10)])
+            s.host.load("transcript_step", [{"run_id": "r", "model_version": "v1", "question_id": "aim", "try_n": 1, "step_n": 1, "kind": "tool_result",
+                                             "tool": "mcp__x__get_context", "text": "Orders that were sent back to us are left out"}])
+            self.assertEqual(self.asked(loop.State(s.host)), {"version": "v1", "tries": [("aim", n) for n in range(4, 10)]})
+            got = self.after(loop.State(s.host), aim=after)
+            self.assertEqual((got["result"], got["moves"]["aim"] == "gained", got["right"]), (result, result == "kept", {"aim", "a"}), got["reason"])
+            s.host.saved["transcript_step"].clear()      # nothing it wrote was sent to them: right by luck
+            now = loop.State(s.host)
+            self.assertEqual(loop.result_of(now, now.open)["result"], "dropped")
+
+    def test_a_slip_of_a_question_that_was_wrong_at_times_before_leaves_the_edit_to_a_person(self):
+        for flaky, result in (("RRW RWW", "waits"), ("RRR RRW", "dropped")):      # one that was never wrong before still drops it
+            s = self.edit(aim="WWW RRR", other=flaky)
+            got = self.after(s, other="RRW")
+            self.assertEqual(got["result"], result, got["reason"])
+        self.assertNotIn("a person decides", got["reason"])
+        s = self.edit(aim="WWW RRR", other="RRW RWW")
+        self.assertRegex(self.after(s, other="RRW")["reason"], r"gained 1 \(aim\).*other: right on 2 of 3 tries before, 3 of 6 with the edit")
+        s = self.edit(aim="WWW WWW", other="RRW RWW")
+        self.assertEqual(loop.result_of(s, s.open)["result"], "dropped")           # it did not gain what it aims at
+
+    def test_tries_of_a_recent_run_on_the_same_model_are_not_asked_again(self):
+        s = self.edit(aim="RRW RRR")
+        s.host.load("run", [{**s.last, "run_id": "old", "status": "ended", "started_at": "2025-01-01", "final_model_version": "v0"}])
+        s.host.load("verdict", [{"run_id": "old", "model_version": "v0", "question_id": "aim", "try_n": n, "outcome": "wrong"} for n in (1, 2, 3)])
+        s = loop.State(s.host)
+        self.assertEqual((s.missing_before("v0", ["aim"]), core.tally(s.on_model("v0")["aim"])), ([("aim", n) for n in (4, 5, 6)], (2, 4, 6)))
+
+    def stage(self, *results: str, working: int = 9) -> loop.State:
+        s = self.edit(**{"aim": "WWW WWW", **{f"q{n}": "WWW WWW" for n in range(working - 1)}})
+        s.host.load("candidate", [{"run_id": "r", "candidate_n": n, "stage": "answer", "base_model_version": "v0", "model_version": f"v{n}", "title": "t",
+                                   "diff": "d", "aims": "aim"} for n in range(1, len(results) + 1)])
+        s.host.load("decision", [{"run_id": "r", "candidate_n": n, "result": r} for n, r in enumerate(results, 1)])
+        return loop.State(s.host)
+
+    def test_a_stage_ends_after_three_in_a_row_that_were_not_kept_and_always_ends(self):
+        for results, left in ((["dropped"] * 2, 1), (["dropped"] * 3, 0), (["dropped", "dropped", "kept"], 3), (["dropped", "kept", "waits", "dropped"], 1)):
+            self.assertEqual(self.stage(*results).edits_left("answer"), left, results)
+        s = self.stage(*["dropped"] * 3)
+        self.assertIn("the last 3 answer edits were not kept", loop.step(s, served="v0")[1]["why"])
+        self.assertEqual(self.stage(*["kept"] * 4, working=4).edits_left("answer"), 0)      # one kept edit a question is the most
+
+    def test_what_went_wrong_in_recent_runs_of_the_same_set_is_looked_at(self):
+        s = self.edit(aim="RRR RRR", often="RRR RRR", mended="RRR RRR", fine="RRR RRR")
+        old = {"target": "x", "kind": "improve_quality", "status": "ended", "answerer": "a on an older b", "set_version": s.last["set_version"]}
+        s.host.load("run", [{**old, "run_id": "old", "started_at": "2025-01-01", "base_model_version": "o", "final_model_version": "p"},
+                            {**old, "run_id": "other", "started_at": "2025-01-02", "base_model_version": "o", "final_model_version": "o", "set_version": "another"}])
+        for run, version, tries in (("old", "o", {"aim": "RRW", "often": "WWR", "mended": "WWW"}), ("old", "p", {"aim": "RRR", "often": "RWR", "mended": "RRR"}),
+                                    ("other", "o", {"fine": "WWW"})):
+            s.host.load("verdict", [{"run_id": run, "model_version": version, "question_id": q, "try_n": n, "outcome": {"R": "right", "W": "wrong"}[x]}
+                                    for q, on in tries.items() for n, x in enumerate(on, 1)])
+        s = loop.State(s.host)
+        self.assertEqual((s.wrong_now("v0"), s.not_right("v0"), s.undiagnosed("v0")), ([], ["often", "aim"], ["often", "aim"]))
+        self.assertIn("right on 3 of 3 tries, and on 3 of 6 before", loop.ask_diagnose(s, "v0", ["often"]))
+        self.assertIn("- try 2 of an earlier measurement: wrong", loop.ask_diagnose(s, "v0", ["often"]))
+
+    def test_a_miss_is_the_agents_only_when_the_field_came_back(self):
+        s = self.edit(aim="WWW WWW")
+        s.host.load("golden", [{**s.goldens["aim"], "needs": "orders.net"}])
+        for came, ok in ((["orders.total"], False), (["orders.total", "orders.net"], True)):
+            s.host.load("search_result", [{"run_id": "r", "model_version": "v0", "question_id": "aim", "try_n": n, "search_n": 1, "sent_by": "agent",
+                                           "returned": json.dumps(came), "missing": "" if ok else "orders.net"} for n in (1, 2, 3)])
+            one = {"question_id": "aim", "cause": "WRONG-PICK", "owner": "agent", "evidence": "e"}
+            if ok:
+                loop.take_findings(loop.State(s.host), "v0", ["aim"], [one])
+            else:
+                with self.assertRaisesRegex(core.Stop, "search did not return orders.net"):
+                    loop.take_findings(loop.State(s.host), "v0", ["aim"], [one])
+
+    DIFF = """diff --git a/m.malloy b/m.malloy
+--- a/m.malloy
++++ b/m.malloy
+@@ -1,3 +1,4 @@
+   #(doc) The total of an order before tax.
++  #(doc) Orders that were sent back to us are left out of this figure.
+   measure: total is amount.sum() { where: not returned }
+"""
+
+    def test_whether_agents_were_sent_what_an_edit_wrote(self):
+        new = "The total of an order before tax.\\nOrders that were sent back to us are left out of this figure."
+        self.assertEqual([core.came_back(self.DIFF, [x], ["orders.total"]) for x in (new, "The total of an order before tax.")], [True, False])
+        field = self.DIFF + "+  measure: net_total is total { where: paid }\n"
+        self.assertEqual([core.came_back(field, ["x"], [x]) for x in ("orders.net_total", "orders.total")], [True, False])
+        self.assertIsNone(core.came_back(self.DIFF.replace("+  #(doc) Orders", "-  #(doc) Orders") + "+    where: paid\n", ["x"], []))
+
+    def test_an_edit_no_agent_was_sent_says_so_and_names_where_to_put_it(self):
+        s = self.edit(aim="WWW WWW")
+        s.host.load("candidate", [{**s.open, "diff": self.DIFF}])
+        s.host.load("search_result", [{"run_id": "r", "model_version": "v1", "question_id": "aim", "try_n": n, "search_n": 1, "sent_by": "agent",
+                                       "returned": '["orders.day"]', "missing": ""} for n in (1, 2, 3)])
+        s = loop.State(s.host)
+        self.assertIn("did not come back to the agents that answered aim (0 of 3 tries)", loop.not_seen(s, s.open))
+        self.assertIn("aim: orders.day", loop.not_seen(s, s.open))
+        s.host.load("transcript_step", [{"run_id": "r", "model_version": "v1", "question_id": "aim", "try_n": n, "step_n": 1, "kind": "tool_result",
+                                         "tool": "mcp__x__get_context", "text": "Orders that were sent back to us are left out"} for n in (1, 2, 3)])
+        self.assertEqual(loop.not_seen(s, s.open), "")
 
 
 class DecideSearch(unittest.TestCase):
@@ -396,7 +522,7 @@ BOTH = ["mcp__publisher__get_context", "mcp__publisher__execute_query"]
 
 class AnsweringAgent(unittest.TestCase):
     def status(self, tools, *events, end=None):
-        events = [{"type": "system", "subtype": "init", "tools": tools}, *events, said("assistant", {"type": "text", "text": "it cannot be told"}),
+        events = [{"type": "system", "subtype": "init", "tools": tools}, *events, said("assistant", {"type": "text", "text": "it cannot be told:\n```\nrun: a\n```"}),
                   end or {"type": "result", "subtype": "success"}]
         with mock.patch.object(loop_agents, "run_claude", side_effect=lambda *a: (events, 1.0)) as asked:
             return loop_agents.answer("q", {"environment": "e", "package": "p", "mcp_url": "u"}, "m", ())["status"], asked.call_count
@@ -418,6 +544,26 @@ class AnsweringAgent(unittest.TestCase):
         self.assertEqual(self.status(BOTH, end={"type": "result", "subtype": "timeout", "is_error": True}), ("cut_off", 1))
         with mock.patch.object(loop_agents.subprocess, "run", side_effect=loop_agents.subprocess.TimeoutExpired("claude", 1)):
             self.assertEqual(loop_agents.run_claude("p", "m", 1, 1)[0][-1]["subtype"], "timeout")
+
+    def test_one_that_ends_without_its_query_is_asked_once_for_its_final_answer(self):
+        """Whatever it says then stands, with a query or without one. When asking fails, what it said before stands."""
+        def turn(text, **end):
+            return [{"type": "system", "subtype": "init", "tools": BOTH}, *([said("assistant", {"type": "text", "text": text})] if text else []),
+                    {"type": "result", "subtype": "success", "session_id": "s1", "total_cost_usd": 1.0, **end}], 2.0
+        final = "42\n```\nrun: a\n```"
+        for then, text, failed in ((turn(final, total_cost_usd=1.5), f"Writing it up.\n\n{final}", False), (turn("It is 42.", total_cost_usd=1.5), "Writing it up.\n\nIt is 42.", False),
+                                   (turn("no such session", is_error=True, total_cost_usd=1.5), "Writing it up.", True), (turn("", total_cost_usd=1.5), "Writing it up.", True)):
+            with mock.patch.object(loop_agents, "run_claude", side_effect=[turn("Writing it up."), then]) as ran:
+                got = loop_agents.answer("q", {"environment": "e", "package": "p", "mcp_url": "u"}, "m", ())
+            first, second = (c.args for c in ran.call_args_list)
+            self.assertEqual((got["status"], got["answer_text"], got["usd"], got["answer_seconds"]), ("ok", text, 1.5, 4.0))
+            self.assertEqual([(r["text"], r["is_error"]) for r in got["steps"] if r["kind"] == "asked"], [(loop_agents.FINISH, failed)])
+            self.assertEqual((second[0], second[-1], first[-1]), (loop_agents.FINISH, "s1", None))
+            self.assertEqual((second[1], second[3:-1]), (first[1], first[3:-1]))      # the same model, tools, fence and folder
+            self.assertEqual(second[2], loop_agents.SECONDS - 2)
+        with mock.patch.object(loop_agents, "run_claude", side_effect=[turn(final)]) as ran:
+            loop_agents.answer("q", {"environment": "e", "package": "p", "mcp_url": "u"}, "m", ())
+        self.assertEqual(ran.call_count, 1)
 
     def test_what_it_is_started_with(self):
         """The real command line and prompt, taken from a stand-in `claude` on the path."""
@@ -877,10 +1023,10 @@ class WholeRun(unittest.TestCase):
     def test_agents_that_could_not_run_leave_no_row(self):
         s = self.open()
         fine = {"status": "ok", "answer_text": "42", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""}
-        got = {q: {**fine, "status": "error", "why": "a usage limit"} if n < 2 else fine for n, q in enumerate(s.questions)}
+        got = {(q, 1): {**fine, "status": "error", "why": "a usage limit"} if n < 2 else fine for n, q in enumerate(s.questions)}
         s.host.saved["answer"], s.host.saved["verdict"] = {}, {}
         with mock.patch.object(loop_agents, "answer_all", lambda *a: iter([got])), self.assertRaisesRegex(core.Stop, "2 of 4 agents .*a usage limit"):
-            loop.answer(s, s.host.served(), 1, list(s.questions))
+            loop.answer(s, s.host.served(), [(q, 1) for q in s.questions])
         self.assertEqual({r["question_id"] for r in s.host.rows("answer")}, set(list(s.questions)[2:]))
         none = {"outcome": None, "reason": "a usage limit", "doubt": None, "doubt_reason": None, "usd": 0.0}
         s = loop.State(s.host)
@@ -920,9 +1066,9 @@ class WholeRun(unittest.TestCase):
             return s, asked, stop, "plain" in s.right(base), loop.summary(s)
         s, asked, stop, right_, _ = run([refused, refused])
         self.assertIn("1 of 1 agents could not run: You've hit your", stop)
-        self.assertEqual((asked, right_, s.missing_answers(s.run["base_model_version"])), ([["plain"]] * 2, False, {2: ["plain"]}))
+        self.assertEqual((asked, right_, s.missing(s.run["base_model_version"], {"plain": core.TRIES})), ([[("plain", 2)]] * 2, False, [("plain", 2)]))
         _, asked, stop, right_, text = run([killed, fine])
-        self.assertEqual((asked, stop, right_, "not scored" in text), ([["plain"]] * 2, None, True, False))
+        self.assertEqual((asked, stop, right_, "not scored" in text), ([[("plain", 2)]] * 2, None, True, False))
         for given in (([killed, killed],), ([fine], [unread, unread])):
             s, _, stop, right_, text = run(*given)
             self.assertEqual((stop, right_), (None, False))
@@ -947,7 +1093,7 @@ class WholeRun(unittest.TestCase):
                 loop.cmd_next(s.host, "improve_quality")
             self.assertEqual(loop.step(loop.State(s.host))[0], "answer")   # half a try is compared with nothing
             loop.cmd_next(s.host, "improve_quality")
-        self.assertEqual(asked, [list(s.questions), list(s.questions)[2:]])
+        self.assertEqual(asked, [[(q, 1) for q in s.questions], [(q, 1) for q in s.questions][2:]])
 
     def test_what_a_turn_had_no_time_for_is_asked_by_the_next(self):
         """Answers, then verdicts: the time is up soon after the first of each. Every command saves some, and none is lost."""
@@ -984,7 +1130,7 @@ class WholeRun(unittest.TestCase):
         s = self.open()
         s.host.mode = "semantic"
         with mock.patch.object(loop_agents, "answer_all") as asked, self.assertRaisesRegex(core.Stop, "Nothing was asked"):
-            loop.answer(s, s.host.served(), 1, ["plain"])
+            loop.answer(s, s.host.served(), [("plain", 1)])
         asked.assert_not_called()
 
     def test_a_run_that_ends_puts_an_undecided_edit_back(self):
@@ -1110,7 +1256,11 @@ class WholeRun(unittest.TestCase):
         best = s.answered_best()
         s.verdicts = [{"question_id": q, "try_n": 1, "outcome": "wrong", "model_version": v, "doubt": True}
                       for q, v in (("plain", best), ("summer", "another"))]
+        self.assertNotIn("had to be asked for", loop.summary(s))
+        s.host.load("transcript_step", [{"run_id": s.last["run_id"], "model_version": best, "question_id": "plain", "try_n": 1, "step_n": 9, "kind": "asked",
+                                         "tool": None, "is_error": False, "text": loop_agents.FINISH}])
         said = loop.summary(s)
+        self.assertRegex(said, r"\n1 of \d+ answers had to be asked for")
         self.assertIn("doubts the golden of plain. A person", said)
         self.assertIn("not with this one, it doubted the golden of summer.", said)
 
