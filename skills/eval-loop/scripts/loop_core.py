@@ -67,6 +67,13 @@ def current_goldens(rows: Rows) -> dict[str, Row]:
     return out
 
 
+def golden_content(g: Row | None) -> list[Any] | None:
+    """What a golden says: its value, its scoring notes and the fields it needs, the same however they were written
+    down. Not when it was approved, by whom, or in which order its ways and fields stood in a file."""
+    return None if g is None else [json.loads(g["golden_value"] or "null"), json.loads(g["scoring_notes"] or "{}"),
+                                   sorted(sorted(listed(way)) for way in (g["needs"] or "").split("|"))]
+
+
 def notes_text(notes: str | None) -> str:
     """golden.scoring_notes in words: what counts as right, what is a trap, and what the terms mean."""
     n = json.loads(notes or "{}")

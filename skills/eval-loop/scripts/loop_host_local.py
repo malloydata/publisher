@@ -43,7 +43,7 @@ import time
 import tomllib
 from typing import Any
 
-from loop_core import SCHEMA, Stop, current_goldens, schema
+from loop_core import SCHEMA, Stop, current_goldens, golden_content, schema
 from publisher_client import CannotAsk, Package, mcp_call
 
 NEEDED = ("target", "environment", "package", "model_path", "repo", "publisher", "mcp_url", "answerer", "judge")
@@ -273,7 +273,7 @@ def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
                "needs": g.get("needs") or " | ".join(dict.fromkeys(ways)) or None,
                "status": "approved" if g.get("status") in ("verified", "repaired") else "proposed"}
         now_ = current_goldens(old.get(q, [])).get(q)
-        if now_ and all(now_[k] == v for k, v in new.items()):
+        if now_ and golden_content(now_) == golden_content(new) and all(now_[k] == new[k] for k in ("golden_query", "status")):
             continue
         if now_:
             goldens.append({**now_, "status": "replaced"})

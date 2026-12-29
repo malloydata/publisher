@@ -51,7 +51,7 @@ from typing import Any
 import loop_agents
 import loop_judge
 from loop_core import (CAUSES, MIN_JUDGED, NONE, FIX_OWNERS, TRIES, UNSCORED_SHARE, Row, Rows, Stop, Tally, counted, current_goldens,
-                        decide_answers, decide_search, hide, holds_answer, last_search, listed, moved, names_of, notes_text,
+                        decide_answers, decide_search, golden_content, hide, holds_answer, last_search, listed, moved, names_of, notes_text,
                         schema, search_rows, search_said, tally)
 
 EDITS = 3            # edits each stage may make
@@ -83,9 +83,10 @@ class State:
         self.held = {q: self.goldens[q] for q in self.hidden if q in self.goldens}
 
     def set_version(self) -> str:
-        known = [[{k: v for k, v in x.items() if k != "times_asked"}, self.goldens.get(q)]
-                 for q, x in sorted(self.questions.items())]
-        return hashlib.sha256(json.dumps(known, sort_keys=True, default=str).encode()).hexdigest()[:16]
+        """One stamp for what the runs of a set are scored against. Two runs with the same one can be compared, so
+        it holds nothing that differs between two imports of one set."""
+        known = [[q, x["question_text"], x["split"], golden_content(self.goldens.get(q))] for q, x in sorted(self.questions.items())]
+        return hashlib.sha256(json.dumps(known, sort_keys=True).encode()).hexdigest()[:16]
 
     # -- candidates. One with no diff is not an edit: the agent said none can help, or a person's word is needed.
     def edits(self, stage: str, result: str | None = None) -> Rows:
