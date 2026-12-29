@@ -210,6 +210,8 @@ async function runCompiled(
             );
          }
          ran = true;
+         // Malloy passes the options it was given, which carry the row limit.
+         // eslint-disable-next-line no-restricted-syntax
          return target.runSQL(sql, runOptions);
       },
    };
