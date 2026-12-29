@@ -42,9 +42,9 @@ const KIND = { measure_quality: 'Measure quality', improve_quality: 'Improve qua
 const STATUS = { running: 'still going', ended: 'finished', waiting_for_person: 'waiting for a person', failed: 'failed' }
 const RESULT = { waits: 'waits for a person', undecided: 'not decided yet' }
 const MOVE = { same: 'no change', not_compared: 'not compared', noisy: 'too noisy to tell', not_measured: 'not measured yet' }
-const SEARCHED = { found: 'found every field', sometimes: 'found them on some tries', missed: 'did not find them all', 'no field named': 'not measured: the golden names no field to look for', 'not recorded': 'not measured: what search returned was not recorded', 'no search': 'not measured: the agent sent no search' }
+const SEARCHED = { found: 'found every field', sometimes: 'found them on some tries', missed: 'did not find them all', 'no field named': 'not measured: the golden names no field to look for', 'search failed': 'not measured: a search failed, or was ranked in another way than the others', 'no search': 'not measured: the agent sent no search' }
 /** The questions a search score leaves out, counted by why. */
-const NOT_SEARCHED = { no_field_named_count: 'the golden names no field to look for', not_recorded_count: 'what search returned was not recorded', no_search_count: 'the agent sent no search' }
+const NOT_SEARCHED = { no_field_named_count: 'the golden names no field to look for', search_failed_count: 'a search failed, or was ranked in another way than the others', no_search_count: 'the agent sent no search' }
 const leftOut = (score) => Object.entries(NOT_SEARCHED).filter(([k]) => score?.[k]).map(([k, why]) => ` ${plural(score[k], 'question')} not measured: ${why}.`).join('')
 const TRY = { cut_off: 'cut off before it answered', error: 'failed', not_counted: 'not counted: it used something it may not', ok: 'not judged yet' }
 const WHO = { script: 'the keep rule', agent: 'the agent', person: 'a person' }
@@ -179,7 +179,7 @@ const positions = (load, name = (r) => (r.candidate_n == null ? modelName(r) : c
   { h: 'Model', get: name },
   { h: 'First', n: true, get: (r) => percent(r.share_at_top) }, { h: 'In the top five', n: true, get: (r) => percent(r.share_in_top_5) },
   { h: 'Middle position', n: true, get: (r) => r.median_position ?? 'not known' },
-  { h: 'Place not known', n: true, get: (r) => percent(r.share_position_unknown) }], rows) : none(!all.length ? 'No search was saved.' : sum(all, (r) => r.searches_not_recorded) ? `Not measured: what ${plural(sum(all, (r) => r.searches_not_recorded), 'search', 'searches')} returned was not recorded, and no other search here was for a golden that names a field.` : 'Not measured: no golden here names a field to look for.') })
+  { h: 'Place not known', n: true, get: (r) => percent(r.share_position_unknown) }], rows) : none(!all.length ? 'No search was saved.' : sum(all, (r) => r.failed_searches) ? `Not measured: for ${plural(sum(all, (r) => r.failed_searches), 'search', 'searches')}, the search failed, or was ranked in another way than the others. No other search here was for a golden that names a field.` : 'Not measured: no golden here names a field to look for.') })
 
 const changeTable = (list) => (list.length ? table([
   { h: 'Change', get: changeLink },
@@ -418,7 +418,7 @@ async function question(page, { target, runs }, id, runId, model) {
   }))
 }
 
-const SEARCH_CAME_TO = { first_search: 'The first search returned every needed field.', later_search: 'A later search returned every needed field.', never: 'Search never returned every needed field.', no_search: 'The agent sent no search.', no_field_named: 'Not measured: the golden names no field to look for.', not_recorded: 'Not measured: what a search returned was not recorded.' }
+const SEARCH_CAME_TO = { first_search: 'The first search returned every needed field.', later_search: 'A later search returned every needed field.', never: 'Search never returned every needed field.', no_search: 'The agent sent no search.', no_field_named: 'Not measured: the golden names no field to look for.', search_failed: 'Not measured: a search failed, or was ranked in another way than the others.' }
 const tryCard = (t, searches, g, where) => h('article', { cls: 'try' },
   h('div', { cls: 'try__head' }, h('h3', {}, `Try ${t.try_n}`), t.outcome ? word(t.outcome, { not_sure: 'the judge is not sure' }) : tag(TRY[t.status] ?? t.status, 'watch'),
     h('span', { cls: 'small muted' }, [t.answer_seconds != null && ms(t.answer_seconds * 1000), t.usd != null && usd(t.usd)].filter(Boolean).join(', '))),
@@ -427,14 +427,14 @@ const tryCard = (t, searches, g, where) => h('article', { cls: 'try' },
   g && t.golden_version != null && t.golden_version !== g.version && labelled(`Judged against version ${t.golden_version} of the golden, which has changed since`, text(t.golden_value ?? 'That version was not kept.')),
   labelled('The answer', t.answer_text ? long(t.answer_text, text) : none('None.')),
   labelled('Its last query', t.final_query && long(t.final_query)),
-  labelled('Search', h('p', {}, SEARCH_CAME_TO[t.search_outcome], t.missing_fields && [' Still missing: ', h('span', { cls: 'bad' }, t.missing_fields), '.'])),
+  labelled('Search', h('p', {}, SEARCH_CAME_TO[t.search_outcome], t.search_outcome !== 'search_failed' && t.missing_fields && [' Still missing: ', h('span', { cls: 'bad' }, t.missing_fields), '.'])),
   t.search_outcome !== 'no_search' && later('What it searched for', searches, (all) => { const mine = all.filter((s) => s.sent_by === 'agent' && s.try_n === t.try_n); return mine.length ? searchTable(mine) : none('No search was saved for this try.') }),
   transcript(where))
 
 const askedFor = (s) => { const all = json(s.targets), list = Array.isArray(all) ? all : all?.search_targets
   return Array.isArray(list) ? list.map((t) => h('div', {}, t.search_text ?? 'everything', t.target_type && h('span', { cls: 'muted' }, ` (${t.target_type})`))) : long(s.targets) }
 function cameBack(s) {
-  if (s.returned == null) return tag('not recorded', 'watch')
+  if (s.returned == null) return tag('failed, or ranked another way', 'watch')
   const names = (json(s.returned) ?? []).map((x) => (typeof x === 'string' ? x : [x.source, x.name].filter(Boolean).join('.')))
   const needed = (s.found ?? '').split(/,\s*/), item = (n) => h('li', { cls: needed.includes(n) && 'good' }, n, needed.includes(n) && ' (needed)')
   const list = h('ol', { cls: 'names' }, names.slice(0, 8).map(item))
