@@ -4867,6 +4867,68 @@ def classify_rows(rows: list[dict[str, Any]], repo: pathlib.Path | None, obj: di
                 r["unmergeable"] = []
 
 
+def read_model(obj: dict[str, Any], repo: pathlib.Path | None, text: pathlib.Path | None, target_model: str | None) -> None:
+    """Put in `obj` what the model's files say: `repo` is the model, `text` the folder the tables are built from."""
+    obj["joins"] = model_joins(repo)
+    # The package's reports, so a query run with a report's path is read as
+    # one of its tiles (domains.py).
+    obj["reports"] = sorted(domains.report_paths(repo))
+    obj["declared"] = declared_tables(repo)
+    # The text the tables are built from: a --candidate is its own copy, whose
+    # imports and extends can differ from the base's (FeederWatch's first
+    # candidate lacked the import its base had gained later, and the
+    # prediction read the base and found nothing).
+    obj["extends"] = model_extends(text)
+    # Which rollups inherit a where: from a file the target model does not
+    # import (predicted_refusals: inherited_filter_unverified).
+    obj["source_filters"] = source_filters(text)
+    obj["target_model"] = target_model
+    obj["gated_package"] = bool(text) and access_gates.gated(access_gates.model_files(text))
+    imports = model_imports(text, obj["target_model"])
+    obj["target_imports"] = None if imports is None else sorted(imports)
+    # Whether the target model limits what it publishes with an `export { }`:
+    # a stored result's named query must then be added to it, or it is
+    # `unreachable` and the build skips it ("materializes nothing").
+    target_file = (text / obj["target_model"]) if text and obj["target_model"] else None
+    obj["target_exports"] = bool(target_file and target_file.is_file() and re.search(
+        r"^\s*export\s*\{", rules.code_only(target_file.read_text()), re.M))
+    obj["join_aliases"] = join_aliases(repo)
+    obj["extract_model"] = extracts.read_model(repo)
+    # The model's named views and queries, and the sources a stored result is
+    # never built over (stored_results).
+    obj["model_definitions"] = model_definitions(repo)
+    obj["gate_refusals"] = gate_refusals(repo)
+    obj["gated_sources"] = gated_sources(repo)
+    obj["gate_fields"] = gate_fields(repo)
+
+
+def predict(rows: list[dict[str, Any]], repo: pathlib.Path, target_model: str, publisher: str, environment: str, package: str,
+            version: str | None = None, sign_in: str = "") -> dict[str, Any]:
+    """What `simulate --from ... --count-rows` works out for tables in the source's own warehouse, for a caller that
+    holds the timed rows and wants no file written: `options`, `predictions` and `result_skips`. Lookups, shared keys
+    and extracts are left out."""
+    cfg = config.Config(repo, None, {"model": {"environment": environment, "package": package, "publisher": publisher, "repo": str(repo)},
+                                     "performance": {"objective": "latency", "serving": "warehouse"}}, {"targetModelPath": target_model})
+    cfg.target_version, cfg.sign_in = version, sign_in
+    rows, obj = timed_rows(rows)[0], objective(cfg)
+    obj.update(probe_gaps={}, propose_extracts=False)
+    read_model(obj, repo, repo, target_model)
+    classify_rows(rows, repo, obj)
+    tables = block_tables(proposed_tables(rows, obj), rules.string_gate_blocks(rows))
+    predicted_refusals(tables, obj)
+    for t in tables if obj.get("refused_fields") else []:
+        t.setdefault("refused_fields", obj["refused_fields"])
+    if any(rules.kind(r) != rules.LIVE for r in rows) and not simulated_replay(rows, {}):
+        obj["measured"] = {q: [got] for q, got in costmodel.measured_reads(rows, "timed").items()}
+    obj["stored_reads"] = rules.stored_read_evidence({"timed": rows})
+    count_rows(cfg, rows, tables, None, obj)
+    tables = row_grain_rollups(narrow_copies(tables, rows, obj)[0])[0]
+    added = stored_results(rows, tables, obj, ad_hoc=False)
+    predicted_refusals(added, obj)
+    opts, preds = options(rows, tables + added, obj, False)
+    return {"options": opts, "predictions": preds, "result_skips": obj.get("result_skips") or []}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--set", dest="set_dir", required=True)
@@ -4947,13 +5009,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="propose no stored result (on by default for each slow live query no rollup "
                          "or copy serves; [performance] stored_results = false does the same)")
     ap.add_argument("--label", default=None)
-    ap.add_argument("--target-version", help="with --count-rows: count on this published version; default: latest")
-    ap.add_argument("--sign-in", metavar="NAME", help="the environment variable that holds the sign-in header for the counts")
     ap.add_argument("--package", action="store_true",
                     help="also write the options app, a servable package, under the simulation")
     a = ap.parse_args(argv)
     cfg = config.load(pathlib.Path(a.set_dir))
-    cfg.target_version, cfg.sign_in = a.target_version, a.sign_in
     runs, sims = cfg.workdir() / "runs", cfg.workdir() / "simulations"
     if a.check:
         if not a.against:
@@ -5028,32 +5087,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"Invalid eval.toml on 'model.repo': expected the model's directory, "
                          f"got {repo}, which does not exist. Fix: repo = \"../my-model\", "
                          f"relative to eval.toml")
-    obj["joins"] = model_joins(pathlib.Path(repo) if repo else None)
-    # The package's reports, so a query run with a report's path is read as
-    # one of its tiles (domains.py).
-    obj["reports"] = sorted(domains.report_paths(pathlib.Path(repo) if repo else None))
-    obj["declared"] = declared_tables(pathlib.Path(repo) if repo else None)
-    # The text the tables are built from: a --candidate is its own copy, whose
-    # imports and extends can differ from the base's (FeederWatch's first
-    # candidate lacked the import its base had gained later, and the
-    # prediction read the base and found nothing).
-    text = pathlib.Path(a.candidate) if a.candidate else (pathlib.Path(repo) if repo else None)
-    obj["extends"] = model_extends(text)
-    # Which rollups inherit a where: from a file the target model does not
-    # import (predicted_refusals: inherited_filter_unverified).
-    obj["source_filters"] = source_filters(text)
-    obj["target_model"] = cfg.set_meta.get("targetModelPath")
-    obj["gated_package"] = bool(text) and access_gates.gated(access_gates.model_files(text))
-    imports = model_imports(text, obj["target_model"])
-    obj["target_imports"] = None if imports is None else sorted(imports)
-    # Whether the target model limits what it publishes with an `export { }`:
-    # a stored result's named query must then be added to it, or it is
-    # `unreachable` and the build skips it ("materializes nothing").
-    target_file = (text / obj["target_model"]) if text and obj["target_model"] else None
-    obj["target_exports"] = bool(target_file and target_file.is_file() and re.search(
-        r"^\s*export\s*\{", rules.code_only(target_file.read_text()), re.M))
-    obj["join_aliases"] = join_aliases(pathlib.Path(repo) if repo else None)
-    obj["extract_model"] = extracts.read_model(pathlib.Path(repo) if repo else None)
+    root = pathlib.Path(repo) if repo else None
+    read_model(obj, root, pathlib.Path(a.candidate) if a.candidate else root, cfg.set_meta.get("targetModelPath"))
     if a.extracts and obj.get("table_storage") == "warehouse":
         raise SystemExit("Invalid --extracts: [performance] serving is \"warehouse\", which keeps "
                          "every table in the source's own warehouse, and an extract lives in the lake. "
@@ -5065,12 +5100,6 @@ def main(argv: list[str] | None = None) -> int:
                          "live query, the other none. Fix: drop one")
     if a.no_answers:
         obj["stored_results"] = False
-    # The model's named views and queries, and the sources a stored result is
-    # never built over (stored_results).
-    obj["model_definitions"] = model_definitions(pathlib.Path(repo) if repo else None)
-    obj["gate_refusals"] = gate_refusals(pathlib.Path(repo) if repo else None)
-    obj["gated_sources"] = gated_sources(pathlib.Path(repo) if repo else None)
-    obj["gate_fields"] = gate_fields(pathlib.Path(repo) if repo else None)
     if not repo:
         print("note: no [model] repo, so every measure is assumed one a rollup can hold; "
               "set it to read which cannot (distinct counts, averages)", file=sys.stderr)

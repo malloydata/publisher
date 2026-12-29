@@ -154,6 +154,13 @@ class Timing(unittest.TestCase):
         self.assertEqual((row["median_ms"], row["cached_median_ms"], row["query_cost_bytes"],
                           row["result_cache"]), (850, 250, 2_000_000_000, "repeats"))
 
+    def test_a_stored_table_s_answers_come_from_the_result_cache_too(self):
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=[
+                {**got, "path": {"servedBy": {"kind": "rollup", "tableId": "t", "tier": "database"}}}
+                for one in [self.calls([3000, 80, 82, 81], [2_000_000_000, 0, 0, 0])] for got in (one(), one(), one(), one())]):
+            row = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
+        self.assertEqual((row["median_ms"], row["result_cache"]), (3000, "repeats"))
+
     def test_a_rewritten_query_with_no_rows_runs_what_its_caller_would_and_counts_both_times(self):
         def server(rows_of):
             return lambda url, env, pkg, model, query, *a, **k: {
@@ -1216,8 +1223,8 @@ class Replay(ReplayBase):
         self.assertEqual(m["tables"]["eval_attempts"]["rows"], 0)
 
     def test_an_unversioned_package_records_its_publisher_json_version(self):
-        with unittest.mock.patch.object(qr.publisher_client, "base_version", return_value="1.2.0"), \
-                unittest.mock.patch.object(qr.publisher_client, "served_package_dir", return_value=None):
+        with unittest.mock.patch.object(qr, "base_version", return_value="1.2.0"), \
+                unittest.mock.patch.object(qr, "served_package_dir", return_value=None):
             a = argparse.Namespace(publisher=self.url, environment="e", package="p",
                                    target_version=None)
             with unittest.mock.patch.object(qr, "package_version", return_value={"id": None}):

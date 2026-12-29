@@ -178,6 +178,50 @@ from boxes import measure_rules, pin_rules  # noqa: E402
 PHASE = "query-replay"
 
 
+def served_package_dir(base: str, environment: str, package: str, sign_in: str = "") -> pathlib.Path | None:
+    """The folder the server serves the package from, or None when it does not say. A published version has a folder
+    of its own, named by its id with every `+` made `_`; a watched package is served from where it lies."""
+    p = measure_replay.SignedIn(base, environment, package, sign_in)
+    try:
+        url = f"{p.base}/api/v0/environments"
+        env = next((x for x in json.loads(p.send(url)) if x.get("name") == environment), {})
+        version = p.get().get("versionId")
+    except (publisher_client.CannotAsk, ValueError):
+        return None
+    lies = next((x.get("location") for x in env.get("packages") or [] if x.get("name") == package), None)
+    at = pathlib.Path(env.get("location") or "/nowhere") / package / version.replace("+", "_") if version else lies
+    return pathlib.Path(at) if at and pathlib.Path(at).is_dir() else None
+
+
+def served_model_bytes(base: str, environment: str, package: str, model_path: str, sign_in: str = "") -> bytes | None:
+    """One model file as the server answers from it, never as the working tree has it."""
+    try:
+        text = measure_replay.SignedIn(base, environment, package, sign_in).get(f"/models/{urllib.parse.quote(model_path, safe='')}").get("sourceText")
+    except publisher_client.CannotAsk:
+        return None
+    return text.encode() if text else None
+
+
+def base_version(folder: pathlib.Path | None) -> str | None:
+    """`version` from a package folder's publisher.json."""
+    try:
+        return json.loads((folder / "publisher.json").read_text()).get("version") or None if folder else None
+    except (OSError, ValueError):
+        return None
+
+
+def next_run_label(out: pathlib.Path, set_name: str, phase: str) -> str:
+    """`<set>-<phase>-<nn>`, with nn the first number no folder beside `out`, or the run.json in it, already has."""
+    stem, used = f"{set_name}-{phase}-", set()
+    for folder in (x for x in out.parent.iterdir() if x.is_dir() and x != out) if out.parent.exists() else ():
+        try:
+            label = str(json.loads((folder / "run.json").read_text()).get("label") or "")
+        except (OSError, ValueError):
+            label = ""
+        used |= {name.removeprefix(stem) for name in (folder.name, label) if name.startswith(stem)}
+    return stem + next(n for n in (f"{i:02d}" for i in range(1, 10_000)) if n not in used)
+
+
 # --------------------------------------------------------------------------- queries
 
 def source_of(query: str | None) -> str | None:
@@ -972,7 +1016,7 @@ def resolve(a: argparse.Namespace) -> config.Config:
     if a.baseline:
         a.baseline = run_path(runs, a.baseline, "--baseline")
     if a.out is None:
-        a.label = a.label or publisher_client.next_run_label(runs / "_", cfg.set_name, "perf")
+        a.label = a.label or next_run_label(runs / "_", cfg.set_name, "perf")
         a.out = runs / a.label
     a.label = a.label or a.out.name
     return cfg
@@ -1008,7 +1052,7 @@ def pin_version(a: argparse.Namespace) -> dict[str, Any] | None:
         if not pv.get("id"):
             # An unversioned package: record the version its publisher.json
             # names, as an answer run does, so `versions` can tell edits apart.
-            base = publisher_client.base_version(publisher_client.served_package_dir(a.publisher, a.environment, a.package, token_sign_in()))
+            base = base_version(served_package_dir(a.publisher, a.environment, a.package, token_sign_in()))
             return ({"id": None, "contentHash": pv.get("contentHash"), "latest": None,
                      "served": "publisher", "baseVersion": base} if base else None)
         return {"id": pv["id"], "contentHash": pv.get("contentHash"), "latest": True,
@@ -1609,7 +1653,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         # later run can tell the same model from another when no version
         # names it (an unversioned package has no contentHash).
         **pin_rules.served_pins(a.publisher, a.environment, a.package,
-                                publisher_client.served_model_bytes(a.publisher, a.environment, a.package, default_model, token_sign_in())
+                                served_model_bytes(a.publisher, a.environment, a.package, default_model, token_sign_in())
                                 if default_model else None),
         "packageSha": sha, "bootId": served_model.get("bootId"),
         "setName": cfg.set_meta.get("name") or cfg.set_name,

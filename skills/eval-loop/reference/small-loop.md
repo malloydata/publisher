@@ -70,35 +70,58 @@ Mend the second one first. Once that edit is kept, hand the first in again as a 
 python3 loop.py next --loop DIR --kind improve_latency
 ```
 
-This starts a run about speed. After that, plain `next` goes on with it. It times the queries that cost the most,
+This starts a run about speed. After that, plain `next` goes on with it. It times the queries run most often,
 three times each, and works out what a stored table would save. **Nothing is built to try a table.** What a table
 would do is a prediction until it is published.
 
 1. **Pick.** `next` lists a few tables: the queries each would answer, the time now and predicted, its size, what a
    build reads, and how often it is built. The same queries give the same list. A table that is not predicted to help
    is listed too, and says so. A person picks one, or none. The choice is never yours. Show them the list, and submit
-   what they said.
+   what they said: `{"pick": 1, "picked_by": "who", "reason": "what they said"}`, with `"pick": 0` for none.
 2. **Draft.** Write the picked table into the model, and nothing else: `#(materialize)` on a source or view, or
    `#(rollup) grain=[...]` on a measure, with the grain and the measures the list names. The malloy-materialization
-   skill has the syntax. Save, and submit one line on what you wrote. `submit` checks that it compiles and that the
-   server would build it.
-3. **Publish.** A person publishes the model, and publishing builds the table. Stop there. The run waits, for days if
-   it must.
-4. **Measure.** After the publish, `next` starts a second run. It times the same queries on the published model and
-   says keep the table or go back.
+   skill has the syntax. Save, and submit one line on what you wrote. **Do not commit it first**: the
+   script reads what changed since the last commit. `submit` checks that it compiles and that the server would build
+   the table that was picked. It says so when something could not be checked. Pass that on to the person.
+3. **Publish.** Stop there: this is a person's to do, and the run waits, for days if it must. They commit the draft,
+   raise `version` in `publisher.json`, publish that as a new version beside the old one, and have its tables built.
+   On a Publisher they run themselves, PUBLISHER, ENV and PACKAGE being those of `[speed]`:
+
+   ```bash
+   P=PUBLISHER/api/v0/environments/ENV/packages
+   curl -s -X POST $P -H 'content-type: application/json' -d '{"name": "PACKAGE", "location": "/path/to/the/model"}'
+   curl -s -X POST $P/PACKAGE/materializations -H 'content-type: application/json' -d '{}'    # builds its tables
+   curl -s $P/PACKAGE/status       # built when "manifestBindingStatus" is "bound"
+   ```
+
+   Until it is built, `next` says what is missing.
+4. **Measure.** After that, `next` starts a second run. It times the same queries on the version before the publish
+   and on the new one, in turns, so a busy hour slows both. It says keep the table or go back. The old version has to
+   stay published until this is done.
 
 A table is kept when a query it answers got faster by more than the query's own times spread, no query got slower,
-and every row is the same. A query can go on without the table: `status` names each one that was predicted to use it
-and did not, with the server's reason. When no timing can settle it, such as a query that depends on today's date, a
-person may keep or reject the table.
+and every row is the same. A query that timed out before and has an answer now got faster. Only the picked table gets
+the credit, not one that was there before. A query can go on without the table: `status` names each one that was predicted to use it
+and did not, with the server's reason. When no timing can settle it, such as a query whose rows change from one call to
+the next, a person may settle it: submit `{"keep": "what they said", "picked_by": "who"}`, or the same with
+`"reject"`. A table that made a query slower or changed its rows cannot be kept. If the data was loaded after the
+table was built, its rows can differ for that reason alone: have it built again, then offer it in a new run.
 
-If it says go back, take the table out of the model again, and have a person publish that.
+If it says go back, `next` prints the lines the draft added. Take them out of the model by hand, and have a person
+publish that as a new version. No script does it.
 
 `next --kind measure_latency` only times the queries.
 
 **Where the queries go.** A server that builds no tables cannot show what a table does. The `[speed]` part of
-`loop.toml` names the place every query is sent, when it is not the server your draft is on. `scripts/loop_speed.py`
-lists what `[speed]` holds, also how to name the queries or the log they come from.
+`loop.toml` names the place every query is sent, when it is not the server your draft is on. It has to serve published
+versions. Your draft's server is asked one thing only: whether the draft compiles and would build the table.
+`scripts/loop_speed.py` lists what `[speed]` holds. The queries come from one file, the one
+`scripts/workload_from_logs.py` writes, or one you write: a JSON object on each line,
+`{"query": "run: orders -> by_day", "count": 120}`, where `count` is how often it runs in a day.
+
+One Publisher can be both. Give its config file two environments that name the same folder, `draft` and `live`, and
+start it with `--watch-env draft`. Then `environment = "draft"` in `loop.toml`, and under `[speed]`
+`environment = "live"` and `queries = "queries.jsonl"`.
 
 ## Rules
 

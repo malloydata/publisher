@@ -6,26 +6,27 @@ A table is proposed in one run and measured in another, with a person's publish 
 
   first run    time each logged query, work out what each table would save, then wait for a person to pick one.
                The agent writes the pick into the model. A person publishes, and publishing builds the table.
-  next run     time the same queries on the published model, and say keep it or go back.
+  next run     time the same queries on the version before the publish and on the one after, in turns, and say
+               keep the table or go back.
 
-What it reads from loop.toml, all of it optional:
+What it reads from loop.toml:
 
   [speed]
+  queries = "queries.jsonl"          # what to time: the file workload_from_logs.py writes
   publisher = "https://..."          # where the queries are sent, when that is not the server above. A server
   environment = "..."                # that builds no tables cannot show what a table does: name the one that
-  package = "..."                    # serves the published package. Every step here asks this place and no
-  version = "1.2.0"                  # other. Leave version out for the latest one
-  sign_in = "NAME"                   # the environment variable that holds its Authorization header, if it wants one
-  queries = "queries.jsonl"          # what to time, a line each: a query, or what workload_from_logs.py writes
-  log = "executions.jsonl"           # or a log of executed queries. With neither, the place's own log is read
-  top = 20                           # how many queries to time, the costliest first
+  package = "..."                    # serves the published package. Every step that sends a query asks this
+  sign_in = "NAME"                   # place. sign_in: the environment variable that holds its Authorization header
+  version = "1.2.0"                  # time this version, not the latest. For measure_latency only
+  top = 20                           # how many queries to time, the ones run most first
 
 RULES THIS FILE KEEPS
 - Nothing is built to try it. What a table would do is worked out (simulate.py) and said to be a prediction.
 - A person picks the table and a person publishes it.
-- No script writes Malloy.
+- No script writes Malloy into the model.
 - Slower, or different rows, is never a keep. A difference inside the spread of a query's own times is not one.
-- A run that cannot measure ends, with its reason.
+- Only the picked table gets the credit for a faster query.
+- A run that cannot measure ends or waits, with its reason saved.
 """
 from __future__ import annotations
 
@@ -33,11 +34,11 @@ import argparse
 import contextlib
 import datetime
 import hashlib
-import io
 import json
-import math
 import pathlib
+import re
 import secrets
+import shutil
 import statistics
 import sys
 import tempfile
@@ -50,16 +51,16 @@ import access_gates
 import loop
 import publisher_client
 import simulate
-import workload_from_logs
 from boxes import measure_replay, speed_rules
-from loop import Row, Rows, Stop, listed, now
+from loop import Row, Rows, Stop, now
 
 REPEATS = 3
 TOP = 20            # queries timed, unless loop.toml says another number
 OPTIONS = 12        # tables shown to the person. The simulator keeps as many for one source
 STEP_S = 420        # a call of `next` starts no query after this long: a host may end a command at ten minutes
 QUERY_S = 600       # a query that takes longer failed
-SPEC = ("kind", "source", "grain", "measures", "filters")     # what a candidate keeps of its table
+RETRY_S = 2
+SPEC = ("kind", "form", "name", "source", "grain", "measures", "filters")     # what a candidate keeps of its table
 KINDS = ("improve_latency", "measure_latency")
 
 
@@ -72,25 +73,33 @@ class Place:
         self.sign_in = (said if "publisher" in said else at).get("sign_in", "")     # one server's header goes to no other
         self.publisher, self.environment, self.package, self.version = (
             at["publisher"], at["environment"], at["package"], at.get("version"))
-        self.served = publisher_client.Package(self.publisher, self.environment, self.package, self.sign_in)
+        self.served = measure_replay.SignedIn(self.publisher, self.environment, self.package, self.sign_in)
         self.said = f"{self.environment}/{self.package}" + (f" version {self.version}" if self.version else "") + f" at {self.publisher}"
 
-    def model(self) -> str:
-        """The model version served here, whoever published it."""
+    def status(self) -> Row:
+        """What is served here now: `sourceContentSha`, `versionId`, `manifestBindingStatus`."""
         try:
             got = self.served.get("/status" + (f"?versionId={urllib.parse.quote(self.version)}" if self.version else ""))
         except publisher_client.CannotAsk as e:
             raise Stop(f"nothing answers for {self.said}: {e}") from e
         if not got.get("sourceContentSha"):
             raise Stop(f"{self.said} is not being served")
-        return got["sourceContentSha"]
+        return got
+
+    def model(self) -> str:
+        return self.status()["sourceContentSha"]
 
     def send(self, *a: Any, **k: Any) -> Row:
-        return measure_replay.timed_query(*a, **k, sign_in=self.sign_in)
+        """One query. A call the server failed on (HTTP 500, 502, 503, or no answer) is sent once more."""
+        got = measure_replay.timed_query(*a, **k, sign_in=self.sign_in)
+        if got["error"] and not measure_replay.timed_out(got) and (got.get("httpStatus") or 500) >= 500:
+            time.sleep(RETRY_S)
+            got = measure_replay.timed_query(*a, **k, sign_in=self.sign_in)
+        return got
 
-    def ask(self, q: Row) -> Row:
+    def ask(self, q: Row, version: str | None) -> Row:
         return self.send(self.publisher, self.environment, self.package, q["model_path"], q["query_text"],
-                         timeout=QUERY_S, givens=json.loads(q["givens"] or "null"), version=self.version)
+                         timeout=QUERY_S, givens=json.loads(q["givens"] or "null"), version=version)
 
 
 # ------------------------------------------------------------------ keep it or go back: plain functions over timings
@@ -100,54 +109,80 @@ def middle(rows: Rows, field: str) -> float | None:
     return statistics.median(got) if got else None
 
 
-def query_result(before: Rows, after: Rows) -> dict[str, Any]:
-    """One query's timings on the two models: how it moved, whether its rows are the same (None: cannot be told), and
-    whether a stored table answered it."""
+CACHED = "the warehouse's cached result answered every call, so no call timed the query"
+
+
+def timed_out(rows: Rows) -> bool:
+    return any((r["error"] or "").startswith("timed out") for r in rows)
+
+
+def query_result(before: Rows, after: Rows, mine: Any) -> dict[str, Any]:
+    """One query on the two versions, timed in turns: how it moved, whether its rows are the same (None: cannot be told),
+    and whether the picked table answered it. `mine` says whether a row's `answered_by` is the picked table."""
     old, new = middle(before, "ms"), middle(after, "ms")
-    hashes = [{r["rows_hash"] for r in side} for side in (before, after)]
+    hashes = [{r["rows_hash"] for r in side if not r["error"]} for side in (before, after)]
     same = None if any(len(h) != 1 or None in h for h in hashes) else hashes[0] == hashes[1]
-    table = any(r["served_from"] == "stored_table" for r in after)
-    out = {"candidate_ms": new, "candidate_bytes": middle(after, "bytes"), "same_rows": same, "table": table,
-           "broke": new is None and old is not None, "move": "not_measured"}
-    if old is None or new is None:
+    out = {"base_ms": old, "base_bytes": middle(before, "bytes"), "candidate_ms": new, "candidate_bytes": middle(after, "bytes"),
+           "same_rows": same, "table": any(mine(r["answered_by"]) for r in after), "move": "not_measured",
+           "broke": any(r["error"] and r["error"] != CACHED for r in after) and (old is not None or timed_out(before))}
+    if new is not None and timed_out(before) and not out["broke"]:       # it had no answer before, and has one now
+        return {**out, "base_ms": None, "same_rows": None, "move": "faster", "late": True}
+    if old is None or new is None or out["broke"]:
         return out
     noise = max(speed_rules.spread([r["ms"] for r in side if not r["error"]]) or 0 for side in (before, after))
-    way, _ = speed_rules.query_move(old, new, speed_rules.LATENCY_BAND, speed_rules.MIN_DELTA_MS, noise, "table" if table else "live")
+    by = "table" if any(r["served_from"] == "stored_table" for r in after) else "live"
+    way, _ = speed_rules.query_move(old, new, speed_rules.LATENCY_BAND, speed_rules.MIN_DELTA_MS, noise, by)
     quiet = speed_rules.speed(old, new)     # what it would be if its times did not spread
     return {**out, "move": way if way != "within" else "same" if quiet == "within" else "noisy"}
 
 
 def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Keep the table or go back, from query_result of every query."""
+    """Keep the table or go back, from query_result of every query. The two versions were timed in turns, so what
+    differs between them is the publish, and not the day or the warehouse."""
     def those(test) -> list[str]:
         return [q for q, r in results.items() if test(r)]
-    by_table = those(lambda r: r["table"])
+    by_table, broke = those(lambda r: r["table"]), those(lambda r: r["broke"])
     faster, slower = those(lambda r: r["move"] == "faster" and r["table"]), those(lambda r: r["move"] == "slower")
-    changed, unsure = those(lambda r: r["same_rows"] is False), those(lambda r: r["same_rows"] is None and r["table"] and not r["broke"])
-    broke, said = those(lambda r: r["broke"]), lambda qs: ", ".join(qs)
-    if broke:
-        result, why = "dropped", f"{said(broke)} ran before the table and fails now"
+    changed = those(lambda r: r["same_rows"] is False)
+    unsure = those(lambda r: r["table"] and not r.get("late") and (r["same_rows"] is None or r["move"] == "not_measured"))
+    late, said = those(lambda r: r.get("late") and r["table"]), lambda qs: ", ".join(qs)
+    if set(broke) & set(by_table):
+        result, why = "dropped", f"{said(sorted(set(broke) & set(by_table)))} runs without the table and fails with it"
+    elif broke:
+        result, why = "waits", (f"{said(broke)} failed on the new version and not on the old one, and nothing says that the table "
+                                f"answered it. Run `next` again. If it fails again, see its error in `status`")
     elif not by_table:
-        result, why = "waits", ("no stored table answered any of these queries. It may not be built yet, or the queries do not "
+        result, why = "waits", ("the picked table answered none of these queries. It may not be built yet, or the queries do not "
                                 "reach it. Look at its build, then run `next` again")
-    elif set(changed) - set(by_table):
-        result, why = "waits", (f"the rows of {said(changed)} changed, also where no table answered. So the data changed since the "
-                                f"first timing, and whether the table changes an answer cannot be told")
     elif changed:
-        result, why = "dropped", f"the table answers {said(changed)} with different rows"
-    elif set(slower) & set(by_table):
-        result, why = "dropped", f"{said(slower)} got slower"
+        result, why = "dropped", (f"{said(changed)} returns different rows on the new version. If the data was loaded after the table "
+                                  f"was built, build it again before you try it again")
     elif slower:
-        result, why = "waits", f"{said(slower)} got slower with no table answering, so something else changed. Run `next` again"
+        result, why = "dropped", f"{said(slower)} got slower"
     elif unsure:
-        result, why = "waits", (f"the rows of {said(unsure)} cannot be compared: they differ from one run of the query to the next, "
-                                f"or were cut off, or depend on today's date")
+        result, why = "waits", (f"{said(unsure)} cannot be compared: its rows differ from one run of the query to the next, or were cut off, "
+                                f"or the warehouse's cache answered every call. A cache is empty again after a day")
     elif not faster:
         result, why = "dropped", "no query the table answers got faster by more than its times spread"
     else:
-        result, why = "kept", f"{said(faster)} got faster, and every row is the same"
-    return {"result": result, "gained": len(faster), "lost": len(slower), "reason": f"{why}. A stored table answered "
+        result, why = "kept", f"{said(faster)} got faster, and every row that can be compared is the same"
+        why += f". {said(late)} timed out before, so its rows were not compared" if late else ""
+    return {"result": result, "gained": len(faster), "lost": len(slower), "reason": f"{why}. The picked table answered "
             f"{len(by_table)} of {len(results)} queries" + (f": {said(by_table)}" if by_table else "")}
+
+
+def answers_from(spec: Row, before: Rows) -> Any:
+    """A test of a row's `answered_by`: is it the picked table? Not when that table also answered before the publish.
+    A server names no source for a table behind an access gate: then a table that was not there before is taken for it."""
+    old = {json.loads(r["answered_by"])["tableId"] for r in before if r["answered_by"]}
+
+    def mine(said: str | None) -> bool:
+        by = json.loads(said or "null")
+        if not by or by["tableId"] in old:
+            return False
+        kind = by["kind"] in (None, spec.get("form") if spec["kind"] == "answer" else spec["kind"])
+        return kind and by["source"] in (None, spec["source"]) and (by["grain"] is None or set(by["grain"]) == set(spec.get("grain") or []))
+    return mine
 
 
 # ------------------------------------------------------------------ where the loop stands, from its rows
@@ -172,11 +207,16 @@ class State:
     def of(self, c: Row) -> Row | None:
         return self.decided.get((c["run_id"], c["candidate_n"]))
 
-    def times(self, run_id: str) -> dict[str, Rows]:
+    def times(self, run_id: str, model: str | None = None) -> dict[str, Rows]:
+        """The timings of a run by query, on one model version or on every one it timed."""
         out: dict[str, Rows] = {}
-        for r in self.host.rows("query_time", run_id=run_id):
+        for r in self.host.rows("query_time", run_id=run_id, **({"model_version": model} if model else {})):
             out.setdefault(r["query_id"], []).append(r)
         return out
+
+    def before(self, c: Row) -> dict[str, Rows]:
+        """The timings without a proposed table: beside it when it was measured, else those it was predicted from."""
+        return self.times((self.of(c) or {}).get("decided_in_run") or c["run_id"], c["base_model_version"])
 
     def changes(self, c: Row) -> dict[str, Row]:
         return {r["query_id"]: r for r in self.host.rows("query_change", run_id=c["run_id"], candidate_n=c["candidate_n"])}
@@ -203,51 +243,45 @@ def step(s: State) -> str:
         return "pick"
     if s.picked and not s.picked["diff"]:
         return "draft"
-    if s.picked and s.place.model() == s.picked["base_model_version"]:
+    if s.picked and not_built(s):
         return "publish"
     if r and s.confirmed and s.of(s.confirmed)["result"] == "dropped" and s.place.model() == s.confirmed["model_version"]:
         return "go_back"
     return "pin"
 
 
+def not_built(s: State) -> str:
+    """What the picked table still waits for, or "" when it can be timed."""
+    got = s.place.status()
+    if got["sourceContentSha"] == s.picked["base_model_version"]:
+        return f"{s.place.said} still serves the model without it"
+    return (f"version {got.get('versionId')} is published, and none of its tables is built yet (manifestBindingStatus is unbound)"
+            if got.get("manifestBindingStatus") == "unbound" else "")
+
+
 # ------------------------------------------------------------------ the steps a script does
 
 def read_queries(s: State) -> Rows:
-    """The queries to time as `query` rows, the costliest first: a list a person wrote, or the logs."""
-    said, folder = s.host.settings.get("speed") or {}, s.host.folder
-    ms: dict[str, list[float]] = {}
+    """The queries to time as `query` rows, those run most often first."""
+    name = (s.host.settings.get("speed") or {}).get("queries")
+    if not name:
+        raise Stop("`queries` under [speed] in loop.toml names the file of queries to time: what workload_from_logs.py writes")
     try:
-        if said.get("queries"):
-            lines = [json.loads(x) for x in (folder / said["queries"]).read_text().splitlines() if x.strip()]
-            lines = [{"query": x} if isinstance(x, str) else x for x in lines]
-        else:
-            where = ["--publisher", s.place.publisher]
-            if said.get("log"):
-                where = ["--rows", str(folder / said["log"])]
-                for x in map(json.loads, filter(str.strip, (folder / said["log"]).read_text().splitlines())):
-                    if x.get("query") and x.get("durationMs") is not None:
-                        ms.setdefault(x["query"], []).append(x["durationMs"])
-            out, notes = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(notes):
-                workload_from_logs.main(["--package", s.place.package, *where])
-            lines = [json.loads(x) for x in out.getvalue().splitlines()]
-            if not lines:
-                raise Stop(f"the log holds no query to time: {notes.getvalue().strip()[-600:]}")
-    except (OSError, ValueError, SystemExit) as e:
-        raise Stop(f"the queries to time cannot be read: {e}. `queries` or `log` under [speed] in loop.toml names the file") from e
+        lines = [json.loads(x) for x in (s.host.folder / name).read_text().splitlines() if x.strip()]
+    except (OSError, ValueError) as e:
+        raise Stop(f"the queries to time cannot be read from {name}: {e}") from e
     rows: dict[str, Row] = {}
     for x in lines:
         if not isinstance(x, dict) or not x.get("query"):
-            raise Stop(f'each query is a text, or an object like {{"query": "run: ...", "count": 3}}. Got {str(x)[:80]}')
+            raise Stop(f'each line of {name} is an object like {{"query": "run: ...", "count": 3}}. Got {str(x)[:80]}')
         path, givens = x.get("modelPath") or s.host.settings["model_path"], json.dumps(x["givens"], sort_keys=True) if x.get("givens") else None
         qid = "q" + hashlib.sha256(json.dumps([x["query"], givens, path]).encode()).hexdigest()[:10]
-        runs = x.get("count")
-        was = (rows.get(qid) or {}).get("runs_per_day")
+        runs = ((rows.get(qid) or {}).get("runs_per_day") or 0) + (x.get("count") or 0)
         rows[qid] = {"query_id": qid, "target": s.host.settings["target"], "query_text": x["query"], "givens": givens, "model_path": path,
-                     "source_name": None, "runs_per_day": runs if was is None else was + (runs or 0)}
-    usual = statistics.mean(m for x in ms.values() for m in x) if ms else 1
-    cost = {q: (r["runs_per_day"] or 1) * (statistics.mean(ms[r["query_text"]]) if r["query_text"] in ms else usual) for q, r in rows.items()}
-    return sorted(rows.values(), key=lambda r: (-cost[r["query_id"]], r["query_id"]))
+                     "source_name": None, "runs_per_day": runs or None}
+    if not rows:
+        raise Stop(f"{name} holds no query to time")
+    return sorted(rows.values(), key=lambda r: (-(r["runs_per_day"] or 0), r["query_id"]))
 
 
 def pin(s: State, kind: str) -> str:
@@ -259,9 +293,14 @@ def pin(s: State, kind: str) -> str:
            "loop_version": loop.loop_version(), "usd_per_tib": st.get("usd_per_tib"), "usd_per_compute_hour": st.get("usd_per_compute_hour"),
            "status": "running", "started_at": now()}
     try:
-        if st.get("usd_per_tib") and st.get("usd_per_compute_hour"):
-            raise Stop("loop.toml has usd_per_tib and usd_per_compute_hour. A warehouse bills by one of them: leave the other out")
-        run["base_model_version"] = s.place.model()
+        if s.place.version and kind == "improve_latency":
+            raise Stop(f"[speed] in loop.toml names version {s.place.version}. A table is measured on the version a person publishes next, so "
+                       f"improve_latency needs the latest one: take `version` out. measure_latency can time one version")
+        got = s.place.status()
+        run.update(base_model_version=got["sourceContentSha"], served_version=got.get("versionId"))
+        if kind == "improve_latency" and not run["served_version"]:
+            raise Stop(f"{s.place.said} has no published version. A table is measured by timing the version before it and the version with it, "
+                       f"so [speed] has to name a place that serves published versions")
         with contextlib.suppress(publisher_client.CannotAsk):
             run["server_version"] = s.place.served.server().get("version")
         if s.picked:     # the same queries as before the table
@@ -276,88 +315,105 @@ def pin(s: State, kind: str) -> str:
     s.host.load("run", [{**run, "query_ids": json.dumps(ids)},     # an earlier run that waited goes on in this one
                         *({**r, "status": "ended", "stop_reason": f"{r['stop_reason']}. Run {run['run_id']} goes on from here"}
                           for r in s.runs if r["status"] == "waiting_for_person")])
-    return (f"Run {run['run_id']} started: {len(ids)} queries on {s.place.said}" + (f" ({more} cheaper ones left out)" if more else "")
-            + (f", to measure the table picked in run {s.picked['run_id']}." if s.picked else "."))
+    return (f"Run {run['run_id']} started: {len(ids)} queries on {s.place.said}" + (f" ({more} run less often left out)" if more else "")
+            + (f", to measure the table picked in run {s.picked['run_id']}. Each is timed on the version before it too." if s.picked else "."))
 
 
 def time_queries(s: State) -> str:
-    """Time the queries that have no time yet, each three times after one call that is not counted. Each query is
-    saved as it ends, so a run that is cut short goes on from the next one."""
+    """Time the queries that have no time yet, three times each, after a call that is not counted. For a published table
+    the version before it and the one with it take turns. Each query is saved as it ends, so a run that is cut short
+    goes on from the next one."""
     r, started, done = s.run, time.monotonic(), s.times(s.run["run_id"])
-    left = [q for q in json.loads(r["query_ids"]) if q not in done]
-    at = argparse.Namespace(publisher=s.place.publisher, environment=s.place.environment, package=s.place.package, timeout=QUERY_S,
-                            repeats=REPEATS, cold=True)      # cold: the warehouse's cached results answer none of them
-    said = []
+    left, said = [q for q in json.loads(r["query_ids"]) if q not in done], []
+    first = next((x for x in s.runs if s.picked and x["run_id"] == s.picked["run_id"]), None)
+    sides = [(x["base_model_version"], x["served_version"]) for x in (first, r) if x]
+    ran = s.times(first["run_id"]) if first else {}
+    if first and first["served_version"] == r["served_version"]:
+        return end(s, f"the model changed and its version is still {r['served_version']}, so the model without the table can no longer be timed. "
+                      f"Publish the table as a new version", "waiting_for_person")
     for qid in left:
         if time.monotonic() - started > STEP_S:
             break
-        q = s.queries[qid]
-        try:
-            row = measure_replay.time_one({"qid": qid, "query": q["query_text"], "givens": json.loads(q["givens"] or "null"),
-                                           "modelPath": q["model_path"]}, at, s.place.version, timed_query=s.place.send,
-                                          compiled_sql=lambda *a, **k: (None, None))
-            down = row["error"] and not str(row["error"]).startswith("HTTP") and not measure_replay.timed_out(row)
-            if down or str(row["error"]).startswith(("HTTP 502", "HTTP 503", "HTTP 504")):
-                raise Stop(f"{s.place.said} stopped answering: {row['error']}")
-            if s.place.model() != r["base_model_version"]:
-                return end(s, "the model served there changed while the queries were timed", "failed")
-        except (Stop, SystemExit) as e:
-            if not done and not said:
-                return end(s, f"nothing could be timed. {e}", "failed")
-            raise Stop(f"{e}\nWhat was timed is saved. Run `next` again when it answers") from e
-        s.host.load("query_time", time_rows(row, {"run_id": r["run_id"], "model_version": r["base_model_version"], "query_id": qid}))
-        s.host.load("query", [{**q, "source_name": row.get("source") or q["source_name"]}])
-        said.append(f"  {qid}  {row['error'] or ms_said(row['median_ms'])}")
+        rows = time_query(s, s.queries[qid], sides)
+        failed = [x["error"] for x in rows if x["error"] not in (None, CACHED) and x["model_version"] == sides[0][0]]
+        if first and failed and not failed[0].startswith("timed out") and middle(ran.get(qid) or [], "ms") is not None:
+            return end(s, f"{qid} ran on version {first['served_version']} before the publish and fails there now, so there is nothing to compare "
+                          f"the table with: {failed[0]}. Is that version still published?", "waiting_for_person")
+        if s.place.model() != r["base_model_version"]:
+            return end(s, "the model served there changed while the queries were timed", "failed")
+        s.host.load("query_time", [{**x, "run_id": r["run_id"], "query_id": qid} for x in rows])
+        now_ = [x for x in rows if x["model_version"] == r["base_model_version"]]
+        said.append(f"  {qid}  {next((x['error'] for x in now_ if x['error']), None) or ms_said(middle(now_, 'ms'))}")
     still = len(left) - len(said)
     if not still and not any(middle(x, "ms") for x in s.times(r["run_id"]).values()):
         return end(s, "no query ran:\n" + "\n".join(said), "failed")
     return f"Timed {len(said)} queries." + (f" {still} still to time." if still else "") + "\n" + "\n".join(said)
 
 
-def time_rows(row: Row, key: Row) -> Rows:
+def time_query(s: State, q: Row, sides: list[tuple[str, str | None]]) -> Rows:
+    """One query's query_time rows on each (model, version), in turns when there are two."""
+    rounds, rows, gone = REPEATS if len(sides) > 1 else 1, [], set()
+    for n in range(rounds):
+        for model, version in sides:
+            if model in gone:
+                continue
+            at = argparse.Namespace(publisher=s.place.publisher, environment=s.place.environment, package=s.place.package, timeout=QUERY_S,
+                                    repeats=REPEATS // rounds, cold=True)      # cold: the warehouse's cached results answer none of them
+            try:
+                got = measure_replay.time_one({"qid": f"{q['query_id']}-{n}", "query": q["query_text"], "givens": json.loads(q["givens"] or "null"),
+                                               "modelPath": q["model_path"]}, at, version, timed_query=s.place.send,
+                                              compiled_sql=lambda *a, **k: (None, None))
+            except SystemExit as e:
+                raise Stop(f"{s.place.said} could not be asked: {e}") from e
+            error = str(got["error"] or "")
+            if error and not measure_replay.timed_out(got) and not error.startswith(("HTTP 4", "HTTP 500", "HTTP 504")):
+                raise Stop(f"{s.place.said} stopped answering: {error}\nWhat was timed is saved. Run `next` again when it answers")
+            if error:
+                gone.add(model)     # it would fail, or time out, again
+            if got.get("source"):
+                s.host.load("query", [{**q, "source_name": got["source"]}])
+            rows += [{**x, "model_version": model} for x in time_rows(got)]
+    timed = {x["model_version"] for x in rows if x["ms"] is not None}
+    rows = [x for x in rows if x.pop("cached", False) is False or x["model_version"] not in timed]
+    return [{**x, "repeat_n": 1 + sum(y["model_version"] == x["model_version"] for y in rows[:i])} for i, x in enumerate(rows)]
+
+
+def time_rows(row: Row) -> Rows:
     """One timed query as query_time rows. Rows that differ from one call to the next, or were cut off, have no hash."""
-    if row["error"] or row.get("result_cache") == "every call":
-        return [{**key, "repeat_n": 1, "error": row["error"] or "the warehouse's cached result answered every call, so no call timed the query"}]
+    said = row.get("served_by") or next(({"tableId": c["table_id"]} for c in row["call_log"] if c["table_id"]), {})
+    by = json.dumps({"tableId": said["tableId"], "kind": said.get("kind"), "source": said.get("sourceName"), "grain": said.get("grain")}) \
+        if said.get("tableId") else None
+    empty = dict.fromkeys(("ms", "bytes", "rows_hash", "served_from"))
+    if row["error"]:
+        late = measure_replay.timed_out(row) or row["error"].startswith(("HTTP 408", "HTTP 504"))
+        return [{**empty, "answered_by": by, "error": ("timed out: " if late else "") + row["error"]}]
+    if row.get("result_cache") == "every call":
+        return [{**empty, "answered_by": by, "cached": True, "error": CACHED}]
     table = speed_rules.answered_from(row) == "table" and row["table_time"] is not False
-    same = {"served_from": "stored_table" if table else "database",
-            "rows_hash": None if row["unstable_rows"] or row["rows_capped"] else row["rows_sha"], "error": None}
+    same = {"served_from": "stored_table" if table else "database", "answered_by": by if table else None, "error": None,
+            "rows_hash": None if row["unstable_rows"] or row["rows_capped"] else row["rows_sha"]}
     calls = [{"ms": c["ms"] if c["ms"] is not None else c["round_trip_ms"], "bytes": c["bytes"]} for c in row["call_log"] if c["role"] == "timed"]
     if row.get("result_cache"):     # only the first call ran the query
         calls = [{"ms": row["median_ms"], "bytes": row["query_cost_bytes"]}]
-    return [{**key, "repeat_n": n, **c, **same} for n, c in enumerate(calls, 1)]
+    return [{**c, **same} for c in calls]
 
 
 def simulated(s: State, times: dict[str, Rows]) -> dict[str, Any]:
     """simulate.py over the saved times. Each query is sent once more, for what it groups and filters by."""
-    rows, st, weight = [], s.host.settings, weights(s, times)
+    rows, at, version = [], s.place, s.run["served_version"]
     for qid, mine in times.items():
-        q, got = s.queries[qid], s.place.ask(s.queries[qid]) if middle(mine, "ms") is not None else {"error": "not timed"}
+        q, got = s.queries[qid], at.ask(s.queries[qid], version) if middle(mine, "ms") is not None else {"error": "not timed"}
         if got["error"]:
             continue
         shape = measure_replay.shape(got["path"])
         rows.append({"qid": qid, "query": q["query_text"], "givens": json.loads(q["givens"] or "null"), "modelPath": q["model_path"],
-                     "count": q["runs_per_day"] or 1, "source": (shape or {}).get("sourceName") or q["source_name"], "error": None, "rank": weight[qid],
-                     "median_ms": middle(mine, "ms"), "query_cost_bytes": middle(mine, "bytes"), "n_rows": len(got["rows"]), "shape": shape,
-                     "served_by": measure_replay.served_by(got["path"]), "skipped": measure_replay.skipped(got["path"])})
-    with tempfile.TemporaryDirectory(prefix="loop-step-") as tmp:
-        at = pathlib.Path(tmp)
-        (at / "work/runs/timed").mkdir(parents=True)
-        (at / "work/runs/timed/results.jsonl").write_text("".join(json.dumps(r, default=str) + "\n" for r in rows))
-        (at / "work/runs/timed/run.json").write_text(json.dumps({"phase": "query-replay", "package": s.place.package, "started": s.run["started_at"]}))
-        (at / "set.json").write_text(json.dumps({"name": st["target"], "targetModelPath": st["model_path"]}))
-        (at / "eval.toml").write_text("\n".join([
-            "[model]", *(f"{k} = {json.dumps(v)}" for k, v in {"environment": s.place.environment, "package": s.place.package,
-                                                              "publisher": s.place.publisher, "repo": str(s.host.repo)}.items()),
-            "[paths]", f"workdir = {json.dumps(str(at / 'work'))}", "[performance]", 'objective = "latency"', 'serving = "warehouse"']) + "\n")
-        said = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
-                simulate.main(["--set", tmp, "--from", "timed", "--count-rows", "--label", "tables",
-                               *(["--target-version", s.place.version] if s.place.version else []),
-                               *(["--sign-in", s.place.sign_in] if s.place.sign_in else [])])
-        except (SystemExit, Exception) as e:  # noqa: BLE001
-            raise Stop(f"what a table would do could not be worked out: {type(e).__name__}: {e}\n{said.getvalue()[-600:]}") from e
-        return json.loads((at / "work/simulations/tables/options.json").read_text())
+                     "count": q["runs_per_day"] or 1, "rank": q["runs_per_day"] or 1, "source": (shape or {}).get("sourceName") or q["source_name"],
+                     "error": None, "median_ms": middle(mine, "ms"), "query_cost_bytes": middle(mine, "bytes"), "n_rows": len(got["rows"]),
+                     "shape": shape, "served_by": measure_replay.served_by(got["path"]), "skipped": measure_replay.skipped(got["path"])})
+    try:
+        return simulate.predict(rows, s.host.repo, s.host.settings["model_path"], at.publisher, at.environment, at.package, version, at.sign_in)
+    except (SystemExit, Exception) as e:  # noqa: BLE001
+        raise Stop(f"what a table would do could not be worked out: {type(e).__name__}: {e}") from e
 
 
 def table_said(t: dict[str, Any]) -> str:
@@ -365,16 +421,6 @@ def table_said(t: dict[str, Any]) -> str:
     if t["kind"] == "rollup":
         return f"a rollup of {t['source']} by {', '.join(t['grain']) or 'nothing'}, holding {', '.join(t['measures'])}"
     return f"a stored copy of {t['source']}" if t["kind"] == "materialized" else f"a {t['name']}"
-
-
-def weights(s: State, times: dict[str, Rows]) -> dict[str, float]:
-    """How much each query costs a day, to rank by. The bytes it reads, which do not move from one timing to the next.
-    When they are not known, its fastest call to the nearest power of two, so that a slow moment does not reorder."""
-    size = {q: middle(x, "bytes") for q, x in times.items()}
-    if not all(size.values()):
-        fastest = {q: min((r["ms"] for r in x if not r["error"]), default=1) for q, x in times.items()}
-        size = {q: 2.0 ** round(math.log2(max(ms, 1))) for q, ms in fastest.items()}
-    return {q: n * (s.queries[q]["runs_per_day"] or 1) for q, n in size.items()}
 
 
 def helps(change: Row) -> bool:
@@ -387,10 +433,8 @@ def propose(s: State) -> str:
     Which tables are listed comes from what the queries group by and not from their times, so the same queries give the
     same list. A table that is not predicted to help is listed after those that are, with the reason. The simulator's
     own best set of several tables is left out: it is searched for by time, and one slow moment gives another set."""
-    r, times = s.run, s.times(s.run["run_id"])
-    weight, sim = weights(s, times), simulated(s, times)
-    again = {c["title"] for c in s.options if (s.of(c) or {}).get("result") == "dropped" and s.of(c)["decided_in_run"] != c["run_id"]}
-    found, tried = [], []
+    r, times, found = s.run, s.times(s.run["run_id"]), []
+    sim = simulated(s, times)
     for o in sim["options"]:
         if len(o.get("tables") or []) != 1 or not o["feasible"] or o["changes_shape"]:
             continue
@@ -399,16 +443,14 @@ def propose(s: State) -> str:
         changes = [{"query_id": q, "base_ms": middle(x, "ms"), "base_bytes": middle(x, "bytes"), "move": "not_measured",
                     "predicted_ms": served[q]["predicted_ms"] if q in served else None,
                     "predicted_bytes": served[q]["bytes"] if q in served else None} for q, x in times.items()]
-        if served and title in again:
-            tried.append(title)
-        elif served:
-            found.append((not any(map(helps, changes)), -sum(weight[q] for q in served), title, o, changes))
+        if served:
+            found.append((not any(map(helps, changes)), -sum(s.queries[q]["runs_per_day"] or 1 for q in served), title, o, changes))
     found.sort(key=lambda x: x[:3])
     if all(x[0] for x in found):
-        why = sorted({p["why_not"] for p in sim["predictions"] if p["why_not"] and p["option"] != "baseline"}) + (sim.get("result_skips") or [])
+        why = sorted({p["why_not"] for p in sim["predictions"] if p["why_not"] and p["option"] != "baseline"}) + sim["result_skips"]
         return end(s, f"nothing to do: no table is predicted to make any of these {len(times)} queries clearly faster. "
                    + (f"Would answer some, and not clearly faster: {'; '.join(x[2] for x in found)}. " if found else "")
-                   + (f"Tried before, measured and not kept: {'; '.join(tried)}. " if tried else "") + "; ".join(why[:3]))
+                   + "; ".join(why[:3]))
     offers, rows = [], []
     for n, (_, _, title, o, changes) in enumerate(found[:OPTIONS], 1):
         key, [t] = {"run_id": r["run_id"], "candidate_n": n}, o["tables"]
@@ -423,16 +465,14 @@ def propose(s: State) -> str:
 
 
 def confirm(s: State) -> str:
-    """The picked table's queries, before and now, beside what was predicted; then keep it or go back."""
+    """The picked table's queries without it and with it, beside what was predicted; then keep it or go back."""
     c, r = s.picked, s.run
-    was, got, before = s.changes(c), s.times(r["run_id"]), s.times(c["run_id"])
-    results = {q: query_result(before[q], got[q]) for q in was}
-    for q in results:     # rows that depend on the day differ on another day for no fault of the table
-        if workload_from_logs.RELATIVE.search(s.queries[q]["query_text"]):
-            results[q]["same_rows"] = None
+    was, old, new = s.changes(c), s.times(r["run_id"], c["base_model_version"]), s.times(r["run_id"], r["base_model_version"])
+    mine = answers_from(json.loads(c["table_spec"]), [x for rows in old.values() for x in rows])
+    results = {q: query_result(old[q], new[q], mine) for q in was}
     verdict = decide(results)
-    for q in [q for q, r in was.items() if r["predicted_ms"] is not None and not results[q]["table"] and not results[q]["broke"]]:
-        why = [x.get("detail") or x["reason"] for x in measure_replay.skipped(s.place.ask(s.queries[q])["path"])]
+    for q in [q for q, x in was.items() if x["predicted_ms"] is not None and not results[q]["table"] and not results[q]["broke"]]:
+        why = [x.get("detail") or x["reason"] for x in measure_replay.skipped(s.place.ask(s.queries[q], r["served_version"])["path"])]
         verdict["reason"] += f". {q} was predicted to use the table and did not" + (f": {loop.clip(why[0], 300)}" if why else "")
     columns = s.host.schema["query_change"]["columns"]
     s.host.load_all({"query_change": [{**was[q], **{k: v for k, v in x.items() if k in columns}} for q, x in results.items()],
@@ -449,7 +489,7 @@ def end(s: State, why: str = "", status: str = "ended") -> str:
         why += f". If no new timing can settle it, a person may: submit {SETTLE}" if d["result"] == "waits" else ""
     save_run(s, status, why or "measured")
     s = State(s.host)
-    return f"The run is over: {s.run['stop_reason']}.\n\n{summary(s)}" + (f"\n\n{GO_BACK}" if s.confirmed and s.of(s.confirmed)["result"] == "dropped" else "")
+    return f"The run is over: {s.run['stop_reason']}.\n\n{summary(s)}" + (f"\n\n{go_back(s)}" if s.confirmed and s.of(s.confirmed)["result"] == "dropped" else "")
 
 
 def ended(r: Row, status: str, why: str) -> Row:
@@ -462,8 +502,9 @@ def save_run(s: State, status: str, why: str) -> None:
 
 # ------------------------------------------------------------------ what a person and the agent are asked, and told
 
-GO_BACK = ("GO BACK. Take the table out of the model again (its diff is saved), and have a person publish that. Until then the "
-           "served model still has the table.")
+def go_back(s: State) -> str:
+    return (f"GO BACK. Take these lines out of the model in {s.host.settings['repo']} again, by hand, and have a person publish that as a new "
+            f"version. Until then the served model still has the table.\n\n{s.confirmed['diff']}")
 
 
 SETTLE = '{"reject": "what they said", "picked_by": "who"}, or the same with "keep"'
@@ -480,12 +521,14 @@ def bytes_said(n: float | None) -> str:
 def option_said(s: State, c: Row) -> list[str]:
     out = [f"{c['candidate_n']}. Store {c['title']}", f"   size {bytes_said(c['stored_bytes'])}; one build reads {bytes_said(c['build_bytes'])}; "
            f"built {c['refreshes_per_day'] or 0:g} time(s) a day"]
-    served = [r for r in s.changes(c).values() if r["predicted_ms"] is not None]
+    before, served = s.before(c), [r for r in s.changes(c).values() if r["predicted_ms"] is not None or r["move"] == "faster"]
     if not any(map(helps, served)):
         out.append(f"   Not predicted to help: no query gets faster by over {speed_rules.LATENCY_BAND:.0%} and {speed_rules.MIN_DELTA_MS:g} ms")
-    for r in sorted(served, key=lambda r: r["predicted_ms"] - r["base_ms"]):
+    for r in sorted(served, key=lambda r: (r["predicted_ms"] or 0) - (r["base_ms"] or 0)):
         q = s.queries[r["query_id"]]
-        out.append(f"   {r['query_id']}: {ms_said(r['base_ms'])} now, {ms_said(r['predicted_ms'])} predicted"
+        out.append(f"   {r['query_id']}: " + ("timed out" if timed_out(before.get(r["query_id"], [])) else ms_said(r["base_ms"]))
+                   + (" before" if r["move"] != "not_measured" else " now")
+                   + (f", {ms_said(r['predicted_ms'])} predicted" if r["predicted_ms"] is not None else "")
                    + (f", measured {ms_said(r['candidate_ms'])} ({r['move']})" if r["candidate_ms"] is not None else "")
                    + (f", {q['runs_per_day']:g} runs a day" if q["runs_per_day"] else "") + f"  {loop.clip(q['query_text'], 110)}")
     return out
@@ -507,16 +550,16 @@ def ask_draft(s: State) -> str:
 
 
 def ask_publish(s: State) -> str:
-    return (f"PUBLISH. The draft of table {s.picked['candidate_n']} is saved: store {s.picked['title']}. A person publishes it, which builds it. "
-            f"That is not yours to do. {s.place.said} still serves the model without it. When it is published and built, run `next` again: it "
-            f"times the same queries.\nIf the person changed their mind, submit {json.dumps({'reject': 'what they said', 'picked_by': 'who'})}")
+    return (f"PUBLISH. The draft of table {s.picked['candidate_n']} is saved: store {s.picked['title']}. A person commits it, publishes it as a new "
+            f"version and has its tables built. That is not yours to do. Now {not_built(s)}. When it is built, run `next` again: it times the "
+            f"same queries on both versions.\nIf the person changed their mind, submit {json.dumps({'reject': 'what they said', 'picked_by': 'who'})}")
 
 
 def summary(s: State) -> str:
     r = s.run
     if not r:
         return "No speed run yet. `next --kind improve_latency` starts one."
-    out, times = [f"Run {r['run_id']} ({r['kind']}), {r['status']}" + (f": {r['stop_reason']}" if r["stop_reason"] else "")], s.times(r["run_id"])
+    out, times = [f"Run {r['run_id']} ({r['kind']}), {r['status']}" + (f": {r['stop_reason']}" if r["stop_reason"] else "")], s.times(r["run_id"], r["base_model_version"])
     for q, x in sorted(times.items(), key=lambda t: -(middle(t[1], "ms") or 0)):
         out.append(f"  {q}  {ms_said(middle(x, 'ms'))}, read {bytes_said(middle(x, 'bytes'))}, answered from "
                    f"{'a stored table' if any(t['served_from'] == 'stored_table' for t in x) else 'the database'}"
@@ -546,28 +589,73 @@ def take_pick(s: State, given: Row) -> str:
     return ask_draft(State(s.host))
 
 
+def would_build(at: Row, name: str, repo: pathlib.Path) -> Rows:
+    """The tables a publish of this folder would build, from a dry run on the draft's own server. Builds nothing."""
+    try:
+        tables, errors, _ = simulate.dry_run_tables(at["publisher"], at["environment"], name, repo)
+    except (OSError, ValueError) as e:
+        raise Stop(f"the server at {at['publisher']} could not check the draft: {e}") from e
+    return tables + [{"source": "(package)", "kind": "refused", "verdict": "refused", "verdict_message": x} for x in errors]
+
+
+def is_pick(t: Row, spec: Row) -> bool:
+    """Whether a table the server would build is the one that was picked: its source, kind, grain and measures."""
+    return ((t["kind"], t["source"]) == (spec["kind"], spec["source"]) and set(t.get("grain") or []) == set(spec.get("grain") or [])
+            and set(spec.get("measures") or []) <= set(t.get("measures") or []) and (t["kind"] != "answer" or t["name"] == spec["name"]))
+
+
+def check_draft(s: State) -> str:
+    """Stop unless the draft compiles and the server would build the picked table. Returns what could not be checked, or "".
+    A server with no managed database refuses a whole package that keeps an extract in one, whatever the draft says. The
+    draft is then checked on a copy without its #(extract) notes. The model's folder is not touched."""
+    c, at, said = s.picked, s.host.settings, ""
+    if not simulate.local_server(at["publisher"]):      # a dry run names a folder, which another machine cannot read
+        tables, problems = None, s.host.problems()
+    else:
+        name = f"{at['package']}-draft"
+        tables, problems = would_build(at, name, s.host.repo), []
+        codes = {x for t in tables for x in t.get("load_codes") or []}
+        if codes and codes <= set(simulate.DESTINATION_CODES):
+            said = "its extracts were not checked, because the draft's server has no managed database to keep them in"
+            with tempfile.TemporaryDirectory(prefix="loop-draft-") as tmp:
+                copy = pathlib.Path(tmp) / s.host.repo.name
+                shutil.copytree(s.host.repo, copy, ignore=shutil.ignore_patterns(".git"))
+                for f in copy.rglob("*.malloy"):
+                    f.write_text(re.sub(r"(?m)^(\s*)#\(extract\)", r"\1// (extract)", f.read_text()))
+                tables = would_build(at, name, copy)
+    if problems:
+        raise Stop("the draft does not compile, so it was not taken:\n  " + "\n  ".join(problems[:10]))
+    if tables is None:
+        return "the draft's server is not on this machine, so whether it would build the table was not checked"
+    errors = [f"{t['source']}: {t['verdict_message']}" for t in tables if t.get("verdict") in ("refused", "load_fails")
+              and t["source"] in ("(package)", c["table_source"])]
+    if not errors and not any(is_pick(t, json.loads(c["table_spec"])) for t in tables):
+        errors = [f"a person picked {c['title']}, and its build plan holds "
+                  + ("; ".join(table_said(t) for t in tables if t["source"] == c["table_source"]) or f"no table on {c['table_source']}")]
+    if errors:
+        raise Stop("the server would not build this table:\n  " + "\n  ".join(errors) + (f"\n({said})" if said else ""))
+    return said
+
+
 def take_draft(s: State, what: str) -> str:
     """The table as the agent wrote it: it compiles, changes no access gate, and the server would build it."""
     c, at = s.picked, s.host.settings
-    changed = [x for x in s.host.changed([]) if x[0].endswith((".malloy", "publisher.json"))]
-    diff = loop.diff_of(changed)
-    if not any(x.startswith("+") and ("#(materialize" in x or "#(rollup" in x) for x in diff.splitlines()):
-        raise Stop(f"no #(materialize) or #(rollup) was added in {at['repo']}. Write the table, save it, then submit")
-    problems = s.host.problems()
-    if problems:
-        raise Stop("the draft does not compile, so it was not taken:\n  " + "\n  ".join(problems[:10]))
-    gate = access_gates.refusal(access_gates.last_commit(s.host.repo), access_gates.model_files(s.host.repo))
-    if gate:
-        raise Stop(gate)
-    if simulate.local_server(at["publisher"]):     # a dry run of the publish: it says what would be built, and builds nothing
-        tables, errors, _ = simulate.dry_run_tables(at["publisher"], at["environment"], f"{at['package']}-draft", s.host.repo)
-        errors += [f"{t.get('source')}: {t.get('verdict_message')}" for t in tables if t.get("verdict") in ("refused", "load_fails")
-                   and t.get("source") in [None, *listed(c["table_source"])]]
-        if errors or not tables:
-            raise Stop("the server would not build this table:\n  " + "\n  ".join(errors or ["its build plan holds no table"]))
+    try:
+        changed = [x for x in s.host.changed([]) if x[0].endswith((".malloy", "publisher.json"))]
+        diff = loop.diff_of(changed)
+        if not any(x.startswith("+") and ("#(materialize" in x or "#(rollup" in x) for x in diff.splitlines()):
+            raise Stop(f"no #(materialize) or #(rollup) was added in {at['repo']} since the last commit. Write the table, save it, "
+                       f"then submit. Do not commit it first")
+        gate = access_gates.refusal(access_gates.last_commit(s.host.repo), access_gates.model_files(s.host.repo))
+        if gate:
+            raise Stop(gate)
+        unchecked = check_draft(s)
+    except Stop as e:
+        save_run(s, "waiting_for_person", f"the draft of table {c['candidate_n']} was not taken: {e}")
+        raise
     s.host.load("candidate", [{**c, "diff": diff}])
-    save_run(s, "waiting_for_person", f"a person publishes the draft of table {c['candidate_n']}: {what}")
-    return ask_publish(State(s.host))
+    save_run(s, "waiting_for_person", f"a person publishes the draft of table {c['candidate_n']}: {what}" + (f" ({unchecked})" if unchecked else ""))
+    return ask_publish(State(s.host)) + (f"\nTell them: {unchecked}." if unchecked else "")
 
 
 def settle(s: State, result: str, why: str, who: str) -> str:
@@ -585,7 +673,7 @@ def settle(s: State, result: str, why: str, who: str) -> str:
 # ------------------------------------------------------------------ the three commands
 
 DO = {"time": time_queries, "propose": propose, "confirm": confirm, "end": end}
-ASK = {"pick": ask_pick, "draft": ask_draft, "publish": ask_publish, "go_back": lambda s: GO_BACK}
+ASK = {"pick": ask_pick, "draft": ask_draft, "publish": ask_publish, "go_back": go_back}
 TAKES = {"pick": ("pick",), "draft": ("draft", "reject"), "publish": ("draft", "reject"), "pin": ("keep", "reject")}
 
 
@@ -594,8 +682,19 @@ def cmd_next(host: Any, kind: str | None) -> str:
     name = step(s)
     if name in ASK:
         return ASK[name](s)
-    said = pin(s, kind or "improve_latency") if name == "pin" else DO[name](s)
-    return said if State(host).run["status"] != "running" else said + "\nRun `next` again."
+    if name == "pin":
+        return pin(s, kind or "improve_latency") + "\nRun `next` again."
+    try:
+        said = DO[name](s)
+    except Stop as e:       # the run goes on when the cause is gone. Until then its row says what stopped it
+        host.load("run", [{**s.run, "stop_reason": str(e)}])
+        raise
+    r = State(host).run
+    if r["status"] != "running":
+        return said
+    if r["stop_reason"]:
+        host.load("run", [{**r, "stop_reason": None}])
+    return said + "\nRun `next` again."
 
 
 def cmd_submit(host: Any, file: pathlib.Path) -> str:

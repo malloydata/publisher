@@ -21,7 +21,9 @@ import os
 import re
 import statistics
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from typing import TYPE_CHECKING, Any, Callable
 
 from boxes import measure_rules
@@ -44,6 +46,35 @@ from boxes.speed_rules import ROWS_SHA_DIGITS  # noqa: E402
 
 
 # ------------------------------------------------------------------ one query sent, and its SQL
+
+class SignedIn(publisher_client.Package):
+    """A package on a server that wants an Authorization header. `sign_in` names the environment variable that holds it,
+    "" for none. Its value is never printed, sent in the clear to another machine, or passed on when the server redirects."""
+
+    def __init__(self, base: str, environment: str, package: str, sign_in: str = ""):
+        super().__init__(base, environment, package)
+        self.sign_in = sign_in
+
+    def send(self, url: str, body: Any = None, timeout: int = 60) -> str:
+        if not self.sign_in:
+            return publisher_client.send(url, body, timeout)
+        at = urllib.parse.urlsplit(url)
+        if not os.environ.get(self.sign_in):
+            raise publisher_client.CannotAsk(f"{self.sign_in} is not set. It holds the Authorization header for {at.hostname}")
+        if at.scheme != "https" and at.hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise publisher_client.CannotAsk(f"{self.sign_in} is not sent to {at.hostname} over plain http. Fix: name the server with https://")
+        req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
+                                     headers={} if body is None else {"Content-Type": "application/json"})
+        req.add_unredirected_header("Authorization", os.environ[self.sign_in])
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read().decode()
+        except urllib.error.HTTPError as e:
+            said = e.read().decode(errors="replace")
+            raise publisher_client.CannotAsk(f"HTTP {e.code} from {url}: {said[:400]}", publisher_client.payload_of(said), e.code) from e
+        except OSError as e:
+            raise publisher_client.CannotAsk(f"{url} did not answer: {getattr(e, 'reason', None) or e}") from e
+
 
 def token_sign_in() -> str:
     """The variable that holds the sign-in header, for a command that is given EVAL_PUBLISHER_TOKEN: "" without one."""
@@ -70,7 +101,7 @@ def timed_query(base: str, environment: str, package: str, model: str, malloy: s
                            **dict.fromkeys(("executionTimeMs", "servedFrom", "queryCostBytes", "path", "queryCorrelationId"))}
     t0 = time.perf_counter()
     try:
-        got = publisher_client.Package(base, environment, package, sign_in).post(
+        got = SignedIn(base, environment, package, sign_in).post(
             f"/models/{urllib.parse.quote(model, safe='')}/query", _body(malloy, givens, version), timeout)
     except publisher_client.CannotAsk as e:
         # A refusal reads `HTTP 403: ...`: the address is the same on every query.
@@ -102,7 +133,7 @@ def compiled_sql(base: str, environment: str, package: str, model: str, malloy: 
     """The SQL Publisher compiles a query to, and None or why not. Never raises. The query route returns no SQL. The
     compile route uses the same connections and the same built tables, so it gives the SQL a live answer ran."""
     try:
-        got = publisher_client.Package(base, environment, package, sign_in).post(
+        got = SignedIn(base, environment, package, sign_in).post(
             f"/models/{urllib.parse.quote(model, safe='')}/compile" + (f"?versionId={urllib.parse.quote(version)}" if version else ""),
             {"source": malloy, "scope": "append", "includeSql": True, **({"givens": givens} if givens else {})}, timeout)
     except publisher_client.CannotAsk as e:
@@ -143,7 +174,7 @@ def rows_sha(rows: list[Any]) -> str:
 def served_by(path: Any) -> dict[str, Any]:
     """What answered a query, from its path report: `kind` (`live` when no
     table did; `rollup`, `materialized`, `view`, `query`, `extract`
-    otherwise), and for a table its `tableId`, `origin`, `tier` and (a rollup) `grain`, the
+    otherwise), and for a table its `tableId`, `sourceName`, `origin`, `tier` and (a rollup) `grain`, the
     table's `mode` (`simulated` when the server simulates materialization)
     and `measuredOn`: `table` when the table answered, `live` when the rows,
     time and bytes came from the warehouse instead (a simulated table, which
@@ -154,8 +185,12 @@ def served_by(path: Any) -> dict[str, Any]:
     sb = (path or {}).get("servedBy") if isinstance(path, dict) else None
     if not isinstance(sb, dict):
         return {"kind": None}
-    out = {k: sb.get(k) for k in ("kind", "tableId", "origin", "tier", "mode", "measuredOn", "grain")
-           if sb.get(k) is not None}
+    # The report says a table's source and grain beside the tables it considered, not in `servedBy`.
+    used = next((c for c in path.get("considered") or [] if isinstance(c, dict) and c.get("outcome") == "used"
+                 and c.get("tableId") == sb.get("tableId")), {}) if sb.get("tableId") else {}
+    out = {k: v for k, v in {**{k: used.get(k) for k in ("sourceName", "grain")},
+                             **{k: sb[k] for k in ("kind", "tableId", "origin", "tier", "mode", "measuredOn", "grain") if k in sb}}.items()
+           if v is not None}
     read = [{k: e.get(k) for k in ("target", "generation", "dataAsOf") if e.get(k) is not None}
             for e in sb.get("extracts") or [] if isinstance(e, dict)]
     if read:
@@ -563,8 +598,9 @@ def result_cache(first: dict[str, Any], timed: list[dict[str, Any]],
     """
     fb = first.get("queryCostBytes")
     tb = [c.get("queryCostBytes") for c in timed]
-    if not all(b == 0 for b in tb) or (row.get("served_by") or {}).get("kind") != "live":
-        return {}
+    by = row.get("served_by") or {}
+    if not all(b == 0 for b in tb) or by.get("kind") != "live" and by.get("tier") != "database":
+        return {}       # a table in the source's own warehouse is cached like any other. A lake's copy is not
     if isinstance(fb, (int, float)) and fb > 0:
         ft = first.get("executionTimeMs")
         ft = ft if isinstance(ft, (int, float)) else first.get("roundTripMs")

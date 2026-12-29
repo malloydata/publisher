@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -16,40 +17,52 @@ import loop_speed
 import publisher_client
 import simulate
 
-LIVE = ("http://there", "live", "sales", "1.2.0")
+LIVE = ("http://there", "live", "sales")
+PICK = {"kind": "rollup", "source": "s", "grain": ["g"], "measures": ["n"]}
+T = {"tableId": "new", "kind": "rollup", "source": "s", "grain": ["g"]}
 
 
-def times(*ms: float, h: str | None = "h", table: bool = False, error: str | None = None) -> list[dict[str, Any]]:
-    return [{"ms": m, "bytes": 10, "rows_hash": h, "served_from": "stored_table" if table else "database", "error": error} for m in ms]
+def times(*ms: float, h: str | None = "h", table: dict | None = None, error: str | None = None) -> list[dict[str, Any]]:
+    by = json.dumps(table) if table else None
+    if error:
+        return [{"ms": None, "bytes": None, "rows_hash": None, "served_from": None, "answered_by": by, "error": error}]
+    return [{"ms": m, "bytes": 10, "rows_hash": h, "served_from": "stored_table" if table else "database", "answered_by": by, "error": None} for m in ms]
+
+
+SLOW, FAST = times(900, 910, 920), times(90, 95, 99, table=T)
 
 
 class Decide(unittest.TestCase):
     def decide(self, **pairs):
-        got = {q: loop_speed.query_result(b, a) for q, (b, a) in pairs.items()}
+        mine = loop_speed.answers_from(PICK, [r for b, _ in pairs.values() for r in b])
+        got = {q: loop_speed.query_result(b, a, mine) for q, (b, a) in pairs.items()}
         return loop_speed.decide(got)["result"], {q: r["move"] for q, r in got.items()}
 
     def test_a_faster_query_with_the_same_rows_is_kept(self):
-        self.assertEqual(self.decide(a=(times(900, 910, 920), times(90, 95, 99, table=True)), b=(times(500, 505, 510), times(500, 505, 510))),
-                         ("kept", {"a": "faster", "b": "same"}))
+        self.assertEqual(self.decide(a=(SLOW, FAST), b=(times(500, 505, 510), times(500, 505, 510))), ("kept", {"a": "faster", "b": "same"}))
 
     def test_a_difference_inside_the_spread_of_the_times_is_noisy_and_no_keep(self):
-        self.assertEqual(self.decide(a=(times(600, 1000, 1500), times(500, 700, 900, table=True))), ("dropped", {"a": "noisy"}))
+        self.assertEqual(self.decide(a=(times(600, 1000, 1500), times(500, 700, 900, table=T))), ("dropped", {"a": "noisy"}))
 
-    def test_slower_is_never_a_keep(self):
-        fast = (times(900, 910, 920), times(90, 95, 99, table=True))
-        self.assertEqual(self.decide(a=fast, b=(times(100, 101, 102), times(400, 401, 402, table=True)))[0], "dropped")
-        self.assertEqual(self.decide(a=fast, b=(times(100, 101, 102), times(400, 401, 402)))[0], "waits")
+    def test_slower_or_different_rows_are_never_a_keep(self):
+        self.assertEqual(self.decide(a=(SLOW, FAST), b=(times(100, 101, 102), times(400, 401, 402)))[0], "dropped")
+        self.assertEqual(self.decide(a=(SLOW, times(90, 95, 99, h="other", table=T)))[0], "dropped")
+        self.assertEqual(self.decide(a=(SLOW, times(90, 95, 99, h=None, table=T)))[0], "waits")
 
-    def test_different_rows_are_never_a_keep(self):
-        other = (times(900, 910, 920), times(90, 95, 99, h="other", table=True))
-        self.assertEqual(self.decide(a=other)[0], "dropped")
-        # no table answered b, so its rows changed with the data: the table is not to blame, and not proven
-        self.assertEqual(self.decide(a=other, b=(times(5, 5, 5), times(5, 5, 5, h="other")))[0], "waits")
-        self.assertEqual(self.decide(a=(times(900, 910, 920), times(90, 95, 99, h=None, table=True)))[0], "waits")
+    def test_only_the_picked_table_gets_the_credit(self):
+        older = {**T, "tableId": "old"}
+        self.assertEqual(self.decide(a=(times(900, 910, 920, table=older), times(90, 95, 99, table=older)))[0], "waits")
+        self.assertEqual(self.decide(a=(SLOW, times(90, 95, 99, table={**T, "grain": ["other"]})))[0], "waits")
 
-    def test_a_table_that_answered_nothing_waits_and_a_query_it_broke_drops_it(self):
-        self.assertEqual(self.decide(a=(times(900, 910, 920), times(100, 101, 102)))[0], "waits")
-        self.assertEqual(self.decide(a=(times(900, 910, 920), [{**times(0)[0], "ms": None, "error": "HTTP 400"}]))[0], "dropped")
+    def test_a_failure_drops_the_table_only_when_the_table_answers_that_query(self):
+        self.assertEqual(self.decide(a=(SLOW, FAST), b=(SLOW, times(error="HTTP 500: x")))[0], "waits")
+        self.assertEqual(self.decide(a=(SLOW, FAST), b=(SLOW, times(95, table=T) + times(error="HTTP 500: x")))[0], "dropped")
+
+    def test_a_query_that_timed_out_before_and_answers_now_is_a_gain(self):
+        self.assertEqual(self.decide(a=(times(error="timed out: HTTP 504"), FAST)), ("kept", {"a": "faster"}))
+
+    def test_a_time_out_is_told_from_the_warehouse_cache(self):
+        self.assertEqual(self.decide(a=(SLOW, times(error=loop_speed.CACHED, table=T)))[0], "waits")
 
 
 class Host:
@@ -58,8 +71,8 @@ class Host:
     def __init__(self, folder: pathlib.Path):
         self.folder, self.repo, self.schema, self.tables = folder, folder, loop.schema(), {}
         self.settings = {"target": "sales", "publisher": "http://here", "environment": "draft", "package": "sales", "model_path": "m.malloy",
-                         "repo": str(folder), "speed": {"publisher": LIVE[0], "environment": LIVE[1], "version": LIVE[3], "queries": "q.jsonl"}}
-        (folder / "q.jsonl").write_text('{"query": "run: s -> a", "count": 9}\n"run: s -> b"\n')
+                         "repo": str(folder), "speed": {"publisher": LIVE[0], "environment": LIVE[1], "queries": "q.jsonl"}}
+        (folder / "q.jsonl").write_text('{"query": "run: s -> a", "count": 9}\n{"query": "run: s -> b"}\n')
 
     def rows(self, table, **where):
         return [dict(r) for r in self.tables.get(table, {}).values() if all(r.get(k) == v for k, v in where.items())]
@@ -79,34 +92,35 @@ class Steps(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.host, self.asked, self.model, self.table, self.options = Host(pathlib.Path(tmp.name)), [], "m1", False, []
+        self.host, self.asked, self.sent = Host(pathlib.Path(tmp.name)), set(), []
+        self.model, self.built, self.options, self.answer = "m1", True, [], {}
         test = self
 
         def get(package, path="", timeout=60):
             if not test.model:
                 raise publisher_client.CannotAsk("did not answer")
-            test.asked.append((package.base, package.environment, package.package, path.partition("versionId=")[2]))
-            return {"sourceContentSha": test.model}
+            test.asked.add((package.base, package.environment, package.package))
+            return {"sourceContentSha": test.model, "versionId": "v-" + test.model, "manifestBindingStatus": "bound" if test.built else "unbound"}
 
         def timed(base, environment, package, model, malloy, timeout=0, givens=None, version=None, sign_in=""):
-            test.asked.append((base, environment, package, version))
-            by = {"kind": "rollup", "tableId": "t"} if test.table else {"kind": "live"}
-            return {"rows": [{"n": 1}], "error": None, "executionTimeMs": 50 if test.table else 900, "servedFrom": "storage" if test.table else None,
-                    "queryCostBytes": 5, "path": {"query": {"sourceName": "s"}, "servedBy": by}, "queryCorrelationId": None, "roundTripMs": 901, "rowsCapped": None}
+            test.asked.add((base, environment, package))
+            test.sent.append((malloy.split(" +")[0], version))
+            table = version == "v-m2"
+            used = {"kind": "rollup", "tableId": "new", "sourceName": "s", "grain": ["g"], "outcome": "used"}
+            got = {"rows": [{"n": 1}], "error": None, "executionTimeMs": 50 if table else 900, "servedFrom": "database" if table else None,
+                   "queryCostBytes": 5, "queryCorrelationId": None, "roundTripMs": 901, "rowsCapped": None,
+                   "path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "rollup", "tableId": "new"} if table else {"kind": "live"},
+                            "considered": [used] if table else []}}
+            said = test.answer.get(version) or test.answer.get(malloy.split(" +")[0]) or {}
+            return {**got, **(said.pop(0) if isinstance(said, list) else said)}
 
-        def simulated(argv):
-            at = pathlib.Path(argv[argv.index("--set") + 1])
-            said = (at / "eval.toml").read_text()
-            test.asked.append(tuple(next(json.loads(x.split(" = ")[1]) for x in said.splitlines() if x.startswith(k + " ="))
-                                    for k in ("publisher", "environment", "package")) + (argv[argv.index("--target-version") + 1],))
-            qids = [json.loads(x)["qid"] for x in (at / "work/runs/timed/results.jsonl").read_text().splitlines()]
-            out = at / "work/simulations/tables/options.json"
-            out.parent.mkdir(parents=True)
-            out.write_text(json.dumps({"options": test.options, "predictions": [
-                {"option": o["option"], "qid": q, "covered": True, "cannot_tell": None, "before_ms": 900, "predicted_ms": 60, "bytes": 1, "why_not": None}
-                for o in test.options for q in qids]}))
+        def predict(rows, repo, target, publisher, environment, package, version, sign_in):
+            test.asked.add((publisher, environment, package))
+            return {"options": test.options, "result_skips": [], "predictions": [
+                {"option": o["option"], "qid": r["qid"], "covered": True, "cannot_tell": None, "predicted_ms": 60, "bytes": 1, "why_not": None}
+                for o in test.options for r in rows]}
 
-        for target, name, stub in ((publisher_client.Package, "get", get), (simulate, "main", simulated),
+        for target, name, stub in ((publisher_client.Package, "get", get), (simulate, "predict", predict), (loop_speed, "RETRY_S", 0),
                                    (publisher_client.Package, "server", lambda p: {"version": "1"})):
             patch = mock.patch.object(target, name, stub)
             patch.start()
@@ -128,7 +142,7 @@ class Steps(unittest.TestCase):
 
     def offer(self) -> None:
         self.options = [{"option": "o1", "feasible": True, "changes_shape": False, "saved_ms_per_day": 5, "stored_bytes": 1, "build_bytes": 1,
-                         "refreshes_per_day": 1, "tables": [{"kind": "rollup", "source": "s", "grain": ["g"], "measures": ["n"]}]}]
+                         "refreshes_per_day": 1, "tables": [PICK]}]
 
     def picked(self) -> None:
         self.offer()
@@ -142,12 +156,25 @@ class Steps(unittest.TestCase):
     def test_a_table_goes_from_its_prediction_to_a_keep_and_every_step_asks_the_one_place(self):
         self.picked()
         self.assertIn("PUBLISH", self.next())           # still the old model: nothing is timed
-        self.model, self.table = "m2", True
+        self.model, self.built = "m2", False
+        self.assertIn("none of its tables is built yet", self.next())
+        self.built = True
         self.assertIn("keep the table", self.next(3))   # the host has no draft methods, so a step that asked for one fails
-        self.assertEqual(set(self.asked), {LIVE})
+        self.assertEqual(self.asked, {LIVE})
+        turns = [v for q, v in self.sent[self.sent.index(("run: s -> a", "v-m2")) - 2:] if q == "run: s -> a"][:12]
+        self.assertEqual(turns, ["v-m1", "v-m1", "v-m2", "v-m2"] * 3)       # the two versions take turns, warm-ups too
         self.assertEqual((self.host.rows("decision")[0]["result"], self.run_row()["status"]), ("kept", "ended"))
         self.assertEqual({r["status"] for r in self.host.rows("run")}, {"ended"})
         self.assertEqual({(r["predicted_ms"], r["candidate_ms"], r["move"]) for r in self.host.rows("query_change")}, {(60, 50, "faster")})
+
+    def test_a_sign_in_header_is_never_sent_in_the_clear_or_on_a_redirect(self):
+        with mock.patch.dict(os.environ, {"A_HEADER": "Bearer hush"}), mock.patch.object(loop_speed.measure_replay.urllib.request, "urlopen") as sent:
+            with self.assertRaises(publisher_client.CannotAsk) as e:
+                loop_speed.measure_replay.SignedIn("http://far.example.com", "e", "p", "A_HEADER").send("http://far.example.com/x")
+            self.assertNotIn("hush", str(e.exception))
+            sent.assert_not_called()
+            loop_speed.measure_replay.SignedIn("https://far.example.com", "e", "p", "A_HEADER").send("https://far.example.com/x")
+        self.assertNotIn("Authorization", sent.call_args.args[0].headers)
 
     def test_a_sign_in_header_goes_only_to_the_server_it_was_named_for(self):
         here = {**self.host.settings, "sign_in": "HERE"}
@@ -167,6 +194,50 @@ class Steps(unittest.TestCase):
         self.assertEqual(sorted(set(listed[0])), sorted(set(listed[1])))
         self.assertEqual(len(listed[0]), 3)
 
+    def test_a_version_that_no_longer_answers_is_not_read_as_a_table_that_does_not_help(self):
+        self.picked()
+        self.model, self.answer = "m2", {"v-m1": {"error": "HTTP 400: x", "httpStatus": 400}}
+        self.assertIn("nothing to compare", self.next(2))
+        self.assertEqual((self.run_row()["status"], self.host.rows("decision")[0]["result"]), ("waiting_for_person", "waits"))
+
+    def test_one_named_version_cannot_be_improved(self):
+        self.host.settings["speed"]["version"] = "1.2.0"
+        with self.assertRaisesRegex(loop.Stop, "take `version` out"):
+            self.next()
+        self.assertEqual(self.run_row()["status"], "failed")
+
+    def test_a_504_is_the_query_s_own_and_one_500_is_sent_again(self):
+        self.answer = {"run: s -> a": {"error": "HTTP 504: x", "httpStatus": 504}, "run: s -> b": [{"error": "HTTP 500: x", "httpStatus": 500}]}
+        self.answer["run: s -> b"] += [{}] * 9
+        self.assertIn("Timed 2 queries", self.next(2))
+        self.assertEqual(sorted({r["error"] for r in self.host.rows("query_time")}, key=str), [None, "timed out: HTTP 504: x"])
+
+    def test_the_draft_has_to_be_the_picked_table(self):
+        def plan(**other):
+            table = {**PICK, "verdict": "serves", **other}
+            return mock.patch.object(simulate, "dry_run_tables", lambda *a: ([table], [], []))
+        self.picked()
+        self.host.settings["publisher"] = "http://localhost:1"
+        s = loop_speed.State(self.host)
+        with plan():
+            self.assertEqual(loop_speed.check_draft(s), "")
+        for wrong in ({"source": "t"}, {"kind": "materialized"}, {"grain": ["g", "h"]}, {"measures": []}):
+            with plan(**wrong), self.assertRaisesRegex(loop.Stop, "a person picked"):
+                loop_speed.check_draft(s)
+
+    def test_a_draft_is_checked_without_the_extracts_its_server_has_no_place_for(self):
+        def dry_run(base, environment, name, folder):
+            if "\n#(extract)" in (folder / "m.malloy").read_text():
+                return [{"source": "(package)", "kind": "refused", "verdict": "load_fails", "verdict_message": "no", "load_codes": ["extract-into-invalid"]}], [], []
+            return [{**PICK, "verdict": "serves"}], [], []
+        self.picked()
+        self.host.settings["publisher"] = "http://localhost:1"
+        model = self.host.repo / "m.malloy"
+        model.write_text('// a\n#(extract) into="lake.t"\nsource: x is y')
+        with mock.patch.object(simulate, "dry_run_tables", dry_run):
+            self.assertIn("extracts were not checked", loop_speed.check_draft(loop_speed.State(self.host)))
+        self.assertIn("\n#(extract)", model.read_text())
+
     def test_nothing_helps_ends_the_run_and_says_so(self):
         self.assertIn("nothing to do", self.next(3))
         self.assertEqual((self.run_row()["status"], self.host.rows("candidate")), ("ended", []))
@@ -179,8 +250,13 @@ class Steps(unittest.TestCase):
         self.model = "m1"
         self.next()
         self.model = None                               # it went away between the start and the first query
-        self.assertIn("nothing could be timed", self.next())
-        self.assertEqual(self.run_row()["status"], "failed")
+        with self.assertRaisesRegex(loop.Stop, "did not answer"):
+            self.next()
+        self.assertEqual(self.run_row()["status"], "running")
+        self.assertIn("did not answer", self.run_row()["stop_reason"])
+        self.model = "m1"                               # it is back, and the run goes on
+        self.assertIn("Timed 2 queries", self.next())
+        self.assertIsNone(self.run_row()["stop_reason"])
 
     def test_a_step_cut_short_goes_on_from_its_saved_rows(self):
         self.offer()
@@ -204,7 +280,7 @@ class Steps(unittest.TestCase):
 
     def test_only_a_person_settles_and_never_for_a_slower_table(self):
         self.picked()
-        self.model = "m2"
+        self.model, self.answer = "m2", {"v-m2": {"path": {"servedBy": {"kind": "live"}}}}
         self.assertIn("not decided", self.next(3))      # published, and no table answers
         with self.assertRaisesRegex(loop.Stop, "picked_by"):
             self.submit(keep="fine")
@@ -213,7 +289,7 @@ class Steps(unittest.TestCase):
         with self.assertRaisesRegex(loop.Stop, "cannot be kept"):
             self.submit(keep="fine", picked_by="the owner")
         self.submit(reject="not worth it", picked_by="the owner")
-        self.assertIn("GO BACK", self.next())           # it is still in the served model
+        self.assertIn("+#(rollup)", self.next())        # it is still in the served model, so its lines are shown
         self.model = "m3"
         self.assertIn("started", self.next())
 
