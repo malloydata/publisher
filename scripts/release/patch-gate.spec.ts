@@ -300,7 +300,10 @@ describe("patch gate", () => {
       ] as const) {
         expect([why, gate(entries).pass]).toEqual([why, false]);
       }
-      // Nothing changed, so the entry is stale: it fails by itself.
+      // A malformed entry, or one that nothing changed for, fails by itself.
+      const malformed = gate([{ ...one, id: "codes:x" }], code(LIST, ONE));
+      expect([malformed.pass, malformed.failing]).toEqual([false, 0]);
+      expect(malformed.problems).toHaveLength(1);
       const stale = gate([one], code(LIST, ONE));
       expect(stale.pass).toBe(false);
       expect(stale.problems.join("\n")).toContain(one.id);
@@ -312,7 +315,53 @@ describe("patch gate", () => {
           headSha: "2",
           ...stale,
         }),
-      ).toContain("Result: FAIL");
+      ).toMatch(
+        /\nerror: ledger\.json \(issue 7\): its reword of ".* › found" matched no change\.\nResult: FAIL/,
+      );
+    });
+
+    it("never passes a log line a rollout check counts", () => {
+      const log = (text: string) =>
+        snapshot(tree({ [FILE]: `function f() { logger.error("${text}"); }` }));
+      const from = "Model compilation failed";
+      const to = "Model compilation failed: see the model";
+      const report = compare(
+        log(from),
+        log(to),
+        parseAllow(
+          JSON.stringify({
+            namedExceptions: [
+              {
+                issue: 7,
+                adds: "none",
+                rewords: [
+                  {
+                    id: "messages:log lines › service/admin/catalog.ts",
+                    from,
+                    to,
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+      expect(report.pass).toBe(false);
+      expect(surface(report, "messages").changed).toHaveLength(1);
+      expect(report.problems.join("\n")).toContain("log lines");
+    });
+
+    it("prints a rewording whole, and names it in the result", () => {
+      const long = `${ONE_NEW} WHERE name IN (${"'a', ".repeat(60)}'z')`;
+      const text = formatReport({
+        prev: "a",
+        head: "b",
+        prevSha: "1",
+        headSha: "2",
+        ...gate([list, { ...one, to: long }], code(LIST_NEW, long)),
+      });
+      expect(text).toContain(`now: ${long}\n`);
+      expect(text).toContain("beyond allowed additions and listed rewordings.");
     });
 
     it("fails a later edit of the same text", () => {
@@ -352,6 +401,20 @@ describe("patch gate", () => {
       expect(compare(before, file("The table was dropped."), allow).pass).toBe(
         false,
       );
+      // A second new text beside the listed one.
+      const alone = file("The table is gone.");
+      expect(compare(alone, file("The table was dropped."), allow).pass).toBe(
+        true,
+      );
+      const more = compare(
+        alone,
+        file("The table was dropped.", "Try later, please."),
+        allow,
+      );
+      expect(more.pass).toBe(false);
+      expect(surface(more, "messages").changed[0].after).toEqual([
+        "Try later, please.",
+      ]);
     });
   });
 
@@ -668,6 +731,44 @@ describe("patch gate over git", () => {
       "empty",
     ).trim();
     expect(() => runGate({ prev: empty, cwd: root })).toThrow("api-doc.yaml");
+  });
+
+  it("reads a ledger's rewordings, and fails on a malformed one beside a good one", () => {
+    write(tree(edit(`${SRC}errors.ts`, "will not come back", "stays gone")));
+    git("commit", "-q", "-am", "reword");
+    git("tag", "reworded");
+    git("reset", "-q", "--hard", "HEAD~1");
+    const good = {
+      id: "messages:errors.ts › GoneError › constructor",
+      from: "The package ${…} is gone and will not come back.",
+      to: "The package ${…} is gone and stays gone.",
+    };
+    const gate = (...entries: unknown[]) => {
+      const ledger = path.join(root, "rewords.json");
+      writeFileSync(
+        ledger,
+        JSON.stringify({
+          namedExceptions: entries.map((entry, i) => ({
+            issue: i + 1,
+            adds: ["reasons:ErrorReason: FENCED"],
+            rewords: [entry],
+          })),
+        }),
+      );
+      // Between these two only the text differs.
+      return runGate({
+        prev: "v1.0.0",
+        head: "reworded",
+        allowFiles: [ledger],
+        cwd: root,
+      });
+    };
+    expect(gate(good).pass).toBe(true);
+    const mixed = gate(good, { ...good, id: "errors.ts" });
+    expect(mixed.pass).toBe(false);
+    expect(mixed.failing).toBe(0);
+    expect(mixed.problems).toHaveLength(1);
+    expect(mixed.problems[0]).toContain("(issue 2)");
   });
 
   it("exits 1 on a failing gate, 0 with an allow file, 2 on bad input", () => {

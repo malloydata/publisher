@@ -1339,7 +1339,8 @@ runs of each workflow are read.
 ### Limits
 
 - **Patch gates.** The API spec is unchanged from the previous release. No error code, reason value,
-  message text or default changes ([consumer-contract.md](consumer-contract.md) maps them). The
+  message text or default changes ([consumer-contract.md](consumer-contract.md) maps them), unless,
+  for a message text, the ledger lists the exact rewording. The
   consumer's plan-diff against the patch is clean. A consumer may classify some failures by message
   text and forward only known reason values, so a change that looks harmless here can break it. A
   fix that fails a gate goes to the next minor. An automatic patch's scope is limited further, as

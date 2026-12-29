@@ -248,6 +248,7 @@ describe("validate", () => {
       [],
       [{ ...reword, id: "codes:x" }],
       [{ ...reword, id: "messages:service/*" }],
+      [{ ...reword, id: "messages:log lines › service/a.ts" }],
       [{ ...reword, to: "" }],
       [{ ...reword, why: "it is SQL" }],
     ]) {

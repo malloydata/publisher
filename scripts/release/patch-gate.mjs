@@ -915,14 +915,15 @@ export function compareSurface(name, before, after, rewords = []) {
       const to = diff?.come.indexOf(reword.to) ?? -1;
       if (from < 0 || to < 0) continue;
       reword.used = true;
+      diff.reworded = true;
       notices.unshift({
         id: `reworded: ${diff.key}  [${reword.origin}]`,
         before: diff.gone.splice(from, 1),
         after: diff.come.splice(to, 1),
       });
     }
-    for (const { key, gone, come } of diffs) {
-      if (gone.length === 0) {
+    for (const { key, gone, come, reworded } of diffs) {
+      if (gone.length === 0 && !(reworded && come.length > 0)) {
         // A new text breaks no matcher of the old ones, so it is a notice;
         // a new log line is not, since a rollout check counts log lines.
         for (const text of come) {
@@ -1013,10 +1014,11 @@ export function rewordsProblem(rewords) {
   const exact = (r) =>
     stable(Object.keys(r ?? {}).sort()) === stable(KEYS) &&
     KEYS.every((key) => typeof r[key] === "string" && r[key].trim() !== "") &&
-    /^messages:[^*]+$/.test(r.id);
+    // A rollout check counts the log lines, so none of them changes.
+    /^messages:(?!log lines ›)[^*]+$/.test(r.id);
   return Array.isArray(rewords) && rewords.length > 0 && rewords.every(exact)
     ? undefined
-    : 'must be a non-empty list of {id, from, to}: "messages:<item id>" with no "*", and the whole old and new text';
+    : 'must be a non-empty list of {id, from, to}: "messages:<item id>" with no "*", never one of "log lines", and the whole old and new text';
 }
 
 /**
@@ -1187,9 +1189,9 @@ export function formatReport(report, { limit = 15 } = {}) {
       `    + ${clip(i.id)}  [${i.allowedBy}]`,
     ]);
     list("removed", s.removed, (i) => [`    - ${clip(i.id)}`]);
-    const texts = (i) => [
-      ...i.before.map((t) => `        was: ${clip(t)}`),
-      ...i.after.map((t) => `        now: ${clip(t)}`),
+    const texts = (i, show = clip) => [
+      ...i.before.map((t) => `        was: ${show(t)}`),
+      ...i.after.map((t) => `        now: ${show(t)}`),
     ];
     list("changed", s.changed, (i) =>
       s.name === "messages"
@@ -1198,17 +1200,22 @@ export function formatReport(report, { limit = 15 } = {}) {
             `    ~ ${clip(i.id)}${i.paths?.length ? `  (${clip(i.paths.join(", "), 120)})` : ""}`,
           ],
     );
-    list("notices (do not fail)", s.notices, (i) => [
-      `    · ${clip(i.id)}`,
-      ...(i.before ? texts(i) : []),
-    ]);
+    // A reworded text is shown whole: what it allows is all of it.
+    list("notices (do not fail)", s.notices, (i) =>
+      i.before
+        ? [`    · ${i.id}`, ...texts(i, (t) => t)]
+        : [`    · ${clip(i.id)}`],
+    );
   }
   lines.push("");
   for (const warning of report.warnings) lines.push(`warning: ${warning}`);
   for (const problem of report.problems ?? []) lines.push(`error: ${problem}`);
   if (report.pass) {
+    const reworded = report.surfaces.some((s) =>
+      s.notices.some((i) => i.before),
+    );
     lines.push(
-      "Result: PASS — no surface the consumer contract lists changed, beyond allowed additions.",
+      `Result: PASS — no surface the consumer contract lists changed, beyond allowed additions${reworded ? " and listed rewordings" : ""}.`,
     );
   } else {
     const additions = report.surfaces.reduce(
