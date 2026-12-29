@@ -255,16 +255,16 @@ export const storage = [
       type: storeSecretsKey,
       secret: true,
       description:
-         "Key that reads connection and destination secrets a later release encrypts in the store (AES-256-GCM); this release stores them as plaintext.",
-      notes: "Reads the secrets a connection, storage destination or sync holds (passwords, tokens, keys, service-account JSON, every value the store keeps under a secret's name) where 0.32.0 encrypts them at rest in the store. This release writes every secret as plaintext, and leaves a value it finds encrypted as it is until its entry is changed. Setting the key before upgrading to the release that encrypts lets a rollback from that release read what it encrypted. AES-256-GCM, in a versioned envelope that names the key by an id derived from it, bound to the table, row and field it was written for. A value no configured key opens, or one moved to another row or field, fails only its connection or storage destination, with an error naming the field and this setting, never the value; the rest of its environment serves. Must be 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32` makes one), or startup fails; so does a key that is a repeated byte or short pattern. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
+         "Key that encrypts the secrets of connections, storage destinations and syncs in the store (AES-256-GCM). Unset, they are stored as plaintext.",
+      notes: "Secrets are encrypted on write: those a connection, storage destination or sync holds (passwords, tokens, keys, service-account JSON, every value the store keeps under a secret's name). Each start also encrypts what the store still holds as plaintext, and fails with `PUBLISHER_STORE_SECRETS_NOT_SEALED` if it cannot. Unset (the default), secrets are stored as plaintext, and each start warns `store_secrets_plaintext`. A rollback to 0.31.3 or later keeps the key when going back, since that release reads what this one encrypted with it. AES-256-GCM, in a versioned envelope that names the key by an id derived from it, bound to the table, row and field it was written for. A value no configured key opens, or one moved to another row or field, fails only its connection or storage destination, with an error naming the field and this setting, never the value; the rest of its environment serves. Must be 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32` makes one), or startup fails; so does a key that is a repeated byte or short pattern. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
    }),
    setting({
       key: "store.secretsKeyPrevious",
       type: storeSecretsKey,
       secret: true,
       description:
-         "A previous store secrets key, also read: secrets encrypted under it are read while store.secretsKey rotates.",
-      notes: "A second key that encrypted values are read with, for while `store.secretsKey` rotates. This release does not encrypt a value again under the new key, so keep the old one set until a release that encrypts has started once, and keep a copy of it for your backups. Set alone, with no `store.secretsKey`, it turns encryption off: the boot writes every value it opens back as plaintext. Same format as `store.secretsKey`. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
+         "A previous store secrets key, also read: a start encrypts what it opens again under store.secretsKey.",
+      notes: "A second key that encrypted values are read with, for while `store.secretsKey` rotates. The next start encrypts them again under the new key; unset this one after it, and keep a copy for your backups. Set alone, with no `store.secretsKey`, it turns encryption off: the boot writes every value it opens back as plaintext. Same format as `store.secretsKey`. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
    }),
    setting({
       key: "store.postgresUrl",

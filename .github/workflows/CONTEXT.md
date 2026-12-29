@@ -295,7 +295,8 @@ or `hammer/lib/**` (and on `workflow_dispatch`, with an optional release). Its `
 `hammer/upgrade/run.ts`, as the upgrade gate does, against the pull request's build; its `downgrade` job runs
 `hammer/store/downgrade.ts`: the pull request's build writes a store, the latest released server must
 start on it without re-initializing and serve the same, and the pull request's build then reopens it
-without applying a migration. Its `hammer` job runs the `store-migrations` hammer scenarios against the pull
+without applying a migration. Each release below the rollback floor must refuse the store. Both run on a
+`publisher.db` and a Postgres store, with a secrets key set. Its `hammer` job runs the `store-migrations` hammer scenarios against the pull
 request's build, with the store in `publisher.db` and again in Postgres: a server stopped, its store read and edited, moved to another mount path and started on other
 ports, refused and repaired. Together they are the release-to-release half of `docs/migrations.md`;
 the in-process half (every migration against every release's schema, three released stores upgraded by

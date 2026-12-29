@@ -12,7 +12,7 @@ import {
    migrate,
 } from "../migrations/runner";
 import { readCatalogShape } from "../catalog_shape";
-import { nameSecretFields, rebuildMissingSettings } from "../secrets";
+import { settleSecrets } from "../settle_secrets";
 import { clearStaleAfterOlderRelease } from "../store_mark";
 import type { CatalogDriver } from "../catalog_driver";
 import { shapeDifferences, tableShape } from "./schema_shape";
@@ -27,18 +27,19 @@ export {
 /**
  * Bring publisher.db to the schema this build declares: apply the
  * migrations it has not recorded (src/storage/migrations, docs/migrations.md),
- * then refuse it unless it holds that schema. Then give every connection and
- * destination row the expand step (migration 0028) did not split its settings
- * and secret, which are the only path they are read by, and names the secret
- * fields of one a release before this one wrote. Last, clear what a stay on
- * 0.30.x made stale (store_mark.ts).
+ * then refuse it unless it holds that schema. Then leave each connection and
+ * destination stored once, and every secret as the keys set ask for
+ * (settle_secrets.ts). Last, clear what a stay on 0.30.x made stale
+ * (store_mark.ts).
  *
  * With `force` (`--init`), every table but the retrieval caches is dropped
  * first, the migration ledger included, so the migrations rebuild the store.
  *
  * Throws `PUBLISHER_STORE_TOO_NEW` for a store an incompatible newer release
  * migrated, before changing it, and `PUBLISHER_STORE_SCHEMA_MISMATCH` for a
- * store whose shape no migration explains.
+ * store whose shape no migration explains, and
+ * `PUBLISHER_STORE_SECRETS_NOT_SEALED` when a key is set and a secret could
+ * not be encrypted under it.
  */
 export async function initializeSchema(
    db: CatalogDriver,
@@ -48,14 +49,7 @@ export async function initializeSchema(
       await dropAllTables(db);
    }
    await migrate(db);
-   const rebuilt = await rebuildMissingSettings(db);
-   if (rebuilt > 0) {
-      logger.info(
-         "Split the settings and secrets of connections and storage destinations stored before they were kept apart",
-         { rows: rebuilt },
-      );
-   }
-   await nameSecretFields(db);
+   await settleSecrets(db);
    await clearStaleAfterOlderRelease(db);
 }
 
