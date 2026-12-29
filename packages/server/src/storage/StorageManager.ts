@@ -640,9 +640,10 @@ export class StorageManager {
 }
 
 /**
- * Bring the stored secrets to the form this release writes (resealSecrets),
+ * Bring the stored secrets to the form the keys set ask for (resealSecrets),
  * and say what the store holds: how many were rewritten, a warning while
- * plaintext secrets remain with no key set (once this release seals), and
+ * plaintext secrets remain with no key set (once this release seals), one
+ * while some still need the previous key, and
  * one error naming each entry no key opens, whose connection or destination
  * alone then fails. Counts and names only, never a value. Not fatal.
  */
@@ -654,11 +655,12 @@ async function reportSecretsAtRest(catalog: CatalogDriver): Promise<void> {
          logger.info(
             ring.seals && ring.current
                ? `Encrypted ${outcome.resealed} stored secret entries under store.secretsKey (key id ${ring.current.id})`
-               : `Decrypted ${outcome.resealed} stored secret entries to plaintext: ${
-                    ring.seals
-                       ? "store.secretsKey is unset and store.secretsKeyPrevious is set"
-                       : "this release reads encrypted secrets but stores them as plaintext"
-                 }`,
+               : `Decrypted ${outcome.resealed} stored secret entries to plaintext: store.secretsKey is unset and store.secretsKeyPrevious is set`,
+         );
+      }
+      if (outcome.underPrevious > 0) {
+         logger.warn(
+            `${outcome.underPrevious} stored secret entries are encrypted under ${PREVIOUS_KEY_SETTING}, and this release does not encrypt them again: keep that key set`,
          );
       }
       if (ring.seals && outcome.plaintext > 0) {
