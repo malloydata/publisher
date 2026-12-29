@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Records the line it was sent, its arguments and its environment, then runs to done.
+// Records the line it was sent, its arguments, its environment and its working directory, then runs to done.
 //   bun child_env.ts --dump=file
 import fs from "fs";
 import {
@@ -23,7 +23,13 @@ const eof = await Promise.race([
 ]);
 fs.writeFileSync(
    args.flags.get("dump")!,
-   JSON.stringify({ line, eof, argv: process.argv, env: Bun.env }),
+   JSON.stringify({
+      line,
+      eof,
+      argv: process.argv,
+      env: Bun.env,
+      cwd: process.cwd(),
+   }),
 );
 for (const { name } of JSON.parse(line).streams) {
    for (const event of wholeStream(name)) emit(peer, event);

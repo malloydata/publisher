@@ -70,10 +70,18 @@ allowlist, with the proxy variables only when `network` is `any`. An OAuth2
 `clientId`, and a `username` beside a `password`, are names and not secrets.
 
 **Cancel.** The caller's signal sends SIGTERM to the child's process group,
-which is killed after a grace, and the run settles as `cancelled` whatever the
-child says. Every other early end (a refused range file, a broken protocol, another
+which is killed after a grace, and the run settles as `cancelled`, whatever the
+child fails with after; only a child that had finished and reports a valid
+`done` even so is `done`. Every other early end (a refused range file, a broken protocol, another
 protocol version, a throw from `onEvent`) stops the child the same way, with its
 own code or the error thrown. A shutdown, and the end of this process, kill the group at once.
+
+**The kill reaches the group, and the container is the boundary.** A helper that
+called `setsid` left the group and survives: it can still write to its own run's
+staging and still holds that run's secrets. Once the child has exited, what the
+helper goes on sending is read for one grace in all, the handling of events
+not counted, then the pipes are closed. The child starts in the run's `staging/dlt`,
+never in Publisher's own directory.
 
 **One child at a time.** `ChildRuns` holds the process-wide gate (the
 `dltChild` lock): a child, the handling of its events and the emptying of its

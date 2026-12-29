@@ -61,7 +61,7 @@ const PROXY_VARIABLES = [
  * How a run ended.
  * `done`: the child reported it, and every stream the run asked for either failed on its own (a `stream_failed` event) or completed exactly the ranges it planned.
  * `failed`: the child's own code, or the host's verdict on the child ({@link INGEST_FAILURES}). `ingest-child-unavailable`: the setup is bad, which no retry changes: no `dlt.command` is set, it names no program, the first line of the one it names is not `started`, or the work directory is not safe to run a child in. `ingest-child-protocol-mismatch`: that line named another version. `ingest-plan-rejected`: its `planned` broke the protocol, a field, its ranges, or a second plan for a stream. `ingest-path-outside-staging` and `ingest-staging-full`: what a range staged could not be taken ({@link claimStagedObjects}). `ingest-staging-unreadable`: the same, or no child ran while what an earlier one left cannot be removed. `pipeline-protocol-error`: a line was not one JSON object with a known `type`. `ingest-child-lost`: it left without a `finished` line, with no line at all included, or could not start for lack of resources, or broke the protocol any other way: a line over MAX_LINE_BYTES, a bad field, completed ranges that are not the ones it planned, a `done` with some left, or a `cancelled` nobody here asked for.
- * `cancelled`: the caller's signal or a shutdown ended it, or kept it from starting, whatever the child said or failed with after.
+ * `cancelled`: the caller's signal or a shutdown ended it, or kept it from starting, whatever the child failed with after; a child that reports a valid `done` even so is `done`.
  * However it ended, the ranges `onEvent` was given are valid: a merge may commit them as a partial, a replace or a reseed only if its stream completed every range it planned.
  */
 export type ChildOutcome =
@@ -111,11 +111,11 @@ class LineReader {
    }
 }
 
-/** The process-wide one-at-a-time gate: a child, the handling of its events and the emptying of its run's staging all finish before the next starts, whichever run or package asks. A source that never returns holds it until the run is cancelled; no run has a time limit. It also holds the children that are alive, and once closed (shutdown) admits no run. */
+/** The process-wide one-at-a-time gate: a child, the handling of its events and the emptying of its run's staging all finish before the next starts, whichever run or package asks. A source that never returns holds it until the run is cancelled; no run has a time limit. It also holds the child that is alive, and once closed (shutdown) admits no run. */
 export class ChildRuns {
-   readonly live = new Set<Child>();
+   /** The last child started; one that is gone is safe to terminate. */
+   live: Child | undefined;
    readonly #lock = new Lock("dltChild");
-   readonly #waiters = new Set<AbortController>();
    #closed = false;
 
    /** Whether the server is going down, so a run still ending ends as cancelled. */
@@ -128,30 +128,19 @@ export class ChildRuns {
       return !signal.aborted && !this.#closed;
    }
 
-   /** The gate's release; undefined when `signal` aborts or the gate closes first. */
+   /** The gate's release; undefined when `signal` aborts first, or the gate has closed by its turn. */
    async acquire(signal: AbortSignal): Promise<Release | undefined> {
       if (!this.admits(signal)) return undefined;
-      // Aborted by `close()`.
-      const waiter = new AbortController();
-      this.#waiters.add(waiter);
-      try {
-         const release = await releaseUnlessAborted(
-            this.#lock.acquire(),
-            AbortSignal.any([signal, waiter.signal]),
-         );
-         if (this.admits(signal)) return release;
-         release?.();
-         return undefined;
-      } finally {
-         this.#waiters.delete(waiter);
-      }
+      const release = await releaseUnlessAborted(this.#lock.acquire(), signal);
+      if (this.admits(signal)) return release;
+      release?.();
+      return undefined;
    }
 
-   /** No child may outlive the server: kills the live ones and admits no run from now on. */
+   /** No child may outlive the server: kills the live one and admits no run from now on. */
    close(): void {
       this.#closed = true;
-      for (const waiter of this.#waiters) waiter.abort();
-      for (const child of this.live) child.terminate();
+      this.live?.terminate();
    }
 
    /** Runs `fn` counted as holding the gate (the test-only held set), so a lock `fn` takes is order-checked against it. */
@@ -166,7 +155,7 @@ export class ChildRuns {
 
 const runs = new ChildRuns();
 
-/** Kills every live child and refuses every run, waiting or later: the server is going down. */
+/** Kills the live child and refuses every run, waiting or later: the server is going down. */
 export function killChildren(): void {
    runs.close();
 }
@@ -209,13 +198,14 @@ function notStarted(error: unknown): IngestFailure {
 /** One child process: its input is the request and EOF, and `terminate()` is the forced stop. */
 type Child = ReturnType<typeof startChild>;
 
-/** `env` is the child's whole environment, the only place a secret's value reaches it. `request` is written to its stdin, which is then closed. */
+/** `cwd` is a directory of the run's own, so the child reads no file (a `.env`, a `bunfig.toml`) of the one Publisher runs in. `env` is its whole environment, the only place a secret's value reaches it. `request` is written to its stdin, which is then closed. */
 function startChild(
    argv: readonly string[],
-   env: Record<string, string>,
+   { cwd, env }: { cwd: string; env: Record<string, string> },
    request: string,
 ) {
    const child = spawn(argv[0], argv.slice(1), {
+      cwd,
       detached: true,
       env,
       // Its stderr can hold a secret, so nothing reads it.
@@ -227,12 +217,18 @@ function startChild(
       if (exited || child.pid === undefined) return;
       try {
          process.kill(-child.pid, signal);
-      } catch {
-         // The group is already gone.
+      } catch (error) {
+         const code = errorCodeOf(error);
+         // ESRCH: the group is already gone. Any other leaves a child that may be alive, and the run waits for it.
+         if (code !== "ESRCH")
+            logger.warn("The dlt child's process group took no signal", {
+               code,
+               pid: child.pid,
+            });
       }
    };
    const killGroup = () => signalGroup("SIGKILL");
-   // A helper that left the group (setsid) still holds the pipes, and only closing them frees the run.
+   // A helper that left the group (setsid) survives the kill: it still holds the pipes, so only closing them frees the run, and it keeps the run's secrets and can write to its staging. The container is the boundary, not this kill.
    const terminate = () => {
       killGroup();
       child.stdout.destroy();
@@ -262,7 +258,6 @@ function startChild(
       !(child.stdin as Writable | null) ||
       !(child.stdout as Readable | null)
    ) {
-      killGroup();
       throw new Error("The child has no pipes");
    }
    // A child that exits before reading its input breaks the pipe.
@@ -365,15 +360,15 @@ async function converse(
       await empty();
       return failed("ingest-child-unavailable");
    }
+   // Emptied with the staging, so a killed child leaves nothing behind.
+   const own = path.join(dirs.staging, "dlt");
    let link: Child;
    try {
       link = startChild(
          command,
          {
-            ...childEnvironment(input.network),
-            // Emptied with the staging, so a killed child leaves nothing behind.
-            TMPDIR: path.join(dirs.staging, "dlt"),
-            ...env,
+            cwd: own,
+            env: { ...childEnvironment(input.network), TMPDIR: own, ...env },
          },
          `${JSON.stringify(input)}\n`,
       );
@@ -381,7 +376,7 @@ async function converse(
       await empty();
       return failed(notStarted(error));
    }
-   runs.live.add(link);
+   runs.live = link;
 
    let grace: ReturnType<typeof setTimeout> | undefined;
    // One timer, set once, kills a child that has not left by the grace.
@@ -394,7 +389,6 @@ async function converse(
       settle();
    };
    signal.addEventListener("abort", stop, { once: true });
-   if (signal.aborted) stop();
 
    let handshaken = false;
    let outcome: ChildOutcome | undefined;
@@ -422,145 +416,145 @@ async function converse(
       stop();
    };
 
-   // Once the child has exited, only a read that waits `graceMs` for more is cut off: time spent in `onEvent` is not, and buffered lines are read.
+   // Once the child has exited, what is left of its output has one `graceMs` in all, so no helper it left can hold the run by sending more; time spent claiming a range's files and in `onEvent` does not count.
    let exited = false;
-   let waiting = false;
-   let idle: ReturnType<typeof setTimeout> | undefined;
-   const armIdle = () => {
-      if (exited && waiting) idle ??= setTimeout(link.terminate, graceMs);
+   let handling = false;
+   let left = graceMs;
+   let since = 0;
+   let drain: ReturnType<typeof setTimeout> | undefined;
+   const pause = () => {
+      if (drain === undefined) return;
+      clearTimeout(drain);
+      drain = undefined;
+      left -= performance.now() - since;
+   };
+   const resume = () => {
+      if (!exited || handling) return;
+      // Not a timer of no time: a flood would pause it again before it fired.
+      if (left <= 0) return link.terminate();
+      since = performance.now();
+      drain = setTimeout(link.terminate, left);
    };
    link.onExit(() => {
       exited = true;
-      armIdle();
+      resume();
    });
 
    const chunks = link.output[Symbol.asyncIterator]();
-   try {
-      read: for (;;) {
+   read: for (;;) {
+      try {
+         const next = await chunks.next();
+         if (next.done) break;
+         // Reads that are always ready settle as microtasks, which would hold off every timer, request and signal of the server.
+         await yieldToEventLoop();
+         // Read to its end even so, or a child that is still writing could not leave.
+         if (outcome || thrown) continue;
+         let batch: string[];
          try {
-            waiting = true;
-            armIdle();
-            const next = await chunks.next();
-            waiting = false;
-            clearTimeout(idle);
-            idle = undefined;
-            if (next.done) break;
-            // Reads that are always ready settle as microtasks, which would hold off every timer, request and signal of the server.
-            await yieldToEventLoop();
-            // Read to its end even so, or a child that is still writing could not leave.
-            if (outcome || thrown) continue;
-            let batch: string[];
+            batch = lines.push(next.value);
+         } catch (error) {
+            if (!(error instanceof LineTooLong)) throw error;
+            breach(new ChildProtocolViolation("The child's line is too long"));
+            continue;
+         }
+         for (const line of batch) {
+            if (line.length === 0) continue;
+            let event: RunEvent;
             try {
-               batch = lines.push(next.value);
-            } catch (error) {
-               if (!(error instanceof LineTooLong)) throw error;
-               breach(
-                  new ChildProtocolViolation("The child's line is too long"),
+               event = parseRunEvent(
+                  line,
+                  input,
+                  { secrets: hidden, out: dirs.out },
+                  (detail) =>
+                     logger.debug("The dlt child reported", { detail }),
                );
-               continue;
+               if (handshaken && !progress.take(event)) continue;
+            } catch (error) {
+               if (!(error instanceof ChildProtocolViolation)) throw error;
+               breach(error);
+               continue read;
             }
-            for (const line of batch) {
-               if (line.length === 0) continue;
-               let event: RunEvent;
-               try {
-                  event = parseRunEvent(
-                     line,
-                     input,
-                     { secrets: hidden, out: dirs.out },
-                     (detail) =>
-                        logger.debug("The dlt child reported", { detail }),
-                  );
-                  if (handshaken && !progress.take(event)) continue;
-               } catch (error) {
-                  if (!(error instanceof ChildProtocolViolation)) throw error;
-                  breach(error);
+            if (!handshaken) {
+               if (
+                  event.type === "started" &&
+                  event.version !== CHILD_PROTOCOL
+               ) {
+                  logger.warn("The dlt child speaks another protocol version", {
+                     version: event.version,
+                  });
+                  finish(failed("ingest-child-protocol-mismatch"));
+                  stop();
                   continue read;
                }
-               if (!handshaken) {
-                  if (
-                     event.type === "started" &&
-                     event.version !== CHILD_PROTOCOL
-                  ) {
-                     logger.warn(
-                        "The dlt child speaks another protocol version",
-                        {
-                           version: event.version,
-                        },
-                     );
-                     finish(failed("ingest-child-protocol-mismatch"));
-                     stop();
-                     continue read;
-                  }
-                  if (event.type !== "started") {
-                     breach(
-                        new ChildProtocolViolation(
-                           "The child's first event is not `started`",
-                        ),
-                     );
-                     continue read;
-                  }
-                  handshaken = true;
-                  continue;
-               }
-               if (event.type === "started") {
+               if (event.type !== "started") {
                   breach(
                      new ChildProtocolViolation(
-                        "The child sent `started` twice",
+                        "The child's first event is not `started`",
                      ),
                   );
                   continue read;
                }
-               if (event.type === "range_complete") {
-                  try {
-                     const claimed = await claimStagedObjects(
-                        event.objects.map((object) => object.path),
-                        dirs,
-                        input.staging.maxBytes,
-                     );
-                     event.objects.forEach((object, i) => {
-                        object.path = claimed[i];
-                     });
-                  } catch (error) {
-                     if (
-                        !(error instanceof StagedObjectError) &&
-                        !(error instanceof WorkDirUnsafeError)
-                     ) {
-                        throw error;
-                     }
-                     finish(failed(error.code, event.stream));
-                     stop();
-                     continue read;
-                  }
-               }
-               await onEvent(event);
-               if (event.type === "finished") {
-                  finish(
-                     event.outcome === "failed"
-                        ? failed(event.code, undefined, event.status)
-                        : event.outcome === "done"
-                          ? { kind: "done" }
-                          : // Nobody here asked for it, or `failed` says cancelled.
-                            failed("ingest-child-lost"),
+               handshaken = true;
+               continue;
+            }
+            if (event.type === "started") {
+               breach(
+                  new ChildProtocolViolation("The child sent `started` twice"),
+               );
+               continue read;
+            }
+            handling = true;
+            pause();
+            if (event.type === "range_complete") {
+               try {
+                  const claimed = await claimStagedObjects(
+                     event.objects.map((object) => object.path),
+                     dirs,
+                     input.staging.maxBytes,
                   );
-                  settle();
+                  event.objects.forEach((object, i) => {
+                     object.path = claimed[i];
+                  });
+               } catch (error) {
+                  if (
+                     !(error instanceof StagedObjectError) &&
+                     !(error instanceof WorkDirUnsafeError)
+                  ) {
+                     throw error;
+                  }
+                  finish(failed(error.code, event.stream));
+                  stop();
                   continue read;
                }
             }
-         } catch (error) {
-            thrown ??= { error };
-            stop();
+            await onEvent(event);
+            if (event.type === "finished") {
+               finish(
+                  event.outcome === "failed"
+                     ? failed(event.code, undefined, event.status)
+                     : event.outcome === "done"
+                       ? { kind: "done" }
+                       : // Nobody here asked for it, or `failed` says cancelled.
+                         failed("ingest-child-lost"),
+               );
+               settle();
+               continue read;
+            }
+            // Every way out above has armed the grace instead.
+            handling = false;
+            resume();
          }
+      } catch (error) {
+         thrown ??= { error };
+         stop();
       }
-   } finally {
-      clearTimeout(idle);
-      await chunks.return?.(undefined);
    }
+   pause();
    // Its output is over, so whatever it still says is lost: a child that closed stdout and stays alive must not hold the gate.
    settle();
    const { spawnError } = await link.closed;
    clearTimeout(grace);
    signal.removeEventListener("abort", stop);
-   runs.live.delete(link);
    const ended =
       outcome ??
       failed(

@@ -11,6 +11,7 @@ import {
    it,
    spyOn,
 } from "bun:test";
+import { getEventListeners } from "events";
 import fs from "fs";
 import fsp from "fs/promises";
 import os from "os";
@@ -410,6 +411,26 @@ describe("runChild over a command", () => {
          expect((result as Run).outcome).toEqual(failed("ingest-child-lost"));
       });
 
+      it.each(["chatter", "flood"])(
+         "cuts off a helper that goes on sending once the child has exited, one grace for all its lines: %s",
+         async (mode) => {
+            const pids = scratchFile(`setsid-${mode}.pids`);
+            useFixture("child_setsid", `--pids=${pids}`, `--mode=${mode}`);
+            cleanups.push(killHelper(pids));
+            const controller = new AbortController();
+            const result = await settle(
+               run(inputFor(), { signal: controller.signal, graceMs: 400 }),
+               6_000,
+            );
+            // A run still held would hold the gate of every spec after this one.
+            controller.abort();
+            expect(result).not.toBe("hung");
+            expect((result as Run).outcome).toEqual(
+               failed("ingest-child-lost"),
+            );
+         },
+      );
+
       it("does not hang the run after a cancel", async () => {
          const pids = scratchFile("setsid-idle.pids");
          useFixture("child_setsid", `--pids=${pids}`, "--mode=idle");
@@ -540,6 +561,22 @@ describe("runChild over a command", () => {
       for (const leaked of ["alice", "bob", "secret-value", "free text"]) {
          expect(text).not.toContain(leaked);
       }
+   });
+
+   it("carries the status of the source's answer on a failed run", async () => {
+      useEvents([
+         {
+            type: "finished",
+            outcome: "failed",
+            code: "source-error",
+            status: 503,
+         },
+      ]);
+      expect((await run()).outcome).toEqual({
+         kind: "failed",
+         code: "ingest-source-error",
+         status: 503,
+      });
    });
 
    it("drops a final line with no newline, so a child that never finished it is lost", async () => {
@@ -735,6 +772,16 @@ describe("runChild over a command", () => {
       useFixture("child_env", `--dump=${dump}`);
       expect((await run()).outcome).toEqual({ kind: "done" });
       expect(JSON.parse(fs.readFileSync(dump, "utf8")).eof).toBe(true);
+   });
+
+   it("runs the child in the run's own `staging/dlt`, never in the host's working directory", async () => {
+      const dump = scratchFile("cwd.json");
+      useFixture("child_env", `--dump=${dump}`);
+      const { outcome, dirs } = await run();
+      expect(outcome).toEqual({ kind: "done" });
+      expect(JSON.parse(fs.readFileSync(dump, "utf8")).cwd).toBe(
+         path.join(fs.realpathSync(dirs.staging), "dlt"),
+      );
    });
 
    it("sets each secret in the child's environment under a reserved name the request carries, and never puts a value on stdin or its command line", async () => {
@@ -1207,6 +1254,9 @@ describe("cancel", () => {
    });
 
    it("kills the child when this process ends with the run unfinished, and leaves no exit listener once a run is over", async () => {
+      const remover = () => undefined;
+      process.on("exit", remover);
+      cleanups.push(() => process.off("exit", remover));
       const before = process.listeners("exit");
       const pids = scratchFile("exit.pids");
       useFixture("child_ignores_term", `--pids=${pids}`);
@@ -1224,6 +1274,74 @@ describe("cancel", () => {
       useCommand("/no/such/program");
       await run();
       expect(process.listeners("exit")).toEqual(before);
+   });
+
+   it("leaves neither its grace timer nor a listener on the caller's signal once a run is over", async () => {
+      const graceMs = 54_321;
+      const timers: unknown[] = [];
+      const set = globalThis.setTimeout;
+      const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
+         ...args: Parameters<typeof set>
+      ) => {
+         const made = set(...args);
+         if (args[1] === graceMs) timers.push(made);
+         return made;
+      }) as typeof set);
+      const { signal } = new AbortController();
+      try {
+         useEvents(WHOLE_RUN.slice(1));
+         expect((await run(inputFor(), { signal, graceMs })).outcome).toEqual({
+            kind: "done",
+         });
+      } finally {
+         timer.mockRestore();
+      }
+      expect(timers.length).toBeGreaterThan(0);
+      for (const made of timers)
+         expect((made as { _destroyed: boolean })._destroyed).toBe(true);
+      expect(getEventListeners(signal, "abort")).toEqual([]);
+   });
+
+   it("logs a group it may not signal by code and pid alone, and starts no other child while that one lives", async () => {
+      const trace = scratchFile("unkillable.trace");
+      useFixture("child_hold", `--trace=${trace}`, "--note=ARGV-WORD");
+      const controller = new AbortController();
+      const running = run(inputFor(), {
+         signal: controller.signal,
+         graceMs: 200,
+      });
+      const [pid] = (await lines(trace)).map((l) => Number(l.split(" ")[1]));
+      const warn = spyOn(logger, "warn");
+      const kill = spyOn(process, "kill").mockImplementation(() => {
+         throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+      });
+      const next = run();
+      const settled: string[] = [];
+      void running.then(() => settled.push("first"));
+      void next.then(() => settled.push("next"));
+      try {
+         controller.abort();
+         // Past the grace, so both the notice and the kill have been refused.
+         await Bun.sleep(1_000);
+         const refused = warn.mock.calls.filter((args) =>
+            mentions(args, "EPERM"),
+         );
+         expect(refused.map((args) => (args as unknown[])[1])).toEqual([
+            { code: "EPERM", pid },
+            { code: "EPERM", pid },
+         ]);
+         expect(mentions(warn.mock.calls, "ARGV-WORD")).toBe(false);
+         expect(settled).toEqual([]);
+         expect(await lines(trace)).toHaveLength(1);
+      } finally {
+         kill.mockRestore();
+         warn.mockRestore();
+         process.kill(pid, "SIGKILL");
+      }
+      expect((await running).outcome).toEqual({ kind: "cancelled" });
+      const second = Number((await lines(trace, 2))[1].split(" ")[1]);
+      process.kill(second, "SIGTERM");
+      expect((await next).outcome).toEqual(failed("ingest-child-lost"));
    });
 
    it("kills a child that ignores SIGTERM, with its process group, after the grace", async () => {
@@ -1878,6 +1996,16 @@ describe("one child at a time", () => {
       expect(admitted).toBe(false);
       release!();
       (await patient)!();
+   });
+
+   it("refuses a run that was waiting when the gate closed, once its turn comes", async () => {
+      const gate = new ChildRuns();
+      const { signal } = new AbortController();
+      const release = await gate.acquire(signal);
+      const waiting = gate.acquire(signal);
+      gate.close();
+      release!();
+      expect(await waiting).toBeUndefined();
    });
 
    it("lets a waiting run go when its signal aborts", async () => {

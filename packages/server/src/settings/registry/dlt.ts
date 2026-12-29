@@ -13,7 +13,7 @@ export const dlt = [
       fileForbidden: true,
       description:
          "The argv of the dlt child, started per pull with no shell; unset means nothing can be pulled.",
-      notes: "Nothing starts a dlt run yet. The command Publisher will start as the dlt child: the program, then its arguments, as a list with no shell. Elements are trimmed and a blank one is dropped. A variable splits the list on commas, and so does a flag's value (repeat the flag for each element), so an element cannot contain a comma. The child runs as Publisher's user and is not a sandbox. Refused on Windows. What passes between the two is in [dlt-child-protocol.yaml](dlt-child-protocol.yaml). A variable and a flag only: never read from the config file (startup refuses a key there), so a push or a write cannot move it.",
+      notes: "Nothing starts a dlt run yet. The command Publisher will start as the dlt child: the program, then its arguments, as a list with no shell. Elements are trimmed and a blank one is dropped. A variable splits the list on commas, and so does a flag's value (repeat the flag for each element), so an element cannot contain a comma. Write every path in it as an absolute one: the child starts in its run's own `staging/<run>-0-<pid>-<id>/dlt`, so a relative path is looked up there (a program named with no slash is found through `PATH`). The child runs as Publisher's user and is not a sandbox. Refused on Windows. What passes between the two is in [dlt-child-protocol.yaml](dlt-child-protocol.yaml). A variable and a flag only: never read from the config file (startup refuses a key there), so a push or a write cannot move it.",
       defaultText: "_unset_",
    }),
    setting({
