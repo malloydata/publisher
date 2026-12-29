@@ -561,7 +561,7 @@ the others rebase, get a new review and run the local checks again. They merge a
   (`git rev-parse <commit>^{tree}` on both), and is merged pinned to its new head. After the last merge
   the release branch's tree must equal the tested tree. If either differs, stop: nothing more merges
   until the difference is explained and tested.
-- **The merge tool does not support a stacked batch.** On `release/0.31`, use [a group](#groups-tested-once) instead.
+- **The merge tool does not support a stacked batch.** On `release/0.31` and `release/0.32`, use [a group](#groups-tested-once) instead.
   Elsewhere, `merge-when-green.mjs` refuses a batch's later PRs,
   because the ones before them touched files they share. Until it supports batches, merging one
   directly with `--admin` needs the maintainer's yes for that named batch. A yes covers no other batch
@@ -584,12 +584,12 @@ locally on that commit.
 
 ### Groups tested once
 
-On `release/0.31` only (`GROUP_BASES`), one to five reviewed PRs may run their checks once, together, and land as
+On `release/0.31` and `release/0.32` only (`GROUP_BASES`), one to five reviewed PRs may run their checks once, together, and land as
 exactly the version that was tested
-([decision of 2026-12-26](process-decisions/accepted/2026-12-26-reviewed-prs-are-tested-and-merged-in-groups.md)).
+([decision of 2026-12-26](process-decisions/accepted/2026-12-26-reviewed-prs-are-tested-and-merged-in-groups.md), extended to 0.32.0 on [2026-12-29](process-decisions/accepted/2026-12-29-groups-tested-once-on-release-0-32.md)).
 `merge-group.mjs` does it. It lives on `main`: run it by its path from a checkout of `main`, with the PRs in landing order.
 
-1. **Make the combined version:** `merge-group.mjs --base release/0.31 <pr>...`. From the branch's tip, each PR is one squash
+1. **Make the combined version:** `merge-group.mjs --base release/0.32 <pr>...`. From the branch's tip, each PR is one squash
    commit, in order. A conflict stops it. It prints the commit to check out.
 2. **Test it once.** The reviewer checks that commit out in a scratch worktree, builds it
    (`scripts/dev/worktree-bootstrap.sh --build`) and runs the same command there with `--run`. The checks are the ones every PR in
