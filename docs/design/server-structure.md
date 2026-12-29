@@ -115,7 +115,7 @@ there is no order; materialization's own R5–R12 still apply inside it. Entry: 
 | `service/versions/` | Version rows, files, the resident-copy cache, the owner, the manifest location rule. | 8 | L9–L12 (+`environment/version_slot.ts`, allowlisted) | `version_service.ts` |
 | `service/skills/` | What a package serves to agents: skill sets and workflows. | 8 | L9–L12 | `package_skills.ts`, `skill_sets.ts` |
 | `service/pipelines/` | What a pipeline's credential holds that is a secret. | 8 | L9–L12 | `credential_auth.ts` |
-| `service/ingest/` | The host's side of the dlt child: the directories a run uses. | 8 | L9–L12 | `work_dir.ts` |
+| `service/ingest/` | The host's side of the dlt child: its protocol, its transport and the directories a run uses. | 8 | L9–L12 | `child_transport.ts`, `work_dir.ts` |
 | `service/logs/` | The built-in logs environment and the log store. | 8 | L9–L12 | `builtin_environment.ts`, `log_store_exporter.ts` |
 | `service/deprecated/` | Retired formats still read (`.malloynb`, `explores`, retired manifest keys). | 8 | L9–L12 | each file |
 | `service/package_sources/` | Where a package's files come from (git, https, GCS, S3, Azure). | 8 | L9–L12 | `index.ts`, `https_fetch.ts` |
