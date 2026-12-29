@@ -126,7 +126,7 @@ sequenceDiagram
   this build wrote (see [Tests](#tests)).
 - 0.32.0 can roll back only to 0.31.3 or later, with the same `store.secretsKey` set. 0046 marks 0041 as not
   compatible with the release before it, so 0.30.x and older refuse the store with `PUBLISHER_STORE_TOO_NEW`;
-  0.31.0 to 0.31.2 refuse it with `PUBLISHER_STORE_SCHEMA_MISMATCH`, for the columns 0043 to 0045 drop.
+  0.31.0 to 0.31.2 refuse it with `PUBLISHER_STORE_SCHEMA_MISMATCH`, for `versions.host_owned`, which 0045 drops.
 - `store.onUnusable: recreate` sets a store that is too new aside and starts with an empty one, so under it
   0.30.x and 0.29.x start without what was created through the API. A second such rollback first deletes the
   store set aside before. Copy `.unusable/<time>/` elsewhere before you start 0.32.0 again.

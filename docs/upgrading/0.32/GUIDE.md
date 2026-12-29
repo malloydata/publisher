@@ -35,6 +35,10 @@ warning names before the release that refuses it:
   as `#(pii)`.
 - **From 1.0.0:** `#(agent-hidden)`.
 
+For `#(classification)`, `#(carries)` and words such as `#(pii)`, 0.33.0 fails the load, versions already
+published included. For the others the named release refuses a new publish, and a published version keeps
+loading.
+
 ## 2. API clients and hosts
 
 | Situation | 0.31.x | 0.32.0 | What to do |
@@ -47,11 +51,9 @@ warning names before the release that refuses it:
 | --------- | ------ | ------ | ---------- |
 <!-- entries: operators -->
 
-The first start on 0.32.0 lists every stored version again before the server is ready, and compiles
-each package once more to do so. The saved models are kept, and later starts take the usual time. In
-our test on 16 CPUs, a server with 100 small packages was ready after 33 seconds instead of 8, and one
-with a single package of 60 models after 30 seconds instead of 4. Fewer CPUs or more versions take
-longer. Meanwhile `GET /health/liveness` answers 200 and `GET /health/readiness` answers 503, so a
+The first start on 0.32.0 lists every stored version again, and plans its stored tables again, before the
+server is ready, so it takes longer than usual. It does this from the saved models and compiles no model
+file, and later starts take the usual time. Meanwhile `GET /health/liveness` answers 200 and `GET /health/readiness` answers 503, so a
 startup limit that waits for readiness has to allow for it.
 
 ### Rolling back
