@@ -1065,6 +1065,86 @@
                "digest": "sha256:e5d6ecb0b70a4419283611aba5fc88a7578cfb40f774fdaa72fb43bc789c86ca",
                "size": 11413
             },
+            "templates/results-package/index.malloy": {
+               "digest": "sha256:9c8ae0bceb3e133a4316aa730dd787b532f83bb310d639356f0a900e37923181",
+               "size": 55259
+            },
+            "templates/results-package/public/app.css": {
+               "digest": "sha256:2a64fea0b42b2c40c4800afe19a1ff501e7143e42176e91f8a4ea53d90a8fcc2",
+               "size": 9131
+            },
+            "templates/results-package/public/app.js": {
+               "digest": "sha256:8ef0a361cb7247b738e0ec588183a42269a30a770c7ca990693a9e9bced3acc4",
+               "size": 77547
+            },
+            "templates/results-package/public/index.html": {
+               "digest": "sha256:b958438f628c3a1d021df09e79c0fa78ac0980a54c2a8c1f9fbafb78f14da3b2",
+               "size": 1099
+            },
+            "templates/results-package/public/lib.js": {
+               "digest": "sha256:8c721527b0625b0096bfe8cab6c4007b20922afc03e1129f7d8905e9a627ccc5",
+               "size": 7606
+            },
+            "templates/results-package/publisher.json": {
+               "digest": "sha256:42966f0748bcd97e5935d9d11a0297d5c1946678a92c2e328796c1b7dfa310cc",
+               "size": 447
+            },
+            "templates/results-package/tables/answer.malloy": {
+               "digest": "sha256:3ca3819d6292efebbbe8ed3ff1eec3e1f3d9d7d39bbc6f778922978a1ec4f735",
+               "size": 1226
+            },
+            "templates/results-package/tables/candidate.malloy": {
+               "digest": "sha256:ac7ad7ea168c9cfe57852d9328000d480f7079066c83cc801e0bd580f7c9f265",
+               "size": 1918
+            },
+            "templates/results-package/tables/decision.malloy": {
+               "digest": "sha256:3c841f59ccad2c0b66d045354752029175a9d7f4df93ebbcb78396569ccb225c",
+               "size": 1151
+            },
+            "templates/results-package/tables/finding.malloy": {
+               "digest": "sha256:4785c9b46386d51b1bc25a6b93c6c61dc77195c23d21d53478e6feb068d03e98",
+               "size": 724
+            },
+            "templates/results-package/tables/golden.malloy": {
+               "digest": "sha256:6665df2c46d78f6f81856049f54a896901f54d8350437629362575b5e4204a2c",
+               "size": 1555
+            },
+            "templates/results-package/tables/query.malloy": {
+               "digest": "sha256:514c8764b82b0893d035d8c6d617049d25df7b09e706b7de1079afcb01c6eb46",
+               "size": 926
+            },
+            "templates/results-package/tables/query_change.malloy": {
+               "digest": "sha256:ed695ba109b3738283447c005ed000093e17519bf5f18bb7acfbd32a303803d3",
+               "size": 2783
+            },
+            "templates/results-package/tables/query_time.malloy": {
+               "digest": "sha256:b3847d7e4ccd74b2a1fcdeb7ae59bab3d4c6a1580b85f967b02f8827cef76aa2",
+               "size": 2378
+            },
+            "templates/results-package/tables/question.malloy": {
+               "digest": "sha256:a9ae244ed346f297d8b9beaf391b6905c3896b3f1ec86c3ed3f4bf5595840306",
+               "size": 968
+            },
+            "templates/results-package/tables/question_change.malloy": {
+               "digest": "sha256:510e1f9869ff5423d5abaf06e244b52d53551829e0df8e96e7f61361da962eb1",
+               "size": 1428
+            },
+            "templates/results-package/tables/run.malloy": {
+               "digest": "sha256:6ca00a81dda61f907272371b543bd85f5f2b877513ff9198dc4bfa8010a76dbf",
+               "size": 2619
+            },
+            "templates/results-package/tables/search_result.malloy": {
+               "digest": "sha256:31da60ef9972f70aca5cbdb9bb2e21fa8616823acd2489d5d4b084f63c3e2701",
+               "size": 1322
+            },
+            "templates/results-package/tables/transcript_step.malloy": {
+               "digest": "sha256:90012fcf5c737660c154b2b053d0d0637bdf2be5e3b14da5b526b6bdf0af6586",
+               "size": 962
+            },
+            "templates/results-package/tables/verdict.malloy": {
+               "digest": "sha256:d11733ee815d2ed7c32b0d53be591ab7717facf2fd8970aaf807e2f9d9586427",
+               "size": 878
+            },
             "templates/speed-options-package/public/app.js": {
                "digest": "sha256:6507f9a2f23f99f5799eb497534c8249140496f2701818911f32ad56ad1739f2",
                "size": 5047

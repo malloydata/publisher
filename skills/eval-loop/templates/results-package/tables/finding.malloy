@@ -1,0 +1,23 @@
+##! experimental.access_modifiers
+
+#(doc) Why one question was not right on every try, on one model, in one run. Its key: run_id, model_version, question_id.
+source: finding is duckdb.table('data/finding.parquet') include {
+  public:
+    #(doc) The id of the run that measured the question.
+    run_id
+
+    #(doc) The model version the question was measured on.
+    model_version
+
+    #(doc) The id of the question.
+    question_id
+
+    #(doc) Why the question failed, from the diagnosis, such as "field not documented".
+    cause
+
+    #(doc) Who owns the fix: model (the model's text or docs), set (the question or its golden), agent or engine.
+    owner
+
+    #(doc) The evidence behind the diagnosed cause.
+    evidence
+}

@@ -1,0 +1,52 @@
+##! experimental.access_modifiers
+
+#(doc) One proposed change: a model edit or a stored table. Its key: run_id, candidate_n.
+source: candidate is duckdb.table('data/candidate.parquet') include {
+  public:
+    #(doc) The id of the run that proposed the change.
+    run_id
+
+    #(doc) The change's number within its run: 1, 2, 3.
+    candidate_n
+
+    #(doc) The kind of change: edit (a change to the model's text) or table (a stored table).
+    kind
+
+    #(doc) The stage that decides an edit: search (did search return the needed fields, with no agent answering) or answer (did the agent get the answer right). Empty for a stored table.
+    stage
+
+    #(doc) One line saying what the change is.
+    title
+
+    #(doc) The change itself, as a diff of the model's files.
+    diff
+
+    #(doc) The ids of the questions the change aims to fix.
+    aims
+
+    #(doc) The model version the change was made on.
+    base_model_version
+
+    #(doc) The model version with the change in it. Empty for a stored table that was never published.
+    model_version
+
+    #(doc) For a stored table: the source it stores.
+    table_source
+
+    #(doc) For a stored table: its predicted size, in bytes.
+    stored_bytes
+
+    #(doc) For a stored table: the bytes one build is predicted to read.
+    build_bytes
+
+    #(doc) For a stored table: what it holds, as JSON: its grain, measures and filters. Queries it only might answer are listed by id under may: they have no prediction and no saving is counted for them. Queries that ran over the time limit are under at_least_ms, with how long each ran. A stored view or query is named under view. The name the table is stored under is stored_as, when the run was told where to store tables.
+    table_spec
+
+    #(doc) For a stored table: how many times a day it would be built again.
+    refreshes_per_day
+}
+extend {
+  measure:
+    #(doc) Number of proposed changes.
+    change_count is count()
+}

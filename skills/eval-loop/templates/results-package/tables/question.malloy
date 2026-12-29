@@ -1,0 +1,38 @@
+##! experimental.access_modifiers
+
+#(doc) One question of a set.
+source: question is duckdb.table('data/question.parquet') include {
+  public:
+    #(doc) The question's id.
+    question_id
+
+    #(doc) The package the question is about.
+    target
+
+    #(doc) The question as it is asked.
+    question_text
+
+    #(doc) Which part of the set the question is in: working (shown while improving) or holdout (held back to check an improvement).
+    split
+
+    #(doc) Whether the question is in use: active or retired.
+    status
+
+    #(doc) How many times the request logs show the question. Empty unless it came from the logs.
+    times_asked
+
+  internal:
+    // A reserved word in Malloy, so it is shown under another name.
+    `source`
+}
+extend {
+  primary_key: question_id
+
+  dimension:
+    #(doc) Where the question came from: log (the request logs), person or import.
+    origin is `source`
+
+  measure:
+    #(doc) Number of questions.
+    question_count is count()
+}

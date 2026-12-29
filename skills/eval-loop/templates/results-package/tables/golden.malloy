@@ -1,0 +1,50 @@
+##! experimental.access_modifiers
+
+#(doc) One version of the right answer to one question, and who approved it. Its key: question_id, version.
+source: golden is duckdb.table('data/golden.parquet') include {
+  public:
+    #(doc) The id of the question this golden answers.
+    question_id
+
+    #(doc) The golden's version number. It goes up each time a person changes the golden, and the old version stays.
+    version
+
+    #(doc) The right answer.
+    golden_value
+
+    #(doc) The query that gives the right answer.
+    golden_query
+
+    #(doc) What counts as a right answer, for the judge.
+    scoring_notes
+
+    #(doc) The model fields a right answer reads.
+    needs
+
+    #(doc) Where the golden stands: proposed, approved, replaced (by a newer version) or retired. Only an approved golden is scored against.
+    status
+
+    #(doc) The person who approved the golden.
+    approved_by
+
+    #(doc) When the golden was approved (UTC).
+    approved_at
+}
+extend {
+  dimension:
+    #(doc) Whether this is the golden's current version. Filter on it unless the question is about an older version.
+    is_current is status != 'replaced'
+
+    #(doc) Whether the golden is approved.
+    is_approved is status = 'approved'
+
+  measure:
+    #(doc) Number of goldens, older versions left out.
+    golden_count is count() { where: is_current }
+
+    #(doc) Number of approved goldens.
+    approved_count is count() { where: status = 'approved' }
+
+    #(doc) Number of goldens still waiting for approval.
+    unapproved_count is count() { where: status = 'proposed' }
+}
