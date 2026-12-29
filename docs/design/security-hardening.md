@@ -352,7 +352,7 @@ to it, and a lint rule refuses a new one.
   own, larger, from its own setting.
 - **Listeners.** The Host and Origin guard of the admin listener (`routes/host_origin_guard.ts`) is put on the main API
   and on MCP, each with its own allowed list. Loopback names and a `Host` that is an IP address always pass, any other name must be in the
-  listener's allowed list, and `"*"` turns the check off. MCP accepts an `Origin` listed in `mcp.corsOrigins`, and `*` there accepts any; it gets no
+  listener's allowed list, and `"*"` turns the check off. MCP accepts an `Origin` listed in `mcp.corsOrigins`, and `*` as its only entry accepts any; it gets no
   setting of its own for this. As on the admin listener, a request with neither `Origin` nor
   `Sec-Fetch-Site` is not a browser's. The downstream consumer's router and probes are checked against this before the
   row merges.
@@ -385,7 +385,7 @@ to it, and a lint rule refuses a new one.
 
 ## 14. Names to approve
 
-None of these is approved. The Release column says when each is needed: `sql-not-allowed` before 0.34.0's plan, the
+None of these is approved. The Release column says when each is needed: `sql-not-allowed` and `allowedFunctions` before 0.34.0's plan, the
 0.35.0 names in that plan's API review, and `facts` with 0.36.0's brief.
 
 | Name                               | Kind                                  | Meaning                                                                                                 | Release                     |
