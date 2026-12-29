@@ -161,7 +161,8 @@ versions. Your draft's server is asked one thing only: which tables it would bui
 `scripts/loop_speed.py` lists what `[speed]` holds.
 On a warehouse where a table needs a dataset, such as BigQuery, `dataset` names one that the connection may write to.
 Without it `next` names the tables that would help and their predicted times, which no server has checked, and offers none.
-Tell the person that, and that they have to name a dataset. Do not choose one yourself. The queries come from one file, the one
+Tell the person that, and that they have to name a dataset. When they set it somewhere else than in `loop.toml`,
+`dataset_is_set` says where, and `next` repeats it. Do not choose one yourself. The queries come from one file, the one
 `scripts/workload_from_logs.py` writes, or one you write: a JSON object on each line,
 `{"query": "run: orders -> by_day", "count": 120}`, where `count` is how often it runs in a day.
 

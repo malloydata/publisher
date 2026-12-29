@@ -314,7 +314,7 @@ class Steps(unittest.TestCase):
             said = test.answer.get(version) or test.answer.get(malloy.split(" +")[0]) or {}
             return {**got, **(said.pop(0) if isinstance(said, list) else said)}
 
-        def predict(rows, repo, target, publisher, environment, package, version, sign_in, refused, table_read_ms, send=None):
+        def predict(rows, repo, target, publisher, environment, package, version, sign_in, refused, table_read_ms, send=None, file_of=None):
             test.asked.add((publisher, environment, package))
             return {"options": test.options, "result_skips": [], "predictions": [
                 {"option": o["option"], "qid": r["qid"], "covered": True, "cannot_tell": None, "predicted_ms": 60, "bytes": 1, "why_not": None}
@@ -472,11 +472,58 @@ class Steps(unittest.TestCase):
 
     def test_what_a_person_has_to_do_is_in_the_part_of_the_reason_a_page_shows(self):
         tables = [f"a rollup of s by g{n}, holding n: " + "q0123456789 (900 ms now, 60 ms predicted), " * 5 for n in range(3)]
-        for dataset in (None, "my-project.analytics"):
-            said = loop_speed.no_place_said(tables, dataset, "the server's long reason " * 40)
+        for dataset, where in ((None, None), ("my-project.analytics", None), ("my-project.analytics", "in the settings of the package. " * 9)):
+            said = loop_speed.no_place_said(tables, dataset, "the server's long reason " * 40, "How it was predicted.", 2, where)
+            self.assertIn(" How it was predicted. 2 others would not be clearly faster. The tables: a rollup of s by g0", said)
             self.assertTrue(said.startswith("3 tables would help, and none can be picked. Not checked by the server: "))
             self.assertLess(said.index("Then start a new run.") + len("Then start a new run."), 400)
             self.assertLess(said.index("Then start a new run."), said.index("a rollup of s by g0"))
+
+    def test_a_host_says_where_the_dataset_is_set_and_a_table_with_no_gain_is_counted(self):
+        self.offer()
+        self.bytes = 5
+        self.host.settings.update(publisher="http://draft.example.com")
+        self.host.settings["speed"]["dataset_is_set"] = "under `store_in` in the settings."
+        self.answer = {"run: s -> b": {"executionTimeMs": 62}}
+        self.next(2)
+        slow, quick = [{**self.options[0], "option": o} for o in ("slow", "quick")]
+        self.options = [slow, quick]
+        ids = {q["query_text"]: q["query_id"] for q in self.host.rows("query")}
+
+        def predict(*a, **k):
+            return {"options": self.options, "result_skips": [], "predictions": [
+                {"option": o, "qid": ids[q], "covered": True, "cannot_tell": None, "predicted_ms": 60, "bytes": 1, "why_not": None}
+                for o, q in (("slow", "run: s -> a"), ("quick", "run: s -> b"))]}
+        with mock.patch.object(simulate, "predict", predict):
+            self.next()
+        said = self.run_row()["stop_reason"]
+        self.assertIn("may write to, under `store_in` in the settings. Then start a new run. A small stored table is assumed to answer as fast as "
+                      "the fastest query of this run (62 ms). 1 other would not be clearly faster. The tables: a rollup of s by g, holding n: ", said)
+        self.assertTrue(said.startswith("1 table would help, and none can be picked. "))
+
+    def test_a_source_is_asked_about_through_a_file_that_can_read_it(self):
+        self.next(2)
+        models = {"/models?": [{"path": "board.malloy"}, {"path": "m.malloy"}, {"path": "old.malloynb"}],
+                  "/models/board.malloy?": {"sources": [{"name": "s"}]}, "/models/m.malloy?": {"sources": [{"name": "s"}, {"name": "sites"}]}}
+
+        def get(package, path="", timeout=60):
+            return models[path.partition("versionId")[0]]
+        with mock.patch.object(publisher_client.Package, "get", get):
+            asked = loop_speed.Asked(loop_speed.State(self.host))
+            self.assertEqual([asked.file_of(x, "board.malloy") for x in ("s", "sites", "hidden")], ["board.malloy", "m.malloy", None])
+        with mock.patch.object(publisher_client.Package, "get", side_effect=publisher_client.CannotAsk("no")):
+            self.assertEqual(loop_speed.Asked(loop_speed.State(self.host)).file_of("sites", "board.malloy"), "board.malloy")
+        sent = []
+
+        def send(*a, **k):
+            sent.append((a[3], a[4]))
+            return {"error": None, "rows": [{"rows__": 7}]}
+        cfg = simulate.config.Config(self.host.repo, None, {"model": {"environment": "e", "package": "p", "publisher": "http://x"}}, {})
+        cfg.send, cfg.file_of = send, asked.file_of
+        tables = [{"kind": "materialized", "source": x, "grain": []} for x in ("sites", "hidden")]
+        simulate.count_rows(cfg, [{"qid": "q", "modelPath": "board.malloy", "shape": {"sourceName": "s"}}], tables)
+        self.assertEqual(sent, [("m.malloy", "run: sites -> { aggregate: rows__ is count() }")])
+        self.assertEqual([t["rows"] for t in tables], [7, None])
 
     def test_a_named_dataset_is_on_the_line_the_agent_writes(self):
         self.host.settings["speed"]["dataset"] = "my-project.scratch"
