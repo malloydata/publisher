@@ -119,6 +119,7 @@ import {
    lostCreateRace,
    parseOwnedTableComment,
    readDuckLakeTableStats,
+   startsAsOwnedTableMark,
 } from "../materialization";
 import { sha256Hex, short } from "../address/digest";
 
@@ -448,6 +449,8 @@ export interface CatalogTableSummary {
    /** Live data files, and live delete files: what a compaction reduces. */
    fileCount: number;
    deleteFileCount: number;
+   /** See {@link ownedByOf}. */
+   ownedBy?: string;
 }
 
 /** A table of a catalog-wide listing, which names each table's schema. */
@@ -462,6 +465,8 @@ export interface CatalogTable {
    rowCount?: number;
    /** The partition spec in key order; empty when the table is not partitioned. */
    partitionedBy: PartitionKey[];
+   /** See {@link ownedByOf}. */
+   ownedBy?: string;
 }
 
 export interface CatalogSnapshot {
@@ -1010,11 +1015,15 @@ export class CatalogAdmin {
          if (schema !== undefined) await requireSchema(s, name, schema);
          const tables = (await rows(
             s,
-            `SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' AND ` +
+            `SELECT schema_name, table_name, comment FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' AND ` +
                (schema === undefined
                   ? `schema_name NOT IN (${quotedList(SYSTEM_SCHEMAS)}) ORDER BY 1, 2`
                   : `schema_name = '${escapeSQL(schema)}' ORDER BY 2`),
-         )) as { schema_name: string; table_name: string }[];
+         )) as {
+            schema_name: string;
+            table_name: string;
+            comment: string | null;
+         }[];
          // ducklake_table_info names a table's schema by id; the catalog's own
          // schema table maps the name to it (the live row, end_snapshot null).
          const meta = metadataCatalogRef(name, name);
@@ -1053,6 +1062,7 @@ export class CatalogAdmin {
                sizeBytes: size?.bytes ?? 0,
                fileCount: size?.files ?? 0,
                deleteFileCount: size?.deletes ?? 0,
+               ...ownedByOf(t.comment),
             };
          });
       });
@@ -1068,7 +1078,7 @@ export class CatalogAdmin {
       identifier(schema, "schema");
       identifier(table, "table");
       return this.withAttached(name, "read", async (s) => {
-         await requireTable(s, name, schema, table);
+         const comment = await requireTable(s, name, schema, table);
          const columns = (
             (await rows(s, `DESCRIBE ${q(name)}.${q(schema)}.${q(table)}`)) as {
                column_name: string;
@@ -1093,6 +1103,7 @@ export class CatalogAdmin {
             columns,
             ...(rowCount === undefined ? {} : { rowCount }),
             partitionedBy,
+            ...ownedByOf(comment),
          };
       });
    }
@@ -2873,19 +2884,30 @@ const noSuchSchema = (catalog: string, schema: string) =>
       `No schema '${schema}' in catalog '${catalog}'.`,
    );
 
-/** Refuses with 404 a table the attached catalog does not list. */
+/**
+ * A table's `ownedBy`: the comment that is a build's ownership mark, whole as
+ * it is stored, whether or not this release reads the rest of it. Left out
+ * for a table with no comment, or with any other.
+ */
+const ownedByOf = (comment: unknown): { ownedBy?: string } =>
+   typeof comment === "string" && startsAsOwnedTableMark(comment)
+      ? { ownedBy: comment }
+      : {};
+
+/** Refuses with 404 a table the attached catalog does not list; answers its comment. */
 async function requireTable(
    session: DuckDBConnection,
    catalog: string,
    schema: string,
    table: string,
-): Promise<void> {
+): Promise<unknown> {
    const found = await rows(
       session,
-      `SELECT 1 FROM duckdb_tables() WHERE database_name = '${escapeSQL(catalog)}' ` +
+      `SELECT comment FROM duckdb_tables() WHERE database_name = '${escapeSQL(catalog)}' ` +
          `AND schema_name = '${escapeSQL(schema)}' AND table_name = '${escapeSQL(table)}'`,
    );
    if (found.length === 0) throw noSuchTable(catalog, schema, table);
+   return found[0].comment;
 }
 
 const noSuchTable = (catalog: string, schema: string, table: string) =>

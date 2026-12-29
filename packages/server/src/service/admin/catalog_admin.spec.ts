@@ -1354,6 +1354,120 @@ describe("a table PUT that outgrows its write session", () => {
    });
 });
 
+describe("a table's ownership mark, as the table reads answer it", () => {
+   const MARK = ownedTableComment("prod/orders", "lake.stage.orders_daily", {
+      address: "0123456789abcdef",
+      generation: 7,
+      reseed: false,
+   });
+   /** `read` against a catalog of `tables` (name to comment), and the statements it ran. */
+   const reading = async <T>(
+      tables: Record<string, string | null>,
+      read: (target: CatalogAdmin) => Promise<T>,
+   ) => {
+      const target = new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+      });
+      const statements: string[] = [];
+      const session = {
+         runSQL: async (sql: string) => {
+            statements.push(sql);
+            if (sql.includes("schemata") || sql.includes("duckdb_schemas")) {
+               return { rows: [{ schema_name: "stage" }] };
+            }
+            if (!sql.includes("duckdb_tables()")) return { rows: [] };
+            return {
+               rows: Object.entries(tables)
+                  .filter(
+                     ([name]) =>
+                        !sql.includes("table_name = '") ||
+                        sql.includes(`table_name = '${name}'`),
+                  )
+                  .map(([table_name, comment]) => ({
+                     schema_name: "stage",
+                     table_name,
+                     comment,
+                  })),
+            };
+         },
+      };
+      const spies = [
+         spyOn(
+            target as unknown as Record<string, unknown>,
+            "withAttached" as never,
+         ).mockImplementation(((
+            _name: string,
+            _mode: string,
+            fn: (s: unknown) => unknown,
+         ) => fn(session)) as never),
+      ];
+      try {
+         return { answer: await read(target), statements };
+      } finally {
+         for (const spy of spies) spy.mockRestore();
+      }
+   };
+   /** A mark whose last field this release does not know. */
+   const LATER = `${MARK} later=1`;
+   const cases: [string, string | null, string | undefined][] = [
+      ["a build's mark, whole", MARK, MARK],
+      ["a mark this release cannot read, whole", LATER, LATER],
+      ["nothing for a table with no comment", null, undefined],
+      ["nothing for a person's comment", "nightly orders", undefined],
+   ];
+
+   for (const [what, comment, ownedBy] of cases) {
+      it(`answers ${what}`, async () => {
+         const one = await reading({ t: comment }, (a) =>
+            a.getTable("lake", "stage", "t"),
+         );
+         const listed = await reading({ t: comment }, (a) =>
+            a.listTables("lake", "stage"),
+         );
+         const everywhere = await reading({ t: comment }, (a) =>
+            a.listTables("lake"),
+         );
+         for (const table of [
+            one.answer,
+            listed.answer[0],
+            everywhere.answer[0],
+         ]) {
+            expect(table.ownedBy).toBe(ownedBy);
+            expect("ownedBy" in table).toBe(ownedBy !== undefined);
+         }
+      });
+   }
+
+   it("lists the marks with no statement more for more tables", async () => {
+      const list = (a: CatalogAdmin) => a.listTables("lake", "stage");
+      const few = await reading({ a: MARK }, list);
+      const many = await reading(
+         Object.fromEntries(
+            Array.from({ length: 200 }, (_, i) => [`t${i}`, MARK]),
+         ),
+         list,
+      );
+      expect(many.answer.every((t) => t.ownedBy === MARK)).toBe(true);
+      expect(many.statements).toEqual(few.statements);
+      expect(
+         many.statements.filter((sql) => sql.includes("duckdb_tables()")),
+      ).toHaveLength(1);
+   });
+
+   it("is an optional field of both reads in admin-api-doc.yaml", () => {
+      const { schemas } = parse(
+         readFileSync(resolve(REPO_ROOT, "admin-api-doc.yaml"), "utf8"),
+      ).components;
+      for (const name of ["Table", "TableSummary"]) {
+         expect(schemas[name].properties.ownedBy).toEqual({
+            $ref: "#/components/schemas/OwnedBy",
+         });
+         expect(schemas[name].required).not.toContain("ownedBy");
+      }
+      expect(schemas.OwnedBy.type).toBe("string");
+   });
+});
+
 describe("a write into a table a build marked as its own", () => {
    const attempt = async (
       write: (target: CatalogAdmin) => Promise<unknown>,

@@ -666,6 +666,19 @@ table names the serving API's `drop-storage-materialized-table` route, which dro
 generation of its address is left (from 0.32.0). A table PUT that creates a
 table, and a table PUT or load into a table whose comment is not a mark, are not affected.
 
+From 0.32.1 the table read and both table lists answer the mark as `ownedBy`, the comment whole, so an operator or
+a host can tell a build's table from any other before it writes or drops:
+
+```json
+{ "name": "orders_daily", "sizeBytes": 52311, "fileCount": 1, "deleteFileCount": 0,
+  "ownedBy": "malloy-publisher:table owner=prod%2Forders table=sales.stage.orders_daily" }
+```
+
+The field is absent when the table carries no mark, and any other comment is not answered. It comes with the read
+of the table's name, so a list costs the same with it. Keep it as one text: a later release may add fields. An
+absent `ownedBy` does not prove that no build wrote the table, as the next paragraph says, and a mark can be
+copied, so it proves no right.
+
 Not covered: an extract generation or head table an earlier release built, which carries no mark until a build
 of its address writes one (a head table at any build, an incremental generation table at its next delta). A full
 generation is written once, so a legacy full-generation table stays unmarked until a later generation replaces it

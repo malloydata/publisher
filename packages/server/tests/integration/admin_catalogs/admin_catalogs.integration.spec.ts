@@ -786,6 +786,40 @@ describe.skipIf(!SUPERUSER)(
                }),
          ];
 
+         it("answers its mark in the table read and both lists, the comment as it is stored", async () => {
+            const mark = ownedTableComment("env/pkg", "db.stage.owned_read");
+            const read = async (table: string) => [
+               await admin.getTable("ds_standalone", "stage", table),
+               (await admin.listTables("ds_standalone", "stage")).find(
+                  (t) => t.name === table,
+               )!,
+               (await admin.listTables("ds_standalone")).find(
+                  (t) => t.schema === "stage" && t.name === table,
+               )!,
+            ];
+            await marked("owned_read", mark);
+            await marked("owned_note", "it's a note");
+            try {
+               for (const table of await read("owned_read")) {
+                  expect(table.ownedBy).toBe(mark);
+               }
+               for (const table of await read("owned_note")) {
+                  expect(table).not.toHaveProperty("ownedBy");
+               }
+               // A rebuild marks the table again: the read answers the new mark.
+               const next = ownedTableComment("env/other");
+               await rawSql("ds_standalone", [
+                  `COMMENT ON TABLE ds_standalone.stage.owned_read IS '${next}'`,
+               ]);
+               for (const table of await read("owned_read")) {
+                  expect(table.ownedBy).toBe(next);
+               }
+            } finally {
+               await admin.deleteTable("ds_standalone", "stage", "owned_read");
+               await admin.deleteTable("ds_standalone", "stage", "owned_note");
+            }
+         });
+
          it("refuses a copy and a load into it, and leaves its rows", async () => {
             await marked(
                "owned",
