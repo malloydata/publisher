@@ -154,6 +154,11 @@ def strayed(events: Rows, environment: str, package: str) -> list[str]:
               for x in sorted(_named([b.get("input") for b in uses], what) - {mine}))]
 
 
+# The server says the first when a query compiled and the database failed it. The rest are the connection's own words.
+# Every other error is the agent's: a name that is not defined, a query that does not parse.
+_AWAY = re.compile(r"Query execution failed|ECONN|fetch failed|connection (?:closed|refused)", re.I)
+
+
 def could_not_work(events: Rows, steps: Rows) -> str:
     """Why an agent had no chance, or "": it was given no search or query tool, or the database failed every query
     that compiled. That is an outage. Read as a wrong answer it would be blamed on the model."""
@@ -162,9 +167,7 @@ def could_not_work(events: Rows, steps: Rows) -> str:
     if lacks:
         return f"it was not given {' or '.join(lacks)}: the model server's tools did not load"
     got = [r for _, r in calls_to(steps, "execute_query") if r]
-    # The server says so when a query compiled and the database failed it. Words that are not its JSON are the
-    # connection's own.
-    failed = [r["text"] for r in got if r["is_error"] and ("Query execution failed" in r["text"] or not payload_of(r["text"]))]
+    failed = [r["text"] for r in got if r["is_error"] and _AWAY.search(r["text"])]
     return f"no query it ran got an answer: {failed[-1][:300]}" if failed and all(r["is_error"] for r in got) else ""
 
 

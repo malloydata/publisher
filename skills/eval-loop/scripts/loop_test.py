@@ -108,7 +108,12 @@ class DecideAnswers(unittest.TestCase):
     def test_a_gain_only_where_it_did_not_aim_is_dropped(self):
         got = self.decide({"a": W3, "b": W3}, {"a": W3, "b": R3})
         self.assertEqual(got["result"], "dropped")
-        self.assertIn("no question it aimed at gained", got["reason"])
+        self.assertIn("only 0 of the 1 it aimed at gained", got["reason"])
+
+    def test_aiming_at_everything_does_not_help(self):
+        base, cand = {q: W3 for q in "abc"}, {"a": R3, "b": W3, "c": W3}
+        self.assertEqual(self.decide(base, cand, aims="abc")["result"], "dropped")
+        self.assertEqual(self.decide(base, cand, aims="ab")["result"], "kept")
 
     def test_a_held_out_question_that_broke_drops_it_and_is_not_named(self):
         got = self.decide({"a": W3, "secret": R3}, {"a": R3, "secret": W3}, holdout=("secret",))
@@ -266,8 +271,9 @@ class AnsweringAgent(unittest.TestCase):
             return loop_agents.answer("q", {"environment": "e", "package": "p", "mcp_url": "u"}, "m", ())["status"], asked.call_count
 
     def test_an_outage_is_an_error_and_not_an_answer(self):
-        failed = "{\"error\": \"Error during executeQuery: Query execution failed: the warehouse is away\"}"
-        typo = "{\"error\": \"Error during executeQuery: line 1:34 'nope' is not defined\"}"
+        # As the CLI hands them over: plain text, not the server's JSON.
+        failed = "Error during executeQuery for resource 'e/p/m.malloy': Query execution failed: the warehouse is away\n\nSuggestions:"
+        typo = "Error during executeQuery for resource 'e/p/m.malloy': line 1:34 'nope' is not defined\n\nSuggestions:"
 
         def ran(i, text, bad=True):
             return said("assistant", use(i, "execute_query", query="run: a")), said("user", result(i, text, bad))
@@ -633,6 +639,32 @@ class WholeRun(unittest.TestCase):
         self.assertIn("server was upgraded", loop.cmd_next(s.host, "improve_quality"))
         self.assertEqual(s.host.text(), before)
         self.assertEqual([d["result"] for d in s.host.rows("decision")], ["dropped"])
+
+    def test_an_edit_the_search_stage_dropped_may_be_tried_once_on_answers(self):
+        s = self.open()
+        host, model = s.host, s.host.repo / "m.malloy"
+        host.load("finding", [{"run_id": s.run["run_id"], "model_version": host.served(), "question_id": q, "cause": "UNDEFINED-TERM",
+                               "owner": "model", "evidence": "e"} for q in ("summer", "net")])
+        text = "orders total\n// what summer is\n"
+
+        def hand_in(given):
+            (host.where / "in.json").write_text(json.dumps(given))
+            return loop.cmd_submit(host, host.where / "in.json")
+        edit = {"edit": {"title": "say what summer is", "aims": ["summer"]}}
+        model.write_text(text)
+        hand_in(edit)
+        while (now := loop.step(loop.State(host)))[0] not in ("propose", "put_back"):
+            loop.cmd_next(host, "improve_quality")
+        self.assertEqual((now[0], now[1]["stage"], host.text()), ("propose", "search", "orders total\n"))
+        hand_in({"no_edit": "search cannot show it"})
+        self.assertIn("may be handed in once more here", loop.cmd_next(host, "improve_quality"))
+        model.write_text(text)
+        hand_in(edit)
+        self.assertEqual([c["stage"] for c in host.rows("candidate")], ["search", "search", "answer"])
+        c = host.rows("candidate")[-1]
+        host.load("decision", [{"run_id": c["run_id"], "candidate_n": c["candidate_n"], "result": "dropped"}])
+        with self.assertRaisesRegex(core.Stop, "same model as an earlier candidate of this stage"):
+            hand_in(edit)
 
     def test_one_question_may_go_without_a_verdict(self):
         s = self.open()

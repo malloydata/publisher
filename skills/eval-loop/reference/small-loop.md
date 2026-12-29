@@ -47,9 +47,12 @@ There are two stages, each with three edits of its own:
    sent again on your edit. An edit is kept when more questions gain than lose.
 2. *Answers.* Every question is answered again three times. Answers decide what the run keeps, the search edits too.
 
+An edit the search stage dropped may be handed in once more in the answer stage: a better description can change an
+answer without changing a search. Save it again and submit it, with no `next` in between, since `next` puts it back.
+
 An answer edit is kept when all of these hold. A question gains or loses when two or more of its three tries change.
 
-- A question it aims at gained. So aim at what the edit is meant to fix, and at nothing else.
+- Half or more of the questions it aims at gained. So aim at what the edit is meant to fix, and at nothing else.
 - More questions gained than lost, and right tries rose by two or more in all.
 - No held-out question was lost.
 

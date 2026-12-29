@@ -208,8 +208,8 @@ def counted(before: Tally, after: Tally) -> str:
 
 def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str, Tally], aims: list[str],
                    doubted: Iterable[str] = ()) -> dict[str, Any]:
-    """Kept, dropped, or waits for a person. Kept when a question it aims at gained, more working questions gained
-    than lost, the working questions' right tries rose by MOVED_BY or more in all, and no held-out question was
+    """Kept, dropped, or waits for a person. Kept when half or more of the questions it aims at gained, more
+    working questions gained than lost, the working questions' right tries rose by MOVED_BY or more in all, and no held-out question was
     lost. When goldens are doubted it is worked out twice, with every question and without the doubted ones: the
     same result stands, a different one waits."""
     both = [q for q in split if comparable(base.get(q, NONE), cand.get(q, NONE))]
@@ -230,8 +230,9 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
             return {**out, "result": "waits", "reason": "no question it aimed at could be compared: too few tries were judged"}
         if len(up) <= len(down) or more < MOVED_BY:
             return {**out, "result": "dropped"}
-        if not set(aims) & set(up):
-            return {**out, "result": "dropped", "reason": f"{out['reason']}; no question it aimed at gained, so chance is as likely a cause"}
+        aimed, hit = set(aims) & set(asked), set(aims) & set(up)
+        if 2 * len(hit) < len(aimed):
+            return {**out, "result": "dropped", "reason": f"{out['reason']}; only {len(hit)} of the {len(aimed)} it aimed at gained, so chance is as likely a cause"}
         if gone:
             return {**out, "result": "waits", "reason": f"{out['reason']}; {len(gone)} question(s) right on every try before got too few verdicts with it"}
         return {**out, "result": "kept"}

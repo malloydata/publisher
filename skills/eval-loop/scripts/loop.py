@@ -544,6 +544,9 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
     if tried:
         out += ["", "Tried so far:"] + [f"- {c['candidate_n']} ({c['stage']}) {c['title']}: {s.decided[c['candidate_n']]['result']}. "
                                         f"{s.decided[c['candidate_n']]['reason']}" for c in tried]
+    if stage == "answer" and s.edits("search", "dropped"):
+        out += ["An edit the search stage dropped may be handed in once more here, as it was: a better description can change an answer "
+                "without changing a search. Save it and submit it, without a `next` between: `next` puts it back."]
     return "\n".join(out + ["", "Save the edit, then submit a file holding",
                             json.dumps({"edit": {"title": "one line: what changed", "aims": questions[:2]}}),
                             "aims are the questions above it is meant to fix. If a fix needs a business meaning that neither the model "
@@ -699,8 +702,10 @@ def cmd_submit(host: Any, file: pathlib.Path) -> str:
     given = handed_in(file)
     s = State(host)
     name, args = step(s)
-    if name == "served" and not args["candidate"]:
-        name, args = step(s, served=s.best())   # the edit is on disk before it is submitted, so it is served already
+    if name == "served" and not args["candidate"] or name == "put_back" and given.get("edit"):
+        # The edit is on disk before it is submitted, so it is served already. One that a stage dropped before looks
+        # like files still to be put back, and may be handed in once more in the other stage.
+        name, args = step(s, served=s.best())
     takes = {"diagnose": ("findings",), "propose": ("edit", "needs_person", "no_edit")}.get(name, ())
     what = next((k for k in takes if given.get(k)), None)
     if not what:
