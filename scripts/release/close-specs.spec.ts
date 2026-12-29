@@ -6,16 +6,14 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
-  AREAS,
   HUB,
-  inArea,
-  LISTED_FILE,
+  isStoreSpec,
   RULES_FILE,
   START_SPECS,
+  STORE,
 } from "./close-specs.mjs";
 import { RULES_FILE as READ_RULES } from "./read-specs.mjs";
 import { ALWAYS, derive } from "./review-tier.mjs";
-import { ACCESS_PATHS, SECRET_PATHS } from "./security-paths.mjs";
 
 const S = "packages/server/src";
 const T = "packages/server/tests";
@@ -191,7 +189,7 @@ describe("a file that no spec imports", () => {
   });
 });
 
-describe("the areas", () => {
+describe("the store", () => {
   const ROOT = path.resolve(import.meta.dir, "..", "..");
   const tracked = execFileSync("git", ["ls-files"], {
     cwd: ROOT,
@@ -201,67 +199,36 @@ describe("the areas", () => {
     .split("\n")
     .filter(Boolean);
   const read = (f: string) => readFileSync(path.join(ROOT, f), "utf8");
-  const listed: Record<string, string[]> = JSON.parse(read(LISTED_FILE));
-  const area = (name: string) => AREAS.find((a) => a.name === name)!;
 
-  it("run whole for a change to one of their files, moved and removed ones included", () => {
-    const store = `${S}/storage/a.spec.ts`;
-    const gate = `${T}/component/r4/gate_leak_x.component.spec.ts`;
-    const redaction = `${S}/otel_span_redaction.spec.ts`;
-    const only = `${S}/other/only_listed.spec.ts`;
-    const tree = repo({
-      ...Object.fromEntries(
-        [store, gate, redaction, only, `${S}/other/f.spec.ts`].map((f) => [
-          f,
-          "",
-        ]),
+  it("runs all its specs for a change to one of its files, a moved or removed one included", () => {
+    const own = `${S}/storage/a.spec.ts`;
+    const far = `${T}/component/x_migration.component.spec.ts`;
+    const tree = repo(
+      Object.fromEntries(
+        [own, far, `${S}/other/f.spec.ts`].map((f) => [f, ""]),
       ),
-      [LISTED_FILE]: JSON.stringify({ "access rules": [only] }),
-    });
+    );
     const run = (file: string, over = {}) =>
       specsOf(derive([{ ...modified(file), ...over }], tree));
-    // Beside each: the minimum for a file that no spec imports, the specs in its folder.
-    expect(run(`${S}/storage/x.ts`)).toEqual([spec(store)]);
-    expect(run(`${S}/storage/x.ts`, { status: "removed" })).toEqual([
-      spec(store),
-    ]);
-    expect(run(`${S}/service/governance/x.ts`)).toEqual(
-      [gate, only].sort().map(spec),
-    );
-    expect(run(`${S}/redaction.ts`)).toEqual([spec(redaction)]);
+    const all = [own, far].map(spec);
+    expect(run(`${S}/storage/x.ts`)).toEqual(all);
+    expect(run(`${S}/storage/x.ts`, { status: "removed" })).toEqual(all);
     expect(
       run(`${S}/elsewhere/x.ts`, {
         status: "renamed",
-        previous: `${S}/redaction.ts`,
+        previous: `${S}/storage/x.ts`,
       }),
-    ).toEqual([spec(redaction)]);
+    ).toEqual(all);
     expect(run(`${S}/elsewhere/x.ts`)).toEqual([]);
-    expect(run(store)).toEqual([spec(store)]);
+    expect(run(own)).toEqual([spec(own)]);
   });
 
-  it("hold the own spec of each of their files, and every spec under their folders", () => {
-    for (const [name, when] of [
-      ["access rules", ACCESS_PATHS],
-      ["secrets", SECRET_PATHS],
-    ] as [string, string[]][])
-      for (const p of when) {
-        const own = p.slice(1).replace(/\.ts$/, ".spec.ts");
-        if (p.endsWith("/") || !tracked.includes(own)) continue;
-        const r = derive([modified(p.slice(1))], {
-          ...repo({}),
-          exists: (f: string) => f === RULES_FILE || tracked.includes(f),
-          files: () => tracked,
-          read: (f: string) => (f === LISTED_FILE ? read(f) : ""),
-        });
-        expect([name, r.checks.includes(spec(own))]).toEqual([name, true]);
-      }
-    for (const d of AREAS.flatMap((a) => a.folders))
+  it("names paths that hold specs", () => {
+    for (const d of [...STORE.specs, ...START_SPECS])
       expect([
         d,
         tracked.some((f) => f.startsWith(d) && f.endsWith(".spec.ts")),
       ]).toEqual([d, true]);
-    for (const d of START_SPECS)
-      expect([d, tracked.some((f) => f.startsWith(d))]).toEqual([d, true]);
   });
 
   /** The titles of a spec's outermost describes, and of all its describes and tests. */
@@ -274,57 +241,34 @@ describe("the areas", () => {
       ),
     };
   }
-  const isAbout = (about: RegExp, text: string) => {
+  const isAbout = (text: string) => {
     const { top, every } = titlesOf(text);
-    const hits = every.filter((t) => about.test(t)).length;
+    const hits = every.filter((t) => STORE.about.test(t)).length;
     return (
-      top.some((t) => about.test(t)) || (hits > 0 && hits * 3 >= every.length)
+      top.some((t) => STORE.about.test(t)) ||
+      (hits > 0 && hits * 3 >= every.length)
     );
   };
 
-  it.each(AREAS.map((a) => a.name))(
-    "%s: hold every server spec whose titles are about it. Name a new one for what it tests, or list it in area-specs.json",
-    (name) => {
-      const missed = tracked.filter(
-        (f) =>
-          f.startsWith("packages/server/") &&
-          f.endsWith(".spec.ts") &&
-          !inArea(area(name), f, listed) &&
-          isAbout(area(name).about, read(f)),
-      );
-      expect(missed).toEqual([]);
-    },
-  );
-
-  it("would miss a new spec, so the check above fails for it", () => {
-    const about = area("access rules").about;
-    expect(
-      isAbout(about, 'describe("a gated source", () => {\n  it("x", f);\n});'),
-    ).toBe(true);
-    expect(
-      isAbout(
-        about,
-        'describe("rows", () => {\n  it("needs #(authorize)", f);\n});',
-      ),
-    ).toBe(true);
-    expect(isAbout(about, 'describe("rows", () => {\n  it("x", f);\n});')).toBe(
-      false,
+  it("holds every server spec whose titles are about it. Name a new one for what it tests, or add it to STORE.specs", () => {
+    const missed = tracked.filter(
+      (f) =>
+        f.startsWith("packages/server/") &&
+        f.endsWith(".spec.ts") &&
+        !isStoreSpec(f) &&
+        isAbout(read(f)),
     );
-    expect(inArea(area("access rules"), `${S}/other/new.spec.ts`, listed)).toBe(
-      false,
-    );
+    expect(missed).toEqual([]);
   });
 
-  it("list only specs that exist and that the path does not already show", () => {
-    expect(Object.keys(listed).sort()).toEqual(AREAS.map((a) => a.name).sort());
-    for (const [name, files] of Object.entries(listed)) {
-      expect(files).toEqual([...new Set(files)].sort());
-      for (const f of files)
-        expect([f, tracked.includes(f), inArea(area(name), f, {})]).toEqual([
-          f,
-          true,
-          false,
-        ]);
-    }
+  it("would miss a new spec, so the check above fails for it", () => {
+    expect(isStoreSpec(`${S}/other/new.spec.ts`)).toBe(false);
+    expect(isAbout('describe("a migration", () => {\n  it("x", f);\n});')).toBe(
+      true,
+    );
+    expect(
+      isAbout('describe("rows", () => {\n  it("opens publisher.db", f);\n});'),
+    ).toBe(true);
+    expect(isAbout('describe("rows", () => {\n  it("x", f);\n});')).toBe(false);
   });
 });

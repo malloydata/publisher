@@ -105,7 +105,7 @@ touched files, and the specs for what changed (not the full suites, which run on
 them as `node scripts/release/review-tier.mjs <base>..<head> --run` in that worktree: it derives the
 list from the diff (drift, typecheck and lint; the specs the diff touches; each changed module's
 own spec; the specs importing a changed module, one hop out, or for a golden spec through its test helpers; the specs that read a changed file from disk;
-less for some modules that many specs import, and more for the store, access rules or secrets:
+less for some modules that many specs import, and every spec of the store for a change there:
 [The test pyramid](../../../docs/release-process.md#the-test-pyramid)). It names the importers and possible readers it leaves to the branch, and the modules no spec imports: when a spec left out
 matters for this change, run it too and say so in your report, never in the block. It prints the result block,
 `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.

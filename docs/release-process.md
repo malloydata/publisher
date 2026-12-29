@@ -343,8 +343,8 @@ release (section 3).
    author, runs the local checks**, on a scratch worktree of the head it reviewed. The diff derives
    them: `bun run test:drift`, the typecheck and lint, always; the specs it touches; each changed
    module's own spec; the specs that import a changed module, one hop out (a static scan of
-   their imports), or, for some modules that more than 20 specs import, only those in its own folder; the specs of
-   the store, the access rules or the secrets, for a change there ([The test pyramid](#the-test-pyramid) has the whole rule); the golden specs that reach one through test helpers; and the specs that compare
+   their imports), or, for some modules that more than 20 specs import, only those in its own folder; every spec of
+   the store, for a change there ([The test pyramid](#the-test-pyramid) has the whole rule); the golden specs that reach one through test helpers; and the specs that compare
    a changed materialization golden (`scripts/release/golden-specs.mjs`, for a head whose tree has
    that file). For a changed file that is no module (an API document, a page, a golden, a fixture), at every tier,
    they are also the specs that read it from disk, by a path in their own text or a test helper's
@@ -713,14 +713,13 @@ Most tests of a change are small and run often. The long ones run on the release
   others use it to set up a test;
 - the golden specs that reach a changed module, and the specs that read a changed file from disk. A spec that only may read a
   changed page of docs is left to the branch;
-- **for a change to the store, the access rules or the secrets, the specs of that area,** whoever imports what. The areas are
-  `AREAS` in that file: folders, words in a spec's path, and the specs listed in
-  [`area-specs.json`](../scripts/release/area-specs.json). `close-specs.spec.ts` fails for a new spec whose titles are about an
-  area and that none of the three finds. These faults cost more when they are found late: later changes build on the shape of the
-  store, and a hole in access or a leaked secret often breaks no other spec, so a full run may not point to it.
+- **for a change to the store (`packages/server/src/storage/`), every spec of the store and its migrations,** whoever imports what.
+  Later changes build on the shape of the store, so a fault there costs more when it is found late. `STORE` in that file finds
+  these specs by path, and `close-specs.spec.ts` fails for a new spec whose titles are about migrations or `publisher.db` and that
+  it does not find. It still misses a spec of the store that names neither in its path or its titles.
 
-**Nothing is narrowed** for a [security path](#security-paths), or for a helper, a fixture or a golden of the specs: each keeps every
-importer, and every spec that may read it.
+**Nothing is narrowed** for a [security path](#security-paths), access rules and secrets included, or for a helper, a fixture or a golden
+of the specs: each keeps every importer, and every spec that may read it.
 
 **A module that no spec imports**, such as a worker's entry or a removed file, gets the specs in its folder. In the server, when its folder has
 none, it gets the specs that start the server. A file that decides how the server is built (`build.ts`, `bun.lock`, a

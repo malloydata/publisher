@@ -22,8 +22,7 @@
 // security-paths.spec.ts (in test:drift) fails an entry that names nothing in
 // the tree, so a rename fails CI rather than silently dropping coverage.
 
-/** Who may see what: the gates, and the givens a request brings. */
-export const ACCESS_PATHS = [
+export const SECURITY_PATHS = [
   // Access control
   "/packages/server/src/service/governance/", // gates, givens, carries, access record
   "/packages/server/src/service/query/query_execution.ts", // only place a caller query becomes SQL
@@ -55,10 +54,6 @@ export const ACCESS_PATHS = [
   "/packages/server/src/mcp/tools/execute_query_tool.ts", // MCP givens input
   "/packages/server/src/mcp/register_tool.ts", // masks given values (VALUE_BEARING_KEYS)
   "/packages/server/src/routes/admin.ts", // admin API with its own host check
-];
-
-/** Secrets, and what keeps them out of logs, traces and answers. */
-export const SECRET_PATHS = [
   // Redaction
   "/packages/server/src/redaction.ts", // secret and location redaction
   "/packages/server/src/logger.ts", // maskedForLog and redactSensitive
@@ -79,11 +74,6 @@ export const SECRET_PATHS = [
   "/packages/server/src/service/connections/gcp_impersonation.ts", // GCP impersonation credentials
   "/packages/server/src/service/connections/types/", // per-driver credentials
   "/packages/server/src/retrieval/llm/credential_file.ts", // LLM API keys
-];
-
-export const SECURITY_PATHS = [
-  ...ACCESS_PATHS,
-  ...SECRET_PATHS,
   // Path traversal and sandbox
   "/packages/server/src/path_safety.ts", // central path containment
   "/packages/server/src/routes/data_apps.ts", // serves package public/
@@ -143,10 +133,9 @@ export const SECURITY_PATHS = [
   "/packages/server/src/service/server_root/health.ts", // what the health routes answer
   // Factory gate: the scripts, rules and briefs that decide what merges.
   "/scripts/release/review-tier.mjs", // sets the review depth and the checks
+  "/scripts/release/close-specs.mjs", // sets which specs run before a merge
   "/scripts/release/golden-specs.mjs", // sets the checks a golden needs
   "/scripts/release/read-specs.mjs", // sets the checks a file read from disk needs
-  "/scripts/release/close-specs.mjs", // sets which specs run before a merge
-  "/scripts/release/area-specs.json", // specs of an area that close-specs.mjs cannot tell by path
   "/scripts/release/security-paths.mjs", // this list
   "/scripts/release/branch-watch.mjs", // holds, bisects and reverts
   "/scripts/release/ledger.mjs", // the release run's record
@@ -234,7 +223,6 @@ export const ASK_PATHS = [
   "/scripts/release/required-checks.mjs", // which checks a merge needs
   "/scripts/release/review-tier.mjs", // how deep a review it needs
   "/scripts/release/close-specs.mjs", // which specs run before a merge
-  "/scripts/release/area-specs.json",
   "/scripts/release/release-candidate.mjs", // has --skip-gates
   "/scripts/release/unavailable-macs.mjs", // lets a merge or a gate pass without a Mac
   "/scripts/release/process-decisions.mjs",

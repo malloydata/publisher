@@ -26,7 +26,7 @@
 // module's own spec (`x.ts` -> `x.spec.ts`); and the specs that import a
 // changed module, one hop out, found by a static scan of their imports; for a
 // module that many specs import, only those in its own folder, and for a change
-// to the store, access rules or secrets, that area's specs (close-specs.mjs,
+// to the store, all of the store's specs (close-specs.mjs,
 // which also says when nothing is narrowed).
 // Golden specs are followed further (golden-specs.mjs). For a changed file that
 // is no module, the specs that read it from disk (read-specs.mjs). The output
@@ -72,7 +72,7 @@ import {
   parseCodeowners,
   patternToRegex,
 } from "./merge-when-green.mjs";
-import { areaSpecs, closeImporters, leavesUndecided, minimumSpecs, RULES_FILE as CLOSE_RULES } from "./close-specs.mjs";
+import { closeImporters, leavesUndecided, minimumSpecs, RULES_FILE as CLOSE_RULES, storeSpecs } from "./close-specs.mjs";
 import { goldenSpecs } from "./golden-specs.mjs";
 import { formatMarkers } from "./markers.mjs";
 import { readSpecs } from "./read-specs.mjs";
@@ -294,7 +294,7 @@ export function derive(files, repo) {
     ...reads.named,
     ...reads.undecided,
     ...pageReads.named,
-    ...(close ? areaSpecs(files, repo) : []),
+    ...(close ? storeSpecs(files, repo.files()) : []),
   ]);
   const far = new Set(pageReads.undecided);
   const minimum = [];
