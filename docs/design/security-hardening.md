@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 # Security hardening by construction
 
 > **Status: proposed, for 0.35.0 and 0.36.0. Not built.** Sections 7 (but for G1), 8 and 9 are 0.36.0's. [The 0.35.0 brief](../plans/0.35.0-brief.md) lists the rows. Nothing here
-> is decided until that brief is approved. Every new name is in [section 14](#14-names-to-approve) for the maintainer to
+> is decided until that brief is approved, and the 0.36.0 parts (those sections, and their lines in sections 12 to 14) are
+> decided by 0.36.0's own brief. Every new name is in [section 14](#14-names-to-approve) for the maintainer to
 > approve, and every decision still to make is in [section 16](#16-decisions-still-to-make).
 
 Publisher is a microservice behind the gateway that authenticates its users
@@ -25,14 +26,14 @@ history, and ran nothing. Six shapes cover nearly all of it.
 | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **A list of refused names** over an engine that keeps adding names | `service/duckdb/duckdb_introspection.ts`: about 95 names and prefixes                                                                                    |
 | **Two readers of one text**                                        | Publisher's own SQL tokenizer in `service/duckdb/duckdb_lockdown.ts`                                                                                     |
-| **A check where SQL is produced,** with an inventory of the places | four copies in `controller/connection.controller.ts`; `service/model/author_sql_inventory.ts`; checks added to Malloy's classes at start                 |
-| **Two answers where three are needed**                             | checks that answer a value or nothing, with no way to say "could not tell"; marks of an instance's state kept beside the engine's own                    |
+| **Checks at each place SQL is produced**                           | four copies in `controller/connection.controller.ts`; `service/model/author_sql_inventory.ts`; checks added to Malloy's classes at start                 |
+| **Two answers where three are needed**                             | the return types of the admission checks; the lock marks in `service/duckdb/duckdb_lockdown.ts`                                                          |
 | **Access facts read from model text**                              | `service/materialization/text/`, `service/extracts/extract_scan.ts`                                                                                      |
 | **One fact in several hand-kept lists,** and text cleaned later    | the lists of connection fields by kind; `redactSecrets` called at 125 places; `escapeSQL` at 134; `safeJoinUnderRoot` at 110, beside hand-written checks |
 
 Two more observations shape the design:
 
-- **A guard needs a cost bound of its own.** Limits on request size and depth were added parser by parser.
+- **Cost limits live in several places.** Request size and depth are limited parser by parser.
 - **The changes that closed a whole class all moved the rule to one place or to the engine:** an allowed list over DuckDB's
   own parse for a managed connection ([#1991](https://github.com/malloydata/publisher/pull/1991)), a secret directory and a
   temp directory per instance ([#2284](https://github.com/malloydata/publisher/pull/2284),
@@ -41,7 +42,7 @@ Two more observations shape the design:
 
 ## 2. The rules
 
-Every row of the release serves one of these. A change that breaks one fails a spec ([section 12](#12-ratchets)).
+Every row of the two releases serves one of these. A change that breaks one fails a spec ([section 12](#12-ratchets)).
 
 1. **One door.** Text becomes a statement on a database in one module, and only a value that module made can be run.
 2. **Allow, never refuse by name.** What a caller or a package may do is a list of what is allowed. Anything else is
@@ -76,7 +77,7 @@ class OwnStatement {
   readonly sql: string;
 }
 
-/** SQL Malloy compiled from a governed query (section 7), with the statements Malloy puts before it. */
+/** SQL Malloy compiled from a query the governor passed, with the statements Malloy puts before it. */
 class CompiledStatement {
   readonly sql: string;
   readonly before: readonly string[];
@@ -119,15 +120,16 @@ interface Database {
 Malloy's runtime hands a plain string to its connection, so a wrapper under Malloy cannot tell a compiled query from any
 other text. **Decision to make first, by a spike:** Publisher asks Malloy for the SQL and runs it itself.
 
-- The executor compiles the governed query with Malloy (`getSQL`), builds a `CompiledStatement` from the result, and
-  runs it through `Database`. On DuckDB the statements Malloy puts before a query (its macros) are split off where the
+- The executor compiles the query the governor passed with Malloy (`getSQL`), builds a `CompiledStatement` from the
+  result, and runs it through `Database`. In 0.35.0 its input is what the governor returns today; G2, in 0.36.0, narrows
+  it to a `GovernedQuery` ([section 7](#7-one-governed-query)). On DuckDB the statements Malloy puts before a query (its macros) are split off where the
   statement is made, and each must equal, character for character, a macro text of Malloy's DuckDB dialect, which a spec
   pins. The spike also shows that a result and a stream can be built from rows Publisher fetched.
 - The Malloy runtime is given a connection that can **read schemas only** (`schemaOf`, `schemaOfTable`); its run
   methods throw. Every place that builds a runtime today gets it from one factory.
 - **On DuckDB a `CompiledStatement` is parsed too,** as every statement on a locked instance is today. The parse holds
   it to the allowed kinds, the `malloy` part of the list with the functions its admitted author SQL uses, and the tables
-  the governed query declared. The answer is remembered per instance ([section 6](#6-answers-and-state)). Whether a
+  the query's model declares. The answer is remembered per instance ([section 6](#6-answers-and-state)). Whether a
   release can drop this parse is decided on the load test's figures, never assumed.
 - **If the spike fails** (a path that needs Malloy to run the SQL itself), the change is asked of Malloy, and the switch
   and the removal wait in "Not ready yet". The classes, admission and the builder do not depend on it.
@@ -157,11 +159,10 @@ The text is parsed by DuckDB (`json_serialize_sql`). The statement is admitted w
    it.
 3. **Every function and operator is allowed** for that connection: the server's list, plus the connection's own
    `allowedFunctions`. In DuckDB's parse an operator is a function with a symbolic name, so the list holds both.
-4. **Every table reference is a name the connection may read.** Publisher does not resolve names as the engine's binder
-   does. It asks the engine's catalog, by one `OwnStatement`, for every object a name could be: an unqualified name is
-   looked up in every catalog and schema on the search path, the system and temp catalogs included. The reference is
-   admitted only when every match is readable for the connection type. A name a CTE or an alias declares that is also
-   the name of any catalog object is refused. A system view is readable only when listed. A reference with no match, such
+4. **Every table reference is a name the connection may read.** Admission asks the engine's catalog, by one
+   `OwnStatement`, for every object a name could be on the connection's search path. A reference is admitted only when
+   every such object is readable for the connection type, and a name with more than one possible meaning is refused. A
+   system view is readable only when listed. A reference with no match, such
    as a file path written as a table, is a reader call under rule 3.
 5. **Every function name is looked up the same way,** and is admitted only when every match is the engine's built-in or
    a macro of Malloy's own.
@@ -170,8 +171,8 @@ The text is parsed by DuckDB (`json_serialize_sql`). The statement is admitted w
 
 **Paths are the engine's to judge.** Publisher does not compare a path in the text with the allowed directories: DuckDB's
 own allowed directories and paths are the authority, and a reader is allowed only on a connection where the engine
-confines paths. A function is in `readers` only when it opens files through the engine's own file system, which T2
-records for each one. Admission may say early that a literal path is outside the allowed ones, as a better message and
+confines paths. Each function in `readers` is listed by name, and T2 records for each one why it is
+there. Admission may say early that a literal path is outside the allowed ones, as a better message and
 never as the rule.
 
 A raw SQL expression (`sql_number("…")`) is admitted as the one expression of `SELECT (…)`, as today.
@@ -233,8 +234,8 @@ own`ATTACH ${lit(path)} AS ${ident(name)} (TYPE ${keyword(type)}, READ_ONLY)`;
   module. A plain string in a hole is a type error.
 - Quoting is per dialect and lives in `service/core/quoting.ts`. The other helpers and the inline escapes move there or
   go.
-- A secret enters as a `Secret` ([section 9](#9-connection-fields-and-secrets)), and the built statement is marked so
-  that its text is never logged.
+- A secret enters through `lit()` from a field marked as one, and the built statement is marked so that its text is
+  never logged. From 0.36.0 it enters as a `Secret` ([section 9](#9-connection-fields-and-secrets)).
 
 `escapeSQL` is deleted when its last caller has moved.
 
@@ -247,7 +248,7 @@ type Verdict<T> = { admit: T } | { refuse: Refusal } | { unknown: Cause };
 - **Unknown is never admit.** A caller route answers it as 503 with a retry, the answer a check short of memory gives
   today. A load does not serve the text and reports the version as it reports a check that has not finished. A build
   stops the step. Each is a `switch` the compiler checks for all three cases.
-- **Every admission check returns a `Verdict`.** No check answers "could not tell" with an empty value.
+- **Every admission check returns a `Verdict`.**
 - **Locked is asked, not remembered.** After setup and before the first admitted statement, the wrapper reads the
   engine's own settings and compares them with what the connection type declares. A difference closes the session.
 - **The memory of admitted texts is per instance,** keyed by the text, the engine's version and the connection's allowed
@@ -255,15 +256,13 @@ type Verdict<T> = { admit: T } | { refuse: Refusal } | { unknown: Cause };
 
 ## 7. One governed query
 
-- **G1, privileges.** Request privileges are decided in one place in the governor. A route passes what it received and
-  sets no privilege.
+- **G1, privileges.** Request privileges are decided in one place in the governor. A route passes what it received.
 - **G2, the governed query.** `govern()` returns a `GovernedQuery`: the compiled query, the gates that were applied,
   the stored tables it may be answered from, and the author SQL it reaches. Like a statement, it can be made only by its
   owner. The executor's only input is a `GovernedQuery`, and its compile to SQL is what makes a `CompiledStatement`
   ([section 3](#3-the-door-one-connection-type)). A build goes through the same door with a build policy.
-- **G3, one lookup.** `gatesOf(source)` takes a source's identity and answers for the whole model.
-- **Every compile travels with the query.** The governed query carries every compile made for it, and the governor checks
-  that they read the same definitions before any runs.
+- **G3, one lookup.** Gates are looked up through one function, `gatesOf(source)`, for the whole model.
+- **Every compile travels with the query.** The governed query carries every compile made for it, as one value.
 
 ## 8. Stored answers
 
@@ -282,8 +281,8 @@ _unknown_, and unknown answers live, or refuses under `freshness.fallback="refus
 one record type.
 
 **A table built before its facts were recorded keeps today's rules until its next build.** An entry with no facts at all
-is judged by the checks of 0.34.x, so an upgrade moves no query to the warehouse and refuses no source. Those checks are
-deleted in the release after, when a table without facts becomes unknown.
+is judged by the checks of 0.35.x, so an upgrade moves no query to the warehouse and refuses no source. Those checks are
+deleted in a release after 0.36.0, which 0.36.0's brief names; a table without facts is unknown from then on.
 
 - **A property of the build that no query can match is not a fact.** A source that reads the clock, or whose result
   depends on a session setting, is decided when the build is planned, as today.
@@ -291,7 +290,7 @@ deleted in the release after, when a table without facts becomes unknown.
   the downstream consumer before the row ([consumer-contract.md](../consumer-contract.md)).
 - **The address does not move.** G5 makes the address by one function from one record type and changes no value: a spec
   pins the address of each kind of stored table before the move. A value that had to move would be a scheme bump under [hashing.md](hashing.md), which
-  this release does not make.
+  0.36.0 does not make.
 
 **Waits on Malloy:** an extension's base, a stage's zone and a parameter's resolution are read today from model text or by
 following the compiler. They move to the compiled model when Malloy records them (G6). Until then the text readers stay,
@@ -331,7 +330,7 @@ to it, and a lint rule refuses a new one.
 - **A budget.** `WorkBudget` is made at admission from settings: bytes of text, nodes parsed, steps walked. It is carried
   on the request's context, and each of Publisher's parsers and walkers spends from it and stops with
   `WORK_BUDGET_EXCEEDED` (400). The scattered depth and size constants become draws on it. It covers Publisher's own
-  checks too, so a check cannot cost more than the request it guards. Malloy's compiler and DuckDB's parser cannot draw on
+  checks too. Malloy's compiler and DuckDB's parser cannot draw on
   it: they are bounded by the size of the text they are given and by their own limits. A package load has a budget of its
   own, larger, from its own setting.
 - **Listeners.** The Host and Origin guard of the admin listener (`routes/host_origin_guard.ts`) is put on the main API
@@ -344,15 +343,15 @@ to it, and a lint rule refuses a new one.
 - **T1.** `security_ratchet.spec.ts` counts, and lets each count only fall: calls of a Malloy connection's run methods
   outside `service/sql/`; direct use of a database driver; `escapeSQL`; SQL keywords in template strings outside the
   builder; `redactSecrets` outside the listed exits; hand-written path checks; context values that grant a privilege. At
-  the release each count that a row was meant to end is zero.
+  each release, each count that one of its rows was meant to end is zero.
 - **T2.** `duckdb_function_catalog.spec.ts` places every function of the shipped DuckDB and its extensions
   ([section 4](#4-admission)).
-- **Security paths.** `service/sql/`, `service/connections/fields.ts` and the builder are added to
-  `scripts/release/security-paths.mjs`.
+- **Security paths.** `service/sql/`, with the builder, is added to `scripts/release/security-paths.mjs` in 0.35.0, and
+  `service/connections/fields.ts` in 0.36.0.
 
 ## 13. How it is built and rolled out
 
-- **Beside, then switch, then delete.** Each replacement (the door, admission, the field schema, the governed query) is
+- **Beside, then switch, then delete.** Each replacement (the door and admission in 0.35.0; the field schema and the governed query in 0.36.0) is
   built beside the code it replaces, in steps of at most about 5,000 changed lines. A step that turns it on is small and
   alone. A step that deletes the old code is another. The internal switch never ships.
 - **Both run in tests first.** While both exist, a spec runs the old check and the new on the same corpus (every SQL text
@@ -361,24 +360,24 @@ to it, and a lint rule refuses a new one.
   decide.
 - **Speed first.** The main-thread check and a short load test run on the first step with the door on, before review.
 - **Warn, then refuse.** 0.34.0 warns for what S4 will refuse.
-- **Rollback is to 0.34.x.** No store migration is needed for A, C or D. G4 adds facts to the build record and the
-  manifest entry, which 0.34.x ignores.
+- **Rollback.** 0.35.0 rolls back to 0.34.x, with no store migration. 0.36.0 rolls back to 0.35.x: G4 adds facts to the
+  build record and the manifest entry, which 0.35.x ignores.
 
 ## 14. Names to approve
 
 None of these is approved. Each is here so the maintainer signs the list once.
 
-| Name                               | Kind                                  | Meaning                                                                |
-| ---------------------------------- | ------------------------------------- | ---------------------------------------------------------------------- |
-| `allowedFunctions`                 | connection field (DuckDB)             | function names this connection allows beyond the server's list         |
-| `rawSql`                           | connection field                      | `"on"` (the default) or `"off"`: whether the raw SQL routes serve it   |
-| `sql-not-allowed`                  | load error and warning code           | a statement uses a function or a form that is not allowed              |
-| `SQL_NOT_ADMITTED`                 | error reason, 400                     | raw SQL that admission refused                                         |
-| `WORK_BUDGET_EXCEEDED`             | error reason, 400                     | the request's checks cost more than its budget                         |
-| `request.workBudget.*`             | settings                              | the budget's three limits; `packageLoad.workBudget.*` for a load       |
-| `allowedHosts`, `mcp.allowedHosts` | settings                              | names the main API and MCP answer to, beside loopback                  |
-| `allowedOrigins`                   | setting                               | origins the main API accepts, for a Console served from another origin |
-| `facts`                            | build record and manifest entry field | the facts of [section 8](#8-stored-answers)                            |
+| Name                               | Kind                                  | Meaning                                                                | Release                |
+| ---------------------------------- | ------------------------------------- | ---------------------------------------------------------------------- | ---------------------- |
+| `allowedFunctions`                 | connection field (DuckDB)             | function names this connection allows beyond the server's list         | 0.35.0                 |
+| `rawSql`                           | connection field                      | `"on"` (the default) or `"off"`: whether the raw SQL routes serve it   | 0.35.0                 |
+| `sql-not-allowed`                  | load error and warning code           | a statement uses a function or a form that is not allowed              | 0.34.0, as the warning |
+| `SQL_NOT_ADMITTED`                 | error reason, 400                     | raw SQL that admission refused                                         | 0.35.0                 |
+| `WORK_BUDGET_EXCEEDED`             | error reason, 400                     | the request's checks cost more than its budget                         | 0.35.0                 |
+| `request.workBudget.*`             | settings                              | the budget's three limits; `packageLoad.workBudget.*` for a load       | 0.35.0                 |
+| `allowedHosts`, `mcp.allowedHosts` | settings                              | names the main API and MCP answer to, beside loopback                  | 0.35.0                 |
+| `allowedOrigins`                   | setting                               | origins the main API accepts, for a Console served from another origin | 0.35.0                 |
+| `facts`                            | build record and manifest entry field | the facts of [section 8](#8-stored-answers)                            | 0.36.0                 |
 
 The 503 of a check that could not tell keeps today's status and message; whether it gains a reason value is for the
 plan's API review.
