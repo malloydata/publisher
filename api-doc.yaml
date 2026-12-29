@@ -13189,7 +13189,7 @@ components:
         warnings:
           type: array
           description: >-
-            The serve verdicts behind this query's `NOT_SERVED` skips: one per table
+            The serve verdicts behind this query's skips: one per table
             on the queried source's chain that no query can be answered from,
             each with a code and a sentence for a person. A table whose source
             the caller cannot list is left out, as in `notConsidered`. Empty
@@ -13359,8 +13359,7 @@ components:
           description: >-
             The table's content address. Absent when the table has none: the
             package refused to build it before its address was computed. That
-            entry is `skipped`, with `reason` `NOT_SERVED` and `code`
-            `refused`.
+            entry is `skipped`, with `reason` `REFUSED`.
         kind:
           $ref: "#/components/schemas/QueryPathTableKind"
         origin:
@@ -13400,47 +13399,19 @@ components:
           description: "`used`, the table answered; `skipped`, it could not, and `reason` says why. A rollup the rollup leg tried carries that rollup's own `reason` and `detail`, so two rollups of one source skipped for different reasons report each its own; one the leg never tried carries the leg's."
         reason:
           $ref: "#/components/schemas/SkipReason"
-        code:
-          type: string
-          description: >-
-            For a `NOT_SERVED` skip, the serve verdict's reason the table
-            answers no query, from the same set as `QueryPathWarning.code`;
-            for a table only the served copy reads, `served_copy`
-            also when the served copy declined this query whole, such as
-            when it does not re-root the queried source (the
-            `served-copy-not-served` package warning says why). Always
-            snake_case. An open set. Absent on any other outcome, on a
-            `NOT_SERVED` skip whose verdict is not known, and on a
-            table the served copy declined for this query alone (its
-            `detail` says why).
         detail:
           type: string
           description: >-
             For a skip, the specifics, for a person, in the caller's own terms:
             for example the field path or aggregate in the query that a rollup
             cannot reproduce, or the field path of the queried source whose
-            comparison a stored table does not reproduce. Never a table,
-            dataset, project or connection name, and never an internal error
+            comparison a stored table does not reproduce; or, where no query
+            is answered from the table, a fixed sentence that says why. Never
+            a table, dataset, project or connection name, and never an internal error
             message (a compile error against the stored form, a run-time
             storage error), which can name storage paths or synthesized
             sources; those skips carry no detail. Absent when `outcome` is
             `used`.
-        declineCode:
-          type: string
-          description: >-
-            For a skip a serving leg declined, the leg's own decline code: which
-            check of which leg declined the table, for example
-            `served_copy_filter_comparison` (the served copy, over the
-            query's own filters), `served_copy_result_order_comparison` (over
-            what the result groups or orders by),
-            `served_copy_row_scope_comparison` (over the source's row scope),
-            `rollup_filter_comparison`, `view_shape_mismatch`. Finer than
-            `code`, which a `NOT_SERVED` skip of the served copy reports as
-            `served_copy` whichever check declined. Always snake_case. An
-            open set: treat a code you do not know as a decline like any
-            other. Absent when `outcome` is `used`, and on a skip no leg
-            declined by code (a table not built, stale, or skipped by the
-            router before any leg tried it).
         comparison:
           $ref: "#/components/schemas/QueryPathComparison"
         queryKind:
@@ -13562,7 +13533,13 @@ components:
       type: string
       enum:
         - NOT_BUILT
-        - NOT_SERVED
+        - REFUSED
+        - UNREACHABLE
+        - CONNECTION_CANNOT_HOLD_TABLE
+        - MATERIALIZATION_OFF
+        - SERVED_COPY
+        - INCOMPATIBLE
+        - CONTRACT_MISSING
         - OPTED_OUT
         - MISSING_FIELD
         - SHAPE_MISMATCH
@@ -13575,44 +13552,31 @@ components:
         - READ_FAILED
       description: >-
         Why a table could not answer a query. `NOT_BUILT`, it is not bound to
-        this package yet; `NOT_SERVED`, either its serve verdict is `live`,
-        so it answers no query, and the candidate's `code` names the
-        verdict's reason, or the table otherwise serves and the served copy
-        declined this one query on it. A table only the served copy reads is
-        then `NOT_SERVED`: with `code` `served_copy` when the served copy
-        re-roots nothing the query reads or cannot graft a gate on the
-        queried source, and with a `detail` and no `code` when it declines
-        the query for that table: it would answer without a column a gate or the
-        result (through a wildcard) needs because it leaves that column out
-        of a stored table's type, would expose a field the compile of record
-        does not classify or carry, resolves a composite to another member
-        than live, or the source's ungated `where:` reads a column the table
-        does not hold exactly or does not compare as its source does (a
-        zoned timestamp, or a collation: on Postgres a database table's
-        stored collation that differs from its source's or cannot be read),
-        the caller's own filters or the result's string ordering or grouping
-        compare a string the table does not compare as its source does, or
-        an access decision (a gate, or a given) would read a table stored as
-        of its build. A query that itself
-        names a column a stored table leaves out is `MISSING_FIELD`, and a
-        gate the table cannot keep is `ROW_LEVEL_GATE`; `OPTED_OUT`, the queried source opts out of its tables with
+        this package yet. The next seven are words that
+        `QueryPathWarning.code` has too, in lower case: `REFUSED`,
+        the package refuses to build or serve it; `UNREACHABLE`, no published
+        source reaches it; `CONNECTION_CANNOT_HOLD_TABLE`, its connection
+        creates no tables; `MATERIALIZATION_OFF`, only the served copy reads
+        it, and no model file of the package has one; `SERVED_COPY`, the
+        served copy does not read it, for any query or for this one (its
+        `detail`, or the `served-copy-not-served` package warning, says why);
+        `INCOMPATIBLE`, it no longer matches the column contract its build
+        recorded; `CONTRACT_MISSING`, it carries no column contract. Then
+        `OPTED_OUT`, the queried source opts out of its tables with
         `#@ -persist`; `MISSING_FIELD`, the query reads a field the table
         lacks (or otherwise does not compile against it); `SHAPE_MISMATCH`,
         the query is not the shape the stored result answers: it is not a
         call of the persisted view or query, it refines the call, or its text
         names beside the call a name the stored result's variant takes over;
         `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on
-        the queried source, or, from a rollup, persisted view or persisted
-        query, the source's ungated `where:` reads a column the table does
-        not hold exactly or does not compare as its source does, or an
+        the queried source, every published entry point over it carries a gate
+        it cannot keep, the source's ungated `where:` reads a column the table
+        does not hold exactly or does not compare as its source does, or an
         access decision (a gate, or a given) would read a table stored as of
-        its build; `COMPARISON_SEMANTICS`, from a rollup, persisted view or
-        persisted query, the caller's own filters, or the string the result
-        orders or groups by, compare a string the table does not compare as
-        the source does (a collation, or a zoned timestamp), or could not be
-        read to tell (releases through 0.18.7 said `ROW_LEVEL_GATE` for
-        these on a rollup or past a gate, and `MISSING_FIELD` on a persisted
-        view or query); `GRAIN_TOO_COARSE`, a rollup's grain does not
+        its build; `COMPARISON_SEMANTICS`, the caller's own filters, or the
+        string the result orders or groups by, compare a string the table does
+        not compare as the source does (a collation, or a zoned timestamp), or
+        could not be read to tell; `GRAIN_TOO_COARSE`, a rollup's grain does not
         cover the query's groups or filters, or the query reads the table's
         source with an argument other than its default; `TIME_ZONE`, it was built in
         another time zone than the query's; `COUNT_SEMANTICS`,
@@ -13623,7 +13587,9 @@ components:
         chosen but reading it failed at run time and the query was answered
         live: its freshness fallback allowed live, or the failure answers live
         whatever the fallback says (DECIMAL arithmetic past what the
-        destination holds, or a destination catalog missing on the worker).
+        destination holds, or a destination catalog missing on the worker), or
+        the server could not read the model it saved over the table, which the
+        next query tries again.
 
 
         A closed list to which codes may be added, so a client treats an

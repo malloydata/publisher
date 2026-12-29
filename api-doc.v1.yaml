@@ -9398,7 +9398,7 @@ components:
         tableId:
           type: string
           description: "The table's content address. Absent when the table has none: the package refused to build it before its
-            address was computed. That entry is `skipped`, with `reason` `NOT_SERVED` and `code` `refused`."
+            address was computed. That entry is `skipped`, with `reason` `REFUSED`."
         kind:
           $ref: "#/components/schemas/QueryPathTableKind"
         outcome:
@@ -9412,19 +9412,9 @@ components:
         detail:
           type: string
           description: "For a skip, the specifics, for a person: the missing field's name, the grain the query needed, the time
-            zones, the field path whose comparison a stored table does not reproduce. Never a table, dataset, project or
-            connection name. Absent when `outcome` is `used`."
-        code:
-          type: string
-          description: "On a `NOT_SERVED` skip, the serve verdict's reason (the codes `QueryPathWarning.code` lists), or
-            `served_copy` when the served copy declined this query whole on a table only it reads. An open set,
-            not an enum. Absent on any other outcome, and on a `NOT_SERVED` skip whose verdict is not known."
-        declineCode:
-          type: string
-          description: "For a skip a serving leg declined, the leg's own decline code, finer than `code`: which check of
-            which leg declined the table (`served_copy_filter_comparison`, `served_copy_result_order_comparison`,
-            `served_copy_row_scope_comparison`, `rollup_filter_comparison`, ...). Snake_case; an open set. Absent when
-            `outcome` is `used`, and on a skip no leg declined by code."
+            zones, the field path whose comparison a stored table does not reproduce; or, where no query is answered from
+            the table, a fixed sentence that says why. Never a table, dataset, project or connection name.
+            Absent when `outcome` is `used`."
         comparison:
           $ref: "#/components/schemas/QueryPathComparison"
       readOnly: true
@@ -10952,7 +10942,13 @@ components:
       type: string
       enum:
         - NOT_BUILT
-        - NOT_SERVED
+        - REFUSED
+        - UNREACHABLE
+        - CONNECTION_CANNOT_HOLD_TABLE
+        - MATERIALIZATION_OFF
+        - SERVED_COPY
+        - INCOMPATIBLE
+        - CONTRACT_MISSING
         - OPTED_OUT
         - MISSING_FIELD
         - SHAPE_MISMATCH
@@ -10963,20 +10959,25 @@ components:
         - COMPARISON_SEMANTICS
         - STALE
         - READ_FAILED
-      description: "Why a table could not answer a query. `NOT_BUILT`, it is not bound to this version yet; `NOT_SERVED`,
-        its serve verdict is `live`, so it answers no query (the candidate's `code` names the verdict's reason), or it
-        otherwise serves and the served copy declined this one query on it; `OPTED_OUT`, the queried source opts out
+      description: "Why a table could not answer a query. `NOT_BUILT`, it is not bound to this version yet; `REFUSED`,
+        the package refuses to build or serve it; `UNREACHABLE`, no published source reaches it;
+        `CONNECTION_CANNOT_HOLD_TABLE`, its connection creates no tables; `MATERIALIZATION_OFF`, only the served copy
+        reads it, and no model file of the package has one; `SERVED_COPY`, the served copy does not read it, for any
+        query or for this one; `INCOMPATIBLE`, it no longer matches the column contract its build
+        recorded; `CONTRACT_MISSING`, it carries no column contract (these seven have the words of
+        `QueryPathWarning.code`, in capitals); `OPTED_OUT`, the queried source opts out
         of its tables with `#@ -persist`; `MISSING_FIELD`, the query reads a field the table lacks (or otherwise does
         not compile against it); `SHAPE_MISMATCH`, the query is not the shape a persisted view's or query's stored
-        result answers; `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on the queried source, or an
-        access decision would read a table stored as of its build; `GRAIN_TOO_COARSE`, a rollup's grain does not cover
-        the query's groups or filters, or the query reads the table's source with an argument other than its default;
+        result answers; `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on the queried source, every
+        published entry point over it carries a gate it cannot keep, the source's ungated `where:` reads a column it
+        does not hold exactly or compare as its source does, or an access decision would read a table stored as of its
+        build; `GRAIN_TOO_COARSE`, a rollup's grain does not cover the query's groups or filters, or the query reads the table's source with an argument other than its default;
         `TIME_ZONE`, it was built in another time zone than the query's; `COUNT_SEMANTICS`, an aggregate
-        the table cannot reproduce as the live query computes it; `COMPARISON_SEMANTICS`, from a rollup, persisted view
-        or persisted query, the caller's filters or the string the result orders or groups by compare a string the
-        table does not compare as the source does (a collation, or a zoned timestamp), or could not be read to tell;
+        the table cannot reproduce as the live query computes it; `COMPARISON_SEMANTICS`, the caller's filters or
+        the string the result orders or groups by compare a string the table does not compare as the source does (a collation, or a zoned timestamp), or could not be read to tell;
         `STALE`, it is past its freshness bound (its `freshness.max`, else twice its window; a table past only its window is read, the answer marked stale); `READ_FAILED`, it was chosen but reading it failed at run time and
-        the query was answered live. Like every `reason` in this API, a code from a closed list; new codes may be
+        the query was answered live, or the server could not read the model it saved over the table, which the next query
+        tries again. Like every `reason` in this API, a code from a closed list; new codes may be
         added, so a client treats an unknown one as a skip it cannot explain."
 
     SlotScope:

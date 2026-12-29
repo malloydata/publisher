@@ -629,7 +629,7 @@ describe("the routing and bind label vocabularies", () => {
       expect([...ROUTE_REASONS]).toEqual([
          "NONE",
          "NOT_BUILT",
-         "NOT_SERVED",
+         "SERVED_COPY",
          "OPTED_OUT",
          "MISSING_FIELD",
          "SHAPE_MISMATCH",

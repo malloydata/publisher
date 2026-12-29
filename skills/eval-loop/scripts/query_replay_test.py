@@ -1983,14 +1983,16 @@ class PathReport(unittest.TestCase):
         self.assertIsNone(qr.table_time(qr.served_by(path)))
         self.assertEqual(qr.skipped(None), [])
 
-    def test_skipped_keeps_a_served_copy_s_decline_code_and_comparison(self):
-        decline = {"kind": "materialized", "tableId": "t1", "outcome": "skipped", "reason": "NOT_SERVED",
-                   "code": "served_copy", "declineCode": "served_copy_filter_comparison",
+    def test_skipped_keeps_a_served_copy_s_comparison(self):
+        decline = {"kind": "materialized", "tableId": "t1", "outcome": "skipped", "reason": "COMPARISON_SEMANTICS",
                    "detail": "the query filters on `status`, which a stored table does not compare as "
                              "its source does",
                    "comparison": {"field": "status", "compare": "none", "why": "collation_mismatch"}}
-        path = {"servedBy": {"kind": "live"}, "considered": [decline]}
-        self.assertEqual(qr.skipped(path), [decline])
+        # What a server before 0.32 sent for the same skip.
+        old = {**decline, "tableId": "t2", "reason": "NOT_SERVED", "code": "served_copy",
+               "declineCode": "served_copy_filter_comparison"}
+        path = {"servedBy": {"kind": "live"}, "considered": [decline, old]}
+        self.assertEqual(qr.skipped(path), [decline, old])
 
 
 

@@ -171,7 +171,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_time_zone",
             "detail": "the query sets its own time zone and reads a time the rollup stored in the model's",
             "grain": [
               "m",
@@ -271,7 +270,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_time_zone",
             "detail": "the query sets its own time zone and reads a time the rollup stored in the model's",
             "grain": [
               "m",
@@ -368,12 +366,11 @@
       "path": {
         "considered": [
           {
-            "code": "refused",
             "detail": "This table is not built: the package's warnings say why.",
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
-            "reason": "NOT_SERVED",
+            "reason": "REFUSED",
             "sourceName": "zoned"
           }
         ],
@@ -465,7 +462,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_time_zone",
             "detail": "the query's source sets its own time zone, and the rollup was built in its base's",
             "grain": [
               "m",
@@ -754,7 +750,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "served_copy_time_zone",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",

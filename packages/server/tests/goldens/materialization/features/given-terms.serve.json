@@ -252,12 +252,11 @@
       "path": {
         "considered": [
           {
-            "code": "refused",
             "detail": "This table is not built: the package's warnings say why.",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",
-            "reason": "NOT_SERVED",
+            "reason": "REFUSED",
             "sourceName": "inherited"
           }
         ],
@@ -340,12 +339,11 @@
       "path": {
         "considered": [
           {
-            "code": "refused",
             "detail": "This table is not built: the package's warnings say why.",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",
-            "reason": "NOT_SERVED",
+            "reason": "REFUSED",
             "sourceName": "by_base_dimension"
           }
         ],
@@ -428,12 +426,11 @@
       "path": {
         "considered": [
           {
-            "code": "refused",
             "detail": "This table is not built: the package's warnings say why.",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",
-            "reason": "NOT_SERVED",
+            "reason": "REFUSED",
             "sourceName": "both"
           }
         ],
