@@ -195,9 +195,12 @@ describe("a store of 0.30.x, opened by 0.31.x, by 0.30.x, by 0.31.x again, and b
          MIGRATIONS.map((m) => m.id),
       );
       // drop_retired.spec.ts reads the rows; 0.30.x refuses the store.
-      await expect(boot030()).rejects.toThrow(
-         "PUBLISHER_STORE_SCHEMA_MISMATCH",
-      );
+      const ledger = await readLedger(db);
+      await expect(boot030()).rejects.toThrow("PUBLISHER_STORE_TOO_NEW");
+      // 0.31.x knows 0041, so its mark does not refuse; the shape does, on the
+      // releases before 0.31.3.
+      await expect(boot()).rejects.toThrow("PUBLISHER_STORE_SCHEMA_MISMATCH");
+      expect(await readLedger(db)).toEqual(ledger);
    });
 
    it("holds null in every added column of an old row", async () => {

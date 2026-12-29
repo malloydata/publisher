@@ -4407,9 +4407,6 @@ export class EnvironmentStore
                     }
                   : {}),
                ...(syncs ? { syncs: syncs.decide } : {}),
-               ...(change.connections || change.storageDestinations
-                  ? { sent: true }
-                  : {}),
             });
       } catch (error) {
          // The store refused what the request sent (a secret no key opens): a

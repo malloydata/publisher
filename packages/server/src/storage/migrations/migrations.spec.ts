@@ -302,7 +302,12 @@ describe("the ledger", () => {
             migrationPreviousChecksums(m)[0] ?? migrationChecksum(m),
          ]),
       );
-      expect(ledger.every((row) => row.compatible_with_prior)).toBe(true);
+      // 0046 marks 0041, so that 0.30.x and older refuse the store.
+      expect(
+         ledger
+            .filter((row) => !row.compatible_with_prior)
+            .map((row) => row.version),
+      ).toEqual([41]);
 
       const second = await migrate(db);
       expect(second.applied).toEqual([]);

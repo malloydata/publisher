@@ -1,5 +1,6 @@
 import { components } from "../../api";
 import { BadRequestError } from "../../errors";
+import { withoutMissingMarks } from "../../storage/sealed_values";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ApiSync = components["schemas"]["Sync"];
@@ -679,7 +680,9 @@ export function mergeConnectionUpdate(
 ): ApiConnection {
    // Read-only and server-computed, so it is not part of what gets stored.
    const incoming = withoutWithheldFields(patch);
-   const current = withoutWithheldFields(stored);
+   const current = withoutWithheldFields(
+      withoutMissingMarks((stored ?? {}) as Record<string, unknown>, incoming),
+   );
    const merged = mergeOverShape(
       current,
       incoming,
