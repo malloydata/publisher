@@ -307,6 +307,7 @@ import {
 } from "./status_projection";
 import { recordedInliningLimit } from "../connections/types/ducklake_inlining";
 import {
+   flushPackageTree,
    PENDING_PLACEMENTS_DIR,
    placeableTree,
    readManifestVersion,
@@ -9096,6 +9097,7 @@ export class Environment {
       // tree; a wait for the lock that a cancel ends removes it here.
       let locked = false;
       try {
+         await flushPackageTree(stagingPath);
          return await this.withPackageLock(packageName, async () => {
             locked = true;
             return this._installStagedLocked(packageName, stagingPath, options);
@@ -9230,6 +9232,7 @@ export class Environment {
       let newPackage: Package;
       try {
          await fs.promises.rename(stagingPath, canonicalPath);
+         await syncDirectory(this.environmentPath);
 
          this.transition(packageName, { type: "beginLoad" });
          // A refusal is thrown inside the try so the swap rolls back.
@@ -10115,24 +10118,12 @@ export class Environment {
                .catch((error: NodeJS.ErrnoException) => {
                   if (error.code !== "ENOENT") throw error;
                });
-            // A temporary file beside it, renamed over it: the rename
-            // replaces whatever is at the path, a link included, rather than
-            // writing through it.
-            const temporary = path.join(
-               packagePath,
-               `.publisher.json.${crypto.randomUUID()}.tmp`,
+            // Renamed over whatever is at the path, a link included, rather
+            // than written through it.
+            await writeFileDurably(
+               manifestPath,
+               JSON.stringify(updatedManifest, null, 2),
             );
-            try {
-               await fs.promises.writeFile(
-                  temporary,
-                  JSON.stringify(updatedManifest, null, 2),
-                  { encoding: "utf-8", flag: "wx" },
-               );
-               await fs.promises.rename(temporary, manifestPath);
-            } catch (error) {
-               await fs.promises.rm(temporary, { force: true }).catch(() => {});
-               throw error;
-            }
          }
          logger.info(`Updated publisher.json for ${packageName}`);
       } catch (error) {
