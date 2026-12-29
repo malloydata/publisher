@@ -794,10 +794,11 @@ written at an older format, migrate it to a supported format with the DuckLake t
 
 ### The format of a catalog Publisher creates
 
-DuckDB 2.0's DuckLake creates format 1.1, which a server on DuckDB 1.5 (0.29.x and older) cannot attach, so
-Publisher creates its catalogs in format **1.0**, which both read and write.
-`PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT=1.1` (`ducklake.newCatalogFormat`) chooses 1.1: set it only once you
-will not roll back to 0.29.x.
+From 0.32.0 Publisher creates its catalogs in format **1.1**, the format DuckDB 2.0's DuckLake creates.
+0.30.x and 0.31.x read and write it too, and create format 1.0 by default. A server on DuckDB 1.5 (0.29.x
+and older), or another tool on it, cannot attach a 1.1 catalog: if one must attach the catalogs you create,
+set `PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT=1.0` (`ducklake.newCatalogFormat`), which every one of them reads
+and writes.
 
 It holds for each catalog Publisher creates: at the first read-write attach of a storage destination or a
 `readOnly: false` connection that has a `bucketUrl`, and at the admin API's `POST /catalogs`. A catalog that
@@ -807,7 +808,7 @@ server on 0.29.x must read that catalog.
 
 ### What a 1.0 catalog does not hold
 
-A format 1.0 catalog, which is what a server on DuckDB 1.5 made and what Publisher makes by default, takes
+A format 1.0 catalog, which is what a server on DuckDB 1.5 made and what Publisher made by default before 0.32.0, takes
 less than a 1.1 one:
 
 - **Two column types.** An untyped `NULL` (alone, in a list, a struct or a map, or as an empty list) and a

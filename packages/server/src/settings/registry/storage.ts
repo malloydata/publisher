@@ -229,10 +229,10 @@ export const storage = [
    setting({
       key: "ducklake.newCatalogFormat",
       type: oneOf(["1.0", "1.1"]),
-      default: "1.0",
+      default: "1.1",
       description:
          "The DuckLake format of a catalog Publisher creates: 1.0 or 1.1. An existing catalog keeps its own.",
-      notes: "The format of a DuckLake catalog that Publisher **creates**: at a storage destination's or a read-write `ducklake` connection's first attach, and at the admin API's `POST /catalogs`. A server on 0.29.x or older cannot attach a `1.1` catalog, so choose `1.1` only once you will not roll back past 0.30.0. A `1.0` catalog takes fewer column types: see [ducklake.md](ducklake.md#what-a-10-catalog-does-not-hold). An existing catalog keeps its format whatever this says, and an `ATTACH` in SQL of your own is not affected. Any other value fails startup.",
+      notes: "The format of a DuckLake catalog that Publisher **creates**: at a storage destination's or a read-write `ducklake` connection's first attach, and at the admin API's `POST /catalogs`. `1.1` by default from 0.32.0, `1.0` before. A server on 0.29.x or older, or another tool on DuckDB 1.5, cannot attach a `1.1` catalog: set `1.0` if one must. A `1.0` catalog takes fewer column types: see [ducklake.md](ducklake.md#what-a-10-catalog-does-not-hold). An existing catalog keeps its format whatever this says, and an `ATTACH` in SQL of your own is not affected. Any other value fails startup.",
    }),
    setting({
       key: "store.onUnusable",
