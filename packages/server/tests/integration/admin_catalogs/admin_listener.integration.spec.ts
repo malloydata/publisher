@@ -16,13 +16,16 @@ import { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import request from "supertest";
-import { CatalogAdmin } from "../service/admin/catalog_admin";
-import * as health from "../service/server_root/health";
-import { Settings } from "../settings";
-import { spyOnDuckDB } from "../test_helpers/duckdb_prototype_spy";
-import { fileLake, type FileLake } from "../test_helpers/extract_lake";
-import { installSettings } from "../test_helpers/settings_env";
-import { buildApp, type BuiltApp } from "./main_server";
+import { CatalogAdmin } from "../../../src/service/admin/catalog_admin";
+import * as health from "../../../src/service/server_root/health";
+import { Settings } from "../../../src/settings";
+import { spyOnDuckDB } from "../../../src/test_helpers/duckdb_prototype_spy";
+import {
+   fileLake,
+   type FileLake,
+} from "../../../src/test_helpers/extract_lake";
+import { installSettings } from "../../../src/test_helpers/settings_env";
+import { buildApp, type BuiltApp } from "../../../src/boot/main_server";
 
 const root = mkdtempSync(join(tmpdir(), "admin-listener-"));
 let lake: FileLake;
@@ -109,7 +112,7 @@ describe("a `role: admin` boot's listener", () => {
          "registerSignalHandlers",
       ).mockImplementation(() => {});
       try {
-         await import("./admin_server");
+         await import("../../../src/boot/admin_server");
       } finally {
          listen.mockRestore();
          signals.mockRestore();
