@@ -778,12 +778,12 @@
                "size": 5273
             },
             "scripts/loop_speed.py": {
-               "digest": "sha256:1438edbd0776bee7ff1fad9881eb672d41e63e598b8fc095a69bc517fa2d0d25",
-               "size": 72226
+               "digest": "sha256:9e542008c8a9aba39c745b5aa981d0a970a2667b618b8e614916361372296197",
+               "size": 72685
             },
             "scripts/loop_tables.py": {
-               "digest": "sha256:0ed3ab23f69767a6182bf48d84c60a740d0e1b5b9fa93eb036dd2da7f27b9d01",
-               "size": 17214
+               "digest": "sha256:a5656ab561d6ef6fcb084803b1e4c5004fbbdf9b4ac637411f5c7ac2ca27b36f",
+               "size": 18451
             },
             "scripts/message_rows.py": {
                "digest": "sha256:6d35924546dad89c82b0ffe364e3a1cd8e2d1d4dfb06ad02842f49b213317b2d",

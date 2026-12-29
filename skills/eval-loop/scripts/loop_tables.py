@@ -31,6 +31,21 @@ def in_place(text: str) -> str:
     return rules._NOT_CODE.sub(lambda m: m["code"] or re.sub(r"[^\n]", " ", m.group(0)), text)
 
 
+def measure_blocks(code: str, at: int, end: int) -> list[tuple[int, int]]:
+    """Where each `measure:` declares its measures: from the colon to the next property, or to the end of the block it is
+    in. A property inside a measure's own braces, such as its `where:`, is part of the measure. `code` is from in_place."""
+    out = []
+    for m in re.compile(r"\bmeasure:").finditer(code, at, end):
+        depth, stop = 0, end
+        for t in re.compile(r"[{}()]|\b\w+:(?!:)").finditer(code, m.end(), end):
+            depth += {"{": 1, "(": 1, "}": -1, ")": -1}.get(t[0], 0)
+            if depth < 0 or not depth and t[0].endswith(":"):
+                stop = t.start()
+                break
+        out.append((m.end(), stop))
+    return out
+
+
 def note_at(text: str, table: Row, measure: str = "") -> int | None:
     """Where in one file the table's annotation goes: before the measure, the source, the view or the query. None when
     this file does not declare it. A measure a source has from the source it extends is not declared there."""
@@ -45,8 +60,8 @@ def note_at(text: str, table: Row, measure: str = "") -> int | None:
         if table["kind"] == "answer":
             hit = re.compile(rf"\bview:\s*{re.escape(name)}\s+is\b").search(code, head.end(), after)
             return hit.start() if hit else None
-        for block in simulate.MEASURE_BLOCK.finditer(code, head.end(), after):
-            hit = re.compile(rf"(?:^|[,:\s])({re.escape(measure)})\s+is\b").search(code, block.start(1) - 1, block.end(1))
+        for start, stop in measure_blocks(code, head.end(), after):
+            hit = re.compile(rf"(?<![\w`.])(`?{re.escape(measure)}`?)\s+is\b").search(code, start, stop)
             if hit:
                 return hit.start(1)
     return None
@@ -100,10 +115,10 @@ def goes_to(text: str, start: int, end: int, table: Row) -> set[str]:
         if table["kind"] == "rollup":
             if end <= at and not code[end:at].strip():
                 return {part}
-            if end <= at and re.fullmatch(rf"\s*{ACCESS}measure:\s*", code[end:at]):      # before the block: for each measure in it
-                block = simulate.MEASURE_BLOCK.search(code, end)
-                names = set(re.findall(r"(\w+)`?\s+is\b", block[1]))
-                return names if names <= set(parts(table)) else set()
+            if end <= at and re.fullmatch(rf"\s*{ACCESS}measure:\s*", code[end:at]):
+                [(first, stop), *_] = measure_blocks(code, end, len(code))
+                # Before a block of several the server refuses it: each measure needs its own line.
+                return {part} if len(re.findall(r"\w+`?\s+is\s+(?!(?:not\s+)?null\b)", code[first:stop])) == 1 else set()
         else:
             name = code.index(":", at) + 1
             if name <= start and not code[name:start].strip():      # after `view:`, before the name
@@ -184,11 +199,18 @@ def called(query: str) -> str | None:
     return f"{hit[1]}.{hit[2]}" if hit else None
 
 
-def not_declared(repo: pathlib.Path, table: Row) -> list[str]:
-    """The measures of a rollup that its source has from another one. A rollup answers only the source it is written on, so
-    this one cannot be written without a change to the model."""
-    texts = [f.read_text() for f in simulate.config.malloy_files(repo)]
-    return [m for m in table["measures"] if all(note_at(text, table, m) is None for text in texts)]
+def not_declared(repo: pathlib.Path, table: Row) -> dict[str, bool]:
+    """The measures of a rollup that are not found on its source. True for one found on a source it extends, and False for one
+    found nowhere, which may be written in a way this script does not read. A rollup answers only the source it is written
+    on, so neither can be written without a change to the model, or without knowing the place."""
+    texts, parent = [f.read_text() for f in simulate.config.malloy_files(repo)], simulate.model_extends(repo)
+
+    def on(source: str, m: str) -> bool:
+        return any(note_at(text, {**table, "source": source}, m) is not None for text in texts)
+    above, up = [], parent.get(table["source"])
+    while up and up not in above:
+        above, up = [*above, up], parent.get(up)
+    return {m: any(on(x, m) for x in above) for m in table["measures"] if not on(table["source"], m)}
 
 
 def plan(at: Row, repo: pathlib.Path, tables: Rows = ()) -> tuple[Rows, list[str], str]:

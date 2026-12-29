@@ -191,7 +191,11 @@ source: child is base extend { dimension: x is 1 }
         self.assertEqual(beside(ok), [])
         self.assertEqual(beside(ok.replace('"g", "h"', "h,g").replace("\n", "\r\n")), [])
         self.assertEqual(beside(ok.replace(", m is", f",\n{note} m is"), two), [])
-        self.assertEqual(beside(was.replace("measure:", f"{note}  measure:"), two), [])
+        self.assertIn("belongs directly before n, m", beside(was.replace("measure:", f"{note}  measure:"), two)[0])     # the server refuses it there
+        single = was.replace(", m is sum(a)", " { where: a is not null }")
+        self.assertEqual(beside(single.replace("measure:", f"{note}  measure:"), one, single), [])
+        filtered = was.replace("n is count(), m", "n is count() {\n where: a > 1 }\n `m`")
+        self.assertEqual(beside(filtered.replace("n is", f"{note} n is").replace("`m`", f"{note} `m`"), two, filtered), [])
         self.assertEqual(beside(was.replace("view: v", "\n#(materialize)\n view: v"), view), [])
         for now, table, said in (
                 (ok.replace("  where: st = 'NY'", "  "), one, "where: st = 'NY'"),
@@ -408,6 +412,9 @@ class Steps(unittest.TestCase):
         changed = [("m.malloy", model, now)]
         with mock.patch.object(loop_speed.Place, "model_files", lambda *a: {"m.malloy": model}):
             self.assertEqual(loop_speed.beside_table(s, changed), ([], ""))
+        with mock.patch.object(loop_speed.Place, "model_files", lambda *a: {"m.malloy": model, "evals/z.malloy": "source: z is t"}):    # served, and not of the model
+            self.assertEqual(loop_speed.beside_table(s, [*changed, ("evals/y.malloy", None, "source: y is t")]), ([], ""))
+        with mock.patch.object(loop_speed.Place, "model_files", lambda *a: {"m.malloy": model}):
             self.assertEqual(loop_speed.beside_table(s, [*changed, ("publisher.json", "{}", "{ }")])[0], ["publisher.json: this file changed"])
         with mock.patch.object(loop_speed.Place, "model_files", lambda *a: {"m.malloy": model.replace("count()", "count(a)")}):   # committed, not published
             self.host.edits = changed
@@ -427,6 +434,7 @@ source: s is base extend {
 """
         (self.host.repo / "m.malloy").write_text(model)
         self.assertEqual(loop_speed.loop_tables.given_views(self.host.repo), {"s.a": {"$ST"}})
+        self.assertEqual(loop_speed.loop_tables.not_declared(self.host.repo, {**PICK, "measures": ["n", "odd"]}), {"n": True, "odd": False})
         for text, said, offered in ((model, "queries on s (1, 2) cannot use a rollup while n is not declared on s itself", 0),
                                     (model.replace("extend {\n", "extend {\n measure: n is count()\n"), "a (1) cannot use a stored table made for it while $ST is read inside the view", 1)):
             self.setUp()

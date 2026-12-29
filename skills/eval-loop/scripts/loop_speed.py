@@ -698,7 +698,7 @@ def propose(s: State) -> str:
                     continue
                 del served[q]
                 if speed_rules.speed(middle(times[q], "ms") or least[q], p["predicted_ms"]) == "faster":
-                    for kind, name, what in (("view", view, given.get(view)), ("source", t["source"], theirs)):
+                    for kind, name, what in (("view", view, given.get(view)), *(("source" if sure else "unsure", t["source"], [m for m in theirs if theirs[m] == sure]) for sure in (True, False))):
                         if what:
                             ids, all_of = needs.setdefault((kind, name), (set(), set()))
                             ids.add(q)
@@ -763,6 +763,8 @@ def model_said(kind: str, name: str, ids: set[str], what: set[str]) -> str:
     ids, what = f"({', '.join(sorted(ids))})", sorted(what)
     if kind == "view":
         return f"{name.split('.')[1]} {ids} cannot use a stored table made for it while {', '.join(what)} is read inside the view"
+    if kind == "unsure":
+        return f"this script could not tell where {', '.join(what)} is declared, so it offers no rollup for the queries on {name} {ids}"
     return (f"queries on {name} {ids} cannot use a rollup while {', '.join(what)} {'are' if len(what) > 1 else 'is'} not declared on {name} itself: "
             f"a rollup answers only the source it is written on")
 
@@ -1017,7 +1019,7 @@ def beside_table(s: State, changed: list[tuple[str, str | None, str | None]]) ->
     committed = {**has, **{p: a for p, a, _ in changed if p.endswith(".malloy")}}
     published = s.place.model_files(s.run["served_version"])
     unread = sorted({*has} - {*published})
-    was = {p: a for p, a in {**committed, **published}.items() if a is not None}
+    was = {p: a for p, a in {**committed, **published}.items() if a is not None and simulate.config.is_model_file(s.host.repo, p)}
     return ([f"{p}: this file changed" for p, _, _ in changed if not p.endswith(".malloy")] + loop_tables.beside_table(was, has, json.loads(s.picked["table_spec"])),
             f"the published text of {', '.join(unread)} could not be read from the server, so that was compared with the last commit" if unread else "")
 
@@ -1027,7 +1029,9 @@ def take_draft(s: State, what: str) -> str:
     server would build it."""
     c, at = s.picked, s.host.settings
     try:
-        changed = [x for x in s.host.changed([]) if x[0].endswith((".malloy", "publisher.json"))]
+        every = s.host.changed([])
+        changed = [x for x in every if x[0].endswith((".malloy", "publisher.json"))]
+        more = [x[0] for x in every if x not in changed]
         diff = loop.diff_of(changed)
         if not drafted(s):
             raise Stop(f"no #(materialize) or #(rollup) was added in {at['repo']} since the last commit. Write the table, save it, "
@@ -1036,7 +1040,7 @@ def take_draft(s: State, what: str) -> str:
         if other:
             raise Stop(f"the draft holds more or less than the picked table. It may differ from the published model by the line "
                        f"`{loop_tables.line_of(json.loads(c['table_spec']))}` only, before {where_said(json.loads(c['table_spec']))}:\n  " + "\n  ".join(other[:10]))
-        unchecked = ". ".join(x for x in (unread, check_draft(s)) if x)
+        unchecked = ". ".join(x for x in (unread, more and f"these files changed too, and were not checked: {', '.join(more[:10])}", check_draft(s)) if x)
     except Stop as e:
         save_run(s, "waiting_for_person", f"the draft of table {c['candidate_n']} was not taken: {e}")
         raise Stop(f"{e}\n{ANOTHER}") from e
