@@ -41,9 +41,6 @@ extend {
     #(doc) Number of timed runs that failed.
     failed_count is count() { where: error is not null }
 
-    #(doc) Average time of the timed runs, in milliseconds. Failed ones are left out.
-    avg_ms is avg(ms) { where: error is null }
-
     #(doc) The fastest timed run, in milliseconds. Failed ones are left out.
     fastest_ms is min(ms) { where: error is null }
 
@@ -55,7 +52,4 @@ extend {
 
     #(doc) The stored table that answered, as JSON: its id, kind, source and grain. Empty when the database answered every time.
     answering_table is max(answered_by) { where: served_from = 'stored_table' and error is null }
-
-    #(doc) Average bytes the database read per run. Failed ones are left out.
-    avg_bytes is avg(bytes) { where: error is null }
 }

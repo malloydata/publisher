@@ -801,6 +801,30 @@ source it reads and how often it runs. Its timings are in query_timings.
 |#
 source: queries is `query` extend {}
 
+// Building blocks, not published: the middle time, and the middle bytes read, of each query's tries on one model in one run,
+// as the loop works them out to decide on a table. One slow try does not move them. Numbered in order as in middle_position.
+source: middle_ms is query_time -> {
+  where: error is null and ms is not null
+  group_by: run_id, model_version, query_id, repeat_n, ms
+  calculate: in_order is row_number() { partition_by: run_id, model_version, query_id order_by: ms, repeat_n }
+  aggregate: tries is all(count(), run_id, model_version, query_id)
+} -> {
+  where: in_order >= tries / 2 and in_order <= tries / 2 + 1
+  group_by: run_id, model_version, query_id
+  aggregate: median_ms is avg(ms)
+}
+
+source: middle_bytes is query_time -> {
+  where: error is null and bytes is not null
+  group_by: run_id, model_version, query_id, repeat_n, bytes
+  calculate: in_order is row_number() { partition_by: run_id, model_version, query_id order_by: bytes, repeat_n }
+  aggregate: tries is all(count(), run_id, model_version, query_id)
+} -> {
+  where: in_order >= tries / 2 and in_order <= tries / 2 + 1
+  group_by: run_id, model_version, query_id
+  aggregate: median_bytes is avg(bytes)
+}
+
 #|(doc)
 Every timed run of a query. One row per query per repeat per model version per run (each
 query is timed three times). Use it for how fast queries are, which are slowest, how much the
@@ -809,6 +833,8 @@ database reads, and whether a stored table answered a query.
 source: query_timings is query_time extend {
   internal join_one: in_run is runs on in_run.run_id = run_id
   internal join_one: k is `query` with query_id
+  internal join_one: mt is middle_ms on mt.run_id = run_id and mt.model_version = model_version and mt.query_id = query_id
+  internal join_one: mb is middle_bytes on mb.run_id = run_id and mb.model_version = model_version and mb.query_id = query_id
 
   dimension:
     #(doc) The query's text.
@@ -839,22 +865,28 @@ source: query_timings is query_time extend {
     is_now is in_run.is_newest_finished and model_version = in_run.final_model_version
 
   measure:
-    #(doc) An estimate of what one run of the query costs on average, in US dollars. Failed ones are left out. Empty when there is no price.
-    avg_est_usd is est_usd.avg() { where: error is null }
+    #(doc) How long a query takes, in milliseconds: the middle (median) of its tries, normally three, on one model in one run. Failed tries are left out. This is the time the loop decides on. Group by query_id: over several queries it is the average of their medians.
+    median_ms is mt.median_ms.avg()
 
-    #(doc) What one run of the query costs on average where the warehouse bills by running time, in US dollars. As rough as est_compute_usd. Failed ones are left out.
-    avg_est_compute_usd is est_compute_usd.avg() { where: error is null }
+    #(doc) The bytes the database reads for one run of a query: the middle (median) of its tries. Failed tries are left out. Group by query_id, as for median_ms.
+    median_bytes is mb.median_bytes.avg()
 
-  #(doc) The slowest queries now, slowest first: each query's average time, how often it runs a day, and the time and estimated cost it adds up to a day.
+    #(doc) An estimate of what one run of a query costs, in US dollars, from its median_bytes. Empty when there is no price.
+    median_est_usd is median_bytes * max(in_run.usd_per_tib) / 1099511627776
+
+    #(doc) What one run of a query costs where the warehouse bills by running time, in US dollars, from its median_ms. As rough as est_compute_usd.
+    median_est_compute_usd is median_ms * max(in_run.usd_per_compute_hour) / 3600000
+
+  #(doc) The slowest queries now, slowest first: each query's median time, how often it runs a day, and the time and estimated cost it adds up to a day.
   view: slowest_now is {
     where: is_now
     group_by: query_id, query_text, source_name, runs_per_day
     aggregate:
-      avg_ms
-      ms_per_day is avg_ms * max(k.runs_per_day)
-      est_usd_per_day is avg_est_usd * max(k.runs_per_day)
-      est_compute_usd_per_day is avg_est_compute_usd * max(k.runs_per_day)
-    order_by: avg_ms desc, query_id
+      median_ms
+      ms_per_day is median_ms * max(k.runs_per_day)
+      est_usd_per_day is median_est_usd * max(k.runs_per_day)
+      est_compute_usd_per_day is median_est_compute_usd * max(k.runs_per_day)
+    order_by: median_ms desc, query_id
     limit: 25
   }
 }

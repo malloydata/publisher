@@ -34,7 +34,7 @@ const queryChangesOf = (c) => rowsOf('query_changes', `run_id = ${lit(c.run_id)}
   predicted_ms, candidate_ms, base_bytes, predicted_bytes, candidate_bytes, est_base_usd, est_predicted_usd, est_candidate_usd,
   est_base_compute_usd, est_predicted_compute_usd, est_candidate_compute_usd, same_rows, move, base_at_least_ms, answers_only_with_change, calls_with_change, failed_calls_with_change, is_predicted_faster`, 'query_id')
 const timingsOf = (where) => `run: query_timings -> { where: ${where}; group_by: model_version, query_id, query_text, runs_per_day
-  aggregate: avg_ms, avg_bytes, avg_est_usd, avg_est_compute_usd, timing_count, failed_count, stored_table_count, answering_table; order_by: avg_ms desc, query_id, model_version }`
+  aggregate: median_ms, median_bytes, median_est_usd, median_est_compute_usd, timing_count, failed_count, stored_table_count, answering_table; order_by: median_ms desc, query_id, model_version }`
 
 // ---- words
 
@@ -276,7 +276,7 @@ async function run(page, { target, runs }, id) {
       ['Answered by', r.answerer], ['Judged by', r.judge], ['Search', r.search_mode], ['Server', r.server_version], ['Published version timed', r.served_version], ['Loop', version(r.loop_version)],
       ['Price', r.loop !== 'latency' ? null : r.usd_per_tib != null ? `${usd(r.usd_per_tib)} per TiB read` : r.usd_per_compute_hour != null ? `${usd(r.usd_per_compute_hour)} an hour of running` : 'not known']]))
   if (r.loop === 'latency') {
-    page.append(section('Queries', ['Queries that failed come first, then the slowest. A time is the average of the runs that worked. ', costNote(r)], () => ask(timingsOf(`run_id = ${lit(r.run_id)}`)), (rows) => { say(rows); return [timings(rows, r), notTimed(r, rows)] }))
+    page.append(section('Queries', ['Queries that failed come first, then the slowest. A time is the middle of 3 tries. ', costNote(r)], () => ask(timingsOf(`run_id = ${lit(r.run_id)}`)), (rows) => { say(rows); return [timings(rows, r), notTimed(r, rows)] }))
   } else {
     const searched = () => ask(SEARCHES).then((rows) => rows.filter((x) => x.run_id === r.run_id))
     // Each model with its score, and under it its questions: one query for the two tables.
@@ -334,14 +334,14 @@ function timings(rows, r) {
   if (!rows.length) return none('No query has been timed yet.')
   const both = new Set(rows.map((x) => x.model_version)).size > 1, byId = new Map()
   for (const x of rows) byId.set(x.query_id, { ...byId.get(x.query_id), query_id: x.query_id, [both && x.model_version !== r.base_model_version ? 'was' : 'now']: x })
-  const slower = (q) => Math.max(q.was?.avg_ms ?? 0, q.now?.avg_ms ?? 0)
+  const slower = (q) => Math.max(q.was?.median_ms ?? 0, q.now?.median_ms ?? 0)
   const list = worstFirst([...byId.values()], (q) => [q.was, q.now].some((x) => x?.failed_count > 0), slower)
-  const time = (x) => (x ? ms(x.avg_ms) ?? tag('failed', 'bad') : 'not timed'), of = (q) => q.now ?? q.was, known = (f) => rows.some((x) => f(x) != null)
-  const cost = (x) => x.avg_est_usd ?? x.avg_est_compute_usd, failures = (q) => [q.was, q.now].filter((x) => x?.failed_count).map((x) => `${x.failed_count} of ${x.timing_count}`).join(', ')
-  const cols = [{ h: 'Query', get: (q) => queryLine(of(q), ['Answered by ', answeredBy(of(q)) || 'nothing: it failed'], both && q.was && q.now && known((x) => x.avg_bytes) && `Data read: ${bytes(q.was.avg_bytes) ?? 'not known'} before, ${bytes(q.now.avg_bytes) ?? 'not known'} now`) },
+  const time = (x) => (x ? ms(x.median_ms) ?? tag('failed', 'bad') : 'not timed'), of = (q) => q.now ?? q.was, known = (f) => rows.some((x) => f(x) != null)
+  const cost = (x) => x.median_est_usd ?? x.median_est_compute_usd, failures = (q) => [q.was, q.now].filter((x) => x?.failed_count).map((x) => `${x.failed_count} of ${x.timing_count}`).join(', ')
+  const cols = [{ h: 'Query', get: (q) => queryLine(of(q), ['Answered by ', answeredBy(of(q)) || 'nothing: it failed'], both && q.was && q.now && known((x) => x.median_bytes) && `Data read: ${bytes(q.was.median_bytes) ?? 'not known'} before, ${bytes(q.now.median_bytes) ?? 'not known'} now`) },
     both && { h: 'Before', n: true, get: (q) => time(q.was) }, { h: both ? 'Now' : 'Time', n: true, get: (q) => time(q.now) },
     { h: 'Answered by', get: (q) => (of(q).failed_count === of(q).timing_count ? '' : of(q).stored_table_count ? 'a stored table' : 'the database') },
-    known((x) => x.avg_bytes) && { h: 'Data read', n: true, get: (q) => bytes(of(q).avg_bytes) ?? 'not known' },
+    known((x) => x.median_bytes) && { h: 'Data read', n: true, get: (q) => bytes(of(q).median_bytes) ?? 'not known' },
     known(cost) && { h: 'Est. cost a run', n: true, get: (q) => usd(cost(of(q))) },
     rows.some((x) => x.failed_count) && { h: 'Failed', n: true, get: (q) => failures(q) || 'none' }].filter(Boolean)
   return [table(cols, list.slice(0, TOP)), list.length > TOP && h('details', {}, h('summary', {}, `The other ${plural(list.length - TOP, 'query', 'queries')}, ${failures(list[TOP]) ? 'some of them failed' : `each ${ms(slower(list[TOP]))} or less`}`), table(cols, list.slice(TOP)))]
@@ -484,13 +484,13 @@ async function latency(page, { target, runs }) {
       // The newest run may have looked and found no table worth building. Its reason is the answer, so it is said here.
       const found = !/^nothing to do/.test(newest.stop_reason ?? '') || list.some((x) => x.run_id === newest.run_id || x.decided_in_run === newest.run_id)
       const why = !found && newest.stop_reason && h('p', {}, link(runName(newest), 'run', newest.run_id), ` proposed no table: ${newest.stop_reason.split('. ')[0]}.`)
-      if (!c) return [why || none('No stored table has been proposed yet, so there is nothing to compare.'), h('p', { cls: 'muted' }, 'Every query now, slowest first, from ', link(runName(newest), 'run', newest.run_id), '.'), timings(rows, newest)]
+      if (!c) return [why || none('No stored table has been proposed yet, so there is nothing to compare.'), h('p', { cls: 'muted' }, 'Every query now, slowest first, from ', link(runName(newest), 'run', newest.run_id), '. A time is the middle of 3 tries.'), timings(rows, newest)]
       const timed = rows.filter((r) => r.candidate_ms != null), untimed = rows.filter((r) => r.base_ms == null || (timed.length && r.candidate_ms == null)).length
       const moved = (m) => timed.filter((r) => r.move === m).length, changed = timed.filter((r) => r.same_rows === false).length, answers = timed.filter((r) => r.answers_only_with_change).length
       if (timed.length) title.textContent = `${moved('faster')} of ${plural(rows.length, 'query', 'queries')} got faster${answers ? `, ${answers} more ${answers === 1 ? 'answers' : 'answer'} now` : ''}${moved('slower') ? `, ${moved('slower')} slower` : ''}${c.result === 'kept' ? '' : c.result === 'dropped' ? ', but the table was dropped' : ', not decided yet'}`
       else if (c.result === 'proposed') title.textContent = c.predicted_faster_count ? `One stored table would make ${c.predicted_faster_count} of ${plural(rows.length, 'query', 'queries')} faster, predicted` : 'No proposed table is sure to make a query faster'
       return [why, h('p', {}, c.result === 'proposed' ? 'The best table proposed: ' : 'With ', changeLink(c), ' ', word(c.result, RESULT), ` It ${timed.length ? 'was' : 'is'} predicted to serve ${c.predicted_query_count} of ${plural(rows.length, 'query', 'queries')}${c.answered_query_count != null ? `, and served ${c.answered_query_count}` : ''}.${changed ? ` ${plural(changed, 'query', 'queries')} gave a different answer with it.` : ''}`), numbers(totals(timed.length ? timed : rows, timed.length > 0)),
-        h('p', { cls: 'small muted' }, untimed > 0 && `These numbers leave out ${plural(untimed, 'query', 'queries')} that did not finish or failed. `, costNote(runs.find((r) => r.run_id === c.run_id))), compared(rows)]
+        h('p', { cls: 'small muted' }, 'Each time is the middle of 3 tries. ', untimed > 0 && `These numbers leave out ${plural(untimed, 'query', 'queries')} that did not finish or failed. `, costNote(runs.find((r) => r.run_id === c.run_id))), compared(rows)]
     }),
     section('Stored tables', `What each would take to build, and save. Predicted. Costs are estimates.${buildNote(newest)}`, tables, storedTables))
 }
@@ -513,9 +513,9 @@ function totals(all_, measured) {
   const rows = all_.filter((r) => r.base_ms != null), late = all_.filter((r) => r.base_ms == null && (measured ? r.answers_only_with_change : r.is_predicted_faster))
   const took = late.map((r) => (measured ? r.candidate_ms : r.predicted_ms)).sort((a, b) => a - b), [low, high] = [ms(took[0]), ms(took.at(-1))]
   const helped = late.length > 0 && `${late.length} more ${measured ? (late.length === 1 ? 'answers' : 'answer') + ' now' : 'would answer'} in ${low === high ? low : `${low} to ${high}`}${late.length > 1 ? ' each' : ''}`
-  const those = rows.length < all_.length && `for the ${plural(rows.length, 'query', 'queries')} that finished`
+  const those = rows.length < all_.length && (!rows.length ? `no query finished${measured ? ' before' : ''}` : `for the ${plural(rows.length, 'query', 'queries')} that finished`)
   // A total is known only when every query's part of it is. A query the table was not predicted to serve is counted as unchanged.
-  const total = (f) => (rows.some((r) => f(r) == null) ? null : sum(rows, f))
+  const total = (f) => (!rows.length || rows.some((r) => f(r) == null) ? null : sum(rows, f))
   return [['Time to run each query once', 'ms', '', () => 1, ms], ['Data read, running each once', 'bytes', '', () => 1, bytes], ['Query cost a day, estimated', 'usd', 'est_', (r) => r.runs_per_day, usd]].map(([label, unit, est, times, show]) => {
     const at = (side, r) => r[`${est}${side}_${unit}`] ?? (est ? r[`est_${side}_compute_usd`] : null), all = (get) => total((r) => { const v = get(r), n = times(r); return v == null || n == null ? null : v * n })
     const was = all((r) => at('base', r)), predicted = all((r) => (r.predicted_ms == null ? at('base', r) : at('predicted', r))), now = measured ? all((r) => at('candidate', r)) : was
