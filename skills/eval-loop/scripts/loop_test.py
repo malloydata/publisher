@@ -388,8 +388,9 @@ class Host(unittest.TestCase):
         def stamp(folder, when="2026-01-01 00:00:00", flip=False, **changed):
             given = self.top / "given"
             given.mkdir(exist_ok=True)
-            case = {"qid": "a", "question": "?", "split": "dev", "value": [{"x": 1, "y": 2}], "rubric": "r", "needs": "o.t, o.d | d.t", **changed}
-            golden = {"status": "verified", **{k: case.pop(k) for k in ("value", "rubric", "needs")}}
+            case = {"qid": "a", "question": "?", "split": "dev", "value": [{"x": 1, "y": 2}], "rubric": "r", "needs": "o.t, o.d | d.t",
+                    "canonicalQuery": "run: a", **changed}
+            golden = {"status": "verified", **{k: case.pop(k) for k in ("value", "rubric", "needs", "canonicalQuery")}}
             cases = [{**case, "golden": golden}, {"qid": "b", "question": "?", "golden": {"value": 1, "status": "verified"}}]
             if flip:
                 cases.reverse()
@@ -405,8 +406,8 @@ class Host(unittest.TestCase):
         first = stamp("one")
         self.assertEqual(stamp("two", "2026-02-02 00:00:00", flip=True), first)
         self.assertEqual(stamp("one", "2026-02-02 00:00:00", flip=True), (first[0], 2))   # no new golden version either
-        changes = ({"question": "!"}, {"split": "holdout"}, {"value": 3}, {"rubric": "s"}, {"needs": "o.t"})
-        self.assertEqual(len({first[0], *(stamp(f"changed{n}", **c)[0] for n, c in enumerate(changes))}), 6)
+        changes = ({"question": "!"}, {"split": "holdout"}, {"value": 3}, {"rubric": "s"}, {"needs": "o.t"}, {"canonicalQuery": "run: b"})
+        self.assertEqual(len({first[0], *(stamp(f"changed{n}", **c)[0] for n, c in enumerate(changes))}), 7)
 
     def test_a_golden_with_no_value_and_its_own_needs(self):
         given = self.top / "set"

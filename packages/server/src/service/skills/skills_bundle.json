@@ -758,12 +758,12 @@
                "size": 13793
             },
             "scripts/loop_core.py": {
-               "digest": "sha256:ee584b1d258d17e841c3a7e9d8874eff95f5aae145a8069e5bbb6a2dc67182fe",
-               "size": 19936
+               "digest": "sha256:ffe7f4b8d4a5622e1c176625906f8ef6a565f5ae3d3440d623e7a3c3cfb6c2dc",
+               "size": 20003
             },
             "scripts/loop_host_local.py": {
-               "digest": "sha256:9518090cab36e3a25c34941b0dd0f4e6d677f81876d41d3e03134b48121736a6",
-               "size": 17292
+               "digest": "sha256:95b5ccb19feabcd591056568c1e2026fbeb0bc510c3f3ce351c45a31c340aa33",
+               "size": 17265
             },
             "scripts/loop_judge.py": {
                "digest": "sha256:550b9f1e867c76da97473cc939d0ac34aa9ce890b6598f21970311131ae40945",

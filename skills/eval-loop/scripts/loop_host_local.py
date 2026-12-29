@@ -273,7 +273,7 @@ def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
                "needs": g.get("needs") or " | ".join(dict.fromkeys(ways)) or None,
                "status": "approved" if g.get("status") in ("verified", "repaired") else "proposed"}
         now_ = current_goldens(old.get(q, [])).get(q)
-        if now_ and golden_content(now_) == golden_content(new) and all(now_[k] == new[k] for k in ("golden_query", "status")):
+        if now_ and golden_content(now_) == golden_content(new) and now_["status"] == new["status"]:
             continue
         if now_:
             goldens.append({**now_, "status": "replaced"})
