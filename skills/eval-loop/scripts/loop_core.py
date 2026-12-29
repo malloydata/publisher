@@ -225,7 +225,7 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
             f"working questions gained {len(up)}" + (f" ({', '.join(up)})" if up else "") + f" and lost {len(down)}"
             + (f" ({', '.join(down)})" if down else "") + f", {more:+d} right tries in all")}
         if broke:
-            return {**out, "result": "dropped", "reason": f"{len(broke)} held-out question(s) broke"}
+            return {**out, "result": "dropped", "reason": f"{len(broke)} held-out question(s) broke (gained and lost count working questions only)"}
         if not set(aims) & set(asked):
             return {**out, "result": "waits", "reason": "no question it aimed at could be compared: too few tries were judged"}
         if len(up) <= len(down) or more < MOVED_BY:

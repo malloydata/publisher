@@ -716,6 +716,15 @@ class WholeRun(unittest.TestCase):
         s.verdicts = [{"question_id": q, "model_version": v, "doubt": True} for q, v in (("before", "old"), ("after", "new"))]
         self.assertEqual(loop.doubted(s, c), {"after"})
 
+    def test_status_tells_a_doubt_that_stands_from_one_a_kept_edit_ended(self):
+        s = self.open()
+        best = s.answered_best()
+        s.verdicts = [{"question_id": q, "try_n": 1, "outcome": "wrong", "model_version": v, "doubt": True}
+                      for q, v in (("plain", best), ("summer", "another"))]
+        said = loop.summary(s)
+        self.assertIn("doubts the golden of plain. A person", said)
+        self.assertIn("not with this one, it doubted the golden of summer.", said)
+
     def test_an_edit_that_holds_an_answer_is_refused(self):
         s = self.open()
         for value, name in ((99765, "summer"), (101765, "1 held out")):

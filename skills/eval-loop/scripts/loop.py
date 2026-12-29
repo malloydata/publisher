@@ -577,9 +577,12 @@ def summary(s: State) -> str:
         d = s.decided.get(c["candidate_n"])
         out.append(f"Candidate {c['candidate_n']} ({c['stage']}) {c['title']}: "
                    + (f"{d['result']}, gained {d['gained']}, lost {d['lost']}. {d['reason']}" if d else "open"))
-    doubts = sorted({v["question_id"] for v in s.verdicts if v["doubt"]})
-    if doubts:
-        out.append(f"The judge doubts the golden of {names_of(doubts, s.hidden)}. A person looks at those.")
+    now = {v["question_id"] for v in s.verdicts if v["doubt"] and v["model_version"] == best}
+    then = {v["question_id"] for v in s.verdicts if v["doubt"]} - now
+    if now:
+        out.append(f"The judge doubts the golden of {names_of(sorted(now), s.hidden)}. A person looks at those.")
+    if then:
+        out.append(f"With another version of the model, and not with this one, it doubted the golden of {names_of(sorted(then), s.hidden)}.")
     if s.verdicts and not s.run:
         out.append(f"Still not right on every try: {', '.join(s.not_right(best)) or 'none'}.")
     return hide("\n".join(out), s.held)

@@ -11,7 +11,8 @@ python3 loop.py status --loop DIR          # where the run stands
 
 Run `next` until it prints a task or says the run is over. When it is over, stop: another `next` starts a new run.
 
-A step can take 20 minutes. If your shell stops a command sooner, start `next` in the background with its output in a
+One round of answers takes several calls of `next`: one for each try, then the judging, the comparison and the
+decision. A step can take 20 minutes. If your shell stops a command sooner, start `next` in the background with its output in a
 file, and wait for it to end. If one is cut short, run `next` again. Every answer and every verdict is saved as it
 ends, so only those still being worked on are done again. "Another `loop.py` is at work" means the last one has not
 ended yet.
@@ -26,7 +27,7 @@ after a decision, and do not touch the model while `next` runs.
 
 **Diagnose.** `next` lists each question that is not right on every try, with the judge's reason, the golden, what
 the agent searched for and what search returned. Find why. Hand in one finding for each question: the cause, who owns
-the fix, and the evidence you saw.
+the fix, and the evidence you saw. After a kept edit you are asked again, for the questions that are still not right.
 
 - Read the model's files. `next` names the folder, and the names a query needs.
 - Run queries to see what the data says. Use the Publisher's `execute_query` tool when you have it. If not, send the
@@ -35,7 +36,8 @@ the fix, and the evidence you saw.
 - `NEVER-ASKED` is right only when none of the search texts shown asks for the missing field.
 
 **Propose.** Make one small edit to the model, save it, and submit its title and the questions it aims at. The
-script reads the change from the files. Before the first edit, read the Malloy guides `malloy-gotchas-modeling` and
+script reads the change from the files. `submit` also checks that the model compiles, and refuses it with the error
+if it does not. Before the first edit, read the Malloy guides `malloy-gotchas-modeling` and
 `malloy-document` (as skills, or with the Publisher's `get_skill` tool).
 
 Do not commit. The script compares the files with the last commit, so an edit that was committed looks like no edit
@@ -56,6 +58,12 @@ An answer edit is kept when all of these hold. A question gains or loses when tw
 - More questions gained than lost, and right tries rose by two or more in all.
 - No held-out question was lost.
 
+An edit that is not kept is taken out of the files. That is so when it is dropped, and also when it *waits*: the
+result rests on a golden the judge doubts, or on too few verdicts, and a person has to look.
+
+One mistake can hide another. An edit that is right gains nothing while a second mistake still spoils the same answer.
+Mend the second one first. Once that edit is kept, hand the first in again as a new answer edit.
+
 ## Rules
 
 - Write in the model what a thing means. Never write in an answer: `submit` refuses an edit that holds one.
@@ -63,7 +71,8 @@ An answer edit is kept when all of these hold. A question gains or loses when tw
   Do not look for them, or for the rows.
 - When a fix needs a business meaning that neither the model nor a golden states, do not invent it. Submit
   `needs_person`, and go on with the other questions.
-- A golden the judge doubts stops nothing. A person looks at it after the run.
+- A golden the judge doubts does not stop the run. The judge also doubts a golden that a wrong model contradicts, so
+  look at the model first. A person looks at the doubts that are left after the run.
 
 ## Setting one up
 
