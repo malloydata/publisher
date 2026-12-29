@@ -113,6 +113,15 @@ export const worstFirst = (rows, failed, time) => [...rows].sort((a, b) => faile
 /** What is known of a measured query: 'changed' (its time or its answer), 'same' (both seen to be the same), or else 'unknown'. */
 export const compares = (r) => (['faster', 'slower'].includes(r.move) || r.same_rows === false ? 'changed' : r.move === 'same' && r.same_rows === true ? 'same' : 'unknown')
 
+// An edit kept on search is tested again on answers, as a second row: the same model of the same run. With several, the row stands for all of them.
+const isEdit = (c, stage) => c.stage === stage && c.model_version !== c.base_model_version      // a row that only says something made no model
+export const testedAgain = (c, changes) => (isEdit(c, 'search') ? changes.find((x) => isEdit(x, 'answer') && x.run_id === c.run_id && x.model_version === c.model_version) : undefined)
+/** The changes with each edit once, as answers settled it. */
+export function oncePerEdit(changes) {
+  const settled = new Map(changes.filter((c) => c.result === 'kept' && testedAgain(c, changes)).map((c) => [c.run_id, testedAgain(c, changes).result]))
+  return changes.filter((c) => !testedAgain(c, changes)).map((c) => (c.stage === 'search' && c.result === 'kept' && settled.has(c.run_id) ? { ...c, result: settled.get(c.run_id) } : c))
+}
+
 // ---- values
 
 export const count = (n) => Number(n).toLocaleString('en-US')

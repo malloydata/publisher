@@ -55,6 +55,19 @@ class AppParses(unittest.TestCase):
         rows = json.dumps([{"move": m, "same_rows": s} for m, s, _ in cases])
         self.assertEqual(self.lib(f"{rows}.map(lib.compares)"), [want for *_, want in cases])
 
+    def test_an_edit_kept_on_search_and_again_on_answers_is_one_edit(self):
+        def row(n, stage, version, result, run="r", base="start"):
+            return {"run_id": run, "candidate_n": n, "stage": stage, "model_version": version, "base_model_version": base, "result": result}
+        def once(*rows):
+            return [tuple(x) for x in self.lib(f"lib.oncePerEdit({json.dumps(rows)}).map((c) => [c.candidate_n, c.result])")]
+        self.assertEqual(once(row(1, "search", "a", "kept"), row(2, "search", "b", "dropped"), row(3, "answer", "a", "kept"), row(4, "answer", "c", "kept")),
+                         [(2, "dropped"), (3, "kept"), (4, "kept")])
+        # A question left to a person names the model it stands on, and is no test of it.
+        self.assertEqual(once(row(5, "answer", "a", "waits", base="a"), row(3, "answer", "a", "kept"), row(1, "search", "a", "kept")), [(5, "waits"), (3, "kept")])
+        # Two kept on search are tested on answers together, and dropped together. Another run's edit is its own.
+        self.assertEqual(once(row(1, "search", "a", "kept"), row(2, "search", "b", "kept"), row(3, "answer", "b", "dropped"), row(1, "search", "b", "kept", "other")),
+                         [(1, "dropped"), (3, "dropped"), (1, "kept")])
+
 
 if __name__ == "__main__":
     unittest.main()

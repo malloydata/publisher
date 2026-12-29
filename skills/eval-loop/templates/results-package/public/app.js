@@ -9,8 +9,8 @@
 //   #/change/<run>/<n>               one change: what it changed, gained and lost, and why it was kept or dropped
 //   #/latency                        each query's time, data read and cost: before, predicted, measured
 // ?target=<package> in the address chooses the package; with none, the one with the newest run.
-import { ask, bytes, code, compares, count, day, facts, failed, h, json, lit, long, ms, numbers, picker, percent, plainCode, plural, prose, section, share, sum,
-  table, tag, tellApart, text, usd, when, worstFirst } from './lib.js'
+import { ask, bytes, code, compares, count, day, facts, failed, h, json, lit, long, ms, numbers, oncePerEdit, picker, percent, plainCode, plural, prose, section, share, sum,
+  table, tag, tellApart, testedAgain, text, usd, when, worstFirst } from './lib.js'
 
 // ---- the queries
 
@@ -88,10 +88,10 @@ function plainFor(said, questions) {
   return plain(said.replace(new RegExp(` \\(${one}(?:, ${one})*\\)`, 'g'), '').replace(new RegExp(one, 'g'), (id) => `"${text.get(id)}"`))
 }
 const TRIED = /^\d+ answer edits were tried(; candidate \d+ waits for a person)?[.;]?\s*/
-/** The loop counts only the edits it tested on answers. A run's page lists every edit, so it counts every one. */
+/** The loop counts only the edits it tested on answers. A run's page counts every edit, each once. */
 const withoutTried = (said) => (said ?? '').replace(TRIED, '')
 function editsTried(changes) {
-  const edits = changes.filter((c) => c.is_proposal && c.kind !== 'table'), n = (x) => edits.filter((c) => c.result === x).length, tried = edits.length - n('waits')
+  const edits = oncePerEdit(changes).filter((c) => c.is_proposal && c.kind !== 'table'), n = (x) => edits.filter((c) => c.result === x).length, tried = edits.length - n('waits')
   return `${plural(tried, 'edit')} tried, ${n('kept')} kept${n('waits') ? `, and ${n('waits')} waiting for a person` : ''}. `
 }
 /** The loop's reason, cut after a sentence when it is long. It names queries by id: rows that hold their text turn the ids
@@ -225,7 +225,8 @@ function runTable(runs, scores, changes) {
     if (!was) return `${now[key]} of ${now[of]}`
     return !now || r.base_model_version === r.final_model_version ? `${was[key]} of ${was[of]}${r.status === 'running' ? ' so far' : ''}` : was[of] !== now[of] ? `${was[key]} of ${was[of]} to ${now[key]} of ${now[of]}` : `${was[key]} to ${now[key]}, of ${now[of]}`
   }
-  const counted = (r, from) => ['kept', 'dropped', 'waits', 'undecided', 'proposed'].map((x) => [changes.filter((c) => c[from] === r.run_id && c.result === x).length, { waits: 'waiting', undecided: 'not decided' }[x] ?? x]).filter(([n]) => n).map((x) => x.join(' ')).join(', ')
+  const once = oncePerEdit(changes)
+  const counted = (r, from) => ['kept', 'dropped', 'waits', 'undecided', 'proposed'].map((x) => [once.filter((c) => c[from] === r.run_id && c.result === x).length, { waits: 'waiting', undecided: 'not decided' }[x] ?? x]).filter(([n]) => n).map((x) => x.join(' ')).join(', ')
   const measured = (r) => { const list = changes.filter((c) => c.decided_in_run === r.run_id && c.run_id !== r.run_id); return list.length > 0 && `a stored table measured: ${list.map((c) => ({ waits: 'waits' }[c.result] ?? c.result)).join(', ')}` }
   return table([
     { h: 'Run', get: (r) => [link(runName(r), 'run', r.run_id), r.loop === 'quality' && h('div', { cls: 'small muted' }, [r.search_mode && `${r.search_mode} search`, r.answerer && `answered by ${r.answerer}`].filter(Boolean).join(', '))] },
@@ -248,7 +249,7 @@ const oneTry = (n, moved) => n > 0 && h('div', { cls: 'small muted' }, `${n} ${m
 /** Changes, a line each. Given a reason, a line says under the title why an edit was not kept. */
 const changeTable = (list, why) => (list.length ? table([
   { h: 'Change', get: (c) => [changeLink(c), why && c.kind !== 'table' && ['dropped', 'waits'].includes(c.result) && h('div', { cls: 'small muted' }, why(c))] },
-  { h: 'What it is', fit: true, get: (c) => (c.kind === 'table' ? 'a stored table' : `an edit, tested on ${c.stage === 'search' ? 'search' : 'answers'}`) },
+  { h: 'What it is', fit: true, get: (c) => (c.kind === 'table' ? 'a stored table' : `an edit, tested on ${c.stage === 'search' ? 'search' : 'answers'}${c.again ? ', then again on answers' : ''}`) },
   { h: 'Result', get: (c) => word(c.result, RESULT) },
   { h: 'Better', n: true, get: (c) => [things(c, c.gained), oneTry(c.up_one_try_count, 'rose')] }, { h: 'Worse', n: true, get: (c) => [things(c, c.lost), c.holdout_lost > 0 && `, and ${c.holdout_lost} held out`, oneTry(c.down_one_try_count, 'slipped')] },
   { h: 'Run', get: (c) => onDate(c.run_started_at, 'run', c.run_id) }], list) : none('No change has been proposed yet.'))
@@ -301,9 +302,9 @@ async function overview(page, { target, runs }) {
     }))
   }
   page.append(
-    section('What changed', 'What the last run of each kind kept. An edit changes the model. A stored table makes queries faster.', () => mine(CHANGES), (changes) => {
-      const last = ['quality', 'latency'].map((loop) => newestOf(runs, loop)?.run_id), kept = changes.filter((c) => c.result === 'kept' && (last.includes(c.run_id) || last.includes(c.decided_in_run)))
-      return changes.length ? [kept.length ? changeTable(kept) : none('The last run of each kind kept no change.'), folded(changes.filter((c) => !kept.includes(c)), (n) => `${plural(n, 'other change')}: dropped, not decided, or from an earlier run`, changeTable)] : changeTable([])
+    section('What changed', 'What the last improve run of each kind kept. An edit changes the model. A stored table makes queries faster.', () => mine(CHANGES).then(oncePerEdit), (changes) => {
+      const last = ['improve_quality', 'improve_latency'].map((kind) => runs.find((r) => r.kind === kind && ['ended', 'waiting_for_person'].includes(r.status))?.run_id).filter(Boolean), kept = changes.filter((c) => c.result === 'kept' && (last.includes(c.run_id) || last.includes(c.decided_in_run)))
+      return changes.length ? [kept.length ? changeTable(kept) : none(last.length ? 'The last improve run of each kind kept no change.' : 'No improve run has finished yet.'), folded(changes.filter((c) => !kept.includes(c)), (n) => `${plural(n, 'other change')}: dropped, not decided, or from an earlier run`, changeTable)] : changeTable([])
     }),
     section('Waiting for a person', null, () => Promise.all([mine(CHANGES), ask(rowsOf('question_results', `${inTarget(target)}, is_now`, 'question_id, question_text, run_id, model_version, result, golden_waits, tries_doubted_current, tries_scored', 'question_id'))]), ([changes, now]) => {
       // Each open matter once, from the newest run that has it. A later run of the same loop settles what it measured again.
@@ -418,7 +419,7 @@ async function run(page, { target, runs }, id) {
       section('Each question', 'Tries right, of the tries judged, on each model. The ones that were ever not right come first. Open one to read its tries.', () => models().then((all) => all.flatMap(({ questions, ...m }) => questions.map((q) => ({ ...m, ...q }))).sort((a, b) => cmp(a.question_id, b.question_id))), questionGrid(r)))
   }
   page.append(section('Changes it proposed or decided', null, () => Promise.all([ask(CHANGES), r.loop === 'quality' ? asked(r).catch(() => []) : []]), ([all, models]) => { const list = all.filter((c) => c.run_id === r.run_id || c.decided_in_run === r.run_id), questions = models.flatMap((m) => m.questions); if (r.kind === 'improve_quality') say([], editsTried(list)); return [
-    changeTable(list.filter((c) => c.is_proposal), (c) => plainFor((c.reason === c.title && c.written_reason) || c.reason || '', questions).split('; ')[0]),
+    changeTable(list.filter((c) => c.is_proposal).map((c) => ({ ...c, again: !!testedAgain(c, list) })), (c) => plainFor((c.reason === c.title && c.written_reason) || c.reason || '', questions).split('; ')[0]),
     // Where the agent found no edit to make, its reason is worth reading, and it is not a change.
     list.filter((c) => !c.is_proposal && c.written_reason).map((c) => h('p', {}, `No edit was found to make on ${c.stage === 'search' ? 'search' : 'answers'}. In the agent's words: ${plainFor(c.written_reason, questions)}`))] }))
   if (r.loop === 'quality') page.append(h('section', {},

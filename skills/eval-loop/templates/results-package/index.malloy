@@ -200,6 +200,15 @@ source: one_try is question_change -> {
     down_count is count() { where: candidate_right < base_right }
 }
 
+// Building block, not published: the change behind each model version. Two changes can make the same model: the edits
+// kept on search one by one, then the same edits answered together. The last one is taken, so nothing counts twice.
+// A row that made no new model, such as one that says no edit was found, is behind none.
+source: model_change is candidate -> {
+  where: model_version is not null and (model_version = base_model_version ?? false) = false
+  group_by: run_id, model_version
+  aggregate: candidate_n is max(candidate_n)
+}
+
 #|(doc)
 Proposed changes and what was decided about each. One row per change. A change is an edit to
 the model (quality) or a stored table (latency). Use it for what changed in a run, whether it
@@ -214,6 +223,7 @@ source: changes is candidate extend {
   internal join_one: held_out is holdout_loss on held_out.run_id = run_id and held_out.candidate_n = candidate_n
   internal join_one: shifted is one_try on shifted.run_id = run_id and shifted.candidate_n = candidate_n
   internal join_one: decided_in is runs on decided_in.run_id = d.decided_in_run
+  internal join_one: made is model_change on made.run_id = run_id and made.model_version = model_version
 
   dimension:
     #(doc) The package the change is for.
@@ -258,6 +268,9 @@ source: changes is candidate extend {
     #(doc) Whether the row proposes something. False when it only records that the agent found no edit to make: then its written_reason says why, and no count or list of changes includes it.
     is_proposal is (title = 'no edit' and diff is null) = false
 
+    #(doc) Whether this is an edit tested on search that was tested again on answers, as a later change of the same run. Leave these out to list each edit once.
+    is_tested_again is (stage = 'search' and model_version != base_model_version and made.candidate_n > candidate_n) ?? false
+
     #(doc) What was decided: kept, dropped or waits (for a person). When nothing has been decided: proposed for a stored table, which nobody has picked, built or measured, and undecided for an edit.
     result is
       pick d.result when d.result is not null
@@ -298,8 +311,8 @@ source: changes is candidate extend {
     decided_in_run is d.decided_in_run
 
   measure:
-    #(doc) Number of changes kept.
-    kept_count is count() { where: result = 'kept' }
+    #(doc) Number of changes kept. An edit kept on search and again on answers counts once.
+    kept_count is count() { where: result = 'kept' and not is_tested_again }
 
     #(doc) Number of changes dropped.
     dropped_count is count() { where: result = 'dropped' and is_proposal }
@@ -320,15 +333,6 @@ source: changes is candidate extend {
 }
 
 // ----------------------------------------------------------------------------------------- Quality
-
-// Building block, not published: the change behind each model version. Two changes can make the same model: the edits
-// kept on search one by one, then the same edits answered together. The last one is taken, so nothing counts twice.
-// A row that made no new model, such as one that says no edit was found, is behind none.
-source: model_change is candidate -> {
-  where: model_version is not null and (model_version = base_model_version ?? false) = false
-  group_by: run_id, model_version
-  aggregate: candidate_n is max(candidate_n)
-}
 
 // Building block, not published: for each try, whether search returned every needed field, by any search and by the
 // first, and which search was its last. An agent's searches and the ones sent again are never mixed. Whether search
