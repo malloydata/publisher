@@ -101,8 +101,9 @@ export async function atTableSite<T>(
    fn: (site: TableSite) => Promise<T>,
    options: {
       /**
-       * `fn` writes (an ownership mark): on a managed DuckLake connection,
-       * whose serve attach is read-only, it runs on a read-write session.
+       * `fn` writes (an ownership mark), or reads a stamp as the build does:
+       * on a managed DuckLake connection, whose serve attach is read-only
+       * and may refuse a catalog probe, it runs on a read-write session.
        */
       write?: boolean;
    } = {},
