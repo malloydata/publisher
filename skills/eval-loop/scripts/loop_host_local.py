@@ -228,7 +228,7 @@ class Host:
         with tempfile.TemporaryDirectory() as tmp:
             before = pathlib.Path(tmp).resolve()
             with tarfile.open(fileobj=io.BytesIO(self._git("archive", "HEAD"))) as tar:
-                tar.extractall(before, filter="data")
+                tar.extractall(before, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))      # Python 3.11.0 to 3.11.3 has no filter
             for diff in kept:
                 self._git("apply", "--whitespace=nowarn", "-", given=diff.encode(), cwd=before)
             was = {str(p.relative_to(before)): p for p in before.rglob("*") if p.is_file()}
