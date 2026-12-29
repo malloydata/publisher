@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import type { PackageVersion } from "../../client";
 import { useServer } from "../ServerProvider";
+import { RETRY_WHILE_STARTING } from "../../utils/queryClient";
 
 /**
  * The query key of a package's version listing, shared by every reader. The
@@ -80,7 +81,7 @@ export function usePackageVersions(
       queryFn: () => listVersions(apiClients, environmentName, packageName),
       enabled,
       staleTime: 30_000,
-      retry: false,
+      ...RETRY_WHILE_STARTING,
    });
    const { refetch: refetchQuery } = query;
    const refetch = useCallback(() => void refetchQuery(), [refetchQuery]);

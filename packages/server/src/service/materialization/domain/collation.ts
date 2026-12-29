@@ -459,7 +459,7 @@ export function postgresColumnCollation(
  * Attached databases' definitions are listed too.
  */
 export const DUCKDB_COLLATE_DEFINITIONS =
-   "SELECT (SELECT count(*) FROM duckdb_tables() WHERE NOT internal AND sql ILIKE '%collate%') + (SELECT count(*) FROM duckdb_views() WHERE NOT internal AND sql ILIKE '%collate%') + (SELECT count(*) FROM duckdb_functions() WHERE NOT internal AND function_type IN ('macro', 'table_macro') AND (macro_definition IS NULL OR macro_definition ILIKE '%collate%')) AS n";
+   "SELECT (SELECT count(*) FROM duckdb_tables() WHERE NOT internal AND regexp_matches(sql, '\\bcollate\\b', 'i')) + (SELECT count(*) FROM duckdb_views() WHERE NOT internal AND regexp_matches(sql, '\\bcollate\\b', 'i')) + (SELECT count(*) FROM duckdb_functions() WHERE NOT internal AND function_type IN ('macro', 'table_macro') AND (macro_definition IS NULL OR regexp_matches(macro_definition, '\\bcollate\\b', 'i'))) AS n";
 
 /**
  * Why a build's catalog read did not prove its strings byte-exact, when it
@@ -556,5 +556,26 @@ export function unfinalizedPostgresSQL(sql: string): string {
    return sql.replace(
       /\bSELECT row_to_json\(finalStage\) as row FROM (__stage\d+) AS finalStage\s*$/,
       "SELECT * FROM $1",
+   );
+}
+
+/**
+ * Malloy's Postgres query SQL as it writes the same query for a source: its
+ * final stage taken off, and the stage that one reads written last, no longer
+ * a named one two spaces in. SQL with no such stage is returned as it is.
+ */
+export function postgresSQLAsSource(sql: string): string {
+   const final =
+      /\)\nSELECT row_to_json\(finalStage\) as row FROM (__stage\d+) AS finalStage\s*$/.exec(
+         sql,
+      );
+   if (!final) return sql;
+   const stage = `${final[1]} AS (\n`;
+   const at = sql.lastIndexOf(stage, final.index);
+   if (at < 0) return sql;
+   const last = sql.slice(at + stage.length, final.index);
+   return (
+      sql.slice(0, at).replace(/(?:WITH |, )$/, "") +
+      last.replace(/(^|\n) {2}/g, "$1")
    );
 }

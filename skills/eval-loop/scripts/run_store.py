@@ -80,16 +80,21 @@ def folder(cfg: config.Config) -> pathlib.Path:
 
 
 def shell(template: str, **values: str) -> str:
+    """Run a [store] command. A refusal never holds the command, which can carry a literal secret and which a
+    caller stores with its reason: a shell's own error quotes the line, so that is taken out of it too."""
     try:
         cmd = template.format(**{k: shlex.quote(v) for k, v in values.items()})
     except (KeyError, IndexError, ValueError) as e:
         # `awk '{print $2}'` reads as a placeholder named `print $2`.
-        raise SystemExit(f"Invalid [store] command {template!r}: expected only "
+        raise SystemExit(f"Invalid [store] command: expected only "
                          f"{', '.join('{' + k + '}' for k in values)} in braces, got {e!r}. "
                          f"Fix: double a literal brace, as in awk '{{{{print $2}}}}'") from None
     p = subprocess.run(cmd, shell=True, capture_output=True, text=True)
     if p.returncode != 0:
-        raise SystemExit(f"store command failed ({p.returncode}): {cmd}\n{p.stderr.strip()[:800]}")
+        said = p.stderr
+        for line in filter(None, map(str.strip, cmd.splitlines())):
+            said = said.replace(line, "<the command>")
+        raise SystemExit(f"[store] command failed ({p.returncode}): {said.strip()[:800]}")
     return p.stdout
 
 

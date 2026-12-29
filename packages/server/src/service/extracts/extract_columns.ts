@@ -19,6 +19,7 @@
  */
 
 import type { FieldDef } from "@malloydata/malloy";
+import type { PreparedQueryView } from "../model/ir/prepared_query";
 import type { ExtractDeclaration } from "./extract_scan";
 import { quoteIdentifier } from "../core/quoting";
 import {
@@ -52,6 +53,8 @@ export interface CompiledExtractQuery {
     * name.
     */
    runTargetSource?: string;
+   /** The query as compiled, which tells the arguments it reads a source with. */
+   view?: PreparedQueryView;
 }
 
 /**
@@ -102,9 +105,10 @@ interface TypeDef {
 /**
  * A Malloy type's DuckDB column type, or undefined when none holds it: a
  * scalar, an array, a record or an array of records at any depth, and a
- * DuckDB `TIMESTAMP_NS`, `TIMESTAMPTZ_NS` or untyped `NULL`, which Malloy
- * reads as `sql native` and the copy stores as `TIMESTAMP`, as `TIMESTAMP
- * WITH TIME ZONE` and as `untyped` (duckdb_describe.ts maps each the same).
+ * DuckDB `TIMESTAMP_NS`, `TIMESTAMPTZ_NS`, untyped `NULL` or a JSON file's
+ * `JSON` (a field null in every row reads as one), which Malloy reads as
+ * `sql native` and the copy stores as `TIMESTAMP`, as `TIMESTAMP WITH TIME
+ * ZONE`, as `untyped` and as `JSON` (duckdb_describe.ts maps each the same).
  */
 function duckdbTypeOf(def: TypeDef, untyped: UntypedAs): string | undefined {
    switch (def.type) {
@@ -128,6 +132,7 @@ function duckdbTypeOf(def: TypeDef, untyped: UntypedAs): string | undefined {
          const raw = def.rawType;
          if (raw === undefined) return undefined;
          if (raw.toUpperCase() === "TIMESTAMP_NS") return "TIMESTAMP";
+         if (raw === "JSON" && untyped === "JSON") return "JSON";
          const type = changed(raw);
          return (
             type &&

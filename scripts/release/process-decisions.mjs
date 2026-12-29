@@ -23,6 +23,7 @@
 //   accepted/<date>-<slug>.md    date, decision, why, reopen
 //   declined/<date>-<slug>.md    date, proposal, why, reopen
 //   exceptions/<pr>.md           date, pr, exception, why, evidence
+//   older-lines/<version>.md     date, line, version, commit, why, evidence
 //
 // Links in an entry are relative to the entry's own file (`../../release-process.md`).
 // The printed logs read as if they sat in docs/, newest date first, then by
@@ -31,6 +32,9 @@
 //
 // merge-when-green.mjs reads exceptions/<pr>.md on `main` (exceptionLogged)
 // before it lands a release branch on the maintainer's own approval.
+// older-line.mjs reads older-lines/<version>.md on `main`: it allows that one
+// release, of that commit, from an older line. The directory's README.md is
+// not an entry.
 //
 // Node built-ins only: the docs checks run it with no install.
 
@@ -62,6 +66,12 @@ export const LOGS = [
     fields: ["date", "pr", "exception", "why", "evidence"],
     headers: ["Date", "PR", "Exception", "Why no other way", "Evidence"],
   },
+  {
+    kind: "older-lines",
+    title: "Releases from an older line",
+    fields: ["date", "line", "version", "commit", "why", "evidence"],
+    headers: ["Date", "Line", "Version", "Commit", "Why", "Evidence"],
+  },
 ];
 
 const BY_KIND = new Map(LOGS.map((l) => [l.kind, l]));
@@ -72,6 +82,9 @@ const PR_NAME = /^([1-9]\d*)\.md$/;
 
 /** The path of pull request `pr`'s exception entry, from the repository root. */
 export const exceptionPath = (pr) => `${DIR}/exceptions/${pr}.md`;
+
+/** The path of `version`'s older-line entry, from the repository root. */
+export const olderLinePath = (version) => `${DIR}/older-lines/${version}.md`;
 
 /**
  * Parse one entry of log `kind`, named `name` (its file name). Returns
@@ -112,6 +125,11 @@ export function parseEntry(kind, name, text) {
     if (!pr) throw new Error(`${at}: pr "${entry.pr}" is not a pull request number`);
     entry.pr = Number(pr[1]);
     if (name !== `${entry.pr}.md`) throw new Error(`${at}: an exception for #${entry.pr} is named ${entry.pr}.md`);
+  } else if (kind === "older-lines") {
+    if (!/^(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}$/.test(entry.version)) throw new Error(`${at}: version "${entry.version}" is not x.y.z`);
+    if (name !== `${entry.version}.md`) throw new Error(`${at}: the entry for ${entry.version} is named ${entry.version}.md`);
+    if (entry.line !== entry.version.split(".").slice(0, 2).join(".")) throw new Error(`${at}: line "${entry.line}" is not ${entry.version}'s`);
+    if (!/^[0-9a-f]{40}$/.test(entry.commit)) throw new Error(`${at}: commit "${entry.commit}" is not a full sha`);
   } else {
     const dated = DATED_NAME.exec(name);
     if (!dated) throw new Error(`${at}: name it <date>-<slug>.md, the slug lowercase words joined by -`);
@@ -151,6 +169,7 @@ export function readLogs(root) {
     const dir = path.join(base, kind);
     if (!existsSync(dir)) continue;
     for (const d of readdirSync(dir, { withFileTypes: true })) {
+      if (kind === "older-lines" && d.name === "README.md") continue;
       if (!d.isFile() || !d.name.endsWith(".md")) {
         problems.push(`${DIR}/${kind}/${d.name}: not an entry (a .md file)`);
         continue;

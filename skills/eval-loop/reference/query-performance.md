@@ -123,12 +123,47 @@ Every run counts, however many sessions a question came in: popular is not the
 same as scheduled. When the rows name a `session`, a line is marked
 `likely_test` (`group`) only on evidence, written as `why_test`: its `caller` is
 one `--test-caller` names, or the same `question` (or query, with none given)
-came in 5 sessions or more (`--repeated-sessions`), either all from one caller
-in a log that names others, or from one caller at near-even times. It still
+came in 5 sessions or more (`--repeated-sessions`) in one of three ways: all
+from one caller in a log that names others, with a `question`; from one caller at near-even times, a
+few late or missing runs aside (a monitor); or from one caller with the same
+other questions each time, as often as they come (a test suite: a dozen questions
+or more that keep pace with one another, in sessions of their own). A suite is
+looked for only on rows that hold a `question`: the queries of a page come
+together too. Name a smaller suite with `--test-question`. A question asked
+about once a day may be a person's habit, so its caller and its times mark it only
+when it comes within a minute of the same time. This is a guess: the summary names
+the questions, with the logged figures with and without them, and the owner
+settles it with `--test-question` or `--not-test-question`. A marked line still
 counts every run, beside what one session of it would count (`count_once`);
 `--likely-tests once` ranks it by that. A `dashboard` or `report` line is
-marked only by `--test-caller`. `--environment` also filters rows that
+marked only by the owner's word (`--test-caller`, `--test-question`). `--environment` also filters rows that
 name theirs, so a test environment can be left out.
+
+**Repeated answers.** `--reuse-windows 600,3600,86400` counts the logged runs that
+would not reach the warehouse if an answer were reused for that many seconds: the
+same query text, model path, package version and value of every given, started
+after the earlier run finished. Each line gets `reuse`, and the summary the
+totals. The rows need `durationMs`, and `version` and `decision` when the log has
+them.
+
+- It is a count of past runs, never a forecast. Do not say that the p95 falls or
+  that the answers were unchanged, put no price on it, and never add it to what
+  a table saves on the same query.
+- A run is counted only when every given it names has a logged value. The summary
+  says how many were not and why. Standard logs keep the values of `#(secure)`
+  givens only, and can leave out one whose gate is in another model: compare the
+  names with the model's.
+- Publisher reuses no answer itself: this belongs in the application that calls
+  it. That application must check the caller's access before it reuses an answer,
+  and key on every given. A reused answer writes no access record.
+- A query that reads `now` or a relative date is flagged (`relative_date`).
+
+A rewritten line may carry `"when_empty": "<the old query>"`, the query its caller
+runs when this one returns no rows, for a key newer than the table's last build.
+The replay then runs both and adds their times (`fell_back`). Two cases it does
+not catch: an aggregate with no `group_by` returns one row of nulls or zeros, so
+group by the key too; and a given that holds several values, only some of them
+new, still returns rows, without the new ones.
 
 A query that finds no data here has no time: the replay lists it under the
 times, leaves it out of all of them, and says the likely cause, most often a
@@ -166,8 +201,10 @@ Three are forms of "slow", and each is read only by what its row names.
 | `tail_ms` | 1000 | A domain's target for its slowest 5% of runs, tiles and reports (below) |
 | `freshness_hours` | 24 | How old a domain's stored data may be (`max_staleness_hours` is its older name) |
 | `max_build_ms_per_day` | 1 hour | Warehouse time a day may spend building tables. A limit, never netted against time saved |
-| `max_usd_per_day` | unset | The most an option may cost a day |
-| `serving` | `lake` | Where stored tables live: `lake` or `warehouse` (below) |
+| `max_usd_per_day` | unset | The most an option may cost a day. Where the warehouse's dollars cannot be predicted it cannot be checked, which is not a pass |
+| `max_cost_vs_baseline` | unset | The most as a share of today's cost: `1.0` is no more than today. Needs no price |
+| `max_bytes_per_day` | unset | The most bytes the warehouse may be billed for a day, for an owner who does not know the price |
+| `serving` | `lake` | Where stored tables live: `lake`, `warehouse` or `either` (below) |
 | `objective` | `targets` | What `simulate` picks: the cheapest option that meets every target. `latency`: the lowest share of runs over `slow_query_ms`, then the p95, then the p50. Also `weighted_ms` and `p95_ms` |
 | `latency_band`, `min_delta_ms` | 0.2, 30 ms | How far a query's time must move to count as faster or slower: by more than both, and by more than its measured noise when it ran live (`latency-concepts.md`, "The keep rule"). The band is a share of the old time, at most 1. 100 ms suits a warehouse |
 | `min_table_gain` | 0.2 | How much worse the objective must be without a table for it to earn its place in `fastest`. Its own number: widening `latency_band` does not change it |
@@ -219,8 +256,9 @@ option's result per domain is in `domains.csv`, which `R options` stores as
 `domain_result` (`latency-data.md`).
 
 `serving` is the owner's rule, not a tuning knob: `lake` (the default) builds
-only `#(extract)` copies; `warehouse` keeps every table in the source's
-warehouse; the older `table_storage` also allows `either`. Setting both to
+only `#(extract)` copies, in the managed lake; `warehouse` builds only
+`#(materialize)` and `#(rollup)` tables, in the owner's warehouse; `either`
+allows both. `table_storage` is its older name, and setting the two to
 different places is refused. `simulate` prices a table read where it will
 live.
 
@@ -282,7 +320,10 @@ day at `max_staleness_hours`, and the cost when prices are set, ranked by the
 `[performance]` objective. `--package` writes the options app: serve it and
 show it to the person choosing. A `--candidate` run writes its own folder
 (`sim-perf-01-candidate`); `--check` takes whichever simulation forecast the
-tables you built.
+tables you built. It says how far off each guess was, and the day's bytes and
+database time, predicted (low to high) beside measured, for the queries still
+live, the reads of the tables and the builds. A part the replay reported no
+number for is "not known", and so is the day.
 
 What it proposes, per source:
 
@@ -309,12 +350,21 @@ What it proposes, per source:
 
 The first option is `fastest`: the set of tables with the lowest objective
 (`weighted_ms` or `p95_ms`) within every limit (`max_usd_per_day`,
-`max_build_ms_per_day`, `max_query_ms`). With no `max_usd_per_day`, any table
-that saves time is chosen, so set one. Up to 12 useful candidates every
-combination is scored; past that a greedy pick says it is not proven best.
-Each table in `fastest` earns its place (`latency-concepts.md`). `pareto` in
-`options.json` lists the sets no other beats on the objective, the table count
-and the build time at once, fewest tables first.
+`max_bytes_per_day`, `max_cost_vs_baseline`, `max_build_ms_per_day`,
+`max_query_ms`). `cheapest` stands beside it, and is never the pick under
+`latency`. Options with a dollar cost are ordered by it. One with no price is
+placed among them by the bytes the warehouse reads, or with none by the time
+it works, so a missing price neither wins nor loses. What its known queries
+and builds cost (`usd_known_per_day` in `options.json`) is the least it can
+cost, so it never goes before an option priced at or below that. The report
+says what it compared. When no table fits the limits, `closest_to_limits`
+names the nearest option, and the report what stopped each. With no
+`max_usd_per_day`, any table that saves time is chosen, so set one. Up to 12
+useful candidates every combination is scored; past that a greedy pick says it
+is not proven best. Each table in `fastest` earns its place
+(`latency-concepts.md`). `pareto` in `options.json` lists the sets no other
+beats on the objective, the table count and the build time at once, fewest
+tables first.
 
 Each option also carries `surfaces`: per surface its queries and runs, its p95
 and share over `slow_query_ms` today and forecast, and its open time.
@@ -322,7 +372,8 @@ and share over `slow_query_ms` today and forecast, and its open time.
 A query over `max_query_ms` live that no candidate can answer makes `fastest`
 infeasible: it needs a change to the query or the model, not a table.
 
-What an option costs a day:
+What an option costs a day, low to high (`cost-model.md`, "The range of a
+day"):
 
 - **Live queries:** each one's measured bytes (or time) by how often it runs.
 - **Builds:** a stored copy reads the whole source, so set
@@ -339,10 +390,9 @@ Read-time defaults (`costmodel.py` gives the basis of each):
 | Default | Value |
 |---|---|
 | `table_read_ms` | 40 ms, a warm read (the first read after a build, about 300 ms, is not modelled) |
-| `stored_distinct_rows_per_second` | 5,000,000, a conservative lower bound |
-| `stored_scan_rows_per_second` | 64,000,000 |
+| `stored_scan_rows_per_second`, `stored_distinct_rows_per_second` | none: a copy over `small_table_rows` has no forecast until this target's speed is measured |
 
-Replace them with what this target's own confirm replay measures: Publisher
+Set them from what this target's own confirm replay measures: Publisher
 records each build's bytes (`queryCostBytes`) and time (`buildDurationMs`),
 and `--check` then `--calibrate` feeds them back.
 
@@ -357,11 +407,22 @@ built candidate: which table answered each query, and the time. Correct a
 wrong coverage or `table_read_ms` before the next simulation. `--against` and
 `--calibrate` refuse a replay made under simulated materialization.
 
-`simulate` cannot propose the tables of a change to the model's shape. Write
-them in a JSON list (`--tables`), each `{name, kind, source, rows}` plus
+`simulate` cannot propose the tables of a change to the model's shape. It
+reports the evidence for one: each key two or more slow queries on a source
+share, by counting it distinct or by grouping by it first and then summarizing
+(`shared_keys` in options.json, and `beyond_fastest` when one covers more of
+the slow runs than `fastest` speeds up); and each source slow queries read where
+an access gate blocks every table (`blocked_sources`: the gate's fields and the
+source's share of the slow runs). An agent writes the source for a shared key
+(`../workflows/improve-latency.md`, "A new source for a shared key"), and only
+suggests one in a package with an access gate. It then writes its
+tables in a JSON list (`--tables`), each `{name, kind, source, rows}` plus
 `answers` (the qids the change rewrote to read this table), `requires` (the
-tables it is built on), and `build_ms` and `build_bytes` (one build's cost).
-Such a table is shown as its own option, never picked unless
+tables it is built on), and `build_ms` and `build_bytes` (one build's cost;
+`build_bytes_high` when it is only known to lie between the two). With neither,
+the largest query it replaces is the least a build reads.
+The simulation's name ends in `-hand-tables`, and `R options` stores it beside
+the run's options, never in their place. Such a table is shown as its own option, never picked unless
 `allow_model_changes = true`.
 
 ### Exact coverage under simulated materialization

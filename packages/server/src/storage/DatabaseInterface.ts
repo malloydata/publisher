@@ -63,9 +63,70 @@ export interface StoredVersionContract {
 }
 
 /** A contract a version's publish load captured, as `version_contracts` keeps it. */
-export interface CapturedVersionContract {
+interface CapturedVersionContract {
    /** The machine form, JSON. */
    contract: string;
+}
+
+/** A version's whole contract: every input its compiles read, written once for its content. */
+export interface WholeVersionContract {
+   /** The contract, JSON. */
+   text: string;
+   /** The `compileInputsHash` of every schema the version's compiles were given. */
+   inputsHash: string;
+   /** When it was captured; null for a text that a 0.30.x server wrote, which says it itself. */
+   capturedAt: Date | null;
+   /** What its capture asked for beside its inputs, JSON (service/inputs/capture_requests.ts). */
+   requests?: string;
+}
+
+/** A {@link WholeVersionContract} as the store holds it. */
+export interface KeptVersionContract
+   extends Pick<WholeVersionContract, "inputsHash" | "capturedAt"> {
+   /** The contract file, byte for byte (service/address/contract_file.ts). */
+   file: string;
+   /** The file's hash. */
+   hash: string;
+   /** Whether the version's host named it; false: this server captured it. */
+   named: boolean;
+}
+
+/** A contract file that a version's host named. */
+export interface NamedVersionContract {
+   /** The file's exact text. */
+   file: string;
+   /** The hash of the file's bytes. */
+   hash: string;
+   /** Where it is, with no signature. */
+   location: string;
+   /** The `compileInputsHash` of its schemas; null when it lacks one the version reads, so that it is not whole. */
+   inputsHash: string | null;
+}
+
+/** What a publish knows of the version's contract, for the transaction that writes its row. */
+export interface PublishedContract {
+   /** Where its host keeps it, when its file was not read, or is not the one that counts. */
+   contractLocation?: string;
+   /** As a release before 0.31.0 keeps it. */
+   capturedContract?: CapturedVersionContract;
+   /** The file that its host names, as it was read. */
+   namedContract?: NamedVersionContract;
+   /** The contract that this server captured whole. */
+   wholeContract?: WholeVersionContract;
+   /** Of a capture that is not whole. */
+   captureRequests?: string;
+}
+
+/** What a host binds a version to. */
+export interface VersionBindWrite
+   extends Omit<PublishedContract, "capturedContract"> {
+   manifestPath: string | null;
+   /** The bind marks the version as a host's. False leaves it as it is. */
+   hostOwned: boolean;
+   /** The package's own description, which the same request sets. */
+   packageDescription?: string;
+   /** It becomes the package's `latest` when there is none. */
+   isLatestIfNone?: boolean;
 }
 
 /** What a version's last binding check found, as `version_input_checks` keeps it. */
@@ -105,6 +166,67 @@ export interface VersionContractStore {
       packageName: string,
       versionId: string,
    ): Promise<void>;
+   /** The version's whole contract, or null while it has none for its content. */
+   getWholeVersionContract?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<KeptVersionContract | null>;
+   /**
+    * Which contract the version has, whole or not, and where. The same text as
+    * long as that stays, also where a capture's requests change.
+    */
+   getContractMark?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<string>;
+   /**
+    * Keep `contract` as the version's, unless it has one: that one is never
+    * changed, and is what this answers. Null, and nothing written, when the
+    * version is gone or no longer has `contentHash`, or when `over`, the mark
+    * of the contract that this one was made from, is no longer its mark.
+    */
+   keepWholeVersionContract?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      contentHash: string,
+      contract: WholeVersionContract,
+      over?: string,
+   ): Promise<KeptVersionContract | null>;
+   /** What a version's last capture asked for, JSON; null when none is kept for its content. */
+   getCaptureRequests?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<string | null>;
+   /**
+    * Keep them for a version with no whole contract. A file that its host named,
+    * and that is not whole, stays. False, and nothing written, for any other
+    * version, one that is gone or has other content, or whose mark is not `over`.
+    */
+   putCaptureRequests?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      contentHash: string,
+      requests: string,
+      over?: string,
+   ): Promise<boolean>;
+   /**
+    * Record the file that the version's host named, in place of any contract
+    * it had, with its location. The old column stays as it is: it is what a
+    * 0.30.x server captured or was given. False, and nothing written, when
+    * the version is gone or no longer has `contentHash`.
+    */
+   nameVersionContract?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      contentHash: string,
+      named: NamedVersionContract,
+   ): Promise<boolean>;
    getVersionInputChecks(
       environmentId: string,
       packageName: string,
@@ -119,7 +241,68 @@ export interface VersionContractStore {
    ): Promise<void>;
 }
 
-export interface ResourceRepository extends Partial<VersionContractStore> {
+/**
+ * What checks found of one input of a connection, as `input_observations`
+ * keeps it. `checkedAt` equal to `lastAttempt` says that the last check
+ * finished; finished with no schema, that it found no table.
+ */
+export interface StoredInputObservation {
+   environmentId: string;
+   connectionName: string;
+   /** A digest (service/address/input_key.ts), never a path or an SQL text. */
+   inputKey: string;
+   connectionIdentity: string;
+   readerVersion: number;
+   lastAttempt: Date;
+   checkedAt: Date | null;
+   /** JSON: column names and types, and nothing else. */
+   observedSchema: string | null;
+   changedAt: Date | null;
+}
+
+/** The store of input observations; a repository without one keeps none. */
+export interface InputObservationStore {
+   listInputObservations(): Promise<StoredInputObservation[]>;
+   /**
+    * Written together, each over the row before it unless that one has a
+    * later `lastAttempt`; not for an environment that is gone.
+    */
+   putInputObservations(rows: readonly StoredInputObservation[]): Promise<void>;
+}
+
+/** What a version is bound to, as `version_bindings` keeps it. */
+export interface StoredVersionBinding {
+   /** The content the row is of. */
+   contentHash: string;
+   /** The location, with no query, and the digest of the manifest whose tables it holds. */
+   manifestPath: string | null;
+   manifestDigest: string | null;
+   /** JSON with a format number, and no credential (service/extracts/extract_places.ts). */
+   binding: string;
+}
+
+/** The store of version bindings; a repository without one keeps none. */
+export interface VersionBindingStore {
+   getVersionBinding(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<StoredVersionBinding | null>;
+   /** Every version's, of every environment. */
+   listVersionBindings(): Promise<Pick<StoredVersionBinding, "binding">[]>;
+   /** Whether it was written: only while the version is registered with `contentHash`. */
+   putVersionBinding(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      binding: StoredVersionBinding,
+   ): Promise<boolean>;
+}
+
+export interface ResourceRepository
+   extends Partial<VersionContractStore>,
+      Partial<VersionBindingStore>,
+      Partial<InputObservationStore> {
    // Environments
    listEnvironments(): Promise<EnvironmentRecord[]>;
    getEnvironmentById(id: string): Promise<EnvironmentRecord | null>;
@@ -286,9 +469,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       options?: {
          createPackage?: boolean;
          packageDescription?: string | null;
-         contractLocation?: string;
-         capturedContract?: CapturedVersionContract;
-      },
+      } & PublishedContract,
    ): Promise<{ version: Version; promoted: boolean }>;
    /**
     * Whether a publish of `versionId` would clear run records: the settled
@@ -324,9 +505,19 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
       archived: boolean,
    ): Promise<Version>;
    /**
-    * Record the version's manifest. Leaves `hostOwned` as it is, except on
-    * a row the backfill never reached (NULL), which takes whether it named
-    * a manifest before this write.
+    * Writes what a host binds the version to, all of it or nothing. Undefined, and
+    * nothing written, unless it is in service with `contentHash`. `promoted`: it
+    * became the package's `latest`.
+    */
+   bindVersion(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      contentHash: string,
+      bind: VersionBindWrite,
+   ): Promise<{ version: Version; promoted: boolean } | undefined>;
+   /**
+    * Record the version's manifest. Leaves who owns the version as it is.
     */
    setVersionManifestPath(
       environmentId: string,
@@ -337,8 +528,8 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    /**
     * Mark a version host-owned (`Version.hostOwned`): a host bound it to a
     * manifest that bound, or built it. Writes its owner `host:legacy` (v0's
-    * implicit adopt) unless a host owns it already, and `host_owned` beside
-    * it. Never cleared on v0. A version with no row (yet) is left alone.
+    * implicit adopt) unless a host owns it already. Never cleared on v0. A
+    * version with no row (yet) is left alone.
     */
    markVersionHostOwned(
       environmentId: string,
@@ -622,6 +813,12 @@ export interface EnvironmentChange {
     * standing in for a missing directory, must not delete what it lacks.
     */
    prune?: { connections?: boolean; storageDestinations?: boolean };
+   /**
+    * Whether a request sent the lists, rather than the server writing what it
+    * already holds. An entry sent as it is in use settles a row whose two
+    * copies differ (entry_copies.ts).
+    */
+   sent?: boolean;
 }
 
 /**

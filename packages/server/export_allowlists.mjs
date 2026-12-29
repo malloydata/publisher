@@ -17,6 +17,8 @@ const MIGRATIONS = "storage/migrations/ changes only in a minor release";
  * from anything else.
  */
 export const UNIMPORTED_EXPORTS = {
+   "service/connections/managed_catalog_scope.ts#sqlReferencesInParse":
+      "what fills a model file's AuthorSqlFact will read",
    "deprecations/deprecation_notes.ts#deprecationWarning": "unused: delete",
    "retrieval/search/value_match.ts#cosine": "unused: delete",
    "retrieval/shared.ts#round4": "unused: delete",
@@ -29,8 +31,6 @@ export const UNIMPORTED_EXPORTS = {
    "service/address/source_column_reads.ts#ReadKind":
       "named in service/address/README.md",
    "service/address/source_column_reads.ts#SourceReadWalker":
-      "named in service/address/README.md",
-   "service/address/stored_address.ts#PackageFileInput":
       "named in service/address/README.md",
    "service/address/stored_identity.ts#STORED_IDENTITY_VERSION":
       "named in service/address/README.md",
@@ -72,21 +72,10 @@ export const UNIMPORTED_EXPORTS = {
       "named in service/entities/README.md",
    "service/entities/extract.ts#resolveModelEntities":
       "named in service/entities/README.md",
-   "service/environment/binding/bindable.ts#BindableBinding":
-      "named in service/environment/binding/README.md",
-   "service/environment/binding/bindable.ts#BindableMaterialization":
-      "named in service/environment/binding/README.md",
-   "service/environment/binding/bindable.ts#messageOf": "unused: delete",
-   "service/environment/binding/binding_coordinator.ts#ApplyOptions":
-      "named in service/environment/binding/README.md",
    "service/environment/binding/binding_coordinator.ts#BindSkip":
       "named in service/environment/binding/README.md",
    "service/environment/binding/binding_coordinator.ts#BindingPorts":
       "named in service/environment/binding/README.md",
-   "service/environment/binding/binding_coordinator.ts#TierApply":
-      "named in service/environment/binding/README.md",
-   "service/environment/binding/binding_sources.ts#SourcedEntries":
-      "named in docs/design/server-domain.md",
    "service/environment/version_slot.ts#LEGAL_FROM":
       "named in docs/design/server-domain.md",
    "service/environment/version_slot.ts#VersionPhase":
@@ -123,8 +112,6 @@ export const UNIMPORTED_EXPORTS = {
       "named in service/model/ir/README.md",
    "service/model/ir/source_graph.ts#SourceBaseEdge":
       "named in service/model/ir/README.md",
-   "service/model/model_load_checks.ts#CheckedModel":
-      "named in service/model/README.md",
    "service/package/package_lifecycle.ts#PackagePhase":
       "named in service/package/README.md",
    "service/package_sources/index.ts#GitPackageSource":
@@ -186,6 +173,10 @@ const SPEC_ONLY = "imported only by test code, and unused in its own file";
  * test_seam.ts). materialization/ is held by layer_rules.spec.ts's H4 instead.
  */
 export const SPEC_ONLY_EXPORTS = {
+   // Added before their first caller, the job that compiles a version (0.31.0, row C4).
+   "service/inputs/capture_requests.ts#REQUESTS_OF_NEW_PUBLISH": SPEC_ONLY,
+   // What a spec's environment is given in place of a server's holder.
+   "service/environment/holder_for_specs.ts#setHolderForSpecs": SPEC_ONLY,
    "constants.ts#TEMP_DIR_PATH": SPEC_ONLY,
    "deprecations/deprecation_notes.ts#markDeprecated": SPEC_ONLY,
    "deprecations/expiry.ts#dueAt": SPEC_ONLY,

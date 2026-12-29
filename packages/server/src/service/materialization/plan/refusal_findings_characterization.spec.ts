@@ -20,7 +20,9 @@ import {
 } from "../../package/load/package_load_pool";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writeTempPackage } from "../../../test_helpers/temp_package";
-import { Package } from "../../package/package";
+import { COMPILE_ROOT } from "../../core/compile_root";
+import { packageFromFolder } from "../../../test_helpers/package_from_folder";
+import type { Package } from "../../package/package";
 import { materializeRefusal } from "./materialize_plan";
 import { queryRefusal, viewRefusal } from "./persisted_view";
 import { refusalFinding } from "./refusal";
@@ -77,7 +79,12 @@ describe("refusal findings, byte for byte", () => {
       config.wrapConnections(
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
       );
-      pkg = await Package.create("env", "pkg", tempDir, config);
+      pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: config,
+      });
    });
 
    afterAll(async () => {
@@ -87,12 +94,12 @@ describe("refusal findings, byte for byte", () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
    });
 
-   /** `value` as JSON with the package directory written `<DIR>`. */
+   /** `value` as JSON with the package directory, and the folder it compiles under, written `<DIR>`. */
    function normalized(value: unknown): unknown {
       // A source's URL spells the directory as a file URL (`file:///D:/…` on
       // Windows, where the path itself has backslashes and a drive letter),
       // so replace that form first, then the plain path as JSON escapes it.
-      const dirUrl = pathToFileURL(tempDir).href;
+      const dirUrl = pathToFileURL(COMPILE_ROOT).href;
       const dirJson = JSON.stringify(tempDir).slice(1, -1);
       return JSON.parse(
          JSON.stringify(value)

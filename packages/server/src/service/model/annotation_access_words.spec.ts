@@ -4,9 +4,9 @@
 /**
  * Notes an author may take for protection and Publisher does not read: words
  * that sound like an access rule, and near misses of the routes that govern
- * access or classification. Each warns with `annotation-access-near-miss` in
- * its `codes` and says 0.31.0 fails the load on it; every other near miss
- * says a published version keeps loading. Nothing here changes what loads.
+ * access or classification. One about access fails the load, a published
+ * version's too, with the code `annotation-access-near-miss`; one about
+ * classification warns, with that code second in its `codes`.
  */
 
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
@@ -19,6 +19,7 @@ import {
    InMemoryURLReader,
    Runtime,
 } from "@malloydata/malloy";
+import { ACCESS_NOTE_TABLE } from "../../test_helpers/access_note_table";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import {
@@ -26,6 +27,7 @@ import {
    foldRouteName,
    isGovernanceRoute,
    PUBLISHER_ROUTES,
+   type AnnotationFinding,
 } from "../core/annotations/annotation_reader";
 import { ceilingRefusal } from "../governance/classification";
 import { parsePackageName } from "../core/identity";
@@ -43,10 +45,25 @@ const ACCESS_CODES = [
    ANNOTATION_NEAR_MISS_CODE,
    ANNOTATION_ACCESS_NEAR_MISS_CODE,
 ];
+/** What a finding is: its code, its codes when it has several, its outcome. */
+const kind = (f: AnnotationFinding) => [f.code, f.codes, f.outcome];
+/** The kind of a note about access: it fails the load. */
+const REFUSED = [ANNOTATION_ACCESS_NEAR_MISS_CODE, undefined, "malformed"];
+/** The kind of a note about classification: it warns, with both codes. */
+const WARNS = [ANNOTATION_NEAR_MISS_CODE, ACCESS_CODES, "unservable"];
+const kindOf = (note: string) =>
+   /#\s?[([]?(clas|carr|sensitive|confidential|pii|phi)/i.test(note)
+      ? WARNS
+      : REFUSED;
+/** That a warning says what comes of it, and a refusal promises nothing. */
+const expectMessage = (found: AnnotationFinding, note: string) =>
+   kindOf(note) === WARNS
+      ? expect(found.message).toContain(EVERY_LOAD)
+      : expect(found.message).not.toMatch(/0\.3[12]\.0/);
 const EVERY_LOAD =
-   "0.31.0 fails the load on it, versions already published included";
-const NEW_PUBLISH =
-   "0.31.0 refuses a new publish with it, and a version already published keeps loading, with this warning";
+   "0.32.0 fails the load on it, versions already published included";
+const newPublish = (release: string) =>
+   `${release} refuses a new publish with it, and a version already published keeps loading, with this warning`;
 
 /** Each word, and every annotation (or file) its warning names. */
 const WORDS: [string, string[]][] = [
@@ -83,15 +100,11 @@ const WORDS: [string, string[]][] = [
 describe("a word that sounds like an access rule", () => {
    for (const [word, names] of WORDS) {
       for (const text of [`#(${word})`, `##(${word})`]) {
-         it(`${text} warns, naming ${names.join(" and ")}`, () => {
+         it(`${text} ${kindOf(text) === WARNS ? "warns" : "is refused"}, naming ${names.join(" and ")}`, () => {
             const findings = scan(text);
             expect(findings).toHaveLength(1);
-            expect(findings[0]).toMatchObject({
-               code: ANNOTATION_NEAR_MISS_CODE,
-               codes: ACCESS_CODES,
-               outcome: "unservable",
-            });
-            expect(findings[0].message).toContain(EVERY_LOAD);
+            expect(kind(findings[0])).toEqual(kindOf(text));
+            expectMessage(findings[0], text);
             for (const name of names) {
                expect(findings[0].rewrite).toContain(`${name}\``);
             }
@@ -99,7 +112,7 @@ describe("a word that sounds like an access rule", () => {
          });
       }
 
-      it(`#(acme/${word}) is another tool's, and never warns`, () => {
+      it(`#(acme/${word}) is another tool's, and is left alone`, () => {
          for (const text of [
             `#(acme/${word}) x`,
             `##(acme/${word})`,
@@ -125,9 +138,9 @@ describe("a word that sounds like an access rule", () => {
          '#(sensitive "ssn")',
          "#|(private)\nnot for agents\n",
       ]) {
-         expect({ text, codes: scan(text).map((f) => f.codes) }).toEqual({
+         expect({ text, found: scan(text).map(kind) }).toEqual({
             text,
-            codes: [ACCESS_CODES],
+            found: [kindOf(text)],
          });
       }
    });
@@ -175,13 +188,71 @@ describe("a near miss", () => {
       ] as const) {
          const findings = scan(text);
          expect(findings).toHaveLength(1);
-         expect(findings[0]).toMatchObject({
-            route,
-            code: ANNOTATION_NEAR_MISS_CODE,
-            codes: ACCESS_CODES,
-            outcome: "unservable",
+         expect(findings[0].route).toBe(route);
+         expect(kind(findings[0])).toEqual(kindOf(text));
+         expectMessage(findings[0], text);
+      }
+   });
+
+   it("of `secure` is one slip away, and in brackets unless it is the word itself", () => {
+      for (const text of [
+         "#(secur)",
+         "#(scure)",
+         "#(secrue)",
+         "#(secuer)",
+         "# (secur)",
+         "##(secur)",
+         "#secure",
+         "#Secure",
+      ]) {
+         expect({
+            text,
+            found: scan(text).map((f) => [f.route, f.code, f.outcome]),
+         }).toEqual({
+            text,
+            found: [["secure", ANNOTATION_ACCESS_NEAR_MISS_CODE, "malformed"]],
          });
-         expect(findings[0].message).toContain(EVERY_LOAD);
+      }
+   });
+
+   it("is not another tool's ordinary word, which loads", () => {
+      for (const word of ["score", "secret", "sure", "cure", "scare"]) {
+         for (const text of [
+            `#(${word}) x`,
+            `# (${word}) x`,
+            `##(${word}) x`,
+         ]) {
+            expect({ text, found: scan(text) }).toEqual({ text, found: [] });
+         }
+      }
+      // Malloy cannot route these, whatever the word: a warning.
+      for (const text of ["#score", "#sure", "#secret", "#secured"]) {
+         expect({
+            text,
+            found: scan(text).map((f) => [f.code, f.outcome]),
+         }).toEqual({
+            text,
+            found: [["annotation-malformed-route", "unservable"]],
+         });
+      }
+   });
+
+   it("fails the load on exactly what 0.30.x warned of", () => {
+      const does = (text: string) => {
+         const access = scan(text).filter((f) =>
+            [f.code, ...(f.codes ?? [])].includes(
+               ANNOTATION_ACCESS_NEAR_MISS_CODE,
+            ),
+         );
+         if (access.length === 0) return "other";
+         return access.some((f) => f.outcome === "malformed")
+            ? "refused"
+            : "classification";
+      };
+      for (const [kind, notes] of Object.entries(ACCESS_NOTE_TABLE)) {
+         for (const text of notes) {
+            expect([text, does(text)]).toEqual([text, kind]);
+         }
       }
    });
 
@@ -191,7 +262,7 @@ describe("a near miss", () => {
          expect(rest).toEqual([]);
          expect(finding.code).toBe(ANNOTATION_NEAR_MISS_CODE);
          expect(finding.codes).toBeUndefined();
-         expect(finding.message).toContain(NEW_PUBLISH);
+         expect(finding.message).toContain(newPublish("0.32.0"));
       }
    });
 
@@ -201,7 +272,7 @@ describe("a near miss", () => {
          code: "materialization-near-miss",
          outcome: "malformed",
       });
-      expect(finding.message).not.toContain("0.31.0");
+      expect(finding.message).not.toMatch(/0\.3[12]\.0/);
    });
 });
 
@@ -305,22 +376,20 @@ describe("on a query's output", () => {
          "#(access_filters) x",
          "#(private)",
       ]) {
-         it(`${note} on ${where} warns`, async () => {
+         it(`${note} on ${where} ${kindOf(note) === WARNS ? "warns" : "is refused"}`, async () => {
             const found = await findings(model(note));
-            expect(found.map((f) => [f.codes, f.outcome])).toEqual([
-               [ACCESS_CODES, "unservable"],
-            ]);
-            expect(found[0].message).toContain(EVERY_LOAD);
+            expect(found.map(kind)).toEqual([kindOf(note)]);
+            expectMessage(found[0], note);
          });
       }
    }
 
-   it("every listed word in a view's stage warns", async () => {
+   it("every listed word in a view's stage is reported", async () => {
       for (const [word] of WORDS) {
          const found = await findings(shapes[3][1](`#(${word})`));
-         expect({ word, codes: found.map((f) => f.codes) }).toEqual({
+         expect({ word, found: found.map(kind) }).toEqual({
             word,
-            codes: [ACCESS_CODES],
+            found: [kindOf(`#(${word})`)],
          });
          expect(await findings(shapes[3][1](`#(acme/${word})`))).toEqual([]);
       }
@@ -356,17 +425,15 @@ describe("on a query's output", () => {
       ["a named query", 2],
       ["a view", 3],
    ])(
-      "a misspelled gate on the output of %s warns, saying to move it",
+      "a misspelled gate on the output of %s is refused, saying to move it",
       async (_where, shape) => {
          for (const [note, route] of [
             ["#(authorise) a = 1", "authorize"],
             ["#(acess_filter) a = 1", "access_filter"],
          ]) {
             const found = await findings(shapes[shape][1](note));
-            expect(found.map((f) => [f.codes, f.outcome])).toEqual([
-               [ACCESS_CODES, "unservable"],
-            ]);
-            expect(found[0].message).toContain(EVERY_LOAD);
+            expect(found.map(kind)).toEqual([REFUSED]);
+            expectMessage(found[0], note);
             expect(found[0].rewrite).toBe(
                `write \`#(${route})\` on a source, or remove it`,
             );
@@ -412,7 +479,7 @@ describe("on a query's output", () => {
       ],
    ];
    for (const [where, model] of runs) {
-      it(`${where}, a listed word or a near miss warns once`, async () => {
+      it(`${where}, a listed word or a near miss is reported once`, async () => {
          for (const [note, rewrite] of [
             ["#(private)", undefined],
             [
@@ -432,9 +499,9 @@ describe("on a query's output", () => {
             const found = await findings(S + model(note));
             expect({
                note,
-               found: found.map((f) => [f.codes, f.outcome]),
-            }).toEqual({ note, found: [[ACCESS_CODES, "unservable"]] });
-            expect(found[0].message).toContain(EVERY_LOAD);
+               found: found.map(kind),
+            }).toEqual({ note, found: [kindOf(note)] });
+            expectMessage(found[0], note);
             if (rewrite) expect(found[0].rewrite).toBe(rewrite);
          }
          expect(await findings(S + model("#(docs) x"))).toEqual([]);
@@ -502,7 +569,7 @@ describe("on a query's output", () => {
       ],
    ];
    for (const [where, model] of inside) {
-      it(`on ${where}, a listed word or a near miss warns once`, async () => {
+      it(`on ${where}, a listed word or a near miss is reported once`, async () => {
          for (const note of [
             "#(private)",
             '#(clasification) "x"',
@@ -511,8 +578,8 @@ describe("on a query's output", () => {
             const found = await findings(model(note));
             expect({
                note,
-               found: found.map((f) => [f.codes, f.outcome]),
-            }).toEqual({ note, found: [[ACCESS_CODES, "unservable"]] });
+               found: found.map(kind),
+            }).toEqual({ note, found: [kindOf(note)] });
          }
          expect(await findings(model("#(docs) x"))).toEqual([]);
       });
@@ -527,37 +594,28 @@ describe("on a query's output", () => {
    } as const;
 
    for (const [where, model] of runs) {
-      it(`${where}, #(secure) or #(carries) spelled right warns, saying where it goes`, async () => {
+      it(`${where}, #(secure) spelled right is refused and #(carries) warns, saying where it goes`, async () => {
          for (const [note, route] of [
             ["#(secure)", "secure"],
             ['#(carries) ["none"]', "carries"],
          ] as const) {
             const found = await findings(S + model(note));
-            expect(
-               found.map((f) => [f.code, f.codes, f.outcome, f.rewrite]),
-            ).toEqual([
-               [
-                  ACCESS_CODES[0],
-                  ACCESS_CODES,
-                  "unservable",
-                  `write it on ${HOMES[route]}, or remove it`,
-               ],
+            expect(found.map((f) => [...kind(f), f.rewrite])).toEqual([
+               [...kindOf(note), `write it on ${HOMES[route]}, or remove it`],
             ]);
             expect(found[0].message).toContain(
                "where it is not read, so it does nothing",
             );
-            expect(found[0].message).toContain(EVERY_LOAD);
+            expectMessage(found[0], note);
          }
       });
    }
 
-   it("on a view's or a named query's output, #(secure) and #(carries) warn", async () => {
+   it("on a view's or a named query's output, #(secure) is refused and #(carries) warns", async () => {
       for (const shape of [2, 3]) {
          for (const note of ["#(secure)", '#(carries) ["none"]']) {
             const found = await findings(shapes[shape][1](note));
-            expect(found.map((f) => [f.codes, f.outcome])).toEqual([
-               [ACCESS_CODES, "unservable"],
-            ]);
+            expect(found.map(kind)).toEqual([kindOf(note)]);
          }
       }
    });
@@ -566,19 +624,15 @@ describe("on a query's output", () => {
       // A gate in the view a run: runs is refused, as the runs above.
       ([where]) => where !== "a view in the source a run: extends",
    )) {
-      it(`on ${where}, a gate or #(secure) spelled right warns, and a near miss says where it goes`, async () => {
+      it(`on ${where}, a gate or #(secure) spelled right is refused, and a near miss says where it goes`, async () => {
          for (const [note, route] of [
             ["#(authorize) a = 1", "authorize"],
             ["#(access_filter) a = 1", "access_filter"],
             ["#(secure)", "secure"],
          ] as const) {
             const found = await findings(model(note));
-            expect(found.map((f) => [f.codes, f.outcome, f.rewrite])).toEqual([
-               [
-                  ACCESS_CODES,
-                  "unservable",
-                  `write it on ${HOMES[route]}, or remove it`,
-               ],
+            expect(found.map((f) => [...kind(f), f.rewrite])).toEqual([
+               [...REFUSED, `write it on ${HOMES[route]}, or remove it`],
             ]);
          }
          for (const [note, route] of [
@@ -655,7 +709,7 @@ describe("on a query's output", () => {
          `${V}type: t is {\n  ${note}\n  a :: number\n}\n`;
       const OVER = "source: s is duckdb.virtual('t')::t\n";
 
-      it("a route or a word warns, on the type and on its fields", async () => {
+      it("a route or a word is reported, on the type and on its fields", async () => {
          for (const [where, model] of [
             ["on a `type:`", type],
             ["on a field of a `type:`", field],
@@ -667,12 +721,9 @@ describe("on a query's output", () => {
                ['#(carries) ["none"]', "carries"],
             ] as const) {
                const found = await findings(model(note));
-               expect(
-                  found.map((f) => [f.codes, f.outcome, f.rewrite]),
-               ).toEqual([
+               expect(found.map((f) => [...kind(f), f.rewrite])).toEqual([
                   [
-                     ACCESS_CODES,
-                     "unservable",
+                     ...kindOf(note),
                      `write it on ${HOMES[route]}, or remove it`,
                   ],
                ]);
@@ -680,7 +731,7 @@ describe("on a query's output", () => {
             }
             for (const note of ["#(private)", '#(clasification) "x"']) {
                const found = await findings(model(note));
-               expect(found.map((f) => f.codes)).toEqual([ACCESS_CODES]);
+               expect(found.map(kind)).toEqual([kindOf(note)]);
             }
          }
          const found = await findings(type('#(classification) "phi.x"'));
@@ -696,8 +747,8 @@ describe("on a query's output", () => {
 
       it("a field's note is judged once, on the source this file writes over the type", async () => {
          const word = await findings(`${field("#(private)")}${OVER}`);
-         expect(word.map((f) => [f.codes, f.subject])).toEqual([
-            [ACCESS_CODES, "s.a"],
+         expect(word.map((f) => [...kind(f), f.subject])).toEqual([
+            [...REFUSED, "s.a"],
          ]);
          const misplaced = await findings(`${field("#(secure)")}${OVER}`);
          expect(misplaced.map((f) => [f.code, f.outcome])).toEqual([
@@ -706,7 +757,7 @@ describe("on a query's output", () => {
       });
    });
 
-   it("in a view inside a query's extend, a route is refused when a run: runs it and warns when none does", async () => {
+   it("in a view inside a query's extend, a route is reported whether a run: runs it or none does", async () => {
       const query = (note: string) =>
          `query: q is ${RAW} extend {\n  view: x is {\n    ${note}\n    group_by: a\n  }\n} -> { group_by: a }\n`;
       for (const [note, code] of [
@@ -719,9 +770,7 @@ describe("on a query's output", () => {
             [code, undefined, "malformed"],
          ]);
          const unran = await findings(query(note));
-         expect(unran.map((f) => [f.codes, f.outcome])).toEqual([
-            [ACCESS_CODES, "unservable"],
-         ]);
+         expect(unran.map(kind)).toEqual([kindOf(note)]);
       }
    });
 
@@ -738,18 +787,14 @@ describe("on a query's output", () => {
       }
    });
 
-   it("a misspelled gate on a given or in a join's extend warns", async () => {
+   it("a misspelled gate on a given or in a join's extend is refused", async () => {
       for (const model of [
          `##! experimental { givens }\n#(authorise) a = 1\ngiven: G :: string is 'x'\n`,
          `${S}source: t is s extend { join_one: j is s extend {${dim("#(authorise) a = 1")}} with a }\n`,
       ]) {
          const found = await findings(model);
-         expect(found.map((f) => [f.codes, f.outcome, f.rewrite])).toEqual([
-            [
-               ACCESS_CODES,
-               "unservable",
-               "write `#(authorize)` on a source, or remove it",
-            ],
+         expect(found.map((f) => [...kind(f), f.rewrite])).toEqual([
+            [...REFUSED, "write `#(authorize)` on a source, or remove it"],
          ]);
       }
    });
@@ -761,7 +806,7 @@ describe("on a query's output", () => {
          `${S}source: t is s extend {${dim("#(private)")}}\nrun: t extend { dimension: c is 1 } -> { group_by: b }\n`,
       ]) {
          const found = await findings(model);
-         expect(found.map((f) => f.codes)).toEqual([ACCESS_CODES]);
+         expect(found.map(kind)).toEqual([REFUSED]);
          expect(found[0].subject).toBeDefined();
       }
    });
@@ -800,9 +845,35 @@ describe("a loaded package", () => {
    }
    const RAW = 'source: raw is duckdb.sql("SELECT 1 AS a")\n';
 
-   it("loads with the words, both codes on each warning", async () => {
-      const warnings = await load(
+   /** The lines of the refused load that carry the access code. */
+   async function refusals(
+      model: string,
+      files: Readonly<Record<string, string>> = {},
+   ) {
+      const error = await load(model, files).then(
+         () => undefined,
+         (e: Error) => e,
+      );
+      expect(error).toBeInstanceOf(Error);
+      return error!.message
+         .split("\n")
+         .filter((line) => line.includes(ANNOTATION_ACCESS_NEAR_MISS_CODE));
+   }
+
+   it("is refused for each word, naming its line, the word and what to write", async () => {
+      const lines = await refusals(
          `##(restricted)\n${RAW}#(private)\nsource: s is raw\n`,
+      );
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toContain("model.malloy line 1: `##(restricted)`");
+      expect(lines[0]).toContain("use `#(authorize)` on a source");
+      expect(lines[1]).toContain("model.malloy line 3: `#(private)`");
+      expect(lines[1]).toContain("use the package's `index.malloy`");
+   });
+
+   it("still loads with a word or a near miss about classification", async () => {
+      const warnings = await load(
+         `##(pii)\n${RAW}#(carry) ["none"]\nsource: s is raw\n`,
       );
       expect(
          warnings
@@ -814,7 +885,7 @@ describe("a loaded package", () => {
       ]);
    });
 
-   it("gives #(agent-hidden) both its codes, and says what 0.31.0 does", async () => {
+   it("gives #(agent-hidden) both its codes, and says what 0.32.0 does", async () => {
       const warnings = await load(`${RAW}#(agent-hidden)\nsource: s is raw\n`);
       const [warning] = warnings.filter(
          (w) => w.code === "deprecated-agent-hidden",
@@ -823,22 +894,20 @@ describe("a loaded package", () => {
          "deprecated-agent-hidden",
          "agent-hidden-deprecated",
       ]);
-      expect(warning?.message).toContain(NEW_PUBLISH);
+      expect(warning?.message).toContain(newPublish("0.32.0"));
    });
 
-   it("still loads with an access near miss in a view's stage", async () => {
-      const warnings = await load(
+   it("is refused for an access near miss in a view's stage", async () => {
+      const lines = await refusals(
          `${RAW}source: s is raw extend {\n  view: v is {\n    group_by:\n      #(authorise) a = 1\n      b is a\n  }\n}\n`,
       );
-      expect(
-         warnings
-            .filter((w) => w.codes?.includes(ANNOTATION_ACCESS_NEAR_MISS_CODE))
-            .map((w) => [w.subject, w.severity]),
-      ).toEqual([["s.v.b", "warn"]]);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("line 5: `#(authorise) a = 1`");
+      expect(lines[0]).toContain("write `#(authorize)` on a source");
    });
 
-   it("still loads a notebook with the notes on its run: statements", async () => {
-      const warnings = await load(`${RAW}source: s is raw\n`, {
+   it("is refused for the notes on a notebook's run: statements, every cell's", async () => {
+      const lines = await refusals(`${RAW}source: s is raw\n`, {
          "book.malloynb": `>>>malloy
 import "model.malloy"
 >>>malloy
@@ -857,17 +926,11 @@ run: s -> { group_by: a }
 `,
       });
       expect(
-         warnings
-            .filter((w) => w.codes?.includes(ANNOTATION_ACCESS_NEAR_MISS_CODE))
-            .map((w) => [
-               w.model,
-               w.severity,
-               /line \d+/.exec(w.message ?? "")?.[0],
-            ]),
+         lines.map((line) => /book\.malloynb line \d+/.exec(line)?.[0]),
       ).toEqual([
-         ["book.malloynb", "warn", "line 4"],
-         ["book.malloynb", "warn", "line 8"],
-         ["book.malloynb", "warn", "line 12"],
+         "book.malloynb line 4",
+         "book.malloynb line 8",
+         "book.malloynb line 12",
       ]);
    });
 
@@ -901,15 +964,11 @@ run: t -> { group_by: a }
       ]);
    });
 
-   it("still loads a model with the notes on its run: statements", async () => {
-      const warnings = await load(
+   it("is refused for the notes on a model's run: statements", async () => {
+      const lines = await refusals(
          `${RAW}source: s is raw\n#(private)\nrun: s extend {\n  #(authorise) a = 1\n  dimension: b is a\n} -> { group_by: b }\n`,
       );
-      expect(
-         warnings
-            .filter((w) => w.codes?.includes(ANNOTATION_ACCESS_NEAR_MISS_CODE))
-            .map((w) => w.severity),
-      ).toEqual(["warn", "warn"]);
+      expect(lines).toHaveLength(2);
    });
 
    it("still refuses a misspelled gate, with the words beside it or not", async () => {

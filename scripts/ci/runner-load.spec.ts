@@ -193,8 +193,11 @@ function reportedNames(job: Job, id: string): string[] {
   );
   if (keys.length === 0) return [name];
   // Each matrix row: the cross product of the axes, or the `include` rows alone.
-  const include =
-    (matrix.include as Record<string, unknown>[] | undefined) ?? [];
+  // One chosen by an expression (the macOS and Windows jobs) gives none, and
+  // release-branch-ci.spec.ts reads it.
+  const include = Array.isArray(matrix.include)
+    ? (matrix.include as Record<string, unknown>[])
+    : [];
   const rows: Record<string, unknown>[] =
     include.length > 0
       ? include

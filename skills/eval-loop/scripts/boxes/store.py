@@ -19,7 +19,7 @@ import dataclasses
 import io
 import json
 import pathlib
-from typing import Any
+from typing import Any, Iterable
 
 from boxes import (compare_rules, instruments, keep_answer, measure_replay, measure_rules, measure_search, pin_rules,
                    propose_rules, score_rules, search_loop, values)
@@ -236,9 +236,22 @@ def decision_items(questions: list[dict], items: list[dict], names: dict) -> lis
             for q in questions]
 
 
+class NoVerdicts(SystemExit):
+    """A Scorecard or a Comparison whose row is here and whose questions are not, or not all: a question left out
+    could be one that was lost."""
+
+    def __init__(self, what: str, n: int, here: int, where: list[pathlib.Path]):
+        self.why = f"{what} is of {n} question(s), and {here} of {n} are here ({' or '.join(map(str, where))})."
+        super().__init__(f"Refused: {self.why}\n"
+                         f"Fix: name the folder that holds every row of its workflow run")
+
+
 class Store:
-    def __init__(self, out: pathlib.Path, target: str, quiet: bool = True, workflow_run_id: str = ""):
+    def __init__(self, out: pathlib.Path, target: str, quiet: bool = True, workflow_run_id: str = "",
+                 also: Iterable[pathlib.Path] = ()):
         self.out = pathlib.Path(out)
+        # Folders of rows read beside `out` and never written: the stored rows a resumed run was rebuilt from.
+        self.also = [pathlib.Path(d) for d in also]
         self.target = target
         # The workflow run that wrote these values, when R writes them; box.py writes none.
         self.workflow_run_id = workflow_run_id
@@ -258,15 +271,22 @@ class Store:
             record_io.write(self.out, table, batch, rows, strict=False)
 
     def rows(self, table: str, **where: str) -> list[dict[str, Any]]:
-        got = [typed(table, r) for r in record_io.read_rows(self.out, table, **where)] \
-            if self.out.is_dir() else []
+        # One row per key, the one in `out` before one of another folder.
+        by_key: dict[Any, dict[str, str]] = {}
+        for d in [*self.also, self.out]:
+            for r in record_io.read_rows(d, table, **where) if d.is_dir() else []:
+                k = (r["key"], r.get("revision")) if r.get("key") else (str(d), len(by_key))
+                by_key.pop(k, None)
+                by_key[k] = r
+        got = [typed(table, r) for r in by_key.values()]
         return sorted(got, key=lambda r: r.get("seq") or 0) if got and "seq" in got[0] else got
 
     def one(self, table: str, what: str, **where: str) -> dict[str, Any]:
         got = self.rows(table, **where)
         if not got:
             k, v = next(iter(where.items()))
-            raise SystemExit(f"Refused: no {what} {v} in {self.out} (table {table}).\n"
+            raise SystemExit(f"Refused: no {what} {v} in {' or '.join(map(str, [self.out, *self.also]))} "
+                             f"(table {table}).\n"
                              f"Fix: pass an id an earlier step printed, with the same --record.")
         return got[-1]
 
@@ -436,7 +456,7 @@ class Store:
                "package": s.package, "environment": s.environment, "host": record_io.host_of(s.publisher),
                "full": m.finished, "instrument": m.instrument, "subject_id": m.subject_id,
                "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else "",
-               "finishes": m.finishes,
+               "finishes": m.finishes, "server_release": m.settings.get("serverRelease") or "",
                # Who made the row, said when it is written (measure_rules.MADE_BY): the workflow that named
                # the run, or a box alone. A row a script stores later under a run's name says `run` too, and
                # is told apart by its start time (measure_rules.made_by, `after_run`).
@@ -731,14 +751,22 @@ class Store:
 
     # ------------------------------------------------------------ read
     def workload(self, wid: str, goldens_version: str | None = None) -> values.Workload:
-        """The Workload as last pinned, or as pinned with `goldens_version`."""
+        """The Workload as last pinned, or as pinned with `goldens_version`. A version whose items are not all here
+        is passed over (another run may be loading it now): every version of one id has the same items."""
         self.one("workload", "workload", workload_id=wid)
         rows = sorted(self.rows("workload", workload_id=wid), key=lambda x: x.get("at") or "")
-        r = next((x for x in reversed(rows) if goldens_version is None or x.get("goldens_version") == goldens_version), None)
-        if r is None:
+        rows = [x for x in rows if goldens_version is None or x.get("goldens_version") == goldens_version]
+        if not rows:
             raise SystemExit(f"Refused: workload {wid} was never pinned with keys version {goldens_version}.")
-        got = [x for x in self.rows("workload_item", workload_id=wid)
-               if (x.get("set_sha") or r["set_sha"]) == r["set_sha"]]
+        items = self.rows("workload_item", workload_id=wid)
+        for r in reversed(rows):
+            got = [x for x in items if (x.get("set_sha") or r["set_sha"]) == r["set_sha"]]
+            if len(got) >= (r.get("items") or 0):
+                break
+        else:
+            raise SystemExit(f"Refused: no version of workload {wid} has all of its items "
+                             f"({len(got)} of {r['items']} in version {(r['set_sha'] or '')[:12]}).\n"
+                             f"Fix: load the rows its writer stored and did not load, then the same command.")
         return values.read_as(values.Workload(
             set_name=r["set_name"], version=r["set_sha"], items=[json.loads(x["item_json"]) for x in got],
             set_dir=r["set_dir"], items_version=r.get("items_version") or "",
@@ -769,6 +797,22 @@ class Store:
         m = self.rows("measurement", run_id=run_id)
         mid = m[-1].get("measurement_id") if m else None
         return measure_rules.run_scorecard(run_id, mid, self.rows("scorecard", measurement_id=mid) if mid else [])
+
+    def search_check_stands(self, run_id: str) -> bool:
+        """Did R take this search check, read from its rows: not when a call of it errored, the server changed release
+        during it, or too many tries were served unpicked. R measure --search stores such a check and refuses it, so
+        a resume must not make it the loop's base. It reads only what a resume on another machine fetches
+        (record_schema.RESUME_TABLES): the error of a failed call is on its question's verdict."""
+        m = self.rows("measurement", run_id=run_id)
+        if not m or compare_rules.two_releases(m[-1].get("server_release")):
+            return False
+        sc = self.run_scorecard_row(run_id) or {}
+        if any(json.loads(v.get("detail_json") or "{}").get("error")
+               for v in (self.rows("verdict", scorecard_id=sc["scorecard_id"]) if sc else [])):
+            return False
+        t = json.loads(sc.get("totals_json") or "{}")
+        n, tries = t.get("unpicked_tries"), t.get("try_count")
+        return not (isinstance(n, int) and isinstance(tries, int) and measure_rules.too_unpicked(n, tries))
 
     def run_scorecard(self, run_id: str) -> values.Scorecard | None:
         """The Scorecard of `run_scorecard_row`, with its verdicts. None when the record holds none."""
@@ -804,6 +848,10 @@ class Store:
                   **inst.detail_in(json.loads(v["detail_json"])),
                   **({"item_sha": v["item_sha"], "golden_sha": v["golden_sha"]} if v.get("item_sha") else {})}
                  for v in self.rows("verdict", scorecard_id=sid)]
+        if len(items) != int(r.get("items") or 0):
+            # A fetch may have stopped part way. Read as a Scorecard of the items here, it would say that nothing
+            # else failed.
+            raise NoVerdicts(f"scorecard {sid}", int(r.get("items") or 0), len(items), [self.out, *self.also])
         # Read by its id, it keeps it (values.read_as): a converted record's fields are today's, and its
         # verdicts, findings and comparisons name the id it was stored under.
         return values.read_as(values.Scorecard(
@@ -836,6 +884,9 @@ class Store:
                   **({k: json.loads(i[k]) if k == "tags" else (i[k] if i[k] != "" else None)
                       for k in POOLED_FIELDS} if i.get("base_tries") is not None else {})}
                  for i in self.rows("comparison_item", comparison_id=cid)]
+        n = sum(int(r.get(k) or 0) for k in ("gained", "lost", "same", "undecided", "set_aside"))
+        if n != len(items):
+            raise NoVerdicts(f"comparison {cid}", n, len(items), [self.out, *self.also])
         return values.read_as(values.Comparison(
             instrument=r["instrument"], workload_version=r["workload_version"], search_mode=r["search_mode"],
             base_scorecard_id=r["base_scorecard_id"], candidate_scorecard_id=r["candidate_scorecard_id"],

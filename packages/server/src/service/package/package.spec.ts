@@ -16,10 +16,8 @@ import sinon from "sinon";
 import { PackageNotFoundError } from "../../errors";
 import { installSettings } from "../../test_helpers/settings_env";
 import { Model } from "./model";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { Package } from "./package";
-
-// Minimal partial types for mocking
-type PartialModel = Pick<Model, "getPath">;
 
 describe("service/package/package", () => {
    const testPackageDirectory = resolve("testPackage");
@@ -107,15 +105,16 @@ describe("service/package/package", () => {
    describe("a data file's row count beside a gated source (K-1)", () => {
       const listed = async (model: string) => {
          await fs.writeFile(join(testPackageDirectory, "m.malloy"), model);
-         const pkg = await Package.create(
-            "testProject",
-            "testPackage",
-            testPackageDirectory,
-            new Map(),
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "testProject",
+            packageName: "testPackage",
+            packagePath: testPackageDirectory,
+            connections: new Map(),
+         });
          try {
-            return pkg.listDatabases().find((d) => d.path === "database.csv")
-               ?.info;
+            return (await pkg.listDatabases()).find(
+               (d) => d.path === "database.csv",
+            )?.info;
          } finally {
             await pkg.releaseConnections();
             await fs.rm(join(testPackageDirectory, "m.malloy"));
@@ -142,7 +141,7 @@ describe("service/package/package", () => {
          { timeout: 30000 },
       );
 
-      it("is withheld beside a model that did not compile, whose gates cannot be read", () => {
+      it("is withheld beside a model that did not compile, whose gates cannot be read", async () => {
          const counted = {
             path: "database.csv",
             type: "embedded" as const,
@@ -163,7 +162,9 @@ describe("service/package/package", () => {
             [counted],
             new Map([["m.malloy", placeholder]]),
          );
-         expect(pkg.listDatabases()[0].info).not.toHaveProperty("rowCount");
+         expect((await pkg.listDatabases())[0].info).not.toHaveProperty(
+            "rowCount",
+         );
          // The control: a package of no model lists its count.
          const empty = new Package(
             "testProject",
@@ -173,7 +174,7 @@ describe("service/package/package", () => {
             [counted],
             new Map(),
          );
-         expect(empty.listDatabases()[0].info?.rowCount).toBe(3);
+         expect((await empty.listDatabases())[0].info?.rowCount).toBe(3);
       });
 
       it(
@@ -207,12 +208,12 @@ describe("service/package/package", () => {
             restoreSettings = installSettings({
                env: { EXTENSION_FETCH_POLICY: "local-only" },
             }).restore;
-            const pkg = await Package.create(
-               "testProject",
-               "testPackage",
-               testPackageDirectory,
-               new Map(),
-            );
+            const pkg = await packageFromFolder({
+               environmentName: "testProject",
+               packageName: "testPackage",
+               packagePath: testPackageDirectory,
+               connections: new Map(),
+            });
             try {
                const sandbox = (await pkg
                   .getMalloyConfig()
@@ -235,9 +236,7 @@ describe("service/package/package", () => {
          pathToFileURL(join(testPackageDirectory, rel)).toString();
       const modelImporting = (imports: string[]) =>
          ({
-            getModelDef: () => ({
-               imports: imports.map((importURL) => ({ importURL })),
-            }),
+            importsNamed: () => imports.map((importURL) => ({ importURL })),
          }) as unknown as Model;
 
       it("names a model's direct imports by their paths under the package, once each, in order", () => {
@@ -295,62 +294,42 @@ describe("service/package/package", () => {
    describe("instance methods", () => {
       describe("create", () => {
          it("should throw PackageNotFoundError, which a router re-places on, if the package's own folder is gone", async () => {
-            const error = await Package.create(
-               "testProject",
-               "testPackage",
-               join(testPackageDirectory, "no-such-folder"),
-               new Map(),
-            ).catch((e: unknown) => e as Error);
+            const error = await packageFromFolder({
+               environmentName: "testProject",
+               packageName: "testPackage",
+               packagePath: join(testPackageDirectory, "no-such-folder"),
+               connections: new Map(),
+            }).catch((e: unknown) => e as Error);
             expect(error).toBeInstanceOf(PackageNotFoundError);
-            expect((error as Error).message).toMatch(/directory .* is gone/);
          });
          it("should throw PackageNotFoundError if the package manifest does not exist", async () => {
             await fs.rm(join(testPackageDirectory, "publisher.json"));
-            sinon.stub(fs, "stat").rejects(new Error("File not found"));
 
             await expect(
-               Package.create(
-                  "testProject",
-                  "testPackage",
-                  testPackageDirectory,
-                  new Map(),
-               ),
+               packageFromFolder({
+                  environmentName: "testProject",
+                  packageName: "testPackage",
+                  packagePath: testPackageDirectory,
+                  connections: new Map(),
+               }),
             ).rejects.toBeInstanceOf(PackageNotFoundError);
          });
          it(
             "should return a Package object if the package exists",
             async () => {
-               sinon.stub(fs, "stat").resolves();
-               const readFileStub = sinon
-                  .stub(fs, "readFile")
-                  .resolves(
-                     Buffer.from(
-                        JSON.stringify({ description: "Test package" }),
-                     ),
-                  );
-
-               // Still use Partial<Model> for the stub resolution type
-               sinon
-                  .stub(Model, "create")
-                  // @ts-expect-error PartialModel is a partial type
-                  .resolves({ getPath: () => "model1.model" } as PartialModel);
-
-               readFileStub.restore();
-               readFileStub.resolves(Buffer.from(JSON.stringify([])));
-
-               const packageInstance = await Package.create(
-                  "testProject",
-                  "testPackage",
-                  testPackageDirectory,
-                  new Map(),
-               );
+               const packageInstance = await packageFromFolder({
+                  environmentName: "testProject",
+                  packageName: "testPackage",
+                  packagePath: testPackageDirectory,
+                  connections: new Map(),
+               });
 
                expect(packageInstance).toBeInstanceOf(Package);
                expect(packageInstance.getPackageName()).toBe("testPackage");
                expect(packageInstance.getPackageMetadata().description).toBe(
                   "Test package",
                );
-               expect(packageInstance.listDatabases()).toEqual([
+               expect(await packageInstance.listDatabases()).toEqual([
                   {
                      path: "database.csv",
                      type: "embedded",
@@ -391,12 +370,12 @@ describe("service/package/package", () => {
                );
 
                const absolutePackageDirectory = resolve(testPackageDirectory);
-               const packageInstance = await Package.create(
-                  "testProject",
-                  "testPackage",
-                  absolutePackageDirectory,
-                  new Map(),
-               );
+               const packageInstance = await packageFromFolder({
+                  environmentName: "testProject",
+                  packageName: "testPackage",
+                  packagePath: absolutePackageDirectory,
+                  connections: new Map(),
+               });
                try {
                   const rootModel = packageInstance.getModel(
                      "models/root_read.malloy",
@@ -416,6 +395,25 @@ describe("service/package/package", () => {
             { timeout: 20000 },
          );
 
+         /** The package loads, and the query of `modelPath` is refused for its table, which is not read. */
+         const expectUnread = async (modelPath: string) => {
+            const pkg = await packageFromFolder({
+               environmentName: "testProject",
+               packageName: "testPackage",
+               packagePath: resolve(testPackageDirectory),
+               connections: new Map(),
+            });
+            try {
+               await expect(
+                  pkg
+                     .getModel(modelPath)!
+                     .runQuery(unrecordedAudit(), { queryName: "row_count" }),
+               ).rejects.toThrow(/its columns cannot be read/);
+            } finally {
+               await pkg.releaseConnections();
+            }
+         };
+
          it(
             "does not resolve DuckDB file paths relative to the model directory",
             async () => {
@@ -434,14 +432,7 @@ describe("service/package/package", () => {
                   ].join("\n"),
                );
 
-               await expect(
-                  Package.create(
-                     "testProject",
-                     "testPackage",
-                     resolve(testPackageDirectory),
-                     new Map(),
-                  ),
-               ).rejects.toThrow();
+               await expectUnread("models/sibling_read.malloy");
             },
             { timeout: 20000 },
          );
@@ -468,16 +459,8 @@ describe("service/package/package", () => {
 
                try {
                   // A read outside the package is refused by the sandbox's
-                  // DuckDB lockdown (duckdb_lockdown.ts), so the model fails
-                  // to compile and the package to load.
-                  await expect(
-                     Package.create(
-                        "testProject",
-                        "testPackage",
-                        resolve(testPackageDirectory),
-                        new Map(),
-                     ),
-                  ).rejects.toThrow(/Permission Error/);
+                  // DuckDB lockdown (duckdb_lockdown.ts).
+                  await expectUnread("models/outside_read.malloy");
                } finally {
                   await fs.rm(outsidePath, { force: true });
                }
@@ -767,108 +750,6 @@ describe("service/package/package", () => {
       });
    });
 
-   // A host is authoritative about WHICH TABLE backs a source, never about
-   // WHETHER the source may be served frozen: a positive eligibility check on
-   // `bindDatabaseServeManifest`, keyed by
-   // sourceEntityId (what a database binding actually carries; see
-   // `DatabaseSourceEligibility`'s doc in build_plan.ts).
-   describe("bindDatabaseServeManifest eligibility gate", () => {
-      const packageWith = (
-         eligibility:
-            | {
-                 eligibleEntityIds: Set<string>;
-                 refused: Record<string, string>;
-              }
-            | undefined,
-      ) => {
-         const pkg = new Package(
-            "testProject",
-            "testPackage",
-            testPackageDirectory,
-            { name: "testPackage" },
-            [],
-            new Map(),
-         );
-         // Private by design: its only writer is the load path, which needs a
-         // compiled package. Set directly to isolate the filter.
-         (
-            pkg as unknown as {
-               databaseSourceEligibility: typeof eligibility;
-            }
-         ).databaseSourceEligibility = eligibility;
-         // Each examined source's dialect, as a real plan carries it: an
-         // entry with none is never bound as given.
-         (pkg as unknown as { buildPlan: unknown }).buildPlan = {
-            graphs: [],
-            sources: Object.fromEntries(
-               ["eid-eligible", "eid-refused", "eid-known"].map((id) => [
-                  `${id}@m.malloy`,
-                  {
-                     sourceEntityId: id,
-                     dialect: "duckdb",
-                     connectionName: "duckdb",
-                  },
-               ]),
-            ),
-         };
-         return pkg;
-      };
-
-      it("drops a refused source's entry and keeps its eligible neighbour", async () => {
-         const pkg = packageWith({
-            eligibleEntityIds: new Set(["eid-eligible"]),
-            refused: { "eid-refused": "row_level but not attributed" },
-         });
-
-         await pkg.materialization().bindCompiled({
-            database: {
-               "eid-eligible": { tableName: "t_eligible" },
-               "eid-refused": { tableName: "t_refused" },
-            },
-         });
-
-         expect(
-            pkg.materialization().binding.getBuildManifestEntries(),
-         ).toEqual({
-            "eid-eligible": { tableName: '"t_eligible"' },
-         });
-      });
-
-      it("refuses every entry when the build plan could not be computed", async () => {
-         const pkg = packageWith(undefined);
-
-         await pkg.materialization().bindCompiled({
-            database: {
-               "eid-eligible": { tableName: "t_eligible" },
-            },
-         });
-
-         expect(
-            pkg.materialization().binding.getBuildManifestEntries(),
-         ).toBeUndefined();
-      });
-
-      it("refuses an entry naming a source never examined (absence is not eligibility)", async () => {
-         const pkg = packageWith({
-            eligibleEntityIds: new Set(["eid-known"]),
-            refused: {},
-         });
-
-         await pkg.materialization().bindCompiled({
-            database: {
-               "eid-known": { tableName: "t_known" },
-               "eid-unknown": { tableName: "t_unknown" },
-            },
-         });
-
-         expect(
-            pkg.materialization().binding.getBuildManifestEntries(),
-         ).toEqual({
-            "eid-known": { tableName: '"t_known"' },
-         });
-      });
-   });
-
    // The inline fields, removed in 0.27.0: the package's metadata carries
    // none of them, even with the retired PUBLISHER_PACKAGE_INLINE_FIELDS on.
    describe("the removed inline fields", () => {
@@ -901,7 +782,11 @@ describe("service/package/package", () => {
             servedCopyProblems: () => [],
             gateLoadWarnings: () => [],
             physicalTableReads: () => [],
-            duckDBRegexUses: () => ({ placed: [], literals: [], compiled: [] }),
+            duckDBOldSqlUses: () => ({
+               placed: [],
+               literals: [],
+               compiled: [],
+            }),
             storedColumnTypeMismatches: () => [],
             getModelDef: () => undefined,
          }) as unknown as Model;

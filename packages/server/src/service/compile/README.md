@@ -8,6 +8,9 @@ MCP `compile_model` tool. It handles the three scopes (`append`, `file`,
 `package`), `## artifact` documents submitted at `append`, the request's
 `files` overlay, and the bounds and refusals placed on caller text.
 
+Apart from that, [`saves/`](./saves/README.md) keeps compiled models on disk,
+and the server answers the versions it holds from them.
+
 It does not load or serve packages (`service/package/`), decide authorization
 (`service/governance/`), or run queries (`service/query/`). It calls those.
 Nor does it judge whether a stored table still serves a source
@@ -18,7 +21,10 @@ The user-facing description of the scopes is in
 
 ## Interface
 
-**Public files:** `compile_source.ts`.
+**Public files:** `compile_source.ts`, `saves/copy_reports.ts`, `saves/kept_versions.ts`,
+`saves/make_once.ts`, `saves/models_in_memory.ts`, `saves/save_store.ts`, `saves/version_capture.ts`, `saves/version_file.ts`, `saves/version_maker.ts`,
+`saves/version_reads.ts`, `saves/version_record.ts`, `saves/version_to_list.ts`,
+`saves/version_to_serve.ts` and `saves/whole_saves.ts`.
 
 - [`compile_source.ts`](./compile_source.ts): `compileSource(host, …)`,
   `CompileSourceHost`, `CompileSourceResult`, `CompileScope` /
@@ -51,7 +57,8 @@ The user-facing description of the scopes is in
 
 - **Scope** (`CompileScope`):
    - `append` (default): the text is appended to the target model and
-     compiled against its published surface.
+     compiled against its published surface. Of a published version the model is
+     the one it serves, so no database is asked for a schema.
    - `file`: the text replaces the target file for this check.
    - `package`: a dry run of every file as saved, optionally with the target
      file replaced, in a package load worker.

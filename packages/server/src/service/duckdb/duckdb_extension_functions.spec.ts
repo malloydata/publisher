@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { DuckDBInstance } from "@duckdb/node-api";
+import { type DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { isIntrospectionCall } from "./duckdb_introspection";
 
@@ -22,7 +22,36 @@ const CALLABLE: Record<string, readonly string[]> = {
       "postgres_hstore_to_json",
       "read_postgres_binary",
    ],
+   mysql: [],
+   bigquery: [],
+   snowflake: [],
 };
+
+/**
+ * The extensions of attached databases, read only from the copies the build
+ * bakes: never downloaded here, and not checked where they are absent.
+ * MotherDuck's is not listed: loading it contacts MotherDuck
+ * (attached_database_functions.spec.ts has its names).
+ */
+const BAKED = new Set(["mysql", "bigquery", "snowflake"]);
+
+/** Load `extension`; false for a {@link BAKED} one this host does not have. */
+async function load(
+   connection: DuckDBConnection,
+   extension: string,
+): Promise<boolean> {
+   if (!BAKED.has(extension)) await connection.run(`INSTALL ${extension}`);
+   try {
+      await connection.run(`LOAD ${extension}`);
+      return true;
+   } catch (error) {
+      if (!BAKED.has(extension) || !/not found/i.test(String(error))) {
+         throw error;
+      }
+      console.warn(`${extension}: not checked, this host does not have it`);
+      return false;
+   }
+}
 
 describe("the functions DuckDB's extensions register", () => {
    let instance: DuckDBInstance;
@@ -45,8 +74,7 @@ describe("the functions DuckDB's extensions register", () => {
                   ).getRows()
                ).map((row) => String(row[0]).toLowerCase());
             const before = new Set(await names());
-            await connection.run(`INSTALL ${extension}`);
-            await connection.run(`LOAD ${extension}`);
+            if (!(await load(connection, extension))) return;
             const open = (await names()).filter(
                (name) => !before.has(name) && !isIntrospectionCall(name),
             );

@@ -46,6 +46,7 @@ import {
    VersionRef,
 } from "../../core/identity";
 import { startedStore } from "../../../test_helpers/started_store";
+import { withModel } from "../../package/load_package";
 import { failNthWrite } from "../../../test_helpers/write_failure";
 import { RetrievalService } from "../../../retrieval/service";
 import { testRetrieval } from "../../../test_helpers/test_retrieval";
@@ -375,11 +376,11 @@ describe("reclaiming an archived version's tables", () => {
       const pkg = await env.getPackage(parsePackageName(PKG), false, {
          versionId: VersionRef.parse(versionId),
       });
-      const result = await pkg
-         .getModel("model.malloy")!
-         .runQuery(unrecordedAudit(), {
+      const result = await withModel(pkg, "model.malloy", (model) =>
+         model!.runQuery(unrecordedAudit(), {
             query: "run: summary -> { select: answer }",
-         });
+         }),
+      );
       const rows = (
          result as unknown as { compactResult?: { answer: number }[] }
       ).compactResult;
@@ -722,42 +723,30 @@ describe("reclaiming an archived version's tables", () => {
    it("reclaims nothing of a `scope: package` version, even when the package's later version is `scope: version`", async () => {
       // Whose a run's tables are is the run's own scope, not the package's
       // current one: 1.0.0 built the shared `summary`, 2.0.0 its own table.
-      // A store from before 0.27.0, which did not hold a package to one
-      // scope (SD-K-D5), so the change of scope is not refused here.
-      const refusal = spyOn(
-         env.getVersionService()! as unknown as {
-            refuseScopeChange: () => Promise<void>;
-         },
-         "refuseScopeChange",
-      ).mockResolvedValue(undefined);
-      try {
-         await publish("1.0.0", 1, "package");
-         const shared = await build({});
-         expect(shared.metadata).toMatchObject({
-            versionId: "1.0.0",
-            scope: "package",
-         });
-         await publish("2.0.0", 2, "version");
-         const owned = await build({});
-         expect(owned.metadata).toMatchObject({
-            versionId: "2.0.0",
-            scope: "version",
-         });
+      await publish("1.0.0", 1, "package");
+      const shared = await build({});
+      expect(shared.metadata).toMatchObject({
+         versionId: "1.0.0",
+         scope: "package",
+      });
+      await publish("2.0.0", 2, "version");
+      const owned = await build({});
+      expect(owned.metadata).toMatchObject({
+         versionId: "2.0.0",
+         scope: "version",
+      });
 
-         await archive("1.0.0");
-         // Nor does the startup sweep.
-         await service.reclaimer.reclaimArchivedVersions();
+      await archive("1.0.0");
+      // Nor does the startup sweep.
+      await service.reclaimer.reclaimArchivedVersions();
 
-         expect(await tablesIn(env)).toEqual([TABLE_V2, "summary"].sort());
-         expect(await statusOf(shared.id)).toBe("MANIFEST_FILE_READY");
-         expect(await statusOf(owned.id)).toBe("MANIFEST_FILE_READY");
-         // Back in service, 1.0.0 still reads the shared table its run built.
-         await env.getVersionService()!.setArchived(PKG, "1.0.0", false);
-         await tamper("summary", 101);
-         expect(await answerOf("1.0.0")).toBe(101);
-      } finally {
-         refusal.mockRestore();
-      }
+      expect(await tablesIn(env)).toEqual([TABLE_V2, "summary"].sort());
+      expect(await statusOf(shared.id)).toBe("MANIFEST_FILE_READY");
+      expect(await statusOf(owned.id)).toBe("MANIFEST_FILE_READY");
+      // Back in service, 1.0.0 still reads the shared table its run built.
+      await env.getVersionService()!.setArchived(PKG, "1.0.0", false);
+      await tamper("summary", 101);
+      expect(await answerOf("1.0.0")).toBe(101);
    });
 
    it("a retired run's drop keeps a table a sibling version's committed run serves, and drops one only it wrote", async () => {
@@ -3376,11 +3365,11 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       const pkg = await environment.getPackage(parsePackageName(PKG), false, {
          versionId: VersionRef.parse(versionId),
       });
-      const result = await pkg
-         .getModel("model.malloy")!
-         .runQuery(unrecordedAudit(), {
+      const result = await withModel(pkg, "model.malloy", (model) =>
+         model!.runQuery(unrecordedAudit(), {
             query: "run: summary -> { select: answer }",
-         });
+         }),
+      );
       const rows = (
          result as unknown as { compactResult?: { answer: number }[] }
       ).compactResult;

@@ -420,20 +420,32 @@ function fieldPathIdentical(
    return true;
 }
 
-/** Whether `field` is located in `at`'s file and ends before `at` starts (a join's own ON may also contain it). */
+/** Where a field is read, and the definition whose own expression reads it; no `reader` for a `where:` or a join's ON. */
+interface UsageSite {
+   at?: DocumentLocationLike;
+   reader?: FieldDef;
+}
+
+/**
+ * Whether `field`, of `struct`, is located in the usage's file and defined
+ * before it. A join is once it starts before (its own ON may read it). Any
+ * other field that starts before is too, unless the usage is in its own
+ * expression: a `where:` or an ON is in no field's, and a definition reads
+ * from its own unless another starts between the two.
+ */
 function definedBefore(
    field: FieldDef | undefined,
-   at: DocumentLocationLike | undefined,
+   struct: SourceDef,
+   { at, reader }: UsageSite,
 ): boolean {
-   const loc = (field as { location?: DocumentLocationLike } | undefined)
-      ?.location;
-   if (!loc || !at || canonicalUrl(loc.url) !== canonicalUrl(at.url)) {
-      return false;
-   }
-   return (
-      !isEarlierPosition(at.range.start, loc.range.end) ||
-      (isJoined(field as FieldDef) && locationContains(loc, at))
-   );
+   const loc = locationOf(field);
+   if (!field || !loc || !at || !startsBy(loc, at)) return false;
+   if (samePlace(loc, at)) return false;
+   if (isJoined(field) || !reader) return true;
+   return [reader, ...(struct.fields ?? [])].some((other) => {
+      const start = locationOf(other);
+      return !!start && startsAfter(start, loc) && startsBy(start, at);
+   });
 }
 
 /**
@@ -449,7 +461,7 @@ function chainDefinedFrom(
    declaring: SourceDef,
    executed: SourceDef,
    path: readonly string[],
-   at: DocumentLocationLike | undefined,
+   site: UsageSite,
 ): number | undefined {
    let dCur: SourceDef | undefined = declaring;
    let eCur: SourceDef | undefined = executed;
@@ -464,7 +476,7 @@ function chainDefinedFrom(
          fieldsIdentical(dField, eField) &&
          (!dField.location || sameLocation(dField.location, eField.location));
       if (!declared) {
-         return definedBefore(eField, at) ? i : undefined;
+         return definedBefore(eField, eCur as SourceDef, site) ? i : undefined;
       }
       if (i < path.length - 1) {
          if (!isJoined(dField) || !isJoined(eField)) return undefined;
@@ -502,7 +514,7 @@ function fieldUsageClosure(
    const seen = new Set<string>();
    const paths: string[][] = [];
    const ordered = new Map<string[], number>();
-   const queue: { path: string[]; at?: DocumentLocationLike }[] = (
+   const queue: ({ path: string[] } & UsageSite)[] = (
       refSummary?.fieldUsage ?? []
    ).map((u: FieldUsageEntryLike) => ({ path: [...u.path], at: u.at }));
    while (queue.length > 0) {
@@ -511,12 +523,12 @@ function fieldUsageClosure(
       }
       const item = queue.shift();
       if (!item) break;
-      const { path, at } = item;
+      const { path, at, reader } = item;
       const from = executed
-         ? chainDefinedFrom(declaring, executed, path, at)
+         ? chainDefinedFrom(declaring, executed, path, { at, reader })
          : undefined;
       // Only a chain-defined read is judged per usage site; the rest dedups by path so the bound counts fields.
-      const key = `${path.join("\u0000")}@${from !== undefined ? JSON.stringify(at) : ""}`;
+      const key = `${path.join("\u0000")}@${from !== undefined ? JSON.stringify([at, locationOf(reader)]) : ""}`;
       if (seen.has(key)) continue;
       seen.add(key);
       paths.push(path);
@@ -535,7 +547,12 @@ function fieldUsageClosure(
       // queued path is `declaring`-relative.
       const prefix = path.slice(0, -1);
       for (const u of nested?.fieldUsage ?? []) {
-         queue.push({ path: [...prefix, ...u.path], at: u.at });
+         queue.push({
+            path: [...prefix, ...u.path],
+            at: u.at,
+            // A join's own reads are its ON's.
+            reader: field && !isJoined(field) ? field : undefined,
+         });
       }
       // Each join on the way also reads its ON (relative to the struct that
       // declares it) and its own `where:` (relative to the joined struct):
@@ -1319,30 +1336,72 @@ function sameLocation(
    );
 }
 
-/** Whether `outer` fully contains `inner`, in the same file. */
-function locationContains(
-   outer: DocumentLocationLike,
-   inner: DocumentLocationLike,
-): boolean {
-   if (canonicalUrl(outer.url) !== canonicalUrl(inner.url)) return false;
-   if (isEarlierPosition(inner.range.start, outer.range.start)) return false;
-   if (isEarlierPosition(outer.range.end, inner.range.end)) return false;
-   return true;
-}
-
-/** A rough same-file span size where lines dominate characters: enough to
- *  pick the narrowest containing struct. */
-function spanSize(range: DocumentLocationLike["range"]): number {
-   return (
-      (range.end.line - range.start.line) * 100_000 +
-      (range.end.character - range.start.character)
-   );
+function locationOf(value: unknown): DocumentLocationLike | undefined {
+   return (value as { location?: DocumentLocationLike } | undefined)?.location;
 }
 
 /**
- * The narrowest struct whose own span CONTAINS `at`. The last resort for an
- * unannotated `where:` inherited through a MODIFIED derivation, which keeps
- * no registry link and no note to match; but the condition's field
+ * Whether `a` starts no later than `b`, in the same file. Every order here is
+ * one of STARTS: Malloy counts an `end` otherwise than a `start`, so an `end`
+ * may be short of the text or at the end of the file, and says nothing of
+ * what a span holds.
+ */
+function startsBy(a: DocumentLocationLike, b: DocumentLocationLike): boolean {
+   return (
+      canonicalUrl(a.url) === canonicalUrl(b.url) &&
+      !isEarlierPosition(b.range.start, a.range.start)
+   );
+}
+
+function startsAfter(
+   a: DocumentLocationLike,
+   b: DocumentLocationLike,
+): boolean {
+   return startsBy(b, a) && !startsBy(a, b);
+}
+
+function samePlace(a: DocumentLocationLike, b: DocumentLocationLike): boolean {
+   return startsBy(a, b) && startsBy(b, a);
+}
+
+/**
+ * Whether a source, named query or `run:` of `modelDef` starts after `from`
+ * and no later than `at`. A `run:` over a named query (`run: q -> {...}`)
+ * keeps that query's location, so it adds no start of its own.
+ */
+function statementStartsBetween(
+   modelDef: ModelDef | undefined,
+   from: DocumentLocationLike,
+   at: DocumentLocationLike,
+): boolean {
+   return [
+      ...Object.values(modelDef?.contents ?? {}),
+      ...(modelDef?.queryList ?? []),
+   ].some((statement) => {
+      const start = locationOf(statement);
+      return !!start && startsAfter(start, from) && startsBy(start, at);
+   });
+}
+
+/**
+ * Whether the text at `at`, which a query or a declared source located at
+ * `outer` reads, is written in it: it starts no earlier, and no other
+ * statement starts between. A file declares what it reads first, so what
+ * such an owner reads from its own file is either before its start or in it,
+ * also where `modelDef` holds only part of the file.
+ */
+function writtenIn(
+   outer: DocumentLocationLike,
+   at: DocumentLocationLike,
+   modelDef: ModelDef | undefined,
+): boolean {
+   return startsBy(outer, at) && !statementStartsBetween(modelDef, outer, at);
+}
+
+/**
+ * The source declaration `at` is written in ({@link writtenIn}). The last
+ * resort for an unannotated `where:` inherited through a MODIFIED derivation,
+ * which keeps no registry link and no note to match; but the condition's field
  * references keep the location they were parsed at, inside the `source:`
  * block that wrote them. The caller still requires the candidate's
  * `filterList` to contain the condition, so position alone never decides.
@@ -1351,20 +1410,17 @@ function findConditionOriginByLocation(
    modelDef: ModelDef,
    at: DocumentLocationLike,
 ): SourceDef | undefined {
-   let best: SourceDef | undefined;
-   let bestSpan = Infinity;
+   let last: SourceDef | undefined;
    for (const value of Object.values(modelDef.contents)) {
       if (!isSourceDef(value) || !value.location) continue;
-      if (!locationContains(value.location as DocumentLocationLike, at)) {
-         continue;
-      }
-      const span = spanSize(value.location.range);
-      if (span < bestSpan) {
-         best = value;
-         bestSpan = span;
+      if (!startsBy(value.location, at)) continue;
+      if (!last?.location || startsAfter(value.location, last.location)) {
+         last = value;
       }
    }
-   return best;
+   return last?.location && writtenIn(last.location, at, modelDef)
+      ? last
+      : undefined;
 }
 
 /**
@@ -1377,8 +1433,8 @@ function findConditionOriginByLocation(
 export type SiblingModelDefResolver = (url: string) => ModelDef | undefined;
 
 /**
- * The declaring struct for a condition's location `at`, found by span
- * containment in the sibling compile. The binding check that follows
+ * The declaring struct for a condition's location `at`, found by
+ * position in the sibling compile. The binding check that follows
  * compares fields structurally, so a wrong candidate just fails to bind.
  */
 function findSiblingDeclaringSource(
@@ -1393,7 +1449,7 @@ function findSiblingDeclaringSource(
 
 /**
  * The declaring struct for an ANNOTATION note in the sibling compile. A note
- * sits before its `source:` (so span containment does not apply) and object
+ * sits before its `source:` (so {@link writtenIn} does not apply) and object
  * identity never matches across compiles, but the parse is deterministic, so
  * the struct whose own-level notes include one at the same position wrote it.
  */
@@ -1610,7 +1666,7 @@ function findFilterOrigin(
       current = next;
    }
    if (origin !== struct) {
-      return declares(origin, at)
+      return declares(origin, at, modelDef)
          ? { origin, inlineBase: false }
          : { origin, inlineBase: false, prove: origin };
    }
@@ -1637,21 +1693,29 @@ function findFilterOrigin(
    );
    if (viaComposite.origin !== composite) return viaComposite;
    if (!holdsCondition(composite, condition)) return fallback;
-   if (declares(composite, at)) return { origin: composite, inlineBase: false };
+   if (declares(composite, at, modelDef))
+      return { origin: composite, inlineBase: false };
    return declarationOf(composite, modelDef)
       ? { origin: composite, inlineBase: false, prove: composite }
       : fallback;
 }
 
-/** Whether `struct`'s own declaration contains the text at `at`. */
+/**
+ * Whether `struct`'s own declaration contains the text at `at`. An inline
+ * `X extend {...}` (no sourceID) keeps X's location and may read what is
+ * written after X, so for one the compile must hold the whole file, whose
+ * other statements then tell X's text from the extend's.
+ */
 function declares(
    struct: SourceDef,
    at: DocumentLocationLike | undefined,
+   modelDef: ModelDef | undefined,
 ): boolean {
+   const location = locationOf(struct);
+   if (!at || !location || !writtenIn(location, at, modelDef)) return false;
    return (
-      !!at &&
-      !!struct.location &&
-      locationContains(struct.location as DocumentLocationLike, at)
+      typeof struct.sourceID === "string" ||
+      (!!modelDef && isThisCompilesFile(at.url, modelDef))
    );
 }
 
@@ -1803,27 +1867,23 @@ function isOwnFreshFilter(
    struct: SourceDef,
    condition: FilterCondition,
    freshness: FreshnessContext,
+   modelDef: ModelDef | undefined,
    spanProves = true,
 ): boolean {
    const at = firstFieldUsageLocation(condition);
    if (!at) return false;
-   const structLocation = (struct as { location?: DocumentLocationLike })
-      .location;
-   if (spanProves && structLocation && locationContains(structLocation, at)) {
-      return true;
-   }
-   const { enclosing } = freshness;
+   if (spanProves && declares(struct, at, modelDef)) return true;
+   const structLocation = locationOf(struct);
+   const { enclosing, queryLocation } = freshness;
    if (
       enclosing &&
       structLocation &&
-      locationContains(enclosing, at) &&
-      locationContains(enclosing, structLocation)
+      writtenIn(enclosing, at, modelDef) &&
+      writtenIn(enclosing, structLocation, modelDef)
    ) {
       return true;
    }
-   return (
-      !!freshness.queryLocation && locationContains(freshness.queryLocation, at)
-   );
+   return !!queryLocation && writtenIn(queryLocation, at, modelDef);
 }
 
 /** Whether the caller wrote `condition` itself, which is not a row-security control. */
@@ -2155,6 +2215,7 @@ function assertInheritedConditionBinds(
             struct,
             condition,
             proof.freshness,
+            proof.modelDef,
             declared || proof.trusted,
          )
       ) {
@@ -2233,7 +2294,8 @@ function proveThroughHolder(
    }
    // The writer first: it needs no further proof.
    const ordered = [...candidates].sort(
-      (a, b) => Number(declares(b, at)) - Number(declares(a, at)),
+      (a, b) =>
+         Number(declares(b, at, modelDef)) - Number(declares(a, at, modelDef)),
    );
    let firstFailure: unknown;
    for (const holder of ordered) {
@@ -2244,7 +2306,7 @@ function proveThroughHolder(
             condition,
             unresolved,
          );
-         if (!declares(holder, at)) {
+         if (!declares(holder, at, modelDef)) {
             assertProvenInOwnCompile(
                { declaration: holder, hops: [] },
                condition,
@@ -2347,8 +2409,8 @@ function ownCompileOf(
          isSourceDef(v) &&
          v.sourceID === sourceID &&
          (!saved ||
-            JSON.stringify(v.location?.range) ===
-               JSON.stringify(anchor.declaration.location?.range)),
+            JSON.stringify(v.location?.range.start) ===
+               JSON.stringify(anchor.declaration.location?.range.start)),
    );
    return compile && own ? { compile, own, sourceID } : undefined;
 }
@@ -2356,8 +2418,8 @@ function ownCompileOf(
 /**
  * A declaration of `/compile` append's virtual file, addressed in the saved
  * model it was copied from: that file opens the virtual one unchanged, so a
- * declaration that ends before the caller's text is the saved model's, at the
- * same position, under its name and the saved file's URL. Undefined for
+ * declaration that starts before the caller's text is the saved model's
+ * (`/compile` refuses text that continues one), at the same position, under its name and the saved file's URL. Undefined for
  * anything else, including a declaration in the caller's text.
  */
 function savedDeclarationOf(
@@ -2373,7 +2435,7 @@ function savedDeclarationOf(
    if (typeof sourceID !== "string") return undefined;
    if (canonicalUrl(location.url) !== canonicalUrl(virtualUrl))
       return undefined;
-   if (location.range.end.line >= callerText.fromLine) return undefined;
+   if (location.range.start.line >= callerText.fromLine) return undefined;
    const name = sourceNameIn(sourceID, location.url);
    if (name === undefined) return undefined;
    return { url: savedUrl, sourceID: mkSourceID(name, savedUrl) };

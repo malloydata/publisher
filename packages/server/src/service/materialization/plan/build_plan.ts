@@ -28,7 +28,7 @@ import { parseSourceID } from "../../core/source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
 import { refusalKey } from "./refusal";
-import { isFailedRead, type RefusedReason } from "../domain/types";
+import type { RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
 import { stepsOutside } from "../../../path_safety";
 import type { KeyCheckCompiler } from "../domain/key_check";
@@ -229,6 +229,7 @@ import {
    withoutSourceIDs,
    sourceBuildsOf,
    upstreamSchemasOfSource,
+   askedTablesOf,
    upstreamTablesOf,
    UNTEXTABLE,
    type PlanAddresses,
@@ -238,6 +239,7 @@ import {
    columnOriginsOf,
    type UpstreamSchemaReadings,
    type UpstreamTable,
+   isUnreadTable,
    upstreamTableKey,
 } from "../domain/upstream_schemas";
 import {
@@ -317,6 +319,7 @@ import {
    type StoredAddressInputs,
    textAddressesOf,
 } from "./text_addresses";
+import { COMPILE_ROOT, diskFile } from "../../core/compile_root";
 
 // What importers outside plan/ read through this module, the one plan/
 // module the import-direction rule admits them to (run_plan.ts, model.ts
@@ -1177,6 +1180,13 @@ function rollupOverDefinition(
    if (materialize && "unusable" in materialize) {
       return `its base reads a persisted upstream, and ${materialize.unusable}`;
    }
+   if (materialize && "readsOriginals" in materialize) {
+      return (
+         "its base reads a persisted upstream in a time zone, or with an " +
+         "argument other than its default, so it reads the original data and " +
+         "not that upstream's table"
+      );
+   }
    const upstreams = reachedUpstreams(base, args.modelDef, map);
    if (upstreams.length === 0) return undefined;
    return (
@@ -1516,7 +1526,10 @@ function inlineRunTarget(
 }
 
 /** Add the sources an access decision of `malloyModel` reads to `parts`. */
-function addAccessReads(parts: BuildPlanParts, malloyModel: MalloyModel): void {
+export function addAccessReads(
+   parts: BuildPlanParts,
+   malloyModel: MalloyModel,
+): void {
    const reads = new Set(parts.accessReads);
    collectAccessReads(modelDefOf(malloyModel)?.contents ?? {}, reads);
    parts.accessReads = [...reads].sort();
@@ -1537,7 +1550,10 @@ export async function collectModelBuildPlan(
    parts: BuildPlanParts,
    args: {
       modelPath: string;
+      /** The folder the package's URLs are under. */
       packagePath: string;
+      /** The folder its files are in, when that is another one. */
+      folder?: string;
       materializer: ModelMaterializer;
       malloyModel: MalloyModel;
       runtime: Runtime;
@@ -1559,9 +1575,11 @@ export async function collectModelBuildPlan(
        * over a pair-table parent at plan; absent, it is judged at build.
        */
       boundTableContract?: BoundTableContract;
+      /** The caller adds the access reads itself, once it knows that a table is planned. */
+      withoutAccessReads?: true;
    },
 ): Promise<void> {
-   addAccessReads(parts, args.malloyModel);
+   if (!args.withoutAccessReads) addAccessReads(parts, args.malloyModel);
    addModelFreshnessFindings(parts, args.malloyModel, args.modelPath);
    await collectGeneratedTables(parts, args);
    collectPersistLines(parts, args);
@@ -1685,6 +1703,9 @@ export function modelPlanArgs(
    return {
       ...model,
       ...shared,
+      // The files the plan generates are named beside the compiled ones.
+      packagePath: COMPILE_ROOT,
+      folder: model.packagePath,
       boundTableContract: ports.boundTableContract,
    };
 }
@@ -1697,16 +1718,21 @@ function authorModelHref(
 }
 
 /**
- * Whether two `file:` URLs name one file, however the path was spelled (a
- * symlinked directory, such as macOS's `/var` for `/private/var`); a URL that
- * is not a readable local file compares as text.
+ * Whether two `file:` URLs name one file of the package in `folder`, however
+ * the path was spelled (a symlinked directory, such as macOS's `/var` for
+ * `/private/var`); a URL that is not a readable local file compares as text.
  */
-function sameFile(a: string | undefined, b: string): boolean {
+function sameFile(
+   a: string | undefined,
+   b: string,
+   folder: string = COMPILE_ROOT,
+): boolean {
    if (a === undefined) return false;
    if (a === b) return true;
    try {
       return (
-         fs.realpathSync(fileURLToPath(a)) === fs.realpathSync(fileURLToPath(b))
+         fs.realpathSync(diskFile(folder, a)) ===
+         fs.realpathSync(diskFile(folder, b))
       );
    } catch {
       return false;
@@ -1819,7 +1845,7 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
    const authorDef = modelDefOf(args.malloyModel);
    const contents = (authorDef.contents ?? {}) as Record<string, unknown>;
    for (const view of persistDirectiveViews(authorDef, (url) =>
-      sameFile(url, href),
+      sameFile(url, href, args.folder),
    )) {
       const finding = persistRetired("view", view.at);
       addAnnotationFinding(parts, {
@@ -1831,7 +1857,7 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
    }
    for (const finding of persistLineFindings(
       contents,
-      (url) => sameFile(url, href),
+      (url) => sameFile(url, href, args.folder),
       args.modelPath,
    )) {
       // Reported at debug: the finding is what an operator sees.
@@ -1863,7 +1889,7 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
-   args: Pick<CollectArgs, "modelPath" | "malloyModel">,
+   args: Pick<CollectArgs, "modelPath" | "malloyModel" | "folder">,
    href: string,
    authorDef: unknown,
    contents: Readonly<Record<string, unknown>>,
@@ -1878,7 +1904,8 @@ function recordServedThroughFreshness(
       const sourceID = def.sourceID;
       if (typeof sourceID !== "string" || def.type === "query") continue;
       const at = parseSourceID(sourceID);
-      if (!at || at.name !== name || !sameFile(at.url, href)) continue;
+      if (!at || at.name !== name || !sameFile(at.url, href, args.folder))
+         continue;
       if (only && !only.has(sourceID)) continue;
       let owner: string | undefined;
       try {
@@ -2083,14 +2110,13 @@ function markNeverLive(
  */
 function withRefusedFreshness(
    refusedSources: Record<string, WireRefusedSource> | undefined,
-   tables: Readonly<Record<string, TablePlan>>,
+   plan: Pick<FinishedBuildPlan, "tables" | "addressReads" | "upstreamSchemas">,
    packageMaterialization: WirePackageMaterialization | null,
-   readings: UpstreamSchemaReadings | undefined,
    declared: Readonly<Record<string, RefusedDeclaration>>,
 ): Set<string> {
    const unknown = new Set<string>();
    for (const [id, refused] of Object.entries(refusedSources ?? {})) {
-      const table = tables[id];
+      const table = plan.tables[id];
       if (refused.freshness !== undefined) continue;
       if (!table) {
          const own = declared[id];
@@ -2113,8 +2139,8 @@ function withRefusedFreshness(
       // answered from the extract, as in 0.27.
       if (
          refused.reason === "upstream_unread" &&
-         readings &&
-         unreadOverExtract(unreadTablesOf(table.source, readings))
+         plan.upstreamSchemas &&
+         unreadOverExtract(unreadTablesOf(id, plan, plan.upstreamSchemas))
       ) {
          unknown.add(id);
          continue;
@@ -2212,7 +2238,10 @@ function maxField(max: number | undefined): { freshnessMaxSeconds?: number } {
  */
 async function dotDirectoryFindings(
    parts: BuildPlanParts,
-   args: Pick<CollectArgs, "malloyModel" | "packagePath" | "getRuntime">,
+   args: Pick<
+      CollectArgs,
+      "malloyModel" | "packagePath" | "getRuntime" | "folder"
+   >,
 ): Promise<void> {
    const authorDef = modelDefOf(args.malloyModel);
    const files = new Map<string, { modelPath: string; ids: Set<string> }>();
@@ -2263,7 +2292,7 @@ async function dotDirectoryFindings(
       }
       for (const finding of persistLineFindings(
          contents,
-         (url) => sameFile(url, href),
+         (url) => sameFile(url, href, args.folder),
          file.modelPath,
          reached,
       )) {
@@ -2273,7 +2302,7 @@ async function dotDirectoryFindings(
       // their freshness into it, as a model's own do.
       recordServedThroughFreshness(
          parts,
-         { modelPath: file.modelPath, malloyModel: model },
+         { modelPath: file.modelPath, malloyModel: model, folder: args.folder },
          href,
          def,
          contents,
@@ -2281,7 +2310,7 @@ async function dotDirectoryFindings(
       );
       const declared = planModelMaterialize(
          contents,
-         (url) => sameFile(url, href),
+         (url) => sameFile(url, href, args.folder),
          (def.givens ?? {}) as Record<string, unknown>,
       );
       const malformed = new Set<string>();
@@ -2296,7 +2325,7 @@ async function dotDirectoryFindings(
       // extension), warns once.
       for (const id of reached) {
          const at = parseSourceID(id);
-         if (!at || !sameFile(at.url, href)) continue;
+         if (!at || !sameFile(at.url, href, args.folder)) continue;
          const source = map.node(id)?.def as
             | Parameters<typeof tableOwnerOf>[0]
             | undefined;
@@ -3075,7 +3104,7 @@ export function finishBuildPlan(
       rewrittenNames,
       collidingMaterialize,
       (p) => extractReaderStored(p, ctx.extractReaderStored ?? []),
-      upstreamUnread,
+      (p) => upstreamUnread(p, ctx.storedAddress),
       (p) => missingContainers(p, refusingTargets),
       (p) => spanningLocations(p, refusingTargets),
       ...(ctx.keepIncrementalUnbuildable ? [] : [incrementalUnbuildable]),
@@ -3275,6 +3304,30 @@ function buildReadsTable(
 }
 
 /**
+ * The planned tables that each table's build reads, sorted, by sourceID, as
+ * {@link overMissingUpstreams} counts them. A table whose build reads none has
+ * no entry.
+ */
+export function tablesBuildsRead(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): ReadonlyMap<string, string[]> {
+   const edges = edgesBySourceID(compiled.builds);
+   return new Map(
+      Object.entries(compiled.tables).flatMap(([sourceID, table]) => {
+         const read =
+            table.kind === "view" || table.kind === "rollup"
+               ? (table.overStoredBase?.upstreamSourceIDs ?? [])
+               : (edges.get(sourceID) ?? []).filter((id) =>
+                    buildReadsTable(compiled, table, id),
+                 );
+         return read.length > 0
+            ? [[sourceID, [...new Set(read)].sort()] as const]
+            : [];
+      }),
+   );
+}
+
+/**
  * Refuse, as `upstream_table_unusable`, each downstream planned to build over
  * an upstream's table whose upstream is not planned, or is refused (a
  * persisted view or query, or a rollup, over its `overStoredBase`; a
@@ -3389,9 +3442,7 @@ function overMissingUpstreams(
                   earlier.has(sourceID) ? full : compiled,
                   sourceID,
                   UPSTREAM_TABLE_UNUSABLE_REASON,
-                  `its upstream '${name}' declares a persisted table, but ${why}, ` +
-                     "and a downstream is never built by recomputing its " +
-                     "upstream from raw",
+                  overUnusableUpstream(name, why),
                ),
             );
             incompleteUpstream = false;
@@ -3412,6 +3463,11 @@ function overMissingUpstreams(
    }
    return { findings, dropped, omitted: incomplete, unomitted };
 }
+
+/** Why a table is not built over the table of `upstream`, which `why` keeps from being built. */
+export const overUnusableUpstream = (upstream: string, why: string) =>
+   `its upstream '${upstream}' declares a persisted table, but ${why}, ` +
+   "and a downstream is never built by recomputing its upstream from raw";
 
 /**
  * Whether `sourceID` is named by an omission: by itself, or by the file it is
@@ -3494,7 +3550,9 @@ export async function finishPackagePlan(
          ),
    );
    const upstreamSchemas = readUpstreamSchemas
-      ? await readUpstreamSchemas(planUpstreamTables(parts.tables))
+      ? await readUpstreamSchemas(
+           planUpstreamTables(parts, storedAddressPort?.keepsUntyped),
+        )
       : undefined;
    const containers = planTargetContainers(parts.tables);
    const targetContainers =
@@ -3523,7 +3581,7 @@ export async function finishPackagePlan(
  * digest it falls back to the driver's, recorded before any fingerprint
  * replaced `getDigest`), and each package file a read names.
  */
-async function storedAddressInputsOf(
+export async function storedAddressInputsOf(
    port: StoredAddressPort,
    parts: BuildPlanParts,
    ctx: {
@@ -3591,6 +3649,19 @@ function readContainersOfSource(source: PersistSource): TargetContainer[] {
    return readContainersOf(source, upstreamTablesOf(source) ?? []);
 }
 
+/** The container `source`'s table is placed in, and those its BigQuery build reads. */
+export function containersOfSource(source: PersistSource): {
+   target?: TargetContainer;
+   reads?: TargetContainer[];
+} {
+   const target = targetContainerOf(source);
+   const reads = readContainersOfSource(source);
+   return {
+      ...(target ? { target } : {}),
+      ...(reads.length > 0 ? { reads } : {}),
+   };
+}
+
 /**
  * Every container the plan's database tables are placed in, and every
  * dataset a BigQuery build reads, distinct, in a stable order: what a plan
@@ -3613,15 +3684,20 @@ function planTargetContainers(
 }
 
 /**
- * Every table the plan's sources read (their `reads`), distinct, in a stable
- * order: what a load reads the catalog for.
+ * Every table the plan's sources read ({@link askedTablesOf}), distinct, in a
+ * stable order: what a load reads the catalog for.
  */
-function planUpstreamTables(
-   tables: Readonly<Record<string, { source: PersistSource }>>,
+export function planUpstreamTables(
+   { tables, addressReads }: Pick<BuildPlanParts, "tables" | "addressReads">,
+   keepsUntyped: boolean | undefined,
 ): UpstreamTable[] {
    const out = new Map<string, UpstreamTable>();
-   for (const { source } of Object.values(tables)) {
-      for (const read of upstreamTablesOf(source) ?? []) {
+   for (const [sourceID, { source }] of Object.entries(tables)) {
+      for (const read of askedTablesOf(
+         source,
+         addressReads[sourceID],
+         keepsUntyped,
+      )) {
          out.set(upstreamTableKey(read), read);
       }
    }
@@ -3666,9 +3742,8 @@ export function derivePackagePlan(
    const plannedTables = { ...compiled.refusedTables, ...compiled.tables };
    const neverLiveUnknown = withRefusedFreshness(
       projected.plan?.refusedSources,
-      plannedTables,
+      { ...compiled, tables: plannedTables },
       materializationConfig,
-      compiled.upstreamSchemas,
       compiled.refusedDeclarations ?? {},
    );
    refusedRollupsFollowBases(
@@ -4016,17 +4091,18 @@ export function notBuiltOfMechanism(
    return { route, code: notBuilt };
 }
 
-/** The tables `source`'s build reads that have a failed reading ({@link isFailedRead}). */
+/** The tables asked for `sourceID`'s build whose columns are not known ({@link isUnreadTable}). */
 function unreadTablesOf(
-   source: TablePlan["source"],
+   sourceID: string,
+   { tables, addressReads }: Pick<FinishedBuildPlan, "tables" | "addressReads">,
    readings: UpstreamSchemaReadings,
+   storedAddress?: StoredAddressInputs,
 ) {
-   return (upstreamTablesOf(source) ?? []).filter((t) => {
-      const reading = readings[upstreamTableKey(t)];
-      return reading !== undefined && "unread" in reading
-         ? isFailedRead(reading.unread)
-         : false;
-   });
+   return askedTablesOf(
+      tables[sourceID].source,
+      addressReads?.[sourceID],
+      storedAddress?.port.keepsUntyped,
+   ).filter((t) => isUnreadTable(t, readings, storedAddress?.packageFiles));
 }
 
 /** Whether an unread table is an extract's address, which no build writes. */
@@ -4041,8 +4117,9 @@ const ANSWERED_FROM_EXTRACT =
 
 /**
  * The compiled plan less every source a table of whose `reads` has no
- * reading (an `unread` failed read, {@link isFailedRead}: its catalog read failed, after the
- * reader's retries, and this process holds no earlier reading of it), each
+ * reading ({@link isUnreadTable}: its catalog read failed, after the reader's
+ * retries, and this process holds no earlier reading of it, or none was made
+ * and it is not one of the package's files), each
  * refused alone as `upstream_unread` under its mechanism's `*-not-built`
  * warning naming the table. Its content address would fold an unknown
  * schema, which a later successful read moves, so it is neither built nor
@@ -4056,14 +4133,20 @@ const ANSWERED_FROM_EXTRACT =
  */
 function upstreamUnread(
    compiled: Omit<FinishedBuildPlan, "connections">,
+   storedAddress?: StoredAddressInputs,
 ): Refusals {
    const readings = compiled.upstreamSchemas;
    if (!readings) return NO_REFUSALS;
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
    const omitted = new Map<string, string>();
-   for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
-      const unread = unreadTablesOf(source, readings);
+   for (const sourceID of Object.keys(compiled.tables)) {
+      const unread = unreadTablesOf(
+         sourceID,
+         compiled,
+         readings,
+         storedAddress,
+      );
       if (unread.length === 0) continue;
       dropped.add(sourceID);
       // Every read this server's session broker turned away: the check did
@@ -4268,13 +4351,24 @@ function spanningLocations(
    return { findings, dropped };
 }
 
+/** What a finding on a planned table names. */
+interface NamedTable {
+   source: Pick<PersistSource, "name" | "sourceID">;
+   kind: TablePlan["kind"];
+   modelPath?: string;
+   materialize?: { sourceName: string };
+   spelling?: "materialize";
+}
+
 /**
  * The `*-not-built` finding refusing the plan's source `sourceID` alone, as
  * `reason`, under its mechanism's code: a `#(materialize)` source's, a
  * persisted view's, a rollup's, or a `#@ persist` source's.
  */
-function notBuiltFinding(
-   compiled: Omit<FinishedBuildPlan, "connections">,
+export function notBuiltFinding(
+   compiled: Pick<FinishedBuildPlan, "persistedViews" | "persistedQueries"> & {
+      tables: Readonly<Record<string, NamedTable>>;
+   },
    sourceID: string,
    reason: RefusedReason,
    why: string,
@@ -4360,7 +4454,9 @@ function notBuiltFinding(
  * Whether `source` is a persisted view's generated build source: a persisted
  * result's that is not a named query's (`<query>__query`).
  */
-function isPersistedViewSource(source: PersistSource): boolean {
+function isPersistedViewSource(
+   source: Pick<PersistSource, "sourceID">,
+): boolean {
    return (
       isPersistedResultSourceID(source.sourceID) &&
       !isPersistedQuerySourceID(source.sourceID)
@@ -4375,7 +4471,7 @@ function isPersistedViewSource(source: PersistSource): boolean {
  */
 function persistedViewOf(
    compiled: Pick<CompiledBuildPlan, "persistedViews">,
-   source: PersistSource,
+   source: Pick<PersistSource, "sourceID">,
 ): { sourceName: string; viewName: string } | undefined {
    if (!isPersistedViewSource(source)) return undefined;
    return compiled.persistedViews?.[source.sourceID];

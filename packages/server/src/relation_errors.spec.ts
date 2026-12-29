@@ -5,8 +5,11 @@ import { describe, expect, it } from "bun:test";
 import {
    isContainerGone,
    isDuckDBCatalogMissing,
+   isDuckDBSqlRefused,
    isDuckDBRelationMissing,
    isMissingRelation,
+   isAccessDenied,
+   isGone,
    isTableAbsent,
    isTypeRejection,
    startsInputRecheck,
@@ -358,6 +361,37 @@ describe("isContainerGone: a reclaim's drop whose dataset or schema is gone", ()
    });
 });
 
+describe("isDuckDBSqlRefused: an error of the SQL itself", () => {
+   it.each([
+      'Parser Error: syntax error at or near "WHERE"',
+      "Binder Error: Deprecated lambda arrow (->) detected. Please transition to the new lambda syntax",
+   ])("is one, wherever the SQL ran: %s", (message) => {
+      expect(isDuckDBSqlRefused(message, true)).toBe(true);
+      expect(isDuckDBSqlRefused(message, false)).toBe(true);
+   });
+
+   it.each([
+      "Binder Error: No function matches the given name and argument types '~~(TIMESTAMP WITH TIME ZONE, STRING_LITERAL)'. You might need to add explicit type casts.",
+      "Binder Error: Cannot compare values of type INTEGER and type INTEGER[] - an explicit cast is required",
+      "Catalog Error: Table Function with name nofn does not exist!",
+   ])("is one only of SQL that ran on DuckDB 1.x: %s", (message) => {
+      expect(isDuckDBSqlRefused(message, true)).toBe(true);
+      expect(isDuckDBSqlRefused(message, false)).toBe(false);
+   });
+
+   it.each([
+      'Binder Error: Referenced column "c" not found in FROM clause!',
+      'Binder Error: Catalog "c" does not exist!',
+      "Catalog Error: Table with name t does not exist!",
+      'Catalog Error: Scalar Function with name "st_point" is not in the catalog, but it exists in the spatial extension.',
+      "IO Error: Permission denied",
+      "HTTP Error: HTTP GET error (HTTP 403 Forbidden)",
+      "Out of Memory Error: failed to allocate data",
+   ])("may pass: %s", (message) => {
+      expect(isDuckDBSqlRefused(message, true)).toBe(false);
+   });
+});
+
 describe("isDuckDBCatalogMissing", () => {
    it("is not a missing relation, so it starts no input re-check", () => {
       const error = new Error(
@@ -379,6 +413,130 @@ describe("isDuckDBCatalogMissing", () => {
          'Binder Error: Referenced column "x" not found in FROM clause!',
       ]) {
          expect(isDuckDBCatalogMissing(message)).toBe(false);
+      }
+   });
+});
+
+describe("isGone", () => {
+   it("is true for an object that does not exist, in each database's words", () => {
+      for (const message of [
+         "Catalog Error: Table with name orders does not exist!",
+         "Not found: Table p:d.t",
+         "Not found: Dataset p:d",
+         "SQL compilation error: Object 'D.S.T' does not exist or not authorized.",
+         'schema "sales" does not exist',
+         "[TABLE_OR_VIEW_NOT_FOUND] The table or view cannot be found",
+         "Table 'db.t' doesn't exist",
+         "Table 'warehouse.t' doesn't exist",
+      ]) {
+         expect(`${message}: ${isGone(message, "table")}`).toBe(
+            `${message}: true`,
+         );
+      }
+   });
+
+   it("is false for the connection, the login, a right denied and what it does not know", () => {
+      for (const message of [
+         "Access Denied: Table p:d.t: User does not have permission to query table p:d.t, or perhaps it does not exist.",
+         "permission denied for schema sales",
+         "PERMISSION_DENIED: unable to impersonate: Permission 'iam.serviceAccounts.getAccessToken' denied on resource (or it may not exist).",
+         "Access Denied: Cannot execute query",
+         "Access Denied: User a cannot impersonate user b",
+         "HTTP Error: HTTP GET error on 's3://b/x.parquet' (HTTP 403 Access Denied)",
+         "Object does not exist, or operation cannot be performed.",
+         "The SQL warehouse 12ab does not exist",
+         'password authentication failed for user "u"',
+         "Access denied for user 'u'@'h' (using password: YES)",
+         'permission denied for database "d"',
+         "Access Denied: Project p: User does not have bigquery.jobs.create permission in project p.",
+         "Insufficient privileges to operate on warehouse 'W'",
+         "The requested warehouse does not exist or not authorized.",
+         "Not found: Dataset p:d was not found in location EU",
+         "Authentication token has expired",
+         "ECONNREFUSED",
+         "canceling statement due to statement timeout",
+         "Error fetching schema for public.t: sorry, too many clients already",
+         "getaddrinfo ENOTFOUND db.example.com",
+         "connect EHOSTUNREACH 10.0.0.5:5432",
+         "connect ENETUNREACH 10.0.0.5:5432",
+         "could not connect to server: Connection refused",
+         "Connection terminated: connection closed",
+         "rateLimitExceeded: Exceeded rate limits",
+         "backendError: Backend error. Please try again.",
+         "Snowflake request timed out",
+         "Warehouse 'W' is resuming",
+         "Login failed for user 'sa'.",
+         'database "analytics" does not exist',
+         "Role 'ANALYST' specified in the connect string does not exist or not authorized.",
+         "The requested database does not exist or not authorized.",
+         "PERMISSION_DENIED: User does not have CAN_USE on warehouse abc123.",
+         "SELECT command denied to user 'u'@'h' for table 't'",
+         "The SELECT permission was denied on the object 't'",
+         "[INSUFFICIENT_PERMISSIONS] User does not have permission SELECT on table",
+         "IO Error: Credentials not found for s3://bucket/x.parquet",
+         'IO Error: Extension "x" not found.',
+         "HTTP Error: HTTP GET error on 'https://x/y.parquet' (HTTP 404 Not Found)",
+         "something this check has never seen",
+      ]) {
+         for (const read of ["table", "sql"] as const) {
+            expect(`${message}: ${isGone(message, read)}`).toBe(
+               `${message}: false`,
+            );
+         }
+      }
+   });
+});
+
+describe("isAccessDenied", () => {
+   const error = (message: string, fields: object = {}) =>
+      Object.assign(new Error(message), fields);
+
+   it("goes by the driver's code where it keeps one", () => {
+      for (const [fields, denied] of [
+         [{ code: "42501" }, true],
+         [{ code: "003001", sqlState: "42501" }, true],
+         [{ code: 403, errors: [{ reason: "accessDenied" }] }, true],
+         [{ number: 229 }, true],
+         [{ code: "42P01" }, false],
+         [{ code: "002003", sqlState: "02000" }, false],
+         [{ code: 403, errors: [{ reason: "quotaExceeded" }] }, false],
+         [{ number: 208 }, false],
+      ] as const) {
+         // Words that say the opposite of the code do not count.
+         const message = denied ? "no" : "permission denied";
+         expect({
+            fields,
+            denied: isAccessDenied(error(message, fields)),
+         }).toEqual({ fields, denied });
+      }
+   });
+
+   it("goes by the words of a driver that keeps no code", () => {
+      expect(
+         isAccessDenied(
+            error("Error: SELECT command denied to user 'u'@'h' for table 't'"),
+         ),
+      ).toBe(true);
+      expect(
+         isAccessDenied(error("Access Denied: Cannot select from table x.y")),
+      ).toBe(true);
+      expect(isAccessDenied(error("line 1:1: mismatched input"))).toBe(false);
+   });
+
+   it("is false for the login, and for the right to run a statement", () => {
+      for (const err of [
+         error("Access denied for user 'u'@'h' (using password: YES)"),
+         error(
+            "PERMISSION_DENIED: unable to impersonate: Permission 'iam.serviceAccounts.getAccessToken' denied on resource (or it may not exist).",
+         ),
+         error("Access Denied: Cannot execute query"),
+         error("Access Denied: User a cannot impersonate user b"),
+         error("User does not have bigquery.jobs.create permission", {
+            code: 403,
+            errors: [{ reason: "accessDenied" }],
+         }),
+      ]) {
+         expect(isAccessDenied(err)).toBe(false);
       }
    });
 });

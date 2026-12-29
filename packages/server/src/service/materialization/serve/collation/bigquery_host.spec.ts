@@ -8,6 +8,7 @@
  * the host's answer does not prove byte-wise answers live.
  */
 
+import { ModelFacts } from "../../../model/version_facts";
 import { BigQueryConnection } from "@malloydata/db-bigquery";
 import { type Connection, SingleConnectionRuntime } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
@@ -121,8 +122,9 @@ async function decline(
    const materializer = runtime.loadModel(`source: s is bq.table('${table}')`);
    const asked: string[] = [];
    const unread: CapabilityUnread[] = [];
+   const kept = new ModelFacts();
    recordStringCapabilities(
-      runtime,
+      kept,
       await readStringCapabilities({
          modelDef: (await materializer.getModel())._modelDef,
          load: (q) => materializer.loadQuery(q),
@@ -141,6 +143,7 @@ async function decline(
    const refusal = await lookupStoredRefusal({
       tables: COPY,
       authorRunnable: materializer.loadQuery("run: s -> { group_by: region }"),
+      kept,
       reads: STRING_READS,
       bind: makeSnapshot([], {}, undefined, new Map([["h", BYTEWISE_COPY]])),
    });

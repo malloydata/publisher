@@ -167,9 +167,6 @@ function locationOf(f: IrObject): ArrayQueryJoin["at"] {
    };
 }
 
-/** Keys that hold no expression, source or pipeline. */
-const NOT_IR = new Set(["at", "location", "annotations"]);
-
 /**
  * Push the source joins any `extend:` under one array query's node declares
  * onto `found`.
@@ -191,9 +188,7 @@ function joinsInside(arrayQuery: IrObject, found: ArrayQueryJoin[]): void {
             }
          }
       }
-      for (const k of Object.keys(v)) {
-         if (!NOT_IR.has(k)) walk(v[k]);
-      }
+      Object.values(v).forEach(walk);
    };
    walk(arrayQuery);
 }
@@ -220,9 +215,7 @@ export function arrayQueryJoins(root: unknown): ArrayQueryJoin[] {
          joinsInside(v, found);
          return;
       }
-      for (const k of Object.keys(v)) {
-         if (!NOT_IR.has(k)) walk(v[k]);
-      }
+      Object.values(v).forEach(walk);
    };
    walk(root);
    return found;
@@ -239,6 +232,11 @@ const governsMemo = new WeakMap<object, boolean>();
  */
 export function noteGovernsAccess(root: unknown, governs: boolean): void {
    if (isObject(root)) governsMemo.set(root, governs);
+}
+
+/** Whether it is known, with no walk, that {@link governsAccess} answers false for `root`. */
+export function isKnownToGovernNothing(root: object): boolean {
+   return governsMemo.get(root) === false;
 }
 
 /**
@@ -275,11 +273,7 @@ export function governsAccess(root: unknown): boolean {
             }
          }
       }
-      for (const k of Object.keys(v)) {
-         if (k === "at" || k === "location") continue;
-         if (walk(v[k])) return true;
-      }
-      return false;
+      return Object.values(v).some(walk);
    };
    const governs = walk(root);
    governsMemo.set(root, governs);

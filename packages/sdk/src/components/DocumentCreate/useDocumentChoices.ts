@@ -7,6 +7,7 @@ import { useServer } from "../ServerProvider";
 import { canRetryRequest } from "./canRetry";
 import { exportedSources } from "./exportedSources";
 import { chartOf, docOf } from "../ReportBuilder/viewAnnotations";
+import { RETRY_WHILE_STARTING } from "../../utils/queryClient";
 
 export interface DocumentChoice {
    source: string;
@@ -78,7 +79,7 @@ export function useDocumentChoices({
                )
             ).data,
          enabled,
-         retry: false,
+         ...RETRY_WHILE_STARTING,
          staleTime: 5 * 60 * 1000,
          refetchOnWindowFocus: false,
       })),

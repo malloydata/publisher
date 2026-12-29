@@ -100,6 +100,14 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       now: "a publish from a location always publishes the immutable version its publisher.json declares, and a missing or non-semver version is refused (400)",
    },
    {
+      key: "inputs.recheckSweepSeconds",
+      env: ["PUBLISHER_INPUTS_RECHECK_SWEEP_SECONDS"],
+      flags: ["--inputs-recheck-sweep-seconds"],
+      takesValue: true,
+      file: "inputs.recheckSweepSeconds",
+      now: "the inputs of a version are checked while queries and builds use them, and on POST …/versions/{v}/checks, never on a timer",
+   },
+   {
       key: "materialization.schedulerMaxFiresPerTick",
       env: ["PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK"],
       flags: ["--materialization-scheduler-max-fires-per-tick"],

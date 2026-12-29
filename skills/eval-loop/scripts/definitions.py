@@ -33,8 +33,6 @@ from typing import Any
 from boxes import propose_rules, score_rules
 from boxes.propose_rules import golden_leak
 
-# What the one agent call is expected to cost, held against the run's budget like every other step.
-DEFINE_USD = 1.0
 # A kept edit, before and after its pull request is recorded.
 KEPT = ("kept", "pr_opened")
 PR_TEXT = "pull-request.md"
@@ -264,7 +262,6 @@ def propose(R, a, st, terms: list[dict[str, Any]]) -> dict[str, Any]:
     repo = Repo(R, a)
     kept, head = R.snapshot_tree(a), repo.git("rev-parse", "HEAD")
     side, who = kept_model(R, a, st, repo, kept, head)
-    R.budget_refusal(a, st, DEFINE_USD, "proposing definitions for the terms nobody defined")
     if not R.serve_as(a, st, side, who, kept):
         raise R.Refused("the model with the kept edits is not served (the line above says why), so no definition "
                         "can be checked on it.", "fix what the line above names, then R definitions again")
@@ -429,12 +426,18 @@ def said(st) -> list[str]:
 
 def command(R, a) -> int:
     st = R.State.load(a.out)
+    if st.get("workflow") and not st.get("step"):
+        raise R.Refused("this run has ended, and definitions are proposed before R end, in its open step.",
+                        "name the terms nobody defined in your reply, for a person to define; the next "
+                        "improve-quality run that meets them proposes a definition")
     if st.task() != "improve-quality":
         raise R.Refused("only an improve-quality run proposes definitions.", "R begin --task improve-quality")
     if st.get("pending") or st.open_candidate():
         raise R.Refused("a check or a candidate is still open, and a definition is proposed only after the last "
                         "decision, so that no number includes it.", "finish it (R show says what is next), then R "
                                                                     "definitions")
+    st["definitions_named"] = True  # asked for: R end no longer names it first (record.definitions_first)
+    st.save()
     R.pay_owed(a, st, "R definitions")
     if not st.get("definitions"):
         terms = terms_of(R, a, st)

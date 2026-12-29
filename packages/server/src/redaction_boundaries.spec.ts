@@ -30,6 +30,7 @@ import { getMalloyErrorDetails } from "./mcp/error_messages";
 import { jsonResource, jsonToolError } from "./mcp/tool_response";
 import { DIGEST_SECRET_SETTING, redactSecrets } from "./redaction";
 import { withoutSecrets } from "./service/connections/secret_free_digest";
+import { textsWithCredential } from "./test_helpers/embedded_credentials";
 
 /** Each form a credential takes in driver text, and the secret in it. */
 const FORMS: [string, string, string][] = [
@@ -275,6 +276,18 @@ describe("forms masked beyond the original shape passes", () => {
    });
 });
 
+describe("every credential that a new publish is refused for is masked", () => {
+   const secret = "madeUpValue123";
+   for (const audience of ["operator", "caller"] as const) {
+      it.each(textsWithCredential(secret))(
+         `for the ${audience}: %s`,
+         (text) => {
+            expect(redactSecrets(text, audience)).not.toContain(secret);
+         },
+      );
+   }
+});
+
 describe("a caller's text loses storage locations, not every link", () => {
    it("keeps a documentation link, in an MCP suggestion too", () => {
       const docs =
@@ -301,6 +314,7 @@ describe("a caller's text loses storage locations, not every link", () => {
          "https://acct.blob.core.windows.net/c/x.parquet",
          "https://files.example.com/x.parquet?X-Amz-Signature=abc",
          "https://files.example.com/x.parquet?sv=2024&sig=abc",
+         "https://files.example.com/x.parquet?AWSAccessKeyId=AKIAX&Expires=1&Signature=abc",
       ]) {
          expect(redactSecrets(`read ${url} failed`)).toBe(
             "read <storage path> failed",
@@ -320,6 +334,10 @@ describe("a caller's text loses storage locations, not every link", () => {
  */
 describe("a digest's input masking is frozen", () => {
    const FROZEN: [string, string][] = [
+      ...[
+         "https://files.example.com/x.duckdb?Expires=1&Signature=abc",
+         "https://h/log?u=https%3A%2F%2Fb%2Fx%3FSignature%3Dabc",
+      ].map((kept): [string, string] => [kept, kept]),
       [
          "postgres://u:pw@h:5432/db?sslmode=require",
          "postgres://u:***@h:5432/db?sslmode=require",

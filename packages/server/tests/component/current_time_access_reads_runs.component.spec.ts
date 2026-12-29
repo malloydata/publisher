@@ -44,6 +44,7 @@ import {
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -190,13 +191,11 @@ async function ask(
    kind?: string;
    considered?: unknown;
 }> {
-   const result = await f.pkg
-      .getModel("m.malloy")!
-      .runQuery(
-         unrecordedAudit(),
-         { query, ...(givens ? { givens } : {}) } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query, ...(givens ? { givens } : {}) } as never,
+      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+   );
    return {
       rows: result.compactResult as Record<string, unknown>[],
       kind: result.path?.servedBy?.kind,

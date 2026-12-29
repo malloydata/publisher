@@ -4,7 +4,8 @@
 /**
  * A stored table of a DuckDB source compares its strings as the source does:
  * a column under `NOCASE` is judged by its instance, as its filters are, and
- * a byte-exact one is served. Each query is answered live before the build
+ * a byte-exact one is served from a database where nothing is defined with a
+ * `COLLATE`. Each query is answered live before the build
  * and again after it, through the real package path: every answer must equal
  * live's exactly, and must have been answered as the shape says.
  */
@@ -12,6 +13,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    freshLoadPool,
+   type LoadedFixture,
    loadFixture,
    type Outcome as FixtureOutcome,
 } from "../../../src/test_helpers/conformance/package_runner";
@@ -40,19 +42,23 @@ const duckdbRows = (collate: string) => {
 """)`;
 };
 
-const DUCKDB_MODEL = `##! experimental { persistence }
+/** A model each, so a database each. */
+const DUCKDB_MODELS = {
+   nocase_m: `##! experimental { persistence }
 #(materialize) name="nocase_m"
 source: nocase_m is ${duckdbRows(" COLLATE NOCASE")} extend {
   primary_key: id
   measure: n is count()
 }
-
+`,
+   bytes_m: `##! experimental { persistence }
 #(materialize) name="bytes_m"
 source: bytes_m is ${duckdbRows("")} extend {
   primary_key: id
   measure: n is count()
 }
-`;
+`,
+};
 
 const DUCKDB_SHAPES: { query: string; served: boolean }[] = [
    { query: "run: nocase_m -> { group_by: v }", served: false },
@@ -66,8 +72,8 @@ const DUCKDB_SHAPES: { query: string; served: boolean }[] = [
 
 describe("a stored copy of a DuckDB source answers a NOCASE string as its source does", () => {
    let restore = () => {};
-   let loader: Awaited<ReturnType<typeof loadFixture>>;
-   let fixture: Awaited<ReturnType<typeof loader.bind>>;
+   const loaders: Awaited<ReturnType<typeof loadFixture>>[] = [];
+   const fixtures: LoadedFixture[] = [];
    const live = new Map<string, FixtureOutcome>();
    const served = new Map<string, FixtureOutcome>();
 
@@ -76,25 +82,30 @@ describe("a stored copy of a DuckDB source answers a NOCASE string as its source
          env: {},
       }).restore;
       await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": DUCKDB_MODEL });
-      for (const s of DUCKDB_SHAPES) {
-         live.set(s.query, await loader.run("m.malloy", s.query));
-      }
-      fixture = await loader.bind();
-      for (const s of DUCKDB_SHAPES) {
-         served.set(s.query, await fixture.run("m.malloy", s.query));
+      for (const [source, model] of Object.entries(DUCKDB_MODELS)) {
+         const loader = await loadFixture({ "m.malloy": model });
+         loaders.push(loader);
+         const shapes = DUCKDB_SHAPES.filter((s) => s.query.includes(source));
+         for (const s of shapes) {
+            live.set(s.query, await loader.run("m.malloy", s.query));
+         }
+         const fixture = await loader.bind();
+         fixtures.push(fixture);
+         for (const s of shapes) {
+            served.set(s.query, await fixture.run("m.malloy", s.query));
+         }
       }
    });
 
    afterAll(async () => {
-      await fixture?.dispose();
-      await loader?.dispose().catch(() => {});
+      for (const f of fixtures) await f.dispose();
+      for (const l of loaders) await l.dispose().catch(() => {});
       restore();
       await freshLoadPool();
    });
 
    it("builds every stored table", () => {
-      expect(fixture.buildErrors).toEqual({});
+      for (const f of fixtures) expect(f.buildErrors).toEqual({});
    });
 
    for (const s of DUCKDB_SHAPES) {

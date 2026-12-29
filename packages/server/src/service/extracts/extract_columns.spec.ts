@@ -15,8 +15,12 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { installDuckDBTypeNames } from "../duckdb/duckdb_schema_names";
 import { malloyTypePredictor } from "./extract_columns";
 import type { ExtractDeclaration } from "./extract_scan";
+
+// As connection.ts reads every DuckDB schema.
+installDuckDBTypeNames();
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-columns-"));
 const duckdb = new DuckDBConnection({
@@ -50,9 +54,9 @@ async function fieldsOf(query: string): Promise<readonly FieldDef[]> {
       .fields;
 }
 
-async function predict(query: string) {
+async function predict(query: string, sql = "") {
    return malloyTypePredictor.predict(
-      { sql: "", connectionName: "duckdb", fields: await fieldsOf(query) },
+      { sql, connectionName: "duckdb", fields: await fieldsOf(query) },
       { queryName: "t" } as ExtractDeclaration,
    );
 }
@@ -65,10 +69,26 @@ describe("an extract's predicted columns", () => {
          ),
       ).toEqual({
          columns: [
-            { name: "n", duckdbType: "INTEGER" },
-            { name: "l", duckdbType: "INTEGER[]" },
-            { name: "r", duckdbType: 'STRUCT("x" INTEGER, "y" INTEGER)' },
-            { name: "t", duckdbType: "TIMESTAMP WITH TIME ZONE" },
+            { name: "n", duckdbType: "BIGINT" },
+            { name: "l", duckdbType: "BIGINT[]" },
+            { name: "r", duckdbType: 'STRUCT("x" BIGINT, "y" BIGINT)' },
+            { name: "t", duckdbType: "TIMESTAMPTZ" },
+         ],
+      });
+   });
+
+   it("maps a JSON file's field that is null in every row to JSON", async () => {
+      fs.writeFileSync(
+         path.join(tmp, "x.json"),
+         '[{"n":null,"r":{"x":null,"y":1}}]',
+      );
+      const sql = "SELECT * FROM 'x.json'";
+      expect(
+         await predict(`duckdb.sql("""${sql}""") -> { select: n, r }`, sql),
+      ).toEqual({
+         columns: [
+            { name: "n", duckdbType: "JSON" },
+            { name: "r", duckdbType: 'STRUCT("x" JSON, "y" BIGINT)' },
          ],
       });
    });

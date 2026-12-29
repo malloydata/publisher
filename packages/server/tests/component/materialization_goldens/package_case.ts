@@ -27,6 +27,7 @@
 
 import type { GivenValue } from "@malloydata/malloy";
 import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { COMPILE_ROOT } from "../../../src/service/core/compile_root";
 import { compilePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
 import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import {
@@ -52,6 +53,7 @@ import {
    sqlFingerprint,
 } from "./capture";
 import { Normalizer } from "./normalize";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 /** One query a case runs, live and served. */
 export interface GoldenQuery {
@@ -128,6 +130,7 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
             normalizer.addRoot(loader.root);
             const pkg = loader.pkg;
             normalizer.addRoot(pkg.getPackagePath(), "<pkg>");
+            normalizer.addRoot(COMPILE_ROOT, "<pkg>");
             const loadWarnings = pkg.getPackageMetadata().warnings ?? [];
             // The one plan, every kind's entries (a content address that
             // moved in it fails these goldens), less its `indexes`, which
@@ -265,7 +268,7 @@ async function serveOne(
       malloy: q.malloy,
       ...(q.givens ? { givens: Object.keys(q.givens).sort() } : {}),
    };
-   const model = pkg.getModel(modelPath);
+   const model = await heldModel(pkg, modelPath);
    if (!model) return { ...head, error: `${modelPath} did not load` };
    const audit = unrecordedAudit();
    try {

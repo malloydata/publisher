@@ -23,13 +23,15 @@
  *
  * Tables are named by `tableId`, the source's content address
  * (`sourceEntityId`), which the build plan, the manifest and every build
- * instruction already key on.
+ * instruction already key on. One the plan refused to build before its address
+ * was computed is named without it.
  *
  * Pure apart from the IR reads: no I/O, so it is unit-tested on fixtures and
  * on real compiled queries.
  */
 
 import { verdictReasonFacts } from "./serve_verdict";
+import { rollupCompanionURLOf } from "../text/read_text";
 import { fieldAt, isAggregateExpression } from "../../model/ir/fields";
 import { parseSourceID } from "../../core/source_identity";
 import { recordedTimezoneOf } from "../../model/ir/compiled_model";
@@ -38,7 +40,13 @@ import type { ConsideredVariant } from "../../query/query_router";
 import type { FreshnessManifest } from "../domain/types";
 import type { TableOrigin } from "../domain/table_plans";
 import { forEachFieldPath } from "../../model/ir/array_query";
-import { declineOfCode } from "../domain/leg_decline";
+import { declineOfCode, LOST_DETAIL } from "../domain/leg_decline";
+import {
+   rollupQueryKind,
+   type RollupQueryFacts,
+   type RollupQueryKind,
+   type RollupReach,
+} from "./rollup_query_kind";
 
 export type ApiQueryPath = components["schemas"]["QueryPath"];
 type ApiQueryShape = components["schemas"]["QueryShape"];
@@ -115,12 +123,19 @@ export interface MaterializedTableCatalog {
     */
    sourceVerdicts?: ReadonlyMap<string, LiveTableVerdict>;
    /**
-    * The `sourceID`s of the declarations the plan refused to build
-    * (`BuildPlan.refusedSources`), for the index query guard's
-    * `unbuiltReason`. Absent when the plan is not known.
+    * The declarations the plan refused to build
+    * (`BuildPlan.refusedSources`), keyed by `sourceID`: one with no entry in
+    * {@link planned} has no table a report can address. Read by the index
+    * query guard's `unbuiltReason` too. Absent when the plan is not known.
     */
-   refused?: ReadonlySet<string>;
+   refused?: ReadonlyMap<string, RefusedTable>;
 }
+
+/** What a report reads of a refusal record. */
+type RefusedTable = Pick<
+   components["schemas"]["RefusedSource"],
+   "name" | "tier" | "origin" | "modelPath"
+>;
 
 /** The key of {@link MaterializedTableCatalog.liveVerdicts}. */
 export function liveVerdictKey(sourceEntityId: string): string {
@@ -146,6 +161,8 @@ interface ModelRollup {
    rollupSourceName: string;
    baseSourceName: string;
    baseSourceID?: string;
+   /** How the query reaches it; absent when it does not. */
+   reach?: RollupReach;
    /** The grain dimensions a query may name (none `private` or `internal`). */
    grain?: readonly string[];
    /** A `#(rollup)` rollup, which the router's rollup leg answers. */
@@ -169,6 +186,8 @@ interface TableState {
    stale: boolean;
    /** Not bound to the package at all. */
    unbuilt: boolean;
+   /** The plan refused to build it, and computed no address for it. */
+   refused?: boolean;
    dataAsOf?: string;
    /** For a database table: the name the SQL substitutes. */
    tableName?: string;
@@ -182,6 +201,8 @@ interface TableState {
    sourceName?: string;
    /** For a rollup: its grain dimensions a query may name. */
    grain?: readonly string[];
+   /** For a rollup: what kind of query met it. */
+   queryKind?: RollupQueryKind;
 }
 
 /** What happened to the query, as the model saw it. */
@@ -203,17 +224,16 @@ export interface QueryPathInput {
     * marked `stale` on `servedBy`.
     */
    staleTables?: ReadonlySet<string>;
+   /** Whether the table at an address is not where its connection points, at the pin. */
+   isLost?(address: string): boolean;
    /** This model's served copy bindings, and the fresh subset of them. */
    storage: {
       all: readonly ServedCopyTable[];
       fresh: readonly ServedCopyTable[];
    };
    rollups: readonly ModelRollup[];
-   /**
-    * The bases of the rollups the query could read through one of its
-    * source's joins (join-to-rollup): named as the query's own rollups.
-    */
-   joinedRollupBases?: ReadonlySet<string>;
+   /** What the query says of itself, for each rollup it met. */
+   rollupQuery?: RollupQueryFacts;
    /** The router's decision; empty when no candidate existed. */
    considered: readonly ConsideredVariant[];
    /** For a served copy answer: the bindings whose tables the routed query read. */
@@ -264,6 +284,8 @@ export interface QueryPathInput {
       tableId?: string;
       built: boolean;
       stale: boolean;
+      /** The plan refused to build it, and computed no address for it. */
+      refused?: boolean;
       dataAsOf?: string;
    };
    /** The `sourceID` chain of every source in the model, for `notConsidered`. */
@@ -296,8 +318,8 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
    const rollupDecision = decided.get("rollup");
    // Computed once per report.
    const freshStorage = new Set(input.storage.fresh.map((b) => b.tablePath));
-   const tables = tablesFor(input, onChain, freshStorage, !!storageDecision);
-   const tally = pathTally(input.staleTables, input.isVisibleSource);
+   const tables = tablesFor(input, onChain, freshStorage, storageDecision);
+   const tally = pathTally(input);
 
    const viewAnswer = viewTableDecision(input, tally, decided, onChain);
    if (viewAnswer) return viewAnswer;
@@ -357,13 +379,15 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
          } else if (
             storageDecision !== undefined &&
             (storageDecision.code === "served_copy_column_left_out" ||
+               storageDecision.code === "served_copy_other_arguments" ||
                declineOfCode(storageDecision.code)?.code === "served_copy") &&
             storageDecision.outcome !== "used" &&
             t.tableId !== undefined &&
             storageDecision.tableIds?.includes(t.tableId)
          ) {
             // The served copy read this table and declined the query for it
-            // (a stored column its type leaves out, or a read admission
+            // (a stored column its type leaves out, other arguments than the
+            // table's, or a read admission
             // declined: a scope, a filter or the result the table does not
             // compare as its source does): that is why it was not read.
             skip(
@@ -396,7 +420,8 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
    }
 
    for (const t of tables) {
-      if (t.unbuilt && !servedCopyRead(t)) skip(t, "NOT_BUILT");
+      if (t.refused) tally.refuse(t);
+      else if (t.unbuilt && !servedCopyRead(t)) skip(t, "NOT_BUILT");
    }
 
    // Stale is a fact of every table the answer read, not only the one
@@ -456,7 +481,16 @@ interface PathTally {
       code?: string,
       declined?: Declined,
    ): void;
+   /** A table the plan refused to build and gave no address: named without a `tableId`. */
+   refuse(t: TableState): void;
 }
+
+/**
+ * The `detail` of a table the plan refused to build: fixed, since the
+ * refusal's own text names the package's sources and columns.
+ */
+const REFUSED_DETAIL =
+   "This table is not built: the package's warnings say why.";
 
 /** A candidate's `declineCode` and `comparison`, from the leg that declined it. */
 type Declined = Pick<ApiCandidate, "declineCode" | "comparison">;
@@ -505,10 +539,19 @@ function nameFields(
  * An empty tally: nothing considered, the query answered live. A table of
  * `staleTables` that answers is marked `stale`.
  */
-function pathTally(
-   staleTables?: ReadonlySet<string>,
-   isVisibleSource?: QueryPathInput["isVisibleSource"],
-): PathTally {
+function pathTally({
+   staleTables,
+   isVisibleSource,
+   isLost,
+   rollupQuery,
+}: Pick<
+   QueryPathInput,
+   "staleTables" | "isVisibleSource" | "isLost" | "rollupQuery"
+>): PathTally {
+   const metBy = ({ queryKind }: TableState) =>
+      queryKind && rollupQuery
+         ? { queryKind, viewCount: rollupQuery.viewCount }
+         : {};
    const considered: ApiCandidate[] = [];
    // The candidates skip() recorded, whose table's serve verdict is read.
    const skipped = new Set<ApiCandidate>();
@@ -521,6 +564,7 @@ function pathTally(
             kind: t.kind,
             ...originField(t),
             ...nameFields(t, isVisibleSource),
+            ...metBy(t),
             outcome: "used",
          });
       }
@@ -548,11 +592,14 @@ function pathTally(
       declined?: Declined,
    ) => {
       if (!t.tableId) return;
+      // It counts as past its bound, whatever its age.
+      if (reason === "STALE" && isLost?.(t.tableId)) detail = LOST_DETAIL;
       const candidate: ApiCandidate = {
          tableId: t.tableId,
          kind: t.kind,
          ...originField(t),
          ...nameFields(t, isVisibleSource),
+         ...metBy(t),
          outcome: "skipped",
          reason,
          ...(code ? { code } : {}),
@@ -561,6 +608,19 @@ function pathTally(
       };
       skipped.add(candidate);
       considered.push(candidate);
+   };
+   // Not in `skipped`: no serve verdict is keyed on a table with no address.
+   const refuse = (t: TableState) => {
+      considered.push({
+         kind: t.kind,
+         ...originField(t),
+         ...nameFields(t, isVisibleSource),
+         ...metBy(t),
+         outcome: "skipped",
+         reason: "NOT_SERVED",
+         code: "refused",
+         detail: REFUSED_DETAIL,
+      });
    };
    return {
       considered,
@@ -571,6 +631,7 @@ function pathTally(
       markUsed,
       noteRead,
       skip,
+      refuse,
    };
 }
 
@@ -584,7 +645,7 @@ function viewTableDecision(
    decided: ReadonlyMap<ConsideredVariant["kind"], ConsideredVariant>,
    onChain: ReadonlySet<string>,
 ): ApiQueryPath | undefined {
-   const { considered, markUsed, skip } = tally;
+   const { considered, markUsed, skip, refuse } = tally;
    const viewDecision = decided.get(
       input.view?.kind === "query" ? "query" : "view",
    );
@@ -615,6 +676,8 @@ function viewTableDecision(
                warnings: [],
             };
          }
+      } else if (input.view.refused) {
+         refuse(t);
       } else if (!input.view.built) {
          skip(t, "NOT_BUILT");
       } else if (input.view.stale) {
@@ -882,9 +945,10 @@ function applyServeVerdicts(
    const warned = new Set<string>();
    for (const candidate of considered) {
       if (candidate.outcome !== "skipped") continue;
-      if (!skipped.has(candidate)) continue;
+      const { tableId } = candidate;
+      if (tableId === undefined || !skipped.has(candidate)) continue;
       const verdict: LiveTableVerdict | undefined = verdicts.get(
-         liveVerdictKey(candidate.tableId),
+         liveVerdictKey(tableId),
       );
       if (!verdict || !verdictExplains(candidate.reason, verdict.reason)) {
          // The table serves another source; the queried source's own verdict
@@ -894,15 +958,12 @@ function applyServeVerdicts(
             candidate.code = own.verdict.reason;
             delete candidate.detail;
             // As below: a table that answered gets no warning.
-            if (
-               !used.has(candidate.tableId) &&
-               !warned.has(candidate.tableId)
-            ) {
-               warned.add(candidate.tableId);
+            if (!used.has(tableId) && !warned.has(tableId)) {
+               warned.add(tableId);
                // The caller queried this source, so naming it reveals nothing.
                warnings.push({
                   code: own.verdict.reason,
-                  tableId: candidate.tableId,
+                  tableId,
                   sourceName: own.verdict.sourceName,
                   message: verdictWarningMessage(own.verdict.reason),
                });
@@ -913,17 +974,15 @@ function applyServeVerdicts(
       candidate.reason = "NOT_SERVED";
       candidate.code = verdict.reason;
       delete candidate.detail;
-      if (used.has(candidate.tableId) || warned.has(candidate.tableId)) {
-         continue;
-      }
-      warned.add(candidate.tableId);
+      if (used.has(tableId) || warned.has(tableId)) continue;
+      warned.add(tableId);
       // Named like `notConsidered`: never a source the caller cannot list.
       if (input.isVisibleSource && !input.isVisibleSource(verdict.sourceName)) {
          continue;
       }
       warnings.push({
          code: verdict.reason,
-         tableId: candidate.tableId,
+         tableId,
          sourceName: verdict.sourceName,
          message: verdictWarningMessage(verdict.reason),
       });
@@ -988,14 +1047,15 @@ function readByRun(input: QueryPathInput, t: TableState): boolean {
 
 /**
  * The tables that could answer a query on the chain, nearest first: a persist
- * table whose source is on the chain, and a rollup whose base is.
+ * table whose source is on the chain, and a rollup whose base is. A table that
+ * the query joins is one only where it kept the served copy from answering.
  */
 function tablesFor(
    input: QueryPathInput,
    onChain: ReadonlySet<string>,
    fresh: ReadonlySet<string>,
-   /** The router tried the served copy for this query. */
-   storageCandidate: boolean,
+   /** What the served copy decided, where the router tried it for this query. */
+   storageDecision: ConsideredVariant | undefined,
 ): TableState[] {
    const out: TableState[] = [];
    const seen = new Set<string>();
@@ -1014,6 +1074,7 @@ function tablesFor(
       rollupName?: string,
       variant?: boolean,
       rollup?: ModelRollup,
+      refusal?: Refusal,
    ) => {
       const sourceName = rollup
          ? rollup.baseSourceName
@@ -1023,12 +1084,21 @@ function tablesFor(
          ...(variant ? { variant } : {}),
          ...(sourceName ? { sourceName } : {}),
          ...(rollup?.grain ? { grain: rollup.grain } : {}),
+         ...(rollup?.reach && input.rollupQuery
+            ? { queryKind: rollupQueryKind(input.rollupQuery, rollup.reach) }
+            : {}),
       };
-      if (binding && storageCandidate) {
+      if (binding && storageDecision) {
          add({ ...storageState(binding, plan, kind, fresh), ...named });
          return;
       }
-      if (!plan) return;
+      if (!plan) {
+         if (!binding && refusal) {
+            const name = sourceName ?? refusal.table.name;
+            add({ ...refusedState(refusal, kind), ...named, sourceName: name });
+         }
+         return;
+      }
       const database = { ...databaseState(plan, kind, input), ...named };
       if (!binding || !database.unbuilt) add(database);
    };
@@ -1043,15 +1113,29 @@ function tablesFor(
          binding,
          plan?.origin !== "rollup" ? plan : undefined,
          "materialized",
+         undefined,
+         undefined,
+         undefined,
+         refusalOf(input, sourceID),
       );
    }
 
-   // Rollups of a source on the chain.
+   if (storageDecision?.code === "served_copy_stale") {
+      for (const binding of input.storage.all) {
+         if (binding.origin === "rollup") continue;
+         const id = binding.sourceIDs?.find((s) => planned?.has(s));
+         const plan = id === undefined ? undefined : planned?.get(id);
+         const { tableId } = storageState(binding, plan, "materialized", fresh);
+         if (tableId && storageDecision.tableIds?.includes(tableId)) {
+            addSource(binding, plan, "materialized");
+         }
+      }
+   }
+
+   // Rollups of a source on the chain, or that the query reaches otherwise.
    for (const rollup of input.rollups) {
       const baseOnChain = rollup.baseSourceID
-         ? onChain.has(rollup.baseSourceID) ||
-           (rollup.variant === true &&
-              !!input.joinedRollupBases?.has(rollup.baseSourceID))
+         ? rollup.reach !== undefined || onChain.has(rollup.baseSourceID)
          : input.chain.some((id) => nameOf(id) === rollup.baseSourceName);
       if (!baseOnChain) continue;
       const binding = input.storage.all.find(
@@ -1065,9 +1149,92 @@ function tablesFor(
          rollup.rollupSourceName,
          rollup.variant,
          rollup,
+         refusalOfRollup(input, rollup.rollupSourceName),
       );
    }
+   for (const [sourceID, sourceName] of basesOfRefusedMeasures(input)) {
+      const table = { origin: "rollup" as const };
+      add({ ...refusedState({ sourceID, table }, "rollup"), sourceName });
+   }
    return out;
+}
+
+/** A declaration the plan refused to build, by its `sourceID`. */
+interface Refusal {
+   sourceID: string;
+   table: RefusedTable;
+}
+
+/** The refusal of a stored source; an extract's queries fail and report no path. */
+function refusalOf(
+   input: Pick<QueryPathInput, "catalog">,
+   sourceID: string,
+): Refusal | undefined {
+   const table = input.catalog?.refused?.get(sourceID);
+   return table && table.tier !== "extract" && table.origin !== "rollup"
+      ? { sourceID, table }
+      : undefined;
+}
+
+/**
+ * The refusal of a rollup this model synthesized, by its name, as
+ * {@link planForRollup} matches its plan: this model's own, or the only one.
+ */
+function refusalOfRollup(
+   input: Pick<QueryPathInput, "catalog" | "modelPath">,
+   rollupSourceName: string,
+): Refusal | undefined {
+   const named = [...(input.catalog?.refused ?? [])]
+      .filter(([, t]) => t.origin === "rollup" && t.name === rollupSourceName)
+      .map(([sourceID, table]) => ({ sourceID, table }));
+   return named.length <= 1
+      ? named[0]
+      : named.find(({ table }) => table.modelPath === input.modelPath);
+}
+
+/**
+ * The sources on the chain with a rollup refused before it was planned
+ * (`measureRefusalKey`), as `sourceID` and name: each refusal is recorded in
+ * the companion of its base's file, as `<base>.<measure>`, or as the base
+ * alone for all of its rollups. Such rollups have no grain to tell them
+ * apart by, so a source is listed once.
+ */
+function basesOfRefusedMeasures(
+   input: Pick<QueryPathInput, "catalog" | "chain">,
+): [sourceID: string, name: string][] {
+   const refused = [...(input.catalog?.refused ?? [])].filter(
+      ([, t]) => t.origin === "rollup",
+   );
+   if (refused.length === 0) return [];
+   return input.chain.flatMap((id) => {
+      const base = parseSourceID(id);
+      const companion = base && rollupCompanionURLOf(base.url)?.href;
+      if (!companion) return [];
+      return refused.some(
+         ([sourceID, { name }]) =>
+            (name === base.name || name.startsWith(`${base.name}.`)) &&
+            parseSourceID(sourceID)?.url === companion,
+      )
+         ? [[id, base.name] as [string, string]]
+         : [];
+   });
+}
+
+function refusedState(
+   {
+      sourceID,
+      table,
+   }: { sourceID: string; table: Pick<RefusedTable, "origin"> },
+   kind: TableState["kind"],
+): TableState {
+   return {
+      key: `refused:${kind}:${sourceID}`,
+      kind,
+      ...originField(table),
+      stale: false,
+      unbuilt: true,
+      refused: true,
+   };
 }
 
 /**

@@ -87,6 +87,7 @@ import {
    UPSTREAM_TABLE_UNUSABLE_REASON,
    optsOutOwn,
    readsInATimeZone,
+   readsWithOtherArguments,
 } from "./downstream_upstreams";
 import type { TermUse } from "../domain/read_time_terms";
 import { declarationOf } from "./materialize_read_time";
@@ -209,6 +210,29 @@ function linksInATimeZone(
                )),
       )
    );
+}
+
+/**
+ * Whether `plan`'s build reads the original data, not the table of `parent`,
+ * a stored source of another file it reaches at `entryID` there: for a time
+ * zone ({@link linksInATimeZone}), or an argument other than the parent's
+ * default ({@link readsWithOtherArguments}), as either file shows it.
+ */
+function readsPast(
+   parent: MaterializePlan,
+   parentMap: SourceMap,
+   entryID: string,
+   plan: MaterializePlan,
+   ownMap: SourceMap,
+): boolean {
+   const { sourceID } = parent;
+   const { contents } = ownMap.model() as { contents?: unknown };
+   const side = { sourceID, plan: parent, map: parentMap };
+   if (linksInATimeZone(plan.sourceID, ownMap, contents, [side])) return true;
+   const stored = { sourceID, def: parentMap.node(sourceID)?.def };
+   const past = (id: string, map: SourceMap) =>
+      readsWithOtherArguments(map.node(id)?.def, map.model(), map, stored);
+   return past(plan.sourceID, ownMap) || past(entryID, parentMap);
 }
 
 /**
@@ -2647,10 +2671,8 @@ async function crossFileParents(
                );
                break;
             }
-            const { plan: above } = found.parent;
             const map = SourceMap.of(companion.modelDef);
-            const sides = [{ sourceID: above.sourceID, plan: above, map }];
-            if (linksInATimeZone(plan.sourceID, ownMap, args.contents, sides)) {
+            if (readsPast(found.parent.plan, map, entryID, plan, ownMap)) {
                chained.set(plan.sourceID, { ...plan, readsOriginals: true });
                break;
             }

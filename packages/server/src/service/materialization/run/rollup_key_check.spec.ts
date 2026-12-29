@@ -12,8 +12,13 @@
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { afterEach, describe, expect, it } from "bun:test";
+import {
+   boundOverPlan,
+   versionBoundAs,
+} from "../../../test_helpers/bound_over_plan";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import {
+   makePlanOutcome,
    rollupPlansIn,
    sourcesIn,
 } from "../../../test_helpers/materialization_test_fixtures";
@@ -26,9 +31,12 @@ import {
 } from "../package_materialization";
 import type {
    BuildInstruction,
+   BuildPlan,
+   FreshnessManifest,
    KeyUniqueness,
    ManifestEntry,
 } from "../domain/types";
+import { withoutPassedKeys } from "../bind_version";
 import { contractKeyName, parseContract } from "../domain/column_contract";
 import {
    INLINE_UNIQUENESS_KEY,
@@ -643,37 +651,43 @@ describe("a run's ledger, beside the key checks", () => {
    });
 });
 
-/**
- * A package's materialization whose one model declares `contents`' sources,
- * with their primary keys, as a bind reads them.
- */
-function declaring(
-   contents: Record<string, { sourceID: string; primaryKey: string }>,
-): PackageMaterialization {
-   const model = {
-      setServedCopyContext: () => {},
-      setStringCapabilityReader: () => {},
-      setScopeFactsRecorder: () => {},
-      prepareServedCopy: async () => {},
-      prepareServedCopyOver: async () => {},
-      refreshStringCapabilities: async () => {},
-      servedCopyStale: () => false,
-      recordScopeFactsOver: async () => {},
-      persistedViewBuilds: () => [],
-      servedCopyProblems: () => [],
-      gateLoadWarnings: () => [],
-      physicalTableReads: () => [],
-      duckDBRegexUses: () => ({ placed: [], literals: [], compiled: [] }),
-      storedColumnTypeMismatches: () => [],
-      getModelDef: () => ({ contents }),
-   };
-   return new PackageMaterialization({
-      models: () => new Map([["m.malloy", model]]),
+/** A package's materialization that `tables` are bound for, under `plan`. */
+function boundFor(
+   tables: Record<string, object>,
+   plan: Parameters<typeof makePlanOutcome>[0] = {},
+   primaryKeys: Record<string, string> = {},
+) {
+   const materialization = new PackageMaterialization({
+      models: () => new Map(),
       packageName: () => "pkg",
       packagePath: () => "/nowhere",
-      malloyConfig: () => undefined,
    } as unknown as PackageMaterializationOwner);
+   const bound = boundOverPlan(
+      makePlanOutcome({
+         databaseSourceEligibility: {
+            eligibleEntityIds: new Set(Object.keys(tables)),
+            refused: {},
+         },
+         ...plan,
+      }),
+      { tables: tables as FreshnessManifest, primaryKeys },
+   );
+   materialization.adopt(versionBoundAs(bound));
+   return { materialization, bound };
 }
+
+/** A plan of `sources` alone, as a load keeps it. */
+const planOf = (sources: Record<string, object>) => ({
+   plan: {
+      graphs: [],
+      sources: Object.fromEntries(
+         Object.entries(sources).map(([sourceID, source]) => [
+            sourceID,
+            { dialect: "duckdb", connectionName: "duckdb", ...source },
+         ]),
+      ),
+   } as unknown as BuildPlan,
+});
 
 /** A table's contract recording its rollup's own key check over `keyColumn`. */
 const rollupChecked = (keyColumn: string, unique: boolean) => ({
@@ -700,44 +714,36 @@ describe("a key check, bound for serving", () => {
       }
    });
 
-   it("forgets a bound record when a run is about to write its table", async () => {
-      const materialization = new PackageMaterialization({
-         models: () => new Map(),
-         packageName: () => "pkg",
-         packagePath: () => "/nowhere",
-      } as unknown as PackageMaterializationOwner);
-      await materialization.bindCompiled({
-         databaseAsGiven: true,
-         database: {
+   it("forgets a bound record when a run is about to write its table", () => {
+      const { materialization, bound } = boundFor(
+         {
             a: { tableName: "r_t", contract: rollupChecked("k", true) },
             b: { tableName: "s_t", contract: rollupChecked("k", false) },
          },
+         planOf({
+            "a@m": { name: "a", sourceEntityId: "a" },
+            "b@m": { name: "b", sourceEntityId: "b" },
+         }),
+      );
+      const catalog = () => materialization.verdicts.tableCatalog().bound;
+      expect(catalog().a?.keyUniqueness).toEqual({
+         keyColumn: "k",
+         unique: true,
       });
-      expect(
-         materialization.verdicts.tableCatalog().bound.a?.keyUniqueness,
-      ).toEqual({ keyColumn: "k", unique: true });
-      materialization.binding.forgetKeyUniqueness(["a", "b"]);
-      const forgotten = () => {
-         const bound = materialization.verdicts.tableCatalog().bound;
-         // The passed check leaves the contract too, so no bind reads it back.
-         expect(bound.a).toEqual({ tableName: "r_t", contract: contractFor() });
-         // A repeat stays: it only declines.
-         expect(bound.b?.keyUniqueness).toEqual({
-            keyColumn: "k",
-            unique: false,
-         });
-      };
-      forgotten();
-      await materialization.bindCompiled({ models: "installed" });
-      forgotten();
+      materialization.adopt(
+         versionBoundAs(withoutPassedKeys(bound, new Set(["a", "b"]))),
+      );
+      // The passed check leaves the contract too, so no bind reads it back.
+      expect(catalog().a?.keyUniqueness?.unique).toBeUndefined();
+      expect(catalog().a?.contract).toEqual(contractFor());
+      // A repeat stays: it only declines.
+      expect(catalog().b?.keyUniqueness).toEqual({
+         keyColumn: "k",
+         unique: false,
+      });
    });
 
-   it("warns the package of a rollup whose build found its join_one key repeated, while that is bound", async () => {
-      const materialization = new PackageMaterialization({
-         models: () => new Map(),
-         packageName: () => "pkg",
-         packagePath: () => "/nowhere",
-      } as unknown as PackageMaterializationOwner);
+   it("warns the package of a rollup whose build found its join_one key repeated, while that is bound", () => {
       const rollup = (id: string, base: string) => ({
          name: `${base}__rollup`,
          sourceEntityId: id,
@@ -748,23 +754,20 @@ describe("a key check, bound for serving", () => {
             measures: ["crew_size"],
          },
       });
-      materialization.plan.buildPlan = {
-         sources: {
-            "r1@m": rollup("a", "crew"),
-            "r2@m": rollup("b", "crew_ok"),
-            "p@m": { name: "plain", sourceEntityId: "c", preaggregate: null },
-         },
-      } as never;
       const repeated = rollupChecked("flight_id", false);
-      await materialization.bindCompiled({
-         databaseAsGiven: true,
-         database: {
+      const { materialization, bound } = boundFor(
+         {
             a: { tableName: "r_t", contract: repeated },
             b: { tableName: "s_t", contract: rollupChecked("flight_id", true) },
             // Not a rollup: no warning, whatever it carries.
             c: { tableName: "p_t", contract: repeated },
          },
-      });
+         planOf({
+            "r1@m": rollup("a", "crew"),
+            "r2@m": rollup("b", "crew_ok"),
+            "p@m": { name: "plain", sourceEntityId: "c", preaggregate: null },
+         }),
+      );
       const warnings = materialization.repeatedJoinOneKeyWarnings();
       expect(warnings.map((w) => [w.subject, w.code, w.model])).toEqual([
          ["crew", "rollup-join-one-key-repeated", "m.malloy"],
@@ -772,18 +775,15 @@ describe("a key check, bound for serving", () => {
       expect(warnings[0].message).toContain("`flight_id` more than once");
       // A run about to rewrite the table keeps the repeat, and the warning:
       // only a passed check is forgotten.
-      materialization.binding.forgetKeyUniqueness(["a"]);
+      materialization.adopt(
+         versionBoundAs(withoutPassedKeys(bound, new Set(["a"]))),
+      );
       expect(
          materialization.repeatedJoinOneKeyWarnings().map((w) => w.subject),
       ).toEqual(["crew"]);
    });
 
-   it("warns, under the same code, of a join_one the grain reads whose key the build found repeated", async () => {
-      const materialization = new PackageMaterialization({
-         models: () => new Map(),
-         packageName: () => "pkg",
-         packagePath: () => "/nowhere",
-      } as unknown as PackageMaterializationOwner);
+   it("warns, under the same code, of a join_one the grain reads whose key the build found repeated", () => {
       const rollup = (id: string) => ({
          name: `subs__rollup_${id}`,
          sourceEntityId: id,
@@ -794,9 +794,6 @@ describe("a key check, bound for serving", () => {
             measures: ["mrr"],
          },
       });
-      materialization.plan.buildPlan = {
-         sources: { "r1@m": rollup("a"), "r2@m": rollup("b") },
-      } as never;
       const grainJoin = (unique: boolean) => ({
          ...contractFor(),
          keys: {
@@ -806,13 +803,13 @@ describe("a key check, bound for serving", () => {
             },
          },
       });
-      await materialization.bindCompiled({
-         databaseAsGiven: true,
-         database: {
+      const { materialization } = boundFor(
+         {
             a: { tableName: "r_t", contract: grainJoin(false) },
             b: { tableName: "s_t", contract: grainJoin(true) },
          },
-      });
+         planOf({ "r1@m": rollup("a"), "r2@m": rollup("b") }),
+      );
       const warnings = materialization.repeatedJoinOneKeyWarnings();
       expect(warnings.map((w) => [w.subject, w.code, w.model])).toEqual([
          ["subs", "rollup-join-one-key-repeated", "m.malloy"],
@@ -825,30 +822,24 @@ describe("a key check, bound for serving", () => {
       );
    });
 
-   it("does not warn of a join_one key for a rollup whose build ran only query source key checks", async () => {
-      const materialization = declaring({
-         flights: { sourceID: "flights@m", primaryKey: "id" },
-      });
-      materialization.plan.buildPlan = {
-         sources: {
-            "r1@m": {
-               name: "segments__rollup",
-               sourceEntityId: "a",
-               modelPath: "m.malloy",
-               preaggregate: {
-                  baseSourceName: "segments",
-                  grainDimensions: ["flight_id"],
-                  measures: ["seg_miles"],
-               },
+   it("does not warn of a join_one key for a rollup whose build ran only query source key checks", () => {
+      const plan = planOf({
+         "r1@m": {
+            name: "segments__rollup",
+            sourceEntityId: "a",
+            modelPath: "m.malloy",
+            preaggregate: {
+               baseSourceName: "segments",
+               grainDimensions: ["flight_id"],
+               measures: ["seg_miles"],
             },
          },
-      } as never;
+      });
       // No own key check (no join_one reads the rollup through its key):
       // only what each query source's primary key check found.
       for (const unique of [true, false]) {
-         await materialization.bindCompiled({
-            databaseAsGiven: true,
-            database: {
+         const { materialization } = boundFor(
+            {
                a: {
                   tableName: "r_t",
                   contract: {
@@ -859,7 +850,9 @@ describe("a key check, bound for serving", () => {
                   },
                },
             },
-         });
+            plan,
+            { "flights@m": "id" },
+         );
          // Bound, and no warning.
          expect(
             materialization.verdicts.tableCatalog().bound.a?.keyUniqueness
@@ -1007,36 +1000,36 @@ describe("a bind's key checks, read only off the table's contract", () => {
       },
    ];
    for (const row of rows) {
-      it(row.name, async () => {
-         const materialization = declaring({
-            flights: { sourceID: "flights@m", primaryKey: "id" },
-            segs: { sourceID: "segs@m", primaryKey: "seg_id" },
-         });
+      it(row.name, () => {
          // `flights_pairs` stores `flights` with its join_many `segs` inlined.
-         materialization.plan.buildPlan = {
-            sources: {
-               "flights_pairs@m": {
-                  name: "flights_pairs",
-                  sourceEntityId: "p",
+         const { materialization } = boundFor(
+            { [row.table]: { tableName: "t", ...row.entry } },
+            {
+               ...planOf({
+                  "flights_pairs@m": {
+                     name: "flights_pairs",
+                     sourceEntityId: "p",
+                  },
+                  "flights_rollup@m": {
+                     name: "flights_rollup",
+                     sourceEntityId: "a",
+                  },
+               }),
+               materializePlans: {
+                  "flights_pairs@m": {
+                     persist: {},
+                     pair: {
+                        join: "segs",
+                        parentKey: "id",
+                        childKey: "seg_id",
+                        childSourceID: "segs@m",
+                        parentRowColumn: "__parent_row",
+                     },
+                  } as unknown as MaterializePlan,
                },
             },
-         } as never;
-         materialization.plan.materializePlans = {
-            "flights_pairs@m": {
-               persist: {},
-               pair: {
-                  join: "segs",
-                  parentKey: "id",
-                  childKey: "seg_id",
-                  childSourceID: "segs@m",
-                  parentRowColumn: "__parent_row",
-               },
-            } as unknown as MaterializePlan,
-         };
-         await materialization.bindCompiled({
-            databaseAsGiven: true,
-            database: { [row.table]: { tableName: "t", ...row.entry } },
-         });
+            { "flights@m": "id", "segs@m": "seg_id" },
+         );
          expect(
             materialization.verdicts.tableCatalog().bound[row.table]
                ?.keyUniqueness,

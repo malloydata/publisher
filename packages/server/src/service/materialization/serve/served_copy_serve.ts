@@ -23,7 +23,7 @@ import {
 import { activeName, fieldNameOf, fieldNames } from "../../model/ir/fields";
 import type { AuthorReroot } from "./served_copy_columns";
 import { isDuckLakeCatalogUnavailable } from "../../duckdb/ducklake_catalog_unavailable";
-import { CompiledCopyLanes } from "./served_copy_lanes";
+import { CompiledCopyLanes, type CompileCopy } from "./served_copy_lanes";
 import { requireUnique, verdictOf } from "../domain/key_check";
 import {
    modelDefOf,
@@ -75,6 +75,10 @@ import { packageFiles } from "../text/package_files";
 import { cutZonesOf, oneZone } from "./cut_zones";
 import { fieldPathsIn } from "../reads/gate_paths";
 import { detachedNode, SourceMap } from "../text/source_map";
+import {
+   type ServedCopyProblemReason,
+   servesInPart,
+} from "../domain/source_decline";
 import type { MaterializePlan } from "../domain/table_plans";
 import { rollingWindowsOf } from "../domain/read_time_terms";
 import { bigIntegerReadOf, liveKeepsBigIntegers } from "../stored_column_types";
@@ -83,20 +87,18 @@ import {
    readPreparedQuery,
    resolveStructRefSource,
 } from "../../model/ir/prepared_query";
-import { joinedDefinitionOf } from "../../model/ir/source_graph";
+import { joinedDefinitionOf, parametersOf } from "../../model/ir/source_graph";
 import { buildVirtualMap, optsOutOfPersist } from "./bindings";
 import {
    type Binding,
+   type WrittenSaves,
    checkedKeyIs,
    type Pinned,
    pinNothing,
    readAt,
    type Snapshot,
 } from "../domain/binding";
-import {
-   authorModelLiftContext,
-   type DerivedSourceDef,
-} from "../text/author_model";
+import { authorFileText, type DerivedSourceDef } from "../text/author_model";
 import { storedMalloyTypeFor } from "../stored_column_types";
 import {
    type JoinedTruncations,
@@ -110,10 +112,12 @@ import {
    storedMalloyType,
    TIMEFRAMES,
 } from "./served_copy";
+import { savedCopyOf, servedCopyOf, type SavedServedCopy } from "./saved_copy";
+import { type CopyReport, reportOf, rerootedIn } from "./copy_report";
 import { failingReroots, rerootKey } from "./served_copy_containment";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
-import { offsetOf } from "../text/malloy_lexer";
+import { textOffset } from "../../core/text_span";
 import {
    confirmedAncestors,
    declaredStageBase,
@@ -125,7 +129,19 @@ import {
    type IrField,
 } from "../../governance/classification";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
-import { compiledTextReader } from "../../../utils";
+import { EMBEDS_ALIKE } from "../../inputs/embedded_texts";
+import {
+   chooseForQuery,
+   storedTablesReached,
+   type WholeQueryChoice,
+} from "./whole_query";
+import { compiledTextReader, errMessage } from "../../../utils";
+import {
+   COMPILED_TEXTS,
+   type ModelFacts,
+   versionFact,
+} from "../../model/version_facts";
+import { type QueryReads, sourcesBuiltOn } from "../text/refined_sources";
 import type {
    AnswerAttempt,
    Compiled,
@@ -141,6 +157,7 @@ import {
    checkRecordJoins,
    checkSourceZone,
    checkZonedColumns,
+   hasEmbedsAlike,
    inlineBaseZoneOf,
    leftAsWritten,
    optOutDeclineOf,
@@ -152,6 +169,7 @@ import {
    readsRerootedTables,
    readZonesOf,
    stageReadsOf,
+   checkArguments,
    tablesReached,
    recordJoinsRead,
    ZONED_TRUNCATION_REASON,
@@ -200,6 +218,7 @@ import {
    pairsReadPerTable,
 } from "./served_copy_pairs";
 import { sha256Stream } from "../../address/digest";
+import { COMPILE_ROOT } from "../../core/compile_root";
 
 export type { ServedCopyProblem } from "./served_copy_types";
 
@@ -249,9 +268,9 @@ function missingNamesRead(
    }[]) {
       if (p.code === undefined || !MISSING_FIELD_CODES.has(p.code)) continue;
       const start = p.at?.range?.start;
-      const offset = start ? offsetOf(queryString, start) : -1;
+      const offset = start && textOffset(queryString, start);
       const path =
-         offset < 0
+         offset === undefined
             ? undefined
             : /^[`A-Za-z0-9_.]+/.exec(queryString.slice(offset))?.[0];
       if (!path) {
@@ -278,10 +297,17 @@ const MISSING_FIELD_CODES: ReadonlySet<string> = new Set([
 /** The code on a package warning for a served copy that did not compile or re-root. */
 export const SERVED_COPY_WARNING_CODE = "served-copy-not-served";
 
+/** The author's files as the version read them, by URL ({@link authorFileText}). */
+const AUTHOR_TEXTS = versionFact<Map<string, string | null>>(
+   "author's file texts",
+);
+
 /** What the served copy reads from the model that owns it. */
 interface ServedCopyHost {
    modelPath(): string;
    modelDef(): unknown;
+   /** What the version knows of the model; undefined with no compile. */
+   facts(): ModelFacts | undefined;
    /**
     * The package's own compile of the model file at `url` (a `file://` URL),
     * when the package holds one: a file this model imports compiles whole in
@@ -403,8 +429,9 @@ function rerootFailureKey(
 
 /**
  * Each re-rooted file of a package, keyed by its overlay key under every
- * spelling of the package's directory a compile may read it by (as
- * configured, and its realpath, which the package's reader also accepts),
+ * spelling of the package's directory a compile may read it by (the compile
+ * folder, and for an absolute import the package's own as configured and its
+ * realpath, which the package's reader also accepts),
  * so an import through either reads the re-rooted text.
  */
 export function rerootedOverlay(
@@ -424,6 +451,8 @@ export function rerootedOverlay(
 export class ServedCopyServe {
    private packagePath?: string;
    private packageConfig?: ModelConnectionInput;
+   /** The log says it once for the file of a version. */
+   private saidEmbedsAlike = false;
    private materializePlans: Readonly<Record<string, MaterializePlan>> = {};
    /** A declaration's definition from the package model that holds it. */
    private declarationOf?: (sourceID: string) => unknown;
@@ -498,7 +527,7 @@ export class ServedCopyServe {
     * reads that one).
     */
    isCurrent(pinned: Pinned = this.current()): boolean {
-      return this.lanes.keepsFor(0, this.freshBindings(pinned));
+      return this.lanes.keepsFor(0, this.copyBindings(pinned));
    }
 
    /**
@@ -511,7 +540,7 @@ export class ServedCopyServe {
     */
    isStale(pinned?: Pinned): boolean {
       if (!this.lanes.mayBeStale(0)) return false;
-      return this.lanes.stale(0, this.freshBindings(pinned ?? this.current()));
+      return this.lanes.stale(0, this.copyBindings(pinned ?? this.current()));
    }
 
    /**
@@ -565,22 +594,14 @@ export class ServedCopyServe {
    servedThroughBaseSourceIDs(atMs?: number): ReadonlySet<string> {
       const compiled = this.lanes.judged(0);
       if (!compiled?.throughBase) return new Set();
-      const rerooted = this.rerootedAt(compiled, atMs);
-      const ids = new Set(rerooted.flatMap((b) => b.sourceIDs ?? []));
-      const names = new Set(rerooted.map((b) => b.sourceName));
       const declined = (id: string) =>
          !!compiled.optOutIDs?.has(id) || !!compiled.unsafeIDs?.has(id);
-      return new Set(
-         compiled.throughBase
-            .filter(
-               (e) =>
-                  (e.chain.some((id) => ids.has(id)) ||
-                     (e.baseName !== undefined && names.has(e.baseName))) &&
-                  !declined(e.sourceID) &&
-                  !e.chain.some(declined),
-            )
-            .map((e) => e.sourceID),
-      );
+      return rerootedIn(
+         this.rerootedAt(compiled, atMs),
+         compiled.throughBase.filter(
+            (e) => ![e.sourceID, ...e.chain].some(declined),
+         ),
+      ).throughBase;
    }
 
    /**
@@ -588,8 +609,7 @@ export class ServedCopyServe {
     * re-rooted base, whose row-level gate it cannot graft
     * ({@link gateCannotGraft}): their queries are declined and answered live.
     */
-   gateDeclinedSourceIDs(): ReadonlySet<string> {
-      const compiled = this.lanes.judged(0);
+   gateDeclinedSourceIDs(compiled = this.lanes.judged(0)): ReadonlySet<string> {
       const out = new Set<string>();
       if (!compiled || !this.mayHaveRowLevelGates(compiled)) return out;
       const map = SourceMap.of(this.host.modelDef());
@@ -615,8 +635,7 @@ export class ServedCopyServe {
     * no binding for (a refinement refused at plan). False before the first
     * compile.
     */
-   gateDeclinesSource(name: string): boolean {
-      const compiled = this.lanes.judged(0);
+   gateDeclinesSource(name: string, compiled = this.lanes.judged(0)): boolean {
       if (!compiled || !this.mayHaveRowLevelGates(compiled)) return false;
       return this.gateCannotGraft(compiled, name);
    }
@@ -627,8 +646,9 @@ export class ServedCopyServe {
     * whose served copy exposes a field the compile of record does not
     * classify or carry. Empty before the first compile.
     */
-   chainDeclinedSourceIDs(): ReadonlySet<string> {
-      const compiled = this.lanes.judged(0);
+   chainDeclinedSourceIDs(
+      compiled = this.lanes.judged(0),
+   ): ReadonlySet<string> {
       return new Set([
          ...(compiled?.optOutIDs ?? []),
          ...(compiled?.unsafeIDs ?? []),
@@ -881,7 +901,8 @@ export class ServedCopyServe {
     *
     * The checks run in a fixed order, and the first that declines names the
     * decline code: a gate the copy cannot graft, an opted-out source, a query
-    * that reads no re-rooted table, the source's zone, the result's shape, a
+    * that reads no re-rooted table, a stored source read with other arguments
+    * than its defaults, the source's zone, the result's shape, a
     * pair table's block, an aggregate over a record join, a pair table, the
     * query's time zone, a zoned column.
     */
@@ -896,6 +917,8 @@ export class ServedCopyServe {
       await this.checkSourceDeclines(attempt, "chain");
       const { compiledSql, tablesRead } = await readsRerootedTables(attempt);
       const reached = await tablesReached(attempt, tablesRead);
+      this.checkFresh([...tablesRead, ...reached], pinned);
+      await checkArguments(attempt, reached);
       await checkGateColumnsKept(attempt, reached);
       await this.checkSourceDeclines(attempt, "zone");
       await this.checkResultShape(attempt, tablesRead);
@@ -1214,6 +1237,102 @@ export class ServedCopyServe {
       return pinned.fresh.filter((b) => this.usable(b));
    }
 
+   /** The bindings the copy is compiled over for the pin. */
+   private copyBindings(pinned: Pinned): Binding[] {
+      return pinned.snapshot.models
+         ? pinned.snapshot.bindings.filter((b) => this.usable(b))
+         : this.freshBindings(pinned);
+   }
+
+   /** A saved copy reads every table bound: declines a query that reads one which the pin leaves out. */
+   private checkFresh(read: readonly Binding[], pinned: Pinned): void {
+      if (!pinned.snapshot.models) return;
+      const fresh = new Set(pinned.fresh.map((b) => b.virtualHandle));
+      const stale = read.filter((b) => !fresh.has(b.virtualHandle));
+      if (stale.length === 0) return;
+      // Not remembered on the copy: another pin may read them.
+      throw new LegDecline("served_copy_stale", undefined, {
+         message: "the query reads a table that is past its bound, or lost",
+         tableIds: stale.map((b) => b.virtualHandle),
+      });
+   }
+
+   /** What answers the whole of a query that reads these, at the pin. */
+   async choiceFor(
+      pinned: Pinned,
+      {
+         sourceIDs,
+      }: {
+         sourceIDs: ReadonlySet<string>;
+      },
+   ): Promise<WholeQueryChoice> {
+      const form = await this.formAt(pinned);
+      const reached = storedTablesReached(pinned, sourceIDs, form.leftOut);
+      return chooseForQuery(reached, form.exists, form.unread);
+   }
+
+   /**
+    * The form that queries at the pin read: whether there is one, and the tables it
+    * was made without, by address, each with why.
+    */
+   private async formAt(pinned: Pinned): Promise<{
+      exists: boolean;
+      /** Reading it failed. */
+      unread: boolean;
+      leftOut: ReadonlyMap<string, ServedCopyProblemReason>;
+   }> {
+      const form = await this.ensureCompiled(pinned);
+      const leftOut = new Map<string, ServedCopyProblemReason>();
+      const read = new Set(form.rerooted.map((b) => b.virtualHandle));
+      // One that could not be read says nothing of its sources: the next query tries again.
+      const problems = form.escaped ? [] : form.problems;
+      for (const { sourceID, sourceName, reason } of problems) {
+         if (servesInPart(reason)) continue;
+         for (const b of this.copyBindings(pinned)) {
+            const ids = (b.sourceIDs ?? []).map(
+               (id) => this.materializePlans[id]?.sourceID ?? id,
+            );
+            const isIts = sourceID
+               ? ids.includes(sourceID)
+               : !sourceName || sourceName === b.sourceName;
+            if (!isIts || read.has(b.virtualHandle)) continue;
+            // The first says why; what follows from it comes after.
+            if (!leftOut.has(b.virtualHandle)) {
+               leftOut.set(b.virtualHandle, reason);
+            }
+         }
+      }
+      return { exists: read.size > 0, unread: form.escaped === true, leftOut };
+   }
+
+   /**
+    * The copy for `lane` over `bindings`, to be saved: each one's `tablePath` is
+    * its handle.
+    */
+   async compileOne(
+      bindings: Binding[],
+      lane: number,
+   ): Promise<{ save: SavedServedCopy; report: CopyReport }> {
+      const compiled = await this.compileOver("", 0, bindings, lane, 0);
+      const report = reportOf(
+         {
+            modelPath: this.host.modelPath(),
+            modelDef: this.host.modelDef(),
+            rerooted: new Set(
+               compiled.rerooted.flatMap((b) => b.sourceIDs ?? []),
+            ),
+            throughBase: new Set(),
+            gateDeclined: this.gateDeclinedSourceIDs(compiled),
+            gateDeclinesSource: (name) =>
+               this.gateDeclinesSource(name, compiled),
+            chainDeclined: this.chainDeclinedSourceIDs(compiled),
+            problems: compiled.problems,
+         },
+         { compiled, bindings, plans: this.materializePlans },
+      );
+      return { save: savedCopyOf(compiled), report };
+   }
+
    /**
     * The compiled copy for `lane` ({@link CompiledCopyLanes.ensure}): every
     * pair table that stores several inlined paths is read for its block of
@@ -1221,11 +1340,51 @@ export class ServedCopyServe {
     * lane 0.
     */
    private ensureCompiled(pinned: Pinned, lane = 0): Promise<Compiled> {
+      const { models } = pinned.snapshot;
       return this.lanes.ensure(
-         this.freshBindings(pinned),
+         this.copyBindings(pinned),
          lane,
          pinned.asOf.getTime(),
+         models && this.savedIn(models),
       );
+   }
+
+   /** Reads a copy from `models` in place of compiling it. */
+   private savedIn(models: WrittenSaves): CompileCopy<Compiled> {
+      return async (key, generation, over, lane) => {
+         const lanes = { key, generation };
+         try {
+            const save = await models.form(this.host.modelPath(), lane);
+            // The file reads no table.
+            if (!save)
+               return { ...lanes, over, lane, rerooted: [], problems: [] };
+            const copy = servedCopyOf(save.value as SavedServedCopy, over, {
+               ...lanes,
+               authorModelDef: this.host.modelDef(),
+               over: {
+                  packagePath: this.packagePath!,
+                  config: servedCopyConfig(this.packageConfig!),
+               },
+            });
+            if (hasEmbedsAlike(copy) && !this.saidEmbedsAlike) {
+               this.saidEmbedsAlike = true;
+               this.logCopyFailed(EMBEDS_ALIKE);
+            }
+            return copy;
+         } catch (error) {
+            // The next query reads again what could not be read.
+            return {
+               ...lanes,
+               over,
+               lane,
+               rerooted: [],
+               escaped: true,
+               problems: [
+                  { reason: "compile_failed", detail: errMessage(error) },
+               ],
+            };
+         }
+      };
    }
 
    /**
@@ -1635,6 +1794,20 @@ export class ServedCopyServe {
          : { node: undefined };
    }
 
+   /**
+    * Every source of the package that what a query reads is built on
+    * ({@link sourcesBuiltOn}), whether or not a copy is compiled.
+    */
+   sourcesBuiltOn(reads: QueryReads, authorModel: unknown): Set<string> {
+      return sourcesBuiltOn(reads, {
+         map: SourceMap.of(authorModel),
+         fileText: authorFileText(
+            compiledTextReader(authorModel, this.packagePath),
+         ),
+         elsewhere: this.declarationOf,
+      });
+   }
+
    private declaredReachMemo = new WeakMap<SourceMap, Map<string, string[]>>();
    private ancestorReachMemo = new WeakMap<SourceMap, Map<string, string[]>>();
 
@@ -1653,6 +1826,22 @@ export class ServedCopyServe {
    }
 
    /**
+    * The author's files as they were read, by URL. The version keeps the texts,
+    * so each file is read once, and never the reader, which holds the model.
+    */
+   private authorFileText(): (url: string) => string | undefined {
+      const facts = this.host.facts();
+      return authorFileText(
+         compiledTextReader(
+            this.host.modelDef(),
+            this.packagePath,
+            facts?.get(COMPILED_TEXTS),
+         ),
+         facts?.getOrMake(AUTHOR_TEXTS, () => new Map()),
+      );
+   }
+
+   /**
     * The ancestors of every source this model names, across files, held or
     * not: each with the named sources built on it.
     */
@@ -1660,10 +1849,7 @@ export class ServedCopyServe {
       const memo = this.ancestorReachMemo.get(map);
       if (memo) return memo;
       const reach = new Map<string, string[]>();
-      const lift = authorModelLiftContext(
-         map.model(),
-         compiledTextReader(map.model(), this.packagePath),
-      );
+      const fileText = this.authorFileText();
       for (const node of map.nodes()) {
          if (node.name === undefined) continue;
          const url = (node.def as { location?: { url?: unknown } }).location
@@ -1679,7 +1865,7 @@ export class ServedCopyServe {
                map,
                sourceID,
                at,
-               (u) => lift.fileText(u),
+               fileText,
                this.declarationOf,
             );
          const chain = chainOf(node.sourceID, url);
@@ -1722,7 +1908,7 @@ export class ServedCopyServe {
                   map,
                   ownerNode?.def,
                   owner.url,
-                  (u) => lift.fileText(u),
+                  fileText,
                   this.declarationOf,
                );
             const declaredURL =
@@ -1891,7 +2077,7 @@ export class ServedCopyServe {
    private rerootCandidates(
       bindings: readonly Binding[],
       map: SourceMap,
-      lift: ReturnType<typeof authorModelLiftContext>,
+      fileText: (url: string) => string | undefined,
       problems: ServedCopyProblem[],
       lane: number,
       /** {@link rerootFor}'s `restatesStageZoned`: true for a query's compile. */
@@ -1949,7 +2135,7 @@ export class ServedCopyServe {
       const readsRerootedBase = (c: (typeof candidates)[number]) => {
          const node = map.node(c.reroot.sourceID);
          const chain = node ? map.chainOf(node.def) : [];
-         const text = lift.fileText(c.reroot.url);
+         const text = fileText(c.reroot.url);
          const base =
             text === undefined
                ? undefined
@@ -1975,9 +2161,7 @@ export class ServedCopyServe {
          (typeof candidates)[number] | undefined
       >();
       candidates = candidates.flatMap((c) => {
-         const kept = this.keptBlocksFor(c.reroot, map, (u) =>
-            lift.fileText(u),
-         );
+         const kept = this.keptBlocksFor(c.reroot, map, (u) => fileText(u));
          const reads = readsRerootedBase(c);
          if (kept === undefined) return reads ? [] : [c];
          const extension = {
@@ -2059,10 +2243,7 @@ export class ServedCopyServe {
       }
       const modelDef = this.host.modelDef();
       const map = SourceMap.of(modelDef);
-      const lift = authorModelLiftContext(
-         modelDef,
-         compiledTextReader(modelDef, this.packagePath),
-      );
+      const authorText = this.authorFileText();
       // Each file whose extract targets the package's compile re-roots, as
       // that compile reads it: the copy starts from it, so a target is
       // answered from its stored copy here too, never live.
@@ -2071,11 +2252,11 @@ export class ServedCopyServe {
          this.packageConfig,
       );
       const fileText = (u: string) =>
-         extractRerooted.get(overlayKey(u)) ?? lift.fileText(u);
+         extractRerooted.get(overlayKey(u)) ?? authorText(u);
       const prepared = this.rerootCandidates(
          bindings,
          map,
-         lift,
+         authorText,
          problems,
          lane,
          true,
@@ -2199,7 +2380,11 @@ export class ServedCopyServe {
       const texts = await extractRerooterOf(packageConfig)?.rerootedTexts?.();
       if (!texts || texts.size === 0) return new Map();
       return rerootedOverlay(
-         [packagePath, await realpath(packagePath).catch(() => packagePath)],
+         [
+            COMPILE_ROOT,
+            packagePath,
+            await realpath(packagePath).catch(() => packagePath),
+         ],
          texts,
       );
    }
@@ -2425,7 +2610,9 @@ export class ServedCopyServe {
                ? { packageName: this.host.packageName }
                : {}),
             ...(versionId ? { versionId } : {}),
-            code: errorCodeOf(error),
+            ...(error === EMBEDS_ALIKE
+               ? { reason: EMBEDS_ALIKE }
+               : { code: errorCodeOf(error) }),
          },
       );
    }
@@ -2550,6 +2737,19 @@ export class ServedCopyServe {
                c.reroot.sourceID,
                chainZoneOf(SourceMap.of(modelDef), c.reroot.authorDef),
             ]),
+         ),
+         parameterized: new Map(
+            candidates
+               .filter(
+                  (c) => Object.keys(parametersOf(c.reroot.authorDef)).length,
+               )
+               .map((c) => [
+                  c.binding.tablePath,
+                  {
+                     sourceID: c.reroot.sourceID,
+                     authorDef: c.reroot.authorDef,
+                  },
+               ]),
          ),
          // An inlined join's columns are the joined source's fields as the
          // build computed them, in its time zone, and a pair table's child

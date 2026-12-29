@@ -13,7 +13,7 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { spyOn } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { components } from "../api";
@@ -22,15 +22,35 @@ import * as lockdown from "../service/duckdb/duckdb_lockdown";
 
 type ApiConnection = components["schemas"]["Connection"];
 
-export interface FileLake {
-   /** The destination's name, and the alias every session attaches it as. */
-   name: string;
+/** A lake whose destination can be pointed at another catalog. */
+export interface MovableLake {
+   /** The destination, on the catalog served now. */
    destination: ApiConnection;
    environmentPath: string;
-   /** Run statements on a session of its own, the catalog attached as `name`. */
+   /** Run statements on a session of its own, the catalog attached as `lake`. */
    query(...statements: string[]): Promise<Record<string, unknown>[]>;
+   /**
+    * Copy the catalog as it is now, beside it: the same files path, as a
+    * server set up from a copy of another's catalog has. Call it with no
+    * session open.
+    */
+   copyCatalog(to: string): void | Promise<void>;
+   /**
+    * Attach catalog `catalog` from now on, as after the destination got the
+    * address of another server: a copy, or, never made, a new one.
+    */
+   serveCatalog(catalog: string): void | Promise<void>;
+   restore(): void | Promise<void>;
+}
+
+export interface FileLake extends MovableLake {
+   /** The destination's name, and the alias every session attaches it as. */
+   name: string;
    restore(): void;
 }
+
+/** The catalog a lake starts on ({@link MovableLake.serveCatalog}). */
+export const FIRST_CATALOG = "catalog";
 
 export async function fileLake(
    name = "lake",
@@ -43,7 +63,8 @@ export async function fileLake(
    const dir = mkdtempSync(join(tmpdir(), "extract-lake-"));
    const data = join(dir, "data");
    mkdirSync(data, { recursive: true });
-   const catalogFile = join(dir, "catalog.ducklake");
+   const fileOf = (catalog: string) => join(dir, `${catalog}.ducklake`);
+   let served = FIRST_CATALOG;
    const metadataSchema = metadata.attached
       ? `, METADATA_SCHEMA '${metadata.attached}'`
       : "";
@@ -51,7 +72,7 @@ export async function fileLake(
       await session.runSQL("INSTALL ducklake");
       await session.runSQL("LOAD ducklake");
       await session.runSQL(
-         `ATTACH 'ducklake:${catalogFile}' AS "${alias}" (DATA_PATH '${data}/'${metadataSchema})`,
+         `ATTACH 'ducklake:${fileOf(served)}' AS "${alias}" (DATA_PATH '${data}/'${metadataSchema})`,
       );
       lockdown.allowForLockdown(session, data);
    };
@@ -99,6 +120,16 @@ export async function fileLake(
       destination,
       environmentPath: dir,
       query,
+      copyCatalog: (to) => {
+         // The log too: a session that closed may not have folded it in.
+         for (const part of ["", ".wal"]) {
+            const from = `${fileOf(served)}${part}`;
+            if (existsSync(from)) cpSync(from, `${fileOf(to)}${part}`);
+         }
+      },
+      serveCatalog: (catalog) => {
+         served = catalog;
+      },
       restore: () => {
          for (const spy of spies) spy.mockRestore();
          rmSync(dir, { recursive: true, force: true });

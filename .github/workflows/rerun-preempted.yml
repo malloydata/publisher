@@ -110,9 +110,9 @@ jobs:
               lost="$lost $name"
             elif [ "$name" = "Cross Platform Tests / Platform: (ubuntu-latest)" ] \
               || [ "$name" = "Playwright (packages/app)" ] \
-              || [ "$name" = "Gate (macOS, Windows) / Platform: (macOS, Windows)" ]; then
+              || [ "$name" = "Gate (Windows) / Platform: (Windows)" ]; then
               # A gate over sharded jobs (cross-platform-tests.yml's Linux gate, app-playwright.yml's
-              # roll-up, the release gates' macOS and Windows roll-up), which fails when a shard does:
+              # roll-up, the release gates' Windows roll-up), which fails when a shard does:
               # the shards decide. By job name, so a rename there must change here.
               :
             else

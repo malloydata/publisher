@@ -9,12 +9,9 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import { boundOverPlan } from "../../test_helpers/bound_over_plan";
 import { ExtractBinder } from "../extracts/extract_binding";
-import {
-   makeBuildPlan,
-   makePlanOutcome,
-   okWorkerPlan,
-} from "../../test_helpers/materialization_test_fixtures";
+import { makePlanOutcome } from "../../test_helpers/materialization_test_fixtures";
 import {
    pinnedExtractEntries,
    withPinnedExtracts,
@@ -39,39 +36,6 @@ const generation = (n: number): Record<string, ManifestEntry> => ({
 });
 
 /**
- * A loaded model as a commit drives it, every call a no-op but the served
- * copy's compile, which runs `prepare` (default: nothing).
- */
-function fakeModel(hooks: {
-   prepare?: () => Promise<void>;
-   stale?: () => boolean;
-}): unknown {
-   return new Proxy(
-      {},
-      {
-         get: (_, name) => {
-            if (name === "then") return undefined;
-            if (
-               name === "prepareServedCopyOver" ||
-               name === "prepareServedCopy"
-            )
-               return () => hooks.prepare?.() ?? Promise.resolve();
-            if (name === "servedCopyStale")
-               return () => hooks.stale?.() ?? false;
-            return () => undefined;
-         },
-      },
-   );
-}
-
-/** A promise and its resolver. */
-function deferred(): { promise: Promise<void>; resolve: () => void } {
-   let resolve!: () => void;
-   const promise = new Promise<void>((r) => (resolve = r));
-   return { promise, resolve };
-}
-
-/**
  * An extract binder reading `binding`'s bound entries, as the package wires
  * it, and the generations its statements read (its private read, which
  * every statement's lookup goes through).
@@ -89,33 +53,31 @@ function binderOver(binding: BindingLifecycle): () => (number | undefined)[] {
    return () => generationsOf(read.manifestEntries());
 }
 
-async function lifecycle(
-   models: Map<string, unknown> = new Map(),
-): Promise<BindingLifecycle> {
-   const held: { binding?: BindingLifecycle } = {};
+function lifecycle(): BindingLifecycle {
    const owner = {
       packageName: () => "pkg",
       versionId: () => undefined,
       metadata: () => ({}) as never,
       buildPlanPackage: {} as never,
    };
-   const plan = new PlanLifecycle(owner, () => held.binding?.publish());
-   await plan.load(okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })));
-   const binding = new BindingLifecycle({
+   return new BindingLifecycle({
       owner: {
          packageName: () => "pkg",
          versionId: () => undefined,
-         models: () => models as never,
+         models: () => new Map(),
          packagePath: () => "/pkg",
          malloyConfig: () => ({}) as never,
       },
-      plan,
+      plan: new PlanLifecycle(owner, () => {}),
       mode: () => "local",
       columns: { readDatabase: async () => new Map() },
    });
-   held.binding = binding;
-   return binding;
 }
+
+const bind = (
+   binding: BindingLifecycle,
+   extracts: Record<string, ManifestEntry>,
+) => binding.adopt(boundOverPlan(makePlanOutcome(), { extracts }));
 
 /** A query's pin over a snapshot holding `entries` as its extract generations. */
 const pinExtracts = (entries: readonly ManifestEntry[] | undefined) =>
@@ -128,12 +90,12 @@ const generationsOf = (entries: readonly ManifestEntry[] | undefined) =>
    (entries ?? []).map((e) => e.generation);
 
 describe("extract generations in the snapshot", () => {
-   it("holds the bound generations, and a bind does not move a pinned snapshot", async () => {
-      const binding = await lifecycle();
-      await binding.bindCompiled({ extracts: generation(1) });
+   it("holds the bound generations, and a bind does not move a pinned snapshot", () => {
+      const binding = lifecycle();
+      bind(binding, generation(1));
       const pinned = binding.servedSnapshot();
       expect(generationsOf(extractEntriesOf(pinned))).toEqual([1]);
-      await binding.bindCompiled({ extracts: generation(2) });
+      bind(binding, generation(2));
       expect(generationsOf(extractEntriesOf(pinned))).toEqual([1]);
       expect(generationsOf(extractEntriesOf(binding.servedSnapshot()))).toEqual(
          [2],
@@ -141,8 +103,8 @@ describe("extract generations in the snapshot", () => {
       expect(generationsOf(binding.boundExtractEntries())).toEqual([2]);
    });
 
-   it("reads no generation from an entry whose host sent only extract.generation", async () => {
-      const binding = await lifecycle();
+   it("reads no generation from an entry whose host sent only extract.generation", () => {
+      const binding = lifecycle();
       const nestedOnly = Object.fromEntries(
          Object.entries(generation(1)).map(([k, { generation: n, ...e }]) => [
             k,
@@ -152,15 +114,15 @@ describe("extract generations in the snapshot", () => {
             } as ManifestEntry,
          ]),
       );
-      await binding.bindCompiled({ extracts: nestedOnly });
+      bind(binding, nestedOnly);
       expect(
          binding.boundExtractEntries().map((e) => entryGeneration(e)),
       ).toEqual([undefined]);
    });
 
-   it("is the same snapshot while nothing changes", async () => {
-      const binding = await lifecycle();
-      await binding.bindCompiled({ extracts: generation(1) });
+   it("is the same snapshot while nothing changes", () => {
+      const binding = lifecycle();
+      bind(binding, generation(1));
       expect(binding.snapshot()).toBe(binding.snapshot());
    });
 
@@ -182,116 +144,19 @@ describe("extract generations in the snapshot", () => {
    });
 
    it("reads one generation across a query's statements, while a bind lands between them", async () => {
-      const gate = deferred();
-      const compiling = deferred();
-      let held = false;
-      const models = new Map<string, unknown>([
-         [
-            "m.malloy",
-            fakeModel({
-               prepare: async () => {
-                  if (!held) return;
-                  held = false;
-                  compiling.resolve();
-                  await gate.promise;
-               },
-            }),
-         ],
-      ]);
-      const binding = await lifecycle(models);
+      const binding = lifecycle();
       const statement = binderOver(binding);
-      await binding.bindCompiled({ extracts: generation(1) });
-      held = true;
-      // A bind that commits (its served copies compile): a query pinned
-      // meanwhile reads the generation it binds.
-      const committed = binding.bindCompiled({
-         extracts: generation(2),
-         models: "installed",
-      });
-      await compiling.promise;
+      bind(binding, generation(2));
       const reads = await withPinnedExtracts(
          pin(binding.servedSnapshot(), new Date()),
          async () => {
             const first = statement();
-            gate.resolve();
-            await committed;
-            await binding.bindCompiled({ extracts: generation(3) });
+            await Promise.resolve();
+            bind(binding, generation(3));
             return [first, statement()];
          },
       );
       expect(reads).toEqual([[2], [2]]);
       expect(statement()).toEqual([3]);
-   });
-
-   it("starts a rebind a query reports outside that query's pin", async () => {
-      let armed = false;
-      const read: { statement?: () => (number | undefined)[] } = {};
-      const done = deferred();
-      let seen: (number | undefined)[] | undefined;
-      const models = new Map<string, unknown>([
-         [
-            "m.malloy",
-            fakeModel({
-               stale: () => armed,
-               prepare: async () => {
-                  if (!armed) return;
-                  armed = false;
-                  seen = read.statement!();
-                  done.resolve();
-               },
-            }),
-         ],
-      ]);
-      const binding = await lifecycle(models);
-      read.statement = binderOver(binding);
-      await binding.bindCompiled({ extracts: generation(1) });
-      await withPinnedExtracts(
-         pin(binding.servedSnapshot(), new Date()),
-         async () => {
-            // A bind lands while the query runs: it still reads generation 1.
-            await binding.bindCompiled({ extracts: generation(2) });
-            expect(read.statement!()).toEqual([1]);
-            armed = true;
-            // A stored read failed: the drift handler fails it closed and
-            // rebinds, over the generations bound, not the query's.
-            binding.onIncompatible(["h"]);
-         },
-      );
-      await done.promise;
-      expect(seen).toEqual([2]);
-   });
-
-   it("compiles a publish a query starts over the generations bound, not its pin", async () => {
-      let armed = false;
-      const read: { statement?: () => (number | undefined)[] } = {};
-      const done = deferred();
-      let seen: (number | undefined)[] | undefined;
-      const models = new Map<string, unknown>([
-         [
-            "m.malloy",
-            fakeModel({
-               prepare: async () => {
-                  if (!armed) return;
-                  armed = false;
-                  seen = read.statement!();
-                  done.resolve();
-               },
-            }),
-         ],
-      ]);
-      const binding = await lifecycle(models);
-      read.statement = binderOver(binding);
-      await binding.bindCompiled({ extracts: generation(1) });
-      await withPinnedExtracts(
-         pin(binding.servedSnapshot(), new Date()),
-         async () => {
-            await binding.bindCompiled({ extracts: generation(2) });
-            expect(read.statement!()).toEqual([1]);
-            armed = true;
-            binding.publish("installed");
-         },
-      );
-      await done.promise;
-      expect(seen).toEqual([2]);
    });
 });

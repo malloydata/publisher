@@ -16,12 +16,13 @@ Each entry is its own file under [`process-decisions/`](process-decisions/), so 
 that each add one never touch the same file and never conflict. (One shared table made every merge
 conflict with every other open PR that added a row; GitHub's merge ignores `merge=union`.)
 
-| Log                                                        | One file per                                               | Name                  | Fields                                         |
-| ---------------------------------------------------------- | ---------------------------------------------------------- | --------------------- | ---------------------------------------------- |
-| [Decision log](process-decisions/decisions/)               | decision, one bullet of text                               | `<date>-<slug>.md`    | `date`; the text, starting with the date       |
-| [Accepted](process-decisions/accepted/)                    | larger accepted change, with its reasons                   | `<date>-<slug>.md`    | `date`, `decision`, `why`, `reopen`            |
-| [Declined](process-decisions/declined/)                    | declined proposal                                          | `<date>-<slug>.md`    | `date`, `proposal`, `why`, `reopen`            |
-| [Exceptions log](process-decisions/exceptions/)            | exception, logged before it is used                        | `<pr>.md`             | `date`, `pr`, `exception`, `why`, `evidence`   |
+| Log                                                                    | One file per                                                       | Name               | Fields                                                 |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------ | ------------------------------------------------------ |
+| [Decision log](process-decisions/decisions/)                           | decision, one bullet of text                                       | `<date>-<slug>.md` | `date`; the text, starting with the date               |
+| [Accepted](process-decisions/accepted/)                                | larger accepted change, with its reasons                           | `<date>-<slug>.md` | `date`, `decision`, `why`, `reopen`                    |
+| [Declined](process-decisions/declined/)                                | declined proposal                                                  | `<date>-<slug>.md` | `date`, `proposal`, `why`, `reopen`                    |
+| [Exceptions log](process-decisions/exceptions/)                        | exception, logged before it is used                                | `<pr>.md`          | `date`, `pr`, `exception`, `why`, `evidence`           |
+| [Releases from an older line](process-decisions/older-lines/README.md) | one release of one commit from an older line, allowed by its entry | `<version>.md`     | `date`, `line`, `version`, `commit`, `why`, `evidence` |
 
 No table of entries is generated or committed; the files are the record. To print every log as
 one page, newest date first and, within one date, by file name (the slug, not the order the entries

@@ -4,7 +4,7 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 import { compileFcjFixture } from "../../test_helpers/fcj_fixture";
 import type { Catalog } from "../model/catalog";
-import { buildCatalog, catalogInputOf } from "../model/catalog";
+import { buildCatalog, withCatalogInput } from "../model/catalog";
 
 /**
  * Sources marked `#(agent-hidden)`, on the source or on its file, among
@@ -78,7 +78,7 @@ const node = (kind: string, source: string, name: string) =>
 
 beforeAll(async () => {
    const { pkgIndex } = await compileFcjFixture(FILES, {});
-   catalog = buildCatalog(await catalogInputOf(pkgIndex));
+   catalog = await withCatalogInput(pkgIndex, buildCatalog);
 });
 
 describe("#(agent-hidden) and ##(agent-hidden)", () => {
@@ -130,7 +130,7 @@ source: mains is base extend { where: table_schema = 'main' }
          },
          {},
       );
-      c = buildCatalog(await catalogInputOf(pkgIndex));
+      c = await withCatalogInput(pkgIndex, buildCatalog);
    });
    it("are all served", () => {
       expect([...c.sources.values()].map((s) => s.name)).toEqual([

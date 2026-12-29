@@ -77,6 +77,8 @@ interface QueryEnvelope {
     * Present whenever the server produced a path report for the query.
     */
    servedFrom?: QueryProvenance["servedFrom"];
+   /** REST's `inputsCheckedAt`: present only when a check behind the rows is overdue. */
+   inputsCheckedAt?: string;
    /** What answered and why, compacted from REST's path report. */
    path?: McpQueryPath;
    warning?: string;
@@ -181,6 +183,9 @@ export async function buildQueryEnvelope(
       ...(queryCorrelationId !== null && { _query_id: queryCorrelationId }),
       // Before the budget is applied, so their bytes count against it.
       ...(provenance && { servedFrom: provenance.servedFrom }),
+      ...(provenance?.inputsCheckedAt && {
+         inputsCheckedAt: provenance.inputsCheckedAt,
+      }),
       ...(provenance?.path && { path: provenance.path }),
       ...(renderLogErrors.length > 0 && { renderLogErrors }),
    };

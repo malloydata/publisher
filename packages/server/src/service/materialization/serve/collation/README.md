@@ -63,7 +63,7 @@ These reads are part of a version's binding, redone at every bind
 ([server-domain.md §1.5](../../../../../../../docs/design/server-domain.md#15-the-versionslots-runtime-state-and-the-binding)).
 
 No state here. BigQuery's reads are kept in a `BigQueryCatalog` the caller
-holds per model runtime and bind (`../admission_lookup.ts`,
+holds per model of a version and bind (`../admission_lookup.ts`,
 `../source_capability.ts`); it is read again at the next bind and nothing
 expires on a clock. No lock is taken; a DuckDB read goes through the
 instance's statement gate (`duckdb/duckdb_lockdown.ts`).

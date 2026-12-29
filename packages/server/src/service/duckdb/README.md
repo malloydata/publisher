@@ -18,8 +18,10 @@ patches defined here. It is not the catalog store's DuckDB driver, which is
 
 ## Interface
 
-**Public files:** `duckdb_instance_sharing.ts`, `duckdb_lockdown.ts`,
-`duckdb_regex_match.ts` and `duckdb_session_setup.ts`.
+**Public files:** `duckdb_file_names.ts`, `duckdb_instance_sharing.ts`,
+`duckdb_lockdown.ts`, `duckdb_old_sql_forms.ts`, `duckdb_schema_names.ts`,
+`duckdb_session_setup.ts`, `duckdb_star_pattern.ts`, `duckdb_type_names.ts` and
+`idle_instance.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 
@@ -30,9 +32,13 @@ Other files are imported from outside only on allowlisted edges.
   `connections/` and `connections/types/`, `admin/`, `extracts/`,
   `logs/`, `materialization/run/`, `materialization/serve/collation/` and
   `boot/`.
-- [`duckdb_regex_match.ts`](./duckdb_regex_match.ts): `duckDBRegexMatches`,
-  where SQL uses `~` or `!~` as the match operator. Used by `model/` for the
-  `duckdb-regex-partial-match` warning.
+- [`duckdb_old_sql_forms.ts`](./duckdb_old_sql_forms.ts): `duckDBOldForms`,
+  where SQL uses a form that DuckDB 2 reads as 1.5 did only under Publisher's
+  options. Used by `model/` for its warnings.
+- [`duckdb_star_pattern.ts`](./duckdb_star_pattern.ts): `fewerColumnsNote`
+  and `unnamedColumnNote`, what a load error adds for SQL that picks columns
+  by a pattern or leaves an expression unnamed. Used by `model/` and
+  `inputs/`.
 - [`duckdb_session_setup.ts`](./duckdb_session_setup.ts):
   `applySessionResourceLimits`, `applyExtensionSessionSettings`,
   `installAndLoadExtension`, `escapeSQL`, `runSQLRows`. Used by
@@ -43,6 +49,15 @@ Other files are imported from outside only on allowlisted edges.
   `retireDuckDBFile`, `canonicalDuckDBFile`. Used by `connections/`,
   `package/`, `environment/`, `server_root/`, `materialization/run/` and
   `boot/`.
+- [`duckdb_type_names.ts`](./duckdb_type_names.ts): `renamedTypes`,
+  `renamedColumnsOf`, the column types DuckDB 2.0 names otherwise than 1.x.
+  Used by `inputs/`.
+- [`duckdb_schema_names.ts`](./duckdb_schema_names.ts):
+  `installDuckDBTypeNames`, a schema read's types as 1.x named them. Used by
+  `connections/`.
+- [`duckdb_file_names.ts`](./duckdb_file_names.ts): `namesFile`,
+  `isTableHandle`, `hasUrlScheme`. Used by `extracts/`, `inputs/` and
+  `materialization/run/`.
 - Also imported from outside (directories, production code):
    - `single_select.ts` (`assertSingleSelect`): `admin/`, `connections/`,
      `controller/`, `extracts/`, `materialization/run/`.
@@ -100,6 +115,7 @@ Other files are imported from outside only on allowlisted edges.
 | Storage destinations | [`destination_session_pool.ts`](./destination_session_pool.ts), [`destination_sessions.ts`](./destination_sessions.ts), [`storage_read.ts`](./storage_read.ts), [`ducklake_catalog_unavailable.ts`](./ducklake_catalog_unavailable.ts) |
 | Memory               | [`duckdb_instance_caps.ts`](./duckdb_instance_caps.ts), [`duckdb_memory_budget.ts`](./duckdb_memory_budget.ts), [`duckdb_instance_memory.ts`](./duckdb_instance_memory.ts), [`duckdb_memory_release.ts`](./duckdb_memory_release.ts)   |
 | Sandbox telemetry    | [`package_sandbox_use.ts`](./package_sandbox_use.ts)                                                                                                                                                                                   |
+| Idle close           | [`idle_instance.ts`](./idle_instance.ts): closes a package's own instance five minutes after its last use.                                                                                                                             |
 
 **Patches.** Five modules wrap `@malloydata/db-duckdb`'s connection, each
 with an `install…` function that `connections/connection.ts` calls at import,

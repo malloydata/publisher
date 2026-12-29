@@ -6466,10 +6466,11 @@ components:
         the package the request names is not served by the environment; a package that exists without the version asked
         for is VERSION_NOT_FOUND, and a location a publish fails to fetch is PACKAGE_FETCH_FAILED.
         VERSION_ID_INVALID (400) means a version id that is not a version reference (`VersionRef`).
-        CONTRACT_UNREADABLE (400) means a `contractLocation` a placement, a manifest bind or a reload names holds no
-        contract this server can read (nothing there, a directory or other non-file, over the size limit, or not a contract; any other read failure is
-        INTERNAL); a malformed location,
-        or one outside the allowed roots, is INVALID_REQUEST."
+        CONTRACT_UNREADABLE (424) means a `contractLocation` a placement, a manifest bind or a reload names holds no
+        contract this server can use (nothing there, a directory or other non-file, over the size limit, not a contract,
+        or not the file that `contractHash` names), or that the contract recorded for a version can no longer be used.
+        A read that a timeout, the network or the storage stops is a 503, a malformed location is INVALID_REQUEST, and
+        one outside the allowed roots is a 424 too."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -7095,7 +7096,8 @@ components:
               holds is not known, so it is never reported as unbuilt. Readers
               fail 503, to retry. A target that served a generation here before
               stays `bound` to it while the catalog cannot be read, with
-              `problem` saying so.
+              `problem` saying so; from 0.31.0 its readers fail 503 too while
+              the managed database cannot be reached.
 
             An open set: read a value you do not know as "not serving".
         tableName:
@@ -7178,6 +7180,7 @@ components:
         - extract-collation-unsupported
         - extract-precision-lost
         - extract-caller-dependent
+        - extract-invalid
         - extract-origin-unreachable
         - extract-origin-incompatible
         - extract-origin-unsupported
@@ -7197,7 +7200,11 @@ components:
         `extract-key-not-output`, `extract-table-unqualified`,
         `extract-file-outside-package`,
         `extract-connection-identity-incomplete`,
-        `extract-origin-unsupported`) fails the package's load. A finding of
+        `extract-origin-unsupported`) fails the package's load. One made by
+        comparing the extract with its live query (`extract-invalid` or
+        `extract-caller-dependent`) refuses that extract alone, whatever is
+        bound (elsewhere `extract-invalid` is a declaration's code, which
+        fails the load as an error, not a finding). A finding of
         the origin's state (`extract-origin-unreachable`,
         `extract-origin-incompatible`, `extract-type-unmapped`,
         `extract-numeric-unconstrained`, `extract-collation-unacknowledged`,
@@ -7213,6 +7220,8 @@ components:
         over that table, never from its origin's raw rows, so the extract
         alone is refused, whatever generation is bound, its readers failing
         `SOURCE_REFUSED` (its own `extract-*` finding) with a message naming that upstream.
+        It is also the code of an extract that reads a column whose type no
+        database gives, in a version published on 0.31.0 or later.
 
         Five codes are a build's failure, never decided at load:
         `extract-precision-lost`, `extract-merge-key-not-unique`,
@@ -7302,7 +7311,9 @@ components:
             short. It may hold the SQL sent to the warehouse, its literals and
             physical table and schema names; credentials and storage URLs are
             redacted. Publisher does not decide who reads `/status`: the
-            gateway in front of it does. Absent otherwise.
+            gateway in front of it does. On an `extract-upstream-refused` whose
+            extract reads a column of no known type: the table, the connection
+            and the column. Absent otherwise.
         fix:
           type: array
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
@@ -7786,7 +7797,7 @@ components:
           type: string
           description: Helper text from the declaration's `#(doc)`, the one description (each `#(doc)` note's text, joined by
             a newline). With no `#(doc)`, the deprecated `# description="…"` or `#(description="…")`, which
-            warn as `description-deprecated` from 0.30.0 until 0.31.0 refuses a new publish with them.
+            warn as `description-deprecated` from 0.30.0 until 0.32.0 refuses a new publish with them.
         control:
           type: string
           enum:
@@ -9381,12 +9392,13 @@ components:
       type: object
       description: A materialized table the router tried for the query.
       required:
-        - tableId
         - kind
         - outcome
       properties:
         tableId:
           type: string
+          description: "The table's content address. Absent when the table has none: the package refused to build it before its
+            address was computed. That entry is `skipped`, with `reason` `NOT_SERVED` and `code` `refused`."
         kind:
           $ref: "#/components/schemas/QueryPathTableKind"
         outcome:
@@ -10958,8 +10970,8 @@ components:
         not compile against it); `SHAPE_MISMATCH`, the query is not the shape a persisted view's or query's stored
         result answers; `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on the queried source, or an
         access decision would read a table stored as of its build; `GRAIN_TOO_COARSE`, a rollup's grain does not cover
-        the query's groups or filters; `TIME_ZONE`, it was built in another time zone than the query's;
-        `COUNT_SEMANTICS`, an aggregate
+        the query's groups or filters, or the query reads the table's source with an argument other than its default;
+        `TIME_ZONE`, it was built in another time zone than the query's; `COUNT_SEMANTICS`, an aggregate
         the table cannot reproduce as the live query computes it; `COMPARISON_SEMANTICS`, from a rollup, persisted view
         or persisted query, the caller's filters or the string the result orders or groups by compare a string the
         table does not compare as the source does (a collation, or a zoned timestamp), or could not be read to tell;

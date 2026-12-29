@@ -751,7 +751,7 @@ type CommittedBuild = {
  * record under another key only names what to drop. A table another run is
  * writing now is left alone, since its copies may be that run's.
  *
- * Transitional: removed in 0.31.0, with the old addresses it reads
+ * Transitional: removed in 1.0.0, with the old addresses it reads
  * (deprecation:address-leftover-sweep).
  */
 export function addressLeftovers(
@@ -1392,9 +1392,9 @@ function dropRefusalOf(
 /**
  * Every reader that may serve from a package's runs: its unversioned slot,
  * and each version the runs name, read as a `scope: package` version and as
- * a `scope: version` one (which it is is the package's setting, not the
- * run's). Over-wide on purpose: a reader that does not exist only keeps a
- * table.
+ * a `scope: version` one (which it is is the version's setting, and a version
+ * published again under the id may have the other). Over-wide on purpose: a
+ * reader that does not exist only keeps a table.
  */
 /**
  * Every reader the registry says may serve from a package's runs, loaded or
@@ -3604,7 +3604,7 @@ export class Reclaimer {
     * Publisher, which reuses its names. A host that reuses physical names
     * across addresses and rolls replicas drains 0.27 builds before any 0.28
     * build runs, or this may drop an in-flight 0.27 build's backup, then its
-    * only served copy. Transitional: removed in 0.31.0
+    * only served copy. Transitional: removed in 1.0.0
     * (deprecation:address-leftover-sweep). Best-effort: never throws.
     * Answers the names dropped.
     */

@@ -171,7 +171,7 @@ export async function startServer(o: ServerOpts): Promise<Srv> {
    } else if (o.build.kind === "main-src") {
       cmd = ["bun"];
       if (o.build.preload) cmd.push("--preload", o.build.preload);
-      cmd.push(path.join(SERVER_DIR, "src", "server.ts"));
+      cmd.push(path.join(SERVER_DIR, "src", "boot", "server.ts"));
       cwd = SERVER_DIR;
    } else {
       cmd = ["node", releaseEntry(o.build.version)];

@@ -107,6 +107,7 @@ export const SOURCE_FAILURE_CODES = [
    "cut_swap_unsettled",
    "fence_stale",
    "extract_finding",
+   "source_refused",
 ] as const;
 
 export type SourceFailureCode = (typeof SOURCE_FAILURE_CODES)[number];
@@ -196,7 +197,7 @@ export interface FreshnessAwareManifestEntry {
    /**
     * The connection the physical table lives on, carried from the run
     * manifest so the bind step can quote `tableName` for that connection's
-    * dialect (see Package.quoteBoundTableNames). Absent on entries whose
+    * dialect (see bindDatabaseEntries). Absent on entries whose
     * producer didn't record it; those bind verbatim.
     */
    connectionName?: string;
@@ -377,6 +378,12 @@ export type ObservedColumns = (
          * Internal, never on the API.
          */
         refused?: true;
+        /**
+         * The database denied the login the catalog the read asks
+         * (`isAccessDenied`); it may still read the table itself. Internal,
+         * never on the API.
+         */
+        denied?: true;
      }
 ) & {
    /**

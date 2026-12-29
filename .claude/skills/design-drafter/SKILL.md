@@ -71,7 +71,8 @@ branch when its author asked for that. No other branch, no labels.
    each, the edit to that doc the plan PR should carry, or a decision for part 10 to accept the gap,
    with the rows it blocks.
 5. **Row checks:** flag a row whose Design cell your draft does not cover, a row that crosses more
-   than one domain directory, and a row likely over 100 files; each should be split. Flag a row
+   than one domain directory, and a row likely over 100 files or about 5,000 changed lines; each should be split. Flag a second
+   large change: it goes to the next minor. Flag a row
    whose design your draft cannot settle, or that something blocks: it
    [does not go into the plan](../../../docs/release-process.md#the-brief-and-the-simplification-review).
 

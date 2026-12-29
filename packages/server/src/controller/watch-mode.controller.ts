@@ -7,6 +7,7 @@ import { EventEmitter } from "events";
 import path from "path";
 import { EnvironmentNotFoundError } from "../errors";
 import { logger } from "../logger";
+import { withCompileReason } from "../model_compiles";
 import { assertSafePackageName } from "../path_safety";
 import type { PackageLookup } from "../service/server_root/environment_ports";
 import { EnvironmentStore } from "../service/server_root/environment_store";
@@ -19,6 +20,10 @@ import {
    workflowFileServed,
    workflowFileServedExactly,
 } from "../service/skills/package_workflows";
+import {
+   folderOfPackageFiles,
+   namesPackageFile,
+} from "../service/inputs/package_data";
 import { refuseUnderSimulation } from "../service/core/simulation";
 
 /** The admin API's `WatchMode` (`admin-api-doc.yaml`): empty strings when off. */
@@ -320,16 +325,20 @@ export class WatchModeController {
       // An extract's address hashes the data files it reads inside the
       // package, read once per load, so a save of one (an edit, or a file
       // added under a pattern it reads) is a reload: the build plan and
-      // serving then move to its new address together.
-      const extractHashes = (filePath: string): boolean => {
+      // serving then move to its new address together. The columns of any
+      // other data file are those that the load read, so a save of one is too.
+      const readsAsData = (filePath: string): boolean => {
          const at = locate(filePath);
-         if (!at) return false;
+         const pkg = at && loadedPackage(at.packageName);
+         if (!pkg) return false;
+         const relative = at.within.join("/");
          return (
-            loadedPackage(at.packageName)?.extractReadsFile(
-               at.within.join("/"),
-            ) === true
+            pkg.extractReadsFile(relative) ||
+            namesPackageFile(pkg.dataNames, relative)
          );
       };
+      const dataNamesOf = (pkgName: string): readonly string[] =>
+         loadedPackage(pkgName)?.dataNames ?? [];
       const extractHashedOf = (pkgName: string): readonly string[] =>
          loadedPackage(pkgName)?.extractHashedFiles() ?? [];
       const servesWorkflowFile = (filePath: string): boolean => {
@@ -377,7 +386,7 @@ export class WatchModeController {
                watchPath,
                filePath,
                stats,
-               (f) => servesWorkflowFile(f) || extractHashes(f),
+               (f) => servesWorkflowFile(f) || readsAsData(f),
             ),
          ignoreInitial: true,
       });
@@ -393,10 +402,19 @@ export class WatchModeController {
             );
             const declaredBefore = new Set(workflowPathsOf(pkgName));
             const hashedBefore = new Set(extractHashedOf(pkgName));
-            await environment.getPackage(parsePackageName(pkgName), true);
+            const namesBefore = new Set(dataNamesOf(pkgName));
+            await withCompileReason("edit", () =>
+               environment.getPackage(parsePackageName(pkgName), true),
+            );
             watchDeclared(
                pkgName,
                workflowPathsOf(pkgName).filter((p) => !declaredBefore.has(p)),
+            );
+            watchDeclared(
+               pkgName,
+               dataNamesOf(pkgName)
+                  .filter((name) => !namesBefore.has(name))
+                  .map(folderOfPackageFiles),
             );
             // A data file an extract newly reads was filtered out of the walk.
             const hashedNow = extractHashedOf(pkgName).filter(
@@ -442,7 +460,7 @@ export class WatchModeController {
             const ext = path.extname(filePath).toLowerCase();
             const recompile =
                MODEL_EXTS.has(ext) ||
-               extractHashes(filePath) ||
+               readsAsData(filePath) ||
                (await servesWorkflowFileExactly(filePath));
             // The per-file filter does not read `.skillignore`, so a file it rules out can get here.
             if (!recompile && !ASSET_EXTS.has(ext)) return;

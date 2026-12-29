@@ -270,14 +270,14 @@ names:
 | Cause | The fix (habit) | Kind of edit |
 |---|---|---|
 | `asked_other_kind` | The field of the kind people ask for: a measure for an aggregate they name, and keep the dimension (9) | structure |
-| `never_asked` | A dimension that means the whole thing people name (10). Or name the second field in the first sentence of the description of the field they search for, which only an answer run tests | structure, or describe |
+| `never_asked` | A field that means the whole thing people name (10): a dimension or, when the missing field is the key a figure is grouped by, a measure that already groups by it. Or name the second field in the first sentence of the description of the field they search for, which only an answer run tests | structure, or describe |
 | `needs_absence` | A yes/no dimension for the match (11) | structure |
 | `outside_data` | Say on the source which period and which things the data holds (12). The search check cannot see it: it is held for the answer phase | describe |
 | `ranked_below_cut`, `no_trace` | The words people search with, in the first sentence (13); `#(index)` when a value names the field (5) | describe, or index |
 | `not_indexed` | Say what the field is first, in a sentence with no rule word ("only", "never", "always", "must", "should", "do not", "exclude", "unless", "avoid", "instead of", "note that", "filter by"); put the rule second (13) | describe |
 | `sibling_won` | Say on each of the two which rows it counts, or publish one (14). A joined field served only under its own source takes a dimension on the source people query | describe, curate, or structure |
 | `copy_gives_another_answer` | The curate edit, above | curate |
-| `value_not_returned` | `#(index)` on the readable name people say, when the model has one, beside the code (5). Check that the name selects the same rows as the code, that a search by the code still works, and that a name two things share does not silently pick one. The search check cannot keep it: it is held for the answer phase | index |
+| `value_not_returned` | `#(index)` on the readable name people say, when the model has one, beside the code (5). Check that the name selects the same rows as the code, that a search by the code still works, and that a name two things share does not silently pick one. When the field has the tag and the index left the value out (`cut`, `skipped` or `failed` in the server log), use the malloy-document skill's "`#(index)`: values for value search". The search check cannot keep it: it is held for the answer phase | index |
 | `server_cut` | None: it is the search tool's. Report it with the trace row | none |
 
 **The loop does not invent a business meaning.** A measure over a field the

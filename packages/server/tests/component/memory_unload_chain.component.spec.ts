@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Memory pressure gives a package version back, end to end: back-pressure
- * that lasts {@link SUSTAINED_PRESSURE_MS} lets a release pass unload the
- * least recently used idle version that is not its package's `latest`;
- * `/status` then reports it `loaded: false, archived: false`, and the next
- * query to it loads it again and answers. The governor, the release pass and
- * the store are wired as the composition root wires them (main_server.ts),
+ * Memory pressure over versions that the server holds, end to end: a release
+ * pass stops the idle load workers, flushes and squeezes, and unloads no
+ * version, however long the pressure lasts, since a held version has no model
+ * of its own in memory. Each answers as before. The governor, the release pass
+ * and the store are wired as the composition root wires them (main_server.ts),
  * with RSS and every clock injected, so nothing sleeps.
  */
 
@@ -15,12 +14,12 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { collectGarbage } from "../../src/heap_used";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import {
    flushDuckDBAllocator,
    openSqueezeTargets,
    releaseDuckDBMemory,
-   UNLOAD_IDLE_MS,
 } from "../../src/service/duckdb/duckdb_memory_release";
 import type { Environment } from "../../src/service/environment/environment";
 import { EnvironmentStore } from "../../src/service/server_root/environment_store";
@@ -30,12 +29,10 @@ import {
    VersionRef,
 } from "../../src/service/core/identity";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { withModel } from "../../src/service/package/load_package";
 import type { Package } from "../../src/service/package/package";
-import {
-   PackageMemoryGovernor,
-   RELEASE_INTERVAL_MS,
-   SUSTAINED_PRESSURE_MS,
-} from "../../src/service/package/package_memory_governor";
+import { getPackageLoadPool } from "../../src/service/package/load/package_load_pool";
+import { PackageMemoryGovernor } from "../../src/service/package/package_memory_governor";
 import type { VersionService } from "../../src/service/versions/version_service";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { startedStore } from "../../src/test_helpers/started_store";
@@ -138,13 +135,13 @@ async function answer(versionId: string): Promise<unknown[]> {
    ).getPackage(parsePackageName("sales"), false, {
       versionId: VersionRef.parse(versionId),
    });
-   const res = await pkg
-      .getModel("model.malloy")!
-      .runQuery(
+   const res = await withModel(pkg, "model.malloy", (model) =>
+      model!.runQuery(
          unrecordedAudit(),
          { query: "run: numbers -> { select: answer }" },
          QueryPrivileges.of({ bypassFilters: true }),
-      );
+      ),
+   );
    return res.compactResult as unknown as unknown[];
 }
 
@@ -158,39 +155,27 @@ async function entryOf(
    ) as Record<string, unknown> | undefined;
 }
 
-describe("memory pressure unloads an idle version, and the next query loads it", () => {
-   it("unloads the least recently used idle non-latest copy, reports it, and serves it again", async () => {
+describe("memory pressure over versions that the server holds", () => {
+   it("stops the idle workers, and unloads no version", async () => {
       await boot();
       for (const v of ["1.0.0", "2.0.0", "3.0.0"]) await publish(v);
-      // A restart loads only `latest`; the queries below load the others.
       await restart();
       const environment = await org();
       const versions = versionsOf(environment);
 
-      // One fake clock for the cache's last-used stamps, the governor's
-      // release timing and the idle rule.
+      const answersAll = async () => {
+         for (const v of ["1.0.0", "2.0.0", "3.0.0"]) {
+            expect(await answer(v)).toEqual([{ answer: 1 }]);
+            expect(await entryOf(v)).toMatchObject({ loaded: true });
+         }
+      };
+      await answersAll();
+      const copies = ["1.0.0", "2.0.0", "3.0.0"].map((v) =>
+         versions.cache.peek("sales", v),
+      );
+
       let clock = 1_700_000_000_000;
       const now = () => clock;
-      (versions.cache as unknown as { now: () => number }).now = now;
-
-      // `latest` (3.0.0) is served first, so it is the least recently used of
-      // all: only the `latest` rule keeps it. 2.0.0 is served after 1.0.0, and
-      // both are idle at the unload, so only the LRU order picks 1.0.0.
-      async function serveFrom(base: number): Promise<void> {
-         clock = base;
-         expect(await answer("3.0.0")).toEqual([{ answer: 1 }]);
-         clock = base + 1_000;
-         expect(await answer("1.0.0")).toEqual([{ answer: 1 }]);
-         clock = base + 30_000;
-         expect(await answer("2.0.0")).toEqual([{ answer: 1 }]);
-      }
-      await serveFrom(clock);
-      for (const v of ["1.0.0", "2.0.0", "3.0.0"]) {
-         expect(await entryOf(v)).toMatchObject({ loaded: true });
-      }
-
-      // RSS stays high until a version is unloaded.
-      const unloads: string[] = [];
       let rss = HIGH_RSS;
       governor = new PackageMemoryGovernor(
          {
@@ -206,96 +191,39 @@ describe("memory pressure unloads an idle version, and the next query loads it",
          { heapUsedSampler: () => 0, now },
       );
       store!.setMemoryGovernor(governor);
-      const environmentStore = store!;
+      let passes = 0;
       // As main_server.ts wires it, on the fake clock.
-      governor.setReleaser(
-         ({ unload }) =>
-            releaseDuckDBMemory(
-               {
-                  flush: flushDuckDBAllocator,
-                  squeezeTargets: openSqueezeTargets,
-                  unloadCandidates: () =>
-                     environmentStore.versionUnloadCandidates(),
-                  unload: (candidate) => {
-                     environmentStore.unloadVersionForMemory(candidate);
-                     unloads.push(candidate.versionId);
-                     rss = LOW_RSS;
-                  },
-                  now,
-               },
-               { unload },
-            ),
-         now,
-      );
+      governor.setReleaser(async () => {
+         passes++;
+         await releaseDuckDBMemory({
+            dropIdleModels: () => ({ values: 0, bytes: 0 }),
+            collectGarbage,
+            stopIdleLoadWorkers: () => getPackageLoadPool().stopIdleWorkers(),
+            flush: flushDuckDBAllocator,
+            squeezeTargets: openSqueezeTargets,
+         });
+      }, now);
 
-      // A short episode once every copy is idle: until back-pressure has
-      // lasted SUSTAINED_PRESSURE_MS a pass flushes and squeezes, and
-      // unloads nothing. Then it clears.
-      clock += UNLOAD_IDLE_MS;
+      expect(getPackageLoadPool().size).toBeGreaterThan(0);
       governor.tick();
       expect(governor.isBackpressured()).toBe(true);
       await governor.whenReleased();
-      expect(unloads).toEqual([]);
+      // The first pass stops the load workers, which have no job.
+      expect(getPackageLoadPool().size).toBe(0);
+
+      // An hour of pressure, with no version asked for.
+      for (; passes < 5; clock += 60 * 60_000) {
+         governor.tick();
+         await governor.whenReleased();
+      }
       rss = LOW_RSS;
       governor.tick();
       expect(governor.isBackpressured()).toBe(false);
-      rss = HIGH_RSS;
-
-      // Every copy served again, and a second episode right after.
-      const t0 = clock + RELEASE_INTERVAL_MS;
-      await serveFrom(t0);
-      const activatedAt = t0 + 31_000;
-      clock = activatedAt;
-      governor.tick();
-      expect(governor.isBackpressured()).toBe(true);
-      await governor.whenReleased();
-      // Not sustained yet: the passes flush and squeeze, and unload nothing.
-      expect(unloads).toEqual([]);
-      clock = activatedAt + RELEASE_INTERVAL_MS;
-      governor.tick();
-      await governor.whenReleased();
-      expect(unloads).toEqual([]);
-
-      // Sustained, but no copy has gone unserved for UNLOAD_IDLE_MS: the
-      // idle rule unloads nothing, and back-pressure holds.
-      clock = activatedAt + SUSTAINED_PRESSURE_MS;
-      expect(clock - (t0 + 1_000)).toBeLessThan(UNLOAD_IDLE_MS);
-      governor.tick();
-      await governor.whenReleased();
-      expect(unloads).toEqual([]);
-      governor.tick();
-      expect(governor.isBackpressured()).toBe(true);
-
-      // Still sustained, and now both non-`latest` copies are idle: the next
-      // pass unloads exactly the least recently used of them.
-      clock = t0 + 30_000 + UNLOAD_IDLE_MS;
-      governor.tick();
-      await governor.whenReleased();
-      expect(unloads).toEqual(["1.0.0"]);
-
-      // The fresh sample after the unload clears back-pressure.
-      governor.tick();
-      expect(governor.isBackpressured()).toBe(false);
-
-      // (a) /status: unloaded, still published, and loadable on demand.
-      const unloaded = await entryOf("1.0.0");
-      expect(unloaded).toMatchObject({
-         loaded: false,
-         archived: false,
-         notLoadedReason: "memory_unloaded",
-      });
-      expect(await entryOf("2.0.0")).toMatchObject({ loaded: true });
-      expect(versions.cache.isLoaded("sales", "1.0.0")).toBe(false);
-      expect(versions.cache.isLoaded("sales", "2.0.0")).toBe(true);
-
-      // (b) The next query to it loads it again and answers.
-      expect(await answer("1.0.0")).toEqual([{ answer: 1 }]);
-      expect(await entryOf("1.0.0")).toMatchObject({ loaded: true });
-      expect(await entryOf("1.0.0")).not.toHaveProperty("notLoadedReason");
-
-      // (c) `latest` was never unloaded.
-      expect(unloads).not.toContain("3.0.0");
-      expect(await entryOf("3.0.0")).toMatchObject({ loaded: true });
-      expect(versions.cache.isLoaded("sales", "3.0.0")).toBe(true);
+      expect(
+         ["1.0.0", "2.0.0", "3.0.0"].map((v) =>
+            versions.cache.peek("sales", v),
+         ),
+      ).toEqual(copies);
+      await answersAll();
    });
 });

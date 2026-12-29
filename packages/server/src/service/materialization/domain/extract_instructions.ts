@@ -204,7 +204,7 @@ function checkExtractInstruction(
    planned: readonly PlannedExtract[],
 ): ExtractBuildOrder | string {
    if (p.refusal) {
-      return `name an extract refused when the package loaded (${p.refusal.code}): it is never built`;
+      return `name an extract refused when the package loaded (${p.refusal.code}): it is ${p.refusal.undecided ? "not built until its origin answers" : "never built"}`;
    }
    if ("problem" in namedGeneration(given)) {
       return "name their generation only as extract.generation, which is no longer read: an extract's instruction names the generation it builds as generation: <n>";

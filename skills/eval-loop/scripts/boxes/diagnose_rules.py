@@ -21,6 +21,7 @@ from typing import Any, Iterable
 
 # Measure's: the figure an answer leads with, and what a result holds. Measure is the first box
 # that reads an answer, so the rule lives there and is read here.
+from boxes import score_rules  # Score's: how a route's query is read
 from boxes.measure_rules import (KEY_FIGURE_MIN, answer_figures, answer_values, holds_figure,  # noqa: F401
                                  lead_figure)
 
@@ -157,11 +158,14 @@ SEARCH_CAUSES: dict[str, dict[str, Any]] = {
     "never_asked": {
         "words": "no search asked for it",
         "when": "no target of its kind names it or ranked it in the top ranks with nothing of its source "
-                "above it. When a field of its source was served for the target it ranked best under, it "
-                "goes with that field (the finding says which)",
+                "above it. When a field of its source was served for the target it ranked best under, or the "
+                "field is a dimension the route's query groups by and a measure target that holds every word of "
+                "its name returned a figure the route reads beside it, it goes with that field (the finding "
+                "says which)",
         "code": "NEVER-ASKED", "owner": "model", "edits": ("structure", "describe"),
-        "fix": "a dimension that means the whole thing people name, so nobody has to know the second field; "
-               "or name the second field in the first sentence of the #(doc) of the field people search for",
+        "fix": "a field that means the whole thing people name, so nobody has to know the second field (a "
+               "dimension; for a figure per group, a measure that already groups by the key); or name the second "
+               "field in the first sentence of the #(doc) of the field people search for",
         "search_check": True,
         "judge": "whether the two fields always go together is a judgement: the script sees only which field "
                  "the search returned in its place"},
@@ -222,6 +226,8 @@ SEARCH_CUT_SAID = {"top_hits": "below the top hits a server with no model serves
 # contract. The ones quoted are those that hold the words of a target of the field's kind.
 WARNING_QUOTED_CHARS = 300
 _WORD = re.compile(r"[a-z0-9]+")
+# The words of a key's name that say it is a key, not what it is the key of.
+_KEY_WORDS = frozenset(("id", "key"))
 _SMALL_WORDS = frozenset("a an and at by for in is of on or per the to with".split())
 
 
@@ -322,7 +328,9 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
       4. a target asked for the field (its words name it, or it ranked in the top ranks with nothing of
          its source above it): the index, a sibling, or the rank
       5. the route says the data does not hold what was asked, and no target asked for the field
-      6. a target of another kind asked for it; else no search asked for it
+      6. a target of another kind asked for it: it returned nothing the route reads
+         (`asked_other_kind`), or a field the route reads beside it, which the field then goes with, as
+         the key a figure is grouped by does; else no search asked for it
 
     With no trace, 2 and the rank of 4 cannot be read: the route's causes come first, then what the calls
     alone tell.
@@ -455,13 +463,21 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
     # No target of its kind asked for it. A target of the other kind whose words share its name, and that
     # returned nothing the route reads, asked for it as that kind.
     needs = list((route or {}).get("needs") or [])
-    name = search_words(_leaf(need)[2])
+    name = search_words(_leaf(need)[2]) - _KEY_WORDS
+    grouped = score_rules.groups_by((route or {}).get("query"), ":".join(str(need).split(":")[2:]))
+    beside: tuple[str, str] | None = None
     for t in targets:
         if can_return(t) or not (name & search_words(t.get("text"))):
             continue
         served = [str(x.get("id")) for x in rows if x.get("target_index") == t.get("index") and got(x)]
-        if not any(same(n, x) for n in needs for x in served):
-            words = f"{t.get('type')} \"{t.get('text')}\""
+        words = f"{t.get('type')} \"{t.get('text')}\""
+        read = [x for x in served if any(same(n, x) for n in needs)]
+        if read:
+            # A key a figure is grouped by, never any field that shares a word: the target holds every word of
+            # the field's name, and the route's query groups by it.
+            if kind == "dimension" and name <= search_words(t.get("text")) and grouped:
+                beside = beside or next(((x, words) for x in read if x.split(":")[1:2] == [source]), None)
+        else:
             return named("asked_other_kind", f"{words} returned "
                          + (f"{', '.join(served[:3])}, which the route does not read" if served else "nothing")
                          + f"; the field is a {kind}"
@@ -471,6 +487,10 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
     if goes:
         return named("never_asked", f"{_row_said(best)}; the search returned {goes['id']} for that target",
                      rows=said, **{"with": str(goes["id"])})
+    if beside:
+        return named("never_asked", f"{beside[1]} returned {beside[0]}, which the route reads beside this field"
+                     + (f"; as a {kind} it {said[0]}" if said else f"; no search asked for the {kind}"),
+                     rows=said, **{"with": beside[0]})
     return named("never_asked", (said[0] + "; nothing of its source was served that it goes with") if said else
                  ("no target of its kind had it among its candidates" if own else
                   "the first search sent no target of its kind"), rows=said)

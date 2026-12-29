@@ -46,6 +46,17 @@ class Referee(unittest.TestCase):
                          next(o for o in opts if o["option"] == "candidate")["saved_ms_per_day"])
 
 
+class ACandidatesTables(unittest.TestCase):
+    def test_a_candidate_holds_no_path_of_the_machine_that_simulated_it(self):
+        path = "orders@file:///Users/someone/models (1)/a, b: c/orders.malloy"
+        option = {"option": "x", "tables": [{**TABLE, "name": path}, {"kind": "refused", "source": path, "name": path,
+                                            "verdict_message": f"{path} is refused", "rows": 3, "grain": []}]}
+        got = score_simulation.candidate_of(option, "sb-base").tables
+        self.assertEqual(got, [{**TABLE, "name": "orders"}, {"kind": "refused", "source": "orders", "name": "orders",
+                               "verdict_message": "orders is refused", "rows": 3, "grain": []}])
+        self.assertEqual(option["tables"][0]["name"], path)
+
+
 class KeepRule(unittest.TestCase):
     def test_kept_when_the_aimed_queries_would_be_stored_within_budget(self):
         _, d = run(OBJ, ["by_category"])

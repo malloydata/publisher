@@ -3,24 +3,15 @@
 
 /**
  * Every materialization mechanism over a warehouse column retyped after the
- * build: the table is as built, and its content address does not move (the
- * build's SQL is the same), so the bind finds it, but the source now declares
- * another type than the one the table holds. The bind's declared-versus-
- * stored check finds it (`declared_moved`): the table no longer matches its
- * contract and is left out, never cast. Every query on it, whatever column it
- * reads, is answered live, equal to live, with `incompatible` on its path
- * report and serve verdict. Never served from the table, whose values Malloy
- * would read as the type it no longer holds (before contracts, the query
- * failed: `Invalid string 1`).
+ * build, and the package reloaded: a table's address holds the types of what it
+ * reads, so the reloaded package plans another table, and the one built before is
+ * not bound. Every query on it, whatever column it reads, is answered live, equal
+ * to live. Never served from the table, whose values Malloy would read as the type
+ * it no longer holds (the query failed once: `Invalid string 1`).
  *
  * Mechanisms: a persisted view and a persisted named query (read by Malloy's
  * manifest substitution), a `#(materialize)` source and a `#(materialize)` source
  * (each through the served copy), and a `#(rollup)` rollup.
- *
- * The retype is read as a server that has not seen the table before reads it:
- * the package-load schema cache is off and the connection's own schema cache
- * is emptied, standing in for a fresh process (those caches never go stale on
- * their own).
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -44,6 +35,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -141,13 +133,11 @@ describe("every materialization over a column retyped upstream after its build",
    const live: Record<string, unknown> = {};
 
    const ask = async (query: string): Promise<Answer> => {
-      const result = await pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       const report = result.path as
          | {
               servedBy?: { kind?: string };
@@ -246,14 +236,15 @@ describe("every materialization over a column retyped upstream after its build",
       // One statement per call: the connection is locked down.
       await warehouse.runSQL("ALTER TABLE t2 ALTER fl TYPE BOOLEAN");
       await warehouse.runSQL("ALTER TABLE t2 ALTER d TYPE DATE");
-      (warehouse as unknown as { schemaCache: object }).schemaCache = {};
-      pkg = await env.getPackage(parsePackageName(PKG), true);
+      pkg = await env.getPackage(parsePackageName(PKG), true, {
+         refreshSchemas: true,
+      });
       // Live's answers, before the tables are bound again.
       for (const [name, query] of Object.entries(ALL)) {
          live[name] = (await ask(query)).rows;
       }
       // The bind a run's commit, a manifest bind and a restart take.
-      await pkg.reloadAllModels(bound);
+      await bindTables(pkg, bound);
       for (const [name, query] of Object.entries(ALL)) {
          try {
             after[name] = await ask(query);
@@ -291,14 +282,12 @@ describe("every materialization over a column retyped upstream after its build",
    });
 
    for (const name of Object.keys(READS)) {
-      it(`${name}: its table incompatible with its contract, so answered live, equal to live, with the reason on its path report`, () => {
+      it(`${name}: its table is of another address, so answered live, equal to live`, () => {
          expect(after[name].kind).toBe("live");
          expect(after[name].rows).toEqual(live[name]);
          expect(
-            (after[name].considered ?? []).map(
-               (c) => (c as { code?: string }).code,
-            ),
-         ).toContain("incompatible");
+            (after[name].considered ?? []).map(({ outcome }) => outcome),
+         ).not.toContain("used");
       });
    }
 
@@ -321,18 +310,9 @@ describe("every materialization over a column retyped upstream after its build",
       });
    }
 
-   it("says why on each table's verdict: incompatible, its source's declaration moved", () => {
-      const incompatible = pkg
-         .materialization()
-         .serveVerdicts()
-         .filter((v) => v.reason === "incompatible");
-      expect(incompatible.length).toBeGreaterThan(0);
-      for (const v of incompatible) {
-         expect(v.incompatibility?.code).toBe("declared_moved");
-      }
-      const warnings = (pkg.getPackageMetadata().warnings ?? []).filter(
-         (w) => w.code === "materialization-table-incompatible",
-      );
-      expect(warnings.length).toBeGreaterThan(0);
+   it("says on each table's verdict that it is not built", () => {
+      const verdicts = pkg.materialization().serveVerdicts();
+      expect(verdicts.length).toBeGreaterThan(0);
+      expect(verdicts.filter((v) => v.table?.physicalTableName)).toEqual([]);
    });
 });

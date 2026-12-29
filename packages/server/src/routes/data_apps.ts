@@ -25,6 +25,7 @@ import {
    parsePackageName,
    VersionRef,
 } from "../service/core/identity";
+import { packageToAnswer } from "../service/package/load_package";
 
 /** The data-app listing route, relative to the API prefix (api-doc.yaml pins it). */
 const DATA_APPS_ROUTE =
@@ -72,9 +73,9 @@ async function serveFromPackage(
       const staticVersionId = await environment
          .getVersionService()
          ?.pinnableVersion(req.params.packageName, req.query.versionId);
-      const pkg = await environment.getPackage(
+      const pkg = await packageToAnswer(
+         environment,
          parsePackageName(req.params.packageName),
-         false,
          {
             versionId: VersionRef.parse(staticVersionId),
          },
@@ -219,9 +220,9 @@ export function registerDataAppListRoute(
             parseEnvironmentName(req.params.environmentName),
             false,
          );
-         const pkg = await environment.getPackage(
+         const pkg = await packageToAnswer(
+            environment,
             parsePackageName(req.params.packageName),
-            false,
             { versionId: versionRefOf(req) },
          );
          return listPackageDataApps(

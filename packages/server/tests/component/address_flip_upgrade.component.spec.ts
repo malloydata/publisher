@@ -35,6 +35,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { SourceRefusedError } from "../../src/errors";
@@ -73,6 +74,7 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../src/test_helpers/temp_storage";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -134,13 +136,11 @@ describe("a package built by 0.27, upgraded to the text address", () => {
    async function query(
       malloy: string,
    ): Promise<{ rows: Row[]; servedFrom?: string }> {
-      const result = await (await pkg())
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query: malloy } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(await pkg(), "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query: malloy } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       return {
          rows: result.compactResult as unknown as Row[],
          servedFrom: result.servedFrom ?? undefined,
@@ -226,12 +226,7 @@ describe("a package built by 0.27, upgraded to the text address", () => {
          `CREATE TABLE ev AS SELECT * FROM (VALUES ${SEED_ROWS}) AS t(id, loaded_at, amt)`,
       );
       fs.writeFileSync(path.join(envPath, PKG, "m.malloy"), MODEL);
-      const loaded = await env.getPackage(parsePackageName(PKG), true);
-      const compilerKeys = (
-         loaded.materialization() as unknown as {
-            plan: { compilerKeys: Record<string, string> };
-         }
-      ).plan.compilerKeys;
+      await env.getPackage(parsePackageName(PKG), true);
 
       // The build 0.27 ran, rewritten below to the shape it recorded.
       service = serviceOverEnvironment(
@@ -242,9 +237,7 @@ describe("a package built by 0.27, upgraded to the text address", () => {
       expect(built.status).toBe("MANIFEST_FILE_READY");
       const rewritten: Record<string, ManifestEntry> = {};
       for (const [text, entry] of Object.entries(entriesOf(built))) {
-         const old = compilerKeys[text];
-         expect(old).toMatch(/^[0-9a-f]{64}$/);
-         expect(old).not.toBe(text);
+         const old = createHash("sha256").update(`0.27 ${text}`).digest("hex");
          addresses[entry.sourceName as Stored] = {
             text,
             old,

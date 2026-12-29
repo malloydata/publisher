@@ -410,6 +410,7 @@ describe("cross-platform-nightly.yml (the select job)", () => {
     expect(wf.jobs.cross_platform_test.with).toEqual({
       linux: false,
       macos_windows: true,
+      macos: "${{ github.event_name != 'push' }}",
     });
   });
 

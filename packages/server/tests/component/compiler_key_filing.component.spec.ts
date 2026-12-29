@@ -44,6 +44,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -87,13 +88,11 @@ describe("a manifest handed to Malloy is filed under each table's compiler key",
    };
 
    const executed = async (query: string) => {
-      const result = await pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       return {
          sql: String((result.result as { sql?: string }).sql ?? ""),
          kind: (result.path as { servedBy?: { kind?: string } } | undefined)
@@ -162,24 +161,12 @@ describe("a manifest handed to Malloy is filed under each table's compiler key",
       await freshLoadPool();
    });
 
-   it("built every table, at addresses that are not Malloy's keys", () => {
+   it("built every table, each twin at its own address", () => {
       expect(run.status).toBe("MANIFEST_FILE_READY");
-      const keys = (
-         pkg.materialization() as unknown as {
-            plan: { compilerKeys: Record<string, string> };
-         }
-      ).plan.compilerKeys;
       const sources = Object.values(pkg.getBuildPlan()?.sources ?? {});
-      for (const s of sources) {
-         expect({
-            name: s.name,
-            keyed: keys[s.sourceEntityId] !== undefined,
-         }).toEqual({ name: s.name, keyed: true });
-      }
       const twins = sources.filter((s) => s.name.startsWith("twin_"));
       expect(twins).toHaveLength(2);
       expect(twins[0].sourceEntityId).not.toBe(twins[1].sourceEntityId);
-      expect(keys[twins[0].sourceEntityId]).toBe(keys[twins[1].sourceEntityId]);
    });
 
    it("names the stored table at compile, as the run reads it", async () => {

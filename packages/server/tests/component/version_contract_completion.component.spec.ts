@@ -162,12 +162,16 @@ describe("a version's stored contract", () => {
       await disposeTempStorage({ db, root });
    });
 
-   it("holds no earlier reading of a table whose read failed at its publish, and a later load completes it", async () => {
-      expect(typesUnread(await publish("1.0.0"))).toEqual([]);
+   it("is refused with no row while a table cannot be read, and then holds the table as it is", async () => {
+      const first = (await publish("1.0.0")).inputsAnswer().contract!;
       expect(amt(await stored("1.0.0"))).toMatchObject({
          type: "number",
          nativeType: "BIGINT",
       });
+      const { upstreamSchemas: _none, ...untyped } =
+         first.schema as unknown as VersionContract;
+      const hosted = path.join(envPath, "untyped.json");
+      fs.writeFileSync(hosted, JSON.stringify({ ...first, schema: untyped }));
 
       await amounts("east");
       await (await env.getMalloyConnection("warehouse")).runSQL(setup());
@@ -176,15 +180,22 @@ describe("a version's stored contract", () => {
          this: MalloyDuckDBConnection,
          ...args: Parameters<typeof run>
       ) {
-         if (/^DESCRIBE SELECT \* FROM .*\bev\b/i.test(args[0])) {
+         if (/^DESCRIBE SELECT \* FROM [^]*\bev\b/i.test(args[0])) {
             return Promise.reject(new Error("IO Error: Connection reset"));
          }
          return run.apply(this, args);
       });
       try {
-         const published = await publish("2.0.0", { refreshSchemas: true });
+         await expect(publish("2.0.0")).rejects.toThrow(
+            /load-check-incomplete/,
+         );
          expect(refuse).toHaveBeenCalled();
-         expect(typesUnread(published)).toEqual([
+         // One that its host accepted, whose contract lacks only the types, is placed.
+         const placed = await publish("3.0.0", {
+            contract: { location: hosted },
+            accepted: true,
+         });
+         expect(typesUnread(placed)).toEqual([
             {
                code: "upstream-types-unread",
                severity: "warn",
@@ -196,22 +207,24 @@ describe("a version's stored contract", () => {
       } finally {
          refuse.mockRestore();
       }
-      const captured = await stored("2.0.0");
-      expect(amt(captured).type).toBe("string");
-      expect(amt(captured).nativeType).toBeUndefined();
-      expect(captured.upstreamSchemas?.[EV]).toBeUndefined();
+      expect(await row("2.0.0")).toBeNull();
 
-      await restart();
-      const again = await load("2.0.0");
-      expect(again.getInputFindings()).toEqual([]);
-      expect(typesUnread(again)).toEqual([]);
-      expect(Object.keys(again.getBuildPlan()!.sources)).toHaveLength(1);
-      const completed = await stored("2.0.0");
-      expect(amt(completed).nativeType).toBe("VARCHAR");
-      expect(completed.upstreamSchemas![EV]).toEqual({
+      await publish("2.0.0");
+      const captured = await stored("2.0.0");
+      expect(amt(captured)).toMatchObject({
+         type: "string",
+         nativeType: "VARCHAR",
+      });
+      expect(captured.upstreamSchemas![EV]).toEqual({
          columns: [{ name: "amt", nativeType: "VARCHAR" }],
          dialect: "duckdb",
       });
+
+      await restart();
+      const whole = await load("2.0.0");
+      expect(whole.getInputFindings()).toEqual([]);
+      expect(typesUnread(whole)).toEqual([]);
+      expect(await stored("2.0.0")).toEqual(captured);
    });
 
    for (const owner of [null, "host:h1"]) {
@@ -222,7 +235,7 @@ describe("a version's stored contract", () => {
             answer.schema as unknown as VersionContract;
          const hosted = path.join(envPath, "hosted.json");
          fs.writeFileSync(hosted, JSON.stringify({ ...answer, schema }));
-         await publish("2.0.0", { contractLocation: hosted });
+         await publish("2.0.0", { contract: { location: hosted } });
          if (owner !== null) {
             await db.run(
                "UPDATE versions SET owner = ? WHERE environment_id = ? AND package_name = ? AND version_id = '2.0.0'",
@@ -238,8 +251,6 @@ describe("a version's stored contract", () => {
          await restart();
          const again = await load("2.0.0");
          expect(Object.keys(again.getBuildPlan()!.sources)).toHaveLength(1);
-         expect(again.completedInputContract()).toBe(false);
-         expect(again.getInputContract()!.upstreamSchemas).toBeUndefined();
          expect(await row("2.0.0")).toEqual(before);
       });
    }

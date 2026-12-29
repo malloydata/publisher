@@ -3,8 +3,6 @@
 
 import { MAX_OVERLAY_BYTES, MAX_OVERLAY_FILES } from "../../constants";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import * as path from "path";
-import { pathToFileURL } from "url";
 import { BadRequestError, PayloadTooLargeError } from "../../errors";
 import { resetInstrumentsForTesting } from "../../telemetry";
 import {
@@ -17,6 +15,7 @@ import {
    parseOverlayFiles,
    isOverlayRoute,
 } from "./request_overlay";
+import { compileURL } from "../core/compile_root";
 
 describe("parseOverlayFiles", () => {
    let harness: MetricsHarness;
@@ -100,14 +99,9 @@ describe("parseOverlayFiles", () => {
 
 describe("overlayByUrl and overlaidText", () => {
    it("keys each file by the file URL the compiler asks for under the package", () => {
-      const root = path.resolve("/srv/pkg");
-      const byUrl = overlayByUrl(root, [
-         { path: "dir/a b.malloy", content: "A" },
-      ]);
-      expect(
-         byUrl.get(pathToFileURL(path.join(root, "dir", "a b.malloy")).href),
-      ).toBe("A");
-      expect(overlayByUrl(root, undefined).size).toBe(0);
+      const byUrl = overlayByUrl([{ path: "dir/a b.malloy", content: "A" }]);
+      expect(byUrl.get(compileURL("dir/a b.malloy").href)).toBe("A");
+      expect(overlayByUrl(undefined).size).toBe(0);
    });
 
    it("finds an overlaid file's text by its package path", () => {

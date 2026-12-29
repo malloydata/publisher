@@ -31,13 +31,11 @@ const API = `/api/v0/environments/${PROJECT_NAME}/packages/${PACKAGE_NAME}`;
 /**
  * Covers the publisher's manifestLocation plumbing: create/update accepts a
  * manifest URI, it is persisted to publisher.json (so it survives a reload),
- * the package loader fetches + binds it through the existing reloadAllModels
- * primitive on every (re)load, a PATCH naming an unreachable manifest is
+ * the package is bound to it on every (re)load, a PATCH naming an unreachable manifest is
  * refused with 500 and leaves the package as it was, and clearing it reverts.
  *
  * The build-time rewrite of upstream persist references to physical tables is
- * Malloy's reloadAllModels behavior, exercised by the materialization lifecycle
- * spec; here we assert the publisher-owned fetch/persist/bind wiring.
+ * Malloy's, exercised by the materialization lifecycle spec; here we assert the publisher-owned fetch/persist/bind wiring.
  */
 describe("Manifest binding via Package.manifestLocation (E2E)", () => {
    let env: (RestE2EEnv & { stop(): Promise<void> }) | null = null;

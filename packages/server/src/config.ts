@@ -451,6 +451,22 @@ function mebibytes(bytes: number): string {
    return `${Math.floor(bytes / (1024 * 1024))}MiB`;
 }
 
+/** The most memory compiled models may take when the operator sets no limit. */
+const MAX_DERIVED_MODEL_CACHE_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * The memory for compiled models, in bytes: the operator's
+ * `packageLoad.modelCacheMaxBytes`, or, unset, a quarter of the memory ceiling,
+ * at most {@link MAX_DERIVED_MODEL_CACHE_BYTES}. It needs no smallest value: a
+ * model in use never leaves memory, so one larger than this is still read.
+ */
+export const getModelCacheMaxBytes = (): number =>
+   settings.get("packageLoad.modelCacheMaxBytes") ??
+   Math.min(
+      MAX_DERIVED_MODEL_CACHE_BYTES,
+      Math.floor(memoryCeiling().bytes / 4),
+   );
+
 /** Where every DuckDB instance's `memory_limit` comes from. */
 export type DuckDBMemoryLimitSource = "configured" | "derived" | "off";
 
@@ -513,6 +529,47 @@ export const getDuckDBThreads = (): string | undefined => {
 // it follows the engine, so the next DuckDB bump could write files that release
 // cannot open.
 export const DUCKDB_STORAGE_COMPATIBILITY_VERSION = "v1.5.0";
+
+/**
+ * The DuckDB optimizers every instance that reads data runs without.
+ *
+ * `type_pushdown` (new in DuckDB 2.0) moves a cast into the CSV reader, so the
+ * cast reads the file's text and not the column's typed value: a timestamp
+ * column cast to a date fails, and a date cast to text keeps the file's
+ * spelling (duckdb#28130, duckdb#29551). DuckDB 1.5 cast the typed value.
+ */
+// TODO(duckdb-2.0): drop `type_pushdown` once DuckDB casts the typed value
+// again; duckdb_disabled_optimizers.spec.ts fails when it does.
+export const DUCKDB_DISABLED_OPTIMIZERS: readonly string[] = ["type_pushdown"];
+
+/**
+ * `disabled_optimizers` holds one list, which each `SET` replaces: `current`
+ * with every {@link DUCKDB_DISABLED_OPTIMIZERS} it lacks added.
+ */
+export function withDisabledOptimizers(current = ""): string {
+   const names = current
+      .split(",")
+      .map((name) => name.trim().toLowerCase())
+      .filter((name) => name !== "");
+   return [...new Set([...names, ...DUCKDB_DISABLED_OPTIMIZERS])].join(",");
+}
+
+/**
+ * DuckDB 2.0's own options for what DuckDB 1.5 did: `~` and `!~` match the
+ * whole text, a division by zero with `//`, `%`, `mod()` or `divide()`
+ * answers null, and `x -> x + 1` is a lambda. Every instance that runs a
+ * package's SQL opens with them, and a connection's own `SET` wins. A
+ * MotherDuck connection that refuses one opens without it, and then refuses
+ * SQL that uses `~` or `!~` (duckdb_instance_sharing.ts).
+ */
+// TODO(duckdb-2.x): DuckDB marks all three deprecated. Before taking a DuckDB
+// that drops one, a release must refuse the old form its package warning names
+// (model/duckdb_old_sql.ts); duckdb_1_5_sql_options.spec.ts fails when one is gone.
+export const DUCKDB_1_5_SQL_OPTIONS = {
+   regex_match_operator_semantics: "full",
+   error_on_division_by_zero: "false",
+   lambda_syntax: "ENABLE_SINGLE_ARROW",
+} as const;
 
 /**
  * `options` with `async_threads` following the instance's `threads` when the

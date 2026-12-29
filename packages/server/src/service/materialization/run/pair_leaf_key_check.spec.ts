@@ -15,9 +15,11 @@
  */
 
 import {
+   makePlanOutcome,
    materializePlansIn,
    sourcesIn,
 } from "../../../test_helpers/materialization_test_fixtures";
+import { boundOverPlan } from "../../../test_helpers/bound_over_plan";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { DatabaseTier } from "./database_build_strategy";
@@ -26,11 +28,7 @@ import { installSettings } from "../../../test_helpers/settings_env";
 import { plannedAddressOf } from "../plan/addressing";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
 import type { MaterializePlan } from "../domain/table_plans";
-import {
-   PackageMaterialization,
-   type PackageMaterializationOwner,
-} from "../package_materialization";
-import type { Binding } from "../domain/binding";
+import { type BoundVersion, withoutPassedKeys } from "../bind_version";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import { parseContract } from "../domain/column_contract";
 import { pairLeafKeyChecksOf, UniquenessLedger } from "./inline_uniqueness";
@@ -205,86 +203,57 @@ describe("a pair table's leaf key check, on a build", () => {
    // any table is written: a run that fails part-way, or a rewrite that
    // brings a NULL or repeated key, never leaves a pass bound over rows it
    // did not check.
-   it("is forgotten on the models' database bindings when a run is about to write the table", async () => {
-      const model = {
-         setServedCopyContext: () => {},
-         setStringCapabilityReader: () => {},
-         setScopeFactsRecorder: () => {},
-         prepareServedCopy: async () => {},
-         prepareServedCopyOver: async () => {},
-         refreshStringCapabilities: async () => {},
-         servedCopyStale: () => false,
-         recordScopeFactsOver: async () => {},
-         persistedViewBuilds: () => [],
-         servedCopyProblems: () => [],
-         gateLoadWarnings: () => [],
-         physicalTableReads: () => [],
-         duckDBRegexUses: () => ({ placed: [], literals: [], compiled: [] }),
-         storedColumnTypeMismatches: () => [],
-         // `segs`, keyed on seg_id, as a bind reads the models' primary keys.
-         getModelDef: () => ({
-            contents: { segs: { sourceID: "segs@m", primaryKey: "seg_id" } },
-         }),
-      };
-      const checked = (unique: boolean) => ({
-         ...contractFor(),
-         keys: { "parent:segs@m.seg_id": { unique, level: "parent" } },
-      });
-      const materialization = new PackageMaterialization({
-         models: () => new Map([["m.malloy", model]]),
-         packageName: () => "pkg",
-         packagePath: () => "/nowhere",
-         malloyConfig: () => undefined,
-      } as unknown as PackageMaterializationOwner);
-      materialization.plan.buildPlan = {
-         sources: {
+   it("is forgotten on the models' database bindings when a run is about to write the table", () => {
+      const plan = makePlanOutcome({
+         plan: {
+            graphs: [],
+            sources: {
+               "flights@m": {
+                  name: "flights",
+                  sourceEntityId: "a",
+                  connectionName: "duckdb",
+                  dialect: "duckdb",
+               },
+            },
+         } as never,
+         materializePlans: {
             "flights@m": {
-               name: "flights",
-               sourceEntityId: "a",
-               connectionName: "duckdb",
-               dialect: "duckdb",
-            },
+               persist: {},
+               storedColumns: [{ name: "id", type: "number" }],
+            } as unknown as MaterializePlan,
          },
-      } as never;
-      materialization.plan.materializePlans = {
-         "flights@m": {
-            persist: {},
-            storedColumns: [{ name: "id", type: "number" }],
-         } as unknown as MaterializePlan,
-      };
-      materialization.plan.databaseSourceEligibility = {
-         eligibleEntityIds: new Set(["a"]),
-      } as never;
-      const bound = (): Binding | undefined =>
-         materialization.binding
-            .snapshot()
-            .bindings.find((b) => b.virtualHandle === "a");
-      await materialization.bindCompiled({
-         databaseAsGiven: true,
-         database: {
-            a: {
-               tableName: "flights_pairs",
-               contract: checked(true),
-               connectionName: "duckdb",
-            },
+         databaseSourceEligibility: {
+            eligibleEntityIds: new Set(["a"]),
+            refused: {},
          },
       });
-      expect(bound()?.primaryKeys).toEqual({ "segs@m": true });
-      materialization.binding.forgetKeyUniqueness(["a"]);
-      expect(bound()?.tablePath).toBe('"flights_pairs"');
-      expect(bound()?.primaryKeys).toBeUndefined();
-      // A later bind whose contract records a check again pushes it.
-      await materialization.bindCompiled({
-         databaseAsGiven: true,
-         database: {
-            a: {
-               tableName: "flights_pairs",
-               contract: checked(false),
-               connectionName: "duckdb",
+      const checked = (unique: boolean) =>
+         boundOverPlan(plan, {
+            tables: {
+               a: {
+                  tableName: "flights_pairs",
+                  contract: {
+                     ...contractFor(),
+                     keys: {
+                        "parent:segs@m.seg_id": { unique, level: "parent" },
+                     },
+                  },
+                  connectionName: "duckdb",
+               },
             },
-         },
+            primaryKeys: { "segs@m": "seg_id" },
+         });
+      const bindingOf = ({ snapshot }: BoundVersion) =>
+         snapshot.bindings.find((b) => b.virtualHandle === "a");
+      const passed = checked(true);
+      expect(bindingOf(passed)?.primaryKeys).toEqual({ "segs@m": true });
+      const forgotten = withoutPassedKeys(passed, new Set(["a"]));
+      expect(bindingOf(forgotten)?.tablePath).toBe('"flights_pairs"');
+      expect(bindingOf(forgotten)?.primaryKeys?.["segs@m"]).toBeUndefined();
+      // A later bind whose contract records a check again brings it.
+      expect(bindingOf(checked(false))?.primaryKeys).toEqual({
+         "segs@m": false,
       });
-      expect(bound()?.primaryKeys).toEqual({ "segs@m": false });
    });
 });
 

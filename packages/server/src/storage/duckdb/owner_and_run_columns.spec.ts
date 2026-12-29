@@ -3,8 +3,8 @@
 
 // #2852, the expand half (0.29.0): a version's owner is read from
 // `versions.owner` alone, and a run's trigger, mode and scope from their
-// columns. `host_owned` and the metadata copies are still written, so a
-// rollback to 0.28.x, which reads them, loses nothing. Migration
+// columns. The metadata copies are still written. `host_owned` is not, since
+// 0.31.x: every release from 0.29.0 reads the owner alone. Migration
 // `owner_and_run_columns` settles
 // the rows a release before those columns wrote after a rollback.
 
@@ -180,7 +180,7 @@ describe("#2852: owner and the run control columns, read alone", () => {
       });
    });
 
-   describe("versions: read from the owner, host_owned still written", () => {
+   describe("versions: read from the owner, host_owned left alone", () => {
       it("reads the owner, not host_owned", async () => {
          await publish("1.0.0");
          await publish("2.0.0", true);
@@ -199,17 +199,11 @@ describe("#2852: owner and the run control columns, read alone", () => {
          );
       });
 
-      it("writes host_owned beside the owner on publish, adopt and manifest write, for 0.28.x", async () => {
+      it("leaves the mark an earlier release wrote as it is, on every write", async () => {
          await publish("1.0.0");
-         await publish("2.0.0", true);
-         expect(await stored("1.0.0")).toEqual({
-            owner: "standalone",
-            host_owned: false,
-         });
-         expect(await stored("2.0.0")).toEqual({
-            owner: "host:legacy",
-            host_owned: true,
-         });
+         await db.run(
+            "UPDATE versions SET host_owned = FALSE WHERE version_id = '1.0.0'",
+         );
          await repo.setVersionManifestPath(envId, "p", "1.0.0", "/m.json");
          // A manifest write leaves the owner; only a bind that bound adopts.
          expect(await stored("1.0.0")).toEqual({
@@ -219,19 +213,27 @@ describe("#2852: owner and the run control columns, read alone", () => {
          await repo.markVersionHostOwned(envId, "p", "1.0.0");
          expect(await stored("1.0.0")).toEqual({
             owner: "host:legacy",
-            host_owned: true,
+            host_owned: false,
          });
       });
 
-      it("fills a NULL host_owned from the owner on a manifest write", async () => {
-         await publish("1.0.0", true);
-         await db.run(
-            "UPDATE versions SET host_owned = NULL WHERE version_id = '1.0.0'",
-         );
+      it("writes no mark on a bind or a manifest write", async () => {
+         await publish("1.0.0");
+         const bind = (hostOwned: boolean) =>
+            repo.bindVersion(envId, "p", "1.0.0", "h-1.0.0", {
+               manifestPath: "/m.json",
+               hostOwned,
+            });
+         await bind(false);
+         expect(await stored("1.0.0")).toEqual({
+            owner: "standalone",
+            host_owned: null,
+         });
+         await bind(true);
          await repo.setVersionManifestPath(envId, "p", "1.0.0", null);
          expect(await stored("1.0.0")).toEqual({
             owner: "host:legacy",
-            host_owned: true,
+            host_owned: null,
          });
       });
    });

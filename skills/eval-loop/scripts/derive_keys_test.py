@@ -630,17 +630,13 @@ class Rewrite(unittest.TestCase):
             self.assertFalse({"Read", "Bash"} & set(kw["tools"]))
         self.assertEqual([f.name for f in (self.work / "model").rglob("*.*")], ["m.malloy"])
 
-    def test_it_stops_at_the_limit_keeps_what_is_done_and_goes_on_without_paying_twice(self):
-        rc, said = self.rewrite("--max-usd", "2.1")   # each call may take 1.5 and takes 0.5: two start
-        self.assertEqual((rc, len(self.calls)), (3, 2))
-        self.assertEqual({q: "modelQuery" in c["golden"] for q, c in self.cases().items()},
-                         {"count": True, "top": True, "gap": False, "secret": False})
-        self.assertIn("not asked: 2 (gap, 1 held out)", said)
-        self.assertEqual({kw["max_usd"] for _, kw in self.calls}, {derive_keys.DERIVE_USD})
-        rc, _ = self.rewrite("--max-usd", "2.1")   # what the folder's replies cost counts
-        self.assertEqual((rc, len(self.calls)), (3, 2))
-        rc, _ = self.rewrite("--max-usd", "9")
-        self.assertEqual((rc, len(self.calls)), (0, 4))
+    def test_it_stops_when_its_time_is_up_and_goes_on_without_paying_twice(self):
+        rc, said = self.rewrite("--minutes", "0")
+        self.assertEqual((rc, len(self.calls)), (3, 0))
+        self.assertIn("not asked: 4 (count, top, gap, 1 held out)", said)
+        self.assertEqual((self.rewrite()[0], len(self.calls)), (0, 4))
+        self.assertEqual({kw["estimate_usd"] for _, kw in self.calls}, {derive_keys.DERIVE_USD})
+        self.assertEqual((self.rewrite()[0], len(self.calls)), (0, 4))
 
     def test_a_kill_anywhere_leaves_a_whole_set_and_the_next_run_goes_on(self):
         self.rows["run: sites"] = [{"sites": 41414}]
@@ -680,9 +676,10 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(self.replies_kept(), 3)
         self.on_call = lambda prompt: None
         self.calls.clear()
-        # Three replies at 0.5, and the call the kill cut off at its limit of 1.5: 3 in all, so 4.4 is not enough.
-        self.assertEqual((self.rewrite("--max-usd", "4.4")[0], len(self.calls)), (3, 0))
-        self.assertEqual((self.rewrite("--max-usd", "4.5")[0], len(self.calls)), (0, 1))
+        # Three replies at 0.5, the call the kill cut off at its estimate of 1.5, and the one made again.
+        rc, said = self.rewrite()
+        self.assertEqual((rc, len(self.calls)), (0, 1))
+        self.assertIn("$3.50 in all", said)
 
     def test_a_finished_folder_run_again_changes_nothing(self):
         self.rewrite()

@@ -67,8 +67,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "typed",
-            "tableId": "c280e5f4291c715b94faf0cf0adc7ac8c4d35edada467c7987ba754e76b11810"
+            "tableId": "c280e5f4291c715b94faf0cf0adc7ac8c4d35edada467c7987ba754e76b11810",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -147,8 +149,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "typed",
-            "tableId": "c280e5f4291c715b94faf0cf0adc7ac8c4d35edada467c7987ba754e76b11810"
+            "tableId": "c280e5f4291c715b94faf0cf0adc7ac8c4d35edada467c7987ba754e76b11810",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -227,8 +231,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "typed",
-            "tableId": "78ab23750ea4369847224917d96b9f2022ff570126940b53ab77f82648b1b3f3"
+            "tableId": "78ab23750ea4369847224917d96b9f2022ff570126940b53ab77f82648b1b3f3",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],
@@ -307,8 +313,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "typed",
-            "tableId": "7b2e52655154efa3ef7967e96b9a493961e2dc8767f9259fbf9b78908bee3e25"
+            "tableId": "7b2e52655154efa3ef7967e96b9a493961e2dc8767f9259fbf9b78908bee3e25",
+            "viewCount": 0
           }
         ],
         "notConsidered": [],

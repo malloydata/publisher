@@ -137,7 +137,13 @@ export interface StormResult {
    /** Positive controls: an ad-hoc query's compiles, which must be at least 1. */
    control: { queryStatus: number; queryCompiles: number };
    /** Main-thread Malloy QueryModel builds over the storm (ms2data/service#7641). */
-   queryModel: { builds: number; ms: number; byCaller: Record<string, number> };
+   queryModel: {
+      builds: number;
+      ms: number;
+      byCaller: Record<string, number>;
+      /** Positive control, after the storm ({@link countQueryModels}). */
+      controlBuilds: number;
+   };
    /**
     * One quiet load of the indexed fixture's version, from unloaded: the
     * main-thread QueryModel builds it took, against its #(index) count.
@@ -148,6 +154,8 @@ export interface StormResult {
       builds: number;
       ms: number;
       byCaller: Record<string, number>;
+      /** Positive control, after the load ({@link countQueryModels}). */
+      controlBuilds: number;
       /** The same, for three `GET …/entities` reads after it (404 before 0.12.1). */
       entitiesOk: boolean;
       entitiesBuilds: number;
@@ -173,16 +181,17 @@ export interface StormResult {
    /**
     * One quiet load of the indexed fixture whose indexes reach persisted
     * sources (`mat-index`), from unloaded: the main-thread QueryModel builds
-    * by caller. An index reach walked on this thread compiles each
-    * persisted struct it reaches (`buildIdOf`); the load worker walks it,
-    * so the count by that caller is 0. `builds` (any caller) is the
-    * positive control that the hook counted the load at all.
+    * by caller. The load worker compiles, so the load itself makes none
+    * (`unexpectedBuilds`, verdict.ts, says which callers do not count), and
+    * the positive control is a query of its own (`controlBuilds`).
     */
    persistedIndexLoad: {
       ok: boolean;
       fixture: string;
       builds: number;
       byCaller: Record<string, number>;
+      /** Positive control, after the load ({@link countQueryModels}). */
+      controlBuilds: number;
    };
    maxRssBytes: number;
 }
@@ -315,6 +324,13 @@ async function stopServer(s: Server): Promise<void> {
    rmSync(s.root, { recursive: true, force: true });
 }
 
+/** The jobs among `dispatches` that compile a version: `make-saves` since 0.31.0. */
+const loadsIn = (dispatches: Record<string, number>): number =>
+   ["load-package", "load-package+manifest", "make-saves"].reduce(
+      (n, type) => n + (dispatches[type] ?? 0),
+      0,
+   );
+
 /**
  * Wait until the main thread is quiet: two consecutive one-second windows
  * with no Malloy compile, no QueryModel build and no load dispatched, so
@@ -329,11 +345,7 @@ async function waitQuiet(s: Server, limitMs = 120_000): Promise<number> {
    while (Date.now() - start < limitMs) {
       await Bun.sleep(1000);
       const w = await readProbe(s, true);
-      const busy =
-         w.compiles +
-         w.queryModelBuilds +
-         (w.dispatches["load-package"] ?? 0) +
-         (w.dispatches["load-package+manifest"] ?? 0);
+      const busy = w.compiles + w.queryModelBuilds + loadsIn(w.dispatches);
       quietFor = busy === 0 ? quietFor + 1 : 0;
       if (quietFor >= 2) return Date.now() - start;
    }
@@ -601,6 +613,36 @@ async function getContext(s: Server, p: Placed): Promise<Answer> {
       : a;
 }
 
+/**
+ * The positive control for a count of main-thread QueryModel builds: how many
+ * one ad-hoc query over a generated package (`gen-index`, `mat-index`) counts,
+ * in a window of its own. The query declares a source, so its model is new and
+ * Malloy must build a QueryModel for it, on the main thread, in every release.
+ * A query over the package's own model would not do: the server keeps that
+ * model's QueryModel, and a background index read may have built it first.
+ */
+async function countQueryModels(
+   s: Server,
+   p: Placed,
+   pkgUrl: string,
+): Promise<number> {
+   await readProbe(s, true);
+   const a = await call("POST", `${pkgUrl}/models/index.malloy/query`, {
+      query:
+         "source: mtr_control is sales_1_1 extend { dimension: mtr_one is 1 }\n" +
+         "run: mtr_control -> { aggregate: n is count() }",
+      versionId: p.version,
+   });
+   const w = await readProbe(s, true);
+   if (a.status !== 200) {
+      console.error(
+         `[mtr] the control query on ${p.pkg} answered ${a.status}: ${a.body.slice(0, 300)}`,
+      );
+      return 0;
+   }
+   return w.queryModelBuilds;
+}
+
 /** Quiet loads of the largest indexed fixture (`largeIndexedLoad`). */
 const LARGE_INDEXED_LOADS = 3;
 
@@ -737,6 +779,7 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
          builds: 0,
          ms: 0,
          byCaller: {},
+         controlBuilds: 0,
          entitiesOk: false,
          entitiesBuilds: 0,
          entitiesMs: 0,
@@ -766,6 +809,7 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
             builds: loaded.queryModelBuilds,
             ms: loaded.queryModelMs,
             byCaller: loaded.queryModelByCaller,
+            controlBuilds: await countQueryModels(s, ip, pkgUrl(ip)),
             entitiesBuilds: read.queryModelBuilds,
             entitiesMs: read.queryModelMs,
          };
@@ -831,6 +875,7 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
          fixture: persistedIndexed?.name ?? "",
          builds: 0,
          byCaller: {},
+         controlBuilds: 0,
       };
       if (pp) {
          await call("DELETE", `${pkgUrl(pp)}/versions/${pp.version}`);
@@ -847,6 +892,7 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
             ok: a.status >= 200 && a.status < 300,
             builds: loaded.queryModelBuilds,
             byCaller: loaded.queryModelByCaller,
+            controlBuilds: await countQueryModels(s, pp, pkgUrl(pp)),
          };
       }
 
@@ -961,6 +1007,17 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
       const after = await readProbe(s);
       maxRss = Math.max(maxRss, after.rssBytes);
 
+      // Positive control: the QueryModel hook still counts after the storm,
+      // which may have unloaded the package, so load it first.
+      let stormControlBuilds = 0;
+      if (ip) {
+         await call("POST", `${s.api}/environments/${ip.env}/packages`, {
+            name: ip.pkg,
+            location: ip.dir,
+         });
+         stormControlBuilds = await countQueryModels(s, ip, pkgUrl(ip));
+      }
+
       // Quiet check after the storm: /status after unloads starts no load.
       const toUnload = envs
          .map((env) => placement.find((x) => x.env === env)!)
@@ -982,8 +1039,6 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
       await Bun.sleep(1000);
       const statusLoads = await readProbe(s);
 
-      const loadsIn = (d: Record<string, number>) =>
-         (d["load-package"] ?? 0) + (d["load-package+manifest"] ?? 0);
       const completedOps = Object.values(ops).reduce(
          (n, x) =>
             n + x.ok + Object.values(x.failed).reduce((a, b) => a + b, 0),
@@ -1043,6 +1098,7 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
             builds: after.queryModelBuilds,
             ms: after.queryModelMs,
             byCaller: after.queryModelByCaller,
+            controlBuilds: stormControlBuilds,
          },
          indexedLoad,
          largeIndexedLoad,

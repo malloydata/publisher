@@ -35,6 +35,7 @@ import { initializeSchema } from "../../src/storage/duckdb/schema";
 import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -143,13 +144,11 @@ async function ask(
    f: Fixture,
    query: string,
 ): Promise<{ rows: unknown; kind?: string }> {
-   const result = await f.pkg
-      .getModel("m.malloy")!
-      .runQuery(
-         unrecordedAudit(),
-         { query } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query } as never,
+      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+   );
    return {
       rows: result.compactResult,
       kind: result.path?.servedBy?.kind,

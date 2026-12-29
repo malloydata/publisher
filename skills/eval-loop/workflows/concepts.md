@@ -19,7 +19,9 @@ person publishes.
   right using only the model. You raise it by editing the model.
 - **Latency**: how long each of the target's queries takes, in ms. You lower
   it with materialization annotations, so a query reads a stored table built
-  on a schedule instead of the warehouse. The model's shape does not change.
+  on a schedule instead of the warehouse. No existing source changes.
+  A new source, for a key several slow queries share, is a proposal a person
+  approves.
 
 ## The words
 
@@ -39,7 +41,9 @@ person publishes.
   `golden`, `review`, `case_ask`, `set_meta`) and read through the history
   package. A run works on a copy, `<set>`, that `pull_set.py` writes as
   `cases.jsonl`, `gold/`, `set.json` and `slices.json`, with holdout and test
-  goldens in `held-out/`. Only a question in state `selected` is measured
+  goldens in `held-out/`. When the approved set is a folder in a repository
+  (`--base`), its goldens are scored and what runs stored since waits for a
+  pull request. Only a question in state `selected` is measured
   (`../reference/set-states.md`).
 - **group** (a question's `split`, fixed when it enters the set): **working**
   (`split: dev`, the failures you read to choose an edit), **holdout** (scored,
@@ -351,7 +355,9 @@ It is never a drop and can be decided again.
   or straight to `published` where a person publishes the draft. A confirm
   replay over the built tables then decides it by the latency keep rule
   (`../reference/latency-concepts.md`, "The keep rule"): kept only with a
-  measured gain on a query it was aimed at. On a direct
+  measured gain on a query it was aimed at, and never by itself when the edit
+  changes the model's code, not only its annotations, or when its gain needs
+  callers to change (`needs_approval`: a person approves it). On a direct
   connection a local server builds the tables, so the confirm replay can run
   before publishing (`improve-latency.md`, step 3.7).
 
@@ -359,11 +365,11 @@ It is never a drop and can be decided again.
 an improve run stops at `MAX_CANDIDATES` candidates that cost an
 answer check (`R candidate` refuses one more without `--max-tries` and
 `--why`); edits decided at the search check count only against the
-search loop's own limits (`SEARCH`). It also stops when the money spent reaches its
-cap (`eval.py optimize --budget-usd`), when every working question is right
-on every try (with the objective `first_search`, only once the search phase
+search loop's own limits (`SEARCH`). It also stops when every working question is right
+on every try (with the objective `first_search`, the default, only once the search phase
 has ended: `improve-quality.md`, "The objective"), or when no open finding owned by
-`model` or `package-skill` is left. Stopping for any
+`model` or `package-skill` is left. What a run spends never stops it: the run records it and shows it
+afterwards. Stopping for any
 other reason (a check INVALID twice, a blocker you cannot clear) is your
 judgement: end with `R end --status stopped --reason <code>` and say why. Before each candidate, read the
 dropped candidates for this target, and do not repeat one unless you can say
@@ -392,7 +398,7 @@ ways; a person retires one.
 | A rule lives only in views, so a measure used alone counts the wrong rows | the wrong answer used the measure directly | State the rule on the measure, or put it in the measure | never |
 | The harness failed but looks like a result (0 workers, a refused replay, every query erroring) | a check is INVALID, a replay aborted or undecided, or nearly every answer failed alike | Find the cause (host status, server log), fix what is yours, measure again. Never record it as the model's number | the same failure twice in a row: `R end --status stopped --reason blocked --why "<the cause>"`, and report it |
 | An `R` command fails with an error of its own | it ends with a Python error, not a refusal that says what to fix. `R` stored a row for it, and the app shows the run as blocked until the command works or the run goes on | Run it once more. If it fails again, look for the cause (`python3 --version` is 3.11 or newer; the folder and files the error names are there). Never edit the script to get past it | it fails the same way: `R end --status stopped --reason blocked --why "<the error and what you tried>"`, then load the rows (`R flush`) so the app shows it, and report it |
-| The budget runs out | `R` or the host says so | Finish the step in hand, `R end --status stopped --reason budget_reached` | always: say how far you got |
+| A limit your host sets on the session is reached | the host says so | Finish the step in hand, `R end --status stopped --reason platform_limit` | always: say how far you got |
 
 A blocker you cannot clear is a finding, not a stop: name it, what you saw,
 what you tried, and who can fix it, then carry on. When you clear something

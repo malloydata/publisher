@@ -39,7 +39,7 @@ interface AutoOrdersContext {
 }
 
 /**
- * One order per extract the run may build (not refused, with a
+ * One order per extract the run may build (not refused for good, with a
  * destination, named by `sourceNames` when given), each writing generation
  * {@link autoGeneration} (one past every generation its prior entries, the
  * destination's tables and the catalog's tagged snapshots know). An
@@ -54,7 +54,7 @@ export async function autoExtractOrders(
 ): Promise<ExtractBuildOrder[]> {
    const wanted = planned.filter(
       (p) =>
-         !p.refusal &&
+         (!p.refusal || p.refusal.undecided) &&
          p.destination &&
          (!context.sourceNames ||
             context.sourceNames.length === 0 ||

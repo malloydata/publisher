@@ -23,7 +23,7 @@ export interface LoadSize {
    clients: number;
    /** Seconds of each loaded window. */
    loadS: number;
-   /** Seconds of the steady run (D10). */
+   /** Seconds of the steady run (D10, S13). */
    steadyS: number;
    /** Seconds of each run under a memory limit (D10b, S7). */
    ceilingS: number;
@@ -114,19 +114,7 @@ export const CHECK_IDS = {
       "D10",
       "D10b",
    ],
-   storage: [
-      "S1",
-      "S2",
-      "S3",
-      "S4",
-      "S5",
-      "S6",
-      "S7",
-      "S7b",
-      "S8",
-      "S9",
-      "S10",
-   ],
+   storage: ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S10", "S13"],
 } as const;
 export type CheckId = (typeof CHECK_IDS)[keyof typeof CHECK_IDS][number];
 
@@ -151,7 +139,7 @@ export interface LoadContext {
    only?: ReadonlySet<CheckId>;
    /** Fail the run when a check could not take a reading it needs. */
    mustMeasure: boolean;
-   /** A Postgres the harness may create databases in, for the extract (D7). */
+   /** A Postgres the harness may create databases in, for the extract (D7) and stored tables (S13). */
    extractPostgres?: string;
    /** The release S10 upgrades from; undefined skips it. */
    upgradeFrom?: ServerKind;

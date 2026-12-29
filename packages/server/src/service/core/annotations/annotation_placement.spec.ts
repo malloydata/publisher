@@ -395,7 +395,6 @@ source: s is raw extend {
       expect(
          await failures(`query: q is raw -> {
   #(doc) the count
-  #(secure)
   #(dbmeta) description="unclosed
   group_by: a
 }

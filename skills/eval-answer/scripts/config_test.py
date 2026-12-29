@@ -154,8 +154,10 @@ class Performance(unittest.TestCase):
         self.assertEqual(config.table_storage(config.load(make_set({}))), "lake")
         warehouse = config.load(make_set({"eval.toml": "[performance]\nserving = \"warehouse\"\n"}))
         self.assertEqual(config.table_storage(warehouse), "warehouse")
-        old = config.load(make_set({"eval.toml": "[performance]\ntable_storage = \"either\"\n"}))
-        self.assertEqual(config.table_storage(old), "either")
+        self.assertEqual([config.table_storage_set(c) for c in (warehouse, config.load(make_set({})))], [True, False])
+        for key in ("serving", "table_storage"):
+            either = config.load(make_set({"eval.toml": f"[performance]\n{key} = \"either\"\n"}))
+            self.assertEqual((config.table_storage(either), config.table_storage_set(either)), ("either", True))
         both = config.load(make_set({"eval.toml": "[performance]\nserving = \"lake\"\n"
                                                   "table_storage = \"warehouse\"\n"}))
         with self.assertRaises(SystemExit) as e:

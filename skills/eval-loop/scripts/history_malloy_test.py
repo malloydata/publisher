@@ -11,10 +11,12 @@ loop keeps two changes at search, and their answer check loses a question.
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
 import csv
 import dataclasses
 import io
+import functools
 import json
 import os
 import pathlib
@@ -28,9 +30,11 @@ from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import golden_audit  # noqa: E402
 import history_model  # noqa: E402
 import history_model_test  # noqa: E402
 import history_server  # noqa: E402
+import pull_set  # noqa: E402
 import read_pages  # noqa: E402
 import record  # noqa: E402
 import record_io  # noqa: E402
@@ -587,7 +591,9 @@ def two_on_one_option(d: pathlib.Path) -> None:
     """One simulated option two candidates chose, one kept and one dropped."""
     w = history_model_test.write
     sim = "sim-1"
-    w(d, "option", [{"workflow_run_id": LWF, "simulation_id": sim, "option": o} for o in ("baseline", "fastest")])
+    w(d, "option", [{"workflow_run_id": LWF, "simulation_id": sim, "option": o, "warehouse_bytes_per_day": n, **x}
+                    for o, n, x in (("baseline", 9.3e9, {"warehouse_bytes_basis": "measured"}), ("fastest", 11e9, {
+                        "warehouse_bytes_per_day_low": 8.2e9, "warehouse_bytes_per_day_high": 11.9e9}))])
     w(d, "option_query", [{"workflow_run_id": LWF, "simulation_id": sim, "option": "fastest", "query_id": q}
                           for q in ("a", "b")])
     w(d, "candidate", [{"candidate_id": f"{LWF}_c{n}", "workflow_run_id": LWF, "kind": "latency", "n": n,
@@ -774,6 +780,27 @@ def two_simulations(d: pathlib.Path) -> None:
                         "option_id": "fastest", "simulation_id": "sim-old", "title": "edit 1"}])
     w(d, "candidate_event", [{"candidate_id": f"{LWF}_c1", "workflow_run_id": LWF, "at": "2026-12-10T01:30:00+00:00",
                               "event": "kept"}])
+
+
+def with_hand_tables(d: pathlib.Path, wrote: str = "", goal: str = "latency") -> None:
+    """A run's own simulation, then one of a table written by hand (`simulate --tables`), recorded an hour later. Under
+    the default targets the hand-written one picks nothing of its own, so no row of it is chosen. `wrote`: the
+    simulation whose option a kept change wrote."""
+    w = history_model_test.write
+    for sim, option, hour in (("sim-1", "fastest", 1), ("sim-1-hand-tables", "copy of per_day", 2)):
+        at = f"2026-12-10T0{hour}:00:00+00:00"
+        w(d, "option", [{"workflow_run_id": LWF, "simulation_id": sim, "option": o, "simulated_at": at}
+                        for o in ("baseline", option)])
+        w(d, "option_query", [{"workflow_run_id": LWF, "simulation_id": sim, "option": option, "query_id": "q1",
+                               "before_ms": 9.0, "predicted_ms": 1.0, "covered": True}])
+        w(d, "domain_result", [{"workflow_run_id": LWF, "simulation_id": sim, "option": o, "domain": "dash",
+                                "recorded_from": "forecast", "simulated_at": at,
+                                "chosen": o == option and (goal == "latency" or sim == "sim-1")} for o in ("baseline", option)])
+    if wrote:
+        w(d, "candidate", [{"candidate_id": f"{LWF}_c1", "workflow_run_id": LWF, "kind": "latency", "n": 1,
+                            "option_id": "copy of per_day", "simulation_id": wrote, "title": "edit 1"}])
+        w(d, "candidate_event", [{"candidate_id": f"{LWF}_c1", "workflow_run_id": LWF, "at": "2026-12-10T02:30:00+00:00",
+                                  "event": "kept"}])
 
 
 # The answer page's fixture: each question's routes on the model version, and two tries of five questions.
@@ -1243,8 +1270,12 @@ def blocked_run(d: pathlib.Path) -> None:
     w(d, "option", [{"workflow_run_id": wf, "run_id": f"l-{wf}-1", "simulation_id": "sim1", "option": o, "kind": kind,
                      "source": src, "covered": n, "faster_queries": n, "p50_before_ms": 709.0, "p50_after_ms": after,
                      "p95_before_ms": 709.0, "p95_after_ms": after, "simulated_at": "2026-12-14T00:30:00+00:00"}
-                    for o, kind, src, n, after in (("baseline", "", "", 0, 709.0), ("fastest", "materialized", "flights", 1, 26.0),
+                    for o, kind, src, n, after in (("baseline", "none", "", 0, 709.0), ("fastest", "materialized", "flights", 1, 26.0),
                                                    ("small", "rollup", "flights", 1, 90.0))])
+    # One whose table answers a query in a time nobody knows, and a search that picked no table: not a set of tables.
+    w(d, "option", [{"workflow_run_id": wf, "run_id": f"l-{wf}-1", "simulation_id": "sim1", "option": o, "kind": kind,
+                     "source": "flights", "covered": n, "faster_queries": "", "p50_before_ms": 709.0, "p95_before_ms": 709.0,
+                     "simulated_at": "2026-12-14T00:30:00+00:00"} for o, kind, n in (("whole", "materialized", 1), ("cheapest", "none", 0))])
 
 
 def silent_run(d: pathlib.Path, wf: str = SILENT_WF, ended: tuple = ()) -> None:
@@ -1272,7 +1303,9 @@ FIXTURES = {"blocked": (blocked_run,), "blocked_ended": (blocked_then_ended,), "
             "option_two": (two_on_one_option,), "pairs_failed": (pairs_failed,), "pairs_unstable": (pairs_unstable,), "pairs_noise": (pairs_noise,),
             "pairs_band": (pairs_noise_band,), "beside": (confirms_beside,), "bytes": (replay_bytes,),
             "two_targets": (record_test.two_target_rows,), "noise_first": (latency_noise_first,),
-            "two_sims": (two_simulations,), "search_after_run": (search_after_run,),
+            "two_sims": (two_simulations,), "hand_latency": (with_hand_tables,),
+            "hand_targets": (functools.partial(with_hand_tables, goal="targets"),),
+            "hand_kept": (functools.partial(with_hand_tables, wrote="sim-1-hand-tables"),), "search_after_run": (search_after_run,),
             # A record both guides can follow: a question wrong at first and right at the latest measurement, with a
             # kept change aimed at it, and a slow query a kept latency change's stored table made fast.
             "guides": (guides,)}
@@ -1297,6 +1330,7 @@ class BlockedRun(Served):
         run, kind = self.kind("blocked", BLOCKED_WF)
         self.assertEqual(kind, ("blocked", "crashed", CRASH))
         self.assertEqual((run["steps_running"], run["steps_stopped"]), (0, 1))
+        self.assertEqual((run["options_scored"], run["options_faster"], run["options_unknown"]), (3, 2, 1))
         needs = self.needs("blocked")
         self.assertEqual(needs["blocked"], (1, CRASH, 0))
         self.assertEqual(needs["stopped"][0], 0)
@@ -1313,7 +1347,7 @@ class BlockedRun(Served):
     def test_the_options_of_a_run_that_opened_no_change_are_listed(self):
         got = self.run_view("blocked", "options", "by_option", target="t")
         self.assertEqual(sorted((o["option"], o["chosen"]) for o in got),
-                         [("baseline", False), ("fastest", False), ("small", False)])
+                         [("baseline", False), ("cheapest", False), ("fastest", False), ("small", False), ("whole", False)])
 
 
 class SearchFamily(Served):
@@ -2364,6 +2398,8 @@ class FactsAsTimePasses(Served):
         self.assertEqual([(r["candidate_id"], r["status"], r["facts_pending"]) for r in got],
                          [(f"{LWF}_c1", "predicted", True)])
         # A record filled over the whole record never says so.
+        self.assertEqual({r["simulation_id"] for r in self.run_view("option_two", "candidates", "candidate_row", "", "t")},
+                         {"sim-1"})
         self.assertEqual({r["facts_pending"] for r in self.run_view("option_two", "candidates", "candidate_row", "", "t")},
                          {False})
 
@@ -2448,6 +2484,12 @@ class LatencyFamily(Served):
         self.assertEqual(got, [("baseline", False, None, 0), ("fastest", True, f"{LWF}_c2", 2)])
         self.assertEqual(len(self.run_view("option_two", "option_rows", "for_option", "", "t")), 2)
 
+    def test_an_options_bytes_a_day_stand_beside_todays(self):
+        cols = ("warehouse_bytes_per_day_low", "warehouse_bytes_per_day_high", "today_bytes_per_day",
+                "today_bytes_basis")
+        got = {r["option"]: tuple(r[c] for c in cols) for r in self.run_view("option_two", "options", "by_option", "", "t")}
+        self.assertEqual(got["fastest"], (8.2e9, 11.9e9, 9.3e9, "measured"))
+
     def test_an_option_carries_its_writers_status_codes(self):
         """An option's page and a query's page say the status of the change that wrote it from the option's own row,
         never from a list of the newest changes it may have dropped out of."""
@@ -2497,6 +2539,17 @@ class LatencyFamily(Served):
         self.assertEqual(got, {"sim-old"})
         self.assertEqual({r["simulation_id"] for r in self.run_view("two_sims", "domain_results", "by_domain", "", "t")},
                          {"sim-old"})
+
+    def test_a_simulation_of_tables_written_by_hand_is_shown_only_when_a_kept_change_wrote_one(self):
+        for pkg, shown in (("hand_latency", "sim-1"), ("hand_targets", "sim-1"), ("hand_kept", "sim-1-hand-tables")):
+            for view, rows in (("by_domain", 1), ("by_option", 2)):
+                got = [r["simulation_id"] for r in self.run_view(pkg, "domain_results", view, "", "t")]
+                self.assertEqual(got, [shown] * rows, (pkg, view))
+        self.assertEqual([r["simulation_id"] for r in self.run_view("hand_latency", "domain_results", "over_time", "", "t")],
+                         ["sim-1"])
+        for source, view, where in (("options", "by_option", ""), ("option_rows", "for_row", "query_id = 'q1'")):
+            got = {(r["simulation_id"], r["hand_written"]) for r in self.run_view("hand_latency", source, view, where, "t")}
+            self.assertEqual(got, {("sim-1", False), ("sim-1-hand-tables", True)}, source)
 
     def test_a_query_left_out_of_the_comparison_has_no_move(self):
         """latency run 3: heavy-state-profile was left out as not deterministic, and its pair read "within"."""
@@ -2772,9 +2825,16 @@ class _R(record_test.Base):
         pass
 
 
+class _Resumed(record_test.ResumeOnAnotherMachineTest):
+    """A run whose answer check waits for its decision. A fixture, not a test."""
+
+    def runTest(self):
+        pass
+
+
 class ReadersOfStoredRows(Served):
     """A reader that rebuilds state in Python reads each stored table's own source through the model, rows as
-    stored, and never a derived source. Found by running it, 2026-12-15: `R begin --resume W --print-queries`
+    stored, and never a derived source. Found by running it, 2026-12-15: a resume's queries
     named derived sources. `steps` gave one row a step with no `event` column, so the resume crashed.
     `measurements` left out the search measurements, so the resume lost the run's search phase."""
 
@@ -2782,26 +2842,22 @@ class ReadersOfStoredRows(Served):
     # and the set's own folder, which is the one the caller passed (a new temporary one here).
     VOLATILE = ("rows_dir", "audit_marks", "tag", "set_dir")
 
-    def fetched(self, name: str, wf: str) -> pathlib.Path:
-        """The rows of the queries the resume prints, run through the Publisher and saved as the docs say."""
-        r = _R()
-        r.setUp()
-        try:
-            _, out = r.R("begin", "--resume", wf, "--print-queries")
-        finally:
-            r.tearDown()
-        d = TMP / f"fetched-{name}"
-        shutil.rmtree(d, ignore_errors=True)
-        d.mkdir()
-        for line in out.splitlines():
-            q = json.loads(line)
-            rows = SERVER.rows(name, q["query"])
-            self.assertLess(len(rows), record.RESUME_ROW_LIMIT, q["table"])
-            (d / q["file"]).write_text("".join(json.dumps(x) + "\n" for x in rows))
-        return d
+    def fetching(self, r, name: str) -> None:
+        """Let `r`'s R begin --resume fetch from this Publisher, as it does from the one eval.toml names."""
+        SERVER.use(name)
+        (r.set / "eval.toml").write_text(f'[truth]\npublisher = "http://127.0.0.1:{SERVER.port}"\n'
+                                         f'environment = "default"\n')
+        meta = json.loads((r.set / "set.json").read_text()) if (r.set / "set.json").is_file() else {}
+        (r.set / "set.json").write_text(json.dumps({**meta, "truthPackage": "history"}))
 
-    def resumed(self, wf: str, rows: pathlib.Path) -> tuple[dict, set]:
-        """(the state a resume from `rows` rebuilds, the tables it read)."""
+        def pull(words):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return pull_set.main(words)
+        r.fake.pull = pull
+
+    def resumed(self, wf: str, name: str, rows: pathlib.Path | None = None) -> tuple[dict, set, pathlib.Path]:
+        """(the state a resume rebuilds, the tables it read, the folder it read them from), from `rows`, or fetched
+        through the Publisher."""
         r = _R()
         r.setUp()
         read: set[str] = set()
@@ -2811,32 +2867,90 @@ class ReadersOfStoredRows(Served):
             read.add(table)
             return real(d, table, **where)
         try:
-            with mock.patch.object(record_io, "read_rows", spy):
-                r.R("begin", "--resume", wf, "--rows", str(rows), "--target", record_test.TARGET)
+            # The set stands for the one a pull with --workflow writes: R refuses another than the run's own.
+            with mock.patch.object(record_io, "read_rows", spy), mock.patch.object(record, "refuse_another_set"):
+                if not rows:
+                    self.fetching(r, name)
+                r.R("begin", "--resume", wf, *(["--rows", str(rows)] if rows else []), "--target", record_test.TARGET)
             st = r.state()
+            if not rows:
+                rows = TMP / f"fetched-{name}"
+                shutil.rmtree(rows, ignore_errors=True)
+                shutil.copytree(st["rows_dir"], rows)
         finally:
             r.tearDown()
-        return {k: v for k, v in st.items() if k not in self.VOLATILE}, read
+        return {k: v for k, v in st.items() if k not in self.VOLATILE}, read, rows
 
-    def test_a_resume_from_the_printed_queries_is_the_resume_from_the_store(self):
+    def test_a_resume_from_the_fetched_rows_is_the_resume_from_the_store(self):
         for name, wf in (("done", WF), ("lost", LOST_WF), ("repaired", DECIDED_R.rsplit("_c", 1)[0]), ("content", WF),
                          ("probed", PROBED_WF)):
             with self.subTest(record=name):
-                folder = self.fetched(name, wf)
-                from_queries, _ = self.resumed(wf, folder)
-                from_store, read = self.resumed(wf, SERVER.rows_dir(name))
-                self.assertEqual(from_queries, from_store)
-                # Every table the resume reads is one it prints a query for: a new read cannot be forgotten.
-                # A kind of a shared table is read from its table's query (record.RESUME_KINDS).
+                from_fetched, _, _ = self.resumed(wf, name)
+                from_store, read, _ = self.resumed(wf, name, SERVER.rows_dir(name))
+                self.assertEqual(from_fetched, from_store)
+                # Every table the resume reads is one the fetch brings: a new read cannot be forgotten.
+                # A kind of a shared table comes with its table (record.RESUME_KINDS).
                 self.assertEqual(sorted(read - set(record.RESUME_TABLES) - set(record.RESUME_KINDS)), [])
                 if name == "probed":
                     # A resume after a search probe reads the subject the probe pinned, and rebuilds which
                     # run of tries the base's search check sent, how the server searched, and the next label.
                     self.assertIn("subject", read)
                     label = f"p-{wf}-1"
-                    probe = from_queries["search_probe"]
+                    probe = from_fetched["search_probe"]
                     self.assertEqual((probe["label"], probe["mode"]), (label, "lexical+model"))
-                    self.assertEqual((from_queries["search"]["runs"], from_queries["probe_n"]), ([label], 1))
+                    self.assertEqual((from_fetched["search"]["runs"], from_fetched["probe_n"]), ([label], 1))
+
+    def test_a_run_resumed_on_another_machine_decides_as_from_the_store(self):
+        """The whole way back: R begin --resume fetches the run's rows through the Publisher, and R decide decides with
+        no run folder. Every table the decision reads is one the fetch brings."""
+        r, read = _Resumed(), {}
+        r.setUp()
+        try:
+            r.to_the_answer_check()
+            # Shared values other writers stored again: the queries by id must bring them (record_schema.RESUME_NAMED).
+            r.owned("subject", "")
+            r.owned("workload", "another_run"), r.owned("workload_item", "another_run")
+            SERVER.fixtures["resumed"] = package(r.out, TMP / "resumed")
+            shutil.rmtree(r.work / "runs")
+            store = r.out
+            for how, rows in (("store", ["--rows", str(store)]), ("fetched", [])):
+                r.out = r.tmp / how
+                if not rows:
+                    self.fetching(r, "resumed")
+                r.R("begin", "--resume", r.wf, *rows, "--target", record_test.TARGET)
+                self.assertEqual(r.R("decide")[0], 0)
+                self.assertEqual(r.state()["candidates"]["2"]["last"], "kept", r.err)
+                read[how] = r.decided()["items"]
+                shutil.rmtree(r.work / "runs")
+            self.assertEqual(read["fetched"], read["store"])
+        finally:
+            r.tearDown()
+            r.doCleanups()
+
+    def test_the_kept_edit_nobody_published_is_found_through_the_publisher_and_in_a_local_store(self):
+        """What a refused baseline names (record.unpublished_edit), by its own queries. "new" only ran a command."""
+        d = TMP / "unpublished-rows"
+        for wf, day, command in (("old", 1, False), ("new", 2, True)):
+            row = {"workflow_run_id": wf, "target": record_test.TARGET, "at": f"2026-12-0{day}T00:00:00+00:00"}
+            record_io.write(d, "step", f"{wf}_s1", [{**row, "seq": 1, "task": "improve-quality", "event": "ended",
+                                                     "kind": record.TASK_KIND["improve-quality"], "command": command}])
+            record_io.write(d, "candidate_event", f"{wf}_c1", [{**row, "candidate_id": f"{wf}_c1", "event": "kept"}])
+            record_io.write(d, "model_edit", f"{wf}_c1", [record.change_row(
+                edit_id=f"{wf}_c1", candidate_id=f"{wf}_c1", workflow_run_id=wf, target=record_test.TARGET,
+                diff="diff --git a/m.malloy b/m.malloy\n@@ -1 +1 @@\n-a\n+b\n")])
+        SERVER.fixtures["unpublished"] = package(d, TMP / "unpublished")
+        r = _R()
+        r.setUp()
+        try:
+            self.fetching(r, "unpublished")
+            a = argparse.Namespace(set_dir=r.set, out=r.out)
+            for store in (None, d):
+                with self.subTest(store=store), mock.patch.object(record, "local_rows_dir", lambda a: store):
+                    wf, edits = record.unpublished_edit(a, record.State(), record_test.TARGET, ["m.malloy"])
+                    self.assertEqual((wf, list(edits), edits["old_c1"]["files"]), ("old", ["old_c1"], "m.malloy"))
+        finally:
+            r.tearDown()
+            r.doCleanups()
 
     def test_the_rows_a_resume_fetches_hold_no_golden_s_content(self):
         # The fetched rows land in a folder the conductor's session reads, and a conductor never reads a
@@ -2846,7 +2960,7 @@ class ReadersOfStoredRows(Served):
         # The record holds each planted text: the test is not passing on a record with nothing to leak.
         for c, v in PLANTED.items():
             self.assertIn(json.dumps(v)[1:-1], held["verdict" if c.startswith("judge") else "golden"], c)
-        folder = self.fetched("content", WF)
+        _, _, folder = self.resumed(WF, "content")
         texts = []
 
         def strings(v):
@@ -2864,17 +2978,19 @@ class ReadersOfStoredRows(Served):
                         strings(json.loads(v))
                     except ValueError:
                         pass
+        # A verdict's judge reason quotes the golden: that file is one the golden audit counts a read of.
         for f in sorted(folder.iterdir()):
-            for line in f.read_text().splitlines():
-                strings(json.loads(line))
+            if record_io.table_of(f) != "verdict":
+                strings(list(csv.DictReader(io.StringIO(f.read_text()))))
+        self.assertTrue([w for rx, w in golden_audit.KEY_PLACES if rx.search(f"cat {folder}/opt_verdict__{WF}.csv")])
         # The marks every planted text carries: a golden's number, its queries' names, a judge's own words.
         marks = ("4477119", "planted")
         self.assertEqual(sorted({(m, t[:60]) for t in texts for m in marks if m in t}), [])
         # A golden's row is still fetched, without its content: the resume reads which question and status.
-        goldens = [json.loads(l) for l in (folder / "golden.jsonl").read_text().splitlines()]
+        goldens = record_io.read_rows(folder, "golden")
         self.assertTrue(goldens)
-        self.assertEqual({tuple(sorted(g)) for g in goldens}, {tuple(sorted(record_schema.RESUME_COLUMNS["golden"]))})
-        self.assertFalse((folder / "verdict.jsonl").exists())
+        self.assertEqual({c for g in goldens for c, v in g.items() if v not in (None, "")},
+                         set(record_schema.RESUME_COLUMNS["golden"]))
 
     def test_the_fixtures_hold_what_a_derived_source_left_out(self):
         # So the test above runs each case, and does not pass because a record has none of it.
@@ -2895,7 +3011,6 @@ class ReadersOfStoredRows(Served):
         self.assertEqual(len([m for m in stored("probed", "measurement", PROBED_WF) if m.get("instrument") == "search"]), 2)
 
     def test_a_pull_through_the_model_writes_the_set_a_pull_from_the_store_writes(self):
-        import pull_set
         import set_store
         through, direct = TMP / "pull-model", TMP / "pull-store"
         with contextlib.redirect_stdout(io.StringIO()):

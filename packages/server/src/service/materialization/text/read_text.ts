@@ -18,7 +18,6 @@
 
 import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import * as path from "path";
-import { fileURLToPath } from "url";
 import {
    annotationTexts,
    type AnnotationsDef,
@@ -34,7 +33,7 @@ import {
    termSpans,
    type TextEdit,
 } from "./declaration_text";
-import { offsetOf } from "./malloy_lexer";
+import { textSpan } from "../../core/text_span";
 import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 import {
    annotationValue,
@@ -55,6 +54,7 @@ import {
    type PersistedViewPlan,
    type RollupVariantPlan,
 } from "../domain/table_plans";
+import { diskFile } from "../../core/compile_root";
 
 /** The companion URL for a declaring file, as an `href`. */
 export function persistedViewCompanionHref(declaringURL: string): string {
@@ -205,7 +205,7 @@ export function packageRelativeSourceID(
    const at = parseSourceID(sourceID);
    if (!at) return sourceID;
    try {
-      const file = fileURLToPath(at.url);
+      const file = diskFile(packagePath, at.url);
       const relative = path
          .relative(path.resolve(packagePath), file)
          .split(path.sep)
@@ -330,18 +330,15 @@ export function rollupBuildCopyText(
    }
    if (lift) {
       const range = plan.declaration?.range;
-      const from = range ? offsetOf(text, range.start) : -1;
-      const to = range ? offsetOf(text, range.end) : -1;
-      const lifted =
-         from >= 0 && to >= from
-            ? accessLiftEdits(text.slice(from, to))
-            : undefined;
+      const span = range && textSpan(text, range);
+      const lifted = span && accessLiftEdits(text.slice(span.start, span.end));
       if (!lifted) {
          return {
             reason:
                "the source's declaration could not be read to lift its access modifiers for the build",
          };
       }
+      const { start: from, end: to } = span;
       edits.push(
          ...lifted.map((e) => ({
             ...e,
@@ -355,12 +352,9 @@ export function rollupBuildCopyText(
       // source's statement, and each between it and the base, lifted too,
       // so the field reaches the base public in the copy.
       for (const ancestor of plan.liftedAncestors ?? []) {
-         const at = offsetOf(text, ancestor.range.start);
-         const end = offsetOf(text, ancestor.range.end);
+         const place = textSpan(text, ancestor.range);
          const ancestorLifts =
-            at >= 0 && end >= at
-               ? accessLiftEdits(text.slice(at, end))
-               : undefined;
+            place && accessLiftEdits(text.slice(place.start, place.end));
          if (!ancestorLifts) {
             return {
                reason:
@@ -370,8 +364,8 @@ export function rollupBuildCopyText(
          edits.push(
             ...ancestorLifts.map((e) => ({
                ...e,
-               start: at + e.start,
-               end: at + e.end,
+               start: place.start + e.start,
+               end: place.start + e.end,
             })),
          );
       }

@@ -25,6 +25,7 @@ import {
    withSwitch,
 } from "../../../src/test_helpers/conformance/package_runner";
 import { rowDifference, type Row } from "./harness";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const HEADER = "##! experimental { persistence }";
 
@@ -71,7 +72,7 @@ async function run(
    modelPath: string,
    query: string,
 ): Promise<Ran> {
-   const model = fixture.pkg.getModel(modelPath);
+   const model = await heldModel(fixture.pkg, modelPath);
    if (!model) throw new Error(`${modelPath} did not load`);
    takeSQL();
    const result = await model.runQuery(

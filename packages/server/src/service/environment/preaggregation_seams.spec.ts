@@ -30,6 +30,7 @@ import { writePackageFiles } from "../../test_helpers/temp_package";
 import { governorOf } from "../../test_helpers/governor";
 import { parsePackageName } from "../core/identity";
 import { rollupEntityIds } from "../../test_helpers/rollup_entity_ids";
+import { bindTables, heldModel } from "../../test_helpers/spec_environment";
 
 let rootDir: string;
 let envPath: string;
@@ -97,7 +98,7 @@ async function runGatedQuery(
    query: string,
    givens: Record<string, unknown>,
 ) {
-   const model = pkg.getModel("model.malloy");
+   const model = await heldModel(pkg, "model.malloy");
    if (!model) throw new Error("model.malloy did not load");
    const { compactResult } = await model.runQuery(unrecordedAudit(), {
       query,
@@ -294,7 +295,7 @@ describe("the serve seam", () => {
       query: string,
       givens?: Record<string, unknown>,
    ) {
-      const model = pkg.getModel("model.malloy");
+      const model = await heldModel(pkg, "model.malloy");
       if (!model) throw new Error("model.malloy did not load");
       const { compactResult } = await model.runQuery(unrecordedAudit(), {
          query,
@@ -466,22 +467,11 @@ export { orders }
          expect(rollupIds).toHaveLength(1);
          // Bound to a table that does not exist, so a routed query's read
          // fails and is retried live, and a live one never touches it.
-         await pkg.materialization().bindCompiled({
-            database: Object.fromEntries(
-               rollupIds.map((id) => [
-                  id,
-                  {
-                     tableName: "no_such_rollup_table",
-                     contract: contractFor(),
-                     connectionName: "duckdb",
-                  },
-               ]),
-            ),
-         });
+         await bindMissingRollupTables(pkg);
          const query =
             "run: orders -> { group_by: category; aggregate: total; order_by: category }";
          // With an index.malloy, only it is queryable: the curated surface.
-         const model = pkg.getModel("index.malloy");
+         const model = await heldModel(pkg, "index.malloy");
          expect(model).toBeDefined();
          expect(await routedToMissingRollup(model!, query)).toBe(true);
       },
@@ -512,21 +502,10 @@ export { notes }
          });
          const rollupIds = [...rollupEntityIds(pkg)];
          expect(rollupIds).toHaveLength(1);
-         await pkg.materialization().bindCompiled({
-            database: Object.fromEntries(
-               rollupIds.map((id) => [
-                  id,
-                  {
-                     tableName: "no_such_rollup_table",
-                     contract: contractFor(),
-                     connectionName: "duckdb",
-                  },
-               ]),
-            ),
-         });
+         await bindMissingRollupTables(pkg);
          expect(
             await routedToMissingRollup(
-               pkg.getModel("report.malloy")!,
+               (await heldModel(pkg, "report.malloy"))!,
                "run: orders -> { group_by: category; aggregate: total; order_by: category }",
             ),
          ).toBe(true);
@@ -557,7 +536,7 @@ source: orders is duckdb.sql("""
          expect(
             (pkg.getPackageMetadata().warnings ?? []).map((w) => w.code),
          ).toContain("rollup-not-built");
-         const model = pkg.getModel("model.malloy");
+         const model = await heldModel(pkg, "model.malloy");
          const { compactResult } = await model!.runQuery(unrecordedAudit(), {
             query: "run: orders -> { group_by: category; aggregate: total; order_by: category }",
             givens: { MIN_AMOUNT: 15 },
@@ -616,18 +595,7 @@ source: regions is duckdb.sql("""
          // Deliberately a table that does not exist: if the entry ever reaches
          // the author's model this test fails loudly rather than passing on a
          // substitution that happened to work.
-         await pkg.materialization().bindCompiled({
-            database: Object.fromEntries(
-               rollupIds.map((id) => [
-                  id,
-                  {
-                     tableName: "no_such_rollup_table",
-                     contract: contractFor(),
-                     connectionName: "duckdb",
-                  },
-               ]),
-            ),
-         });
+         await bindMissingRollupTables(pkg);
          expect(pkg.materialization().binding.hasBoundTableNameManifest()).toBe(
             true,
          );
@@ -734,7 +702,7 @@ source: orders is duckdb.sql("""
          ).toEqual([{ n: 3 }]);
          expect(
             await routedToMissingRollup(
-               pkg.getModel("model.malloy")!,
+               (await heldModel(pkg, "model.malloy"))!,
                "run: orders -> { aggregate: n is count() }",
             ),
          ).toBe(false);
@@ -751,7 +719,7 @@ source: orders is duckdb.sql("""
          await bindMissingRollupTables(pkg);
          expect(
             await routedToMissingRollup(
-               pkg.getModel("model.malloy")!,
+               (await heldModel(pkg, "model.malloy"))!,
                "run: orders -> { group_by: category; aggregate: total, half is total / 2 }",
             ),
          ).toBe(true);
@@ -760,22 +728,33 @@ source: orders is duckdb.sql("""
    );
 });
 
-/** Bind every rollup to a table that does not exist, so routing is observable ({@link routedToMissingRollup}). */
+/** Binds every rollup to a table that is dropped then, so routing is observable ({@link routedToMissingRollup}). */
 async function bindMissingRollupTables(pkg: Package) {
-   const rollupIds = [...rollupEntityIds(pkg)];
-   expect(rollupIds.length).toBeGreaterThan(0);
-   await pkg.materialization().bindCompiled({
-      database: Object.fromEntries(
-         rollupIds.map((id) => [
-            id,
+   const rollups = planSources(pkg).filter((s) =>
+      rollupEntityIds(pkg).has(s.sourceEntityId),
+   );
+   expect(rollups.length).toBeGreaterThan(0);
+   const duckdb = await pkg.getMalloyConnection("duckdb");
+   const nameOf = (id: string) => `rollup_${id.slice(0, 12)}`;
+   for (const { sourceEntityId, sql } of rollups) {
+      await duckdb.runSQL(`CREATE TABLE ${nameOf(sourceEntityId)} AS ${sql}`);
+   }
+   await bindTables(
+      pkg,
+      Object.fromEntries(
+         rollups.map(({ sourceEntityId }) => [
+            sourceEntityId,
             {
-               tableName: "no_such_rollup_table",
+               tableName: nameOf(sourceEntityId),
                connectionName: "duckdb",
                contract: contractFor(),
             },
          ]),
       ),
-   });
+   );
+   for (const { sourceEntityId } of rollups) {
+      await duckdb.runSQL(`DROP TABLE ${nameOf(sourceEntityId)}`);
+   }
 }
 
 // ---------------------------------------------------------------------------
@@ -1074,7 +1053,7 @@ source: ungated is duckdb.sql("""
          // predicate's contract is what has to hold — a superset of every gate
          // the entry-point walks can reach — so that is what this pins.
          const pkg = await loadPackageFiles(LAYERED);
-         const model = pkg.getModel("model.malloy");
+         const model = await heldModel(pkg, "model.malloy");
          if (!model) throw new Error("model.malloy did not load");
          expect(
             (

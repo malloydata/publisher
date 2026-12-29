@@ -5,8 +5,8 @@
  * A query makes no catalog read and compiles nothing beyond its own to judge
  * a stored answer's string comparisons: what the source compares under was
  * read at the bind, and what the stored table holds was recorded by its
- * build. Nor does it walk the IR for what the served copy's compile and the
- * bind record per source. It answers every caller as live does:
+ * build. It walks the IR of its own source, once where the stored table
+ * answers and twice where the query runs live. It answers every caller as live does:
  * a gate over a byte-exact string column is served from the stored table,
  * one over a NOCASE column answers live.
  */
@@ -36,17 +36,18 @@ const rowsOf = (collate: string) => `duckdb.sql("""
                (4, 'B', 'west')) AS t(id, category, region)
 """)`;
 
-const MODEL = `##! experimental { givens persistence access_modifiers }
+/** Each source in a database of its own: only `ci_eq`'s has a `COLLATE`. */
+const modelOf = (
+   name: string,
+   collate: string,
+) => `##! experimental { givens persistence access_modifiers }
 given: REGION :: string
 
 #(access_filter) region = $REGION
-#(materialize) name="bin_eq"
-source: bin_eq is ${rowsOf("")} extend { primary_key: id }
-
-#(access_filter) region = $REGION
-#(materialize) name="ci_eq"
-source: ci_eq is ${rowsOf(" COLLATE NOCASE")} extend { primary_key: id }
+#(materialize) name="${name}"
+source: ${name} is ${rowsOf(collate)} extend { primary_key: id }
 `;
+const SOURCES = { bin_eq: "", ci_eq: " COLLATE NOCASE" };
 
 const query = (s: string) =>
    `run: ${s} -> { group_by: region; aggregate: n is count(); order_by: region }`;
@@ -54,8 +55,8 @@ const CALLERS = [{ REGION: "east" }, { REGION: "EAST" }];
 
 describe("admission over a stored table", () => {
    let restore: () => void;
-   let loader: Awaited<ReturnType<typeof loadFixture>>;
-   let fixture: LoadedFixture;
+   const loaders: Awaited<ReturnType<typeof loadFixture>>[] = [];
+   const fixtures: Record<string, LoadedFixture> = {};
    let metrics: MetricsHarness;
    let spy: AdmissionIOSpy;
    const live = new Map<string, unknown>();
@@ -65,13 +66,14 @@ describe("admission over a stored table", () => {
          env: {},
       }).restore;
       await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": MODEL });
-      for (const s of ["bin_eq", "ci_eq"]) {
+      for (const [s, collate] of Object.entries(SOURCES)) {
+         const loader = await loadFixture({ "m.malloy": modelOf(s, collate) });
+         loaders.push(loader);
          for (const [i, g] of CALLERS.entries()) {
             live.set(`${s}${i}`, await loader.run("m.malloy", query(s), g));
          }
+         fixtures[s] = await loader.bind();
       }
-      fixture = await loader.bind();
       metrics = await startMetricsHarness();
       resetMaterializationTelemetryForTesting();
       spy = spyAdmissionIO();
@@ -81,8 +83,8 @@ describe("admission over a stored table", () => {
       spy?.restore();
       await metrics?.shutdown();
       resetMaterializationTelemetryForTesting();
-      await fixture?.dispose();
-      await loader?.dispose().catch(() => {});
+      for (const f of Object.values(fixtures)) await f.dispose();
+      for (const l of loaders) await l.dispose().catch(() => {});
       restore?.();
       await freshLoadPool();
    });
@@ -93,7 +95,7 @@ describe("admission over a stored table", () => {
          ["ci_eq", undefined],
       ] as const) {
          for (const [i, g] of CALLERS.entries()) {
-            const got = await fixture.run("m.malloy", query(s), g);
+            const got = await fixtures[s].run("m.malloy", query(s), g);
             const was = live.get(`${s}${i}`) as Outcome;
             expect("answer" in was && "answer" in got).toBe(true);
             if ("answer" in was && "answer" in got) {
@@ -113,11 +115,9 @@ describe("admission over a stored table", () => {
       expect(spy.seen()).toBeGreaterThan(0);
       expect(spy.decisions()).toBeGreaterThan(0);
       expect(spy.calls).toEqual([]);
-      // Nor walks the IR for what the served copy's compile and the bind
-      // record per source: its declines, the gates' and the row scope's
-      // reads.
+      // Once for a query that the stored table answers, twice for a live one.
       expect(await metrics.collectCounter("publisher_query_walks_total")).toBe(
-         0,
+         (1 + 2) * CALLERS.length,
       );
    });
 });

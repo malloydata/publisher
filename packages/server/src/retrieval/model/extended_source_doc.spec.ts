@@ -63,9 +63,14 @@ source: unrelated is duckdb.sql("select 2 as id")
   commented_child is commented_parent
 `;
 
-describe("a source's own #(doc) in the package index (#1497)", () => {
+describe.each([
+   ["", ""],
+   [", after emojis", `// ${"\u{1F4C8}".repeat(12)}`],
+])("a source's own #(doc) in the package index (#1497)%s", (_, head) => {
    async function docs(): Promise<Map<string, string | undefined>> {
-      const { pkg } = await compileModelFiles({ "m.malloy": MODEL_TEXT });
+      const { pkg } = await compileModelFiles({
+         "m.malloy": head + MODEL_TEXT,
+      });
       const index = await getPackageIndex(
          new WeakMap(),
          storeServing(pkg),

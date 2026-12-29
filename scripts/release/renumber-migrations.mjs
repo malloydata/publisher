@@ -498,7 +498,7 @@ export function run(argv, cwd = process.cwd()) {
   for (const m of moves) {
     let mentions = [];
     try {
-      mentions = git(["grep", "-l", "--untracked", m.from], root)
+      mentions = git(["grep", "-l", "--untracked", "-e", m.from], root)
         .split("\n")
         .filter((f) => f && !f.startsWith(`${MIGRATIONS_PATH}/`));
     } catch {

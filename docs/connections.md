@@ -250,7 +250,8 @@ The script runs whenever the connection is opened, and again after it has been i
 - **Put each statement on its own line.** The script is split into statements at a `;` followed by a newline.
 - **Use absolute paths.** A relative path resolves against the directory the server was started from, not the environment directory. A read-write `ATTACH` of a path that does not exist there does not fail: DuckDB creates a new, empty database, and queries then run against no tables. Attach with `READ_ONLY` where you can, so a wrong path fails instead.
 - **Don't name an attachment after the connection.** The connection's own database already has its name, so `ATTACH … AS orca` on a connection named `orca` fails with `database with name "orca" already exists`.
-- **`~` and `!~` match any part of the text in DuckDB 2**, where DuckDB 1.5 matched the whole text. Publisher warns of them in a package's SQL and not in this script, so search a script that creates views for them. See [packages.md](packages.md#regular-expressions-in-duckdb-sql).
+- **A `SET disabled_optimizers` adds to Publisher's list.** A connection runs without DuckDB 2.0's `type_pushdown` optimizer (except a MotherDuck connection that refuses the option, which the server log names once), with which a cast of a CSV column reads the file's text, not the column's value. A script that sets or resets the option keeps `type_pushdown` off.
+- **Three settings keep SQL as it was in DuckDB 1.5, and a `SET` of yours wins.** A connection opens with `regex_match_operator_semantics='full'` (`~` matches the whole text), `error_on_division_by_zero=false` (`//`, `%`, `mod()` and `divide()` by zero answer null) and `lambda_syntax='ENABLE_SINGLE_ARROW'` (`x -> x + 1` is a lambda). They hold in the script too. Publisher warns of these forms in a package's SQL and not in the script, so search it yourself. A script that sets one changes it for its connection, and a `RESET` goes back to Publisher's value. DuckDB marks all three as deprecated, and a later release of Publisher drops them: see [what to write instead](packages.md#duckdb-sql-that-a-later-release-reads-otherwise). A MotherDuck connection that refuses one opens without it, and the server log says so once. A division by zero, or a lambda with `->`, then fails the query. Without the first, the connection refuses SQL that uses `~`, `!~` or `NOT ~`, the script and the SQL in `query('…')` included, because they would match any part of the text; `query()` then takes only one plain string. Publisher does not see what a view or a macro stored in the database holds, nor SQL that a function of MotherDuck's own runs: there `~` matches any part of the text with no error, so write `regexp_full_match(text, pattern)` in it.
 - **The script is withheld from API responses**, as credentials are, since it may hold them. Reads list it in `withheldFields` as `duckdbConnection.setupSQL`. An update that leaves it out keeps the stored script; to remove it, send `"setupSQL": ""`. See [Credentials in API responses](#credentials-in-api-responses).
 - **Editing the script does not move a stored table's address.** The script may hold credentials, so it is not part of the connection's digest, which every stored table's address hashes. This holds for a Databricks connection's `setupSQL` too. After an edit that changes the data the connection reads (a different `ATTACH`, a secret, a search path), run a full build, so no table built from the old data keeps serving. The same holds for a MotherDuck token that belongs to another account, and for a DuckLake catalog `connectionString` that names no database and changes host. See [materialization.md](materialization.md#what-moves-an-address).
 
@@ -287,7 +288,7 @@ The storage credential reaches only the catalog's data path. Publisher scopes th
 
 ## Syncs (`syncs`)
 
-A sync is a [dlt](https://dlthub.com) source with its settings and credentials, held by the environment: `syncs` is a sibling of `connections` and `storageDestinations`, keyed by `(environment, name)`. No connection holds one, and deleting a connection leaves the syncs. A sync is a record of its own, not part of any connection's configuration, and its name is the lake schema its streams land in. Nothing runs a sync, and 0.30.0 removes `syncs`: an ingest is declared in the model instead ([ingest](ingest-design.md#appendix-m-removing-syncs)).
+A sync is a [dlt](https://dlthub.com) source with its settings and credentials, held by the environment: `syncs` is a sibling of `connections` and `storageDestinations`, keyed by `(environment, name)`. No connection holds one, and deleting a connection leaves the syncs. A sync is a record of its own, not part of any connection's configuration, and its name is the lake schema its streams land in. Nothing runs a sync, and a later release removes `syncs`: an ingest will be declared in the model instead ([ingest](ingest-design.md#appendix-m-removing-syncs)).
 
 ```json
 {
@@ -374,6 +375,15 @@ told succeeded. On a `PATCH`, send an empty list to clear the destinations, and
 omit the field to leave them untouched. In the config file, or in rows restored at boot, an
 unusable entry is instead dropped with a warning: nothing can be asked to fix it
 there, and one bad entry must not take an environment offline.
+
+**A destination in use is not moved.** A `POST` or `PATCH` that would move a destination while a
+published version reads its tables there answers 409 `DESTINATION_IN_USE`, with those versions in
+`affectedVersions`, and any whose tables could not be looked up. That destination stays as it was, and the rest of the request is applied.
+A move is a new `storage.bucketUrl`, S3 endpoint, Azure account, catalog database, `metadataSchema`
+(unset is `public`) or `destinationSchema` and, where no `storage.bucketUrl` is set, a new host or port of the catalog's
+server. A new password, role or SSL setting is not a move. Archive those versions first, or add the new
+place as a destination of its own. Removing a destination is not refused. Neither is an edit of the
+config file, which is read when the server starts.
 
 ### A managed connection writes with its destination's credentials
 

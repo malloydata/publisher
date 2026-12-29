@@ -24,7 +24,7 @@ the servers and paths every step of a run needs:
     repeats      = 3           # timed calls per query, after one warm-up
     latency_band = 0.2         # a change under 20% is noise, not faster or slower
     min_delta_ms = 30          # and so is a change under 30 ms, whatever its share
-    table_storage = "warehouse"  # where a materialized table may live: warehouse, lake, either
+    serving = "warehouse"      # where a stored table may live: warehouse, lake, either
 
 A value is taken from a flag first, then this file, then `set.json`, then a
 built-in. Relative paths in the file resolve against the file's own directory,
@@ -140,8 +140,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # copy's build reads all of it, and stores about as much.
                     "source_bytes": "sizes",
                     # How the source warehouse bills (simulate.py's costmodel):
-                    # "bytes" (BigQuery on demand), "time" (per second a query
-                    # runs), "uptime" (per second the warehouse runs:
+                    # "bytes" (BigQuery on demand), "time" (the slots or compute
+                    # units a query uses: BigQuery editions, MotherDuck Pulse;
+                    # no dollars are predicted), "uptime" (per second the warehouse runs:
                     # Snowflake, Databricks SQL) or "fixed" (Postgres and the
                     # like: no cost a query). The rest shape that bill.
                     "warehouse_billing": str, "min_bytes_per_query": "positive",
@@ -152,6 +153,13 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     "cache_hit_rate": "fractions", "cache_ms": "positive",
                     # A budget as a share of today's cost: 1.1 is 110%.
                     "max_cost_vs_baseline": "positive",
+                    # A budget in bytes the warehouse is billed for a day,
+                    # for a person who does not know their price.
+                    "max_bytes_per_day": "positive",
+                    # What the billing account scans free each month
+                    # (BigQuery on demand: 1 TiB). Set it only when this
+                    # workload is all the account runs.
+                    "free_tib_per_month": "positive",
                     "lake_free_compute_hours_per_month": "positive",
                     "lake_free_storage_gb": "positive",
                     # A table this many rows or fewer is read in about
@@ -180,8 +188,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     "replay_approved": bool,
                     # Where a materialized table may live: "warehouse" (the
                     # source's own), "lake" (an `#(extract)` in the
-                    # managed lake), or "either". `serving` is the newer key,
-                    # "lake" by default. An option that puts one anywhere
+                    # managed lake), or "either". The older name of `serving`. An option that puts one anywhere
                     # else is dropped (`R reject --reason serving_rule`).
                     "table_storage": str,
                     # The targets a person sets (eval-loop's domains.py):
@@ -189,8 +196,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # slowest 5% of runs, each tile and each report's load
                     # may be. `domain` overrides them for one domain, as
                     # [performance.domain.<source>]. `serving` is where
-                    # stored tables live: "lake" (the default) or
-                    # "warehouse". The slots are how many of a report's
+                    # stored tables live: "lake" (the default),
+                    # "warehouse" or "either". The slots are how many of a report's
                     # tiles run at once in each place.
                     "freshness_hours": "positive", "tail_ms": "positive",
                     "domain": "domains", "serving": str,
@@ -270,26 +277,40 @@ DOMAIN_KEYS = ("freshness_hours", "tail_ms")
 
 def table_storage(cfg: Any) -> str:
     """Where a stored table may live: `[performance] serving` ("lake",
-    the default, or "warehouse"). `table_storage` is the older key, read
-    when the file sets it; it also allows "either". The two set to
-    different places is refused."""
+    the default, "warehouse" or "either"). `table_storage` is the older key,
+    read when the file sets it. The two set to different places is refused."""
     data = getattr(cfg, "data", None)
     given = data.get("performance", {}) if isinstance(data, dict) else {}
     serving = cfg.get("performance", "serving") or "lake"
     v = cfg.get("performance", "table_storage")
     if v is None:
-        if serving not in ("lake", "warehouse"):
-            raise SystemExit(f"Invalid eval.toml on 'performance.serving': expected lake or "
-                             f"warehouse, got {serving!r}. Fix: serving = \"lake\"")
+        if serving not in TABLE_STORAGE:
+            raise SystemExit(f"Invalid eval.toml on 'performance.serving': expected one of "
+                             f"{', '.join(TABLE_STORAGE)}, got {serving!r}. Fix: serving = \"lake\"")
         return serving
     if v not in TABLE_STORAGE:
         raise SystemExit(f"Invalid eval.toml on 'performance.table_storage': expected one of "
                          f"{', '.join(TABLE_STORAGE)}, got {v!r}. Fix: table_storage = \"warehouse\"")
-    if "serving" in given and v != "either" and v != serving:
+    if "serving" in given and v != serving:
         raise SystemExit(f"Invalid eval.toml on 'performance': serving is {serving!r} and table_storage "
                          f"is {v!r}. Fix: keep serving = \"{serving}\" and delete table_storage, "
                          f"its older name")
     return v
+
+
+def table_storage_set(cfg: Any) -> bool:
+    """Whether the set's eval.toml says where a stored table may live, or
+    table_storage() returns its default."""
+    data = getattr(cfg, "data", None)
+    given = data.get("performance", {}) if isinstance(data, dict) else {}
+    return "serving" in given or "table_storage" in given
+
+
+def freshness_set(cfg: Any) -> bool:
+    """Whether the set's eval.toml says how old stored data may be, or domains.settings fills in its default."""
+    data = getattr(cfg, "data", None)
+    given = data.get("performance", {}) if isinstance(data, dict) else {}
+    return "freshness_hours" in given or "max_staleness_hours" in given
 
 
 # Folders of a package that hold no model file, beside any whose name starts with ".".

@@ -63,6 +63,119 @@ describe("R-13: a source whose upstream table has no reading", () => {
       expect(refusals[0].message).toContain('"t" on connection "duckdb"');
    });
 
+   it("is refused the same way where nobody read the table, but for a file of the package", async () => {
+      for (const [isFile, isOld] of [
+         [false, false],
+         [false, true],
+         [true, false],
+      ]) {
+         const pkg = await packages.create(MODEL, {
+            readUpstreamSchemas: async () => ({}),
+         });
+         const duckdb = await pkg.getMalloyConnection("duckdb");
+         await duckdb.runSQL(
+            "CREATE OR REPLACE TABLE t AS SELECT 'a' AS cat, 1 AS amt",
+         );
+         const packageFiles = async () => (isFile ? [{ path: "t" }] : []);
+         const plan = await compilePackageBuildPlan({
+            ...pkg,
+            storedAddressPort: async (models) => ({
+               ...(await pkg.storedAddressPort!(models))!,
+               packageFiles,
+               // Also for a version published before 0.31.0.
+               ...(isOld ? { keepsUntyped: true as const } : {}),
+            }),
+         });
+         expect(names(plan)).toEqual(isFile ? ["by_cat", "plain"] : ["plain"]);
+         expect(
+            (plan.annotationFindings ?? []).flatMap((f) =>
+               f.refused ? [[f.code, f.subject, f.refused.reason]] : [],
+            ),
+         ).toEqual(
+            isFile
+               ? []
+               : [["materialize-not-built", "by_cat", "upstream_unread"]],
+         );
+      }
+   });
+
+   describe("a source that joins a table to a SQL text, or holds a SQL expression", () => {
+      const MIXED = `##! experimental { persistence sql_functions }
+source: s is duckdb.sql("""SELECT 'a' AS cat, 1 AS one""")
+source: t is duckdb.table('t')
+#(materialize) name="joined"
+source: joined is s extend { join_one: j is t on cat = j.cat } -> { group_by: cat, amt is j.amt }
+#(materialize) name="expression"
+source: expression is t -> { group_by: cat, x is sql_number("amt + 1") }
+`;
+      /** What is asked for and what is built, where `amt` reads as `amt`, or no read answers. */
+      const planOf = async (isOld: boolean, amt?: string) => {
+         const asked: string[] = [];
+         const pkg = await packages.create(MIXED, {
+            readUpstreamSchemas: async (tables: UpstreamTable[]) => {
+               asked.push(...tables.map((t) => t.table));
+               return Object.fromEntries(
+                  tables.map((t) => [
+                     upstreamTableKey(t),
+                     amt === undefined
+                        ? { unread: "catalog_query_failed" }
+                        : {
+                             columns: [
+                                { name: "cat", nativeType: "VARCHAR" },
+                                { name: "amt", nativeType: amt },
+                             ],
+                          },
+                  ]),
+               );
+            },
+         });
+         const duckdb = await pkg.getMalloyConnection("duckdb");
+         await duckdb.runSQL(
+            "CREATE OR REPLACE TABLE t AS SELECT 'a' AS cat, 1 AS amt",
+         );
+         const plan = await compilePackageBuildPlan({
+            ...pkg,
+            storedAddressPort: async (models) => ({
+               ...(await pkg.storedAddressPort!(models))!,
+               // No table here is a file of the package.
+               packageFiles: async () => [],
+               ...(isOld ? { keepsUntyped: true as const } : {}),
+            }),
+         });
+         // By name: an id holds the package's folder.
+         const addresses = Object.fromEntries(
+            Object.entries(plan.textAddresses ?? {}).map(([id, address]) => [
+               id.split("@")[0],
+               address,
+            ]),
+         );
+         return { asked, built: names(plan), addresses };
+      };
+      const both = ["expression", "joined"];
+
+      it("is built at an address that holds the table's types, from its next publish on", async () => {
+         const integer = await planOf(false, "INTEGER");
+         expect(integer).toMatchObject({ asked: ["t"], built: both });
+         const text = await planOf(false, "VARCHAR");
+         expect(text.built).toEqual(both);
+         for (const name of both) {
+            expect(integer.addresses[name]).toMatch(/^[0-9a-f]{64}$/);
+            expect(text.addresses[name]).toMatch(/^[0-9a-f]{64}$/);
+            expect(text.addresses[name]).not.toBe(integer.addresses[name]);
+         }
+         expect((await planOf(false)).built).toEqual([]);
+      });
+
+      it("keeps its address until then", async () => {
+         const integer = await planOf(true, "INTEGER");
+         expect(integer).toMatchObject({ asked: [], built: both });
+         expect((await planOf(true, "VARCHAR")).addresses).toEqual(
+            integer.addresses,
+         );
+         expect((await planOf(true)).built).toEqual(both);
+      });
+   });
+
    it("F-61: names the catalog read's error in its refusal", async () => {
       const detail =
          "SQL access control error: Insufficient privileges to operate on schema 'ANALYTICS'";

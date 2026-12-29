@@ -52,11 +52,12 @@ import type {
 } from "../domain/table_plans";
 import type { BuildManifest } from "../domain/types";
 import { viewNoteTexts } from "../text/read_text";
+import { COMPILED_TEXTS, type ModelFacts } from "../../model/version_facts";
 import { runTargetName } from "./run_target";
+import type { CompiledVariant } from "./variant_compile_cache";
 import {
    callerTextDecline,
    compilePersistedResultVariant,
-   type CompiledVariant,
    missingFieldDecline,
    PersistedResultLeg,
    persistedResultShape,
@@ -75,6 +76,8 @@ import {
 interface QueryVariantHost {
    modelPath(): string;
    modelDef(): ModelDef | undefined;
+   /** What the version knows of the model; undefined with no compile. */
+   facts(): ModelFacts | undefined;
    modelMaterializer(): ModelMaterializer | undefined;
    /**
     * Every persisted view and named query a compiled model can see, as the
@@ -238,7 +241,7 @@ export class PersistedQueryServe extends PersistedResultLeg<
          "query",
          call.query,
       );
-      const variant = await this.compiledVariant(plan, table);
+      const variant = await this.compiledVariant(plan, table, args.pinned);
       if (variant.refusal) {
          throw missingFieldDecline("query", call.query, variant.refusal);
       }
@@ -252,18 +255,31 @@ export class PersistedQueryServe extends PersistedResultLeg<
             variant.cacheScope === undefined
                ? undefined
                : `persisted_query\u0000${variant.cacheScope}\u0000${runTarget ?? ""}`,
-         compilerKey: this.views.compilerKeyOf(plan.buildSourceID),
+         compilerKey:
+            variant.compilerKey ?? this.views.compilerKeyOf(plan.buildSourceID),
       });
+   }
+
+   /** The model of the query that `buildSourceID` names, over `table`, to be saved. */
+   async compileOne(
+      buildSourceID: string,
+      table: Pick<ResolvedTable, "binding">,
+   ): Promise<CompiledVariant> {
+      const plan = this.plans().find((p) => p.buildSourceID === buildSourceID);
+      if (!plan) return { error: "no such query" };
+      return this.compile(plan, { built: true, stale: false, ...table });
    }
 
    private compiledVariant(
       plan: PersistedQueryPlan,
       table: ResolvedTable,
+      pinned: Pinned,
    ): Promise<CompiledVariant> {
       return this.compiledVariantOf(
          "query",
          [plan.buildSourceID],
          table,
+         pinned,
          () => this.compile(plan, table),
          (scope) => `${scope}\u0000${plan.buildSourceID}`,
       );
@@ -304,6 +320,7 @@ export class PersistedQueryServe extends PersistedResultLeg<
          packagePath,
          packageConfig,
          modelDef,
+         compiledTexts: this.host.facts()?.get(COMPILED_TEXTS),
          modelPath: this.host.modelPath(),
          companionPlans: () => ({
             views: this.host.planModelPersistedViews(modelDef).plans,

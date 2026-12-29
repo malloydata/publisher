@@ -10,9 +10,15 @@ import { describe, expect, it } from "bun:test";
 import type { BuildPlan } from "../materialization/domain/types";
 import type { PlannedExtract } from "../materialization/domain/extract_generation";
 import {
+   type UpstreamSchemaReading,
+   upstreamTableKey,
+} from "../materialization/domain/upstream_schemas";
+import {
    EXTRACT_UPSTREAM_REFUSED,
+   mayPassAnother,
    storedUpstreamsOf,
    withStoredUpstreams,
+   withUntypedReads,
 } from "./extract_stored_upstreams";
 
 type Source = NonNullable<BuildPlan["sources"]>[string];
@@ -239,6 +245,34 @@ describe("an extract's stored upstreams", () => {
       );
       expect(asWritten.refused).toBeUndefined();
       expect(asWritten.upstreams.map((u) => u.label)).toEqual(["pq"]);
+   });
+
+   it("leaves a stored query's own reads with an argument to its table, never those of a join a later stage adds", () => {
+      const p = plan([
+         source({ name: "pq__query", origin: "query" }),
+         source({ name: "s" }),
+      ]);
+      const over = (query: string) =>
+         storedUpstreamsOf(
+            {
+               ...extract([{ name: "pq" }, { name: "s" }], query),
+               argumentReads: [
+                  {
+                     source: "s",
+                     modelPath: "m.malloy",
+                     arguments: ["who"],
+                     within: [],
+                  },
+               ],
+            },
+            p,
+         ).refused?.code;
+      expect(over("pq -> { group_by: id }")).toBeUndefined();
+      expect(
+         over(
+            "pq -> { extend: { join_cross: b is s(who is 'Other') } group_by: b.id }",
+         ),
+      ).toBe(EXTRACT_UPSTREAM_REFUSED);
    });
 
    describe("a stored view, by the calls the query makes", () => {
@@ -618,5 +652,251 @@ describe("an extract's stored upstreams", () => {
          plan([source({ name: "m" })]),
       );
       expect(stored.refusal).toBeUndefined();
+   });
+});
+
+describe("an extract that reads a stored source with another argument", () => {
+   const m = { modelPath: "m.malloy" };
+   const read = (within: string[] = [], source = "s") => ({
+      ...m,
+      source,
+      arguments: ["cat"],
+      within: within.map((w) => ({ ...m, source: w })),
+   });
+   const planned = (
+      target: string,
+      over: Partial<PlannedExtract>,
+   ): PlannedExtract =>
+      ({
+         target,
+         upstreams: [],
+         reads: ["s", "d"].map((name) => ({ ...m, name, text: "" })),
+         ...over,
+      }) as unknown as PlannedExtract;
+   const stored = plan([source({ name: "s" }), source({ name: "d" })]);
+   const refusals = (extracts: PlannedExtract[], of = stored) =>
+      withStoredUpstreams(extracts, of).map((p) => p.refusal);
+
+   it("is refused, naming the source, its parameter and what to write instead", () => {
+      const [refusal] = refusals([
+         planned("credible.e", { argumentReads: [read()] }),
+      ]);
+      expect(refusal).toMatchObject({ code: EXTRACT_UPSTREAM_REFUSED });
+      expect(refusal?.message).toBe(
+         "credible.e reads s with an argument other than its default (cat), and the stored table of s holds the rows of the default: an extract is built over the stored table its query reads, never from the origin's raw rows, so it is not built. Write the extract over what s is built from, with a `where:` for the rows it needs, or read s at its default",
+      );
+   });
+
+   it("is not refused where another stored source's table answers, or the source is not stored", () => {
+      expect(
+         refusals([planned("credible.e", { argumentReads: [read(["d"])] })]),
+      ).toEqual([undefined]);
+      expect(
+         refusals(
+            [planned("credible.e", { argumentReads: [read(["d"])] })],
+            plan([source({ name: "s" })]),
+         ).map((r) => r?.code),
+      ).toEqual([EXTRACT_UPSTREAM_REFUSED]);
+      expect(
+         refusals(
+            [planned("credible.e", { argumentReads: [read()] })],
+            plan([source({ name: "d" })]),
+         ),
+      ).toEqual([undefined]);
+   });
+
+   it("refuses each extract built from its copy, through a chain, and no other", () => {
+      const chained = (target: string, upstream: string) =>
+         planned(target, { reads: [], upstreams: [upstream] });
+      const out = refusals([
+         chained("credible.a", "credible.b"),
+         chained("credible.b", "credible.e"),
+         planned("credible.e", { argumentReads: [read()] }),
+         planned("credible.ok", {}),
+         chained("credible.z", "credible.ok"),
+      ]);
+      expect(out.map((r) => r?.code)).toEqual([
+         EXTRACT_UPSTREAM_REFUSED,
+         EXTRACT_UPSTREAM_REFUSED,
+         EXTRACT_UPSTREAM_REFUSED,
+         undefined,
+         undefined,
+      ]);
+      expect(out[0]?.message).toContain(
+         "credible.a reads the extract credible.b, which is refused",
+      );
+   });
+});
+
+describe("an extract that reads a table directly", () => {
+   const planned = (over: Partial<PlannedExtract>) =>
+      ({ target: "lake.x", ...over }) as PlannedExtract;
+   const read = (columns: string[] | "all", table = "t") => ({
+      connectionName: "wh",
+      table,
+      columns,
+      ...(columns === "all" ? { tableColumns: ["h", "id"] } : {}),
+   });
+   const refusalOver = (
+      reads: PlannedExtract["tableReads"],
+      reading: UpstreamSchemaReading,
+      table = "t",
+   ) =>
+      withUntypedReads([planned({ tableReads: reads })], {
+         [upstreamTableKey({ connectionName: "wh", table })]: reading,
+      })[0].refusal;
+   const hides = { columns: [{ name: "id", nativeType: "INTEGER" }] };
+
+   // The same for every case: it tells of no column that the login may not see.
+   const message =
+      "Something that lake.x reads has a type that no database gives, so a change of it would go unseen: no table is built for it. Read only tables whose columns the database lists in full, by their full name and through a connection to the database itself, and publish again";
+
+   it("is refused where no database gives the types of the table's columns", () => {
+      for (const unread of ["not_found", "ambiguous", "unparseable"] as const) {
+         expect(refusalOver([read(["id"])], { unread })).toEqual({
+            code: EXTRACT_UPSTREAM_REFUSED,
+            message,
+            detail:
+               'no database gives the column types of "t" on connection wh, so a change of one would go unseen. Read the table by its full name, with its schema, through a connection to the database itself, or read a table that the database lists, and publish again',
+            fixedBy: "author",
+            why: "an extract is built only from columns whose types a database gives",
+            fix: [],
+         });
+      }
+   });
+
+   it("is refused where the catalog hides a column that it reads", () => {
+      for (const columns of [["id", "h"], "all"] as const) {
+         expect(
+            refusalOver([read(columns as string[] | "all")], hides),
+         ).toMatchObject({
+            message,
+            detail:
+               'the type of column h of "t" on connection wh is not in the database\'s catalog, so a change of it would go unseen. Let the login see every column there, or read a table that the database lists, and publish again',
+         });
+      }
+   });
+
+   it("is not refused over columns with types, over none, or after a failed read", () => {
+      expect(refusalOver([read(["id"])], hides)).toBeUndefined();
+      expect(refusalOver([read([])], { unread: "not_found" })).toBeUndefined();
+      for (const unread of ["catalog_query_failed", "not_read"] as const) {
+         expect(refusalOver([read(["id"])], { unread })).toBeUndefined();
+      }
+      expect(withUntypedReads([planned({})], {})[0].refusal).toBeUndefined();
+   });
+
+   it("is refused where nobody read the table, but for a file of the package", () => {
+      const over = (columns: string[], packageFiles?: string[], table = "t") =>
+         withUntypedReads(
+            [planned({ tableReads: [read(columns, table)], packageFiles })],
+            {},
+         )[0].refusal;
+      expect(over(["id"])).toMatchObject({
+         message,
+         detail:
+            'the columns of "t" on connection wh were not read when this version was published, so a change of a type would go unseen. Publish again when the database answers',
+      });
+      expect(over(["id"], ["other.csv"])).toBeDefined();
+      expect(over(["id"], ["t"])).toBeUndefined();
+      for (const written of ["./d/t.csv", "d/x/../t.csv"]) {
+         expect(over(["id"], ["d/t.csv"], written)).toBeUndefined();
+      }
+      expect(over([])).toBeUndefined();
+   });
+
+   it("keeps a refusal that it has, and names no signature of a link", () => {
+      const refusal = { code: "extract-unnamed-column", message: "m", fix: [] };
+      expect(
+         withUntypedReads([planned({ refusal, tableReads: [read(["id"])] })], {
+            [upstreamTableKey(read([]))]: { unread: "not_found" },
+         })[0].refusal,
+      ).toBe(refusal as never);
+      const link = "https://h/f.csv?X-Amz-Signature=SEAL";
+      const found = refusalOver(
+         [read(["id"], link)],
+         { unread: "not_found" },
+         link,
+      );
+      expect(found?.message).not.toContain("h/f.csv");
+      expect(found?.detail).toContain("<storage path>");
+      expect(JSON.stringify(found)).not.toContain("SEAL");
+   });
+});
+
+describe("an argument other than a stored source's default, by text alone", () => {
+   const S =
+      "source: s(who::string is 'Acme') is raw extend { where: name = who }";
+   const may = (
+      queryExpression: string | undefined,
+      stored: string[] = [S],
+      others: string[] = [],
+   ) => {
+      const read = (text: string) => ({
+         modelPath: "m.malloy",
+         name: /^source: ([^\s(]+)/.exec(text)![1],
+         text,
+      });
+      return mayPassAnother(
+         { queryExpression, reads: [...stored, ...others].map(read) },
+         new Set(stored.map((t) => `m.malloy\0${read(t).name}`)),
+      );
+   };
+
+   it("is none where the default is written out, or the name is no parameter of it", () => {
+      expect(may("s -> { select: id }")).toBe(false);
+      expect(may("s(who is 'Acme') -> { select: id }")).toBe(false);
+      expect(may("pp(least is 3) -> { select: id }")).toBe(false);
+      expect(may("s -> { select: id }", ["source: s is raw"])).toBe(false);
+   });
+
+   it("is one for another value, however it is written", () => {
+      for (const query of [
+         "s(who is 'Other') -> { select: id }",
+         "s(who IS 'Other') -> { select: id }",
+         "s(`who` is 'Other') -> { select: id }",
+         "s(who is'Other') -> { select: id }",
+         "s(who is 'Acme' + 'x') -> { select: id }",
+         "s(who is $WHO) -> { select: id }",
+      ]) {
+         expect([query, may(query)]).toEqual([query, true]);
+      }
+      const n =
+         "source: s(least::number is 50) is raw extend { where: id > least }";
+      expect(may("s(least is 50.0) -> { select: id }", [n])).toBe(true);
+      const accent =
+         "source: s(été::number is 1) is raw extend { where: id > été }";
+      expect(may("s(été is 2) -> { select: id }", [accent])).toBe(true);
+      expect(may("s(été is 1) -> { select: id }", [accent])).toBe(false);
+   });
+
+   it("is one through a parameter of its name with another default, passed on by name", () => {
+      const own = (value: string) => [
+         `source: own(who::string is ${value}) is s(who) extend {}`,
+      ];
+      expect(may("own -> { select: id }", [S], own("'Other'"))).toBe(true);
+      expect(may("own -> { select: id }", [S], own("'Acme'"))).toBe(false);
+   });
+
+   it("is one in a stored source's body, or in what it is built on", () => {
+      const body =
+         "source: j is raw extend { join_cross: z is s(who is 'Other') }";
+      expect(may("j -> { select: id }", [S, body])).toBe(true);
+      const base = "source: j is s(who is 'Other')";
+      expect(may("j -> { select: id }", [S, base])).toBe(true);
+      const asDeclared = "source: j is s(who is 'Acme')";
+      expect(may("j -> { select: id }", [S, asDeclared])).toBe(false);
+   });
+
+   it("is one where a quoted name holds an escape", () => {
+      const escaped = S.replace("s(", "`a\\`b`(");
+      expect(may("s(who is 'Other') -> { select: id }", [escaped])).toBe(true);
+   });
+
+   it("is one where the text cannot tell", () => {
+      expect(may(undefined)).toBe(true);
+      const two =
+         "source: s2(who::string is 'Other') is raw extend { where: name = who }";
+      expect(may("s(who is 'Acme') -> { select: id }", [S, two])).toBe(true);
    });
 });

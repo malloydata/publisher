@@ -17,6 +17,7 @@ import {
    type Model,
    type ModelReadParts,
 } from "../service/package/model";
+import { withModel } from "../service/package/load_package";
 import { loadedPackage } from "./loaded_package";
 
 type ApiModel = components["schemas"]["Model"];
@@ -378,69 +379,70 @@ export class ModelController {
          packageName,
          options.versionId,
       );
-      const model = p.getModel(modelPath);
-      // No such file, a notebook and a file off the surface answer the same
-      // 404 text as the query route, so the read cannot tell them apart.
-      if (!model || model.getType() === "notebook") {
-         throw modelNotQueryable(modelPath);
-      }
-      if (!includeHiddenFilesAndSources) model.assertFileOnSurface();
-      // The file text is read without the package lock (callers reachable
-      // from `Model.getModel()` must not take it): a mid-swap read sees the
-      // old file, the new one, or ENOENT, and ENOENT only withholds the text.
-      const wantsText = !options.include || options.include.has("content");
-      const [compiled, sourceText] = await Promise.all([
-         model.getModel(partsFor(options.include)),
-         // Withheld when the text names a source the file does not publish,
-         // unless the caller asked to see the files off the surface. Not read
-         // at all when `include` leaves `content` out.
-         wantsText
-            ? p
-                 .getModelFileText(modelPath)
-                 .then((text) =>
-                    includeHiddenFilesAndSources || model.showsFileText(text)
-                       ? text
-                       : undefined,
-                 )
-                 .catch((error: unknown) => {
-                    logger.warn("getModel: model source text unavailable", {
-                       environmentName,
-                       packageName,
-                       modelPath,
-                       error:
-                          error instanceof Error
-                             ? error.message
-                             : String(error),
-                    });
-                    return undefined;
-                 })
-            : undefined,
-      ]);
-      const withFacts = withAnnotationFacts(
-         compiled,
-         model.annotationFacts(),
-         servedPlanIfAvailable(p),
-      );
-      // A source the caller cannot enter is withheld with all it shows:
-      // its schema, its SQL, its gate. So is a file text that names one the
-      // caller's lock denies, whatever the caller asked to see; a source
-      // every caller is denied (`#(authorize) false`) leaves the text to
-      // curation, as before, so an admitted caller's editor reads it.
-      const { locked, deniedByGivens } = await lockedSourcesOf(
-         model,
-         withFacts,
-         options.givens,
-      );
-      const { shown } = withoutLockedSources(withFacts, locked, () =>
-         model.servedModelDefText(),
-      );
-      const textShown =
-         sourceText !== undefined &&
-         !namedInText(sourceText, model.getModelDef(), deniedByGivens);
-      const imports = p.importedModelPaths(modelPath);
-      return textShown
-         ? { ...shown, imports, sourceText }
-         : { ...shown, imports };
+      return withModel(p, modelPath, async (model) => {
+         // No such file, a notebook and a file off the surface answer the same
+         // 404 text as the query route, so the read cannot tell them apart.
+         if (!model || model.getType() === "notebook") {
+            throw modelNotQueryable(modelPath);
+         }
+         if (!includeHiddenFilesAndSources) model.assertFileOnSurface();
+         // The file text is read without the package lock (callers reachable
+         // from `Model.getModel()` must not take it): a mid-swap read sees the
+         // old file, the new one, or ENOENT, and ENOENT only withholds the text.
+         const wantsText = !options.include || options.include.has("content");
+         const [compiled, sourceText] = await Promise.all([
+            model.getModel(partsFor(options.include)),
+            // Withheld when the text names a source the file does not publish,
+            // unless the caller asked to see the files off the surface. Not read
+            // at all when `include` leaves `content` out.
+            wantsText
+               ? p
+                    .getModelFileText(modelPath)
+                    .then((text) =>
+                       includeHiddenFilesAndSources || model.showsFileText(text)
+                          ? text
+                          : undefined,
+                    )
+                    .catch((error: unknown) => {
+                       logger.warn("getModel: model source text unavailable", {
+                          environmentName,
+                          packageName,
+                          modelPath,
+                          error:
+                             error instanceof Error
+                                ? error.message
+                                : String(error),
+                       });
+                       return undefined;
+                    })
+               : undefined,
+         ]);
+         const withFacts = withAnnotationFacts(
+            compiled,
+            model.annotationFacts(),
+            servedPlanIfAvailable(p),
+         );
+         // A source the caller cannot enter is withheld with all it shows:
+         // its schema, its SQL, its gate. So is a file text that names one the
+         // caller's lock denies, whatever the caller asked to see; a source
+         // every caller is denied (`#(authorize) false`) leaves the text to
+         // curation, as before, so an admitted caller's editor reads it.
+         const { locked, deniedByGivens } = await lockedSourcesOf(
+            model,
+            withFacts,
+            options.givens,
+         );
+         const { shown } = withoutLockedSources(withFacts, locked, () =>
+            model.servedModelDefText(),
+         );
+         const textShown =
+            sourceText !== undefined &&
+            !namedInText(sourceText, model.getModelDef(), deniedByGivens);
+         const imports = p.importedModelPaths(modelPath);
+         return textShown
+            ? { ...shown, imports, sourceText }
+            : { ...shown, imports };
+      });
    }
 }
 

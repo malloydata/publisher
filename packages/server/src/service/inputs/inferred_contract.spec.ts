@@ -12,7 +12,8 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Package } from "../package/package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import type { Package } from "../package/package";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig } from "@malloydata/malloy";
 import {
@@ -69,14 +70,13 @@ afterAll(async () => {
 });
 
 async function load(versionId?: string): Promise<Package> {
-   const pkg = await Package.create(
-      "env",
-      "shop",
-      temp.dir,
-      malloyConfig,
-      false,
-      versionId !== undefined ? { versionId } : {},
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: temp.dir,
+      connections: malloyConfig,
+      ...(versionId !== undefined ? { versionId } : {}),
+   });
    loaded.push(pkg);
    return pkg;
 }
@@ -101,8 +101,8 @@ describe("a published version's inferred contract", () => {
          orders: ["id", "amount", "cid"],
          // Joined from a surfaced source: every field a caller may name.
          customers: ["id", "name", "prefs"],
-         // Hidden, read only by its view.
-         audit: ["who"],
+         // Not exported, and watched whole: a model still holds every column.
+         audit: ["who", "at"],
       });
    });
 
@@ -141,7 +141,10 @@ describe("a published version's inferred contract", () => {
          "customers",
          "orders",
       ]);
-      expect(answer.inputs?.find((r) => r.handle === "orders")).toEqual({
+      const row: object | undefined = answer.inputs?.find(
+         (r) => r.handle === "orders",
+      );
+      expect(row).toEqual({
          connectionName: "lake",
          handle: "orders",
          kind: "table",
@@ -149,6 +152,11 @@ describe("a published version's inferred contract", () => {
          provider: "runtime-default",
          reason: "runtime-default",
          contractOrigin: "inferred",
+         state: "bound",
+         verdict: "bound",
+         findings: [],
+         checkedAt: expect.any(String),
+         overdue: false,
       });
    });
 
@@ -218,14 +226,13 @@ source: by_id is base -> { group_by: id; aggregate: total is amount.sum() }
          { name: "built" },
       );
       try {
-         const pkg = await Package.create(
-            "env",
-            "built",
-            curated.dir,
-            malloyConfig,
-            false,
-            { versionId: "1.0.0" },
-         );
+         const pkg = await packageFromFolder({
+            environmentName: "env",
+            packageName: "built",
+            packagePath: curated.dir,
+            connections: malloyConfig,
+            versionId: "1.0.0",
+         });
          loaded.push(pkg);
          const orders = pkg
             .getInputContract()!

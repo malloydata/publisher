@@ -70,6 +70,7 @@ import {
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../../errors";
+import { ownRefusal } from "../core/own_refusal";
 import { unreadableSecretField } from "../../storage/sealed_values";
 import { logAxiosError, logger } from "../../logger";
 import {
@@ -183,6 +184,7 @@ import {
 } from "../duckdb/ducklake_catalog_unavailable";
 import { installDuckDBSpillMarking } from "../duckdb/duckdb_spill";
 import { installDuckDBStatementGate } from "../duckdb/duckdb_statement_gate";
+import { installDuckDBTypeNames } from "../duckdb/duckdb_schema_names";
 import {
    duckDBKillerOf,
    duckDBErrorLogFields,
@@ -233,6 +235,8 @@ installDuckDBStatementLockdown();
 // write with the same words (duckdb_spill.ts). Last, so it sees what the
 // caller gets.
 installDuckDBSpillMarking();
+// Column types DuckDB 2.0 names otherwise, read as 1.x named them (duckdb_schema_names.ts).
+installDuckDBTypeNames();
 
 type AttachedDatabase = components["schemas"]["AttachedDatabase"];
 type ApiConnection = components["schemas"]["Connection"];
@@ -1283,8 +1287,10 @@ class DuckLakeConnection extends DuckDBConnection {
       if (!schemas) return;
       const refused = await refusal(schemas);
       if (refused) {
-         throw new BadRequestError(
-            managedCatalogMessage(what, this.connectionName, refused),
+         throw ownRefusal(
+            new BadRequestError(
+               managedCatalogMessage(what, this.connectionName, refused),
+            ),
          );
       }
    }
@@ -3776,10 +3782,12 @@ export function connectionsAsConfigured(
               close: async () => undefined,
               onClose: () => undefined,
            })
-         : await unopenedConfig(
+         : await constructUnopened(
               assembled,
-              environmentPath,
-           ).connections.lookupConnection(name);
+              () => unopenedConfig(assembled, environmentPath),
+              name,
+              metadata,
+           );
       withConfiguredIdentity(connection, metadata);
       const digest = await connection.getDigest();
       connection.getDigest = () => digest;
@@ -3818,6 +3826,29 @@ function unopenedConfig(
          gcpImpersonation: gcpImpersonationOverlay(),
       },
    );
+}
+
+/**
+ * `name`'s connection as its lookup constructs it, with nothing opened: a SQL
+ * Server one from its own builder, since a plain lookup fills in the driver's
+ * defaults, which its digest hashes; any other from an unwrapped lookup.
+ */
+function constructUnopened(
+   assembled: ReturnType<typeof assembleEnvironmentConnections>,
+   unwrapped: () => MalloyConfig,
+   name: string,
+   metadata: EnvironmentConnectionMetadata,
+): Promise<Connection> {
+   if (metadata.apiConnection.type === SQLSERVER.type) {
+      return Promise.resolve(
+         buildEnvironmentSqlServerConnection(
+            name,
+            assembled.pojo.connections[name] as Record<string, unknown>,
+            metadata.apiConnection,
+         ),
+      );
+   }
+   return unwrapped().connections.lookupConnection(name);
 }
 
 /**
@@ -3900,8 +3931,12 @@ export function connectionDigestReaders(
             name,
             family,
             digest: async () => {
-               const connection =
-                  await constructed().connections.lookupConnection(name);
+               const connection = await constructUnopened(
+                  assembled,
+                  constructed,
+                  name,
+                  m,
+               );
                try {
                   return (
                      secretFreeDigest(connection) ??

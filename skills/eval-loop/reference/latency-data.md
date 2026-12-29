@@ -80,7 +80,7 @@ not what decides.
 | `comparison.candidate_id` | the candidate the Comparison is of. Decide refuses to decide another candidate from it (`decide_rules.candidate_refusal`) |
 | `scorecard.totals_json` `settings` | how the replay was measured (`cold`, `repeats`, `as_of`, `rows_kept`, `rows_sha_digits`, and `narrowed` or `materialization_mode` when they apply): what Compare holds two sides to (`compare_rules.SETTING_RULES`) |
 | `comparison_item.move` | `faster`, `slower` or `within`, by the run's band, floor and its noise (`decide_rules.query_move`: slower past its noise only for a query answered live, faster past its noise whatever answered it); `within` for a query the change cannot have touched. Null: either side did not time the query |
-| `decision.result`, `reason` | kept, dropped or undecided, and the reason code (`latency_rule_held` when kept; `no_measured_gain` when every answer held, nothing got slower and nothing it aimed at got faster; `aim_not_measured` when a query it aimed at was not in both replays). `rule_json` holds the rule's version |
+| `decision.result`, `reason` | kept, dropped or undecided, and the reason code (`latency_rule_held` when kept; `no_measured_gain` when every answer held, nothing got slower and nothing it aimed at got faster; `aim_not_measured` when a query it aimed at was not in both replays; `needs_approval` when every rule held and the edit changes the model's code, not only its annotations, or its gain needs callers to change, so a person must approve it). `rule_json` holds the rule's version |
 | `decision.detail`, `regressions` | the rule's words with each query it counted, and those queries |
 | `decision.rule_version`, `conditions_json`, `aims_json`, `lost_json` | the version of the rule that decided, each condition and its outcome, the queries the candidate aimed at, and the queries it counted lost. Every confirm stores a decision, an undecided one too (aborted, simulated, or no Comparison to read) |
 
@@ -165,29 +165,39 @@ unknown. `price_basis` is `list_price` when any price came from the list, and
 | `warehouse_billing` | `bytes`, `time`, `uptime` or `fixed` (reference/cost-model.md) | nothing is priced |
 | `usd_per_tib_scanned`, `usd_per_tb_scanned` | USD per 2^40 or per 10^12 bytes scanned | not set: bytes are not priced |
 | `min_bytes_per_query` | bytes; BigQuery bills at least 10 MiB | not set: 10 MiB |
-| `usd_per_compute_hour` | USD per hour the warehouse runs (`time`, `uptime`) | not set: time is not priced |
+| `free_tib_per_month` | TiB the billing account scans free each month, taken off the day's cost over 30 days | not set: nothing is taken off |
+| `usd_per_compute_hour` | USD per hour the warehouse runs (`uptime`) | not set: time is not priced |
 | `auto_suspend_seconds`, `min_resume_seconds`, `active_hours_per_day` | s, s, h: the `uptime` inputs | not set: the simulator's defaults (600 s, 60 s, 10 h) |
 | `usd_per_gb_month` | USD per 10^9 bytes stored in the warehouse a month | not set: storage is not priced |
 | `lake_usd_per_compute_hour`, `lake_usd_per_gb_month` | USD per hour the managed lake reads or writes a table it stores, per 10^9 bytes it stores a month | not set: unknown, never $0 |
 | `lake_free_compute_hours_per_month`, `lake_free_storage_gb` | the organization's monthly free allowance | none |
-| `table_read_ms`, `stored_scan_rows_per_second`, `stored_distinct_rows_per_second`, `build_factor` | ms; rows a second; a ratio: the read and build speeds a check measured | not measured: `costmodel.py`'s defaults |
+| `table_read_ms`, `stored_scan_rows_per_second`, `stored_distinct_rows_per_second`, `build_factor` | ms; rows a second; a ratio: the read and build speeds a check measured | not measured: a large stored copy has no forecast |
 | `max_query_ms`, `max_staleness_hours` | ms; hours: the limits options are judged against | no limit |
 | `price_basis`, `list_priced` | `price_card` or `list_price`; the comma-separated prices taken from the list | an older card: read it as `price_card` |
 
 A cost per query on a warehouse billed by `uptime` is null by design: one
-query has no cost of its own (`costmodel.warehouse_usd` prices the day).
+query has no cost of its own (`costmodel.warehouse_usd` prices the day). On
+one billed by `time` every dollar is null (`cost-model.md`).
 
 ## Per forecast: `option` and `option_query`
 
 `R options` copies a simulation's `options.csv` and `predictions.csv`. Key:
 `simulation_id`, `option` (and `query_id` per query).
+Those of tables written by hand (`simulate --tables`) have a `simulation_id`
+ending in `-hand-tables`, and are never the run's choice.
 
 - `option`: per option, latency before and after in ms (`p50_*`, `p95_*`),
   `slow_share_*` (a fraction of runs over `slow_query_ms`), one refresh of all
   its tables (`build_ms`, `build_bytes`), `refreshes_per_day`, the day's build
   time and budget (`build_ms_per_day`, `max_build_ms_per_day`), the
-  warehouse's day (`warehouse_bytes_per_day`, `warehouse_ms_per_day`),
-  `stored_bytes`, the day's dollars (`usd_per_day` and its three parts), and
+  warehouse's day (`warehouse_bytes_per_day`, `warehouse_ms_per_day`) with
+  its least and most (`_low`, `_high`, null when that end is unknown) and
+  whether the bytes are `measured`, `estimated` (a dry run's among them) or
+  `predicted` (`warehouse_bytes_basis`), the
+  reads that pay for one refresh (`break_even_reads_per_refresh_low`,
+  `_high`), the reads a log counted between refreshes (`reads_per_refresh`)
+  and whether they pay (`pays_for_builds`, never a reason to refuse),
+  `stored_bytes`, the day's dollars (`usd_per_day`, its `_low` and `_high`, and its three parts), and
   `price_basis` (`list_price` when any warehouse price is the public list
   price, else `price_card`).
   `stored_bytes` is null when any table's size is unknown

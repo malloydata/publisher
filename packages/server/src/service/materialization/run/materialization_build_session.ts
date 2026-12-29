@@ -47,6 +47,7 @@ import {
    runExclusiveOnDuckDBInstance,
    tokenizeDuckDBSQL,
 } from "../../duckdb/duckdb_lockdown";
+import { hasUrlScheme } from "../../duckdb/duckdb_file_names";
 import { recordDuckDBInstanceMemoryLimit } from "../../duckdb/duckdb_instance_caps";
 import { quoteIdentifier, TablePath } from "../../core/quoting";
 import type { TableCollations } from "../domain/collation";
@@ -90,6 +91,7 @@ import {
    escapeSQL,
 } from "../../duckdb/duckdb_session_setup";
 import { NO_TRANSACTION } from "./incremental_apply";
+import { classifyBuildError } from "./build_failure_class";
 import {
    connectionPoolSizes,
    storageDestinationFile,
@@ -97,7 +99,6 @@ import {
 } from "../../connections/connection_config";
 import {
    allowedForLockdown,
-   hasUrlScheme,
    lockDownDuckDBSession,
 } from "../../duckdb/duckdb_lockdown";
 import {
@@ -882,6 +883,7 @@ export async function buildGeneration(
                session,
                sourceType,
                sourceFederationConfig(sourceConnection),
+               { classifyBuildError },
             );
             federatedClose = federated.close;
             // A BigQuery read outlives DuckDB's interrupt, so a cancel also

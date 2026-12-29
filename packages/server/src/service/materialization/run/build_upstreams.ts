@@ -47,7 +47,9 @@ import {
 } from "../domain/types";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
 import type { ApiConnection } from "../../package/model";
+import { VersionFacts } from "../../model/version_facts";
 import { packageRelativeText } from "../../../package_relative_text";
+import { valueInPackageFolder } from "../../core/compile_root";
 
 /**
  * What a build needs from the plan about stored tables: which reached sources
@@ -237,7 +239,9 @@ export function upstreamReuseFromManifest(params: {
  * The invariant every build holds: none recomputes a persisted upstream from
  * its definition. The plan refuses each shape that would (a persisted result
  * not over its upstreams' tables, a database build over a stored table), and
- * a strict render or the moved-upstream check refuses the rest, so `inlined`
+ * a strict render or the moved-upstream check refuses the rest, except a build
+ * that reads two stored sources of one SQL: it reads what they are built from,
+ * by plan and with a warning, and never comes here. So `inlined`
  * ({@link upstreamReuseFromManifest}) is expected empty. Should one get
  * through, the build is refused loudly (logged with `reason:
  * upstream_inlined`, failed as `chained_shape_not_carried`), never written.
@@ -253,7 +257,7 @@ export function refuseInlinedUpstreams(
    );
    throw new ChainedShapeNotCarriedError(
       `Failed to materialize source '${sourceName}': ${inlined.join("; ")}, ` +
-         `and a build never recomputes a persisted upstream from its ` +
+         `and this build does not recompute a persisted upstream from its ` +
          `definition`,
    );
 }
@@ -493,6 +497,11 @@ export interface BuildEnvironment {
     */
    getPackagePath?(): string;
    /**
+    * What the run has worked out about the models its plan compiled, kept for
+    * the run alone. Absent in test doubles: worked out again each time.
+    */
+   readonly modelFacts?: VersionFacts;
+   /**
     * The drift handler, for a build that found an upstream's table not as
     * its plan recorded it (SchemaIncompatibleError): the package reads its
     * tables and derives its plan again. Absent in test doubles.
@@ -501,7 +510,8 @@ export interface BuildEnvironment {
 }
 
 /**
- * `environment` scoped to one run of `pkg`: its root and its drift handler.
+ * `environment` scoped to one run of `pkg`: its root, its drift handler and
+ * its own {@link VersionFacts}.
  * The environment itself is left as it is.
  */
 export function withPackageScope<E extends BuildEnvironment>(
@@ -511,7 +521,9 @@ export function withPackageScope<E extends BuildEnvironment>(
       reportIncompatible?(handles: readonly string[]): void;
    },
 ): E {
-   const scoped = Object.create(environment) as E;
+   const scoped = Object.create(environment, {
+      modelFacts: { value: new VersionFacts() },
+   }) as E;
    const packagePath = pkg.getPackagePath();
    scoped.getPackagePath = () => packagePath;
    if (pkg.reportIncompatible) {
@@ -583,8 +595,14 @@ export function packageRelativeRun(
    return {
       entries: run.entries,
       failures: each(run.failures, (f) => ({ ...f, reason: rel(f.reason) })),
-      refused: each(run.refused, (r) =>
-         typeof r.message === "string" ? { ...r, message: rel(r.message) } : r,
+      // By sourceID, which names the file in the package's own folder.
+      refused: valueInPackageFolder(
+         each(run.refused, (r) =>
+            typeof r.message === "string"
+               ? { ...r, message: rel(r.message) }
+               : r,
+         ),
+         packagePath,
       ),
    };
 }

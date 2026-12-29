@@ -7,7 +7,7 @@
  * binds the one its publisher.json names, so a guarded https one is never
  * bound there: it serves live and says why.
  */
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { logger } from "../../logger";
@@ -213,7 +213,7 @@ describe("an unversioned package whose publisher.json names an https manifest", 
       expect(requested).toEqual([]);
    });
 
-   describe("none of the four readers of the name fetch it", () => {
+   describe("none of the readers of the name fetch it", () => {
       let env: Environment;
       let pkg: Package;
 
@@ -222,33 +222,6 @@ describe("an unversioned package whose publisher.json names an https manifest", 
          env = await Environment.create("testEnv", storage.envPath, []);
          opened.push(env);
          pkg = await install(env);
-         expect(requested).toEqual([]);
-      });
-
-      it("the bind", async () => {
-         await (
-            env as unknown as {
-               bindManifestUncounted(
-                  p: Package,
-                  location: string,
-               ): Promise<void>;
-            }
-         ).bindManifestUncounted(pkg, CONTENT_MANIFEST);
-         expect(requested).toEqual([]);
-         expect(pkg.getOperationalFields().boundManifestUri).toBeNull();
-      });
-
-      it("the extract entries a restart's load seeds from", async () => {
-         const entries = await (
-            env as unknown as {
-               extractEntriesAtLoad(
-                  name: string,
-                  path: string,
-                  existing: Package | undefined,
-               ): Promise<unknown[]>;
-            }
-         ).extractEntriesAtLoad(PKG, pkg.getPackagePath(), undefined);
-         expect(entries).toEqual([]);
          expect(requested).toEqual([]);
       });
 
@@ -307,19 +280,20 @@ describe("an unversioned package whose publisher.json names an https manifest", 
       source = tree("unversioned-warning", CONTENT_MANIFEST);
       const env = await Environment.create("testEnv", storage.envPath, []);
       opened.push(env);
-      const pkg = await install(env);
+      await install(env);
+      const served = () => env.peekPackage(PKG)!;
       const codes = () =>
-         (pkg.getPackageMetadata().warnings ?? []).map((w) => w.code);
+         (served().getPackageMetadata().warnings ?? []).map((w) => w.code);
       expect(codes()).toContain("content-manifest-not-bound");
 
       const file = path.join(storage.root, "bound.json");
       fs.writeFileSync(file, JSON.stringify({ entries: {} }));
       await env.updatePackage(PKG, { manifestLocation: file }, {});
-      expect(pkg.getManifestLocation()).toBe(file);
+      expect(served().getManifestLocation()).toBe(file);
       expect(codes()).not.toContain("content-manifest-not-bound");
 
       await env.updatePackage(PKG, { manifestLocation: null }, {});
-      expect(pkg.getManifestLocation() ?? null).toBeNull();
+      expect(served().getManifestLocation() ?? null).toBeNull();
       expect(codes()).not.toContain("content-manifest-not-bound");
    }, 60_000);
 
@@ -334,65 +308,5 @@ describe("an unversioned package whose publisher.json names an https manifest", 
 
       expect(loaded.getOperationalFields().manifestBindingStatus).toBe("bound");
       expect(refusalWarnings()).toEqual([]);
-   });
-});
-
-describe("an unversioned package bound to a manifest file whose clear fails", () => {
-   type ClearStep = {
-      bindLocalStoreOrLive(pkg: Package, wasBound: boolean): Promise<boolean>;
-   };
-   let file: string;
-   let env: Environment;
-   let pkg: Package;
-
-   beforeEach(async () => {
-      file = path.join(storage.root, "manifest.json");
-      fs.writeFileSync(file, JSON.stringify({ entries: {} }));
-      const dir = tree("cleared", file);
-      env = await Environment.create("testEnv", storage.envPath, []);
-      opened.push(env);
-      pkg = await env.installPackage(
-         PKG,
-         async (stagingPath) =>
-            fs.promises.cp(dir, stagingPath, { recursive: true }),
-         { update: { location: dir } },
-      );
-      expect(pkg.getOperationalFields().manifestBindingStatus).toBe("bound");
-   });
-
-   it("stays bound to it, its publisher.json as it was", async () => {
-      const manifestFile = path.join(storage.envPath, PKG, "publisher.json");
-      const fileBefore = fs.readFileSync(manifestFile, "utf-8");
-      const clear = spyOn(
-         env as unknown as ClearStep,
-         "bindLocalStoreOrLive",
-      ).mockRejectedValue(new Error("the store could not be read"));
-      try {
-         await expect(
-            env.updatePackage(PKG, { manifestLocation: null }, {}),
-         ).rejects.toThrow("the store could not be read");
-      } finally {
-         clear.mockRestore();
-      }
-      expect(pkg.getManifestLocation()).toBe(file);
-      expect(fs.readFileSync(manifestFile, "utf-8")).toBe(fileBefore);
-   });
-
-   it("puts the binding's status back when the clear fails after it has gone live", async () => {
-      const clear = spyOn(
-         env as unknown as ClearStep,
-         "bindLocalStoreOrLive",
-      ).mockImplementationOnce(async (target: Package) => {
-         target.materialization().binding.markServingLive();
-         throw new Error("the models could not be recompiled");
-      });
-      try {
-         await expect(
-            env.updatePackage(PKG, { manifestLocation: null }, {}),
-         ).rejects.toThrow("the models could not be recompiled");
-      } finally {
-         clear.mockRestore();
-      }
-      expect(pkg.getOperationalFields().manifestBindingStatus).toBe("bound");
    });
 });

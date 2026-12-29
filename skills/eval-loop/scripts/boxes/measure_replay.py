@@ -289,7 +289,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
         calls.append(call(i, bust))
     row: dict[str, Any] = {k: q.get(k) for k in ("qid", "tags", "query", "givens",
                                                  "modelPath", "source")}
-    for k in ("surfaces", "report", "notebook", "loggedModelPath", "as_of", "as_of_form", "as_of_reason",
+    for k in ("surfaces", "logged", "report", "notebook", "loggedModelPath", "as_of", "as_of_form", "as_of_reason",
               "as_of_not_applied"):
         if q.get(k):
             row[k] = q[k]
@@ -299,6 +299,9 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
     for c in calls:
         made[c["_call"]]["role"] = "timed" if c is not calls[0] else "warmup"
     row["call_log"] = made
+    # What timing it cost: the bytes of every call sent, the warm-up and a call sent again too. None when one did not say.
+    read = [c["bytes"] for c in made]
+    row["replay_bytes"] = None if None in read else sum(read)
     if cold_note:
         row["cold"] = False
         row["cold_reason"] = cold_note
@@ -379,7 +382,38 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
     row.update(sql_identity(compiled_sql(a.publisher, a.environment, a.package, q["modelPath"],
                                          q.get("sent") or q["query"], givens=q.get("givens"),
                                          version=version)))
+    if row.get("empty") and q.get("when_empty"):
+        # The old text has its own cutoff, or none (apply_as_of).
+        old = {k: v for k, v in q.items() if k not in ("when_empty", "when_empty_cut", "sent") and not k.startswith("as_of")}
+        return fell_back(row, time_one({**old, "query": q["when_empty"], **(q.get("when_empty_cut") or {})}, a, version,
+                                       timed_query, compiled_sql))
     return row
+
+
+def fell_back(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
+    """The row of a rewritten query that returned no rows, whose caller then runs its old text (a workload line's
+    `when_empty`): the old text's answer, and the time, the jobs and the bytes of both. Two queries ran, so it has no
+    one SQL, and a cutoff holds only when both had it."""
+    both: dict[str, Any] = {}
+    if old.get("median_ms") is not None:
+        # One attempt is one call of each. Where the warehouse's cache answered the repeats, one call was the query's.
+        ms = [[c["round_trip_ms" if "roundTrip" in r["timing"] else "ms"] for c in r["call_log"] if c["role"] == "timed"]
+              for r in (new, old)]
+        tries = ([new["empty_ms"] + old[k] for k in ("min_ms", "median_ms", "max_ms")]
+                 if "repeats" in (new.get("result_cache"), old.get("result_cache")) else [x + y for x, y in zip(*ms)])
+        both = {"median_ms": round(statistics.median(tries), 1), "max_ms": round(max(tries), 1), "min_ms": round(min(tries), 1)}
+    if not old.get("error"):
+        each = (new["query_cost_bytes"], old["query_cost_bytes"])
+        both.update(query_cost_bytes=None if None in each else sum(each),
+                    **{k: new[k] + old[k] for k in ("cost_bytes_calls", "correlation_ids")})
+    spent = (new.get("replay_bytes"), old.get("replay_bytes"))
+    both["replay_bytes"] = None if None in spent else sum(spent)
+    if new.get("as_of_not_applied"):
+        old = {**{k: v for k, v in old.items() if not k.startswith("as_of")}, "as_of_not_applied": True}
+    elif old.get("as_of") and new.get("as_of_form") == "extend":
+        both["as_of_form"] = "extend"
+    return {**old, **both, "query": new["query"], "fell_back": True, "call_log": new["call_log"] + old["call_log"],
+            "sql_sha": None, "sql_said": "two queries ran"}
 
 
 def sql_identity(got: tuple[str | None, str | None]) -> dict[str, Any]:

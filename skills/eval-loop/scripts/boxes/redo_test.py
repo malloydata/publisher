@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 import boxes  # noqa: F401
-from boxes import compare, decide, fixtures, measure_search, pin, score_search, values
+from boxes import compare, decide, fixtures, measure_search, pin, redo, score_search, values
 from boxes.scorer_test import send as sibling_send
 from boxes.store import Store
 
@@ -88,6 +88,14 @@ class Redo(unittest.TestCase):
         self.assertEqual(code, 0, said)
         # The same Routes read back: the Scorecards are the same ones.
         self.assertTrue(said.splitlines()[0].startswith(f"scored {self.base.id}"), said)
+
+    def test_a_new_rule_keeps_what_the_old_one_knew_of_the_edit_and_never_guesses_it(self):
+        new = decide.replay_rule(0.2, 5.0, False)
+        for old, want in ((True, True), (False, False), (None, None)):
+            got = redo.rule_for(decide.replay_rule(0.1, 5.0, old), new)["conditions"][0]
+            self.assertEqual((got["changes_code"], got["band"]), (want, 0.2))
+        old = {"conditions": [{"name": "latency_keep"}]}
+        self.assertIsNone(redo.rule_for(old, new)["conditions"][0]["changes_code"])
 
     def test_nothing_changed_is_refused_and_writes_nothing(self):
         before = sorted(p.name for p in self.rec.iterdir())

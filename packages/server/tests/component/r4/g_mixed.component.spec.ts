@@ -49,6 +49,7 @@ import { unrecordedAudit } from "../../../src/service/governance/access_record";
 import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import type { Package } from "../../../src/service/package/package";
 import { rowDifference, type Row } from "./harness";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 type Givens = Record<string, GivenValue>;
 type Loader = Awaited<ReturnType<typeof loadFixture>>;
@@ -365,7 +366,7 @@ async function runAudited(
    givens: Givens,
 ): Promise<Audited> {
    const audit = unrecordedAudit();
-   const model = pkg.getModel("m.malloy");
+   const model = await heldModel(pkg, "m.malloy");
    if (!model) throw new Error("m.malloy did not load");
    try {
       const result = await model.runQuery(
@@ -475,9 +476,9 @@ describe("g-mixed: a gated entry point over an ungated stored source", () => {
    let loader: Loader;
    let fixture: LoadedFixture;
    const live = new Map<string, Audited>();
-   const governor = () =>
+   const governor = async () =>
       (
-         fixture.pkg.getModel("m.malloy") as unknown as {
+         (await heldModel(fixture.pkg, "m.malloy")) as unknown as {
             governor: Record<string, unknown>;
          }
       ).governor;
@@ -632,7 +633,7 @@ describe("g-mixed: a gated entry point over an ungated stored source", () => {
 
       it("with the gate's re-proof finding no gate, the served answer is denied, never answered", async () => {
          await patched(
-            governor(),
+            await governor(),
             "probeEntryPointGates",
             () => async () => [],
             async () => {
@@ -650,7 +651,7 @@ describe("g-mixed: a gated entry point over an ungated stored source", () => {
 
       it("with the re-applied gate removed, the per-caller check fails: the table holds other callers' rows", async () => {
          await patched(
-            governor(),
+            await governor(),
             "govern",
             () =>
                async (_request: unknown, compiled: { runnable: unknown }) => ({

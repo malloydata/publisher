@@ -86,6 +86,13 @@ stands in front of Publisher and does all of the following:
      including ones the model marks private or internal, with its warehouse type. No row value is
      returned, but the names and types describe your warehouse, so restrict these routes to
      operators.
+   - the reads of what a version takes from the warehouse:
+     `GET …/packages/{packageName}/versions/{versionId}/contract`, the version's input contract, and
+     `GET …/packages/{packageName}/versions/{versionId}/inputs`, its inputs and the result of their
+     last check. A host uses them to keep a version's contract and to follow its checks, and an
+     operator to see why a source is refused. Neither returns a row value. They describe your
+     warehouse, so admit the host and operators, and withhold them from other callers.
+     `api-doc.yaml` marks both `x-audience: host`.
    - the binding-record push (`PUT …/packages/{packageName}/versions/{versionId}/inputs`, from
      0.25.0). It refuses a version's sources, or serves a refused one again, with no reload, so
      it is a governance write: admit it on the host's path only, never from a client
@@ -111,7 +118,7 @@ stands in front of Publisher and does all of the following:
      ([the drop route](materialization.md#the-drop-route)). An extract's generation and head
      tables carry the same mark, so the admin API's table writes refuse them too
      (`409 TABLE_OWNED_ELSEWHERE`). Two limits remain. The in-use check
-     sees only this server's records and loaded packages: not an unloaded package bound through a
+     sees only this server's records and loaded packages: not a package that did not load, bound through a
      host manifest or `manifestLocation`, a reader outside Malloy, another environment or server
      on the same schema, or a re-pointed connection. And the answer tells a caller whether a
      relation the connection can see exists (404 `TABLE_NOT_FOUND` against a 409), for any name
@@ -851,8 +858,9 @@ DuckDB sees it, any statement that creates or drops a secret, that reaches DuckD
 profiling (which DuckDB's configuration lock does not cover), that runs SQL taken from text
 (`query()`, a serialized plan, `IMPORT DATABASE`), or that introspects the instance's catalog,
 settings, secrets, variables, pragmas or its own files (its file cache, spill files and
-extensions), calls DuckLake's own functions, or reaches an attached
-database other than through its tables (an attached database's Postgres system schemas,
+extensions), calls DuckLake's own functions or those that a BigQuery, Snowflake, MySQL,
+SQL Server or MotherDuck extension adds, or `sqlite_query`, or reaches an attached database
+other than through its tables (an attached database's Postgres system schemas,
 `pg_catalog`, `information_schema`, `pg_toast` and `pg_temp_N`, included; DuckDB's own
 `information_schema` and `pg_catalog` still read, except the `pg_settings`, `pg_database` and
 `pg_prepared_statements` views over refused functions); author SQL that does any of these,

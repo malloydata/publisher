@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // The `storage` scenario: package versions in memory and on disk, every answer
-// checked (docs/load-test.md, S1 to S10). Rows that wait for work not yet
-// landed are listed as pending, with the 0.31.0 plan's row they wait for. Run it with
-// perf/fleet.ts.
+// checked (docs/load-test.md, S1 to S13). Run it with perf/fleet.ts.
 
+import { SQL } from "bun";
 import {
    cpSync,
    existsSync,
@@ -17,10 +16,17 @@ import {
    writeFileSync,
 } from "fs";
 import path from "path";
+import {
+   compilesBetween,
+   compilesIn,
+   type Compiles,
+} from "../../tests/harness/compile_goal.ts";
 import { generatePackage } from "./gen-package.ts";
 import {
    dimSource,
    factSource,
+   rowsSource,
+   stored,
    storedSource,
    writeData,
 } from "./lib/answers.ts";
@@ -30,6 +36,7 @@ import {
    Client,
    FEW,
    freshGauge,
+   growth,
    held,
    load,
    memoryFigures,
@@ -41,6 +48,8 @@ import {
    Watch,
    type Check,
    type Job,
+   type LoadResult,
+   type Memory,
 } from "./lib/drive.ts";
 import {
    asked,
@@ -51,6 +60,7 @@ import {
    type LoadContext,
 } from "./lib/load-context.ts";
 import { procSample } from "./lib/proc.ts";
+import { promSum } from "./lib/sampler.ts";
 import { serverLabel, type Server } from "./lib/server.ts";
 
 const ENV = "store";
@@ -58,6 +68,17 @@ const ROWS = 1000;
 const FOLDER = "check";
 const DRAIN_MS = 60_000;
 const PLANS_AT_ONCE = 8;
+const QUIET_MS = 10_000;
+/** How often the steady run (S13) restarts its server. */
+const RESTART_EVERY_S = 1800;
+/** A run this long keeps its second half in one server, since a restart hides a slow leak. */
+const LONG_RUN_S = 7200;
+/** Between two rounds of its publish, delete and builds. */
+const ROUND_EVERY_MS = 15_000;
+/** Shorter than this, a server still fills up: its growth says nothing. */
+const JUDGED_STRETCH_S = 300;
+/** For so long after a start a server still fills up, so its growth is no sign of a leak. */
+const FILLS_UP_S = 3600;
 
 /**
  * What a new version changes beside its number and its rows: no model file; the
@@ -85,9 +106,15 @@ class Versions {
    private constructor(
       private readonly base: string,
       private readonly dir: string,
+      /** The connection that keeps stored tables, one for each version; undefined: the package's own. */
+      private readonly tablesIn: string | undefined,
    ) {}
 
-   static async open(x: LoadContext, dir: string): Promise<Versions> {
+   static async open(
+      x: LoadContext,
+      dir: string,
+      tablesIn?: string,
+   ): Promise<Versions> {
       const base = path.join(x.dataDir, `storage-${x.size.preset}`);
       const marker = path.join(base, ".generated");
       if (!existsSync(marker)) {
@@ -109,7 +136,7 @@ class Versions {
          );
          writeFileSync(marker, "");
       }
-      return new Versions(base, dir);
+      return new Versions(base, dir, tablesIn);
    }
 
    async write(pkg: Pkg, k: number): Promise<string> {
@@ -126,6 +153,7 @@ class Versions {
             name: pkg,
             version: idOf(k),
             description: "storage load test",
+            ...(this.tablesIn && { materialization: { scope: "version" } }),
          }),
       );
       writeFileSync(
@@ -135,7 +163,10 @@ class Versions {
                folder: FOLDER,
                model: this.model(pkg, k),
             }) +
-            storedSource("fact"),
+            (this.tablesIn
+               ? rowsSource("keyed", this.tablesIn, ROWS, this.model(pkg, k)) +
+                 storedSource("keyed")
+               : storedSource("fact")),
       );
       if (pkg === "basefile") {
          const base = path.join(dir, "base.malloy");
@@ -195,6 +226,30 @@ class Versions {
       };
    }
 
+   /** Ask the stored table of version `k`, which `built` says a build has made. */
+   storedJob(client: Client, pkg: Pkg, k: number, built: boolean): Job {
+      return {
+         name: `${pkg}, stored`,
+         run: async () => {
+            const r = await client.ask(pkg, stored(ROWS, this.model(pkg, k)), {
+               versionId: idOf(k),
+            });
+            if (
+               !this.live.get(pkg)!.has(k) &&
+               [404, 410].includes(r.reply.status)
+            )
+               return { reply: r.reply, gone: true };
+            const from = r.reply.servedFrom ?? "live";
+            const wrong =
+               r.wrong ??
+               (built && from !== "database"
+                  ? `built, and served ${from}`
+                  : undefined);
+            return { reply: r.reply, wrong: wrong && `${idOf(k)}: ${wrong}` };
+         },
+      };
+   }
+
    /** Every live version, asked in turn. */
    all(client: Client): Job[] {
       return PACKAGES.flatMap((p) =>
@@ -242,6 +297,52 @@ function diskBytes(dir: string): number {
    return bytes;
 }
 
+/** Where a server keeps its compiled models, and in `versions` a file for each version. */
+const savesOf = (root: string): string =>
+   path.join(root, "publisher_data", ".compiled");
+
+/** The files of the saves, and in `versions` one for each version, by name. */
+function savesIn(root: string): string[] {
+   const dir = savesOf(root);
+   if (!existsSync(dir)) return [];
+   return readdirSync(dir, { withFileTypes: true, recursive: true })
+      .filter((e) => e.isFile())
+      .map((e) => path.relative(dir, path.join(e.parentPath, e.name)))
+      .sort();
+}
+
+/** Saves nothing lists go once every version is bound, soon after a start: wait until none has gone or come for a while. */
+async function settledSaves(
+   root: string,
+): Promise<{ files: number; bytes: number }> {
+   let last = "";
+   await settle(
+      async () => {
+         const was = last;
+         last = savesIn(root).join();
+         await sleep(QUIET_MS);
+         return was === last && last !== "";
+      },
+      (quiet) => quiet,
+      DRAIN_MS,
+   );
+   return { files: savesIn(root).length, bytes: diskBytes(savesOf(root)) };
+}
+
+/** Models compiled since the server of `metrics` started, by reason; undefined from one that does not count them. */
+function compiledIn(metrics: string): Compiles | undefined {
+   const all = compilesIn(metrics);
+   return all && compilesBetween({}, all);
+}
+
+const compiles = async (client: Client): Promise<Compiles | undefined> =>
+   compiledIn(await client.metrics());
+
+const listed = (c: Compiles): string =>
+   Object.entries(c)
+      .map(([reason, n]) => `${n} ${reason}`)
+      .join(", ") || "none";
+
 const cpuOf = (s: Server): number => procSample(s.proc.pid).cpuS ?? NaN;
 
 /** Publish `count` versions of every package through a server that has the first of each. */
@@ -255,7 +356,11 @@ async function publishAll(
    }
 }
 
-async function writeConfig(file: string, versions: Versions): Promise<void> {
+async function writeConfig(
+   file: string,
+   versions: Versions,
+   connections: object[] = [],
+): Promise<void> {
    const packages: { name: Pkg; location: string }[] = [];
    for (const p of PACKAGES) {
       packages.push({ name: p, location: await versions.write(p, 1) });
@@ -268,12 +373,458 @@ async function writeConfig(file: string, versions: Versions): Promise<void> {
             {
                name: ENV,
                packages,
-               connections: [],
+               connections,
             },
          ],
       }),
    );
    for (const p of PACKAGES) versions.live.get(p)!.add(1);
+}
+
+/** The connection the steady run's stored tables are kept in. */
+const TABLES = "tables";
+interface Tables {
+   connection: object;
+   close(): Promise<void>;
+}
+
+/** A database of its own in the Postgres at `url`, so that stored tables outlive a restart. */
+async function openTables(url?: string): Promise<Tables | undefined> {
+   if (!url) return undefined;
+   const admin = new SQL(url);
+   const databaseName = `load_tables_${process.pid}`;
+   await admin.unsafe(`CREATE DATABASE ${databaseName}`);
+   const u = new URL(url);
+   return {
+      connection: {
+         name: TABLES,
+         type: "postgres",
+         postgresConnection: {
+            host: u.hostname,
+            port: Number(u.port || 5432),
+            userName: decodeURIComponent(u.username),
+            password: decodeURIComponent(u.password),
+            databaseName,
+         },
+      },
+      close: async () => {
+         await admin.unsafe(
+            `DROP DATABASE IF EXISTS ${databaseName} WITH (FORCE)`,
+         );
+         await admin.close();
+      },
+   };
+}
+
+/**
+ * S13. Reads over more versions than the limit on compiled models holds, while
+ * versions are published, built and deleted, with a restart every half hour.
+ */
+async function steady(
+   x: LoadContext,
+   checks: Checks,
+   dir: string,
+): Promise<void> {
+   mkdirSync(dir, { recursive: true });
+   const database = await openTables(x.extractPostgres);
+   try {
+      await steadyOver(x, checks, dir, database);
+   } finally {
+      await x.stop();
+      await database?.close();
+   }
+}
+
+async function steadyOver(
+   x: LoadContext,
+   checks: Checks,
+   dir: string,
+   database: Tables | undefined,
+): Promise<void> {
+   const z = x.size;
+   const versions = await Versions.open(
+      x,
+      path.join(dir, "versions"),
+      database ? TABLES : "duckdb",
+   );
+   const root = path.join(dir, "root");
+   const configPath = path.join(dir, "config.json");
+   await writeConfig(configPath, versions, database && [database.connection]);
+   const first = await x.start({
+      root,
+      configPath,
+      init: true,
+      log: "storage-steady-publish",
+   });
+   const c = new Client(first, ENV);
+   await publishAll(c, versions, z.versions);
+   const { wrong: before } = await inTurn(versions.all(c));
+   if (before) throw new Error(before);
+   const metrics = await c.metrics();
+   const whole = promSum(metrics, "publisher_model_cache_bytes");
+   await x.stop();
+   if (whole === undefined)
+      return checks.add(
+         "S13",
+         "the steady run",
+         "not judged",
+         "this release keeps no compiled models on disk",
+      );
+   const maxBytes = Math.floor(whole / 3);
+   const firstLimit = promSum(metrics, "publisher_model_cache_max_bytes");
+
+   /** Versions whose stored table a build made. */
+   const built = new Map<Pkg, Set<number>>(
+      PACKAGES.map((p) => [p, new Set<number>()]),
+   );
+   const problems = {
+      restart: new Set<string>(),
+      deleted: new Set<string>(),
+      budget: new Set<string>(),
+      serving: new Set<string>(),
+      bind: new Set<string>(),
+      unread: new Set<string>(),
+      rounds: new Set<string>(),
+   };
+   /** The most models one publish compiled, and one version's first build and bind, by package. */
+   const cost = {
+      publish: new Map<Pkg, number>(),
+      build: new Map<Pkg, number>(),
+   };
+   const add = (to: Map<Pkg, number>, pkg: Pkg, c: Compiles): void => {
+      const n = Object.values(c).reduce((a, b) => a + b, 0);
+      to.set(pkg, Math.max(n, to.get(pkg) ?? 0));
+   };
+   const loads: LoadResult[] = [];
+   const stretches: Memory[][] = [];
+   const ends: Memory[] = [];
+   const ready: number[] = [];
+   const kept: { files: number; bytes: number }[] = [];
+   const mostCached: number[] = [];
+   let rounds = 0;
+   let fromDisk = 0;
+   let inTurnAnswered = 0;
+
+   /** The last second build: what it was of, and what had been compiled before it. */
+   let second: { of: string; before: Compiles } | undefined;
+   /** Looks at it only now, so that what came after the run settled counts too. */
+   const judgeSecond = async (client: Client): Promise<void> => {
+      if (!second) return;
+      const more = compilesBetween(second.before, (await compiles(client))!);
+      if (more.bind) problems.bind.add(`${second.of}: ${listed(more)}`);
+      second = undefined;
+   };
+
+   /** Publish, delete the oldest, build twice: the second bind has nothing new to compile. */
+   const round = async (client: Client): Promise<void> => {
+      const pkg = PACKAGES[rounds++ % PACKAGES.length]!;
+      const start = (await compiles(client))!;
+      await versions.replaceOne(client, pkg);
+      const k = versions.latest(pkg);
+      let before = (await compiles(client))!;
+      add(cost.publish, pkg, compilesBetween(start, before));
+      for (const again of [false, true]) {
+         const b = await client.build(pkg);
+         const failures = Object.keys(b.manifest?.failures ?? {}).length;
+         if (b.status !== "MANIFEST_FILE_READY" || failures > 0)
+            throw new Error(
+               `the build of ${pkg} ${idOf(k)}: ${b.status}, ${failures} failed: ${b.error ?? ""}`,
+            );
+         built.get(pkg)!.add(k);
+         if (again) {
+            second = { of: `${pkg} ${idOf(k)}`, before };
+            continue;
+         }
+         const now = (await compiles(client))!;
+         add(cost.build, pkg, compilesBetween(before, now));
+         before = now;
+      }
+   };
+
+   const isLong = z.steadyS >= LONG_RUN_S;
+   const restartedS = isLong ? z.steadyS / 2 : z.steadyS;
+   const count = Math.max(2, Math.round(restartedS / RESTART_EVERY_S));
+   const lengths = [
+      ...Array.from({ length: count }, () => restartedS / count),
+      ...(isLong ? [z.steadyS / 2] : []),
+   ];
+   for (const [at, stretchS] of lengths.entries()) {
+      const i = at + 1;
+      const server = await x.start({
+         root,
+         configPath,
+         init: false,
+         log: `storage-steady-${i}`,
+         env: {
+            PUBLISHER_PACKAGE_LOAD_MODEL_CACHE_MAX_BYTES: String(maxBytes),
+         },
+      });
+      ready.push(server.bootMs);
+      // A package's own database is in memory: its tables went with the server.
+      if (!database) for (const made of built.values()) made.clear();
+      const client = new Client(server, ENV);
+      const storedJobs = (): Job[] =>
+         PACKAGES.flatMap((p) =>
+            [...built.get(p)!]
+               .filter((k) => versions.live.get(p)!.has(k))
+               .map((k) => versions.storedJob(client, p, k, true)),
+         );
+
+      const all = [...versions.all(client), ...storedJobs()];
+      const right = await inTurn(all);
+      const started = listed((await compiles(client))!);
+      if (right.wrong) problems.restart.add(`start ${i}: ${right.wrong}`);
+      if (started !== "none")
+         problems.restart.add(`start ${i} compiled ${started}`);
+      inTurnAnswered += right.answered;
+
+      for (const p of PACKAGES) {
+         const live = versions.live.get(p)!;
+         const there = (await client.versionIds(p)).sort().join();
+         const want = [...live].map(idOf).sort().join();
+         if (there !== want)
+            problems.deleted.add(`start ${i}: ${p} has ${there}, not ${want}`);
+         const deleted = Math.min(...live) - 1;
+         if (deleted < 1) continue;
+         const { reply } = await versions.job(client, p, deleted).run();
+         if (![404, 410].includes(reply.status))
+            problems.deleted.add(
+               `start ${i}: deleted ${p} ${idOf(deleted)} answers ${reply.status}`,
+            );
+      }
+      kept.push(await settledSaves(root));
+
+      const liveBefore = PACKAGES.map((p) => [...versions.live.get(p)!]);
+      const builtBefore = PACKAGES.map((p) => [...built.get(p)!]);
+      const answered = new Set<string>();
+      const noted = (job: Job, key: string): Job => ({
+         ...job,
+         run: async () => {
+            const r = await job.run();
+            if (!r.wrong && !r.gone) answered.add(key);
+            return r;
+         },
+      });
+      const reads = (): Job[] =>
+         PACKAGES.flatMap((p) =>
+            [...versions.live.get(p)!].map((k) =>
+               noted(versions.job(client, p, k), `${p} ${k}`),
+            ),
+         );
+      const storedReads = (): Job[] =>
+         PACKAGES.flatMap((p) =>
+            [...built.get(p)!]
+               .filter((k) => versions.live.get(p)!.has(k))
+               .map((k) =>
+                  noted(
+                     versions.storedJob(client, p, k, true),
+                     `${p} ${k} stored`,
+                  ),
+               ),
+         );
+      const watch = new Watch(
+         server,
+         client,
+         Math.min(5000, (stretchS * 1000) / 20),
+      );
+      const end = Date.now() + stretchS * 1000;
+      loads.push(
+         await load(
+            z.clients,
+            (n) => {
+               // Every fourth asks a stored table. Each kind counts on its own, and its
+               // stride has no factor in common with their number, so all are read.
+               const turn = Math.floor(n / 4);
+               const tables = n % 4 === 3 ? storedReads() : [];
+               const from = tables.length ? tables : reads();
+               return from[
+                  ((tables.length ? turn : n - turn) * 7919) % from.length
+               ]!;
+            },
+            (async () => {
+               while (Date.now() < end) {
+                  await judgeSecond(client);
+                  await round(client).catch((err: unknown) =>
+                     problems.rounds.add(String(err)),
+                  );
+                  await sleep(
+                     Math.min(ROUND_EVERY_MS, Math.max(0, end - Date.now())),
+                  );
+               }
+            })(),
+         ),
+      );
+      await judgeSecond(client);
+      const samples = await watch.stop();
+      stretches.push(samples);
+      mostCached.push(Math.max(...samples.map((m) => m.modelCacheBytes ?? 0)));
+      for (const [j, p] of PACKAGES.entries()) {
+         const through = (k: number): boolean => versions.live.get(p)!.has(k);
+         for (const key of [
+            ...liveBefore[j]!.filter(through).map((k) => `${p} ${k}`),
+            ...builtBefore[j]!.filter(through).map((k) => `${p} ${k} stored`),
+         ])
+            if (!answered.has(key)) problems.unread.add(`stretch ${i}: ${key}`);
+      }
+      const after = await settle(
+         async () =>
+            promSum(await client.metrics(), "publisher_model_cache_bytes") ??
+            NaN,
+         (n) => n <= maxBytes,
+         DRAIN_MS,
+      );
+      if (!after.settled)
+         problems.budget.add(
+            `start ${i}: ${mibOf(after.value)} MiB of ${mibOf(maxBytes)}`,
+         );
+      const text = await client.metrics();
+      fromDisk +=
+         promSum(
+            text
+               .split("\n")
+               .filter((l) => l.includes('from="disk"'))
+               .join("\n"),
+            "publisher_model_cache_reads_total",
+         ) ?? 0;
+      const reasons = Object.keys(compiledIn(text)!).filter(
+         (r) => !["publish", "bind", "build_plan"].includes(r),
+      );
+      if (reasons.length)
+         problems.serving.add(`start ${i}: ${listed(compiledIn(text)!)}`);
+      ends.push(await sampleMemory(server, text));
+      await x.stop();
+   }
+
+   // The names of the saves come from what is in them. So a start that has to make
+   // them all again shows which ones belong there, and what the others left behind.
+   const names: Set<string>[] = [];
+   for (const log of ["last", "made-again"]) {
+      await x.start({
+         root,
+         configPath,
+         init: false,
+         log: `storage-steady-${log}`,
+      });
+      await settledSaves(root);
+      names.push(new Set(savesIn(root)));
+      await x.stop();
+      rmSync(savesOf(root), { recursive: true, force: true });
+   }
+   const [there, belong] = names as [Set<string>, Set<string>];
+   const left = [...there].filter((n) => !belong.has(n));
+   const lacking = [...belong].filter((n) => !there.has(n));
+
+   const judge = (
+      claim: string,
+      found: Set<string>,
+      detail: string,
+      figures: Record<string, number | undefined> = {},
+   ): void =>
+      checks.add(
+         "S13",
+         claim,
+         found.size === 0,
+         [...[...found].slice(0, 3), detail].join("; "),
+         figures,
+      );
+   checks.answers("S13", "answers stay right", loads, {
+      wrong: [...problems.unread][0],
+      more: `every version and stored table read in each stretch: ${problems.unread.size ? `no, ${problems.unread.size} never` : "yes"}`,
+   });
+   judge(
+      "every publish, delete and build succeeds",
+      problems.rounds,
+      `${rounds} rounds of a publish, a delete and two builds`,
+   );
+   judge(
+      "each restart compiles nothing, and every version and stored table answers right",
+      problems.restart,
+      `${lengths.length} starts${database ? "" : ", stored tables only in memory, as there is no --extract-postgres"}, ${inTurnAnswered} answers in turn; ready in ${ready.map((ms) => ms.toFixed(0)).join(", ")} ms`,
+      { "S13 last ready ms": ready.at(-1) },
+   );
+   judge(
+      "a deleted version stays deleted over a restart",
+      problems.deleted,
+      "the versions listed are the live ones, and a deleted one answers 404 or 410",
+   );
+   checks.add(
+      "S13",
+      "the saves are those of the live versions and no other",
+      belong.size > 0 && left.length === 0 && lacking.length === 0,
+      `${there.size} saves, ${left.length} left behind, ${lacking.length} lacking${left.length + lacking.length ? `: ${[...left, ...lacking].slice(0, 3).join(", ")}` : ""}; at each start ${kept.map((k) => `${k.files} of ${mibOf(k.bytes)} MiB`).join(", ")}`,
+      { "S13 last saves": there.size },
+   );
+   judge(
+      "while it serves, only a publish, a build and its bind compile",
+      problems.serving,
+      `at most, by package: ${PACKAGES.map((p) => `${p} ${cost.publish.get(p) ?? "?"} for a publish and ${cost.build.get(p) ?? "?"} for its first build and bind`).join(", ")}`,
+      Object.fromEntries(
+         PACKAGES.map((p) => [
+            `S13 compiles of a publish, ${p}`,
+            cost.publish.get(p),
+         ]),
+      ),
+   );
+   judge(
+      "a bind with new tables and no new text compiles nothing for it",
+      problems.bind,
+      `${rounds} did`,
+   );
+   checks.add(
+      "S13",
+      "compiled models stay inside their limit",
+      problems.budget.size > 0 ? false : fromDisk > 0 ? true : "not judged",
+      [
+         ...problems.budget,
+         `limit ${mibOf(maxBytes)} MiB, a third of what ${whole >= 0.9 * (firstLimit ?? Infinity) ? "the first server's own limit let it keep" : "every version takes"}; at most ${mostCached.map(mibOf).join(", ")} MiB with those in use; ${fromDisk} read from disk again`,
+      ].join("; "),
+   );
+
+   const long = restartedS / count >= JUDGED_STRETCH_S;
+   const rises = stretches.map((s) => growth(s, held)?.perMinute ?? NaN);
+   const percent = (n: number): string => (n * 100).toFixed(2);
+   const heldAt = ends.map((m) => held(m) ?? NaN);
+   checks.add(
+      "S13",
+      "the last of the equal stretches ends with at most 1.15 × the memory of the first",
+      !JUDGES_MEMORY || !long
+         ? "not judged"
+         : heldAt[count - 1]! <= 1.15 * heldAt[0]!,
+      `${heldAt.map(mibOf).join(", ")} MiB`,
+      memoryFigures("S13 end", ends.at(-1)!),
+   );
+   // Its last half begins as long after its start as it lasts.
+   const lastHalfS = z.steadyS / 4;
+   const filled = isLong && lastHalfS >= FILLS_UP_S;
+   const share = (rises.at(-1)! * lastHalfS) / 60;
+   checks.add(
+      "S13",
+      "with no restart, memory rises by at most 10% over the last half of the last stretch",
+      !JUDGES_MEMORY || !filled
+         ? "not judged"
+         : Number.isNaN(share)
+           ? "not measured"
+           : share <= 0.1,
+      `${filled ? `${percent(share)}% over ${(lastHalfS / 60).toFixed(0)} minutes` : `it takes a run of ${(4 * FILLS_UP_S) / 3600} hours`}; last half of each stretch: ${rises.map(percent).join(", ")}% a minute`,
+      filled ? { "S13 % over the last stretch": share * 100 } : {},
+   );
+   const open = stretches.map((s) => growth(s, (m) => m.openFiles));
+   const last = ends.map((m) => m.openFiles);
+   const unread = open.some((g) => !g);
+   checks.add(
+      "S13",
+      "open files stay flat over the last half of each stretch",
+      unread
+         ? JUDGES_MEMORY
+            ? "not measured"
+            : "not judged"
+         : !long
+           ? "not judged"
+           : open.every((g, i) => g!.rise <= Math.max(10, 0.05 * last[i]!)),
+      unread
+         ? "not read on this system"
+         : `${open.map((g) => g!.rise.toFixed(1)).join(", ")} more; ${last.join(", ")} at the end`,
+   );
 }
 
 export async function runStorage(x: LoadContext): Promise<Check[]> {
@@ -337,19 +888,37 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
          },
          { answered: all.answered },
       );
-      checks.pending(
+      const compiled = await compiles(client);
+      checks.add(
          "S1",
-         "a restart compiles nothing, and spends at most a quarter of the CPU",
-         "saved compiled models (C2a, C2b)",
+         "a restart, and the first answer of every version, compile nothing",
+         compiled ? listed(compiled) === "none" : "not measured",
+         compiled
+            ? `compiled: ${listed(compiled)}`
+            : "this release does not count its compiles",
       );
    });
-   if (wants(x, "S2")) {
-      checks.pending(
+   await phase("S2", async () => {
+      rmSync(savesOf(root), { recursive: true, force: true });
+      const server = await start("saves-deleted");
+      const cpuReady = cpuOf(server);
+      const client = new Client(server, ENV);
+      const all = await inTurn(versions.all(client));
+      const compiled = await compiles(client);
+      const again = compiled && Object.keys(compiled);
+      checks.add(
          "S2",
-         "a restart with the saves deleted is right, and ready in at most 1.25 × the time",
-         "saved compiled models (C2a, C2b)",
+         "with every save deleted a restart makes them again before it is ready",
+         all.wrong || all.answered !== total
+            ? false
+            : again
+              ? again.join() === "startup"
+              : "not measured",
+         `${all.wrong ?? `${all.answered} answered right`}; ready in ${server.bootMs} ms with ${cpuReady.toFixed(1)} s of CPU; compiled: ${compiled ? listed(compiled) : "not counted"}`,
+         { "S2 ready ms": server.bootMs, "S2 CPU s to ready": cpuReady },
+         { answered: all.answered },
       );
-   }
+   });
 
    await phase("S5", async () => {
       const server = await start("sharing");
@@ -358,6 +927,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
          await x.probe("gc");
          // Freed memory the allocator still holds is not a version's.
          await x.probe("flush");
+         await freshGauge();
          return sampleMemory(server, await client.metrics());
       };
       // The first load pays for the worker and the runtime: not one version's cost.
@@ -367,10 +937,10 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       const wrong = [warm.wrong];
       const figures: Record<string, number> = {};
       const start0 = await read();
-      const loaded0 = await client.loaded();
+      // Read once each below; the newest of each package is in memory already.
+      let readNow = 0;
       for (const pkg of PACKAGES) {
          const before = await read();
-         const had = await client.loaded(pkg);
          wrong.push(
             (
                await inTurn(
@@ -381,7 +951,8 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
             ).wrong,
          );
          const after = await read();
-         const more = (await client.loaded(pkg)) - had;
+         const more = versions.live.get(pkg)!.size - 1;
+         readNow += more;
          if (more > 0) {
             figures[`S5 main heap MiB a version, ${pkg}`] =
                ((after.mainHeapBytes ?? NaN) - (before.mainHeapBytes ?? NaN)) /
@@ -396,12 +967,20 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       // Private memory moves in steps of tens of MiB, so only a figure over
       // every version means anything, and the more versions the better.
       const end = await read();
-      if (JUDGES_MEMORY) {
+      if (JUDGES_MEMORY && readNow > 0) {
          figures["S5 private MiB a version, all"] =
-            ((held(end) ?? NaN) - (held(start0) ?? NaN)) /
-            MIB /
-            ((await client.loaded()) - loaded0);
+            ((held(end) ?? NaN) - (held(start0) ?? NaN)) / MIB / readNow;
       }
+      if (existsSync(savesOf(root))) {
+         figures["S5 saves on disk KiB a version, all"] =
+            diskBytes(savesOf(root)) / 1024 / total;
+      }
+      // At its limit the cache has dropped models, and the figures are too low.
+      const limit = promSum(
+         await client.metrics(),
+         "publisher_model_cache_max_bytes",
+      );
+      const models = `models in memory ${mibOf(start0.modelCacheBytes)} MiB before, ${mibOf(end.modelCacheBytes)} MiB after, limit ${mibOf(limit)} MiB`;
       const bad = wrong.find((w) => w);
       checks.add(
          "S5",
@@ -410,13 +989,9 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
          bad ??
             Object.entries(figures)
                .map(([k, v]) => `${k.slice(3)} ${v.toFixed(1)}`)
+               .concat(models)
                .join("; "),
          figures,
-      );
-      checks.pending(
-         "S5",
-         "a version with one file changed costs at most a quarter of a full one",
-         "compiled models shared between versions (C2a, M4)",
       );
    });
 
@@ -457,11 +1032,6 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
             "S6 CPU s first": cpu1,
             "S6 CPU s eight at once": cpuMany,
          },
-      );
-      checks.pending(
-         "S6",
-         "a plan is computed when asked for, once, and never at a restart",
-         "build plans made on request (C2d)",
       );
    });
 
@@ -555,13 +1125,6 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
          };
       }),
    );
-   if (wants(x, "S7b")) {
-      checks.pending(
-         "S7b",
-         "loaded versions stay inside their byte budget, and a reload compiles nothing",
-         "the budget on loaded versions (M4)",
-      );
-   }
 
    await phase("S4", async () => {
       const server = await start("replace");
@@ -632,20 +1195,7 @@ export async function runStorage(x: LoadContext): Promise<Check[]> {
       );
    });
 
-   if (wants(x, "S8")) {
-      checks.pending(
-         "S8",
-         "a manifest bind under load recompiles nothing, and answers stay right",
-         "binding without a recompile (C5, #2745)",
-      );
-   }
-   if (wants(x, "S9")) {
-      checks.pending(
-         "S9",
-         "damaged saves and a full disk cost a compile, never an error",
-         "saved compiled models (C2a, C2d)",
-      );
-   }
+   await phase("S13", () => steady(x, checks, path.join(work, "steady")));
 
    const from = x.upgradeFrom;
    if (from && x.server.kind === "local") {

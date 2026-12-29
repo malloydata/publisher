@@ -8,6 +8,7 @@ import {
 } from "../../../test_helpers/materialization_test_fixtures";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
+import { expectRefused } from "../../../test_helpers/expect_refused";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import {
    startMetricsHarness,
@@ -178,9 +179,10 @@ describe("compilePackageBuildPlan", () => {
          // Queued before the plan's own yield, so it runs during that yield.
          setImmediate(() => controller.abort());
 
-         await expect(
+         await expectRefused(
             compilePackageBuildPlan(pkg, controller.signal),
-         ).rejects.toThrow("Build cancelled");
+            /Build cancelled/,
+         );
          expect(getModelRuntime).not.toHaveBeenCalled();
       } finally {
          setEventLoopYieldBudgetMsForTesting(budget);

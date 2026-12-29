@@ -20,10 +20,12 @@ import {
 } from "@malloydata/malloy";
 import type { DataStyles } from "@malloydata/render";
 import * as path from "path";
-import { fileURLToPath, pathToFileURL } from "url";
+import { fileURLToPath } from "url";
 import { MODEL_FILE_SUFFIX } from "../../../constants";
 import { dataStylesForFile } from "../../model/data_styles";
+import { importReadOrder } from "../../model/import_order";
 import { sha256Hex } from "../../address/digest";
+import { compileURL, diskFile } from "../../core/compile_root";
 
 type TextReader = {
    readURL: (url: URL) => Promise<string>;
@@ -250,17 +252,6 @@ export function fileTextDigests(
 }
 
 /**
- * The {@link urlKey} of every file a compiled model read: its own file and
- * each file it imports, transitively (`modelDef.dependencies`).
- */
-export function modelReadKeys(
-   modelUrl: string,
-   dependencies: unknown,
-): string[] {
-   return [modelUrl, ...importReadOrder(dependencies)].map(urlKey);
-}
-
-/**
  * A model's data styles as a Runtime of its own accumulated them from every
  * file it read: its own file first, then its imports in the order Malloy
  * read them, later files winning.
@@ -275,39 +266,6 @@ export function dataStylesForModel(
       styles = { ...styles, ...(files.stylesByUrl.get(urlKey(url)) ?? {}) };
    }
    return styles;
-}
-
-/**
- * The files in a modelDef's `dependencies` tree (`{url: subtree}`) in the
- * order a compile with no cache reads them. Malloy asks for all of a file's
- * unread imports at once, then steps into each import in turn and finishes
- * its whole subtree before the next (`ImportsAndTablesStep` in
- * `lang/parse-malloy`): a pre-order walk that lists a node's imports before
- * descending into them, reading each URL and descending into each file once.
- * This models Malloy's internals; the pool and load-shapes specs pin it
- * against real loads.
- */
-export function importReadOrder(tree: unknown): string[] {
-   const order: string[] = [];
-   const seen = new Set<string>();
-   const descended = new Set<string>();
-   const visit = (node: unknown): void => {
-      if (!node || typeof node !== "object") return;
-      const entries = Object.entries(node as Record<string, unknown>);
-      for (const [url] of entries) {
-         if (!seen.has(url)) {
-            seen.add(url);
-            order.push(url);
-         }
-      }
-      for (const [url, sub] of entries) {
-         if (descended.has(url)) continue;
-         descended.add(url);
-         visit(sub);
-      }
-   };
-   visit(tree);
-   return order;
 }
 
 const IMPORT_RE =
@@ -345,7 +303,7 @@ export async function compileOrder(
    const inPackage = new Set(malloy);
    const imports = new Map<string, string[]>();
    for (const modelPath of malloy) {
-      const url = pathToFileURL(path.join(packagePath, modelPath));
+      const url = compileURL(modelPath);
       let text = "";
       try {
          text = await reader.readURL(url);
@@ -361,7 +319,7 @@ export async function compileOrder(
             if (resolved.protocol !== "file:") continue;
             // Spelled as the worker lists model paths: `/` on every platform.
             const rel = path
-               .relative(packagePath, fileURLToPath(resolved))
+               .relative(packagePath, diskFile(packagePath, resolved))
                .replace(/\\/g, "/");
             if (inPackage.has(rel)) {
                deps.push(rel);

@@ -19,7 +19,8 @@
  *    Production caps instances too, at PUBLISHER_DUCKDB_THREADS
  *    (duckdb_instance_sharing.ts); this lower cap applies first.
  * 2. After each test, an instance whose directory a spec has already removed
- *    is closed. Most leaked instances are the per-package `duckdb` sandboxes
+ *    is closed, and so is an in-memory one of a spec file that has ended
+ *    (memory_database_per_spec.ts). Most leaked instances are the per-package `duckdb` sandboxes
  *    of environments a spec built in a temp directory, removed on teardown,
  *    and never closed; nothing can use them once the directory is gone. Bun
  *    runs a preload's `afterAll` once per run, not once per file, so the
@@ -49,6 +50,7 @@ import { afterEach } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { resetLivenessStateForTests } from "./liveness_state";
+import { isOfEndedSpec } from "./memory_database_per_spec";
 import { resetDuckDBDeathForTests } from "../service/duckdb/duckdb_hard_close";
 
 // A test run is a test process whatever the shell exported: `bun test`
@@ -111,7 +113,8 @@ afterEach(async () => {
    while (pendingInits.size > 0) await Promise.allSettled([...pendingInits]);
    for (const [key, activeDB] of Object.entries(DuckDBConnection.activeDBs)) {
       const directory = directoryOf.get(activeDB);
-      if (!directory || fs.existsSync(directory)) continue;
+      const removed = directory !== undefined && !fs.existsSync(directory);
+      if (!removed && !isOfEndedSpec(key)) continue;
       try {
          activeDB.instance.closeSync();
       } catch {

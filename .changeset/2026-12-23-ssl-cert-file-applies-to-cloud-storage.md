@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": patch
+"@malloy-publisher/server": minor
 ---
 
 `SSL_CERT_FILE` now also decides which certificates cloud storage is verified against

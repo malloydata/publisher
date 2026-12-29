@@ -119,7 +119,8 @@ const REFUSED_CALL_PREFIXES: readonly string[] = [
  * other callers' query text and the signed request headers of the instance's
  * own reads, and read them back, or watch every connection's metrics), that
  * run SQL taken from text the gate cannot see through (`query`,
- * `query_table`, `json_execute_serialized_sql`, `import_database`), or, new
+ * `query_table`, `json_execute_serialized_sql`, `json_serialize_plan` and
+ * MotherDuck's `try_bind`, which plan or bind it, `import_database`), or, new
  * in DuckDB 2.0, that change the instance itself: a grammar extension
  * changes how it parses SQL the gate has already read, and an external
  * resource is instance-wide state. Checked against `duckdb_functions()` on
@@ -159,16 +160,51 @@ const STATEMENT_REFUSED_NAMES: ReadonlySet<string> = new Set([
    "deregister_external_resource",
    "query_table",
    "json_execute_serialized_sql",
+   "json_serialize_plan",
+   "try_bind",
    "import_database",
 ]);
 
 /** Refused only as a call: a column or alias named `query` is common. */
 const CALL_ONLY_NAMES: ReadonlySet<string> = new Set(["query"]);
 
+/**
+ * The functions the extensions of attached databases register: raw SQL reads
+ * an attached database through its tables only. Refused as a call, by prefix, so a function a
+ * later version of an extension adds is refused too; a catalog, table or
+ * column may well be named `bigquery_…` or `md_…`. The names are from
+ * `duckdb_functions()` on 2.0.1 with each extension loaded
+ * (duckdb_extension_functions.spec.ts), and from the extensions' own docs.
+ */
+const ATTACHED_DATABASE_CALL_PREFIXES: readonly string[] = [
+   "bigquery_",
+   "snowflake_",
+   "mysql_",
+   "mssql_",
+   "md_",
+   "__md_",
+   "motherduck_",
+];
+const ATTACHED_DATABASE_CALLS: ReadonlySet<string> = new Set([
+   "get_md_token",
+   "print_md_token",
+   // Not `sqlite_scan`, which reads a table of a SQLite file.
+   "sqlite_query",
+]);
+
+/** Whether `word` (lowercased) names a function of an attached database's extension. */
+function isAttachedDatabaseCall(word: string): boolean {
+   return (
+      ATTACHED_DATABASE_CALLS.has(word) ||
+      ATTACHED_DATABASE_CALL_PREFIXES.some((prefix) => word.startsWith(prefix))
+   );
+}
+
 /** Whether `word` (lowercased) is refused as a call, and only as one. */
 export function isRefusedOnlyAsCall(word: string): boolean {
    return (
       CALL_ONLY_NAMES.has(word) ||
+      isAttachedDatabaseCall(word) ||
       REFUSED_CALL_PREFIXES.some((prefix) => word.startsWith(prefix))
    );
 }

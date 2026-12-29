@@ -200,8 +200,8 @@ between the `/metrics` scrapes before and after the run: `malloy_package_load_du
 compile / schema-fetch breakdown, `publisher_report_discovery_duration_ms`,
 `publisher_report_read_duration_ms`, `malloy_model_query_duration`, and
 `http_server_request_duration_ms` per route. Use them to cross-check the client timings: client
-minus server is time on the wire and in Express; load duration minus compile is copy, queueing and
-schema fetches. Server counts include warm-up, and their p50/p95 name the histogram bucket the
+minus server is time on the wire and in Express; for a load that compiled, load duration minus
+compile is copy, queueing and schema fetches. Server counts include warm-up, and their p50/p95 name the histogram bucket the
 quantile falls in, because the buckets are too coarse to say more.
 
 Raw files beside the report: per run, `*.summary.json` (k6 `--summary-export`), `*.k6.log`, and
@@ -555,6 +555,10 @@ DuckDB call shares. DuckDB's `allocator_background_threads` did as well until an
 turns it off for the whole process (433 MiB idle), and a package version replaced closes one.
 
 **Under pressure.** The memory governor (`memory.maxBytes`) gives memory back while it refuses loads.
+Each pass first drops from memory the compiled models that nothing uses, which the next query reads from
+disk again. It then stops the package-load workers that have no job: a worker keeps its own JS heap, 24 to 43
+MiB each in the load test's S7 with four, and an idle one can go minutes without collecting it. The next load
+starts one again. The rest is DuckDB's.
 Measured with the 0.23.0 image on Linux, six in-memory instances idle after their work held 1570 MiB of
 anonymous memory. Changing `memory_limit` on any instance flushes every allocator arena in the process,
 so a private one-thread instance setting its own limit brought that to 1083 MiB, whether or not the six
@@ -563,9 +567,7 @@ DuckDB holds, brought it to 166 MiB; closing them frees all of it. DuckDB refuse
 instance, though, and every package sandbox and environment connection is locked: so the governor
 flushes on every pass, squeezes only the idle unlocked instances (a build's, an admin load's), holding
 every session's statement gate on the instance from before the limit is lowered (the eviction and spill
-can take seconds) until it is restored, so none of them runs a statement under the squeezed limit, and,
-once pressure has lasted a minute, unloads the least recently used idle package version that is not
-its package's `latest`, which closes its sandbox.
+can take seconds) until it is restored, so none of them runs a statement under the squeezed limit.
 
 ### Run it
 

@@ -27,9 +27,10 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
-import { Package } from "../../src/service/package/package";
+import { packageFromFolder } from "../../src/test_helpers/package_from_folder";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 /**
  * BigQuery with fixture schemas: `k` STRING and `n` INT64 for any SQL. Its
@@ -160,7 +161,12 @@ async function bindWithoutNativeSchema(
       { manifest: { name: "pkg", description: "fixture" } },
    );
    connections.set("duckdb", new DuckDBConnection("duckdb", ":memory:"));
-   const pkg = await Package.create("env", "pkg", dir, connections);
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "pkg",
+      packagePath: dir,
+      connections,
+   });
    const sources = Object.values(pkg.getBuildPlan()?.sources ?? {});
    expect(sources.map((s) => s.name)).toEqual(["by_k"]);
    const [source] = sources;
@@ -174,7 +180,7 @@ async function bindWithoutNativeSchema(
          "CREATE OR REPLACE TABLE scratch.by_k_table AS SELECT 'a' AS k, CAST(1 AS BIGINT) AS total",
       );
    }
-   await pkg.reloadAllModels({
+   await bindTables(pkg, {
       [source.sourceEntityId]: {
          tableName: "scratch.by_k_table",
          connectionName: source.connectionName,
@@ -186,7 +192,7 @@ async function bindWithoutNativeSchema(
             : {}),
       },
    } as never);
-   const model_ = pkg.getModel("m.malloy");
+   const model_ = await heldModel(pkg, "m.malloy");
    await model_?.prepareServedCopy();
    const result = await model_!.runQuery(
       unrecordedAudit(),
