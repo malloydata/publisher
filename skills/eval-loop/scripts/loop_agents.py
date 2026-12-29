@@ -4,9 +4,9 @@ answer. Stdlib only, and the claude CLI.
 
 THE FENCES
 - An answering agent has no file tool, no shell and no sub-agent. It holds TOOLS of the one model server and nothing
-  else, so there is no path by which it could read a golden. Every other tool the server offers is taken away by name,
-  and what the agent held and called is read back from its transcript (`strayed`): an answer that breaks a fence is
-  not counted.
+  else, and each call is checked before it is sent (`check_call`): only the package asked about may be named, for a server
+  can hold another with the goldens in it. Every other tool the server offers is taken away by name, and what the agent
+  held and called is read back from its transcript (`strayed`): an answer that breaks a fence is not counted.
 - Its prompt is the question and where to ask it. `answer` is given nothing else, so nothing else can be in it.
 - A judge has no tool at all.
 - Both start in an empty folder, with no settings, no memory and no connector of the person who runs the loop.
@@ -16,7 +16,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -57,14 +59,16 @@ def version() -> str:
         raise Stop(f"the claude CLI could not be started: {e}") from e
 
 
-def run_claude(prompt: str, model: str, seconds: int, turns: int, mcp_url: str | None = None, allowed: tuple[str, ...] = (),
+def run_claude(prompt: str, model: str, seconds: int, turns: int, mcp_url: str | None = None, fence: tuple[str, ...] = (),
                denied: tuple[str, ...] = ()) -> tuple[Rows, float]:
     """One agent, to its end: its events, and the seconds it took. The last event says how it ended. One that never
     started, or was stopped by the clock, gets a last event that says so."""
     servers = {SERVER: {"type": "http", "url": mcp_url}} if mcp_url else {}
     cmd = ["claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--max-turns", str(turns),
            "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": servers})]
-    cmd += ["--allowedTools", *allowed] if allowed else []
+    if fence:      # Only the hook allows a call. One that cannot run allows none: the CLI then refuses, for nobody is there to ask.
+        hook = {"type": "command", "command": shlex.join([sys.executable, "-B", os.path.abspath(__file__), *fence])}
+        cmd += ["--settings", json.dumps({"hooks": {"PreToolUse": [{"matcher": f"mcp__{SERVER}__.*", "hooks": [hook]}]}})]
     cmd += ["--disallowedTools", *denied] if denied else []
     # A result over the CLI's limit is put in a file the agent cannot open, so the limit is set out of the way.
     env = {**os.environ, "MAX_MCP_OUTPUT_TOKENS": "200000", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
@@ -143,6 +147,16 @@ def _named(value: Any, what: str) -> set[str]:
     return here | {p for v in value.values() for p in _named(v, what)}
 
 
+def check_call(call: Row, environment: str, package: str) -> Row:
+    """What the CLI's hook says to one call of an answering agent: allowed when it names this package and no other. The
+    two tools that hand out guidance may name none."""
+    sent, tool = call.get("tool_input") or {}, call.get("tool_name", "").rpartition("__")[2]
+    named, places = _named(sent, "package"), _named(sent, "environment")
+    ok = named <= {package} and places <= {environment} and (named or tool in TOOLS[2:])
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow" if ok else "deny", "permissionDecisionReason":
+            "" if ok else f"Name the package {package} of the environment {environment} in this call, and no other. Only that one may be used here."}}
+
+
 def strayed(events: Rows, environment: str, package: str) -> list[str]:
     """How an answering agent left its fence, or nothing: a tool it held or called outside TOOLS, a package other
     or environment than the one asked about (another may hold these very rows, goldens and all), or no word of what it held."""
@@ -169,6 +183,8 @@ def could_not_work(events: Rows, steps: Rows) -> str:
     lacks = [t for t in TOOLS[:2] if began and f"mcp__{SERVER}__{t}" not in (began.get("tools") or [])]
     if lacks:
         return f"it was not given {' or '.join(lacks)}: the model server's tools did not load"
+    if any(r["is_error"] and re.search(r"hook error: \[|haven't granted", r["text"]) for r in steps):
+        return "the check of its calls could not run, so none was let through"
     got = [r for _, r in calls_to(steps, "execute_query") if r]
     failed = [r["text"] for r in got if r["is_error"] and _AWAY.search(r["text"])]
     return f"no query it ran got an answer: {failed[-1][:300]}" if failed and all(r["is_error"] for r in got) else ""
@@ -208,7 +224,7 @@ def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...
     prompt = PROMPT.format(question=question, environment=at["environment"], package=at["package"])
     paid, out = 0.0, {}
     for _ in range(2):
-        events, seconds = run_claude(prompt, model, SECONDS, TURNS, at["mcp_url"], tuple(f"mcp__{SERVER}__{t}" for t in TOOLS), denied)
+        events, seconds = run_claude(prompt, model, SECONDS, TURNS, at["mcp_url"], (at["environment"], at["package"]), denied)
         end, steps = events[-1], steps_of(events)
         paid += end.get("total_cost_usd") or 0
         said = [r["text"] for r in steps if r["kind"] == "said"]
@@ -279,3 +295,7 @@ def ask_judge(prompt: str, model: str) -> tuple[Row | None, float, str]:
     text = "\n".join(b["text"] for who, b in _blocks(events) if who == "assistant" and b.get("type") == "text")
     found = [v for v in map(payload_of, (text[m.start():] for m in re.finditer(r"\{", text))) if isinstance(v, dict) and "outcome" in v]
     return (found[-1] if found else None), events[-1].get("total_cost_usd") or 0.0, text or str(events[-1].get("result"))
+
+
+if __name__ == "__main__":      # the hook of an answering agent: loop_agents.py <environment> <package>, the call on stdin
+    print(json.dumps(check_call(json.load(sys.stdin), *sys.argv[1:])))

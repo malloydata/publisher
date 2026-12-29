@@ -15,6 +15,7 @@ import os
 import pathlib
 import shutil
 import sys
+import subprocess
 import tempfile
 import time
 import tokenize
@@ -437,8 +438,14 @@ class AnsweringAgent(unittest.TestCase):
         self.assertIn("--restricted", argv)
         self.assertIn("--strict-mcp-config", argv)
         self.assertEqual(argv[argv.index("--disallowedTools") + 1:], ["mcp__publisher__search_database_schema", "mcp__publisher__list_packages"])
-        self.assertEqual([x for x in argv if x.startswith("mcp__") and x not in argv[argv.index("--disallowedTools"):]],
-                         ["mcp__publisher__get_context", "mcp__publisher__execute_query", "mcp__publisher__get_skill", "mcp__publisher__search_malloy_docs"])
+        # No tool is allowed outright: the hook on every call of the server allows those that name this package and no other.
+        self.assertNotIn("--allowedTools", argv)
+        (on,) = json.loads(argv[argv.index("--settings") + 1])["hooks"]["PreToolUse"]
+        self.assertEqual(on["matcher"], "mcp__publisher__.*")
+        for call, says in (({"scopes": [{"environment": "e", "package": "p"}]}, "allow"), ({"scopes": [{"package": "results"}]}, "deny"), ({}, "deny")):
+            got = subprocess.run(on["hooks"][0]["command"], shell=True, capture_output=True, text=True,
+                                 input=json.dumps({"tool_name": "mcp__publisher__get_context", "tool_input": call}))
+            self.assertEqual(json.loads(got.stdout)["hookSpecificOutput"]["permissionDecision"], says, call)
 
     def test_one_that_left_its_fence_is_not_counted(self):
         read = [{"type": "system", "subtype": "init", "tools": ["Read", *BOTH]}, said("assistant", {"type": "text", "text": "42"}), {"type": "result", "subtype": "success"}]
