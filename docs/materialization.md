@@ -257,9 +257,11 @@ copy](#the-served-copy-materialization-v2), under gated sources). A
     once per bind (a load, a reload, a publish or a rebuild) and kept with the model. How a stored
     table's columns compare is in the column contract its build recorded, and each bind holds the
     table to it, so an `ALTER … COLLATE` is seen at the next bind. On Postgres a bind makes a few
-    catalog reads for each connection. No setting turns them off. Where a collation could not be read,
-    the query is answered live, and the path report says `ROW_LEVEL_GATE`, past a gate and under a
-    scope on an ungated source alike.
+    catalog reads for each connection, and at least one more statement for each source that has
+    string fields and can be answered from a stored table. The database plans that source's SQL and
+    reads no row of it. No setting turns them off. Where a collation could not be read, the query is
+    answered live, and the path report says `ROW_LEVEL_GATE` for a gate or a scope, and
+    `COMPARISON_SEMANTICS` for the query's own filters or result.
 
 Every refusal names the source and the remedy, and refuses that source alone rather than silently
 serving the gated source to everyone: it is not built, its queries answer live, and the rest of the
@@ -2525,7 +2527,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 
 The materialization history (`list` + `get` above) records per-run timings and how many sources were built vs. reused — enough to decide what to persist, what to stop persisting, and how to schedule it. The [materialization tuning guide](../skills/malloy-materialization/reference/tuning.md) walks an agent through reading those signals and proposing (recommendations-only) changes.
 
-On Postgres, each bind of a package with stored tables makes a few collation reads on the warehouse. A query makes none ([what it costs](#access_filter-gated-sources-and-materialization)).
+On Postgres, each bind of a package with stored tables asks the warehouse how its sources compare strings. A query asks nothing ([what it costs](#access_filter-gated-sources-and-materialization)).
 
 ## Pre-aggregation
 

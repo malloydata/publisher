@@ -12,9 +12,10 @@ After the first start with a key, make new credentials and revoke the old ones, 
 still hold them. Delete those backups and `.unusable/`.
 
 **[breaking] With a key set, a server that cannot encrypt the stored secrets does not start.** It prints
-`PUBLISHER_STORE_SECRETS_NOT_SEALED` with the cause. Fix the cause that it names, such as a full disk, and start again. A wrong key does not stop the
-start: the entries it cannot open fail alone. To replace a key, set the old one as `store.secretsKeyPrevious` for
-one start.
+`PUBLISHER_STORE_SECRETS_NOT_SEALED` with the cause. Fix the cause that it names, such as a full disk, and
+start again. A malformed key stops the start too, with an error that names the setting. A valid key that is not
+the right one does not: the entries it cannot open fail alone. To replace a key, set the old one as
+`store.secretsKeyPrevious` for one start.
 
 **[breaking] An entry that was stored as two copies that differ keeps one.** This happens only where 0.26.1 or
 earlier changed a connection or storage destination after a rollback. The `config` copy is used if it has every
