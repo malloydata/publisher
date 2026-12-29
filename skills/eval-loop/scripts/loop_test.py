@@ -360,6 +360,9 @@ class Host(unittest.TestCase):
         with self.assertRaisesRegex(core.Stop, "no column"):
             self.host.load("question", [{"question_id": "b", "colour": "red"}])
 
+    def test_the_results_package_finds_a_page_for_every_table(self):
+        self.assertEqual({p.stem for p in self.host.where.glob("*.parquet")}, set(core.schema()))
+
     def test_a_run_cannot_write_a_golden(self):
         with self.assertRaisesRegex(core.Stop, "does not write goldens"):
             self.host.load("golden", [{"question_id": "a", "version": 1}])

@@ -83,7 +83,8 @@ class Host:
     def check_tables(self) -> None:
         """Make the tables from schema.sql the first time; after that, refuse a store made from another one."""
         if not self.db.exists():
-            self.sql(SCHEMA.read_text())
+            # A page for every table, the empty ones too: the results package reads all of them.
+            self.sql(SCHEMA.read_text() + "".join(f"\ncopy {t} to '{self.where}/{t}.parquet' (format parquet);" for t in self.schema))
         got = json.loads(self.sql("select table_name t, list(column_name order by column_index) c from duckdb_columns() "
                                   "where not internal group by 1 union all select '', [];", True))
         have, want = {r["t"]: r["c"] for r in got if r["t"]}, {t: list(x["columns"]) for t, x in self.schema.items()}
