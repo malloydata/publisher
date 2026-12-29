@@ -29,7 +29,7 @@ p { margin: 8px 0 0; max-width: 76ch; }
 button, select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 5px 10px; }
 button { cursor: pointer; } button:hover { background: var(--hover); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.muted { color: var(--muted); } .small { font-size: 13px; }
+.muted { color: var(--muted); } .apart { margin-top: 28px; } .small { font-size: 13px; }
 .good { color: var(--good); } .bad { color: var(--bad); } .watch { color: var(--watch); }
 
 .mast { background: var(--mast); }
@@ -91,6 +91,7 @@ details { margin-top: 8px; } summary { cursor: pointer; color: var(--accent); }
 .share__bar { width: 110px; height: 8px; border-radius: 4px; background: var(--hover); overflow: hidden; } .share__bar span { display: block; height: 100%; background: var(--accent); }
 .share__bar .off { background: var(--bar); }
 /* A query on one line, cut to the room its table leaves it. Opened, all of it. */
+.tabled { white-space: normal; min-width: 9rem; max-width: 22rem; } @media (min-width: 1000px) { .tabled { min-width: 18rem; } }
 .query { margin: 0; } .query summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .query p { margin: 6px 0 0; }
 td:has(.query) { width: 100%; max-width: 0; } tr:has(.query) td { white-space: nowrap; } .query p { white-space: normal; }
 

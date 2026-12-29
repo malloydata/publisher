@@ -73,6 +73,22 @@ function reasonOf(said, rows = []) {
   return [start, start !== all && h('details', {}, h('summary', {}, 'Read the whole reason'), h('p', {}, all))]
 }
 
+/** What a latency run says when tables would help and none has a place to be stored, or null for any other run. The loop writes one
+ *  text: how many would help, why none can be picked, what a person has to do, and each table with its queries and their times. */
+function noPlace(run) {
+  const said = run?.stop_reason ?? '', [, n] = said.match(/^(\d+) tables? would help, and none can be picked/) ?? []
+  if (!n) return null
+  const why = said.match(/Not checked by the server: (.+?)(?=\. |: |$)/)?.[1], todo = said.match(/A person has to .*?Then start a new run/)?.[0]
+  const list = said.split('The tables: ')[1] ?? ''
+  const helped = [...list.matchAll(/(?:^|; )([^;]+?): ((?:q[0-9a-f]{10} \([^)]*\)(?:, )?)+)/g)].flatMap(([, title, queries]) =>
+    [...queries.matchAll(/(q[0-9a-f]{10}) \((.*?) now, (.*?) predicted\b/g)].map(([, query_id, now, predicted]) => ({ title, query_id, now, predicted })))
+  return { words: `${plural(Number(n), 'table')} would help. None can be picked yet${why ? `, because ${why}` : ''}. ${todo ? `${todo.replaceAll('`', '')}.` : ''}`, helped, more: list.match(/; and (\d+) more/)?.[1], note: said.match(/Then start a new run\. (.+?) The tables: /)?.[1] }
+}
+/** The tables of such a run, a line for each query one would make faster. */
+const helpedTable = ({ helped, more, note }, rows) => helped.length > 0 && [table([
+  { h: 'Query', get: (x) => queryLine(rows.find((q) => q.query_id === x.query_id) ?? x) }, { h: 'Table that would help', get: (x) => h('div', { cls: 'tabled' }, x.title) },
+  { h: 'Now', n: true, get: (x) => x.now }, { h: 'Predicted', n: true, get: (x) => x.predicted }], helped), (more || note) && h('p', { cls: 'small muted' }, [more && `${plural(Number(more), 'more table')} would help.`, note].filter(Boolean).join(' '))]
+
 const changeLink = (c) => link(brief(c.title) || `Change ${c.candidate_n}`, 'change', c.run_id, c.candidate_n)
 const modelName = (r) => (r.side === 'base' ? 'The model it started from' : `Change ${r.candidate_n ?? ''}: ${brief(r.change_title) ?? r.model_version}`)
 const whyNot = (r) => r.cause && `${r.cause.toLowerCase().replaceAll('-', ' ')}${r.fix_owner ? ` (${{ model: 'fix the model', set: 'fix the question or golden', agent: 'the agent', engine: 'the engine' }[r.fix_owner] ?? r.fix_owner})` : ''}`
@@ -203,6 +219,8 @@ async function overview(page, { target, runs }) {
     section('Waiting for a person', null, () => Promise.all([mine(CHANGES), ask(rowsOf('question_results', `${inTarget(target)}, golden_waits`, 'question_id, question_text, run_id, model_version, tries_doubted_current, tries_scored', 'question_id'))]), ([changes, doubted]) => {
       const held = changes.filter((c) => c.result === 'waits')
       const list = runs.filter((r) => r.status === 'waiting_for_person' && !held.some((c) => c.run_id === r.run_id)).map((r) => [link(runName(r), 'run', r.run_id), ': ', reasonOf(r.stop_reason) || 'waiting'])
+      const speed = newestOf(runs, 'latency'), homeless = speed?.status === 'ended' && noPlace(speed)
+      if (homeless) list.push([link(runName(speed), 'run', speed.run_id), ': ', homeless.words])
       if (runs[0].goldens_to_approve) list.push([link(`${plural(runs[0].goldens_to_approve, 'golden')} to approve`, 'set')])
       for (const q of doubted) list.push([link(q.question_text || q.question_id, 'question', q.question_id, q.run_id, q.model_version), ` The judge doubted its golden on ${q.tries_doubted_current} of ${plural(q.tries_scored, 'try', 'tries')}. Is the golden right?`])
       const going = (c) => runs.some((r) => r.run_id === c.run_id && r.status === 'running')
@@ -490,6 +508,7 @@ async function latency(page, { target, runs }) {
   const title = h('h1', {}, 'How fast are the queries?'), newest = newestOf(runs, 'latency')
   page.append(title, h('p', { cls: 'lead' }, 'Queries timed on the model as it is, and what a stored table does to them.'))
   if (!newest) return page.append(none('No latency run has finished yet.'))
+  const homeless = noPlace(newest)
   const tables = () => ask(CHANGES).then((rows) => rows.filter((c) => c.target === target && c.kind === 'table'))
   page.append(
     section('With a stored table', null, async () => {
@@ -499,11 +518,11 @@ async function latency(page, { target, runs }) {
       return [list, c, await ask(c ? queryChangesOf(c) : timingsOf(`run_id = ${lit(newest.run_id)}`))]
     }, ([list, c, rows]) => {
       // The newest run may have found no table worth building, or none that has a place to be stored. Its reason is the answer,
-      // so it is said here. What only a person can settle is said in more than its first sentence.
-      const noPlace = /^\d+ tables? would help, and none can be picked/.test(newest.stop_reason ?? '')
-      const found = !(noPlace || /^nothing to do/.test(newest.stop_reason ?? '')) || list.some((x) => x.run_id === newest.run_id || x.decided_in_run === newest.run_id)
-      const why = !found && newest.stop_reason && h('div', {}, link(runName(newest), 'run', newest.run_id), ' proposed no table: ', noPlace ? reasonOf(newest.stop_reason, rows) : `${newest.stop_reason.split('. ')[0]}.`)
-      if (!c) return [why || none('No stored table has been proposed yet, so there is nothing to compare.'), h('p', { cls: 'muted' }, 'Every query now, slowest first, from ', link(runName(newest), 'run', newest.run_id), '. A time is the middle of 3 tries.'), timings(rows, newest)]
+      // so it is said here.
+      const found = !(homeless || /^nothing to do/.test(newest.stop_reason ?? '')) || list.some((x) => x.run_id === newest.run_id || x.decided_in_run === newest.run_id)
+      const why = !found && newest.stop_reason && (homeless ? h('div', {}, h('p', {}, link(runName(newest), 'run', newest.run_id), ': ', homeless.helped.length ? homeless.words : reasonOf(newest.stop_reason, rows)), helpedTable(homeless, rows))
+        : h('div', {}, link(runName(newest), 'run', newest.run_id), ' proposed no table: ', `${newest.stop_reason.split('. ')[0]}.`))
+      if (!c) return [why || none('No stored table has been proposed yet, so there is nothing to compare.'), h('p', { cls: 'muted apart' }, 'Every query now, slowest first, from ', link(runName(newest), 'run', newest.run_id), '. A time is the middle of 3 tries.'), timings(rows, newest)]
       const timed = rows.filter((r) => r.candidate_ms != null), untimed = rows.filter((r) => r.base_ms == null || (timed.length && r.candidate_ms == null)).length
       const moved = (m) => timed.filter((r) => r.move === m).length, changed = timed.filter((r) => r.same_rows === false).length, answers = timed.filter((r) => r.answers_only_with_change).length
       if (timed.length) title.textContent = `${moved('faster')} of ${plural(rows.length, 'query', 'queries')} got faster${answers ? `, ${answers} more ${answers === 1 ? 'answers' : 'answer'} now` : ''}${moved('slower') ? `, ${moved('slower')} slower` : ''}${c.result === 'kept' ? '' : c.result === 'dropped' ? ', but the table was dropped' : ', not decided yet'}`
@@ -511,7 +530,7 @@ async function latency(page, { target, runs }) {
       return [why, h('p', {}, c.result === 'proposed' ? 'The best table proposed: ' : 'With ', changeLink(c), ' ', word(c.result, RESULT), ` It ${timed.length ? 'was' : 'is'} predicted to serve ${c.predicted_query_count} of ${plural(rows.length, 'query', 'queries')}${c.answered_query_count != null ? `, and served ${c.answered_query_count}` : ''}.${changed ? ` ${plural(changed, 'query', 'queries')} gave a different answer with it.` : ''}`), numbers(totals(timed.length ? timed : rows, timed.length > 0)),
         h('p', { cls: 'small muted' }, 'Each time is the middle of 3 tries. ', untimed > 0 && `These numbers leave out ${plural(untimed, 'query', 'queries')} that did not finish, failed or were not timed. `, costNote(runs.find((r) => r.run_id === c.run_id))), compared(rows)]
     }),
-    section('Stored tables', `What each would take to build, and save. Predicted. Costs are estimates.${buildNote(newest)}`, tables, (list) => [storedTables(list),
+    section('Stored tables', `What each would take to build, and save. Predicted. Costs are estimates.${buildNote(newest)}`, tables, (list) => [homeless && !list.length ? none('A table is listed here once it has a place to be stored.') : storedTables(list),
       // The loop ends its reason with the queries that only a change to the model could help. So it is here in full.
       newest.stop_reason && later('What the last run said, in full', () => ask(timingsOf(`run_id = ${lit(newest.run_id)}`)), (rows) => h('p', {}, namedIn(newest.stop_reason, rows)))]))
 }

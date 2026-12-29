@@ -1018,12 +1018,12 @@
                "size": 52309
             },
             "templates/results-package/public/app.css": {
-               "digest": "sha256:3a4527ea399ae00b0d5a97a1b4b17443ca833aa3f096d3a3a505286e31e72482",
-               "size": 8442
+               "digest": "sha256:1bed69e12787bb3b18b3508006c054a1f0cd62a9674e7466f5c6ca909fd10cce",
+               "size": 8600
             },
             "templates/results-package/public/app.js": {
-               "digest": "sha256:70b0b5f9075a04ecea96d1a8c625e8e5bfad32e0bf5d7641b368ec86ac993920",
-               "size": 62923
+               "digest": "sha256:8d7bdd0c2f9c2ce1acd87b8a38e3413aab64976064d6b5906fc0afd9a6d57124",
+               "size": 65026
             },
             "templates/results-package/public/index.html": {
                "digest": "sha256:b958438f628c3a1d021df09e79c0fa78ac0980a54c2a8c1f9fbafb78f14da3b2",
