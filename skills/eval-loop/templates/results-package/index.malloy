@@ -587,9 +587,9 @@ question and try. The answer and the verdict are in tries.
 source: transcript_steps is transcript_step extend {}
 
 #|(doc)
-The result for each question on each measured model: right, flaky, wrong or not scored, and for
+The result for each question on each measured model: right, flaky, wrong or not scored on every try, and for
 a question that is not right, the diagnosed cause and who owns the fix. One row per question per
-model version per run. A question counts as right only when every try is right. Use it for
+model version per run. A question counts as right only when all three tries are right. Use it for
 "did quality improve", "which questions still fail and why", "which questions are flaky",
 "which wrong answers had every field they needed" and the quality score over time.
 |#
@@ -665,14 +665,15 @@ extend {
     run_kind is in_run.kind
 
     #|(doc)
-    The question's result on this model: right (every try with a verdict is right), flaky (some
-    are), wrong (none is) or not scored (no try got a verdict). Flaky counts as failing.
+    The question's result on this model: right (all three tries are), flaky (some are and some are
+    not), wrong (no scored try is) or not scored on every try (none was judged wrong, but a try got no
+    verdict or was not made). Flaky counts as failing. Not scored on every try counts as neither right nor failing.
     |#
     result is
-      pick 'not scored' when tries_scored = 0
-      pick 'right' when tries_right = tries_scored
-      pick 'flaky' when tries_right > 0
-      else 'wrong'
+      pick 'right' when tries_right >= 3   // the loop asks each question three times
+      pick 'flaky' when tries_right > 0 and tries_right < tries_scored
+      pick 'wrong' when tries_scored > 0 and tries_right = 0
+      else 'not scored on every try'
 
     #|(doc)
     Whether search gave the agent every needed field: found (on every try that is known), sometimes,
@@ -702,10 +703,10 @@ extend {
     |#
     is_now is in_run.is_newest_finished and model_version = in_run.final_model_version
 
-    #(doc) Why the question failed, from the diagnosis, such as "field not documented". "not diagnosed" when a failing question has no diagnosis. Empty for a question that is right.
+    #(doc) Why the question failed, from the diagnosis, such as "field not documented". "not diagnosed" when a failing question has no diagnosis. Empty for a question that does not fail.
     cause is
       pick f.cause when f.cause is not null
-      pick 'not diagnosed' when result != 'right'
+      pick 'not diagnosed' when result = 'wrong' or result = 'flaky'
       else null
 
     #(doc) Who owns the fix: model (the model's text or docs), set (the question or its golden), agent or engine.
@@ -724,8 +725,11 @@ extend {
     #(doc) Number of questions right on some tries but not all.
     flaky_count is count() { where: result = 'flaky' }
 
-    #(doc) Number of questions not right on every try: wrong, flaky or not scored.
-    failing_count is count() { where: result != 'right' }
+    #(doc) Number of questions that fail: wrong or flaky.
+    failing_count is count() { where: result = 'wrong' or result = 'flaky' }
+
+    #(doc) Number of questions with a try that got no verdict: its agent did not end well, or the judge could not be read. Unless another try was judged wrong, such a question counts as neither right nor failing.
+    not_fully_scored_count is count() { where: tries_scored < tries_asked }
 
     #(doc) The quality score: the share of questions right on every try, from 0 to 1.
     # percent
@@ -740,11 +744,11 @@ extend {
   #(doc) The quality score of each measured model in each run, oldest first: the base model, then each proposed change and whether it was kept.
   view: score_by_run is {
     group_by: run_started_at, run_id, target, side, candidate_n, change_title, change_result, model_version
-    aggregate: right_count, question_count, share_right, searched_right_count, search_known_count
+    aggregate: right_count, question_count, not_fully_scored_count, share_right, searched_right_count, search_known_count
     order_by: run_started_at, run_id, side, candidate_n, model_version
   }
 
-  #(doc) The questions that fail now, with the diagnosed cause, who owns the fix and one of the judge's reasons.
+  #(doc) The questions that are not right now: those that fail, and those not scored on every try, with the diagnosed cause, who owns the fix and one of the judge's reasons.
   view: still_failing is {
     where: is_now and result != 'right'
     select: target, question_id, question_text, result, search_result, tries_right, tries_scored, cause, fix_owner, a_judge_reason
@@ -753,7 +757,7 @@ extend {
 
   #(doc) How often each diagnosed cause comes up among failing questions, across every run and model, and who owns the fix.
   view: failure_causes is {
-    where: result != 'right'
+    where: result = 'wrong' or result = 'flaky'
     group_by: cause, fix_owner
     aggregate: failing_count
     order_by: failing_count desc, cause, fix_owner

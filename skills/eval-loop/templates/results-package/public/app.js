@@ -175,6 +175,9 @@ function later(label, load, draw, cls) {
   return h('details', { ontoggle: open }, h('summary', { cls }, label))
 }
 
+/** The tries judged right, and how many got no verdict. */
+const triesRight = (x) => [x.tries_scored > 0 && `${x.tries_right} of ${x.tries_scored}`, x.tries_asked > x.tries_scored && `${x.tries_asked - x.tries_scored} not scored`].filter(Boolean).join(', ')
+
 /** Rows behind a closed line that counts them. */
 const folded = (rows, words, list) => rows.length > 0 && h('details', {}, h('summary', {}, words(rows.length)), list(rows))
 
@@ -192,7 +195,7 @@ async function overview(page, { target, runs }) {
       title.textContent = headline(now, was)
       return [numbers([
         scoreCard('1. Search returned every needed field', now, was, pair.since, 'searched_right_count', 'search_known_count', `Questions, on every try. Checked first: a right answer needs the right fields.${left ? ` ${plural(left, 'question')} not counted: the golden names no field to look for, or a search was not recorded.` : ''}`),
-        scoreCard('2. The agent answered right', now, was, pair.since, 'right_count', 'question_count', 'Questions, on every try.')]),
+        scoreCard('2. The agent answered right', now, was, pair.since, 'right_count', 'question_count', `Questions, on every try.${now?.not_fully_scored_count ? ` ${plural(now.not_fully_scored_count, 'question')} not scored on every try.` : ''}`)]),
       h('p', { cls: 'small' }, 'From ', link(runName(pair.run), 'run', pair.run.run_id), '. ', pair.why)]
     }))
   }
@@ -283,7 +286,7 @@ async function run(page, { target, runs }, id) {
     // Each model with its score, and under it its questions: one query for the two tables.
     const models = () => ask(`run: question_results -> { where: run_id = ${lit(r.run_id)}; group_by: run_started_at, run_id, side, candidate_n, change_title, change_result, model_version
       aggregate: right_count, question_count; order_by: side, candidate_n, model_version
-      nest: questions is { select: question_id, question_text, split, result, search_result, tries_right, tries_scored, cause, fix_owner; order_by: question_id } }`)
+      nest: questions is { select: question_id, question_text, split, result, search_result, tries_asked, tries_right, tries_scored, cause, fix_owner; order_by: question_id } }`)
     page.append(
       section('Score', 'Search: every needed field came back, on every try. Answers: right on every try.', () => Promise.all([searched(), models()]), ([s, a]) => scoreTable(s, a, runs)),
       section('Each question', 'Tries right, of the tries judged, on each model. The ones that were ever not right come first. Open one to read its tries.', () => models().then((all) => all.flatMap(({ questions, ...m }) => questions.map((q) => ({ ...m, ...q }))).sort((a, b) => cmp(a.question_id, b.question_id))), questionGrid(r)),
@@ -303,9 +306,9 @@ const questionGrid = (r) => (rows) => {
   const list = (some) => table([{ h: 'Question', get: (q) => q.question_text || q.question_id }, { h: 'Part', get: (q) => q.split },
     ...models.map((m) => ({ h: m.side === 'base' ? 'Before' : `Change ${m.candidate_n ?? ''}`, get: (q) => {
       const x = cell(q, m)
-      return x && link(word(x.result, { [x.result]: x.tries_scored ? `${x.tries_right} of ${x.tries_scored}` : 'no verdict' }), 'question', q.question_id, r.run_id, m.model_version)
+      return x && link(word(x.result, { [x.result]: triesRight(x) }), 'question', q.question_id, r.run_id, m.model_version)
     } })),
-    { h: 'Why it was last not right', get: (q) => whyNot(models.map((m) => cell(q, m)).filter((x) => x?.cause && x.result !== 'not scored').at(-1) ?? {}) }], some)
+    { h: 'Why it was last not right', get: (q) => whyNot(models.map((m) => cell(q, m)).filter((x) => x?.cause).at(-1) ?? {}) }], some)
   const steady = questions.filter((q) => models.every((m) => (cell(q, m)?.result ?? 'right') === 'right')), others = questions.filter((q) => !steady.includes(q))
   return [others.length > 0 && list(others), folded(steady, (n) => (others.length ? `${plural(n, 'question')} right every time` : `All ${plural(n, 'question')} right every time`), list)]
 }
@@ -361,13 +364,13 @@ async function question(page, { target, runs }, id, runId, model) {
   model ??= newest?.final_model_version
   const at = runs.find((r) => r.run_id === runId)
   const history = () => ask(rowsOf('question_results', `question_id = ${lit(q)}, ${inTarget(target)}`, `run_started_at, run_id, model_version, side, candidate_n, change_title,
-    result, search_result, tries_right, tries_scored, cause, fix_owner, evidence`, 'run_started_at desc, run_id, candidate_n desc, model_version'))
+    result, search_result, tries_asked, tries_right, tries_scored, cause, fix_owner, evidence`, 'run_started_at desc, run_id, candidate_n desc, model_version'))
   page.append(picker('Question', all.map((x) => [href('question', x.question_id), x.question_text || x.question_id]), href('question', q)), h('h1', {}, g?.question_text ?? q),
     section('Golden', null, async () => g, () => (g ? [h('p', { cls: 'small muted' }, `Version ${g.version}, ${g.status}${g.approved_by ? ` by ${g.approved_by}, ${day(g.approved_at)}` : ''}`), goldenBody(g)] : none('This question has no golden.'))),
     section('Its result each time', 'Newest first. Open one to read its tries below.', history, (rows) => (rows.length ? table([
       { h: 'Model', get: (r) => (r.run_id === runId && r.model_version === model ? h('strong', {}, `${modelName(r)} (shown below)`) : link(modelName(r), 'question', q, r.run_id, r.model_version)) },
       { h: 'Run', get: (r) => link(when(r.run_started_at), 'run', r.run_id) }, { h: 'Search', get: (r) => SEARCHED[r.search_result] },
-      { h: 'Answer', get: (r) => [word(r.result), r.tries_scored > 0 && ` ${r.tries_right} of ${r.tries_scored}`] },
+      { h: 'Answer', get: (r) => [word(r.result), ` ${triesRight(r)}`] },
       { h: 'Why it is not right', get: (r) => [whyNot(r), r.evidence && h('div', { cls: 'small muted' }, r.evidence)] }], rows) : none('It has not been asked yet.'))))
   if (!runId || !model) return
   const where = ofTry(runId, model, q)
@@ -464,7 +467,7 @@ async function change(page, { target, runs }, runId, n) {
 /** What a stored table holds, a line for each part of its plan. */
 /** Parts not listed under what the table holds: the page says the first two elsewhere, and the others are for the loop. */
 const LEFT_OUT = ['source', 'at_least_ms', 'move', 'changes']
-const PART = { kind: 'Kind', view: 'View or query', name: 'Name', form: 'Form', grain: 'One row for each', measures: 'Adds up', filters: 'Only rows where', may: 'May also answer' }
+const PART = { kind: 'Kind', view: 'View or query', stored_as: 'Stored as', name: 'Name', form: 'Form', grain: 'One row for each', measures: 'Adds up', filters: 'Only rows where', may: 'May also answer' }
 const holds = (spec) => { const parts = json(spec)
   return parts ? Object.entries(parts).filter(([k, v]) => !LEFT_OUT.includes(k) && v != null && v.length !== 0).map(([k, v]) => [PART[k] ?? k, k === 'may' ? plural([].concat(v).length, 'other query', 'other queries') : [].concat(v).map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(', ')]) : [] }
 
@@ -484,9 +487,11 @@ async function latency(page, { target, runs }) {
       const c = offered.find((x) => x.run_id === newest.run_id && x.is_best_proposed) ?? offered.find((x) => x.measured_query_count > 0) ?? offered.find((x) => x.result !== 'dropped') ?? offered[0]
       return [list, c, await ask(c ? queryChangesOf(c) : timingsOf(`run_id = ${lit(newest.run_id)}`))]
     }, ([list, c, rows]) => {
-      // The newest run may have looked and found no table worth building. Its reason is the answer, so it is said here.
-      const found = !/^nothing to do/.test(newest.stop_reason ?? '') || list.some((x) => x.run_id === newest.run_id || x.decided_in_run === newest.run_id)
-      const why = !found && newest.stop_reason && h('p', {}, link(runName(newest), 'run', newest.run_id), ` proposed no table: ${newest.stop_reason.split('. ')[0]}.`)
+      // The newest run may have found no table worth building, or none that has a place to be stored. Its reason is the answer,
+      // so it is said here. What only a person can settle is said in more than its first sentence.
+      const noPlace = /^\d+ tables? would help, and none can be picked/.test(newest.stop_reason ?? '')
+      const found = !(noPlace || /^nothing to do/.test(newest.stop_reason ?? '')) || list.some((x) => x.run_id === newest.run_id || x.decided_in_run === newest.run_id)
+      const why = !found && newest.stop_reason && h('div', {}, link(runName(newest), 'run', newest.run_id), ' proposed no table: ', noPlace ? reasonOf(newest.stop_reason, rows) : `${newest.stop_reason.split('. ')[0]}.`)
       if (!c) return [why || none('No stored table has been proposed yet, so there is nothing to compare.'), h('p', { cls: 'muted' }, 'Every query now, slowest first, from ', link(runName(newest), 'run', newest.run_id), '. A time is the middle of 3 tries.'), timings(rows, newest)]
       const timed = rows.filter((r) => r.candidate_ms != null), untimed = rows.filter((r) => r.base_ms == null || (timed.length && r.candidate_ms == null)).length
       const moved = (m) => timed.filter((r) => r.move === m).length, changed = timed.filter((r) => r.same_rows === false).length, answers = timed.filter((r) => r.answers_only_with_change).length
