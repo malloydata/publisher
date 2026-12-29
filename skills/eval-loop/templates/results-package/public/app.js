@@ -23,7 +23,7 @@ const SEARCH_SCORES = 'run: searches -> search_score_by_run'
 const POSITIONS = 'run: searches -> search_positions_by_run'
 const CHANGES = `run: changes -> {
   select: run_id, candidate_n, target, run_started_at, kind, stage, title, result, gained, lost, holdout_lost, base_model_version, model_version, table_source,
-    stored_bytes, build_bytes, est_build_usd, refreshes_per_day, est_usd_per_day_saved, decided_in_run
+    stored_bytes, build_bytes, est_build_usd, refreshes_per_day, est_usd_per_day_saved, decided_in_run, reason
   order_by: run_started_at desc, run_id, candidate_n desc }`
 const APPROVALS = 'run: goldens -> { group_by: target; aggregate: unapproved_count; order_by: target }'
 const rowsOf = (source, where, fields, order) => `run: ${source} -> { where: ${where}; select: ${fields}; order_by: ${order} }`
@@ -54,7 +54,8 @@ const word = (v, words = {}) => v != null && tag(words[v] ?? v, GOOD.includes(v)
 
 const href = (...parts) => `#/${parts.map((p) => encodeURIComponent(p)).join('/')}`
 const link = (label, ...parts) => h('a', { href: href(...parts) }, label)
-const runName = (r) => `${KIND[r.kind] || r.kind}, ${day(r.started_at)}`
+const runName = (r) => `${KIND[r.kind] || r.kind}, ${when(r.started_at)}`
+const version = (v) => v?.slice(0, 12)
 /** A title cut to a line or so for a list. The change's own page has all of it. */
 const brief = (s) => (s?.length > 90 ? `${s.slice(0, 88).replace(/\s+\S*$/, '')} ...` : s)
 const changeLink = (c) => link(brief(c.title) || `Change ${c.candidate_n}`, 'change', c.run_id, c.candidate_n)
@@ -104,8 +105,8 @@ function scoreCard(label, now, was, since, key, more) {
     tone: same ? (now[key] > was[key] ? 'good' : now[key] < was[key] ? 'bad' : '') : '' }
 }
 
-/** Search and answers side by side, for each model of each run. */
-function scoreTable(search, answers, runs, withRun) {
+/** Search and answers side by side, for each model of a run. */
+function scoreTable(search, answers, runs) {
   const models = new Map([...search, ...answers].map((r) => [`${r.run_id}\n${r.model_version}`, r]))
   const rows = [...models.values()].sort((a, b) => cmp(a.run_started_at, b.run_started_at) || cmp(a.run_id, b.run_id) || byModel(a, b))
   if (!rows.length) return none('Nothing has been measured yet.')
@@ -114,10 +115,25 @@ function scoreTable(search, answers, runs, withRun) {
   const bar = (r, s, key) => (s && going(r) ? h('span', { cls: 'muted' }, `${s[key]} so far`) : s ? share(s[key], s.question_count) : h('span', { cls: 'muted' }, 'not measured'))
   return table([
     { h: 'Model', get: (r) => (r.candidate_n == null ? modelName(r) : changeLink({ ...r, title: modelName(r) })) },
-    withRun && { h: 'Run', get: (r) => link(day(r.run_started_at), 'run', r.run_id) },
     { h: 'Search', get: (r) => bar(r, searchScore(search, r.run_id, r.model_version), 'found_count') },
     { h: 'Answers', get: (r) => bar(r, answerScore(answers, r.run_id, r.model_version), 'right_count') },
-    { h: 'Result', get: (r) => word(r.change_result, RESULT) }].filter(Boolean), rows)
+    { h: 'Result', get: (r) => word(r.change_result, RESULT) }], rows)
+}
+
+/** Each run on one line: its scores on the model it started from and on the one it ended on, and what became of its changes. */
+function runTable(runs, search, answers, changes) {
+  const fromTo = (r, score, key) => {
+    if (r.loop !== 'quality') return ''
+    const [was, now] = [r.base_model_version, r.final_model_version].map((m) => m && score(r.run_id, m))
+    if (!was) return h('span', { cls: 'muted' }, 'not measured')
+    return !now || r.base_model_version === r.final_model_version ? `${was[key]} of ${was.question_count}${r.status === 'running' ? ' so far' : ''}` : `${was[key]} to ${now[key]}, of ${now.question_count}`
+  }
+  const counted = (r) => ['kept', 'dropped', 'waits', 'undecided'].map((x) => [changes.filter((c) => c.run_id === r.run_id && c.result === x).length, { waits: 'waiting', undecided: 'not decided' }[x] ?? x]).filter(([n]) => n).map((x) => x.join(' ')).join(', ') || 'none'
+  return table([
+    { h: 'Run', get: (r) => [link(runName(r), 'run', r.run_id), r.loop === 'quality' && h('div', { cls: 'small muted' }, [r.search_mode && `${r.search_mode} search`, r.answerer && `answered by ${r.answerer}`].filter(Boolean).join(', '))] },
+    { h: 'Search', get: (r) => fromTo(r, (run, m) => searchScore(search, run, m), 'found_count') },
+    { h: 'Answers', get: (r) => fromTo(r, (run, m) => answerScore(answers, run, m), 'right_count') },
+    { h: 'Changes', get: counted }, { h: 'Status', get: (r) => word(r.status, STATUS) }], runs)
 }
 
 /** How high in the results the needed fields came back, for each model. */
@@ -132,7 +148,7 @@ const changeTable = (list) => (list.length ? table([
   { h: 'What it is', get: (c) => (c.kind === 'table' ? 'a stored table' : `an edit, decided on ${c.stage === 'search' ? 'search' : 'answers'}`) },
   { h: 'Result', get: (c) => word(c.result, RESULT) },
   { h: 'Better', n: true, get: (c) => c.gained ?? '' }, { h: 'Worse', n: true, get: (c) => [c.lost ?? '', c.holdout_lost > 0 && `, and ${c.holdout_lost} held out`] },
-  { h: 'Run', get: (c) => link(day(c.run_started_at), 'run', c.run_id) }], list) : none('No change has been proposed yet.'))
+  { h: 'Run', get: (c) => link(when(c.run_started_at), 'run', c.run_id) }], list) : none('No change has been proposed yet.'))
 
 // ---- Overview
 
@@ -155,16 +171,17 @@ async function overview(page, { target, runs }) {
   }
   page.append(
     section('Waiting for a person', null, () => Promise.all([mine(CHANGES), mine(APPROVALS)]), ([changes, [goldens]]) => {
-      const list = runs.filter((r) => r.status === 'waiting_for_person').map((r) => [link(runName(r), 'run', r.run_id), `: ${r.stop_reason || 'waiting'}`])
+      const held = changes.filter((c) => c.result === 'waits')
+      const list = runs.filter((r) => r.status === 'waiting_for_person' && !held.some((c) => c.run_id === r.run_id)).map((r) => [link(runName(r), 'run', r.run_id), `: ${r.stop_reason || 'waiting'}`])
       if (goldens?.unapproved_count) list.push([link(`${plural(goldens.unapproved_count, 'golden')} to approve`, 'set')])
       const going = (c) => runs.some((r) => r.run_id === c.run_id && r.status === 'running')
+      for (const c of held) list.push([changeLink(c), ', in ', link(when(c.run_started_at), 'run', c.run_id), ': waits for your decision. ', c.reason])
       for (const c of changes) {
-        if (c.result === 'waits') list.push([changeLink(c), ': waits for your decision'])
-        else if (c.result === 'undecided' && !going(c)) list.push([changeLink(c), c.kind === 'table' ? ': publish it to have it measured, or leave it' : ': not decided'])
+        if (c.result === 'undecided' && !going(c)) list.push([changeLink(c), c.kind === 'table' ? ': publish it to have it measured, or leave it' : ': not decided'])
       }
       return list.length ? h('ul', { cls: 'plain' }, list.map((x) => h('li', {}, x))) : none('Nothing.')
     }),
-    section('Each model that was measured', 'Oldest first. An edit decided on search alone has no answers.', scores, ([search, answers]) => scoreTable(search, answers, runs, true)),
+    section('Each run', 'Newest first. Questions right on every try, on the model the run started from and on the one it ended on. Open a run for the score of each change.', () => Promise.all([scores(), mine(CHANGES)]), ([[search, answers], changes]) => runTable(runs, search, answers, changes)),
     section('Changes', 'Newest first. An edit changes the model. A stored table makes queries faster.', () => mine(CHANGES), changeTable))
 }
 
@@ -221,8 +238,8 @@ async function run(page, { target, runs }, id) {
   if (!r) return page.append(h('h1', {}, 'Runs'), none(`There is no run ${id} for ${target}.`))
   page.append(h('h1', {}, runName(r)), h('p', { cls: 'lead' }, word(r.status, STATUS), r.stop_reason && ` ${r.stop_reason}`),
     ...(r.status === 'running' ? [h('p', { cls: 'note' }, 'This run is still going. What it has saved so far is below, and may be part of a measurement.')] : []),
-    facts([['Started', when(r.started_at)], ['Took', r.run_minutes == null ? null : `${Math.round(r.run_minutes)} min`], ['Started from model', r.base_model_version], ['Ended on model', r.final_model_version],
-      ['Answered by', r.answerer], ['Judged by', r.judge], ['Search', r.search_mode], ['Server', r.server_version], ['Published version timed', r.served_version], ['Loop', r.loop_version],
+    facts([['Started', when(r.started_at)], ['Took', r.run_minutes == null ? null : `${Math.round(r.run_minutes)} min`], ['Started from model', version(r.base_model_version)], ['Ended on model', version(r.final_model_version)],
+      ['Answered by', r.answerer], ['Judged by', r.judge], ['Search', r.search_mode], ['Server', r.server_version], ['Published version timed', r.served_version], ['Loop', version(r.loop_version)],
       ['Price', r.loop !== 'latency' ? null : r.usd_per_tib != null ? `${usd(r.usd_per_tib)} per TiB read` : r.usd_per_compute_hour != null ? `${usd(r.usd_per_compute_hour)} an hour of running` : 'not known']]))
   if (r.loop === 'latency') {
     page.append(section('Queries', ['The average of the timed runs, slowest first. Failed ones are left out and counted. ', costNote(r)], () => ask(timingsOf(`run_id = ${lit(r.run_id)}`)), (rows) => [timingTable(rows, r), notTimed(r, rows)]))
@@ -294,12 +311,12 @@ async function question(page, { target, runs }, id, runId, model) {
     section('Golden', null, async () => g, () => (g ? [h('p', { cls: 'small muted' }, `Version ${g.version}, ${g.status}${g.approved_by ? ` by ${g.approved_by}, ${day(g.approved_at)}` : ''}`), goldenBody(g)] : none('This question has no golden.'))),
     section('Its result each time', 'Newest first. Open one to read its tries below.', history, (rows) => (rows.length ? table([
       { h: 'Model', get: (r) => (r.run_id === runId && r.model_version === model ? h('strong', {}, `${modelName(r)} (shown below)`) : link(modelName(r), 'question', q, r.run_id, r.model_version)) },
-      { h: 'Run', get: (r) => link(day(r.run_started_at), 'run', r.run_id) }, { h: 'Search', get: (r) => SEARCHED[r.search_result] },
+      { h: 'Run', get: (r) => link(when(r.run_started_at), 'run', r.run_id) }, { h: 'Search', get: (r) => SEARCHED[r.search_result] },
       { h: 'Answer', get: (r) => [word(r.result), r.tries_scored > 0 && ` ${r.tries_right} of ${r.tries_scored}`] },
       { h: 'Why it is not right', get: (r) => [whyNot(r), r.evidence && h('div', { cls: 'small muted' }, r.evidence)] }], rows) : none('It has not been asked yet.'))))
   if (!runId || !model) return
   const where = ofTry(runId, model, q)
-  page.append(section('Each try', `On model ${model}${at ? `, in the run of ${day(at.started_at)}` : ''}.`, () => Promise.all([
+  page.append(section('Each try', `On model ${version(model)}${at ? `, in the run of ${when(at.started_at)}` : ''}.`, () => Promise.all([
     ask(rowsOf('tries', where, 'try_n, status, answer_text, final_query, answer_seconds, usd, outcome, judge_reason, golden_doubted, doubt_reason, golden_version, golden_value', 'try_n')),
     ask(rowsOf('searches', where, 'try_n, search_n, sent_by, targets, returned, found, missing', 'sent_by, try_n, search_n'))]),
   ([tries, searches]) => {
@@ -349,7 +366,7 @@ function transcript(where) {
 async function change(page, { target, runs }, runId, n) {
   const list = (await ask(CHANGES)).filter((c) => c.target === target)
   const c = runId ? list.find((x) => x.run_id === runId && String(x.candidate_n) === n) : list[0]
-  if (list.length) page.append(picker('Change', list.map((x) => [href('change', x.run_id, x.candidate_n), `${day(x.run_started_at)}, change ${x.candidate_n}: ${brief(x.title)}`]), c && href('change', c.run_id, c.candidate_n)))
+  if (list.length) page.append(picker('Change', list.map((x) => [href('change', x.run_id, x.candidate_n), `${when(x.run_started_at)}, change ${x.candidate_n}: ${brief(x.title)}`]), c && href('change', c.run_id, c.candidate_n)))
   if (!c) return page.append(h('h1', {}, 'Changes'), none(list.length ? 'There is no such change.' : 'No change has been proposed yet.'))
   const where = `run_id = ${lit(c.run_id)}, candidate_n = ${Number(c.candidate_n)}`, stored = c.kind === 'table'
   const detail = () => ask(rowsOf('changes', where, 'candidate_n, diff, table_spec, base_model_version, reason, written_reason, decided_by, decided_at, decided_in_run', 'candidate_n'))
@@ -361,10 +378,10 @@ async function change(page, { target, runs }, runId, n) {
   section('Why', null, detail, ([d]) => [
     h('p', {}, d.reason || (c.result !== 'undecided' ? 'No reason was recorded.' : stored ? 'It is measured once a person publishes it.' : 'It has not been decided yet.')),
     d.written_reason && h('p', {}, `In their own words: ${d.written_reason}`),
-    c.result === 'dropped' && h('p', { cls: 'muted' }, 'The model was put back as it was. Nothing of this change is in it.'),
+    c.result === 'dropped' && h('p', { cls: 'muted' }, 'The model was put back as it was before this change.'),
     later && h('p', {}, 'A later run started from the model with this change: ', link(runName(later), 'run', later.run_id), '.'),
-    facts([['Proposed in', link(day(c.run_started_at), 'run', c.run_id)], ['Decided', d.decided_at && link(when(d.decided_at), 'run', d.decided_in_run || c.run_id)], ['Decided by', WHO[d.decided_by] ?? d.decided_by],
-      ['Changes model', d.base_model_version], ['Makes model', c.model_version]])]))
+    facts([['Proposed in', link(when(c.run_started_at), 'run', c.run_id)], ['Decided', d.decided_at && link(when(d.decided_at), 'run', d.decided_in_run || c.run_id)], ['Decided by', WHO[d.decided_by] ?? d.decided_by],
+      ['Changes model', version(d.base_model_version)], ['Makes model', version(c.model_version)]])]))
   if (stored) {
     page.append(section('What it stores and costs', `Predicted. Costs are estimates.${buildNote(from)}`, detail, ([d]) => facts([['Stores', c.table_source], ...holds(d.table_spec), ['Size', bytes(c.stored_bytes)], ['One build reads', bytes(c.build_bytes)],
       ['One build costs', usd(c.est_build_usd)], ['Built again', c.refreshes_per_day != null && `${plural(c.refreshes_per_day, 'time')} a day`], ['Saves a day, after builds', usd(c.est_usd_per_day_saved)]])),
