@@ -28,6 +28,7 @@ export const SECURITY_PATHS = [
   "/packages/server/src/service/query/query_execution.ts", // only place a caller query becomes SQL
   "/packages/server/src/service/query/model_query_request.ts", // the flags that skip #(authorize), filters and the surface
   "/packages/server/src/service/core/query_text.ts", // names the sources a caller's text reads, for the gates
+  "/packages/server/src/service/core/malloy_lexer_core.ts", // the lexer that reading is built on
   "/packages/server/src/service/core/package_manifest.ts", // whether a package limits what a query may reach
   "/packages/server/src/service/model/published_surface.ts", // which names a caller may reach
   "/packages/server/src/service/model/model_policy.ts", // the query boundary a model enforces
@@ -35,6 +36,8 @@ export const SECURITY_PATHS = [
   "/packages/server/src/service/model/rule_in_text.ts", // catches an access rule lost inside another note
   "/packages/server/src/service/query/model_serving.ts", // pinned SQL site for served queries
   "/packages/server/src/service/compile/compile_source.ts", // SQL site; applies the published surface
+  "/packages/server/src/service/compile/compile_document.ts", // authorizes a document cell by cell and tile by tile
+  "/packages/server/src/service/compile/compile_restriction.ts", // what a caller's compile text may contain
   "/packages/server/src/service/compile/request_overlay.ts", // merges caller text into the model
   "/packages/server/src/service/package/model.ts", // builds the QueryGovernor
   "/packages/server/src/service/package/join_bypass.ts", // join gate bypass
@@ -56,6 +59,8 @@ export const SECURITY_PATHS = [
   // Givens from requests
   "/packages/server/src/routes/role_guard.ts", // role guard
   "/packages/server/src/routes/host_origin_guard.ts", // host and origin check
+  "/packages/server/src/routes/route_params.ts", // refuses includeHiddenFilesAndSources where the setting is off
+  "/packages/server/src/controller/query.controller.ts", // passes the bypass flags to the query
   "/packages/server/src/routes/authorize_bypass_header.ts", // audited authorize bypass header
   "/packages/server/src/routes/api.ts", // givensParam and body givens
   "/packages/server/src/mcp/tools/execute_query_tool.ts", // MCP givens input
