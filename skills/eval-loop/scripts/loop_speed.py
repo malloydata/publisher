@@ -433,7 +433,7 @@ def pin(s: State, kind: str) -> str:
         s.host.load("run", [{**run, "status": "failed", "stop_reason": str(e), "ended_at": now()}])
         raise
     s.host.load("run", [{**run, "query_ids": json.dumps(ids)},     # an earlier run that waited goes on in this one
-                        *({**r, "status": "ended", "stop_reason": f"{r['stop_reason']}. Run {run['run_id']} goes on from here"}
+                        *({**r, "status": "ended", "stop_reason": f"{str(r['stop_reason']).rstrip('.')}. Run {run['run_id']} goes on from here"}
                           for r in s.runs if r["status"] == "waiting_for_person")])
     return (f"Run {run['run_id']} started: {len(ids)} queries on {s.place.said}" + (f" ({more} run less often left out)" if more else "")
             + (f", to measure the table picked in run {s.picked['run_id']}. Each is timed on the version before it too." if s.picked else "."))
@@ -805,12 +805,13 @@ def no_place_said(tables: list[str], dataset: str | None, reason: str) -> str:
     """The tables that would help and have no place to be stored, or "". None of them is offered."""
     if not tables:
         return ""
-    place = f"the dataset {dataset} cannot be used" if dataset else "no place to store it is set"
-    server = f". The server says: {loop.clip(reason, 400).rstrip('.')}" if dataset else ". On this warehouse a table needs a dataset"
+    place = f"the dataset {dataset} cannot be used" if dataset else "no place to store it is set, and on this warehouse a table needs a dataset"
+    server = f" The server says: {loop.clip(reason, 400).rstrip('.')}." if dataset else ""
     more = f"; and {len(tables) - OPTIONS} more" if len(tables) > OPTIONS else ""
-    return (f"{len(tables)} {'tables' if len(tables) > 1 else 'table'} would help, and none can be picked. Not checked by the server: {place}: "
-            f"{'; '.join(tables[:OPTIONS])}{more}{server}. A person has to name one that the connection may write to, as `dataset` under [speed] in "
-            f"loop.toml, or where the host keeps its settings. Then start a new run")
+    # What a person has to do comes before the long parts: a page may show only the first 400 characters.
+    return (f"{len(tables)} {'tables' if len(tables) > 1 else 'table'} would help, and none can be picked. Not checked by the server: {place}. "
+            f"A person has to name one that the connection may write to, as `dataset` under [speed] in loop.toml, or where the host keeps its "
+            f"settings. Then start a new run.{server} The tables: {'; '.join(tables[:OPTIONS])}{more}")
 
 
 def model_said(kind: str, name: str, ids: set[str], what: set[str]) -> str:
@@ -1107,7 +1108,7 @@ def take_draft(s: State, what: str) -> str:
         save_run(s, "waiting_for_person", f"the draft of table {c['candidate_n']} was not taken: {e}")
         raise Stop(f"{e}\n{ANOTHER}") from e
     s.host.load("candidate", [{**c, "diff": diff}])
-    save_run(s, "waiting_for_person", f"a person publishes the draft of table {c['candidate_n']}: {what}" + (f" ({unchecked})" if unchecked else ""))
+    save_run(s, "waiting_for_person", f"a person publishes the draft of table {c['candidate_n']}: {what.rstrip('.')}" + (f" ({unchecked})" if unchecked else ""))
     return ask_publish(State(s.host)) + (f"\nTell them: {unchecked}." if unchecked else "")
 
 

@@ -463,11 +463,20 @@ class Steps(unittest.TestCase):
                 shown = self.next(2)
             said = self.run_row()["stop_reason"]
             self.assertIn("The server says: its name= places its table in dataset" if dataset else
-                          "Not checked by the server: no place to store it is set: a rollup of s by g, holding n: ", said)
+                          "Not checked by the server: no place to store it is set, and on this warehouse a table needs a dataset. ", said)
+            self.assertIn(" The tables: a rollup of s by g, holding n: ", said)
             self.assertIn("(900 ms now, 60 ms predicted)", said)
             self.assertIn("A person has to name one that the connection may write to", said)
             self.assertNotIn("nothing to do", shown)
             self.assertEqual((self.run_row()["status"], self.host.rows("candidate")), ("ended", []))
+
+    def test_what_a_person_has_to_do_is_in_the_part_of_the_reason_a_page_shows(self):
+        tables = [f"a rollup of s by g{n}, holding n: " + "q0123456789 (900 ms now, 60 ms predicted), " * 5 for n in range(3)]
+        for dataset in (None, "my-project.analytics"):
+            said = loop_speed.no_place_said(tables, dataset, "the server's long reason " * 40)
+            self.assertTrue(said.startswith("3 tables would help, and none can be picked. Not checked by the server: "))
+            self.assertLess(said.index("Then start a new run.") + len("Then start a new run."), 400)
+            self.assertLess(said.index("Then start a new run."), said.index("a rollup of s by g0"))
 
     def test_a_named_dataset_is_on_the_line_the_agent_writes(self):
         self.host.settings["speed"]["dataset"] = "my-project.scratch"
@@ -615,6 +624,13 @@ source: s is base extend {
                     self.assertEqual(self.run_row()["status"], "running")
                 self.assertIn(why, self.next())
             self.assertEqual((self.run_row()["status"], len(self.host.rows("query_time"))), ("ended", 6))
+
+    def test_a_reason_that_ends_in_a_full_stop_gets_no_second_one(self):
+        self.picked()
+        self.host.load("run", [{**self.run_row(), "stop_reason": "added above its source: line."}])
+        self.model = "m2"
+        self.next()
+        self.assertIn("source: line. Run ", loop_speed.State(self.host).runs[0]["stop_reason"])
 
     def test_measuring_says_that_an_older_run_waits(self):
         self.offer()
