@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 > **Status: proposed, for 0.35.0 and 0.36.0. Not built.** Sections 7 (but for G1), 8 and 9 are 0.36.0's. G1 (section 7) and C3 (section 10) ship from `main` when ready, in 0.35.0 at the latest. [The 0.35.0 brief](../plans/0.35.0-brief.md) lists the rows. Nothing here
 > is decided until that brief is approved, and the 0.36.0 parts (those sections, and their lines in sections 12 to 14) are
 > decided by 0.36.0's own brief. Every new name is in [section 14](#14-names-to-approve) for the maintainer to
-> approve, and every decision still to make is in [section 16](#16-decisions-still-to-make).
+> approve.
 
 Publisher is a microservice behind the gateway that authenticates its users
 ([the operating model](../security-posture.md#operating-model-a-microservice-behind-your-gateway)). This design does not
@@ -77,10 +77,9 @@ class OwnStatement {
   readonly sql: string;
 }
 
-/** SQL Malloy compiled from a query the governor passed, with the statements Malloy puts before it. */
+/** SQL Malloy compiled from a query the governor passed: one statement. */
 class CompiledStatement {
   readonly sql: string;
-  readonly before: readonly string[];
   readonly reached: AuthorSqlReached;
 }
 
@@ -118,13 +117,18 @@ interface Database {
 ### How Malloy's SQL goes through the door
 
 Malloy's runtime hands a plain string to its connection, so a wrapper under Malloy cannot tell a compiled query from any
-other text. **Decision to make first, by a spike:** Publisher asks Malloy for the SQL and runs it itself.
+other text. So Publisher asks Malloy for the SQL and runs it itself. A spike showed this needs no change in Malloy
+([pull request 3422](https://github.com/malloydata/publisher/pull/3422), not for merge).
 
-- The executor compiles the query the governor passed with Malloy (`getSQL`), builds a `CompiledStatement` from the
-  result, and runs it through `Database`. In 0.35.0 its input is what the governor returns today; G2, in 0.36.0, narrows
-  it to a `GovernedQuery` ([section 7](#7-one-governed-query)). On DuckDB the statements Malloy puts before a query (its macros) are split off where the
-  statement is made, and each must equal, character for character, a macro text of Malloy's DuckDB dialect, which a spec
-  pins. The spike also shows that a result and a stream can be built from rows Publisher fetched.
+- The executor compiles the query the governor passed with Malloy, builds a `CompiledStatement` from the prepared
+  result, runs it through `Database`, and has Malloy wrap the rows in its `Result` (`Malloy.run` with the prepared
+  result). The executor is given the connection lookup. In 0.35.0 its input is what the governor returns today; G2, in
+  0.36.0, narrows it to a `GovernedQuery` ([section 7](#7-one-governed-query)).
+- **A compiled statement is one statement.** The pinned Malloy (0.0.442) never calls the code that puts a statement
+  before a query, in any dialect, so there is nothing to split off, and rule 1 of [admission](#on-duckdb) refuses a compiled text that holds more than one.
+- **One site runs a caller's compiled query:** `service/query/query_execution.ts`, which `sql_generation_sites.spec.ts`
+  pins. The server does not use Malloy's streaming run, its cost estimate on a compiled query or its index search.
+  Builds and extract builds already take the SQL text and run it themselves.
 - The Malloy runtime is given a connection that can **read schemas only** (`schemaOf`, `schemaOfTable`); its run
   methods throw. Every place that builds a runtime today gets it from one factory.
 - **On DuckDB a `CompiledStatement` is parsed too,** as every statement on a locked instance is today. The parse holds
@@ -132,8 +136,6 @@ other text. **Decision to make first, by a spike:** Publisher asks Malloy for th
   the query's model declares. Whether this parse needs a memory, or
   can be dropped, is decided on measured figures ([section 6](#6-answers-and-state)), never assumed. In 0.35.0 `reached` is
   filled from the load's record of the model's admitted author SQL; from 0.36.0 it comes from the `GovernedQuery`.
-- **If the spike fails** (a path that needs Malloy to run the SQL itself), the change is asked of Malloy, and the switch
-  and the removal wait in "Not ready yet". The classes, admission and the builder do not depend on it.
 
 **What goes:** the four route copies, `installDuckDBStatementLockdown`, the dialect patch in
 `service/core/native_type_names.ts` (its check moves into the compile that makes a `CompiledStatement`),
@@ -151,7 +153,10 @@ written).
 
 ### On DuckDB
 
-The text is parsed by DuckDB (`json_serialize_sql`). The statement is admitted when all of these hold:
+The text is parsed by DuckDB (`json_serialize_sql`), on an instance kept only for parsing, so a text reaches an instance
+that holds data only once it is admitted. There is one parsing instance per set of loaded extensions, and a spec compares
+its extension list with the target's. The catalog lookups of rules 4 and 5 run on the connection the text will run on,
+as `OwnStatement`s. The statement is admitted when all of these hold:
 
 1. **It is one statement, and that statement is a plain `SELECT`** (set operations and CTEs that only read included).
    The count is DuckDB's. A text DuckDB cannot serialize is refused.
@@ -166,13 +171,15 @@ The text is parsed by DuckDB (`json_serialize_sql`). The statement is admitted w
    system view is readable only when listed. A reference with no match, such
    as a file path written as a table, is a reader call under rule 3.
 5. **Every function name is looked up the same way,** and is admitted only when every match is the engine's built-in or
-   a macro of Malloy's own.
+   a macro of Malloy's own. A macro the connection's `setupSQL` created is the operator's: it is admitted only when its
+   name is in that connection's `allowedFunctions`.
 6. **The statement carries what it resolved.** An `AdmittedStatement` holds the catalog objects and functions its names
    matched, and `run` compares that list with the connection's scope and allowed list.
 
 **Paths are the engine's to judge.** Publisher does not compare a path in the text with the allowed directories: DuckDB's
 own allowed directories and paths are the authority, and a reader is allowed only on a connection where the engine
-confines paths. Each function in `readers` is listed by name, and the function catalog spec records for each one why it is
+confines paths. `allowedFunctions` cannot change that: a connection whose engine does not confine paths and whose
+`allowedFunctions` names a reader is refused as misconfigured. Each function in `readers` is listed by name, and the function catalog spec records for each one why it is
 there. Admission may say early that a literal path is outside the allowed ones, as a better message and
 never as the rule.
 
@@ -252,6 +259,8 @@ type Verdict<T> = { admit: T } | { refuse: Refusal } | { unknown: Cause };
 - **Every admission check returns a `Verdict`.**
 - **Locked is asked, not remembered.** After setup and before the first admitted statement, the wrapper reads the
   engine's own settings and compares them with what the connection type declares. A difference closes the session.
+  The settings compared are exactly the options the connection type opens with, read from the same option sets in
+  `service/duckdb/duckdb_lockdown.ts` that set them, so a setting is checked whenever it is set.
 - **There is no memory of admitted texts at first.** Every statement is judged each time. If the timing of admission
   shows a need, a memory is added per instance: keyed by the text, the engine's version and the connection's allowed
   list, dropped with the instance, and holding the parse and what the names resolved to, never the answer of `run`.
@@ -394,13 +403,3 @@ plan's API review.
   Publisher cannot parse is limited by the connection's credential.
 - It does not move DuckDB out of the server's process. That is S10 in the brief's "Not ready yet", and it is decided on
   measurements.
-
-## 16. Decisions still to make
-
-| Decision                                                                                                                | Leaning                                                                                                                                     | Blocks |
-| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
-| Can every query run with Malloy compiling and Publisher running the SQL ([section 3](#3-the-door-one-connection-type))? | Yes, to be shown by a spike before the plan: the model query, a stream, a build, an extract's build and the retrieval reads.                | S6, S7 |
-| Where does admission parse: one parser instance, or the target session?                                                 | One instance per set of loaded extensions for the parse; the catalog lookups of rules 4 and 5 on the target connection, as `OwnStatement`s. | S4     |
-| How does rule 5 treat a macro that operator `setupSQL` made?                                                            | It is the operator's: allowed when its name is in the connection's `allowedFunctions`.                                                      | S4     |
-| Does `allowedFunctions` accept a file reader on a connection whose engine does not confine paths?                       | No.                                                                                                                                         | S4     |
-| Which settings does the "locked" read compare?                                                                          | Exactly the options the connection type opens with; the list lives with the option sets in `service/duckdb/duckdb_lockdown.ts`.             | S3     |
