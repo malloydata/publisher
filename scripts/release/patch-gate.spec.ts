@@ -401,7 +401,7 @@ describe("patch gate", () => {
       expect(compare(before, file("The table was dropped."), allow).pass).toBe(
         false,
       );
-      // A second new text beside the listed one.
+      // A second new text beside the listed one is a notice, as any new text is.
       const alone = file("The table is gone.");
       expect(compare(alone, file("The table was dropped."), allow).pass).toBe(
         true,
@@ -411,10 +411,10 @@ describe("patch gate", () => {
         file("The table was dropped.", "Try later, please."),
         allow,
       );
-      expect(more.pass).toBe(false);
-      expect(surface(more, "messages").changed[0].after).toEqual([
-        "Try later, please.",
-      ]);
+      expect(more.pass).toBe(true);
+      expect(ids(surface(more, "messages").notices)).toContain(
+        "new text: service/admin/catalog.ts › f: Try later, please.",
+      );
     });
   });
 

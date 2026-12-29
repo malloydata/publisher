@@ -915,15 +915,14 @@ export function compareSurface(name, before, after, rewords = []) {
       const to = diff?.come.indexOf(reword.to) ?? -1;
       if (from < 0 || to < 0) continue;
       reword.used = true;
-      diff.reworded = true;
       notices.unshift({
         id: `reworded: ${diff.key}  [${reword.origin}]`,
         before: diff.gone.splice(from, 1),
         after: diff.come.splice(to, 1),
       });
     }
-    for (const { key, gone, come, reworded } of diffs) {
-      if (gone.length === 0 && !(reworded && come.length > 0)) {
+    for (const { key, gone, come } of diffs) {
+      if (gone.length === 0) {
         // A new text breaks no matcher of the old ones, so it is a notice;
         // a new log line is not, since a rollout check counts log lines.
         for (const text of come) {
