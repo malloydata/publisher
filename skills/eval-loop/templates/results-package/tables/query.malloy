@@ -1,6 +1,6 @@
 ##! experimental.access_modifiers
 
-#(doc) One logged query the latency loop times.
+#(doc) One query the latency loop times.
 source: `query` is duckdb.table('data/query.parquet') include {
   public:
     #(doc) The query's id. The same query keeps its id from run to run.
@@ -15,7 +15,7 @@ source: `query` is duckdb.table('data/query.parquet') include {
     #(doc) The source the query reads.
     source_name
 
-    #(doc) How many times a day the query runs, from the request logs.
+    #(doc) How many times a day the query runs, as the list of queries to time gave it. The rows do not say whether that list came from request logs or is a set of examples.
     runs_per_day
 
   internal:

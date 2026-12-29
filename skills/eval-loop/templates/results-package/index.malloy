@@ -94,7 +94,7 @@ source: goldens_waiting is goldens -> { group_by: target; aggregate: waiting is 
 #|(doc)
 Runs of the optimization loops. One row per run. Use it for what ran, on which package, when,
 how it ended, and which runs are waiting for a person. A quality run measures or improves how
-many questions an agent answers right. A latency run measures or improves how fast logged
+many questions an agent answers right. A latency run measures or improves how fast
 queries are.
 |#
 source: runs is `run` extend {
@@ -128,6 +128,9 @@ source: table_saving is query_change extend { join_one: k is `query` with query_
     ms_saved_per_day is sum((base_ms - predicted_ms) * k.runs_per_day)
     predicted_count is count() { where: predicted_ms is not null }
     measured_count is count() { where: candidate_ms is not null }
+    faster_count is count() { where: is_predicted_faster }
+    // A query that was given no number of runs counts as one a day, as the loop counts it when it names the best table.
+    faster_ms_saved_per_day is sum((base_ms - predicted_ms) * (k.runs_per_day ?? 1)) { where: is_predicted_faster }
 }
 
 // Building block, not published: how many queries a stored table answered, on each model of each run.
@@ -173,20 +176,29 @@ source: changes is candidate extend {
     #(doc) For a stored table: an estimate of the query cost it was predicted to save a day, in US dollars, after paying for its rebuilds. Below zero means the rebuilds cost more than it saves. Not known (empty) without a price for data read.
     est_usd_per_day_saved is (saving.bytes_saved_per_day - refreshes_per_day * build_bytes) * proposed_in.usd_per_tib / 1099511627776
 
-    #(doc) For a stored table: how many of the logged queries it is predicted to answer. The other queries stay as they are.
+    #(doc) For a stored table: how many of the timed queries it is predicted to answer. The other queries stay as they are.
     predicted_query_count is saving.predicted_count
 
     #(doc) For a stored table: the query time it is predicted to save a day, in milliseconds, over every run of the queries it would answer. A prediction, not a measurement: for measured times use query_changes.
     predicted_ms_saved_per_day is saving.ms_saved_per_day
 
-    #(doc) For a stored table: how many logged queries have been timed with it built. 0 means it was only proposed or picked, so nothing is known yet about what it made faster.
+    #(doc) For a stored table: how many queries it is predicted to make clearly faster (by more than a fifth, and by more than 30 milliseconds). Use it to compare proposed tables.
+    predicted_faster_count is saving.faster_count
+
+    #(doc) For a stored table: the query time it is predicted to save a day on the queries it would make clearly faster, in milliseconds. The best proposed table of a run is the one that saves the most.
+    predicted_faster_ms_saved_per_day is saving.faster_ms_saved_per_day
+
+    #(doc) For a stored table: how many queries have been timed with it built. 0 means it was only proposed or picked, so nothing is known yet about what it made faster.
     measured_query_count is saving.measured_count
 
-    #(doc) For a stored table that was measured: how many logged queries it really answered. Compare with predicted_query_count. Empty until it is measured.
+    #(doc) For a stored table that was measured: how many queries it really answered. Compare with predicted_query_count. Empty until it is measured.
     answered_query_count is pick answered.answered_count ?? 0 when kind = 'table' and saving.measured_count > 0 else null
 
-    #(doc) What was decided: kept, dropped, waits (for a person), or undecided when nothing has been decided yet.
-    result is d.result ?? 'undecided'
+    #(doc) What was decided: kept, dropped or waits (for a person). When nothing has been decided: proposed for a stored table, which nobody has picked, built or measured, and undecided for an edit.
+    result is
+      pick d.result when d.result is not null
+      pick 'proposed' when kind = 'table'
+      else 'undecided'
 
     #(doc) The keep rule's reason for the decision.
     reason is d.reason
@@ -222,7 +234,10 @@ source: changes is candidate extend {
     #(doc) Number of changes dropped.
     dropped_count is count() { where: result = 'dropped' }
 
-    #(doc) Number of changes not decided yet, or waiting for a person.
+    #(doc) Number of stored tables that are only proposed: nobody has picked, built or measured them.
+    proposed_count is count() { where: result = 'proposed' }
+
+    #(doc) Number of changes not decided yet, or waiting for a person. Tables that are only proposed are not counted.
     open_count is count() { where: result = 'undecided' or result = 'waits' }
 
   #(doc) Each change, newest run first: what it is, what was decided, why, and how many questions or queries it gained and lost.
@@ -733,13 +748,13 @@ source: question_changes is question_change extend {
 // ----------------------------------------------------------------------------------------- Latency
 
 #|(doc)
-The logged queries the latency loop times. One row per query. Use it for what a query is, the
+The queries the latency loop times. One row per query. Use it for what a query is, the
 source it reads and how often it runs. Its timings are in query_timings.
 |#
 source: queries is `query` extend {}
 
 #|(doc)
-Every timed run of a logged query. One row per query per repeat per model version per run (each
+Every timed run of a query. One row per query per repeat per model version per run (each
 query is timed three times). Use it for how fast queries are, which are slowest, how much the
 database reads, and whether a stored table answered a query.
 |#
@@ -754,7 +769,7 @@ source: query_timings is query_time extend {
     #(doc) The source the query reads.
     source_name is k.source_name
 
-    #(doc) How many times a day the query runs, from the request logs.
+    #(doc) How many times a day the query runs, as the list of queries to time gave it. The rows do not say whether that list came from request logs or is a set of examples.
     runs_per_day is k.runs_per_day
 
     #(doc) The package the query runs against.
@@ -814,7 +829,7 @@ source: query_changes is query_change extend {
     #(doc) The source the query reads.
     source_name is k.source_name
 
-    #(doc) How many times a day the query runs, from the request logs.
+    #(doc) How many times a day the query runs, as the list of queries to time gave it. The rows do not say whether that list came from request logs or is a set of examples.
     runs_per_day is k.runs_per_day
 
     #(doc) An estimate of what one run of the query cost before, in US dollars: bytes read times the warehouse's price. Empty when there is no price.
@@ -844,7 +859,7 @@ source: query_changes is query_change extend {
     #(doc) The source the stored table stores.
     table_source is c.table_source
 
-    #(doc) Whether the change was kept, dropped, waits or is undecided.
+    #(doc) Whether the change was kept, dropped, waits for a person or is only proposed.
     change_result is c.result
 
   measure:

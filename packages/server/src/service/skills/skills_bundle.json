@@ -1014,16 +1014,16 @@
                "size": 11413
             },
             "templates/results-package/index.malloy": {
-               "digest": "sha256:6475396f3ffbfc168939a7a3b5549a30b2acfa8628a16618a84c78e5ce24d4bd",
-               "size": 42958
+               "digest": "sha256:d7d4c707225bcd9bfc9bd3abbd1fedc1e53b73f79e45259d1cc533b98ba32b8c",
+               "size": 44331
             },
             "templates/results-package/public/app.css": {
                "digest": "sha256:46416fdda3691c15270606b374f2e92edd10a0f95c15e888a5d0135415efdbd3",
                "size": 8264
             },
             "templates/results-package/public/app.js": {
-               "digest": "sha256:8372c0883d6cce90dcbdd0fca41be74e73e1efb235d29453bfecd5103739dfb5",
-               "size": 54435
+               "digest": "sha256:3536394631cea1dd094c780b9594987826e2f15665108c814c6866a8e26513ba",
+               "size": 55609
             },
             "templates/results-package/public/index.html": {
                "digest": "sha256:b958438f628c3a1d021df09e79c0fa78ac0980a54c2a8c1f9fbafb78f14da3b2",
@@ -1058,12 +1058,12 @@
                "size": 1555
             },
             "templates/results-package/tables/query.malloy": {
-               "digest": "sha256:5f7f661b1e17929960a0aaef416c82bf6f6ec1cfdb171c131397d8143fac070b",
-               "size": 830
+               "digest": "sha256:514c8764b82b0893d035d8c6d617049d25df7b09e706b7de1079afcb01c6eb46",
+               "size": 926
             },
             "templates/results-package/tables/query_change.malloy": {
-               "digest": "sha256:9f8d1ca853c791176c45347a5238ddea084d1f222a0379b932f15e3e5f906c08",
-               "size": 2689
+               "digest": "sha256:c8b1c18e4c691e57f31566c0f5e7157b16b8941c72519a2e61dde625123ce884",
+               "size": 2983
             },
             "templates/results-package/tables/query_time.malloy": {
                "digest": "sha256:d485fc4507f09a8ee1bbef0268adbb53c0e194ddb409c643da85bb203e553f63",
@@ -1078,8 +1078,8 @@
                "size": 1428
             },
             "templates/results-package/tables/run.malloy": {
-               "digest": "sha256:7fa7c93d1cb23c6acd73fa963516141851409ece4da24a830c92130559e3195a",
-               "size": 2626
+               "digest": "sha256:6ca00a81dda61f907272371b543bd85f5f2b877513ff9198dc4bfa8010a76dbf",
+               "size": 2619
             },
             "templates/results-package/tables/search_result.malloy": {
                "digest": "sha256:31da60ef9972f70aca5cbdb9bb2e21fa8616823acd2489d5d4b084f63c3e2701",

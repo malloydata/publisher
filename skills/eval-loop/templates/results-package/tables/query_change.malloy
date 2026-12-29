@@ -38,6 +38,9 @@ source: query_change is duckdb.table('data/query_change.parquet') include {
 }
 extend {
   dimension:
+    #(doc) Whether the change is predicted to make this query clearly faster: by more than a fifth of its time, and by more than 30 milliseconds. A prediction: for what was measured, read move.
+    is_predicted_faster is (base_ms - predicted_ms > 30 and predicted_ms < 0.8 * base_ms) ?? false
+
     #(doc) The time the change saved on this query, in milliseconds: before minus measured.
     saved_ms is base_ms - candidate_ms
 

@@ -22,7 +22,7 @@ const SCORES = 'run: question_results -> score_by_run'
 const SEARCHES = 'run: searches -> search_positions_by_run'
 const CHANGES = `run: changes -> {
   select: run_id, candidate_n, target, run_started_at, kind, stage, title, result, gained, lost, holdout_lost, base_model_version, model_version, table_source,
-    stored_bytes, build_bytes, est_build_usd, refreshes_per_day, est_usd_per_day_saved, predicted_query_count, measured_query_count, answered_query_count, predicted_ms_saved_per_day, decided_in_run, decided_by, decided_at,
+    stored_bytes, build_bytes, est_build_usd, refreshes_per_day, est_usd_per_day_saved, predicted_query_count, predicted_faster_count, predicted_faster_ms_saved_per_day, measured_query_count, answered_query_count, predicted_ms_saved_per_day, decided_in_run, decided_by, decided_at,
     reason, written_reason, table_spec, diff
   order_by: run_started_at desc, run_id, candidate_n desc }`
 const rowsOf = (source, where, fields, order) => `run: ${source} -> { where: ${where}; select: ${fields}; order_by: ${order} }`
@@ -47,7 +47,7 @@ const TRY = { cut_off: 'cut off before it answered', error: 'failed', not_counte
 const WHO = { script: 'the keep rule', agent: 'the agent', person: 'a person' }
 const ORIGIN = { log: 'the logs', person: 'a person', import: 'an import' }
 const GOOD = ['kept', 'right', 'gained', 'faster', 'approved'], BAD = ['wrong', 'lost', 'slower', 'failed']
-const PLAIN = ['dropped', 'same', 'not_compared', 'ended', 'retired']
+const PLAIN = ['dropped', 'proposed', 'same', 'not_compared', 'ended', 'retired']
 /** A stored word as a coloured tag, in plain words. */
 const word = (v, words = {}) => v != null && tag(words[v] ?? v, GOOD.includes(v) ? 'good' : BAD.includes(v) ? 'bad' : PLAIN.includes(v) ? '' : 'watch')
 
@@ -145,7 +145,7 @@ function runTable(runs, scores, changes) {
     if (!was) return `${now[key]} of ${now[of]}`
     return !now || r.base_model_version === r.final_model_version ? `${was[key]} of ${was[of]}${r.status === 'running' ? ' so far' : ''}` : `${was[key]} to ${now[key]}, of ${now[of]}`
   }
-  const counted = (r, from) => ['kept', 'dropped', 'waits', 'undecided'].map((x) => [changes.filter((c) => c[from] === r.run_id && c.result === x).length, { waits: 'waiting', undecided: 'not decided' }[x] ?? x]).filter(([n]) => n).map((x) => x.join(' ')).join(', ')
+  const counted = (r, from) => ['kept', 'dropped', 'waits', 'undecided', 'proposed'].map((x) => [changes.filter((c) => c[from] === r.run_id && c.result === x).length, { waits: 'waiting', undecided: 'not decided' }[x] ?? x]).filter(([n]) => n).map((x) => x.join(' ')).join(', ')
   const measured = (r) => { const list = changes.filter((c) => c.decided_in_run === r.run_id && c.run_id !== r.run_id); return list.length > 0 && `measured change ${list.map((c) => c.candidate_n).join(', ')}: ${counted(r, 'decided_in_run')}` }
   return table([
     { h: 'Run', get: (r) => [link(runName(r), 'run', r.run_id), r.loop === 'quality' && h('div', { cls: 'small muted' }, [r.search_mode && `${r.search_mode} search`, r.answerer && `answered by ${r.answerer}`].filter(Boolean).join(', '))] },
@@ -200,7 +200,7 @@ async function overview(page, { target, runs }) {
       const going = (c) => runs.some((r) => r.run_id === c.run_id && r.status === 'running')
       for (const c of held) list.push([changeLink(c), ', in ', link(when(c.run_started_at), 'run', c.run_id), ': waits for your decision. ', reasonOf((c.kind === 'table' && runs.find((r) => r.run_id === c.run_id && r.status === 'waiting_for_person')?.stop_reason) || c.reason)])
       for (const c of changes) {
-        if (c.result === 'undecided' && !going(c)) list.push([changeLink(c), c.kind === 'table' ? ': publish it to have it measured, or leave it' : ': not decided'])
+        if (c.result === 'undecided' && !going(c)) list.push([changeLink(c), ': not decided'])
       }
       return list.length ? h('ul', { cls: 'plain' }, list.map((x) => h('li', {}, x))) : none('Nothing.')
     }),
@@ -419,7 +419,7 @@ async function change(page, { target, runs }, runId, n) {
     !stored && (c.stage === 'search' ? 'It was tested on search alone: did every needed field come back. No agent answered.' : 'It was tested on answers: did the agent get them right.')),
   // A table's reason names queries by id. The rows that hold their text are asked for below in any case.
   section('Why', null, () => (stored ? ask(queryChangesOf(c)).catch(() => []) : []), (rows) => [
-    h('div', {}, c.reason ? reasonOf(c.reason, rows) : (c.result !== 'undecided' ? 'No reason was recorded.' : stored ? 'It is measured once a person publishes it.' : 'It has not been decided yet.')),
+    h('div', {}, c.reason ? reasonOf(c.reason, rows) : c.result === 'proposed' ? 'It is only proposed: nobody has picked it, and nothing was built. To act on it, start a run that improves latency. That run asks a person to pick a table.' : c.result === 'undecided' ? 'It has not been decided yet.' : 'No reason was recorded.'),
     c.written_reason && h('p', {}, `In their own words: ${c.written_reason}`),
     c.result === 'dropped' && !stored && h('p', { cls: 'muted' }, 'The model was put back as it was before this change.'),
     next && h('p', {}, 'A later run started from the model with this change: ', link(runName(next), 'run', next.run_id), '.'),
@@ -428,7 +428,7 @@ async function change(page, { target, runs }, runId, n) {
   if (stored) {
     page.append(section('What it stores and costs', `Predicted. Costs are estimates.${buildNote(from)}`, async () => c, () => facts([['Stores', c.table_source], ...holds(c.table_spec), ['Size', bytes(c.stored_bytes)], ['One build reads', bytes(c.build_bytes)],
       ['One build costs', usd(c.est_build_usd)], ['Predicted to save', c.predicted_ms_saved_per_day != null && `${saved(c.predicted_ms_saved_per_day)} of query time a day`], ['Built again', c.refreshes_per_day != null && `${plural(c.refreshes_per_day, 'time')} a day`], ['Saves a day, after builds', usd(c.est_usd_per_day_saved)]])),
-    section('What it did to each query', null, () => ask(queryChangesOf(c)), (rows) => [compared(rows), h('p', { cls: 'small muted' }, costNote(from))]))
+    section(c.measured_query_count > 0 ? 'What it did to each query' : 'What it is predicted to do to each query', null, () => ask(queryChangesOf(c)), (rows) => [compared(rows), h('p', { cls: 'small muted' }, costNote(from))]))
   } else {
     page.append(section('What it gained and lost', `The tries ${c.stage === 'search' ? 'where search returned every needed field' : 'answered right'}, before the change and with it.`,
       () => ask(rowsOf('question_changes', where, 'question_id, question_text, split, base_right, base_tries, candidate_right, candidate_tries, move, aimed, doubted', 'question_id')), (rows) => {
@@ -444,7 +444,7 @@ async function change(page, { target, runs }, runId, n) {
     positions(() => ask(SEARCHES).then((rows) => [c.base_model_version, c.model_version].map((m) => { const of = rows.filter((r) => r.run_id === c.run_id && r.model_version === m)
       return (c.stage === 'search' && of.find((r) => r.sent_by === 'loop')) || of.find((r) => r.sent_by === 'agent') || of[0] }).filter(Boolean)), (r) => (r.model_version === c.model_version ? 'With it' : 'Before')))
   }
-  page.append(section('What changed', null, async () => c, () => (c.diff ? long(c.diff, diff, 6000) : none('No text of the change was saved.'))))
+  if (c.result !== 'proposed') page.append(section('What changed', null, async () => c, () => (c.diff ? long(c.diff, diff, 6000) : none('No text of the change was saved.'))))
 }
 
 /** What a stored table holds, a line for each part of its plan. */
@@ -458,28 +458,33 @@ const diff = (all) => h('pre', { cls: 'code' }, all.split('\n').map((l) => h('sp
 
 async function latency(page, { target, runs }) {
   const title = h('h1', {}, 'How fast are the queries?'), newest = newestOf(runs, 'latency')
-  page.append(title, h('p', { cls: 'lead' }, 'The logged queries that take the most time, timed on the model as it is and with a stored table.'))
+  page.append(title, h('p', { cls: 'lead' }, 'Queries timed on the model as it is, and what a stored table does to them.'))
   if (!newest) return page.append(none('No latency run has finished yet.'))
   const tables = () => ask(CHANGES).then((rows) => rows.filter((c) => c.target === target && c.kind === 'table'))
   page.append(
-    section('Before, predicted and measured', null, async () => {
+    section('With a stored table', null, async () => {
       const list = await tables(), offered = list.filter((x) => x.measured_query_count != null)
-      // The newest table that was measured, or else the one that was picked, before any that was only offered.
-      const c = offered.find((x) => x.measured_query_count > 0) ?? offered.find((x) => x.result !== 'dropped') ?? offered[0]
+      // What the newest run proposed. Else the newest table that was measured, or the one that was picked, before any other.
+      const c = best(offered.filter((x) => x.run_id === newest.run_id && x.result === 'proposed')) ?? offered.find((x) => x.measured_query_count > 0) ?? offered.find((x) => x.result !== 'dropped') ?? offered[0]
       return [list, c, await ask(c ? queryChangesOf(c) : timingsOf(`run_id = ${lit(newest.run_id)}`))]
     }, ([list, c, rows]) => {
       // The newest run may have looked and found no table worth building. Its reason is the answer, so it is said here.
-      const found = newest.kind !== 'improve_latency' || list.some((x) => x.run_id === newest.run_id || x.decided_in_run === newest.run_id)
+      const found = !/^nothing to do/.test(newest.stop_reason ?? '') || list.some((x) => x.run_id === newest.run_id || x.decided_in_run === newest.run_id)
       const why = !found && newest.stop_reason && h('p', {}, link(runName(newest), 'run', newest.run_id), ` proposed no table: ${newest.stop_reason.split('. ')[0]}.`)
       if (!c) return [why || none('No stored table has been proposed yet, so there is nothing to compare.'), h('p', { cls: 'muted' }, 'Every query now, slowest first, from ', link(runName(newest), 'run', newest.run_id), '.'), timings(rows, newest)]
       const timed = rows.filter((r) => r.candidate_ms != null)
       const moved = (m) => timed.filter((r) => r.move === m).length, changed = timed.filter((r) => r.same_rows === false).length
       if (timed.length) title.textContent = `${moved('faster')} of ${plural(rows.length, 'query', 'queries')} got faster${moved('slower') ? `, ${moved('slower')} slower` : ''}${c.result === 'kept' ? '' : c.result === 'dropped' ? ', but the table was dropped' : ', not decided yet'}`
-      return [why, h('p', {}, 'With ', changeLink(c), ' ', word(c.result, RESULT), ` It ${timed.length ? 'was' : 'is'} predicted to serve ${c.predicted_query_count} of ${plural(rows.length, 'query', 'queries')}${c.answered_query_count != null ? `, and served ${c.answered_query_count}` : ''}.${changed ? ` ${plural(changed, 'query', 'queries')} gave a different answer with it.` : ''}`), numbers(totals(timed.length ? timed : rows, timed.length > 0)),
+      else if (c.result === 'proposed') title.textContent = c.predicted_faster_count ? `One stored table would make ${c.predicted_faster_count} of ${plural(rows.length, 'query', 'queries')} faster, predicted` : 'No proposed table is sure to make a query faster'
+      return [why, h('p', {}, c.result === 'proposed' ? 'The best table proposed: ' : 'With ', changeLink(c), ' ', word(c.result, RESULT), ` It ${timed.length ? 'was' : 'is'} predicted to serve ${c.predicted_query_count} of ${plural(rows.length, 'query', 'queries')}${c.answered_query_count != null ? `, and served ${c.answered_query_count}` : ''}.${changed ? ` ${plural(changed, 'query', 'queries')} gave a different answer with it.` : ''}`), numbers(totals(timed.length ? timed : rows, timed.length > 0)),
         h('p', { cls: 'small muted' }, costNote(runs.find((r) => r.run_id === c.run_id))), compared(rows)]
     }),
     section('Stored tables', `What each would take to build, and save. Predicted. Costs are estimates.${buildNote(newest)}`, tables, storedTables))
 }
+
+/** The best of the tables a run proposed, chosen as the loop does: the one that saves the most time a day on queries it makes
+ *  clearly faster, the smaller of two that save the same. When none is sure to, the first one listed. */
+const best = (tables) => [...tables].sort((a, b) => (b.predicted_faster_ms_saved_per_day ?? 0) - (a.predicted_faster_ms_saved_per_day ?? 0) || (tables.some((x) => x.predicted_faster_count) ? (a.stored_bytes ?? 0) - (b.stored_bytes ?? 0) : 0) || a.candidate_n - b.candidate_n)[0]
 
 /** The tables proposed: the ones measured, kept or waiting, then by the time each would save. Five, and the rest behind a line. */
 function storedTables(list) {
@@ -516,7 +521,7 @@ function compared(rows) {
   const side = measured ? 'candidate' : 'predicted', cost = (which) => (r) => r[`est_${which}_usd`] ?? r[`est_${which}_compute_usd`]
   const read = change('Data read', bytes, (r) => r.base_bytes, (r) => r[`${side}_bytes`]), costs = change('Estimated cost of a run', usd, cost('base'), cost(side))
   const list = (some) => table([{ h: 'Query', get: (r) => queryLine(r, read(r), costs(r)) },
-    { h: 'Before', n: true, get: (r) => ms(r.base_ms) ?? 'not timed' }, { h: 'Predicted', n: true, get: (r) => ms(r.predicted_ms) ?? 'no change' }, measured && { h: 'Measured', n: true, get: (r) => ms(r.candidate_ms) ?? 'not timed' },
+    { h: measured ? 'Before' : 'Now', n: true, get: (r) => ms(r.base_ms) ?? 'not timed' }, { h: 'Predicted', n: true, get: (r) => ms(r.predicted_ms) ?? 'no change' }, measured && { h: 'Measured', n: true, get: (r) => ms(r.candidate_ms) ?? 'not timed' },
     measured && { h: 'Result', get: (r) => [word(r.move, MOVE), r.same_rows === false && h('span', { cls: 'small bad' }, ' its answer changed')] }].filter(Boolean), slowestFirst(some, (r) => r.base_ms))
   const first = rows.filter((r) => (measured ? ['faster', 'slower'].includes(r.move) || r.same_rows === false : r.predicted_ms != null)), rest = rows.filter((r) => !first.includes(r))
   const closed = (some, words) => some.length > 0 && h('details', {}, h('summary', {}, `${plural(some.length, 'query', 'queries')} ${words(some.length === 1)}`), some.length > TOP && h('p', { cls: 'small muted' }, `The slowest ${TOP} of them.`), list(slowestFirst(some, (r) => r.base_ms).slice(0, TOP)))
