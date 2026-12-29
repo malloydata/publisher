@@ -1001,10 +1001,10 @@ def check_draft(s: State) -> str:
         if problems:
             raise Stop("the draft does not compile:\n  " + "\n  ".join(problems[:10]))
         return NOT_LOCAL
-    tables, _, said = loop_tables.plan(at, s.host.repo)
+    (tables, _, said), spec = loop_tables.plan(at, s.host.repo), json.loads(c["table_spec"])
     errors = [f"{t['source']}: {t['verdict_message']}" for t in tables if t.get("verdict") in ("refused", "load_fails")
-              and t["source"] in ("(package)", c["table_source"])]
-    if not errors and not any(loop_tables.is_table(t, json.loads(c["table_spec"])) for t in tables):
+              and t["source"] in loop_tables.named(spec)]
+    if not errors and not any(loop_tables.is_table(t, spec) for t in tables):
         errors = [f"a person picked {c['title']}, and its build plan holds "
                   + ("; ".join(table_said(t) for t in tables if t["source"] == c["table_source"]) or f"no table on {c['table_source']}")]
     if errors:
@@ -1014,14 +1014,14 @@ def check_draft(s: State) -> str:
 
 def beside_table(s: State, changed: list[tuple[str, str | None, str | None]]) -> tuple[list[str], str]:
     """What the draft holds beside the picked table's lines, and what could not be checked, or "". Each .malloy file is compared with
-    the published one, and with the last commit when the server gives no text for it. Any other changed file is one too many."""
+    the published one, and with the model as it was before the draft when the server gives no text for it. Any other changed file is one too many."""
     has = {f.relative_to(s.host.repo).as_posix(): f.read_text() for f in simulate.config.malloy_files(s.host.repo)}
     committed = {**has, **{p: a for p, a, _ in changed if p.endswith(".malloy")}}
     published = s.place.model_files(s.run["served_version"])
     unread = sorted({*has} - {*published})
     was = {p: a for p, a in {**committed, **published}.items() if a is not None and simulate.config.is_model_file(s.host.repo, p)}
     return ([f"{p}: this file changed" for p, _, _ in changed if not p.endswith(".malloy")] + loop_tables.beside_table(was, has, json.loads(s.picked["table_spec"])),
-            f"the published text of {', '.join(unread)} could not be read from the server, so that was compared with the last commit" if unread else "")
+            f"the published text of {', '.join(unread)} could not be read from the server, so that was compared with the model as it was before the draft" if unread else "")
 
 
 def take_draft(s: State, what: str) -> str:

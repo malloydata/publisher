@@ -227,6 +227,13 @@ source: child is base extend { dimension: x is 1 }
             built, _, why = loop_speed.loop_tables.would_build({}, pathlib.Path("."), [PICK, other])
         self.assertEqual(([b["grain"] for b in built], why), ([["g"], ["h"]], {}))
 
+    def test_the_refusal_of_a_stored_view_is_found_by_the_server_s_name_for_it(self):
+        view = {"kind": "answer", "form": "view", "source": "s", "view": "v", "name": "stored view s.v"}
+        for name in ("s__v__view", "s", "(package)"):
+            refused = [{"source": name, "kind": "refused", "verdict": "refused", "verdict_message": "it needs a dataset"}]
+            with mock.patch.object(loop_speed.loop_tables, "plan", lambda *a: (refused, [], "")):
+                self.assertEqual(loop_speed.loop_tables.would_build({}, pathlib.Path("."), [view])[2], {0: "it needs a dataset"})
+
     def test_the_server_says_which_field_a_measure_needs(self):
         said = ['#(rollup) on measure "cost" of source "s" is not built, so the measure is served live: it aggregates through join `p`, whose key `pid` '
                 'is not in the grain, so a row could be counted twice.',
@@ -422,7 +429,7 @@ class Steps(unittest.TestCase):
                 self.submit(draft="x")
         with mock.patch.object(loop_speed.Place, "model_files", lambda *a: {}):         # the server shows none of its files
             self.assertEqual(loop_speed.beside_table(s, changed)[0], [])
-            self.assertIn("published text of m.malloy could not be read from the server, so that was compared with the last commit", loop_speed.beside_table(s, changed)[1])
+            self.assertIn("published text of m.malloy could not be read from the server, so that was compared with the model as it was before the draft", loop_speed.beside_table(s, changed)[1])
             self.assertIn("m.malloy: the file is new", loop_speed.beside_table(s, [("m.malloy", None, now)])[0])
 
     def test_a_query_that_only_a_change_to_the_model_helps_is_said_and_never_offered(self):
