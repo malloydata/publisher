@@ -8,6 +8,7 @@ import {
    declaredMoves,
    deriveContract,
    keyCheckPassed,
+   mergesSpellings,
    parseContract,
    contractKeyName,
    keyUniquenessOfContract,
@@ -757,4 +758,108 @@ describe("compatible: a type spelled another way by another release", () => {
          }),
       ).toEqual({ ok: false, code: "column_retyped", columns: ["c"] });
    });
+});
+
+describe("mergesSpellings", () => {
+   const contract = (dialect: string, ...columns: object[]) =>
+      parseContract({
+         v: 1,
+         dialect,
+         columns: columns.map((c, i) => ({
+            name: `c${i}`,
+            nativeType: "text",
+            collation: null,
+            compare: "exact",
+            gateExact: true,
+            ...c,
+         })),
+      })!;
+   const merges = (dialect: string, column: object) =>
+      mergesSpellings(
+         contract(dialect, { nativeType: "integer" }, column, {
+            collation: "binary",
+         }),
+      );
+   const ICU = "|||und-u-ks-level2|||153.144";
+   const DEFAULT = "postgres:db|c|en_US.UTF-8|en_US.UTF-8||||";
+
+   for (const [what, dialect, column, merged] of [
+      [
+         "a nondeterministic Postgres collation",
+         "postgres",
+         { collation: `postgres:coll|i|false${ICU}` },
+         true,
+      ],
+      [
+         "a deterministic one",
+         "postgres",
+         { collation: `postgres:coll|i|true${ICU}` },
+         false,
+      ],
+      ["the database's default", "postgres", { collation: DEFAULT }, false],
+      ["citext", "postgres", { nativeType: "citext" }, true],
+      [
+         "citext out of the search path",
+         "postgres",
+         { nativeType: "ext.citext" },
+         true,
+      ],
+      [
+         "a type that only ends in citext",
+         "postgres",
+         { nativeType: "notcitext" },
+         false,
+      ],
+      ["bpchar with no length", "postgres", { nativeType: "bpchar" }, true],
+      [
+         "character(n), padded to one spelling",
+         "postgres",
+         { nativeType: "character(5)", collation: DEFAULT },
+         false,
+      ],
+      [
+         "a BigQuery collation",
+         "standardsql",
+         { nativeType: "STRING", collation: "bigquery:und:ci" },
+         true,
+      ],
+      [
+         "BigQuery's absent collation, as older builds recorded it",
+         "standardsql",
+         { nativeType: "STRING", collation: "bigquery:NULL" },
+         false,
+      ],
+      [
+         "a domain over text, whose collation is not recorded",
+         "postgres",
+         { nativeType: "app.label", declaredType: "string" },
+         true,
+      ],
+      [
+         "an enum",
+         "postgres",
+         { nativeType: "app.status", declaredType: "sql native" },
+         false,
+      ],
+      [
+         "interval",
+         "postgres",
+         { nativeType: "interval", compare: "none", declaredType: "string" },
+         true,
+      ],
+      [
+         "inet, a string that has no collation",
+         "postgres",
+         { nativeType: "inet", compare: "none", declaredType: "string" },
+         false,
+      ],
+      ["an unread string", "postgres", { compare: "none" }, true],
+      ["an unread string", "standardsql", { compare: "none" }, true],
+      ["an unread string", "duckdb", { compare: "none" }, false],
+      ["an unread string", "snowflake", { compare: "none" }, false],
+   ] as const) {
+      it(`${merged ? "is so for" : "is not so for"} ${what} (${dialect})`, () => {
+         expect(merges(dialect, column)).toBe(merged);
+      });
+   }
 });

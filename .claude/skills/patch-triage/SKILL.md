@@ -152,7 +152,7 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 2. **Fix, test first.** One PR per issue. Write the test that reproduces the report first, and show
    it fails before the fix (bootstrap the worktree first, as in step 3 of triage). Each PR gets one full independent review and the checks of
    the branch it merges into; into `main`, that includes Windows and macOS (`cross-platform` label) if it
-   is platform-sensitive. Record your own step
+   is platform-sensitive; into the patch's branch, [Macs hold no merge](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release). Record your own step
    as the [ledger section](../../../docs/release-process.md#the-ledger) says, through `release-run`'s
    [Every ledger write](../release-run/SKILL.md#every-ledger-write) chain.
    A **`ci:flake` fix** follows the same red-first rule with a stress run in place of a single
@@ -181,7 +181,7 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
 4. **Merge.** A patch is always built on its own `release/<x.y.z>` branch, cut from `main`, and its fix
    PRs merge there one at a time under the release-branch rules, each with a patch changeset. A security
    fix has its code review and its separate security review first
-   ([the patch flow](../../../docs/release-process.md#the-patch-flow)). If a minor's release branch is open, `main` is synced into it after the patch releases.
+   ([the patch flow](../../../docs/release-process.md#the-patch-flow)). If a minor's release branch is open, it gets the patch with the minor's own sync of `main`, at the end.
 5. **Land, announce, then release.** The patch's branch lands on `main` as a minor's does
    ([section 3](../../../docs/release-process.md#3-release)), and that landing's approval is the patch's
    only one. Before asking for it, run `node scripts/release/landing-report.mjs <x.y.z>` and close the
@@ -199,16 +199,12 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
    the hold is on. Record the pinned commit's sha as the `outputs.commit` of the ledger's
    `gates-on-main` step ([patch flow](../../../docs/release-process.md#the-patch-flow)). If someone
    objects before the dispatch, do not release, and stop.
-6. **Confirm.** The rollout checks for the fixed issues run as for a minor. When they pass, hand
+6. **Confirm.** Watch the release's Mac tests to their end and open the fix for one that fails
+   ([how](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)). The rollout checks for the fixed issues run as for a minor. When they pass, hand
    each issue to the rollout agent, which closes it with a link to the release and tells the
    reporter.
-7. **Sync the release branch.** If a minor's release branch is open, your last ledger step is
-   `sync-release-branch`: run `node scripts/release/sync-release-branch.mjs <minor>`. A clean merge
-   opens a PR marked "clean merge, no review needed". On a conflict (exit 4) resolve the files it
-   lists, stage them, run it again with `--finish`, and get one independent review of the
-   resolutions on that PR. The PR is merged as a merge commit, never squashed
-   (`merge-when-green.mjs` does so for a pure merge of `main` on a `sync/<minor>-<sha10>` head). Record the PR with `ledger.mjs done sync-release-branch --pr <n>`
-   ([the patch flow](../../../docs/release-process.md#the-patch-flow)).
+7. **An open release branch** gets the patch with the minor's own sync of `main`, at the end
+   ([the patch flow](../../../docs/release-process.md#the-patch-flow)). You sync nothing.
 
 ### Limits
 

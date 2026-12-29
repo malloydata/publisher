@@ -14,6 +14,7 @@ instead of keeping a copy:
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -558,6 +559,47 @@ def served_pins(publisher: str | None, environment: str | None, package: str | N
     if model is not None:
         out["modelSha"] = hashlib.sha256(model).hexdigest()
     return out
+
+
+def release_said(before: str | None, after: str | None) -> str | None:
+    """A measurement's `serverRelease`: the release that answered, or both when the server changed release while
+    it ran ("0.30.1 then 0.31.0"), which matches neither. None when the server did not say."""
+    return f"{before} then {after}" if before and after and before != after else before or after
+
+
+def release_moved(check: int, on: list[str]) -> str:
+    """How the server changed release during an open check whose runs were made `on` these releases, "" when it did
+    not: such a check can never be compared (compare_rules.SETTING_RULES), whatever is served next."""
+    if len(on) < 2 and not any(" then " in r for r in on):
+        return ""
+    return (f"the server changed release during check {check} ({'; '.join(on)}), so its runs cannot be compared: a "
+            f"difference would not be the model's alone")
+
+
+def release_ways(open_check: bool, moved: bool, on: list[str], other: list[str]) -> str:
+    """The ways out once the server changed release, only those that work. `on`: the releases the run's measurements
+    were made on; `other`: those outside the open check. An open check the release changed under (`moved`) is
+    abandoned, and what the other measurements stand on has to be served again. With nothing else measured, the
+    check begins again on the release served now."""
+    end = ("R end --status stopped --reason blocked, and begin another run, whose baseline is measured on the release "
+           "served now")
+    drop = "R check --abandon, then R measure, R measure"
+    if open_check and not other:
+        return f"{drop}: both runs of the check on the release served now" + (
+            "" if moved else f"; or serve release {on[0]} again, then R measure")
+    if not other or " then " in other[0]:
+        return end
+    return f"serve release {other[0]} again, then {drop if moved else 'go on'}; or {end}"
+
+
+def on_release(publisher: str | None, measure: Any) -> Any:
+    """`measure()`'s Measurement with the release of the server that answered it in its settings, as the server
+    itself says it (GET /api/v0/status) before and after. Left out when the server does not say."""
+    import publisher_rest  # noqa: E402
+    before = publisher_rest.server_version(publisher) if publisher else None
+    m = measure()
+    said = release_said(before, publisher_rest.server_version(publisher) if publisher else None)
+    return dataclasses.replace(m, settings={**m.settings, "serverRelease": said}) if said else m
 
 
 def write_pins(out: pathlib.Path, pins: dict[str, Any], indent: int = 1) -> dict[str, Any]:

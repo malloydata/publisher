@@ -194,7 +194,8 @@ const withTypes = (
 /**
  * `saves`, its stored tables planned again over the types of their tables. The
  * first job names the tables that a plan asks for, so none has types in it. Every
- * file has its save by now, and nothing compiles.
+ * file has its save by now, and nothing compiles. Where that plan asked for no
+ * table's types, it stands: it looked none up, and none are in the version's key.
  */
 async function plannedOver(
    { pool, background }: CaptureOf,
@@ -202,13 +203,15 @@ async function plannedOver(
    readings: UpstreamSchemaReadings,
 ): Promise<WholeSaves> {
    if (!ran.storedTables) return saves;
+   const typed = withTypes(saves.inputs, readings);
+   if (saves.askedTables.length === 0) return { ...saves, inputs: typed };
    const { inputs, storedTables, askedTables, diagnostics, planMs } =
       savesAnswerOf(
          await pool.makeSaves({
             packagePath: ran.folder,
             job: {
                ...ran,
-               inputs: withTypes(saves.inputs, readings),
+               inputs: typed,
                connections: saves.connections,
                plansOnly: true,
             } satisfies SavesJob,

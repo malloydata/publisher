@@ -164,6 +164,34 @@ async function locate030(content: string, location: string): Promise<void> {
    );
 }
 
+describe("who owns a version, which this release no longer writes to host_owned (#2852)", () => {
+   it("is its owner in 0.30.x, which fills the mark from it on its next write", async () => {
+      await boot();
+      await createDuckDBRepository(db).markVersionHostOwned(...KEY);
+      const row = async () =>
+         (
+            await db.all<{ owner: string; host_owned: boolean | null }>(
+               `SELECT owner, host_owned FROM versions WHERE ${WHERE}`,
+               KEY,
+            )
+         )[0];
+      expect(await row()).toEqual({ owner: "host:legacy", host_owned: null });
+
+      expect((await boot030()).applied).toEqual([]);
+      // v0.30.0, VersionRepository.setManifestPath, as it is there.
+      await db.run(
+         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, owner LIKE 'host:%'), updated_at = ? WHERE ${WHERE}`,
+         ["gs://b/m2.json", new Date().toISOString(), ...KEY],
+      );
+      expect(await row()).toEqual({ owner: "host:legacy", host_owned: true });
+
+      await boot();
+      expect(await createDuckDBRepository(db).getVersion(...KEY)).toMatchObject(
+         { owner: "host:legacy", hostOwned: true },
+      );
+   });
+});
+
 describe("a store of 0.30.x, opened by this release, by 0.30.x, and by this release again", () => {
    it("keeps every value, and applies the migration once", async () => {
       const before = await rowsOf030();

@@ -179,17 +179,17 @@ export interface PlannedExtract {
    /**
     * Its query passes an argument and does not compile, so which rows it asks
     * for is not known: for the query itself, or only because its origin does
-    * not answer now. It is planned only to be refused: when it reads a stored
-    * table, and for an origin that does not answer, when its text may ask the
-    * table's source for another value than its default. Else it is left out.
+    * not answer now. Its copy is withheld when it reads a stored table, and
+    * for an origin that does not answer, when its text may ask the table's
+    * source for another value than its default.
     */
    argumentsUnread?: "query" | "origin";
    /** What kept its query from being read, for `argumentsUnread`. Never on the wire. */
    unreadWhy?: string;
    /**
     * Its query does not compile now, and these are the extracts it copies
-    * (`<connection>.<name>`, lower case). It is planned only to be refused
-    * with one of them, and is else left out of the plan. Never on the wire.
+    * (`<connection>.<name>`, lower case): its copy is withheld with one of
+    * theirs. Never on the wire.
     */
    copiesUnread?: string[];
    /**

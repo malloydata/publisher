@@ -76,9 +76,8 @@ python3 $EVAL serve truth --set $SET --watch-env truth --reinit
 ```
 
 Then follow `skill:eval-loop`'s improve-quality workflow, or run it unattended with `python3 $EVAL
-optimize --set $SET --budget-usd 80`. Its baseline check is two runs, about $25.50. Add `[storage]
-kind = "local"` to `eval.toml` first, or `R` asks where its rows go. One whole pass was estimated
-at $58 to $62 and has not been measured yet.
+optimize --set $SET`. Its baseline check is two runs. Add `[storage]
+kind = "local"` to `eval.toml` first, or `R` asks where its rows go.
 
 The conducting agent never opens `held-out/`. From `R begin` on, a free script reads the agent's
 own tool calls, and a shell command that names that folder voids the run. Write notes with a file

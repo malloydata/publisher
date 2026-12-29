@@ -704,9 +704,8 @@ esac\n`,
     expect(plan.notes).not.toContain("newer");
   });
 
-  // As on main: the gate run names a Mac that never got a machine in the mark
-  // it passes, and marks a Mac test that failed a failure (unavailable-macs.mjs).
-  it("takes the platform mark as main's release does, a Mac that never ran named", () => {
+  // As on main: no Mac holds it, and each that has not passed is named (macsNote).
+  it("takes the platform mark as main's release does, the Macs not passed named", () => {
     const platform = (state: string, description: string) =>
       release(
         checkout(entryText(head)),
@@ -723,10 +722,12 @@ esac\n`,
           ],
         }),
       );
-    const said = "success; Macs unavailable: server (1/3)";
+    const said = "success; Macs not passed: server (1/3) running";
     const without = platform("success", said);
     expect(without.said).not.toContain("::error");
-    expect(without.said).toContain(`publisher/cross-platform is ${said}`);
+    expect(without.said).toContain(
+      "when marked: Macs not passed: server (1/3) running",
+    );
     expect(without.output).toMatchObject({ action: "release", sha: head });
     const failed = platform("failure", "failure");
     expect([failed.status, failed.output]).toEqual([1, {}]);

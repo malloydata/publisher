@@ -517,6 +517,8 @@ jobs:
     environment: release
     permissions:
       contents: read
+      # The Mac tests' jobs, for the warning (release-candidate.mjs, macsNote).
+      actions: read
       issues: read
       pull-requests: read
       statuses: read

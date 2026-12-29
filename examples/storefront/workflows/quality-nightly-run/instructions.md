@@ -7,7 +7,7 @@ Measure the package's answer quality and report the number. Change nothing.
 
 1. Run:
 
-       python3 <skills>/eval-loop/scripts/eval.py routine --kind quality --set <set> --serve --max-cost-usd 25
+       python3 <skills>/eval-loop/scripts/eval.py routine --kind quality --set <set> --serve
 
    It starts the servers it needs, answers and scores every case, diagnoses
    the failures, and stops the servers. It takes a few minutes on a local

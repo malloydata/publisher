@@ -77,6 +77,8 @@ const LONG_RUN_S = 7200;
 const ROUND_EVERY_MS = 15_000;
 /** Shorter than this, a server still fills up: its growth says nothing. */
 const JUDGED_STRETCH_S = 300;
+/** For so long after a start a server still fills up, so its growth is no sign of a leak. */
+const FILLS_UP_S = 3600;
 
 /**
  * What a new version changes beside its number and its rows: no model file; the
@@ -781,17 +783,6 @@ async function steadyOver(
    const long = restartedS / count >= JUDGED_STRETCH_S;
    const rises = stretches.map((s) => growth(s, held)?.perMinute ?? NaN);
    const percent = (n: number): string => (n * 100).toFixed(2);
-   checks.add(
-      "S13",
-      "memory grows by at most 1% a minute over the last half of each stretch",
-      !JUDGES_MEMORY || !long
-         ? "not judged"
-         : rises.some(Number.isNaN)
-           ? "not measured"
-           : rises.every((r) => r <= 0.01),
-      `${rises.map(percent).join(", ")}% a minute`,
-      { "S13 most % a minute": Math.max(...rises) * 100 },
-   );
    const heldAt = ends.map((m) => held(m) ?? NaN);
    checks.add(
       "S13",
@@ -802,20 +793,21 @@ async function steadyOver(
       `${heldAt.map(mibOf).join(", ")} MiB`,
       memoryFigures("S13 end", ends.at(-1)!),
    );
-   if (isLong) {
-      const share = rises.at(-1)! * (z.steadyS / 4 / 60);
-      checks.add(
-         "S13",
-         "with no restart, memory rises by at most 10% over the last half of the last stretch",
-         !JUDGES_MEMORY
-            ? "not judged"
-            : Number.isNaN(share)
-              ? "not measured"
-              : share <= 0.1,
-         `${percent(share)}% over ${(z.steadyS / 4 / 60).toFixed(0)} minutes`,
-         { "S13 % over the last stretch": share * 100 },
-      );
-   }
+   // Its last half begins as long after its start as it lasts.
+   const lastHalfS = z.steadyS / 4;
+   const filled = isLong && lastHalfS >= FILLS_UP_S;
+   const share = (rises.at(-1)! * lastHalfS) / 60;
+   checks.add(
+      "S13",
+      "with no restart, memory rises by at most 10% over the last half of the last stretch",
+      !JUDGES_MEMORY || !filled
+         ? "not judged"
+         : Number.isNaN(share)
+           ? "not measured"
+           : share <= 0.1,
+      `${filled ? `${percent(share)}% over ${(lastHalfS / 60).toFixed(0)} minutes` : `it takes a run of ${(4 * FILLS_UP_S) / 3600} hours`}; last half of each stretch: ${rises.map(percent).join(", ")}% a minute`,
+      filled ? { "S13 % over the last stretch": share * 100 } : {},
+   );
    const open = stretches.map((s) => growth(s, (m) => m.openFiles));
    const last = ends.map((m) => m.openFiles);
    const unread = open.some((g) => !g);

@@ -67,11 +67,10 @@ SAFETY_REFUSALS = {
     "lock_unwritable": "the run's lock could not be written, so nothing keeps a second conductor out",
 }
 SAFETY_WORDS = ("held-out golden", "golden audit", "run is void", "conductor holds", "run's lock")
-# The other codes a script reads: the budget (a step's stop reason), the keep
+# The other codes a script reads: the keep
 # rule asking for a written reason (decide_rules.REASONS), and each gate a
 # reason may pass (CANDIDATE_GATES), which a refusal at that gate carries.
 REFUSAL_CODES = {**SAFETY_REFUSALS,
-                 "budget_reached": "the step would pass the run's budget",
                  "needs_reason": "the keep rule asks for a written reason before it keeps the edit",
                  **{g: "a gate a reason may pass" for g in CANDIDATE_GATES}}
 

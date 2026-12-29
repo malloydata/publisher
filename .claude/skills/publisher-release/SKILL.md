@@ -20,7 +20,7 @@ acting. This skill is the short list of what an agent is asked to do and how.
 ## The model in five lines
 
 - Every merge that changes shipped code is in the next release, and in a `canary` (npm and Docker, one version) when a maintainer builds one. Nothing has to be remembered for a change to ship.
-- A release is tags on a commit already on `main`. The gates (macOS/Windows, the main-thread check,
+- A release is tags on a commit already on `main`. The gates (Windows, the main-thread check,
   the upgrade test, `release-gates.yml`) run only on release candidates, dispatched, never on a
   push (`gh workflow run release-gates.yml --ref main -f commit=<sha>`), and mark each commit they
   test with commit statuses; a release, dispatched by a repository admin (`release.yml`,
@@ -90,7 +90,7 @@ A patch is cut only for a serious problem, and not while a minor is close
   that lacks the three marks; the notes and version count only up to it.
 - **Now, including a commit that has not been gated yet:** gate it,
   `gh workflow run release-gates.yml --repo malloydata/publisher --ref main -f commit=<sha>` (about an
-  hour for the macOS and Windows legs), then task `release` with `-f commit=<sha>`.
+  hour; it also starts the Mac tests, which hold nothing), then task `release` with `-f commit=<sha>`.
 - **Now, at a version chosen by hand** (repository admins only; the Publisher line only): `gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f version=0.19.1`.
   The plan refuses a version that is not plain `X.Y.Z`, is not above npm `latest` and every
   Publisher tag, or is already a tag, GitHub Release or npm version. The breaking notes stay as they
@@ -141,7 +141,8 @@ a failure.
 
 ## Merge a PR
 
-Merge with `node scripts/release/merge-when-green.mjs [--dry-run] [--base release/<minor>] <pr>...`, not `gh pr merge` by hand.
+Merge with `node scripts/release/merge-when-green.mjs [--dry-run] [--base release/<minor>] <pr>...`, not `gh pr merge` by hand
+(the coordinating agent has [one exception](../../../docs/release-process.md#merging-into-a-release-branch-with-administrator-rights), into a release branch only).
 It pins the head, waits for any queued or running run of a workflow that reports a required check,
 then for every check the base branch's rules require (passed or skipped), retries through GitHub
 outages, exits 2 naming what is still pending after `--wait-timeout` minutes (default 90), and refuses a PR
@@ -151,7 +152,7 @@ commit, or a comment whose first line is exactly `Maintainer review (YYYY-MM-DD)
 head <the full 40-character sha>`). It merges with `--squash --admin --match-head-commit`, so a push after pinning is
 refused. Into a release branch it waits on `DCO` only, needs the reviewer's
 result block from `review-tier.mjs --run`, `<!-- review: pass @<full head sha> tier: <tier> checks: <check>=pass,... -->` (the tier never below what the diff needs, the checks exactly the ones it derives at that sha) (and the security
-review's on a security path), and holds the PR while the branch is red unless it is labelled `branch-fix`; a
+review's on a security path), and holds the PR while the branch is red (Linux or Windows; [never a Mac](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)) unless it is labelled `branch-fix`; a
 landing needs the branch's tip green, release gates included
 ([docs/release-process.md](../../../docs/release-process.md#2-build-the-release-branch)). It exits 1
 if any PR was held, a failed required check included: it never reruns one, so record a flake on its

@@ -373,7 +373,11 @@ export class VersionPermits {
                  ),
                  refused,
               )
-            : notRunnable(refused.kind, sourceName),
+            : notRunnable(
+                 refused.kind,
+                 sourceName,
+                 this.parts.judgedBy().contract !== "none",
+              ),
          this.where(),
          new Date(),
          "query",
@@ -384,6 +388,7 @@ export class VersionPermits {
 function notRunnable(
    kind: Exclude<Refused["kind"], "input">,
    sourceName: string | undefined,
+   hasContract: boolean,
 ): FindingDraft {
    const reader = readerNamed(sourceName);
    const said = {
@@ -392,6 +397,16 @@ function notRunnable(
       code: "load-table-unreadable",
       ...(sourceName !== undefined && { location: { sourceName } }),
    } as const;
+   const subject = `${reader[0].toUpperCase()}${reader.slice(1)}`;
+   if (kind !== "sql" && !hasContract) {
+      return {
+         ...said,
+         cause: "contract",
+         fixedBy: "operator",
+         message: `${subject} reads something that is not in its version's input contract yet.`,
+         why: "The server adds it once it can read it. Make sure that its database answers and that the connection's login may read it, then try again in a few minutes. The server's log names what it reads.",
+      };
+   }
    return kind === "sql"
       ? {
            ...said,
@@ -404,7 +419,7 @@ function notRunnable(
            ...said,
            cause: "contract",
            fixedBy: "author",
-           message: `${reader[0].toUpperCase()}${reader.slice(1)} reads something that its version was not published with.`,
+           message: `${subject} reads something that its version was not published with.`,
            why: "Publish a new version of the package. The server's log names what it reads.",
         };
 }
