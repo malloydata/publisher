@@ -131,7 +131,10 @@ export async function deleteUnconfiguredRetrievalRows(
  * them, so the migrations run again from 0001 over what is left. Read from
  * the store rather than a list, so a table no release declares any more (a
  * relic such as `build_manifests`) goes too. Children before parents: DuckDB
- * refuses to drop a table another table references.
+ * refuses to drop a table another table references. The ledger goes last: a
+ * store this was stopped in is then refused by name (its shape is not what the
+ * ledger records) until `--init` runs again, and never migrated from 0001 over
+ * the tables that were left.
  *
  * A Postgres catalog's schema may hold other applications' tables, and no
  * release before this one wrote relics to it, so there only the tables this
@@ -160,6 +163,8 @@ async function dropAllTables(db: CatalogDriver): Promise<void> {
       .map((row) => row.table_name)
       .filter((table) => !keep.has(table) && (!ours || ours.has(table)));
    logger.debug(`Dropping tables: ${remaining.join(", ")}`);
+   const hasLedger = remaining.includes(LEDGER_TABLE);
+   remaining = remaining.filter((table) => table !== LEDGER_TABLE);
    // Each pass drops every table nothing left references; a pass that drops
    // nothing means a reference this cannot resolve, which fails the boot.
    while (remaining.length > 0) {
@@ -179,6 +184,7 @@ async function dropAllTables(db: CatalogDriver): Promise<void> {
       remaining = failed;
    }
    await dropDriftedRetrievalCaches(db);
+   if (hasLedger) await db.run(`DROP TABLE "${LEDGER_TABLE}"`);
 }
 
 /**

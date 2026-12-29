@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A store that goes from 0.30.x to this release, back to 0.30.x, and forward
- * again. 0.30.x knows the migrations through 0040, so migrating with those is
- * what its boot does, and the statements it writes with are kept here as it
+ * A store that goes from 0.30.x to 0.31.x, back to 0.30.x, and forward to
+ * this release, which 0.30.x can no longer open. 0.30.x knows the migrations
+ * through 0040 and 0.31.x through 0041, so migrating with those is
+ * what a boot of each does, and the statements it writes with are kept here as it
  * issues them, since this release may change its own. Runs on the backend the
  * run names, embedded or Postgres (spec_catalog.ts).
  */
@@ -16,11 +17,15 @@ import type { CatalogDriver } from "../catalog_driver";
 import { createDuckDBRepository } from "../duckdb/DuckDBRepository";
 import { initializeSchema } from "../duckdb/schema";
 import { sweepOrphanSecrets } from "../secrets";
-import { STORE_MARK_ENVIRONMENT } from "../store_mark";
+import {
+   clearStaleAfterOlderRelease,
+   STORE_MARK_ENVIRONMENT,
+} from "../store_mark";
 import { MIGRATIONS } from "./index";
 import { migrate, readLedger } from "./runner";
 
 const RELEASE_030 = MIGRATIONS.filter((m) => m.id <= 40);
+const RELEASE_031 = MIGRATIONS.filter((m) => m.id <= 41);
 const LABEL = "0041_bindings_contracts_observations";
 const KEY: [string, string, string] = ["e1", "sales", "1.0.0"];
 const WHERE = "environment_id = ? AND package_name = ? AND version_id = ?";
@@ -65,7 +70,7 @@ afterEach(async () => {
 async function boot030() {
    const outcome = await migrate(db, RELEASE_030);
    // v0.30.0, sweepOrphanSecrets (storage/secrets.ts), as it is there. It
-   // deletes the mark this release leaves (store_mark.ts), which is all that
+   // deletes the mark 0.31.0 and later leave (store_mark.ts), which is all that
    // tells the next open of this release that 0.30.x ran: every 0.30.x patch
    // must keep this statement.
    await db.run(
@@ -74,8 +79,16 @@ async function boot030() {
    return outcome;
 }
 
-/** A boot of this release, as StorageManager opens the store. */
+/** A boot of 0.31.x, which 0.30.x can still follow. */
 async function boot() {
+   const outcome = await migrate(db, RELEASE_031);
+   await clearStaleAfterOlderRelease(db);
+   await sweepOrphanSecrets(db);
+   return outcome;
+}
+
+/** A boot of this release, as StorageManager opens the store. */
+async function upgrade() {
    const outcome = await migrate(db);
    await initializeSchema(db);
    await sweepOrphanSecrets(db);
@@ -164,35 +177,7 @@ async function locate030(content: string, location: string): Promise<void> {
    );
 }
 
-describe("who owns a version, which this release no longer writes to host_owned (#2852)", () => {
-   it("is its owner in 0.30.x, which fills the mark from it on its next write", async () => {
-      await boot();
-      await createDuckDBRepository(db).markVersionHostOwned(...KEY);
-      const row = async () =>
-         (
-            await db.all<{ owner: string; host_owned: boolean | null }>(
-               `SELECT owner, host_owned FROM versions WHERE ${WHERE}`,
-               KEY,
-            )
-         )[0];
-      expect(await row()).toEqual({ owner: "host:legacy", host_owned: null });
-
-      expect((await boot030()).applied).toEqual([]);
-      // v0.30.0, VersionRepository.setManifestPath, as it is there.
-      await db.run(
-         `UPDATE versions SET revision = coalesce(revision, 1) + 1, manifest_path = ?, host_owned = coalesce(host_owned, owner LIKE 'host:%'), updated_at = ? WHERE ${WHERE}`,
-         ["gs://b/m2.json", new Date().toISOString(), ...KEY],
-      );
-      expect(await row()).toEqual({ owner: "host:legacy", host_owned: true });
-
-      await boot();
-      expect(await createDuckDBRepository(db).getVersion(...KEY)).toMatchObject(
-         { owner: "host:legacy", hostOwned: true },
-      );
-   });
-});
-
-describe("a store of 0.30.x, opened by this release, by 0.30.x, and by this release again", () => {
+describe("a store of 0.30.x, opened by 0.31.x, by 0.30.x, by 0.31.x again, and by this release", () => {
    it("keeps every value, and applies the migration once", async () => {
       const before = await rowsOf030();
       expect((await boot()).applied).toEqual([LABEL]);
@@ -204,8 +189,14 @@ describe("a store of 0.30.x, opened by this release, by 0.30.x, and by this rele
 
       expect((await boot()).applied).toEqual([]);
       expect(await rowsOf030()).toEqual(before);
+
+      await upgrade();
       expect((await readLedger(db)).map((row) => row.version)).toEqual(
          MIGRATIONS.map((m) => m.id),
+      );
+      // drop_retired.spec.ts reads the rows; 0.30.x refuses the store.
+      await expect(boot030()).rejects.toThrow(
+         "PUBLISHER_STORE_SCHEMA_MISMATCH",
       );
    });
 
@@ -301,20 +292,20 @@ describe("version_contracts after a stay on 0.30.x", () => {
 
       it("is still in force when 0.30.x changed nothing, or wrote the same again", async () => {
          await capture030("content-1", "contract-1");
-         await boot();
+         await upgrade();
          expect(await contractInForce()).toBe("file-1");
       });
 
       it("is ignored once 0.30.x changed the contract", async () => {
          await capture030("content-1", "contract-2");
-         await boot();
+         await upgrade();
          expect(await contractInForce()).toBeUndefined();
       });
 
       it("is ignored once 0.30.x gave it a location, by the guard alone", async () => {
          await locate030("content-1", "/roots/b.json");
          expect(await contractInForce()).toBeUndefined();
-         await boot();
+         await upgrade();
          expect(await contractInForce()).toBeUndefined();
       });
 
@@ -323,7 +314,7 @@ describe("version_contracts after a stay on 0.30.x", () => {
             `UPDATE version_contracts SET content_hash = 'content-2' WHERE ${WHERE}`,
             KEY,
          );
-         await boot();
+         await upgrade();
          expect(await contractInForce()).toBeUndefined();
       });
    });
@@ -345,7 +336,7 @@ describe("version_contracts after a stay on 0.30.x", () => {
          await locate030("content-1", "/roots/a.json");
          // Nothing in the row says so.
          expect(await contractInForce()).toBe("file-1");
-         await boot();
+         await upgrade();
          expect(await contractInForce()).toBeUndefined();
       });
    });
@@ -403,7 +394,7 @@ describe("version_bindings", () => {
       );
       // Nothing in the rows says so.
       expect(await inForce()).toEqual(["binding-1"]);
-      await boot();
+      await upgrade();
       expect(await kept()).toBe(0);
    });
 
@@ -413,7 +404,7 @@ describe("version_bindings", () => {
       expect(await kept()).toBe(0);
 
       await bind();
-      await boot();
+      await upgrade();
       expect(await inForce()).toEqual(["binding-1"]);
    });
 
@@ -472,7 +463,7 @@ describe("version_bindings", () => {
       expect(await marks()).toBe(0);
       expect(await kept()).toBe(1);
       expect(await writtenFor()).toBe("guard-1");
-      await boot();
+      await upgrade();
       expect(await marks()).toBe(1);
       expect(await kept()).toBe(0);
       expect(await writtenFor()).toBeNull();
@@ -511,7 +502,7 @@ describe("the store's mark", () => {
       expect(await marks()).toBe(1);
       await boot030();
       expect(await marks()).toBe(0);
-      await boot();
+      await upgrade();
       expect(await marks()).toBe(1);
    });
 
