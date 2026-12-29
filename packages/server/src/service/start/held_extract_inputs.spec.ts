@@ -13,6 +13,7 @@ import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { BuildPlanRefreshingError, SourceRefusedError } from "../../errors";
+import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { answerTo } from "../../test_helpers/every_query";
 import { type FileLake, fileLake } from "../../test_helpers/extract_lake";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
@@ -475,11 +476,12 @@ it("stay planned after a publish of another version is refused while the table i
    const pkg = await startAgain();
    expect(pkg.getExtractPlan()).toHaveLength(1);
    expect(warnings(pkg)).toMatchObject([{ subject: "orders_x" }]);
-   const { status, built, failures } = await stand.server.build();
+   const { status, built } = await stand.server.build();
    expect({ status, built }).toEqual({ status: "FAILED", built: [] });
-   expect(failures).toEqual([
-      expect.stringContaining("reads a table for its extract"),
-   ]);
+   const store = stand.server.store as unknown as ResourceRepository;
+   const [run] = await store.listMaterializations("env-1", "pkg");
+   expect(run!.error).toContain("m.malloy");
+   expect(run!.error).toContain('Table "main.raw"');
 }, 90_000);
 
 it("are said to be away where a SQL text reads them, at a start, until they are back", async () => {

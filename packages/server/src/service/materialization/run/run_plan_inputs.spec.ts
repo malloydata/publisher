@@ -46,7 +46,7 @@ import {
 } from "../../../test_helpers/repository_packages";
 import { withOneDrawnName } from "../../../test_helpers/steady_names";
 import { recordConnectionType } from "../../connections/connection_type";
-import { SAVED_TARGETS } from "../../core/saved_target";
+import { SAVED_TARGETS, savedTargetPath } from "../../core/saved_target";
 import { sourceDefOf } from "../../model/ir/compiled_model";
 import type {
    OverStoredBase,
@@ -64,7 +64,7 @@ import {
    withheldKeysOf,
 } from "../plan/addressing";
 import { fileForCompiler } from "../domain/build_resolution";
-import { compileRunPlan, type RunPlan } from "./run_plan";
+import { compileRunPlan, type RunPlan, runPlanOf } from "./run_plan";
 
 const { open, publishedOf, versionFileOf, cleanup } = publishedVersions();
 afterEach(cleanup);
@@ -185,13 +185,10 @@ async function bothPlans(opened: OpenedVersion, ports: Ports = {}) {
    };
    const built = await buildModels();
    const compiles = spyOn(Malloy, "compile");
-   const made = await compileRunPlan({
-      ...pkg,
-      buildPlanInputs: async () => ({
-         stored,
-         settings: settingsOf(opened),
-         built,
-      }),
+   const made = await runPlanOf(pkg, {
+      stored,
+      settings: settingsOf(opened),
+      built,
    });
    const asMade = await asBuilt(made.runPlan);
    expect(compiles).not.toHaveBeenCalled();
@@ -204,9 +201,16 @@ async function bothPlans(opened: OpenedVersion, ports: Ports = {}) {
       asCompiled.accessReads = [];
       compiled.packagePlan.accessReads = [];
    }
-   // No database has a table of the name that a save gives an extract's target.
+   // No database has a table of the name that a save gives an extract's target. Only a
+   // key check has it, which the connection bound to the extracts reads.
+   const unchecked = Object.values(asMade.tables).map(
+      ({ rollup, ...table }) => ({
+         ...table,
+         ...(rollup && { rollup: { ...rollup, parentKeyChecks: undefined } }),
+      }),
+   );
    expect(
-      inspect(asMade.tables, { depth: null, maxStringLength: null }),
+      inspect(unchecked, { depth: null, maxStringLength: null }),
    ).not.toContain(SAVED_TARGETS);
    return { made, asMade, compiled, asCompiled };
 }
@@ -609,6 +613,98 @@ source: beside is pg.table('main.src') -> { group_by: id }
          fs.rmSync(folder, { recursive: true, force: true });
       }
    }, 60_000);
+
+   it("a rollup checked at the key of a source over an extract's copy, which reads the copy", async () => {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), "run-plan-lake-"));
+      const lake = await managedLake(folder);
+      const pg = recordConnectionType(
+         new DuckDBConnection("pg", path.join(folder, "pg.duckdb")),
+         "duckdb",
+      );
+      try {
+         await pg.runSQL(
+            "CREATE TABLE src AS SELECT 1 AS id, 2.5::DOUBLE AS amount",
+         );
+         const crew =
+            "CREATE TABLE credible.main.crew_t AS SELECT 1 AS flight_id, 3 AS size";
+         // Its column types are read here, with no lake behind it.
+         await lake.managed.runSQL("ATTACH ':memory:' AS credible");
+         await lake.managed.runSQL(crew);
+         const destination = (await lake.extracts
+            .destinationConfig()
+            .connections.lookupConnection("lake")) as DuckDBConnection;
+         await destination.runSQL(crew);
+         const opened = await open(
+            {
+               "copy.malloy": `#(extract) into="credible.orders" freshness.window="1h"
+query: orders_extract is pg.table('main.src') -> { select: id, amount }
+`,
+               "reader.malloy": `source: crew is credible.table('main.crew_t') extend {
+  primary_key: flight_id
+  #(rollup) grain=["flight_id"]
+  measure: crew_size is size.sum()
+}
+source: orders is credible.table('orders') extend {
+  primary_key: id
+  join_many: crew on crew.flight_id = id
+}
+`,
+            },
+            {
+               on: new Map([
+                  ["credible", lake.managed],
+                  ["pg", pg],
+               ]),
+               lake: lake.extracts,
+            },
+         );
+         const { asMade, asCompiled } = await bothPlans(opened);
+         const checkOf = ({ tables }: typeof asMade) =>
+            Object.values(tables).flatMap(
+               ({ rollup }) =>
+                  (rollup as RollupVariantPlan)?.parentKeyChecks ?? [],
+            )[0]!.sql;
+         // The file has the name that a save gives the copy, and a run that
+         // compiles its address. The connection reads the one copy by either.
+         const [ofFile, ofCompile] = [checkOf(asMade), checkOf(asCompiled)];
+         expect(ofFile).toContain(savedTargetPath("orders"));
+         const address = /extracts\.(orders__x\w+)/.exec(ofCompile)![1]!;
+         const tag = { publisherExtract: { address, generation: 1 } };
+         for (const sql of [
+            "BEGIN TRANSACTION",
+            `CALL credible.set_commit_message('malloy-publisher', 'extract', extra_info => '${JSON.stringify(tag)}')`,
+            `CREATE TABLE credible.extracts.${address}__g1 AS SELECT unnest([1, 1, 2]) AS id, 2.5::DOUBLE AS amount`,
+            "COMMIT",
+         ]) {
+            await destination.runSQL(sql);
+         }
+         const { rows } = await destination.runSQL(
+            "SELECT max(snapshot_id)::INTEGER AS at FROM credible.snapshots()",
+         );
+         const { binder, bound } = opened.extracts!;
+         binder.setManifestEntries(() => [
+            {
+               physicalTableName: `${address}__g1`,
+               destination: "credible",
+               dataAsOf: new Date().toISOString(),
+               generation: 1,
+               extract: {
+                  target: "credible.orders",
+                  address,
+                  snapshot: Number(rows[0]!.at),
+               },
+            },
+         ]);
+         const reads = await bound.lookupConnection("credible");
+         const found = await reads.runSQL(ofFile);
+         expect(found.rows).toEqual((await reads.runSQL(ofCompile)).rows);
+         expect(found.rows).not.toEqual([]);
+      } finally {
+         await pg.close();
+         await lake.close();
+         fs.rmSync(folder, { recursive: true, force: true });
+      }
+   }, 60_000);
 });
 
 describe("where the parts do not fit", () => {
@@ -646,15 +742,7 @@ source: a is duckdb.sql("SELECT 1 AS id") -> { group_by: id }
       }: Awaited<ReturnType<typeof partsOf>>,
       ports: Ports = {},
       signal?: AbortSignal,
-   ) =>
-      compileRunPlan(
-         {
-            ...publishedOf(opened),
-            ...ports,
-            buildPlanInputs: async () => inputs,
-         },
-         signal,
-      );
+   ) => runPlanOf({ ...publishedOf(opened), ...ports }, inputs, signal);
 
    it("fails a run whose build models lack a planned table", async () => {
       const parts = await partsOf(STORED);

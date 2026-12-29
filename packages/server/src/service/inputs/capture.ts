@@ -28,6 +28,7 @@
  * are those its query gives, whatever was built.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { trackBackgroundWork } from "../core/background_work";
 import type {
    Connection,
@@ -43,7 +44,10 @@ import { isMaybeHidden } from "../../relation_errors";
 import { canonicalJson } from "../address/digest";
 import { within } from "../core/deadline";
 import { savedTargetPath } from "../core/saved_target";
-import { predictedTargetSchema } from "../extracts/extract_binding";
+import {
+   copiedTargetSchema,
+   predictedTargetSchema,
+} from "../extracts/extract_binding";
 import { extractTargetTableOf } from "../extracts/extract_scan";
 import { runBounded } from "../materialization/domain/bounded_pool";
 import { columnNamed } from "../materialization/domain/column_diff";
@@ -296,6 +300,20 @@ const HOLDS_CREDENTIAL = `It has a password or a signed link written into it. ${
 const AFTER_FINISH =
    "This version's capture is finished, and no compile of it asked for this before.";
 
+/** Under the name as declared: the target has another address in each package. */
+const targetForm = (
+   { name }: InfoConnection,
+   path: string,
+   schema: TableSourceDef,
+) =>
+   storedForm(
+      {
+         ...schema,
+         tablePath: savedTargetPath(extractTargetTableOf(name, path)!),
+      },
+      "table",
+   );
+
 export class Capture {
    /** What every compile of the version reads its schemas from. */
    readonly source: SchemaSource;
@@ -314,6 +332,8 @@ export class Capture {
    readonly #sqlOfExtracts = new Set<string>();
    /** The connections that it logged as not opened. */
    readonly #notOpened = new Set<string>();
+   /** Of the extract target whose query compiles: whether a read of it got no answer. */
+   readonly #ofTarget = new AsyncLocalStorage<{ isUnanswered: boolean }>();
    #finished = false;
    /** When its first read began. */
    #since: number | undefined;
@@ -331,6 +351,11 @@ export class Capture {
       lookup: (name?: string) => Promise<InfoConnection>,
       file?: VersionContract,
       private readonly limits?: ReadLimits,
+      /**
+       * An extract's target whose origin does not answer has the columns of the copy
+       * that is bound. For a run: no contract holds them.
+       */
+      private readonly takesCopies = false,
    ) {
       this.file = file;
       const inFile = file && heldByContract(file);
@@ -387,7 +412,11 @@ export class Capture {
                           }),
                     )
                   : undefined;
-            return read ?? this.#unread(input, NOT_IN_TIME);
+            return (
+               read ??
+               (await this.#copied(input)) ??
+               this.#unread(input, NOT_IN_TIME)
+            );
          }),
          READS,
       );
@@ -451,17 +480,9 @@ export class Capture {
       }
       const target = await this.#target(connection, input.name);
       if (target) {
-         if ("error" in target) return { refused: redactSecrets(target.error) };
-         // The name as declared: the target has another address in each package.
-         return storedForm(
-            {
-               ...target.schema,
-               tablePath: savedTargetPath(
-                  extractTargetTableOf(connection.name, input.name)!,
-               ),
-            },
-            "table",
-         );
+         return "error" in target
+            ? { refused: redactSecrets(target.error) }
+            : targetForm(connection, input.name, target.schema);
       }
       // A schema is named by its key, and Malloy's own key is this one.
       const key = `${input.connection}:${input.name}`;
@@ -488,9 +509,41 @@ export class Capture {
       return { refused };
    }
 
+   /** For a run: the columns of the copy of the extract that writes `path`. */
+   async #copyOf(connection: InfoConnection, path: string) {
+      return this.takesCopies
+         ? copiedTargetSchema(connection, path)
+         : undefined;
+   }
+
+   /** {@link #copyOf} of `input`, whose origin did not answer in time. */
+   async #copied(input: WantedInput) {
+      if (!this.takesCopies || input.kind !== "table") return undefined;
+      const connection = await this.#lookup(input.connection).catch(
+         () => undefined,
+      );
+      const copy = connection && (await this.#copyOf(connection, input.name));
+      return copy && targetForm(connection, input.name, copy.schema);
+   }
+
+   /** Notes that what the target's query reads could not be read. */
+   #unanswered(): void {
+      const of = this.#ofTarget.getStore();
+      if (of) of.isUnanswered = true;
+   }
+
    /** What `path` gives when an extract of the version writes it. */
    async #target(connection: InfoConnection, path: string) {
-      const target = await predictedTargetSchema(connection, path);
+      const of = { isUnanswered: false };
+      const target = await this.#ofTarget.run(of, () =>
+         predictedTargetSchema(connection, path),
+      );
+      if (target && "error" in target && of.isUnanswered) {
+         const copied = await this.#copyOf(connection, path);
+         if (copied) return copied;
+         // Nor has the target of the extract that reads this one.
+         this.#unanswered();
+      }
       if (target && !this.#finished) {
          const { name: connectionName, dialectName: dialect } = connection;
          this.#targets.set(readKey(connectionName, "table", path), {
@@ -516,11 +569,13 @@ export class Capture {
          this.#onMiss,
       );
       return withSchemaReads(connection, {
-         sql: (sentence, options) => {
+         sql: async (sentence, options) => {
             this.#sqlOfExtracts.add(
                readKey(connection.name, "sql", sentence.selectStr),
             );
-            return answers.sql(sentence, options);
+            const read = await answers.sql(sentence, options);
+            if (!read.structDef) this.#unanswered();
+            return read;
          },
          tables: async (tables, options) => {
             const schemas: Record<string, TableSourceDef> = {};
@@ -534,6 +589,7 @@ export class Capture {
                else schemas[key] = target.schema;
             }
             const read = await answers.tables(others, options);
+            if (Object.keys(read.errors).length > 0) this.#unanswered();
             return {
                schemas: { ...schemas, ...read.schemas },
                errors: { ...errors, ...read.errors },

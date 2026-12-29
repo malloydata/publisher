@@ -3,7 +3,7 @@
 
 /**
  * A run that finds a source compiling to another address than the one it
- * was dispatched for (`definition_changed`: an upstream column was retyped
+ * was dispatched for (`definition_changed`: the package's file was edited
  * since the plan was derived) loads the package again
  * before it settles. The next read of the plan names the address the source
  * compiles to now, and a run dispatched at it builds. Re-derivations are one
@@ -23,7 +23,6 @@ import { logger } from "../../src/logger";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName, VersionRef } from "../../src/service/core/identity";
-import { readUpstreamSchemas } from "../../src/service/materialization";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import {
@@ -86,6 +85,8 @@ interface Fixture {
    /** A standalone run of the package, settled and rebound. */
    autoRun(): Promise<Materialization>;
    /** The package's file as it is on disk. */
+   /** Changes `c_mat` in the package's file and loads nothing. Returns its undo. */
+   edit(): () => void;
    modelText(): string;
    query(malloy: string): Promise<string | undefined>;
    close(): Promise<void>;
@@ -172,19 +173,6 @@ async function fixture(
    const loadedPlan = pkg.getBuildPlan()!.sources;
    const entryOf = (name: string) =>
       Object.entries(loadedPlan).find(([, s]) => s.name === name)!;
-   // A run reads the table from its catalog again, as a run on a copy
-   // loaded before the change does once it has read the table anew. A
-   // published version reads none: its contract holds them.
-   const connection = (name: string) => pkg.getMalloyConnection(name);
-   if (!versioned) {
-      (
-         pkg as unknown as {
-            readUpstreamSchemas: (tables: never[], use: string) => unknown;
-         }
-      ).readUpstreamSchemas = (tables) =>
-         readUpstreamSchemas({ tables, connection, refresh: true });
-   }
-
    const settle = async (id: string): Promise<Materialization> => {
       const deadline = Date.now() + 120_000;
       for (;;) {
@@ -251,6 +239,16 @@ async function fixture(
             version as never,
          );
          return settle(created.id);
+      },
+      edit() {
+         const file = path.join(pkg.getPackagePath(), "m.malloy");
+         const aside = path.join(root, "m.malloy.loaded");
+         fs.renameSync(file, aside);
+         fs.writeFileSync(file, model.replace("amt.sum()", "amt.max()"));
+         // Moved back, it is the file that was loaded, its time too.
+         return () => {
+            if (fs.existsSync(aside)) fs.renameSync(aside, file);
+         };
       },
       modelText: () =>
          fs.readFileSync(path.join(pkg.getPackagePath(), "m.malloy"), "utf8"),
@@ -332,16 +330,25 @@ describe("a run that finds a source's address moved re-derives the served plan",
    let first: Materialization;
    let afterFirst: string;
    let second: Materialization;
+   let refreshes: ReturnType<typeof countRefreshes>;
 
    beforeAll(async () => {
       f = await fixture();
       await f.warehouse.runSQL("ALTER TABLE t ALTER COLUMN amt TYPE DOUBLE");
+      // A run keeps the columns of its load, so an edited file moves the address for
+      // it. The file is back by the time the package is loaded again.
+      const undo = f.edit();
+      refreshes = countRefreshes(f.env, (refresh) => {
+         undo();
+         return refresh();
+      });
       first = await f.run(f.loaded, "c_mat_t1");
       afterFirst = await f.plannedAddress();
       second = await f.run(afterFirst, "c_mat_t2");
    }, 300_000);
 
    afterAll(async () => {
+      refreshes?.restore();
       await f?.close();
    });
 
@@ -456,11 +463,12 @@ describe("a failed re-derivation after a moved address", () => {
       warn = spyOn(logger, "warn");
       f = await fixture();
       // The upstream cannot be read by the time the plan is derived again.
+      const undo = f.edit();
       refreshes = countRefreshes(f.env, async (refresh) => {
+         undo();
          await f.warehouse.runSQL("DROP TABLE IF EXISTS t");
          return refresh();
       });
-      await f.warehouse.runSQL("ALTER TABLE t ALTER COLUMN amt TYPE DOUBLE");
       warn.mockClear();
       // The backoff reads this clock, which only the tests below move.
       clock = Date.now();

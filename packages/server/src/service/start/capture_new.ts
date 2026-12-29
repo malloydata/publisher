@@ -216,6 +216,45 @@ function refuseOutright(
    });
 }
 
+/**
+ * Throws for the files that read what could not be read, and names both, and for one
+ * that no longer compiles: a run that went on would leave out their tables.
+ */
+export function refuseRun(
+   environment: StartingEnvironment,
+   row: Version,
+   { saves, missing }: Pick<VersionCapture, "saves" | "missing">,
+   /** The files that did not compile before either, which the version goes without. */
+   leftOut: readonly string[] = [],
+): void {
+   const refused = saves.made.filter((file) => file.state === "refused");
+   if (refused.length === 0) {
+      return refuseText(
+         saves.made.filter(({ path }) => !leftOut.includes(path)),
+         [],
+      );
+   }
+   throwIfBusy(missing);
+   const files = refused.map(({ path }) => path);
+   const columns = missing.filter(({ lacks }) => lacks !== "types");
+   if (columns.length === 0) {
+      const names = refused.flatMap(({ inputs }) =>
+         inputs.map(({ connection }) => JSON.stringify(connection)),
+      );
+      throw new ModelCompilationError({
+         message: `Nothing is built, since ${files.sort().join(", ")} could not be compiled: connection ${[...new Set(names)].sort().join(", ")} is not configured, or cannot be opened.`,
+      });
+   }
+   throw inputsRefused(environment, row, columns.map(inputRefused), {
+      what: "Nothing is built",
+      since: `what ${files.sort().join(", ")} reads could not be read`,
+      or: "",
+      suggestions: [
+         "The findings say what could not be read, and why. Correct that, and run it again.",
+      ],
+   });
+}
+
 /** Throws for a file whose text does not compile, and for `refusals`, which no load serves. */
 function refuseText(
    files: VersionCapture["saves"]["made"],
@@ -243,6 +282,8 @@ export async function captureUnversioned(
       known: file,
       lackedBefore,
       unconfiguredBefore,
+      background = false,
+      forRun = false,
       ...given
    }: CaptureWith & {
       folder: string;
@@ -255,6 +296,10 @@ export async function captureUnversioned(
       lackedBefore?: readonly MissingInput[];
       /** The files of that one which name a connection that is not configured. */
       unconfiguredBefore?: ReadonlyMap<string, string>;
+      /** It goes behind the loads. */
+      background?: boolean;
+      /** A run builds of it, so a file that reads what is not there fails it, by name. */
+      forRun?: boolean;
    },
 ): Promise<NewCapture & { contract: VersionContract }> {
    const made = await captureSaves(environment, row, {
@@ -262,7 +307,7 @@ export async function captureUnversioned(
       file,
       namedFile: undefined,
       published: "since",
-      background: false,
+      background,
       isJudged: "whole",
    });
    if ("refused" in made) {
@@ -271,7 +316,10 @@ export async function captureUnversioned(
    const { captured, inputsHash } = made;
    const { saves, missing, known } = captured;
    refuseText(saves.made, made.refusals);
-   for (const { path, unconfigured } of lackedBefore ? saves.made : []) {
+   if (forRun) refuseRun(environment, row, captured);
+   for (const { path, unconfigured } of lackedBefore || forRun
+      ? saves.made
+      : []) {
       if (unconfigured && !unconfiguredBefore?.has(path)) {
          throw new ModelCompilationError(unconfigured);
       }

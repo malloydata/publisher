@@ -74,13 +74,16 @@ export type RunPlan = Pick<PackagePlan, "builds" | "connectionDigests"> &
    };
 
 /** What a run compiles its plan from: the package as loaded. */
-type RunPlanPackage = Parameters<typeof compilePackageBuildPlan>[0] & {
+type RunPlanPackage = Parameters<typeof compilePackageBuildPlan>[0];
+
+/** The package as a run plans it. `Package` gives it for each version that is held. */
+export interface PackageToRun extends RunPlanPackage {
    /**
-    * What the run is planned from in place of a compile, with the load worker's part
-    * made for this run. No package gives it yet, and then the run compiles its plan.
+    * What a run is planned from, made for that run. It rejects where the load worker
+    * cannot make its part: the run then fails. Absent: the run compiles its plan.
     */
-   buildPlanInputs?(signal?: AbortSignal): Promise<BuildPlanInputs>;
-};
+   runInputs?(signal?: AbortSignal): Promise<BuildPlanInputs>;
+}
 
 /** A run's plan, and the package plan the load gate reads beside it. */
 interface CompiledRunPlan {
@@ -88,20 +91,29 @@ interface CompiledRunPlan {
    packagePlan: ReturnType<typeof derivePackagePlan>;
 }
 
+/** What a run builds of `pkg`. */
+export async function planForRun(
+   pkg: PackageToRun,
+   signal?: AbortSignal,
+   packageName?: string,
+): Promise<CompiledRunPlan> {
+   return pkg.runInputs
+      ? runPlanOf(pkg, await pkg.runInputs(signal), signal, packageName)
+      : compileRunPlan(pkg, signal, packageName);
+}
+
 /**
- * Compile `pkg`'s plan for a run on this thread: the package's files
+ * Compile `pkg`'s plan on this thread: the package's files
  * compiled once, its {@link PackagePlan} derived from that compile as a load
  * derives it, and the run's view taken from both. The derivation's findings
- * are logged once it returns or throws, under `packageName`. A package that
- * gives `buildPlanInputs` has the plan made of those, and nothing compiles.
+ * are logged once it returns or throws, under `packageName`. A run of a held
+ * version has {@link planForRun} instead; a simulated build still compiles.
  */
 export async function compileRunPlan(
    pkg: RunPlanPackage,
    signal?: AbortSignal,
    packageName?: string,
 ): Promise<CompiledRunPlan> {
-   const inputs = await pkg.buildPlanInputs?.(signal);
-   if (inputs) return runPlanOf(pkg, inputs, signal, packageName);
    const diagnostics: PlanDiagnostic[] = [];
    let compiled: Awaited<ReturnType<typeof compilePackageBuildPlan>>;
    let packagePlan: ReturnType<typeof derivePackagePlan>;
@@ -148,8 +160,12 @@ function runPlanIn(
    };
 }
 
-/** A run's plan of `from`, its findings logged as a compiled one's are. */
-async function runPlanOf(
+/**
+ * A run's plan of `from`: the version's file, the settings of the moment and the build
+ * models that the load worker made. Nothing compiles on this thread. Its findings are
+ * logged as a compiled one's are.
+ */
+export async function runPlanOf(
    pkg: Parameters<typeof planToBuild>[0],
    from: BuildPlanInputs,
    signal?: AbortSignal,

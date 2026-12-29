@@ -142,6 +142,7 @@ import {
    unfinalizedPostgresSQL,
    fieldsStoredIn,
    previewTablesOf,
+   type PackageToRun,
 } from "../materialization";
 import type { PlannedReads } from "../materialization/domain/compiled_build_plan";
 import {
@@ -527,6 +528,11 @@ export interface PackageOfVersion {
     * yet. It binds none of them. Undefined: the version stores nothing.
     */
    overBuilt?(tables: FreshnessManifest): Promise<Snapshot | undefined>;
+   /** {@link PackageToRun.runInputs}. `copies`: the bound copies of its extracts. */
+   runInputs?(
+      signal: AbortSignal | undefined,
+      copies: readonly ManifestEntry[],
+   ): ReturnType<NonNullable<PackageToRun["runInputs"]>>;
    /** Whether a materialization of it runs, whose tables nothing is bound to yet. */
    isBuilding?(): boolean;
    /** When its extracts' origins are asked. Absent: as its extracts are first compiled. */
@@ -1032,6 +1038,8 @@ export class Package implements LoadGatedPackage {
 
    private asIfBuilt: PackageOfVersion["asIfBuilt"];
    private overBuilt: PackageOfVersion["overBuilt"];
+   /** {@link PackageToRun.runInputs}. */
+   public runInputs: PackageToRun["runInputs"];
    /** {@link PackageOfVersion.incompatibleFound}. */
    private incompatibleFound: PackageOfVersion["incompatibleFound"];
    private get mz(): PackageMaterialization {
@@ -2380,6 +2388,7 @@ export class Package implements LoadGatedPackage {
       incompatibleFound,
       asIfBuilt,
       overBuilt,
+      runInputs,
       isBuilding,
       origins,
    }: PackageOfVersion): Promise<Package> {
@@ -2445,6 +2454,10 @@ export class Package implements LoadGatedPackage {
       pkg.incompatibleFound = incompatibleFound;
       pkg.asIfBuilt = asIfBuilt;
       pkg.overBuilt = overBuilt;
+      pkg.runInputs =
+         runInputs &&
+         ((signal) =>
+            runInputs(signal, pkg.mz.boundTables().boundExtractEntries()));
       pkg.versionFiles = files;
       pkg.keepsUntyped = keepsUntyped(versionId, {
          contract,

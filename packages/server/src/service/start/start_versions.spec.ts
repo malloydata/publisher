@@ -51,6 +51,8 @@ const maker = {
    },
    write: (...given: Parameters<VersionMaker["write"]>) =>
       new VersionMaker(pool).write(...given),
+   buildModels: (...given: Parameters<VersionMaker["buildModels"]>) =>
+      new VersionMaker(pool).buildModels(...given),
 };
 
 beforeAll(() => {
