@@ -58,8 +58,10 @@ export interface Settings {
    packageName: string;
    /** Undefined: it does not resolve. */
    connection(name: string): PlannedConnection | undefined;
-   /** Which connections Malloy tells apart by nothing: those of one digest. Absent: none. */
-   digestShared?: { shared?(connectionName: string): string | undefined };
+   /** Which connections Malloy tells apart by nothing: those of one digest. */
+   digestShared: { shared?(connectionName: string): string | undefined };
+   /** Of the sources that Malloy could not key where they are built, why, by sourceID. */
+   unkeyable?: ReadonlyMap<string, string>;
 }
 
 export function planAtSettings(stored: StoredTables, settings: Settings): Plan {
@@ -102,7 +104,7 @@ function answerOf<T>(ask: () => T): T | undefined {
 
 function addressesOf(
    { plan, tables }: StoredTables,
-   { environmentName, packageName, digestShared }: Settings,
+   { environmentName, packageName, digestShared, unkeyable }: Settings,
    connections: ReadonlyMap<string, PlannedConnection>,
 ): Plan["addresses"] {
    const addresses: Record<string, string | UnaddressableSource> = {};
@@ -117,6 +119,11 @@ function addressesOf(
             unaddressable: facts?.untextable ?? NO_ADDRESS,
             code: UNTEXTABLE,
          };
+         continue;
+      }
+      const noKey = unkeyable?.get(sourceID);
+      if (noKey !== undefined) {
+         addresses[sourceID] = { unaddressable: noKey };
          continue;
       }
       const { connectionName } = facts;
@@ -144,7 +151,7 @@ function addressesOf(
          continue;
       }
       addresses[sourceID] = address;
-      const digest = digestShared?.shared?.(connectionName);
+      const digest = digestShared.shared?.(connectionName);
       // Malloy has one key for both, so a build could read either one's table.
       keysOf[sourceID] =
          sharedSql !== undefined && digest !== undefined
