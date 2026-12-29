@@ -49,7 +49,7 @@ create table run (                 -- [run_id]  one run of a loop, with everythi
   final_model_version varchar,     -- the model the run ended on: the last kept change's, else the base. Q2 Q14 ("now"), Overview, the next run's Pin.
   set_version        varchar,      -- hash of the questions and goldens pinned. loop: a new set version means measure "before" again.
   query_ids          varchar,      -- latency only: the queries pinned, a JSON list. Null for a quality run. Compare: the same queries on both sides.
-  answerer           varchar,      -- answering model. Run page. Two runs with different answerers are not compared.
+  answerer           varchar,      -- answering model, and the claude CLI it ran on. Run page. Two runs with different answerers are not compared.
   judge              varchar,      -- judging model. Run page. Same reason.
   search_mode        varchar,      -- how the server searched (semantic | lexical). Run page. Same reason.
   server_version     varchar,      -- the release of the server that answered. Run page. Same reason.

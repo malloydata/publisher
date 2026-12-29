@@ -4,8 +4,8 @@ answers its questions about one place and decides nothing. Stdlib only, and the 
 
   python3 loop_host_local.py import-set --loop DIR --set SET --approved-by WHO    # a person's command
 
-loop.py uses `open_host` and the class below: `settings`, `rows`, `load`, `served`, `wait_served`, `changed`,
-`put_back`, `problems`, `search`, `joins`, `answer_flags`, `search_mode`, `server_version`, `one_at_a_time`.
+loop.py uses `open_host` and the class below: `settings`, `rows`, `load`, `load_all`, `served`, `wait_served`, `changed`,
+`put_back`, `problems`, `search`, `joins`, `model_files`, `search_mode`, `server_version`, `one_at_a_time`.
 Another host is another file with the same names.
 
 DIR/loop.toml:
@@ -21,6 +21,7 @@ DIR/loop.toml:
   answerer    = "sonnet"
   judge       = "sonnet"
   parallel    = 4                          # answering agents at a time
+  sign_in     = "PUBLISHER_HEADER"         # only when the server wants one: the environment variable that holds its header
   usd_per_tib = 6.25                       # or usd_per_compute_hour: what the warehouse bills. Neither for a local file
 
 The rows folder holds goldens, held-out ones too. The conducting agent has no business there: keep it out of
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
 import fcntl
 import io
 import json
@@ -42,24 +44,22 @@ import time
 import tomllib
 from typing import Any
 
-import loop
-import check_findable
-import edit_checks
-import publisher_rest
-from boxes import golden_rules, score_rules
+from loop_core import SCHEMA, Stop, current_goldens, needs_of, schema
+from publisher_client import CannotAsk, Package, mcp_call
 
 NEEDED = ("target", "environment", "package", "model_path", "repo", "publisher", "mcp_url", "answerer", "judge")
 SERVED_WITHIN_S = 90
+SEARCHED_WITHIN_S = 300   # the server builds its search index after a load
 
 
 def open_host(folder: pathlib.Path, schema: dict[str, dict[str, Any]]) -> Host:
     try:
         settings = tomllib.loads((folder / "loop.toml").read_text())
     except OSError as e:
-        raise loop.Stop(f"{folder / 'loop.toml'} cannot be read: {e}. loop_host_local.py says what it holds") from e
+        raise Stop(f"{folder / 'loop.toml'} cannot be read: {e}. loop_host_local.py says what it holds") from e
     lacks = [k for k in NEEDED if not settings.get(k)]
     if lacks:
-        raise loop.Stop(f"{folder / 'loop.toml'} does not name {', '.join(lacks)}")
+        raise Stop(f"{folder / 'loop.toml'} does not name {', '.join(lacks)}")
     return Host(folder.resolve(), settings, schema)
 
 
@@ -70,6 +70,7 @@ class Host:
         self.where = (folder / settings.get("rows", "rows")).resolve()
         self.where.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.db = self.where / "rows.duckdb"
+        self.package = Package(settings["publisher"], settings["environment"], settings["package"], settings.get("sign_in", ""))
         self.check_tables()
 
     # ---------------------------------------------------------------- rows
@@ -77,19 +78,19 @@ class Host:
         p = subprocess.run(["duckdb", *(["-readonly"] if read_only else []), "-json", str(self.db)], input=text,
                            capture_output=True, text=True)
         if p.returncode or "Error:" in p.stderr:
-            raise loop.Stop(f"the rows in {self.db} could not be read or written: {p.stderr.strip()[-800:]}")
+            raise Stop(f"the rows in {self.db} could not be read or written: {p.stderr.strip()[-800:]}")
         return p.stdout
 
     def check_tables(self) -> None:
         """Make the tables from schema.sql the first time; after that, refuse a store made from another one."""
         if not self.db.exists():
-            self.sql((loop.HERE / "schema.sql").read_text())
+            self.sql(SCHEMA.read_text())
         got = json.loads(self.sql("select table_name t, list(column_name order by column_index) c from duckdb_columns() "
                                   "where not internal group by 1 union all select '', [];", True))
         have, want = {r["t"]: r["c"] for r in got if r["t"]}, {t: list(x["columns"]) for t, x in self.schema.items()}
         if have != want:
             wrong = sorted(t for t in {*have, *want} if have.get(t) != want.get(t))
-            raise loop.Stop(f"the tables {', '.join(wrong)} in {self.db} are not as schema.sql has them. Rows are not converted: "
+            raise Stop(f"the tables {', '.join(wrong)} in {self.db} are not as schema.sql has them. Rows are not converted: "
                             f"start with a new rows folder")
 
     def rows(self, table: str, **where: Any) -> list[dict[str, Any]]:
@@ -99,25 +100,33 @@ class Host:
         yes_no = [c for c, t in self.schema[table]["columns"].items() if t == "boolean"]
         return [{**r, **{c: {"true": True, "false": False}.get(r[c], r[c]) for c in yes_no}} for r in got]
 
-    def load(self, table: str, rows: list[dict[str, Any]]) -> None:
-        """Save rows under their keys, a row with the same key replaced, all of them or none."""
-        if not rows:
-            return
-        columns, key = self.schema[table]["columns"], self.schema[table]["key"]
-        unknown = {k for r in rows for k in r} - set(columns)
-        if unknown:
-            raise loop.Stop(f"{table} has no column {', '.join(sorted(unknown))}")
+    def load(self, table: str, rows: list[dict[str, Any]], by_a_person: bool = False) -> None:
+        self.load_all({table: rows}, by_a_person)
+
+    def load_all(self, tables: dict[str, list[dict[str, Any]]], by_a_person: bool = False) -> None:
+        """Save rows under their keys, a row with the same key replaced: all rows of all the tables, or none."""
+        tables = {t: rows for t, rows in tables.items() if rows}
+        if "golden" in tables and not by_a_person:
+            raise Stop("a run does not write goldens. A person imports them with import-set")
         with tempfile.TemporaryDirectory(dir=self.where) as tmp:
-            batch = pathlib.Path(tmp) / "batch.jsonl"
-            batch.write_text("".join(json.dumps(r) + "\n" for r in rows))
-            types = ", ".join(f"{c}: '{t}'" for c, t in columns.items())
-            page = self.where / f"{table}.parquet"
-            self.sql(f".bail on\nbegin;\ncreate temp table batch as select * from read_json('{batch}', format='newline_delimited', "
-                     f"columns={{{types}}}, maximum_object_size=1073741824);\n"
-                     f"delete from {table} using batch where {' and '.join(f'{table}.{k} = batch.{k}' for k in key)};\n"
-                     f"insert into {table} select * from batch;\ncommit;\n"
-                     f"copy {table} to '{tmp}/page.parquet' (format parquet);\n")
-            (pathlib.Path(tmp) / "page.parquet").replace(page)   # what the results page reads
+            put, pages = [], []
+            for table, rows in tables.items():
+                columns, key = self.schema[table]["columns"], self.schema[table]["key"]
+                unknown = {k for r in rows for k in r} - set(columns)
+                if unknown:
+                    raise Stop(f"{table} has no column {', '.join(sorted(unknown))}")
+                batch = pathlib.Path(tmp) / f"{table}.jsonl"
+                batch.write_text("".join(json.dumps(r) + "\n" for r in rows))
+                types = ", ".join(f"{c}: '{t}'" for c, t in columns.items())
+                put.append(f"create temp table new_{table} as select * from read_json('{batch}', format='newline_delimited', "
+                           f"columns={{{types}}}, maximum_object_size=1073741824);\n"
+                           f"delete from {table} using new_{table} n where {' and '.join(f'{table}.{k} = n.{k}' for k in key)};\n"
+                           f"insert into {table} select * from new_{table};\n")
+                pages.append(f"copy {table} to '{tmp}/{table}.parquet' (format parquet);\n")
+            if put:
+                self.sql(f".bail on\nbegin;\n{''.join(put)}commit;\n{''.join(pages)}")
+            for table in tables:   # what the results page reads
+                (pathlib.Path(tmp) / f"{table}.parquet").replace(self.where / f"{table}.parquet")
 
     @contextlib.contextmanager
     def one_at_a_time(self):
@@ -125,66 +134,77 @@ class Host:
             try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as e:
-                raise loop.Stop("another `loop.py` is at work on this loop. Wait for it to end") from e
+                raise Stop("another `loop.py` is at work on this loop. Wait for it to end") from e
             yield
 
     # ---------------------------------------------------------------- the served model
-    @property
-    def _at(self) -> tuple[str, str, str]:
-        return self.settings["publisher"], self.settings["environment"], self.settings["package"]
+    def _ask(self, what: str, *args: Any) -> Any:
+        """Ask the server, or stop with what it said."""
+        try:
+            return getattr(self.package, what)(*args)
+        except CannotAsk as e:
+            raise Stop(f"the model server could not be asked, and nothing was decided: {e}") from e
 
     def served(self) -> str:
-        sha = publisher_rest.package_identity(*self._at).get("sourceContentSha")
+        sha = self._ask("model_version")
         if not sha:
-            raise loop.Stop(f"{self._at[0]} does not serve {self._at[1]}/{self._at[2]}. Start the model server, or see its loadErrors")
+            raise Stop(f"{self.package.base} does not serve {self.package.package}. See loadErrors in its /api/v0/status")
         return sha
 
     def wait_served(self, not_this: str) -> str:
         """Have the server read the files again: the model version it serves, once that is not the one named."""
         end = time.monotonic() + SERVED_WITHIN_S
-        publisher_rest.get_json(self._at[0], f"api/v0/environments/{self._at[1]}/packages/{self._at[2]}?reload=true")
+        self._ask("reload")
         while (sha := self.served()) == not_this:
             if time.monotonic() > end:
-                raise loop.Stop(f"the server still serves the model as it was {SERVED_WITHIN_S} s after the files changed. Start "
-                                f"it in watch mode for {self._at[1]}, on {self.repo}")
+                raise Stop(f"the server still serves the model as it was {SERVED_WITHIN_S} s after the files changed. Start "
+                           f"it in watch mode for {self.package.environment}, on {self.repo}")
             time.sleep(0.3)
         return sha
 
     def server_version(self) -> str | None:
-        return publisher_rest.get_json(self._at[0], "api/v0/status").get("version")
+        return self._ask("server").get("version")
 
     def problems(self) -> list[str]:
-        try:
-            return edit_checks.package_problems(*self._at, self.settings["model_path"])
-        except edit_checks.CannotAsk as e:
-            raise loop.Stop(f"the server could not check the model: {e}") from e
+        return self._ask("problems", self.settings["model_path"])
 
-    def joins(self) -> dict[str, dict[str, str]] | None:
-        return score_rules.joins_of(check_findable.field_facts(*self._at, self.settings["model_path"]))
+    def joins(self) -> dict[str, dict[str, str]]:
+        return self._ask("joins")
 
-    def search(self, args: dict[str, Any]) -> Any:
-        return loop.run_baseline.mcp_call(self.settings["mcp_url"], "get_context", args)
+    def model_files(self) -> dict[str, str]:
+        return self._ask("model_files")
+
+    def search(self, args: dict[str, Any], mode: str | None = None) -> Any:
+        """One get_context call's answer, once the server's search index is built, and None when it refuses the call.
+        With `mode`, it is waited for until it ranks that way: embeddings come some time after the words do."""
+        end = time.monotonic() + SEARCHED_WITHIN_S
+        while True:
+            try:
+                got = mcp_call(self.settings["mcp_url"], "get_context", args)
+            except CannotAsk as e:
+                if e.status is None and e.payload is None:
+                    self.served()   # stops here when the server is down: a refusal is its own answer
+                return None
+            if got.get("retrieval") in (None, mode) or got["retrieval"] != "indexing" and not mode:
+                return got
+            if time.monotonic() > end:
+                raise Stop(f"a search is still ranked by {got['retrieval']!r} after {SEARCHED_WITHIN_S} s, not {mode or 'an index'}. "
+                           f"Nothing was measured. See the server's log")
+            time.sleep(2)
 
     def search_mode(self) -> str:
         """How the server ranks a search now: it says `retrieval` when it has an embedding provider."""
-        args = {"scopes": [{"environment": self._at[1], "package": self._at[2]}],
-                "search_targets": [{"target_type": "measure", "search_text": "total"}]}
-        payload, error, _ = loop.measure_search.wait_ready(args, self.search, self.settings["target"], print)
-        if error:
-            raise loop.Stop(f"a search failed on {self.settings['mcp_url']}: {error}")
-        return payload.get("retrieval") or "lexical"
-
-    def answer_flags(self) -> list[str]:
-        """How run_baseline.py reaches this place."""
-        publisher, environment, package = self._at
-        return ["--publisher", publisher, "--environment", environment, "--package", package, "--mcp-url", self.settings["mcp_url"],
-                "--model-path", self.settings["model_path"], "--parallel", str(self.settings.get("parallel", 4))]
+        got = self.search({"scopes": [{"environment": self.package.environment, "package": self.package.package}],
+                           "search_targets": [{"target_type": "measure", "search_text": "total"}]})
+        if got is None:
+            raise Stop(f"a search failed on {self.settings['mcp_url']}")
+        return got.get("retrieval") or "lexical"
 
     # ---------------------------------------------------------------- the files
     def _git(self, *words: str, given: bytes | None = None, cwd: pathlib.Path | None = None) -> bytes:
         p = subprocess.run(["git", *words], cwd=cwd or self.repo, input=given, capture_output=True)
         if p.returncode:
-            raise loop.Stop(f"git {words[0]} failed in {cwd or self.repo}: {p.stderr.decode(errors='replace').strip()[-600:]}")
+            raise Stop(f"git {words[0]} failed in {cwd or self.repo}: {p.stderr.decode(errors='replace').strip()[-600:]}")
         return p.stdout
 
     def changed(self, kept: list[str]) -> list[tuple[str, str | None, str | None]]:
@@ -205,7 +225,7 @@ class Host:
                     try:
                         out.append((name, None if a is None else a.decode(), None if b is None else b.decode()))
                     except UnicodeDecodeError as e:
-                        raise loop.Stop(f"{name} is not a text file. An edit changes the model's text files only") from e
+                        raise Stop(f"{name} is not a text file. An edit changes the model's text files only") from e
             return out
 
     def put_back(self, diff: str) -> None:
@@ -220,37 +240,50 @@ def _literal(v: Any) -> str:
 
 # -------------------------------------------------------------------- a person's command: the set
 
+KEPT_NOTES = ("kind", "rubric", "mustState", "mustNotUse", "definitions")
+
+
 def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
     """Questions and goldens from a set folder (cases.jsonl, routes.jsonl). A golden that changed is a new version,
     and the one before it is marked replaced. A verified golden is approved by the person named."""
     read = lambda name: [json.loads(x) for x in (set_dir / name).read_text().splitlines() if x.strip()] if (set_dir / name).exists() else []  # noqa: E731
-    routes = {r["qid"]: r for r in read("routes.jsonl")}
-    old = {}
+    routes = {r["qid"]: r.get("routes") or [] for r in read("routes.jsonl")}
+    old: dict[str, list[dict[str, Any]]] = {}
     for g in host.rows("golden"):
         old.setdefault(g["question_id"], []).append(g)
-    questions, goldens = [], []
+    questions, goldens, model = [], [], None
     for c in read("cases.jsonl"):
         q, g = c["qid"], c.get("golden") or {}
         questions.append({"question_id": q, "target": host.settings["target"], "question_text": c["question"],
                           "split": "working" if (c.get("split") or "dev") == "dev" else "holdout", "status": "active",
                           "source": "log" if c.get("timesAsked") else "import", "times_asked": c.get("timesAsked")})
-        # A question the model can answer yet names no field for has routes only for other models: no needs.
-        ways = [r["needs"] for _, r in score_rules.usable_routes(routes.get(q))]
-        new = {"golden_value": json.dumps(g.get("value")), "golden_query": g.get("canonicalQuery"),
-               "scoring_notes": json.dumps({k: g[k] for k in ("kind", "rubric", "mustState", "definitions") if g.get(k)}, sort_keys=True),
-               "needs": " | ".join(dict.fromkeys(", ".join(loop.short(n) for n in w) for w in ways)) or None,
-               "status": "approved" if golden_rules.scorable(g.get("status")) else "proposed"}
-        now_ = loop.current_goldens(old.get(q, [])).get(q)
-        if now_ and all(now_[k] == v for k, v in new.items()):
+        # The fields of each way to the answer that gives the golden on this model: `measure:orders:total` is orders.total.
+        ways = [", ".join(".".join(n.split(":", 2)[1:]) if n[:7] != "source:" else n.split(":")[1] for n in r["needs"]) for r in routes.get(q, [])
+                if r.get("needs") and r.get("state") in ("reproduces", "runs", "", None)]
+        value = g.get("value")
+        if value is None and g.get("path"):
+            with (set_dir / g["path"]).open() as f:
+                value = list(csv.DictReader(f))
+        new = {"golden_value": json.dumps(value), "golden_query": g.get("canonicalQuery"),
+               "scoring_notes": json.dumps({k: g[k] for k in KEPT_NOTES if g.get(k)}, sort_keys=True),
+               "needs": " | ".join(dict.fromkeys(ways)) or None,
+               "status": "approved" if g.get("status") in ("verified", "repaired") else "proposed"}
+        now_ = current_goldens(old.get(q, [])).get(q)
+        if not ways and new["golden_query"]:
+            model = model or (host._ask("fields"), host.joins())
+            new["needs"] = needs_of(new["golden_query"], *model)
+        # Fields read out of the golden's query depend on the model served now: they alone make no new version.
+        if now_ and all(now_[k] == v for k, v in new.items() if ways or k != "needs"):
             continue
         if now_:
             goldens.append({**now_, "status": "replaced"})
         ok = new["status"] == "approved"
         goldens.append({"question_id": q, "version": max((x["version"] for x in old.get(q, [])), default=0) + 1, **new,
-                        "approved_by": approved_by if ok else None, "approved_at": loop.now() if ok else None})
+                        "approved_by": approved_by if ok else None,
+                        "approved_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) if ok else None})
     host.load("question", questions)
-    host.load("golden", goldens)
-    loop.current_goldens(host.rows("golden"))
+    host.load("golden", goldens, by_a_person=True)
+    current_goldens(host.rows("golden"))
     return f"{len(questions)} questions, {sum(g['status'] != 'replaced' for g in goldens)} new or changed goldens."
 
 
@@ -262,11 +295,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--approved-by", required=True, help="who approved the goldens, as the results page says it")
     a = ap.parse_args(argv)
     try:
-        host = open_host(a.loop, loop.schema())
+        host = open_host(a.loop, schema())
         with host.one_at_a_time():
             print(import_set(host, a.set, a.approved_by))
         return 0
-    except loop.Stop as e:
+    except Stop as e:
         print(e)
         return 1
 

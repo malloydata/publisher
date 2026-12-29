@@ -22,206 +22,42 @@ RULES THIS FILE KEEPS
 - `next` starts from the rows and nothing else. Every row is saved under its key, so a step cut short is done
   again and saves the same rows. No folder has to survive between two calls.
 - No command writes `golden`. A person imports the set.
-- The folder an answering agent is started from holds questions only: no golden, no needed fields.
+- An answering agent is given a question and where to ask it: no golden, no needed fields (loop_agents.py).
 - The conducting agent reads the goldens of working questions. A held-out question is counted, never named.
 - An edit that holds an answer value is refused.
 - A doubt about a golden stops nothing. The decision is worked out with the doubted questions and without
   them: the same result stands, a different one waits for a person.
 - Scripts never edit the model. A dropped edit is put back from its saved diff.
+
+The rest of it: loop_core.py decides, loop_agents.py starts the agents, loop_judge.py scores, loop_host_local.py is
+where the rows and the model are, and publisher_client.py asks the server.
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
 import datetime
 import difflib
 import hashlib
 import importlib
-import io
 import json
 import pathlib
-import re
 import secrets
-import shutil
+import subprocess
 import sys
-import tempfile
 from collections.abc import Callable, Iterable
 from typing import Any
 
-HERE = pathlib.Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parents[1] / "eval-improve" / "scripts"), str(HERE.parents[1] / "eval-answer" / "scripts")]
+import loop_agents
+import loop_judge
+from loop_core import (CAUSES, MIN_JUDGED, NONE, FIX_OWNERS, TRIES, UNSCORED_SHARE, Row, Rows, Stop, Tally, counted, current_goldens,
+                        decide_answers, decide_search, hide, holds_answer, last_search, listed, moved, names_of, notes_text,
+                        only_describes, reason_lacks, schema, search_rows, search_said, tally)
 
-import golden_leak  # noqa: E402
-import ledger  # noqa: E402
-import run_baseline  # noqa: E402
-from boxes import compare_rules, golden_rules, keep_answer, measure_answer, measure_search, propose_rules, score_rules, score_search  # noqa: E402
-from boxes import decide_rules as dr  # noqa: E402
-from boxes.diagnose_rules import CODES, OTHER  # noqa: E402
-
-TRIES = 3            # tries of each question on each model. Nothing is asked again to settle a decision.
-MIN_TRIES = 2        # with fewer judged tries on a side a question is not compared
 EDITS = 3            # edits each stage may make
-OWNERS = ("model", "set", "agent", "engine")
-CAUSES = tuple(sorted(c for c, kind in CODES.items() if kind == "quality")) + (OTHER,)
-APPROVED = ("This golden was approved by the set's owner. Score the answer against it. If you doubt it, say so, and "
-            "score against it all the same. ")
-Row = dict[str, Any]
-Rows = list[Row]
-
-
-class Stop(Exception):
-    """What was asked for cannot be done, with what to do instead."""
-
-
-# ------------------------------------------------------------------ the schema
-
-def schema(path: pathlib.Path = HERE / "schema.sql") -> dict[str, dict[str, Any]]:
-    """{table: {"columns": {name: type}, "key": [names]}} from schema.sql: the key is in [brackets] beside the
-    table's name."""
-    out: dict[str, dict[str, Any]] = {}
-    for m in re.finditer(r"^create table (\w+) \(\s*-- \[([^\]]+)\](.*?)^\);", path.read_text(), re.M | re.S):
-        cols = re.findall(r"^  (\w+)\s+(varchar|integer|bigint|double|boolean|timestamp)\b", m.group(3), re.M)
-        out[m.group(1)] = {"columns": dict(cols), "key": [k.strip() for k in m.group(2).split(",")]}
-    return out
-
-
-def current_goldens(rows: Rows) -> dict[str, Row]:
-    """Each question's golden in force. Exactly one version is neither replaced nor retired: two is refused."""
-    out: dict[str, Row] = {}
-    for g in rows:
-        if g["status"] in ("replaced", "retired"):
-            continue
-        if g["question_id"] in out:
-            raise Stop(f"{g['question_id']} has two goldens in force, versions {out[g['question_id']]['version']} and "
-                       f"{g['version']}. A person marks the older one replaced")
-        out[g["question_id"]] = g
-    return out
 
 
 def now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-
-
-def listed(text: str | None) -> list[str]:
-    return [x.strip() for x in (text or "").split(",") if x.strip()]
-
-
-# ------------------------------------------------------------------ the needed fields (search)
-
-def routes_of(needs: str | None) -> dict[str, Any] | None:
-    """golden.needs as the routes score_rules reads: ways to the answer split by `|`, fields by `,`."""
-    ways = [w for w in (listed(p) for p in (needs or "").split("|")) if w]
-    return {"routes": [route(w) for w in ways]} if ways else None
-
-
-def route(fields: list[str]) -> dict[str, Any]:
-    # `field` is the kind that matches a dimension, a measure or a view alike (score_rules.same_field).
-    return {"needs": ["field:" + f.replace(".", ":", 1) for f in fields], "state": "reproduces",
-            "source": fields[0].split(".", 1)[0]}
-
-
-def short(entity: str) -> str:
-    kind, source, name = score_rules.split_id(entity)
-    return source or name if kind == "source" else f"{source}.{name}"
-
-
-def search_rows(key: Row, events: Rows, requests: Rows, needs: str | None, joins: dict[str, dict[str, str]] | None,
-                sent_by: str) -> Rows:
-    """One row per search of one try. `events` are its get_context calls as an answer run records them. `found`
-    is what this search returned of the fields needed; `missing` is what the try still lacked after it."""
-    calls = score_search.calls_of(events, errored=True)
-    routes, rows = routes_of(needs), []
-    for n, call in enumerate(calls, 1):
-        found: list[str] = []
-        lacks: list[str] = []
-        if routes:
-            so_far = score_rules.search_outcome(calls[:n], routes, joins)
-            wanted = so_far["needs"] or routes["routes"][0]["needs"]
-            lacks = so_far["missing"] if so_far["needs"] else wanted
-            alone = score_rules.search_outcome([call], {"routes": [route([short(x) for x in wanted])]}, joins)
-            found = [x for x in wanted if alone["needs"] and x not in alone["missing"]]
-        lost = call["unmeasured"] or call["error"]
-        rows.append({**key, "search_n": n, "sent_by": sent_by, "targets": json.dumps(requests[n - 1], sort_keys=True),
-                     "returned": None if lost else json.dumps([short(x) for x in call["ids"]]),
-                     "found": ", ".join(map(short, found)) or None, "missing": ", ".join(map(short, lacks)) or None})
-    return rows
-
-
-def last_search(rows: Rows) -> Row:
-    return max(rows, key=lambda r: r["search_n"])
-
-
-def search_said(rows: Rows, needs: str | None) -> str:
-    """How one try's searches got the needed fields, in words."""
-    if not needs:
-        return "the golden names no field to search for: the model may not have one yet"
-    if not rows:
-        return f"it sent no search. Needed: {needs}"
-    if any(r["returned"] is None for r in rows):
-        return "what one of its searches returned was not recorded"
-    if last_search(rows)["missing"]:
-        return f"never returned {last_search(rows)['missing']}"
-    return "every needed field came back, " + ("on a later search" if min(rows, key=lambda r: r["search_n"])["missing"]
-                                               else "on the first search")
-
-
-# ------------------------------------------------------------------ compare and decide: plain functions over tallies
-
-Tally = tuple[int, int, int]   # right, wrong, tries
-NONE: Tally = (0, 0, 0)
-
-
-def tally_of(verdicts: Iterable[Row]) -> Tally:
-    return compare_rules.tally({"right": "pass", "wrong": "fail", "not_sure": "neither"}.get(v["outcome"])
-                               for v in verdicts)
-
-
-def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str, Tally], aims: list[str],
-                   doubted: Iterable[str] = (), earlier: Rows = ()) -> dict[str, Any]:
-    """The keep rule over the judged tries of both sides, worked out twice when a golden is doubted: with every
-    question, and without the doubted ones. `earlier` are the question_change rows of this run's kept changes."""
-    split = {q: {"working": "dev"}.get(s, s) for q, s in split.items()}
-    both = [q for q in split if min(base.get(q, NONE)[2], cand.get(q, NONE)[2]) >= MIN_TRIES]
-    before = {way: {c["question_id"]: f"candidate {c['candidate_n']}" for c in earlier if c["move"] == way}
-              for way in ("gained", "lost")}
-
-    def once(asked: list[str]) -> dict[str, Any]:
-        r = keep_answer.keep(split, base, cand, asked, [q for q in aims if q in asked], candidates=TRIES, final=True,
-                             numbers={"min_attempts": MIN_TRIES, "min_attempts_one_target": MIN_TRIES})
-        rules = r["rules"].values()
-        why = next((v["detail"] for ok in (False, None) for v in rules if v["ok"] is ok), r["rules"]["score rises"]["detail"])
-        undone = [q for q in keep_answer.flips(before["gained"], before["lost"], r["questions"]) if split[q] == "dev"]
-        return {"result": {"undecided": "waits"}.get(r["result"], r["result"]), "reason": why.replace("dev question", "working question"),
-                "explain": {**r["explain"], **({"flip": undone} if undone else {})},
-                "gained": len(r["score"]["gained"]), "lost": len(r["score"]["lost"])}
-
-    full, doubts = once(both), [q for q in both if q in set(doubted)]
-    if doubts:
-        rest = once([q for q in both if q not in doubts])
-        if rest["result"] != full["result"]:
-            return {**full, "result": "waits", "explain": {}, "reason": (
-                f"it depends on {len(doubts)} question(s) whose golden the judge doubts: with them it would be "
-                f"{full['result']}, without them {rest['result']}. A person looks at those goldens")}
-        full["reason"] += f"; {len(doubts)} golden(s) doubted, and the result is the same without them"
-    return full
-
-
-def decide_search(split: dict[str, str], base: dict[str, Tally], cand: dict[str, Tally],
-                  only_descriptions: bool = False) -> dict[str, Any]:
-    """Kept when every needed field comes back on more tries for more questions than it does on fewer. An edit
-    that changes only descriptions and loses nothing goes on to the answers when no question gained: a
-    description also changes what an agent does with a field it already sees, which no search can show."""
-    moves = {q: compare_rules.moved(base[q], cand[q]) for q in split if base.get(q, NONE)[2] and cand.get(q, NONE)[2]}
-    up, down = ([q for q in moves if moves[q] == way] for way in ("gained", "lost"))
-    hidden = {q for q, s in split.items() if s != "working"}
-    said = (f"every needed field came back on more tries for {dr.names_of(up, hidden) or 'no question'} and on "
-            f"fewer for {dr.names_of(down, hidden) or 'none'}, of {len(moves)} questions searched again")
-    out = {"gained": len(up), "lost": len(down), "explain": {}, "reason": said}
-    if len(up) > len(down):
-        return {**out, "result": "kept", "explain": {"movement": [q for q in down if q not in hidden]} if down else {}}
-    if only_descriptions and not down:
-        return {**out, "result": "kept", "reason": f"{said}. It changes only descriptions, so the answers decide it"}
-    return {**out, "result": "dropped"}
 
 
 # ------------------------------------------------------------------ where the run stands, from its rows
@@ -243,6 +79,7 @@ class State:
         self.decided = {d["candidate_n"]: d for d in self.decisions}
         self.working = [q for q, x in self.questions.items() if x["split"] == "working"]
         self.hidden = set(self.questions) - set(self.working)
+        self.held = {q: self.goldens[q] for q in self.hidden if q in self.goldens}
 
     def set_version(self) -> str:
         known = [[{k: v for k, v in x.items() if k != "times_asked"}, self.goldens.get(q)]
@@ -303,14 +140,14 @@ class State:
         return out
 
     def tallies(self, version: str) -> dict[str, Tally]:
-        return {q: tally_of(vs) for q, vs in self.judged(version).items()}
+        return {q: tally(vs) for q, vs in self.judged(version).items()}
 
     def right(self, version: str) -> set[str]:
-        return {q for q, (p, _, n) in self.tallies(version).items() if n >= MIN_TRIES and p == n}
+        return {q for q, (p, _, n) in self.tallies(version).items() if n >= MIN_JUDGED and p == n}
 
     def unusable(self, version: str) -> str | None:
         none = [q for q, t in self.tallies(version).items() if not t[2]]
-        if len(none) <= score_rules.MAX_UNSCORED_SHARE * len(self.questions):
+        if len(none) <= UNSCORED_SHARE * len(self.questions):
             return None
         return f"{len(none)} of {len(self.questions)} questions got no verdict on any try, so it is not a measurement"
 
@@ -369,6 +206,11 @@ def step(s: State, served: str | None = None) -> tuple[str, dict[str, Any]]:
     if s.host.server_version() != s.run["server_version"]:
         return "end", {"status": "failed", "why": "the server was upgraded during the run, and answers from two releases "
                                                   "are not compared"}
+    if loop_version() != s.run["loop_version"]:
+        return "end", {"status": "failed", "why": "the loop's own scripts or guides changed during the run, and what the agents "
+                                                  "and the judge are told with them"}
+    if loop_agents.version() != s.run["answerer"].partition(" on ")[2]:
+        return "end", {"status": "failed", "why": "the claude CLI was upgraded during the run, and answers from two releases are not compared"}
     base, open_, served = s.run["base_model_version"], s.open, served or s.host.served()
     undone = next((c for c in reversed(s.candidates) if c["diff"] and c["model_version"] == served != s.best()
                    and (s.decided.get(c["candidate_n"]) or {}).get("result") in ("dropped", "waits")), None)
@@ -427,6 +269,13 @@ def step(s: State, served: str | None = None) -> tuple[str, dict[str, Any]]:
 
 # ------------------------------------------------------------------ the steps a script does
 
+def loop_version() -> str:
+    """What the loop is made of, as one short hash: its scripts, and what the judge is told."""
+    here = pathlib.Path(__file__).resolve().parent
+    files = [*sorted(p for p in here.glob("loop*.py") if "test" not in p.name), here / "publisher_client.py", loop_judge.GUIDE]
+    return hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()[:12]
+
+
 def pin(s: State, kind: str) -> str:
     st = s.host.settings
     if kind not in ("improve_quality", "measure_quality"):
@@ -437,7 +286,7 @@ def pin(s: State, kind: str) -> str:
         raise Stop(f"no active question for {st['target']}. A person imports the set first")
     unapproved = [q for q in s.questions if (s.goldens.get(q) or {}).get("status") != "approved"]
     if unapproved:
-        raise Stop(f"{len(unapproved)} question(s) have no approved golden: {dr.names_of(unapproved, s.hidden)}. A person "
+        raise Stop(f"{len(unapproved)} question(s) have no approved golden: {names_of(unapproved, s.hidden)}. A person "
                    f"approves or retires them")
     if s.host.changed([]):
         raise Stop("the model has edits that are not committed, so a dropped edit could not be put back. Commit them first")
@@ -446,209 +295,109 @@ def pin(s: State, kind: str) -> str:
         raise Stop("the model does not compile:\n  " + "\n  ".join(problems[:10]))
     started = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
     run = {"run_id": f"{started}_{secrets.token_hex(3)}", "kind": kind, "target": st["target"],
-           "base_model_version": s.host.served(), "set_version": s.set_version(), "answerer": st["answerer"],
+           "base_model_version": s.host.served(), "set_version": s.set_version(), "answerer": f"{st['answerer']} on {loop_agents.version()}",
            "judge": st["judge"], "search_mode": s.host.search_mode(), "server_version": s.host.server_version(),
-           "loop_version": ledger.skills_git_sha(), "usd_per_tib": st.get("usd_per_tib"),
+           "loop_version": loop_version(), "usd_per_tib": st.get("usd_per_tib"),
            "usd_per_compute_hour": st.get("usd_per_compute_hour"), "status": "running", "started_at": now()}
     s.host.load("run", [run])
     return (f"Run {run['run_id']} started: {len(s.working)} working questions and {len(s.hidden)} held out, on model "
-            f"{run['base_model_version'][:12]}. Search is {run['search_mode']}.")
+            f"{run['base_model_version'][:12]}. Search is {run['search_mode']}.{without_fields(s)}")
 
 
-@contextlib.contextmanager
-def work_folder():
-    """A folder only this user can read, gone when the step ends however it ends."""
-    folder = pathlib.Path(tempfile.mkdtemp(prefix="loop-step-")).resolve()
-    try:
-        yield folder
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
-
-
-def set_folder(s: State, folder: pathlib.Path, questions: list[str], goldens: bool) -> None:
-    """The set as run_baseline.py reads one. For answering it holds the question texts and nothing else."""
-    (folder / "set").mkdir(parents=True)
-    cases = []
-    for q in questions:
-        case: Row = {"qid": q, "question": s.questions[q]["question_text"], "split": "dev", "tags": []}
-        if goldens:
-            g, rest = s.goldens[q], json.loads(s.goldens[q]["scoring_notes"] or "{}")
-            rubric = rest.get("rubric") if isinstance(rest.get("rubric"), dict) else {"notes": rest.get("rubric") or ""}
-            case["golden"] = {**rest, "status": "verified", "value": json.loads(g["golden_value"] or "null"),
-                              "canonicalQuery": g["golden_query"],
-                              "rubric": {**rubric, "notes": APPROVED + (rubric.get("notes") or "")}}
-        cases.append(case)
-    (folder / "set" / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
-    (folder / "set" / "set.json").write_text(json.dumps({"name": s.host.settings["target"],
-                                                         "targetModelPath": s.host.settings["model_path"]}))
-
-
-def harness(s: State, folder: pathlib.Path, *words: str) -> tuple[dict[str, dict[str, Rows]], dict[str, Any]]:
-    """One run of run_baseline.py over `folder`/set into `folder`/run: its events by question and kind, and its
-    run.json. What it prints is about held-out questions too, so it is kept off the screen."""
-    said, out = io.StringIO(), folder / "run"
-    try:
-        with contextlib.redirect_stdout(said):
-            run_baseline.main(["--set", str(folder / "set"), "--out", str(out), "--conducted", "--skip-golden-check",
-                               "--model", s.run["answerer"], "--judge-model", s.run["judge"], *s.host.answer_flags(), *words])
-    except (SystemExit, Exception) as e:  # noqa: BLE001
-        cause = e.code if isinstance(e, SystemExit) and isinstance(e.code, str) else f"{type(e).__name__}: {e}"
-        raise Stop(f"the answers could not be taken or judged, and nothing of this step was saved: {hide(s, cause)}\n"
-                   f"Fix what it names, then run `next` again") from e
-    events: dict[str, dict[str, Rows]] = {}
-    for e in ledger.read_jsonl(out / "events.jsonl"):
-        events.setdefault(e.get("qid") or "", {}).setdefault(e["kind"], []).append(e)
-    return events, json.loads((out / "run.json").read_text())
-
-
-def steps_of(events: Rows) -> Rows:
-    """An agent's transcript as transcript_step rows. The results of calls made together are put in the order the
-    calls were made, so the transcript can be read back without the calls' ids."""
-    out: Rows = []
-    calls: dict[str, tuple[int, str]] = {}
-    results: list[tuple[int, Row]] = []
-
-    def flush() -> None:
-        out.extend(r for _, r in sorted(results, key=lambda x: x[0]))
-        results.clear()
-    for e in events:
-        for b in ((e.get("message") or {}).get("content") or []) if e.get("type") in ("assistant", "user") else []:
-            if isinstance(b, dict) and b.get("type") == "tool_result":
-                at, tool = calls.get(b.get("tool_use_id") or "", (len(calls), ""))
-                results.append((at, {"kind": "tool_result", "tool": tool, "is_error": bool(b.get("is_error")),
-                                     "text": measure_answer.result_text(b)}))
-            elif isinstance(b, dict) and b.get("type") == "tool_use":
-                flush()
-                calls[b["id"]] = (len(calls), b["name"])
-                out.append({"kind": "tool_call", "tool": b["name"], "is_error": None, "text": json.dumps(b.get("input") or {})})
-            elif isinstance(b, dict) and b.get("type") == "text" and b["text"].strip() and e["type"] == "assistant":
-                flush()
-                out.append({"kind": "said", "tool": None, "is_error": None, "text": b["text"]})
-    flush()
-    return [{"step_n": n, **r} for n, r in enumerate(out, 1)]
-
-
-def transcript_of(steps: Rows) -> Rows:
-    """The transcript again, as the judge's script reads one. `host_log` false: whether the agent kept to its own
-    tools was checked when it answered, and an answer that did not was saved as not counted."""
-    events: Rows = [{"type": measure_answer.PROVENANCE, "host_log": False, "answer_captured": True}]
-    asked: list[tuple[str, str]] = []
-    for r in sorted(steps, key=lambda r: r["step_n"]):
-        if r["kind"] == "tool_result":
-            at = next((i for i, (tool, _) in enumerate(asked) if tool == r["tool"]), None)
-            block = {"type": "tool_result", "tool_use_id": "" if at is None else asked.pop(at)[1], "is_error": bool(r["is_error"]),
-                     "content": [{"type": "text", "text": r["text"] or ""}]}
-        elif r["kind"] == "tool_call":
-            asked.append((r["tool"], f"call-{r['step_n']}"))
-            block = {"type": "tool_use", "id": asked[-1][1], "name": r["tool"], "input": json.loads(r["text"] or "{}")}
-        else:
-            block = {"type": "text", "text": r["text"]}
-        events.append({"type": "user" if r["kind"] == "tool_result" else "assistant", "message": {"content": [block]}})
-    return events + [{"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0}]
+def without_fields(s: State) -> str:
+    """What the search stage leaves out, said when a run starts and in `status`."""
+    none = [q for q in s.questions if not s.needs(q)]
+    if not none:
+        return ""
+    return (" The search stage is skipped: no golden says which fields its answer needs." if len(none) == len(s.questions) else
+            f" {len(none)} of {len(s.questions)} goldens do not say which fields the answer needs, so the search stage leaves those questions out.")
 
 
 def is_outage(s: State, failed: int) -> bool:
     """One agent that fails is a try lost. Several at once is a usage limit or a server that is down, and says
     nothing about the model: those tries are not saved, and the next `next` asks them again."""
-    return failed > max(1, score_rules.MAX_UNSCORED_SHARE * len(s.questions))
+    return failed > max(1, UNSCORED_SHARE * len(s.questions))
 
 
 def answer(s: State, version: str, try_n: int, questions: list[str]) -> str:
-    """Measure: one try at each question given, each by a fresh agent. A try that did not finish is asked once more
-    (run_baseline.recover_voided); one that failed again is saved as what it was, and is not a try."""
-    steps, searches, answers = [], [], []
-    with work_folder() as folder:
-        set_folder(s, folder, questions, goldens=False)
-        events, run = harness(s, folder, "--no-judge", "--include-unscorable", "--label", f"try-{try_n}")
-        if run.get("packageSha") != version or s.host.served() != version:
-            raise Stop("the served model changed while the questions were answered, so the answers were not saved. "
-                       "Leave the model alone while `next` works, and run it again")
-        joins = s.host.joins()
-        for q in questions:
-            attempt = (events.get(q, {}).get("attempt") or [None])[-1]
-            if not attempt:
-                continue
-            key = {"run_id": s.run["run_id"], "model_version": version, "question_id": q, "try_n": try_n}
-            said = folder / "run" / "artifacts" / q / "answerer.jsonl"
-            mine = steps_of(ledger.read_jsonl(said)) if said.exists() else []   # none when the agent never started
-            steps += [{**key, **r} for r in mine]
-            sent = [json.loads(r["text"]) for r in mine if r["kind"] == "tool_call" and r["tool"].endswith("get_context")]
-            calls = [e for e in events[q].get("tool_call", []) if e.get("tool") == "get_context"]
-            searches += search_rows(key, calls, sent, s.needs(q), joins, "agent")
-            why = attempt.get("run_error")
-            status = ("cut_off" if why == "error_max_turns" else "error" if why else
-                      "not_counted" if attempt.get("contaminated") is True else "ok")
-            answers.append({**key, "status": status, "answer_text": attempt.get("answer_text"), "final_query": attempt.get("final_query"),
-                            "answer_seconds": attempt.get("wall_seconds"), "usd": attempt.get("cost_usd")})
-    failed = {a["question_id"] for a in answers if a["status"] == "error"}
-    outage = is_outage(s, len(failed))
-    if outage or not answers:
-        steps, searches, answers = ([r for r in rows if r["question_id"] not in failed] for rows in (steps, searches, answers))
-    # The answers go last: an answer row says its try is whole.
-    for table, rows in (("transcript_step", steps), ("search_result", searches), ("answer", answers)):
-        s.host.load(table, rows)
-    if outage or not answers:
-        raise Stop(f"{len(questions) - len(answers)} of {len(questions)} agents could not run: a usage limit, or a server that is "
-                   f"down. The other answers are saved. Find out why, then run `next` again")
-    off = sum(a["status"] != "ok" for a in answers)
-    return f"Answered {len(answers)} questions, try {try_n} of {TRIES}" + (f"; {off} did not finish." if off else ".")
+    """Measure: one try at each question given, each by a fresh agent, saved as it ends: a `next` that is cut off
+    loses only those still being answered. One that did not end well is asked once more (loop_agents.answer); one that
+    failed again is saved, at the end, as what it was, and is not a try."""
+    st, reads = s.host.settings, s.host.joins()
+
+    def same_model() -> None:
+        if s.host.served() != version:
+            raise Stop("the served model changed. Leave the model alone while `next` works, and run it again")
+
+    def save(a: Row, q: str) -> None:
+        key = {"run_id": s.run["run_id"], "model_version": version, "question_id": q, "try_n": try_n}
+        calls = loop_agents.calls_to(a["steps"], "get_context")
+        got = [None if not x or x["is_error"] else loop_agents.payload_of(x["text"]) for _, x in calls]
+        s.host.load_all({"transcript_step": [{**key, **r} for r in a["steps"]],
+                         "search_result": search_rows(key, [x for x, _ in calls], got, s.needs(q), reads, s.run["search_mode"], "agent"),
+                         "answer": [{**key, **{k: a[k] for k in ("status", "answer_text", "final_query", "answer_seconds", "usd")}}]})
+    same_model()
+    off, failed = 0, {}
+    for q, a in loop_agents.answer_all({q: s.questions[q]["question_text"] for q in questions},
+                                       {k: st[k] for k in ("environment", "package", "mcp_url")}, s.run["answerer"].partition(" on ")[0], int(st.get("parallel", 4))):
+        same_model()
+        off += a["status"] != "ok"
+        if a["status"] == "error":
+            failed[q] = a
+        else:
+            save(a, q)
+    if is_outage(s, len(failed)):
+        raise Stop(f"{len(failed)} of {len(questions)} agents could not run: {hide(failed[min(failed)]['why'], s.held)}\n"
+                   f"The other answers are saved. Fix what it names, then run `next` again")
+    for q, a in failed.items():
+        save(a, q)
+    return f"Answered {len(questions)} questions, try {try_n} of {TRIES}" + (f"; {off} did not finish." if off else ".")
 
 
 def judge(s: State, version: str) -> str:
-    """Score: every answer of this model with no verdict, one try at a time, from the saved transcripts."""
-    todo = s.unjudged(version)
-    for try_n in sorted({a["try_n"] for a in todo}):
-        left, rows = [a["question_id"] for a in todo if a["try_n"] == try_n], {}
-        steps = s.host.rows("transcript_step", run_id=s.run["run_id"], model_version=version, try_n=try_n)
-        for _ in range(2):   # an unreadable reply is asked for once more, then saved with no outcome: not a try
-            ask = [q for q in left if (rows.get(q) or {}).get("outcome") is None]
-            if not ask:
-                break
-            with work_folder() as folder:
-                set_folder(s, folder, ask, goldens=True)
-                for q in ask:
-                    at = folder / "run" / "artifacts" / q
-                    at.mkdir(parents=True)
-                    (at / "answerer.jsonl").write_text("".join(json.dumps(e) + "\n" for e in transcript_of(
-                        [r for r in steps if r["question_id"] == q])))
-                events, _ = harness(s, folder, "--rebuild", "--rejudge")
-            for q in ask:
-                v = (events.get(q, {}).get("score") or [{}])[-1]
-                doubt = v.get("judge_doubt") in score_rules.DOUBTED
-                rows[q] = {"run_id": s.run["run_id"], "model_version": version, "question_id": q, "try_n": try_n,
-                           "golden_version": s.goldens[q]["version"],
-                           "outcome": {"match": "right", "no_match": "wrong", "needs_human": "not_sure"}.get(v.get("verdict") or ""),
-                           "reason": v.get("reason"), "doubt": doubt, "doubt_reason": v.get("judge_doubt_note") if doubt else None,
-                           "usd": (v.get("judge_cost_usd") or 0) + ((rows.get(q) or {}).get("usd") or 0)}
-        none = [q for q, v in rows.items() if v["outcome"] is None]
-        s.host.load("verdict", [v for q, v in rows.items() if q not in none or not is_outage(s, len(none))])
-        if is_outage(s, len(none)):
-            raise Stop(f"{len(none)} of {len(rows)} answers of try {try_n} got no verdict: a usage limit, or a judge that cannot run. "
-                       f"The other verdicts are saved. Find out why, then run `next` again")
+    """Score: every answer of this model with no verdict, from the saved transcripts, each verdict saved as it comes."""
+    files, todo = s.host.model_files(), s.unjudged(version)
+    if s.host.served() != version:
+        raise Stop("the served model changed. Leave the model alone while `next` works, and run it again")
+    # Read before the judges start: only this thread touches the rows.
+    steps: dict[tuple[str, int], Rows] = {(a["question_id"], a["try_n"]): [] for a in todo}
+    for r in s.host.rows("transcript_step", run_id=s.run["run_id"], model_version=version):
+        steps.get((r["question_id"], r["try_n"]), []).append(r)
+
+    def one(n: int) -> Row:
+        a = todo[n]
+        q = a["question_id"]
+        return {**{k: a[k] for k in ("run_id", "model_version", "question_id", "try_n")}, "golden_version": s.goldens[q]["version"],
+                **loop_judge.judge(s.questions[q]["question_text"], s.goldens[q], a, steps[(q, a["try_n"])], files, s.run["judge"])}
+    none = []
+    for _, v in loop_agents.as_they_end(one, range(len(todo)), int(s.host.settings.get("parallel", 4))):
+        if v["outcome"] is None:
+            none.append(v)
+        else:
+            s.host.load("verdict", [v])
+    if is_outage(s, len(none)):
+        raise Stop(f"{len(none)} of {len(todo)} answers got no verdict: {hide(none[0]['reason'], s.held)}\n"
+                   f"The other verdicts are saved. Fix what it names, then run `next` again")
+    s.host.load("verdict", none)
     return f"Judged {len(todo)} answers."
 
 
 def search(s: State, version: str, tries: list[tuple[str, int]]) -> str:
     """Stage 1's Measure: the first measurement's searches sent again, as they were, to the model with the edit."""
-    first, joins, seen = s.searches(s.run["base_model_version"]), s.host.joins(), {}
+    first, reads, mode = s.searches(s.run["base_model_version"]), s.host.joins(), s.run["search_mode"]
+    seen: dict[str, Any] = {}
     rows: Rows = []
     for q, n in tries:
-        events: Rows = []
-        sent: Rows = []
-        for r in sorted(first[(q, n)], key=lambda r: r["search_n"]):
-            args = json.loads(r["targets"])
+        asked = sorted(first[(q, n)], key=lambda r: r["search_n"])
+        for r in asked:
             if r["targets"] not in seen:
-                # The server builds its search index after a load, so the first request waits for it.
-                try:
-                    seen[r["targets"]] = measure_search.ask(args, s.host.search) if seen else measure_search.wait_ready(
-                        args, s.host.search, s.host.settings["target"], print, expect=s.run["search_mode"] or "")
-                except measure_search.NotReady as e:
-                    raise Stop(f"{e}\nFix: {e.fix}") from e
-            payload, error, _ = seen[r["targets"]]
-            events.append(measure_search.call_event(q, args, payload, error, n))
-            sent.append(args)
-        rows += search_rows({"run_id": s.run["run_id"], "model_version": version, "question_id": q, "try_n": n},
-                            events, sent, s.needs(q), joins, "loop")
+                seen[r["targets"]] = s.host.search(json.loads(r["targets"]), mode)
+        new = search_rows({"run_id": s.run["run_id"], "model_version": version, "question_id": q, "try_n": n},
+                          [json.loads(r["targets"]) for r in asked], [seen[r["targets"]] for r in asked], s.needs(q), reads, mode, "loop")
+        if any(a["returned"] and not b["returned"] for a, b in zip(asked, new)):
+            raise Stop("a search that was answered before is not answered now, which says nothing about the model, so nothing was "
+                       "saved. See the server's log, then run `next` again")
+        rows += new
     if s.host.served() != version:
         raise Stop("the served model changed while the searches were sent, so they were not saved. Run `next` again")
     s.host.load("search_result", rows)
@@ -666,15 +415,15 @@ def together(s: State) -> str:
 
 def compare(s: State, candidate: Row) -> str:
     n, searching = candidate["candidate_n"], candidate["stage"] == "search"
-    read, move = (s.search_tallies, compare_rules.moved) if searching else (s.tallies, compare_rules.counted)
+    read, move = (s.search_tallies, moved) if searching else (s.tallies, counted)
     base, cand, aims = read(candidate["base_model_version"]), read(candidate["model_version"]), listed(candidate["aims"])
     rows, doubts = [], set() if searching else doubted(s, candidate)
     for q in s.questions:
         b, c = base.get(q, NONE), cand.get(q, NONE)
-        way = move(b, c) if min(b[2], c[2]) >= (1 if searching else MIN_TRIES) else ""
+        way = move(b, c) if min(b[2], c[2]) >= (1 if searching else MIN_JUDGED) else ""
         rows.append({"run_id": s.run["run_id"], "candidate_n": n, "question_id": q, "base_right": b[0], "base_tries": b[2],
                      "candidate_right": c[0], "candidate_tries": c[2], "aimed": q in aims, "doubted": q in doubts,
-                     "move": {"": "not_compared", "unstable": "same"}.get(way, way)})
+                     "move": way or "not_compared"})
     s.host.load("question_change", rows)
     return f"Compared {sum(r['move'] != 'not_compared' for r in rows)} of {len(rows)} questions."
 
@@ -691,13 +440,11 @@ def result_of(s: State, candidate: Row) -> dict[str, Any]:
     split = {q: x["split"] for q, x in s.questions.items()}
     old, new = candidate["base_model_version"], candidate["model_version"]
     if candidate["stage"] == "search":
-        only = propose_rules.only_describes(s.host.changed([c["diff"] for c in s.edits("search", "kept")]))
+        only = only_describes(candidate["diff"])
         return decide_search(split, s.search_tallies(old), s.search_tallies(new), only)
     if s.unusable(new):
         return {"result": "waits", "reason": s.unusable(new), "explain": {}, "gained": 0, "lost": 0}
-    kept = {c["candidate_n"] for c in s.edits("answer", "kept")}
-    return decide_answers(split, s.tallies(old), s.tallies(new), listed(candidate["aims"]), doubted(s, candidate),
-                          [c for c in s.question_changes if c["candidate_n"] in kept])
+    return decide_answers(split, s.tallies(old), s.tallies(new), listed(candidate["aims"]), doubted(s, candidate))
 
 
 def decide(s: State, candidate: Row, written: str | None = None, reject: bool = False) -> str:
@@ -706,7 +453,7 @@ def decide(s: State, candidate: Row, written: str | None = None, reject: bool = 
     if reject:
         got = {**got, "result": "dropped", "reason": "the conducting agent rejected it"}
     elif got["result"] == "kept" and got["explain"]:
-        lacks = dr.reason_missing(got["explain"], written)
+        lacks = reason_lacks(got["explain"], written, s.hidden)
         if lacks:
             raise Stop(ask_reason(s, candidate, got, lacks))
     if s.together() is candidate and got["result"] == "dropped":
@@ -740,27 +487,14 @@ def end(s: State, why: str, status: str = "ended") -> str:
 
 # ------------------------------------------------------------------ what the conducting agent is asked, and told
 
-def hide(s: State, text: str | None) -> str:
-    """Text with every held-out question's id, golden query and golden value taken out."""
-    text = text or ""
-    held = [s.goldens[q] for q in s.hidden if q in s.goldens]
-    for x in [*sorted(s.hidden, key=len, reverse=True), *(g["golden_query"] for g in held)]:
-        text = text.replace(x, "[held out]") if x else text
-    # A short value (a count of 3) is in any text: only one that says something is taken out.
-    return golden_leak.redact(text, [(v, "") for v in (json.loads(g["golden_value"] or "null") for g in held)
-                                     if len(json.dumps(v)) > 6], mark="[held out]") if held else text
-
-
 def clip(text: str | None, n: int) -> str:
     text = " ".join((text or "").split())
     return text if len(text) <= n else text[:n] + " ..."
 
 
 def meaning(g: Row) -> str:
-    """What a working question's golden says it means: its scoring notes, in words."""
-    notes = json.loads(g["scoring_notes"] or "{}")
-    more = notes.get("definitions")
-    return clip(golden_rules.rubric_text(notes) + (f" Definitions: {json.dumps(more)}" if more else ""), 1500)
+    """What a working question's golden says it means."""
+    return clip(notes_text(g["scoring_notes"]), 1500)
 
 
 def ask_diagnose(s: State, version: str, questions: list[str]) -> str:
@@ -779,8 +513,7 @@ def ask_diagnose(s: State, version: str, questions: list[str]) -> str:
         out.append("")
     return "\n".join(out + ["Submit a file holding", json.dumps({"findings": [{
         "question_id": "...", "cause": "...", "owner": "model", "evidence": "what you saw that shows it"}]}),
-        f"owner is one of: {', '.join(OWNERS)}. cause is one of: {', '.join(CAUSES)}.",
-        "The eval-diagnose skill explains each cause."])
+        f"owner is one of: {', '.join(FIX_OWNERS)}. cause is one of:", *(f"  {c}: {means}" for c, means in CAUSES.items())])
 
 
 def ask_propose(s: State, stage: str, questions: list[str]) -> str:
@@ -817,10 +550,13 @@ def searched(row: Row) -> list[str]:
 def ask_reason(s: State, candidate: Row, got: dict[str, Any], lacks: str) -> str:
     out = [f"DECIDE. Candidate {candidate['candidate_n']} ({candidate['title']}) would be kept: gained {got['gained']}, lost {got['lost']}.",
            got["reason"], "It needs your judgement first:"]
-    out += [f"- {dr.TRIGGER_WORDS.get(name, name)}: {dr.names_of(qs, s.hidden) or 'held-out questions only'}"
-            for name, qs in got["explain"].items()]
-    return hide(s, "\n".join(out + [f"Still needed: {lacks}.", "Submit " + json.dumps({"reason": "why keeping it is right"})
-                                    + " or " + json.dumps({"reject": "why not"})]))
+    before = {c["question_id"] for c in s.question_changes if c["move"] == "gained"
+              and (s.decided.get(c["candidate_n"]) or {}).get("result") == "kept"}
+    said = {"lost": "it lost", "not_sure": "right on every try before, and the judge is now not sure of"}
+    out += [f"- {said[name]} {names_of(qs, s.hidden)}" + (f" (an earlier kept change had gained {names_of(before & set(qs), s.hidden)})"
+            if before & set(qs) else "") for name, qs in got["explain"].items()]
+    return hide("\n".join(out + [f"Still needed: {lacks}.", "Submit " + json.dumps({"reason": "why keeping it is right"})
+                                    + " or " + json.dumps({"reject": "why not"})]), s.held)
 
 
 def summary(s: State) -> str:
@@ -832,7 +568,7 @@ def summary(s: State) -> str:
         right = s.right(version)
         return f"{len(right - s.hidden)} of {len(s.working)} working questions right on every try" + (
             f", {len(right & s.hidden)} of {len(s.hidden)} held out" if s.hidden else "")
-    out = [f"Run {r['run_id']} ({r['kind']}), {r['status']}" + (f": {r['stop_reason']}" if r["stop_reason"] else "")]
+    out = [f"Run {r['run_id']} ({r['kind']}), {r['status']}" + (f": {r['stop_reason']}." if r["stop_reason"] else ".") + without_fields(s)]
     base, best = r["base_model_version"], s.answered_best()
     if any(v["model_version"] == base for v in s.verdicts):
         out.append(f"Before: {score(base)}.")
@@ -844,10 +580,10 @@ def summary(s: State) -> str:
                    + (f"{d['result']}, gained {d['gained']}, lost {d['lost']}. {d['reason']}" if d else "open"))
     doubts = sorted({v["question_id"] for v in s.verdicts if v["doubt"]})
     if doubts:
-        out.append(f"The judge doubts the golden of {dr.names_of(doubts, s.hidden)}. A person looks at those.")
+        out.append(f"The judge doubts the golden of {names_of(doubts, s.hidden)}. A person looks at those.")
     if s.verdicts and not s.run:
         out.append(f"Still not right on every try: {', '.join(s.not_right(best)) or 'none'}.")
-    return hide(s, "\n".join(out))
+    return hide("\n".join(out), s.held)
 
 
 # ------------------------------------------------------------------ what the conducting agent hands in
@@ -882,7 +618,7 @@ def take_findings(s: State, version: str, questions: list[str], findings: Any) -
         q = f.get("question_id")
         why = ("it is not one of the questions asked for" if q not in questions else
                f"cause {f.get('cause')!r} is not one of {', '.join(CAUSES)}" if f.get("cause") not in CAUSES else
-               f"owner {f.get('owner')!r} is not one of {', '.join(OWNERS)}" if f.get("owner") not in OWNERS else
+               f"owner {f.get('owner')!r} is not one of {', '.join(FIX_OWNERS)}" if f.get("owner") not in FIX_OWNERS else
                "it has no evidence" if not str(f.get("evidence") or "").strip() else "")
         if why:
             bad.append(f"{q}: {why}")
@@ -906,13 +642,11 @@ def take_edit(s: State, stage: str, questions: list[str], edit: Any) -> str:
     problems = s.host.problems()
     if problems:
         raise Stop("the edit does not compile, so it was not taken:\n  " + "\n  ".join(problems[:10]))
-    diff, goldens = diff_of(changed), s.goldens.items()
-    leaks = golden_leak.check(diff, {q: json.loads(g["golden_value"] or "null") for q, g in goldens},
-                              {q: [g["golden_query"]] for q, g in goldens if g["golden_query"]},
-                              {q: golden_leak.accepted_text(json.loads(g["scoring_notes"] or "{}")) for q, g in goldens})
+    diff = diff_of(changed)
+    leaks = holds_answer(diff, s.goldens)
     if leaks:
-        raise Stop(f"the edit holds the answer to {dr.names_of(sorted({x['qid'] for x in leaks}), s.hidden)}. A model says how an "
-                   f"answer is worked out, never the answer. Take out every literal result, then submit again")
+        raise Stop(f"the edit holds the answer to {names_of(leaks, s.hidden)}. A model says how an answer is worked out, never the "
+                   f"answer. Take out every literal result, then submit again")
     version = s.host.wait_served(not_this=s.best())
     if any(c["model_version"] == version for c in s.candidates):
         raise Stop("this is the same model as an earlier candidate. Make a different edit")
@@ -948,18 +682,24 @@ def cmd_next(host: Any, kind: str) -> str:
         return (ask_diagnose if name == "diagnose" else ask_propose)(s, **args)
     if name == "served":
         c = args["candidate"]
-        raise Stop(f"the server does not serve {f'candidate {c['candidate_n']}' if c else 'the best model of this run'}. The files in "
+        want = f"candidate {c['candidate_n']}" if c else "the best model of this run"
+        raise Stop(f"the server does not serve {want}. The files in "
                    f"{host.settings['repo']} were changed since. If that is your next edit, submit it. If not, put them back")
-    said = hide(s, DO[name](s, **args))
+    said = hide(DO[name](s, **args), s.held)
     return said if name == "end" else said + "\nRun `next` again."
 
 
-def cmd_submit(host: Any, file: pathlib.Path) -> str:
+def handed_in(file: pathlib.Path) -> Row:
     try:
         given = json.loads(file.read_text())
         assert isinstance(given, dict)
     except (OSError, ValueError, AssertionError) as e:
         raise Stop(f"{file} is not a file holding one JSON object: {e}") from e
+    return given
+
+
+def cmd_submit(host: Any, file: pathlib.Path) -> str:
+    given = handed_in(file)
     s = State(host)
     name, args = step(s)
     if name == "served" and not args["candidate"]:
@@ -973,7 +713,7 @@ def cmd_submit(host: Any, file: pathlib.Path) -> str:
             take_no_edit(s, **args, why=str(value)) if what == "no_edit" else
             take_no_edit(s, **args, why=str(value), aims=list(given.get("aims") or [])) if what == "needs_person" else
             decide(s, args["candidate"], str(value), reject=what == "reject"))
-    return hide(s, said) + "\nRun `next` again."
+    return hide(said, s.held) + "\nRun `next` again."
 
 
 def cmd_status(host: Any) -> str:
@@ -1006,5 +746,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    import loop   # the host file raises loop.Stop, which this file run as a program would not catch
-    sys.exit(loop.main())
+    sys.exit(main())

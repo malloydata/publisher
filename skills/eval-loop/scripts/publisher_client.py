@@ -108,6 +108,14 @@ class Package:
                     out.setdefault(f["source"], {})[f["name"]] = join["sourceName"]
         return out
 
+    def fields(self) -> dict[str, dict[str, str]]:
+        """{source: {field: its text in the model}}, columns, joins and views too."""
+        out: dict[str, dict[str, str]] = {}
+        for m in self.get("/entities"):
+            for f in m.get("fields") or []:
+                out.setdefault(f["source"], {})[f["name"]] = f.get("code") or ""
+        return out
+
     def model_files(self) -> dict[str, str]:
         """{path: text} of every model file the server shows, those an index.malloy hides too when it allows it."""
         for hidden in ("?includeHiddenFilesAndSources=true", ""):

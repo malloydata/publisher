@@ -1,42 +1,69 @@
 #!/usr/bin/env python3
-"""The small loop (loop.py) and its local host. Stdlib only.
+"""The rules of the small loop, its honesty guards, and that it goes on from saved rows. Stdlib only, no server and no
+agent. What an agent does with it is not tested here: that takes a real run.
 
-  python3 -m unittest loop_test                  # the rules, in a second
-  python3 -m unittest loop_test.WholeRun         # one run with stand-in agents, stopped at every write
-
-WholeRun starts a real model server and answers with testdata/loop_stand_ins/fake_claude.py, so its searches,
-queries and edits are real and no model is paid for. It needs the server built and the DuckDB CLI, and is
-skipped without them (history_server.need_server).
+  python3 -m unittest loop_test
 """
 from __future__ import annotations
 
-import contextlib
+import ast
+import hashlib
 import io
 import json
 import os
 import pathlib
-import shutil
+import sys
 import tempfile
+import tokenize
 import unittest
 from typing import Any
 from unittest import mock
 
-import history_server
 import loop
-import loop_end_to_end_test as stand_in
+import loop_agents
 import loop_host_local
-from boxes import fixtures  # noqa: F401  (quiet_git)
+import loop_judge
+import loop_core as core
+import publisher_client
 
-R3, W3, R0 = (3, 0, 3), (0, 3, 3), (2, 1, 3)
+R3, W3, R2, N3 = (3, 0, 3), (0, 3, 3), (2, 1, 3), (0, 0, 3)
+SAID = "orders.total | daily.total"
 
 
 def split(*qids: str, holdout: tuple[str, ...] = ()) -> dict[str, str]:
     return {**{q: "working" for q in qids}, **{q: "holdout" for q in holdout}}
 
 
+def golden(value: Any = None, query: str | None = None, **notes: Any) -> dict[str, Any]:
+    return {"golden_value": json.dumps(value), "golden_query": query, "scoring_notes": json.dumps(notes), "version": 1}
+
+
+class OldPython(unittest.TestCase):
+    FILES = ("loop.py", "loop_core.py", "loop_agents.py", "loop_judge.py", "loop_host_local.py", "publisher_client.py")
+
+    @unittest.skipIf(sys.version_info < (3, 12), "an older Python that got this far parsed them all")
+    def test_it_runs_on_python_3_11(self):
+        """The newer ways to write an f-string (its own quote, a backslash or a new line inside the braces) do not
+        parse on 3.11, and nothing in a newer Python objects to them."""
+        for name in self.FILES:
+            text = (pathlib.Path(loop.__file__).parent / name).read_text()
+            ast.parse(text, name, feature_version=(3, 11))
+            open_quotes: list[str] = []
+            for t in tokenize.generate_tokens(io.StringIO(text).readline):
+                quote = t.string.lstrip("rRbBfFuU")
+                if open_quotes and t.type in (tokenize.STRING, tokenize.FSTRING_START, tokenize.NL, tokenize.COMMENT):
+                    bad = "\\" in t.string or t.type == tokenize.COMMENT or (
+                        len(open_quotes[-1]) == 1 if t.type == tokenize.NL else any(quote.startswith(q[0]) for q in open_quotes))
+                    self.assertFalse(bad, f"{name}:{t.start[0]}: {t.string!r} inside an f-string")
+                if t.type == tokenize.FSTRING_START:
+                    open_quotes.append(quote)
+                elif t.type == tokenize.FSTRING_END:
+                    open_quotes.pop()
+
+
 class Schema(unittest.TestCase):
     def test_every_table_is_read_with_its_key(self):
-        s = loop.schema()
+        s = core.schema()
         self.assertEqual((len(s), sum(len(t["columns"]) for t in s.values())), (14, 139))
         for name, t in s.items():
             self.assertLessEqual(set(t["key"]), set(t["columns"]), name)
@@ -44,14 +71,19 @@ class Schema(unittest.TestCase):
     def test_a_question_has_one_golden_in_force(self):
         def g(version, status):
             return {"question_id": "a", "version": version, "status": status}
-        self.assertEqual(loop.current_goldens([g(1, "replaced"), g(2, "approved")])["a"]["version"], 2)
-        with self.assertRaisesRegex(loop.Stop, "two goldens in force"):
-            loop.current_goldens([g(1, "approved"), g(2, "approved")])
+        self.assertEqual(core.current_goldens([g(1, "replaced"), g(2, "approved")])["a"]["version"], 2)
+        with self.assertRaisesRegex(core.Stop, "two goldens in force"):
+            core.current_goldens([g(1, "approved"), g(2, "approved")])
 
 
 class DecideAnswers(unittest.TestCase):
-    def decide(self, base, cand, aims=("a",), holdout=(), **more):
-        return loop.decide_answers(split(*(q for q in base if q not in holdout), holdout=holdout), base, cand, list(aims), **more)
+    def decide(self, base, cand, aims=("a",), holdout=(), doubted=()):
+        return core.decide_answers(split(*(q for q in base if q not in holdout), holdout=holdout), base, cand, list(aims), doubted)
+
+    def test_how_one_question_counts(self):
+        for before, after, way in ((R3, W3, "lost"), (R3, (1, 2, 3), "lost"), (R3, R2, "same"), (W3, (1, 2, 3), "gained"), (R2, R3, "gained"),
+                                   (R2, W3, "same"), (R3, N3, ""), (core.NONE, R3, "")):
+            self.assertEqual(core.counted(before, after), way, (before, after))
 
     def test_a_gain_with_nothing_lost_is_kept(self):
         got = self.decide({"a": W3, "b": R3}, {"a": R3, "b": R3})
@@ -60,14 +92,15 @@ class DecideAnswers(unittest.TestCase):
     def test_a_tie_is_dropped(self):
         self.assertEqual(self.decide({"a": W3, "b": R3}, {"a": R3, "b": W3})["result"], "dropped")
 
-    def test_a_flaky_question_is_gained_only_when_right_every_time_and_never_lost(self):
-        self.assertEqual(self.decide({"a": R0, "b": R3}, {"a": R3, "b": R3})["gained"], 1)
-        got = self.decide({"a": W3, "b": R0}, {"a": R3, "b": W3})
+    def test_flaky_questions_that_stay_flaky_decide_nothing(self):
+        got = self.decide({"a": W3, "b": R2, "c": R2}, {"a": R3, "b": W3, "c": W3})
         self.assertEqual((got["result"], got["gained"], got["lost"]), ("kept", 1, 0))
 
-    def test_a_kept_edit_that_lost_a_question_asks_for_a_reason(self):
+    def test_a_kept_edit_that_lost_a_question_asks_why_by_name(self):
         got = self.decide({"a": W3, "b": W3, "c": R3}, {"a": R3, "b": R3, "c": W3})
-        self.assertEqual((got["result"], got["explain"]["easy_lost"]), ("kept", ["c"]))
+        self.assertEqual((got["result"], got["explain"]), ("kept", {"lost": ["c"]}))
+        self.assertIn("by its id: c", core.reason_lacks(got["explain"], "it is right to keep this edit", ()))
+        self.assertIsNone(core.reason_lacks(got["explain"], "c rested on the old definition", ()))
 
     def test_a_held_out_question_that_broke_drops_it_and_is_not_named(self):
         got = self.decide({"a": W3, "secret": R3}, {"a": R3, "secret": W3}, holdout=("secret",))
@@ -79,102 +112,214 @@ class DecideAnswers(unittest.TestCase):
         self.assertEqual(self.decide(base, cand, doubted=["b", "c", "d", "e"])["result"], "kept")
 
     def test_a_result_that_rests_on_a_doubted_golden_waits_for_a_person(self):
-        got = self.decide({"a": W3, "b": R3}, {"a": R3, "b": R3}, doubted=["a"])
+        got = self.decide({"a": W3, "b": W3, "c": R3}, {"a": R3, "b": R3, "c": W3}, aims=("b",), doubted=["a"])
         self.assertEqual(got["result"], "waits")
         self.assertIn("without them dropped", got["reason"])
 
-    def test_a_question_with_one_judged_try_is_not_compared(self):
+    def test_tries_with_no_verdict_are_not_wrong_answers(self):
+        self.assertEqual(core.tally([{"outcome": x} for x in ("right", None, "not_sure", "wrong")]), (1, 1, 3))
         self.assertEqual(self.decide({"a": W3, "b": R3}, {"a": R3, "b": (0, 1, 1)})["lost"], 0)
-
-    def test_undoing_an_earlier_kept_change_asks_for_a_reason(self):
-        earlier = [{"question_id": "b", "candidate_n": 1, "move": "gained"}]
-        got = self.decide({"a": W3, "c": W3, "b": R3}, {"a": R3, "c": R3, "b": (1, 2, 3)}, earlier=earlier)
-        self.assertEqual(got["explain"]["flip"], ["b"])
+        self.assertEqual(self.decide({"a": W3, "b": W3}, {"a": core.NONE, "b": R3})["result"], "waits")
 
 
 class DecideSearch(unittest.TestCase):
     def test_more_gained_than_lost_is_kept_with_a_reason_for_each_loss(self):
-        got = loop.decide_search(split("a", "b", "c"), {"a": W3, "b": W3, "c": R3}, {"a": R3, "b": (1, 2, 3), "c": R0})
-        self.assertEqual((got["result"], got["gained"], got["lost"], got["explain"]), ("kept", 2, 1, {"movement": ["c"]}))
-
-    def test_as_many_lost_as_gained_is_dropped(self):
-        self.assertEqual(loop.decide_search(split("a", "b"), {"a": W3, "b": R3}, {"a": R3, "b": W3})["result"], "dropped")
+        got = core.decide_search(split("a", "b", "c"), {"a": W3, "b": W3, "c": R3}, {"a": R3, "b": (1, 2, 3), "c": R2})
+        self.assertEqual((got["result"], got["gained"], got["lost"], got["explain"]), ("kept", 2, 1, {"lost": ["c"]}))
 
     def test_descriptions_that_lose_nothing_go_on_to_the_answers(self):
         same = {"a": W3}
-        self.assertEqual(loop.decide_search(split("a"), same, same, only_descriptions=True)["result"], "kept")
-        self.assertEqual(loop.decide_search(split("a"), same, same)["result"], "dropped")
+        self.assertEqual(core.decide_search(split("a"), same, same, only_descriptions=True)["result"], "kept")
+        self.assertEqual(core.decide_search(split("a"), same, same)["result"], "dropped")
 
-    def test_a_held_out_loss_is_counted_and_not_named(self):
-        got = loop.decide_search(split("a", "b", holdout=("secret",)), {"a": W3, "b": W3, "secret": R3}, {"a": R3, "b": R3, "secret": W3})
-        self.assertEqual((got["lost"], got["explain"]), (1, {"movement": []}))
-        self.assertNotIn("secret", got["reason"])
+    def test_which_edits_are_only_descriptions(self):
+        head = "diff --git a/m.malloy b/m.malloy\n--- a/m.malloy\n+++ b/m.malloy\n@@ -1 +1 @@\n"
+        self.assertTrue(core.only_describes(head + "-  #(doc) sales\n+  #(doc) sales, tax left out\n"))
+        self.assertFalse(core.only_describes(head + "+  #(doc) sales\n+  measure: a is count()\n"))
+        self.assertTrue(core.only_describes("diff --git a/g.md b/g.md\n--- a/g.md\n+++ b/g.md\n+Use net sales.\n"))
 
 
-def call(*ids: str, error: str | None = None) -> dict[str, Any]:
-    """One get_context call as an answer run records it."""
-    return {"kind": "tool_call", "tool": "get_context", "targets": ["x"], "scopes": [], "error": error,
-            "search_targets": [{"target_type": "dimension", "search_text": "x"}],
-            "rankedSummary": None if error else {"entityIds": list(ids), "hits": [], "resultCount": len(ids)}}
+def found(*sources: tuple[str, list[str], list[str]], **more: Any) -> dict[str, Any]:
+    """A get_context answer: (source, its fields that came back, the joins its card lists)."""
+    return {"sources": [{"source_info": {"resource_id": {"source": s}, "joins": [{"name": j} for j in joins]},
+                         "entities": [{"name": f} for f in fields]} for s, fields, joins in sources], **more}
 
 
 class Searches(unittest.TestCase):
-    def rows(self, needs, *calls):
-        return loop.search_rows({}, list(calls), [{"n": n} for n in range(len(calls))], needs, None, "agent")
+    def rows(self, needs, *payloads, reads=None, mode="lexical"):
+        return core.search_rows({}, [{"n": n} for n in range(len(payloads))], list(payloads), needs, reads or {}, mode, "agent")
 
     def test_missing_is_what_the_try_still_lacked_after_each_search(self):
-        got = self.rows("orders.total, orders.day", call("measure:orders:total"), call("dimension:orders:day", "view:orders:by_day"))
+        got = self.rows("orders.total, orders.day", found(("orders", ["total"], [])), found(("orders", ["day", "by_day"], [])))
         self.assertEqual([(r["found"], r["missing"]) for r in got], [("orders.total", "orders.day"), ("orders.day", None)])
-        self.assertEqual(json.loads(got[1]["returned"]), ["orders.day", "orders.by_day"])
-        self.assertIn("on a later search", loop.search_said(got, "orders.total, orders.day"))
+        self.assertEqual(json.loads(got[1]["returned"]), ["orders", "orders.day", "orders.by_day"])
+        self.assertIn("on a later search", core.search_said(got, "orders.total, orders.day"))
 
     def test_any_one_way_to_the_answer_is_enough(self):
-        (got,) = self.rows("orders.total | daily.total", call("measure:daily:total"))
-        self.assertIsNone(got["missing"])
+        self.assertIsNone(self.rows(SAID, found(("daily", ["total"], [])))[0]["missing"])
 
     def test_the_same_name_on_another_source_does_not_count(self):
-        (got,) = self.rows("orders.total", call("measure:returns:total"))
+        (got,) = self.rows("orders.total", found(("returns", ["total"], [])))
         self.assertEqual((got["found"], got["missing"]), (None, "orders.total"))
 
-    def test_a_failed_search_says_nothing_came_back_that_is_known(self):
-        (got,) = self.rows("orders.total", call(error="timed out"))
-        self.assertIsNone(got["returned"])
+    def test_a_joined_field_counts_from_the_joined_sources_own_card(self):
+        answer, reads = found(("orders", [], ["buyer"]), ("customers", ["state"], [])), {"orders": {"buyer": "customers"}}
+        self.assertIsNone(self.rows("orders.buyer.state", answer, reads=reads)[0]["missing"])
+        self.assertEqual(self.rows("orders.buyer.state", answer)[0]["missing"], "orders.buyer.state")
+        self.assertIsNotNone(self.rows("orders.buyer.state", found(("customers", ["state"], [])), reads=reads)[0]["missing"])
+
+    def test_an_answer_that_ranked_nothing_or_another_way_is_not_known(self):
+        self.assertIsNone(self.rows("orders.total", None)[0]["returned"])
+        self.assertIsNone(self.rows("orders.total", found(retrieval="lexical"), mode="semantic")[0]["returned"])
+        self.assertEqual(self.rows("orders.total", found(retrieval="semantic"), mode="semantic")[0]["returned"], "[]")
+
+
+class NeedsFromTheGoldensQuery(unittest.TestCase):
+    FIELDS = {"orders": {"total": "total is price.sum()", "day": "", "status": "", "buyer": "buyer is customers",
+                         "by_day": "by_day is {\n  # label=\"Status\"\n  group_by: day\n  aggregate: total\n}"}, "customers": {"state": ""}}
+
+    def needs(self, query):
+        return core.needs_of(query, self.FIELDS, {"orders": {"buyer": "customers"}})
+
+    def test_what_can_and_cannot_be_told(self):
+        self.assertEqual(self.needs("run: orders -> { where: day.year = @2025 and status != 'total'; group_by: buyer.state; aggregate: sales is total; order_by: sales desc }"),
+                         "orders.day, orders.status, orders.buyer.state, orders.total")
+        self.assertEqual(self.needs("run: orders -> by_day"), "orders.by_day | orders.day, orders.total")
+        for query in ("run: orders -> { aggregate: s is price.sum() }", "run: raw_orders -> { aggregate: total }", "run: orders extend { dimension: x is 1 } -> { aggregate: total }", None):
+            self.assertIsNone(self.needs(query), query)
+
+
+def said(who: str, *blocks: dict[str, Any]) -> dict[str, Any]:
+    return {"type": who, "message": {"content": list(blocks)}}
+
+
+def use(i: str, tool: str, **sent: Any) -> dict[str, Any]:
+    return {"type": "tool_use", "id": i, "name": tool if tool == "Read" else f"mcp__publisher__{tool}", "input": sent}
+
+
+def result(i: str, text: str, is_error: bool = False) -> dict[str, Any]:
+    return {"type": "tool_result", "tool_use_id": i, "is_error": is_error, "content": [{"type": "text", "text": text}]}
 
 
 class Transcript(unittest.TestCase):
-    def test_it_reads_back_as_it_was_with_the_results_of_two_calls_in_order(self):
-        def said(who, *blocks):
-            return {"type": who, "message": {"content": list(blocks)}}
-
-        def use(i, q):
-            return {"type": "tool_use", "id": i, "name": "mcp__publisher__execute_query", "input": {"query": q}}
-
-        def result(i, text):
-            return {"type": "tool_result", "tool_use_id": i, "content": [{"type": "text", "text": text}]}
-        steps = loop.steps_of([said("assistant", {"type": "text", "text": "looking"}, use("1", "a"), use("2", "b")),
-                               said("user", result("2", "rows of b")), said("user", result("1", "rows of a")),
-                               said("assistant", {"type": "text", "text": "done"})])
+    def test_results_of_calls_made_together_go_with_their_calls(self):
+        steps = loop_agents.steps_of([
+            said("assistant", {"type": "text", "text": "looking"}, use("1", "execute_query", query="a"), use("2", "execute_query", query="b")),
+            said("user", result("2", "rows of b")), said("user", result("1", "rows of a")), said("assistant", {"type": "text", "text": "done"})])
         self.assertEqual([(r["step_n"], r["kind"], r["text"]) for r in steps][3:],
                          [(4, "tool_result", "rows of a"), (5, "tool_result", "rows of b"), (6, "said", "done")])
-        self.assertEqual(loop.steps_of(loop.transcript_of(steps)), steps)
+        self.assertEqual([(a["query"], b["text"]) for a, b in loop_agents.calls_to(steps, "execute_query")], [("a", "rows of a"), ("b", "rows of b")])
+
+    def test_the_final_query_is_the_printed_one_that_ran(self):
+        steps = loop_agents.steps_of([said("assistant", use("1", "execute_query", query="run: a -> { x; y }")), said("user", result("1", "{}")),
+                                      said("assistant", use("2", "execute_query", query="run: probe")), said("user", result("2", "{}")),
+                                      said("assistant", {"type": "text", "text": "42\n```malloy\nrun: a -> {\n  x\n  y }\n```"})])
+        self.assertEqual(loop_agents.final_query(steps), "run: a -> { x; y }")
+
+    def test_the_judge_sees_the_rows_the_server_sent(self):
+        steps = loop_agents.steps_of([said("assistant", use("1", "execute_query", query="run: a", givens={"REGION": "West"})),
+                                      said("user", result("1", '[Resource from publisher at malloy://x] {"rows": [{"n": 7}], "_limit_hit": true}'))])
+        text = loop_judge.evidence(steps)
+        for part in ("[1] run: a", '"REGION": "West"', '[{"n": 7}]', "cut these rows"):
+            self.assertIn(part, text)
 
 
-class Diffs(unittest.TestCase):
-    """The host's diff and put-back, against git itself."""
+class Judging(unittest.TestCase):
+    def judge(self, *replies):
+        with mock.patch.object(loop_judge, "ask_judge", side_effect=[(r, 0.1, "said") for r in replies]) as asked:
+            got = loop_judge.judge("q", golden(1), {"answer_text": "1", "final_query": None}, [], {}, "m")
+        return got["outcome"], asked.call_count
 
+    def test_an_unsure_judge_is_joined_by_others_and_an_unread_reply_is_no_verdict(self):
+        def v(outcome, confidence=9):
+            return {"outcome": outcome, "confidence": confidence}
+        self.assertEqual(self.judge(v("wrong")), ("wrong", 1))
+        self.assertEqual(self.judge(v("wrong", 5), v("right"), v("right")), ("right", 3))
+        self.assertEqual(self.judge(v("wrong", 5), v("right"), v("not_sure")), ("not_sure", 3))
+        self.assertEqual(self.judge(None), (None, 1))
+
+    def test_a_long_model_is_cut_to_what_the_question_is_about_and_says_so(self):
+        files = {"a.malloy": "".join(f"source: s{n} is x extend {{ {'y' * 9000} }}\n" for n in range(9)) + "source: orders is s3 extend {}\n"}
+        text = loop_judge.model_text(files, "run: orders -> {}")
+        self.assertIn("source: s3 is", text)
+        self.assertNotIn("source: s4 is", text)
+        self.assertIn("not the whole model", text)
+
+
+# ------------------------------------------------------------------ the guards
+
+class NoAnswerInTheModel(unittest.TestCase):
+    def test_every_way_an_answer_can_be_written(self):
+        gs = {"sales": golden({"n": 488970.54}), "rate": golden(0.1234), "rows": golden([{"c": "a", "n": 1200}, {"c": "b", "n": 1322}]),
+              "small": golden(25), "asked": golden(None, rubric={"readings": [{"value": 7711}]}, mustState="about 9,443 lines"),
+              "query": golden(None, "run: orders -> { aggregate: total_sales; where: status != 'Cancelled' and status != 'Returned' }")}
+        for line, hit in (("sales were $489K", ["sales"]), ("488,971", ["sales"]), ("0.49 million", ["sales"]), ("12.34%", ["rate"]), ("2,522 in all", ["rows"]),
+                          ("7711", ["asked"]), ("9443", ["asked"]), ("at $25.00 each, since 2024, over 365 days", []), ("orders over 500", []),
+                          ("run: orders -> {\n+  aggregate: total_sales\n+  where: status != 'Cancelled' and status != 'Returned'\n+}", ["query"])):
+            self.assertEqual(core.holds_answer(f"+++ b/m.malloy\n+{line}\n", gs), hit, line)
+        self.assertEqual(core.holds_answer("--- a/m\n-sales were $489K\n", gs), [])
+
+    def test_what_is_printed_holds_nothing_of_a_held_out_question(self):
+        g = golden(488970.54, "run: orders -> total")
+        self.assertEqual(core.hide("secret-q: 488,971 from run: orders -> total, 3 of 12", {"secret-q": g}),
+                         "[held out]: [held out] from [held out], 3 of 12")
+
+
+class AnsweringAgent(unittest.TestCase):
+    def test_what_it_is_started_with(self):
+        """The real command line and prompt, taken from a stand-in `claude` on the path."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = pathlib.Path(tmp) / "claude"
+            fake.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
+                            f"open({tmp + '/seen'!r}, 'w').write(json.dumps([sys.argv[1:], sys.stdin.read(), os.listdir('.')]))\n"
+                            "print(json.dumps({'type': 'result', 'is_error': True, 'result': 'a usage limit'}))\n")
+            fake.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{tmp}:{os.environ['PATH']}"}), \
+                    mock.patch.object(loop_agents, "mcp_tools", lambda url: ["get_context", "search_database_schema", "list_packages"]):
+                got = dict(loop_agents.answer_all({"q1": "how many?"}, {"environment": "e", "package": "p", "mcp_url": "http://x/mcp"}, "sonnet", 1))
+            argv, prompt, files = json.loads((pathlib.Path(tmp) / "seen").read_text())
+        self.assertEqual((got["q1"]["status"], got["q1"]["why"], files), ("error", "a usage limit", []))
+        self.assertEqual(prompt, loop_agents.PROMPT.format(question="how many?", environment="e", package="p"))
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        self.assertIn("--restricted", argv)
+        self.assertIn("--strict-mcp-config", argv)
+        self.assertEqual(argv[argv.index("--disallowedTools") + 1:], ["mcp__publisher__search_database_schema", "mcp__publisher__list_packages"])
+        self.assertEqual([x for x in argv if x.startswith("mcp__") and x not in argv[argv.index("--disallowedTools"):]],
+                         ["mcp__publisher__get_context", "mcp__publisher__execute_query", "mcp__publisher__get_skill", "mcp__publisher__search_malloy_docs"])
+
+    def test_one_that_left_its_fence_is_not_counted(self):
+        read = [{"type": "system", "subtype": "init", "tools": ["Read"]}, said("assistant", {"type": "text", "text": "42"}), {"type": "result", "subtype": "success"}]
+        with mock.patch.object(loop_agents, "run_claude", lambda *a: (read, 1.0)):
+            self.assertEqual(loop_agents.answer("q", {"environment": "e", "package": "shop", "mcp_url": "u"}, "m", ())["status"], "not_counted")
+
+        def why(tools, *uses):
+            return loop_agents.strayed([{"type": "system", "subtype": "init", "tools": tools}, said("assistant", *uses)], "shop")
+        mine = ["mcp__publisher__get_context"]
+        self.assertEqual(why(mine, use("1", "get_context", scopes=[{"package": "shop"}])), [])
+        self.assertEqual(why([*mine, "Bash"]), ["it held Bash"])
+        self.assertEqual(why(mine, use("1", "Read", path="x")), ["it called Read"])
+        self.assertEqual(why(mine, use("1", "get_context", scopes=[{"package": "results"}])), ["it named package results"])
+        self.assertEqual(loop_agents.strayed([], "shop"), ["it did not say what tools it held"])
+
+
+class SignIn(unittest.TestCase):
+    def test_the_header_never_goes_in_the_clear_to_another_machine(self):
+        with mock.patch.dict(os.environ, {"A_HEADER": "Bearer hush"}), mock.patch.object(publisher_client.urllib.request, "urlopen") as sent:
+            with self.assertRaises(publisher_client.CannotAsk) as e:
+                publisher_client.Package("http://far.example.com", "e", "p", "A_HEADER").get()
+            sent.assert_not_called()
+            self.assertNotIn("hush", str(e.exception))
+
+
+# ------------------------------------------------------------------ the host's rows and files
+
+class Host(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.top = pathlib.Path(tmp.name).resolve()
-        self.repo = self.top / "repo" / "pkg"
-        self.repo.mkdir(parents=True)
-        (self.repo / "m.malloy").write_text("one\ntwo\nthree")   # no newline at the end
-        (self.repo / "old.md").write_text("old\n")
-        with open(self.top / "loop.toml", "w") as f:
-            f.write("".join(f'{k} = "x"\n' for k in loop_host_local.NEEDED if k != "repo") + f'repo = "{self.repo}"\n')
-        self.host = loop_host_local.open_host(self.top, loop.schema())
-        for words in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "m"]):
-            self.host._git(*words, cwd=self.repo.parent)   # the package is a folder inside the checkout
+        self.repo = a_model(self.top, {"m.malloy": "one\ntwo\nthree", "old.md": "old\n"})   # no newline at the end
+        self.host = loop_host_local.open_host(self.top, core.schema())
 
     def test_an_edit_over_a_kept_one_is_put_back_alone(self):
         (self.repo / "m.malloy").write_text("one\n2\nthree")
@@ -198,230 +343,286 @@ class Diffs(unittest.TestCase):
         self.host.load("verdict", [{"run_id": "r", "model_version": "m", "question_id": "a", "try_n": 1, "doubt": False}])
         self.assertIs(self.host.rows("verdict")[0]["doubt"], False)
         self.assertEqual(self.host.rows("finding"), [])
-        with self.assertRaisesRegex(loop.Stop, "no column"):
+        with self.assertRaisesRegex(core.Stop, "no column"):
             self.host.load("question", [{"question_id": "b", "colour": "red"}])
+
+    def test_a_run_cannot_write_a_golden(self):
+        with self.assertRaisesRegex(core.Stop, "does not write goldens"):
+            self.host.load("golden", [{"question_id": "a", "version": 1}])
+
+    def test_a_changed_golden_is_a_new_version(self):
+        given = self.top / "set"
+        given.mkdir()
+        (given / "routes.jsonl").write_text(json.dumps({"qid": "a", "routes": [{"needs": ["measure:orders:total"], "state": "reproduces"},
+                                                                               {"needs": ["measure:daily:total"], "state": "reproduces"}]}))
+        for value in (5, 6):
+            (given / "cases.jsonl").write_text(json.dumps({"qid": "a", "question": "?", "split": "holdout", "golden": {"value": value, "status": "verified"}}))
+            for _ in range(2):   # the same set again changes nothing
+                loop_host_local.import_set(self.host, given, "the set's owner")
+        self.assertEqual([(g["version"], g["golden_value"], g["status"], g["needs"]) for g in self.host.rows("golden")],
+                         [(1, "5", "replaced", SAID), (2, "6", "approved", SAID)])
+        self.assertEqual(self.host.rows("question")[0]["split"], "holdout")
 
     def test_rows_made_from_another_schema_are_refused(self):
         self.host.sql("alter table question drop column source;")
-        with self.assertRaisesRegex(loop.Stop, "question .*not as schema.sql"):
-            loop_host_local.open_host(self.top, loop.schema())
+        with self.assertRaisesRegex(core.Stop, "question .*not as schema.sql"):
+            loop_host_local.open_host(self.top, core.schema())
 
+
+def a_model(top: pathlib.Path, files: dict[str, str]) -> pathlib.Path:
+    """A package in a folder inside a checkout, and the loop.toml that names it."""
+    repo = top / "repo" / "pkg"
+    repo.mkdir(parents=True)
+    for name, text in files.items():
+        (repo / name).write_text(text)
+    names = {**{k: "x" for k in loop_host_local.NEEDED}, "repo": str(repo)}
+    (top / "loop.toml").write_text("".join(f"{k} = {json.dumps(v)}\n" for k, v in names.items()))
+    host = loop_host_local.open_host(top, core.schema())
+    for words in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "m"]):
+        host._git(*words, cwd=repo.parent)
+    return repo
+
+
+# ------------------------------------------------------------------ a whole run, from saved rows
 
 class Stopped(BaseException):
     """What a killed process is to the code: nothing catches it."""
 
 
-class StoppingHost(loop_host_local.Host):
-    """The local host, which dies at the write (or put-back) it is told to."""
+class PlainHost(loop_host_local.Host):
+    """The local host with its rows in memory and a server that reads the files as they are. A source here is a line
+    `source field field ...`, and a search returns every field. It dies at the write (or put-back) it is told to."""
     left: int | None = None      # writes still allowed; None is no limit
     stops = 0
+    version = "1"
 
-    def spend(self) -> None:
+    def __init__(self, *given: Any):
+        super().__init__(*given)
+        self.saved: dict[str, dict[tuple, dict]] = {t: {} for t in self.schema}
+
+    def rows(self, table, **where):
+        got = sorted(self.saved[table].items())
+        return [json.loads(json.dumps(r)) for _, r in got if all(r[k] == v for k, v in where.items())]
+
+    def load_all(self, tables, by_a_person=False):
+        self.spend()
+        for table, rows in tables.items():
+            for r in rows:
+                row = {**dict.fromkeys(self.schema[table]["columns"]), **r}
+                self.saved[table][tuple(row[k] for k in self.schema[table]["key"])] = row
+
+    def spend(self):
         if self.left == 0:
             self.stops += 1
             raise Stopped
         self.left = None if self.left is None else self.left - 1
 
-    def load(self, table, rows):
-        self.spend()
-        super().load(table, rows)
-
     def put_back(self, diff):
         self.spend()
         super().put_back(diff)
 
+    def text(self):
+        return (self.repo / "m.malloy").read_text()
 
-SUMMER, COUNT = stand_in.SUMMER, "storefront-tour-customer-count-basis"
-HELD = "storefront-tour-top-category"
+    def served(self):
+        return hashlib.sha256(self.text().encode()).hexdigest()
+
+    def wait_served(self, not_this):
+        return self.served()
+
+    def server_version(self):
+        return self.version
+
+    def search_mode(self):
+        return "lexical"
+
+    def search(self, args, mode=None):
+        return found(*((x.split()[0], x.split()[1:], []) for x in self.text().splitlines() if not x.startswith("//")))
+
+    problems = joins = model_files = lambda self: {}
 
 
 class WholeRun(unittest.TestCase):
-    """Both stages, with stand-in agents: a search edit that helps, answered and kept; an answer edit that does
-    not, dropped and put back. The test is the conducting agent, and reads only what the commands print."""
+    """Both stages: a search edit that helps, answered and kept; an answer edit that does not, dropped and put back.
+    An answer is right when the fields the question needs are in the model. The test is the conducting agent, and
+    reads only what the commands print."""
+    NEEDS = {"plain": "orders.total", "summer": "orders.summer", "net": "orders.net", "secret-q": "orders.total"}
 
     @classmethod
     def setUpClass(cls):
-        history_server.need_server(cls)
-        cls.tmp = tempfile.TemporaryDirectory(prefix="small-loop-")
-        cls.addClassCleanup(cls.tmp.cleanup)
-        home = pathlib.Path(cls.tmp.name).resolve()
-        cls.bench = bench = stand_in.Loop(home, stand_in.ImproveQuality.QUESTIONS)
-        cls.addClassCleanup(lambda: bench.EVAL("serve", "model", "--set", bench.set, "--stop"))
-        bench.EVAL("serve", "model", "--set", bench.set, "--watch-env", "examples")
-        at = stand_in.tomllib.loads((bench.set / "eval.toml").read_text())["model"]
-        cls.toml = "".join(f"{k} = {json.dumps(v)}\n" for k, v in {
-            "target": "storefront", "environment": "examples", "package": "storefront", "model_path": "storefront.malloy",
-            "repo": str(bench.model), "publisher": f"http://localhost:{at['port']}", "mcp_url": f"http://localhost:{at['mcp_port']}/mcp",
-            "answerer": "sonnet", "judge": "sonnet"}.items())
-        cls.edit = json.loads((stand_in.STAND_INS / "storefront-planted.json").read_text())["edit"]
-        env = mock.patch.dict(os.environ, bench.env, clear=True)
-        env.start()
-        cls.addClassCleanup(env.stop)
-        cls.plain, cls.plain_said = cls.run_of(home / "plain", stopping=False)
-        cls.stopped, cls.stopped_said = cls.run_of(home / "stopped", stopping=True)
+        cls.enterClassContext(mock.patch.object(loop_agents, "version", lambda: "claude 1"))
+        cls.plain, cls.said = cls.run_of(stopping=False)
+        cls.stopped, _ = cls.run_of(stopping=True)
 
     @classmethod
-    def run_of(cls, folder: pathlib.Path, stopping: bool) -> tuple[StoppingHost, list[str]]:
-        """One whole run in a rows folder of its own. With `stopping`, every command is first stopped before its
-        first write, then before its second, and so on until it gets through, and each time the folder it worked in
-        is deleted."""
-        model = cls.bench.model / cls.edit["file"]
-        folder.mkdir()
-        (folder / "loop.toml").write_text(cls.toml)
-        host = StoppingHost(folder, stand_in.tomllib.loads(cls.toml), loop.schema())
-        loop_host_local.import_set(host, cls.bench.set, "the set's owner")
-        held = next(q for q in host.rows("question") if q["question_id"] == HELD)
-        host.load("question", [{**held, "split": "holdout"}])
-        # The field the edit adds is what a right answer to the summer question reads.
-        golden = next(g for g in host.rows("golden") if g["question_id"] == SUMMER)
-        host.load("golden", [{**golden, "needs": "order_items.is_summer_season"}])
-        was, said = model.read_text(), []
-        work = folder / "work"
+    def host(cls) -> PlainHost:
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        top = pathlib.Path(tmp.name).resolve()
+        a_model(top, {"m.malloy": "orders total\n"})
+        host = PlainHost(top, loop_host_local.open_host(top, core.schema()).settings, core.schema())
+        host.load("question", [{"question_id": q, "target": "x", "question_text": f"what is {q}?", "status": "active",
+                                "split": "holdout" if q == "secret-q" else "working"} for q in cls.NEEDS])
+        host.load("golden", [{"question_id": q, **golden(98765 + 1000 * n), "needs": need, "status": "approved"}
+                             for n, (q, need) in enumerate(cls.NEEDS.items())])
+        return host
 
-        def do(*command: Any) -> str:
+    @classmethod
+    def run_of(cls, stopping: bool) -> tuple[PlainHost, list[str]]:
+        """With `stopping`, every command is first stopped before its first write, then before its second, and so on
+        until it gets through."""
+        host, printed = cls.host(), []
+        model = host.repo / "m.malloy"
+
+        def answers(questions, at, name, parallel):
+            steps = loop_agents.steps_of([said("assistant", use("1", "get_context", search_targets=[{"search_text": "x"}])),
+                                          said("user", result("1", json.dumps(host.search({}))))])
+            return ((q, {"status": "ok", "answer_text": host.text(), "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": steps, "why": ""})
+                    for q in questions)
+
+        def judge(question, g, answer, steps, files, name):
+            return {"outcome": "right" if g["needs"].split(".")[1] in answer["answer_text"].split() else "wrong", "reason": "r", "doubt": False,
+                    "doubt_reason": None, "usd": 0.0}
+
+        def do(submit: dict[str, Any] | None = None) -> str:
             cap = 0
             while True:
-                work.mkdir(exist_ok=True)
-                host.left, out = (cap if stopping else None), io.StringIO()
+                host.left = cap if stopping else None
                 try:
-                    with mock.patch.object(tempfile, "tempdir", str(work)), contextlib.redirect_stdout(out):
-                        try:
-                            text = loop.cmd_submit(host, *command) if command else loop.cmd_next(host, "improve_quality")
-                        except loop.Stop as e:
-                            text = f"STOP {e}"
-                    said.append(text)
+                    if submit:
+                        (host.where / "in.json").write_text(json.dumps(submit))
+                    text = loop.cmd_submit(host, host.where / "in.json") if submit else loop.cmd_next(host, "improve_quality")
+                    printed.append(text)
                     return text
                 except Stopped:
                     cap += 1
                 finally:
                     host.left = None
-                    shutil.rmtree(work, ignore_errors=True)
-
-        def submit(**given: Any) -> str:
-            (folder / "in.json").write_text(json.dumps(given))
-            return do(folder / "in.json")
-        try:
-            proposals = 0
+        with mock.patch.object(loop_agents, "answer_all", answers), mock.patch.object(loop_judge, "judge", judge):
             for _ in range(60):
                 text = do()
                 if text.startswith("DIAGNOSE"):
-                    asked = [x[3:] for x in text.splitlines() if x.startswith("## ")]
-                    submit(findings=[{"question_id": q, "cause": "UNDEFINED-TERM", "owner": "model", "evidence": "the model has no such term"}
-                                     for q in asked])
-                elif text.startswith("PROPOSE"):
-                    proposals += 1
-                    if proposals == 1:
-                        model.write_text(model.read_text().replace(cls.edit["after"], cls.edit["after"] + cls.edit["insert"]))
-                        submit(edit={"title": "define the summer sales season", "aims": [SUMMER]})
-                    elif proposals == 2:
-                        model.write_text(model.read_text() + "\n// a note that changes no answer\n")
-                        submit(edit={"title": "a note", "aims": [COUNT]})
+                    do({"findings": [{"question_id": x[3:], "cause": "UNDEFINED-TERM", "owner": "model", "evidence": "no such field"}
+                                     for x in text.splitlines() if x.startswith("## ")]})
+                elif text.startswith("PROPOSE, search"):
+                    if "summer" in model.read_text():
+                        do({"no_edit": "net sales have no meaning here"})
                     else:
-                        submit(no_edit="what a customer is cannot be settled by one more edit here")
+                        model.write_text("orders total summer\n")
+                        do({"edit": {"title": "summer", "aims": ["summer"]}})
+                elif text.startswith("PROPOSE, answer"):
+                    if "Tried so far" in text and "a note" in text:
+                        do({"no_edit": "nothing else to try"})
+                    else:
+                        model.write_text(model.read_text() + "// a note\n")
+                        do({"edit": {"title": "a note", "aims": ["net"]}})
                 elif text.startswith("The run is over"):
-                    break
-                elif text.startswith("STOP"):
-                    raise AssertionError(text)
-            cls.after = model.read_text()
-            return host, said
-        finally:
-            model.write_text(was)
-            host.wait_served(not_this="")
-            end = stand_in.time.monotonic() + 60
-            while host.changed([]) or host.served() != host.rows("run")[0]["base_model_version"]:
-                if stand_in.time.monotonic() > end:
-                    raise AssertionError("the server did not go back to the first model")
-                stand_in.time.sleep(0.3)
+                    return host, printed
+        raise AssertionError("the run did not end:\n" + "\n".join(printed[-3:]))
 
-    def decisions(self, host) -> list[tuple]:
+    @staticmethod
+    def decisions(host) -> list[tuple]:
         got = {d["candidate_n"]: d for d in host.rows("decision")}
-        return [(c["stage"], c["title"][:30], got[c["candidate_n"]]["result"], got[c["candidate_n"]]["gained"], got[c["candidate_n"]]["lost"])
-                for c in host.rows("candidate")]
+        return [(c["stage"], c["title"][:16], *(got[c["candidate_n"]][k] for k in ("result", "gained", "lost"))) for c in host.rows("candidate")]
 
     def test_search_first_then_answers_decide(self):
-        self.assertEqual(self.decisions(self.plain), [
-            ("search", "define the summer sales season", "kept", 1, 0),
-            ("answer", "the kept search edits, answere", "kept", 1, 0),
-            ("answer", "a note", "dropped", 0, 0),
-            ("answer", "no edit", "dropped", 0, 0)])
+        self.assertEqual(self.decisions(self.plain), [("search", "summer", "kept", 1, 0), ("search", "no edit", "dropped", 0, 0),
+                                                      ("answer", "the kept search ", "kept", 1, 0), ("answer", "a note", "dropped", 0, 0),
+                                                      ("answer", "no edit", "dropped", 0, 0)])
+        self.assertEqual(self.plain.text(), "orders total summer\n")
+        self.assertIn("Now: 2 of 3 working questions right on every try, 1 of 1 held out.", self.said[-1])
 
-    def test_stopped_at_every_write_it_reaches_the_same_decisions(self):
+    def test_stopped_at_every_write_it_reaches_the_same_rows(self):
         self.assertGreater(self.stopped.stops, 40)
         self.assertEqual(self.decisions(self.stopped), self.decisions(self.plain))
+        self.assertEqual(self.stopped.text(), self.plain.text())
         for table in ("answer", "verdict", "search_result", "transcript_step", "finding", "question_change"):
-            key = [k for k in loop.schema()[table]["key"] if k != "run_id"]
-            self.assertEqual(*([[r[k] for k in key] for r in h.rows(table)] for h in (self.plain, self.stopped)), table)
-        self.assertEqual(*([(r["question_id"], r["outcome"]) for r in h.rows("verdict")] for h in (self.plain, self.stopped)))
+            a, b = ([{k: v for k, v in r.items() if k != "run_id"} for r in h.rows(table)] for h in (self.plain, self.stopped))
+            self.assertEqual(sorted(map(json.dumps, a)), sorted(map(json.dumps, b)), table)
 
-    def test_the_search_stage_asked_no_agent(self):
-        edited = self.plain.rows("candidate")[0]["model_version"]
-        sent = self.plain.rows("search_result", sent_by="loop")
-        self.assertTrue(sent)
-        self.assertEqual({r["model_version"] for r in sent}, {edited})
-        first = self.plain.rows("search_result", sent_by="agent", question_id=SUMMER, try_n=1)
-        again = [r for r in sent if r["question_id"] == SUMMER and r["try_n"] == 1]
-        self.assertEqual([r["targets"] for r in again], [r["targets"] for r in first][:len(again)])
-        self.assertIsNone(again[-1]["missing"])
+    def test_no_held_out_question_is_ever_printed(self):
+        text = "\n".join(self.said)
+        for x in ("secret-q", "101765"):
+            self.assertNotIn(x, text)
+        self.assertIn("99765", text)   # a working question's golden is shown to the conducting agent
 
-    def test_the_dropped_edit_is_out_of_the_files_and_the_kept_one_is_in(self):
-        self.assertIn("is_summer_season", self.after)
-        self.assertNotIn("a note that changes no answer", self.after)
+    def open(self) -> loop.State:
+        """The plain run as it stood after its first measurement, still running."""
+        host = self.host()
+        host.saved = {t: dict(rows) for t, rows in self.plain.saved.items()}
+        run = {**host.rows("run")[0], "status": "running"}
+        for t in ("finding", "candidate", "decision", "question_change"):
+            host.saved[t] = {}
+        host.load("run", [run])
+        return loop.State(host)
 
-    def test_no_held_out_question_is_named_and_the_run_ends_with_its_scores(self):
-        text = "\n".join(self.plain_said)
-        self.assertNotIn(HELD, text)
-        self.assertNotIn("Outerwear", text)
-        self.assertIn("Before: 1 of 3 working questions right on every try, 1 of 1 held out.", self.plain_said[-1])
-        self.assertIn("Now: 2 of 3 working questions right on every try, 1 of 1 held out.", self.plain_said[-1])
+    def test_a_run_ends_rather_than_compare_across_a_change(self):
+        s = self.open()
+        self.assertEqual(loop.step(s)[0], "diagnose")
+        s.host.version = "2"
+        self.assertIn("server was upgraded", loop.step(s)[1]["why"])
+        s.host.version = "1"
+        with mock.patch.object(loop, "loop_version", lambda: "another"):
+            self.assertIn("scripts or guides changed", loop.step(s)[1]["why"])
+        with mock.patch.object(loop_agents, "version", lambda: "claude 2"):
+            self.assertIn("CLI was upgraded", loop.step(s)[1]["why"])
+        s.goldens["plain"]["golden_value"] = "1"
+        self.assertIn("goldens changed", loop.step(s)[1]["why"])
 
-    def test_the_folder_an_agent_is_started_from_holds_no_golden(self):
-        seen = []
+    def test_agents_that_could_not_run_leave_no_row(self):
+        s = self.open()
+        fine = {"status": "ok", "answer_text": "42", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""}
+        got = {q: {**fine, "status": "error", "why": "a usage limit"} if n < 2 else fine for n, q in enumerate(s.questions)}
+        s.host.saved["answer"], s.host.saved["verdict"] = {}, {}
+        with mock.patch.object(loop_agents, "answer_all", lambda *a: iter(got.items())), self.assertRaisesRegex(core.Stop, "2 of 4 agents .*a usage limit"):
+            loop.answer(s, s.host.served(), 1, list(s.questions))
+        self.assertEqual({r["question_id"] for r in s.host.rows("answer")}, set(list(s.questions)[2:]))
+        none = {"outcome": None, "reason": "a usage limit", "doubt": None, "doubt_reason": None, "usd": 0.0}
+        s = loop.State(s.host)
+        with mock.patch.object(loop_judge, "judge", lambda *a: none), self.assertRaisesRegex(core.Stop, "2 of 2 answers got no verdict: a usage limit"):
+            loop.judge(s, s.host.served())
+        self.assertEqual(s.host.rows("verdict"), [])
 
-        def look(argv):
-            folder = pathlib.Path(argv[argv.index("--set") + 1])
-            seen.append((folder, [json.loads(x) for x in (folder / "cases.jsonl").read_text().splitlines()], sorted(os.listdir(folder))))
-            raise SystemExit("looked")
-        s = loop.State(self.plain)
-        s.run = s.last
-        with mock.patch.object(loop.run_baseline, "main", look), self.assertRaisesRegex(loop.Stop, "looked"):
-            loop.answer(s, s.best(), 1, list(s.questions))
-        (folder, cases, files), = seen
-        self.assertEqual(files, ["cases.jsonl", "set.json"])
-        self.assertEqual({k for c in cases for k in c}, {"qid", "question", "split", "tags"})
-        self.assertFalse(folder.exists())
+    def test_a_step_that_is_cut_off_keeps_every_answer_that_ended(self):
+        s, asked = self.open(), []
+        s.host.saved["answer"] = {}
 
-    def test_agents_that_could_not_run_leave_no_row_and_are_asked_again(self):
-        s, saved = loop.State(self.plain), {}
-        s.run = s.last
-        down = {q: {"attempt": [{"run_error": "a usage limit"}]} for q in list(s.questions)[:2]}
-        fine = {q: {"attempt": [{"answer_text": "42"}], "score": [{"verdict": "match"}]} for q in list(s.questions)[2:]}
-        with mock.patch.object(loop, "harness", lambda *a: ({**down, **fine}, {"packageSha": self.plain.served()})), \
-                mock.patch.object(self.plain, "load", lambda table, rows: saved.setdefault(table, rows)):
-            with self.assertRaisesRegex(loop.Stop, "2 of 4 agents could not run"):
-                loop.answer(s, self.plain.served(), 1, list(s.questions))
-            s.verdicts = []
-            with self.assertRaisesRegex(loop.Stop, "2 of 4 answers of try 1 got no verdict"):
-                loop.judge(s, s.last["base_model_version"])
-        self.assertEqual({r["question_id"] for r in saved["answer"]}, set(fine))
-        self.assertEqual({r["question_id"] for r in saved["verdict"]}, set(fine))
+        def answers(questions, at, name, parallel):
+            asked.append(list(questions))
+            for n, q in enumerate(questions):
+                if len(asked) == 1 and n == 2:
+                    raise Stopped
+                yield q, {"status": "ok", "answer_text": "42", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""}
+        with mock.patch.object(loop_agents, "answer_all", answers):
+            with self.assertRaises(Stopped):
+                loop.cmd_next(s.host, "improve_quality")
+            self.assertEqual(loop.step(loop.State(s.host))[0], "answer")   # half a try is compared with nothing
+            loop.cmd_next(s.host, "improve_quality")
+        self.assertEqual(asked, [list(s.questions), list(s.questions)[2:]])
+
+    def test_goldens_that_name_no_field_skip_the_search_stage_and_it_says_so(self):
+        s = self.open()
+        for g in s.goldens.values():
+            g["needs"] = None
+        self.assertEqual(s.not_found(), [])
+        self.assertIn("The search stage is skipped", loop.summary(s))
+
+    def test_a_search_that_is_no_longer_answered_is_not_a_loss(self):
+        s = self.open()
+        with mock.patch.object(s.host, "search", lambda *a: None), self.assertRaisesRegex(core.Stop, "says nothing about the model"):
+            loop.search(s, s.host.served(), [("plain", 1)])
 
     def test_only_a_doubt_that_is_left_with_the_edit_in_the_model_counts(self):
-        s = loop.State(self.plain)
-        c = next(c for c in s.candidates if c["diff"])
-        s.verdicts = [{"question_id": q, "model_version": c[side], "doubt": True}
-                      for q, side in (("before", "base_model_version"), ("after", "model_version"))]
+        s, c = self.open(), {"base_model_version": "old", "model_version": "new"}
+        s.verdicts = [{"question_id": q, "model_version": v, "doubt": True} for q, v in (("before", "old"), ("after", "new"))]
         self.assertEqual(loop.doubted(s, c), {"after"})
 
     def test_an_edit_that_holds_an_answer_is_refused(self):
-        s = loop.State(self.plain)
-        s.run = s.last
-        value = json.loads(s.goldens[SUMMER]["golden_value"])
-        while not isinstance(value, (int, float)):
-            value = next(iter(value.values() if isinstance(value, dict) else value))
-        text = "source: x is y extend {}\n"
-        with mock.patch.object(self.plain, "changed", lambda kept: [("m.malloy", text, text + f"// summer sales were {value}\n")]), \
-                self.assertRaisesRegex(loop.Stop, "holds the answer to"):
-            loop.take_edit(s, "answer", [SUMMER], {"title": "t", "aims": [SUMMER]})
+        s = self.open()
+        for value, name in ((99765, "summer"), (101765, "1 held out")):
+            (s.host.repo / "m.malloy").write_text(f"orders total\n// it was {value}\n")
+            with self.assertRaisesRegex(core.Stop, f"holds the answer to {name}"):
+                loop.take_edit(s, "answer", ["summer"], {"title": "t", "aims": ["summer"]})
 
 
 if __name__ == "__main__":

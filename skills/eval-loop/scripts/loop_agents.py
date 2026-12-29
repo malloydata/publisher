@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Starts the agents of the small loop, each a fresh `claude -p`: one that answers a question, one that judges an
+answer. Stdlib only, and the claude CLI.
+
+THE FENCES
+- An answering agent has no file tool, no shell and no sub-agent. It holds TOOLS of the one model server and nothing
+  else, so there is no path by which it could read a golden. Every other tool the server offers is taken away by name,
+  and what the agent held and called is read back from its transcript (`strayed`): an answer that breaks a fence is
+  not counted.
+- Its prompt is the question and where to ask it. `answer` is given nothing else, so nothing else can be in it.
+- A judge has no tool at all.
+- Both start in an empty folder, with no settings, no memory and no connector of the person who runs the loop.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any
+
+from loop_core import Row, Rows, Stop
+from publisher_client import mcp_tools, payload_of
+
+SERVER = "publisher"
+# Search and query, and the two that hand out written guidance: the package's own guides reach an agent this way.
+TOOLS = ("get_context", "execute_query", "get_skill", "search_malloy_docs")
+TURNS, SECONDS = 60, 900          # one answer's limit of turns, and of time
+JUDGE_SECONDS = 300
+PROMPT = """You are answering a business question against a published Malloy semantic model.
+
+Environment: {environment}
+Package: {package}
+
+Question: {question}
+
+Query only package "{package}" in environment "{environment}": name them on every get_context and execute_query call.
+First read the guide `malloy-analysis` with get_skill. Use get_context to find the fields you need, then execute_query
+to run a Malloy query against the model. Base the answer only on what the model returns. If the model cannot answer the
+question, say so plainly and name the data that is missing rather than using something else in its place.
+
+Finish with the number or rows you found, and the final Malloy query you ran."""
+
+
+def version() -> str:
+    """The claude CLI's own version: it is half of what an answering agent is."""
+    try:
+        return "claude " + subprocess.run(["claude", "--version"], capture_output=True, text=True, timeout=60).stdout.split()[0]
+    except (OSError, IndexError, subprocess.TimeoutExpired) as e:
+        raise Stop(f"the claude CLI could not be started: {e}") from e
+
+
+def run_claude(prompt: str, model: str, seconds: int, turns: int, mcp_url: str | None = None, allowed: tuple[str, ...] = (),
+               denied: tuple[str, ...] = ()) -> tuple[Rows, float]:
+    """One agent, to its end: its events, and the seconds it took. The last event says how it ended. One that never
+    started, or was stopped by the clock, gets a last event that says so."""
+    servers = {SERVER: {"type": "http", "url": mcp_url}} if mcp_url else {}
+    cmd = ["claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--max-turns", str(turns),
+           "--restricted", "--tools", "", "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": servers})]
+    cmd += ["--allowedTools", *allowed] if allowed else []
+    cmd += ["--disallowedTools", *denied] if denied else []
+    # A result over the CLI's limit is put in a file the agent cannot open, so the limit is set out of the way.
+    env = {**os.environ, "MAX_MCP_OUTPUT_TOKENS": "200000", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+    began, why = time.monotonic(), ""
+    with tempfile.TemporaryDirectory(prefix="loop-agent-") as empty:
+        try:
+            p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=seconds, cwd=empty, env=env)
+            out, why = p.stdout, p.stderr.strip()[-400:]
+        except subprocess.TimeoutExpired as e:
+            out, why = (e.stdout or b"").decode(errors="replace"), f"stopped after {seconds} s"
+        except OSError as e:
+            raise Stop(f"the claude CLI could not be started: {e}") from e
+    events = []
+    for line in out.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:      # the clock can cut the last line short
+            continue
+        events += [event] if isinstance(event, dict) else []
+    if not events or events[-1].get("type") != "result":
+        events.append({"type": "result", "subtype": "no_result", "is_error": True, "result": why or "it ended without a word"})
+    return events, round(time.monotonic() - began, 1)
+
+
+# ------------------------------------------------------------------ an answering agent
+
+def _blocks(events: Rows) -> list[tuple[str, Row]]:
+    return [(e["type"], b) for e in events if e.get("type") in ("assistant", "user")
+            for b in ((e.get("message") or {}).get("content") or []) if isinstance(b, dict)]
+
+
+def _text(content: Any) -> str:
+    return content if isinstance(content, str) else "\n".join(b.get("text") or "" for b in content or [] if isinstance(b, dict))
+
+
+def steps_of(events: Rows) -> Rows:
+    """An agent's transcript as transcript_step rows. Results of calls made together are put in the order of the
+    calls, so the nth result of a tool always belongs to its nth call."""
+    out: Rows = []
+    calls: dict[str, tuple[int, str]] = {}
+    results: list[tuple[int, Row]] = []
+
+    def flush() -> None:
+        out.extend(r for _, r in sorted(results, key=lambda x: x[0]))
+        results.clear()
+    for who, b in _blocks(events):
+        if b.get("type") == "tool_result":
+            at, tool = calls.get(b.get("tool_use_id") or "", (len(calls), ""))
+            results.append((at, {"kind": "tool_result", "tool": tool, "is_error": bool(b.get("is_error")), "text": _text(b.get("content"))}))
+        elif b.get("type") == "tool_use":
+            flush()
+            calls[b["id"]] = (len(calls), b["name"])
+            out.append({"kind": "tool_call", "tool": b["name"], "is_error": None, "text": json.dumps(b.get("input") or {})})
+        elif b.get("type") == "text" and who == "assistant" and b["text"].strip():
+            flush()
+            out.append({"kind": "said", "tool": None, "is_error": None, "text": b["text"]})
+    flush()
+    return [{"step_n": n, **r} for n, r in enumerate(out, 1)]
+
+
+def calls_to(steps: Rows, tool: str) -> list[tuple[Row, Row | None]]:
+    """(what was sent, the result step) of each call to a tool, in order. No step when the agent was stopped first."""
+    steps = [r for r in sorted(steps, key=lambda r: r["step_n"]) if (r["tool"] or "").endswith(f"__{tool}")]
+    results = [r for r in steps if r["kind"] == "tool_result"]
+    sent = [json.loads(r["text"]) for r in steps if r["kind"] == "tool_call"]
+    return [(x, results[n] if n < len(results) else None) for n, x in enumerate(sent)]
+
+
+def _packages(value: Any) -> set[str]:
+    """Every package a tool's input names, at any depth."""
+    if isinstance(value, list):
+        return {p for v in value for p in _packages(v)}
+    if not isinstance(value, dict):
+        return set()
+    here = {v for k, v in value.items() if k in ("package", "packageName") and isinstance(v, str) and v}
+    return here | {p for v in value.values() for p in _packages(v)}
+
+
+def strayed(events: Rows, package: str) -> list[str]:
+    """How an answering agent left its fence, or nothing: a tool it held or called outside TOOLS, a package other
+    than the one asked about (another may hold these very rows, goldens and all), or no word of what it held."""
+    may = {f"mcp__{SERVER}__{t}" for t in TOOLS}
+    began = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), None)
+    if not began:
+        return ["it did not say what tools it held"]
+    uses = [b for _, b in _blocks(events) if b.get("type") == "tool_use"]
+    return [*(f"it held {t}" for t in sorted(set(began.get("tools") or []) - may)),
+            *(f"it called {t}" for t in sorted({b["name"] for b in uses} - may)),
+            *(f"it named package {p}" for p in sorted(_packages([b.get("input") for b in uses]) - {package}))]
+
+
+def one_line(query: str) -> str:
+    """A query as one line, so a printed one can be found among those that ran. Malloy ends a clause by a line's
+    end or by a semicolon."""
+    return " ".join(re.sub(r"(--|//)[^\n]*", " ", query).replace(";", " ").split())
+
+
+def query_of(sent: Row) -> str | None:
+    """The query a call ran: its text, or the named one as the text it stands for."""
+    name, source = sent.get("queryName"), sent.get("sourceName")
+    return sent.get("query") or (f"run: {source} -> {name}" if source and name else f"run: {name}" if name else None)
+
+
+def final_query(steps: Rows) -> str | None:
+    """The query the answer rests on: the last one it printed that it also ran, else the last one that ran."""
+    ran = [query_of(sent) for sent, got in calls_to(steps, "execute_query") if got and not got["is_error"] and query_of(sent)]
+    said = "\n".join(r["text"] for r in steps if r["kind"] == "said")
+    known = {one_line(q): q for q in ran}
+    printed = [known[one_line(q)] for q in re.findall(r"```\w*\s*\n(.*?)```", said, re.S) if one_line(q) in known]
+    return (printed or ran or [None])[-1]
+
+
+def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...]) -> Row:
+    """One try at one question by one fresh agent: the columns of an answer row, its steps, and `why` when it did
+    not end well. One that did not is asked once more, and the second try stands."""
+    prompt = PROMPT.format(question=question, environment=at["environment"], package=at["package"])
+    paid, out = 0.0, {}
+    for _ in range(2):
+        events, seconds = run_claude(prompt, model, SECONDS, TURNS, at["mcp_url"], tuple(f"mcp__{SERVER}__{t}" for t in TOOLS), denied)
+        end, steps = events[-1], steps_of(events)
+        paid += end.get("total_cost_usd") or 0
+        said = [r["text"] for r in steps if r["kind"] == "said"]
+        broke = strayed(events, at["package"])
+        status = ("cut_off" if end.get("subtype") == "error_max_turns" else "error" if end.get("is_error") or not said else
+                  "not_counted" if broke else "ok")
+        out = {"status": status, "answer_text": "\n\n".join(said), "final_query": final_query(steps), "answer_seconds": seconds,
+               "usd": paid, "steps": steps, "why": "; ".join(broke) if status == "not_counted" else str(end.get("result") or end.get("subtype"))[:300]}
+        if status == "ok":
+            break
+    return out
+
+
+def answer_all(questions: dict[str, str], at: dict[str, str], model: str, parallel: int) -> Iterator[tuple[str, Row]]:
+    """(question id, `answer`) of each question as it ends, `parallel` at a time."""
+    denied = tuple(f"mcp__{SERVER}__{t}" for t in mcp_tools(at["mcp_url"]) if t not in TOOLS)
+    return as_they_end(lambda q: answer(questions[q], at, model, denied), questions, parallel)
+
+
+def as_they_end(do: Callable[[Any], Any], items: Iterable[Any], parallel: int) -> Iterator[tuple[Any, Any]]:
+    """(item, do(item)) in the order they end, so each can be saved at once. When the reader stops, those not started
+    never are."""
+    pool = ThreadPoolExecutor(parallel)
+    try:
+        work = {pool.submit(do, x): x for x in items}
+        for f in as_completed(work):
+            yield work[f], f.result()
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
+# ------------------------------------------------------------------ the judge
+
+def ask_judge(prompt: str, model: str) -> tuple[Row | None, float, str]:
+    """(the object it replied with, what it cost, what it said when there is none)."""
+    events, _ = run_claude(prompt, model, JUDGE_SECONDS, 1)
+    text = "\n".join(b["text"] for who, b in _blocks(events) if who == "assistant" and b.get("type") == "text")
+    found = [v for v in map(payload_of, (text[m.start():] for m in re.finditer(r"\{", text))) if isinstance(v, dict) and "outcome" in v]
+    return (found[-1] if found else None), events[-1].get("total_cost_usd") or 0.0, text or str(events[-1].get("result"))

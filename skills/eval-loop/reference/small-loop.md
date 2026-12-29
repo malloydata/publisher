@@ -10,12 +10,13 @@ python3 loop.py status --loop DIR          # where the run stands
 ```
 
 Run `next` until it prints a task or says the run is over. A step can take ten minutes: let it finish. If one is
-cut short, run `next` again. It starts from the saved rows, so nothing is lost but that step.
+cut short, run `next` again. Every answer and every verdict is saved as it ends, so only those still being worked on
+are done again.
 
 ## What it does without you
 
 It answers every question three times, judges each answer against its golden, sends searches, compares, decides,
-and puts a dropped edit back. Do not put files back yourself after a decision, and do not touch the model while
+and puts a dropped edit back. The judge reads `reference/judge.md` and nothing else. Do not put files back yourself after a decision, and do not touch the model while
 `next` runs.
 
 ## What is yours
@@ -55,5 +56,10 @@ goldens:
 ```bash
 python3 loop_host_local.py import-set --loop DIR --set SET --approved-by "the set's owner"
 ```
+
+The search stage needs to know which fields a right answer uses. They come from the set's `routes.jsonl`. For a
+golden without a route they are read out of the golden's own query, when that query runs on a source of the model and
+uses its measures. A query over the raw tables does not say. The search stage leaves such a question out, and when no
+golden says, it is skipped: `next` and `status` say so, and the run goes straight to answers.
 
 The rows hold the goldens of held-out questions. Keep `DIR` out of the folders the conducting agent may read.
