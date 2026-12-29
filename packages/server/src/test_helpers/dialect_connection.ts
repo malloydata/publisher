@@ -153,6 +153,28 @@ source: viewed is orders extend {
 query: asked is orders -> { group_by: twice; aggregate: n }
 `;
 
+/** A file `beside.malloy` with what {@link EVERY_KIND} lacks: an index, a gate, tables that are refused, and one refreshed in parts. */
+export const BESIDE_EVERY_KIND = `##! experimental.givens
+import "m.malloy"
+given: TEAMS :: string[]
+source: indexed is plain extend {
+  #(index)
+  dimension: label is category
+}
+#(authorize) 'a' in $TEAMS
+source: gated is plain extend { dimension: again is category }
+#(access_filter) category in $TEAMS
+source: rows is plain extend { join_one: over_plain on category = over_plain.category }
+#(materialize) name="s.bounded"
+source: bounded is orders -> { group_by: category; where: amount > $LEAST }
+#(materialize) name="s.plain"
+source: same_name is orders -> { group_by: id }
+#(materialize) name="s.over_gated"
+source: over_gated is gated -> { group_by: again }
+#(materialize) name="s.in_parts" refresh="incremental" watermark="id" merge_key=["category"] freshness.window="24h" freshness.max="48h" freshness.fallback="live"
+source: in_parts is orders -> { group_by: id, category }
+`;
+
 /** The types a dialect's catalog names for the columns of {@link EVERY_KIND}'s tables. */
 export function nativeTypesOf(dialect: StoredDialect): Record<string, string> {
    const { decimal, text } = WAREHOUSES[dialect];

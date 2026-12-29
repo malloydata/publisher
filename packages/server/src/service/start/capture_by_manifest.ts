@@ -70,6 +70,8 @@ export async function captureByManifest(
          environmentName: environment.environmentName,
          packageName: row.packageName,
          connection: (name) => connections.get(name),
+         // Only counted here: a bind withholds what two connections share.
+         digestShared: {},
       });
       return built.filter((address) => addresses.has(address)).length;
    };

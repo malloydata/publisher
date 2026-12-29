@@ -8,27 +8,26 @@
  * are and with everything they can store declared stored.
  */
 
-import { DuckDBConnection } from "@malloydata/db-duckdb";
-import {
-   FixedConnectionMap,
-   Malloy,
-   MalloyConfig,
-   type SQLSourceRequest,
-} from "@malloydata/malloy";
+import { Malloy } from "@malloydata/malloy";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import * as fs from "fs";
 import * as path from "path";
-import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import {
-   DialectConnection,
+   BESIDE_EVERY_KIND,
    EVERY_KIND,
-   nativeTypesOf,
    type StoredDialect,
    WAREHOUSES,
 } from "../../../test_helpers/dialect_connection";
 import {
+   allStored,
+   modelsIn,
+   NAMES,
+   type OpenedVersion as Opened,
+   publishedVersions,
+   settingsOf,
+   unknownKeys,
+} from "../../../test_helpers/published_versions";
+import {
    lacksItsData,
-   malloyFilesOf,
    REPOSITORY,
    REPOSITORY_PACKAGES,
 } from "../../../test_helpers/repository_packages";
@@ -36,25 +35,16 @@ import {
    withoutFolder,
    withSteadyNames,
 } from "../../../test_helpers/steady_names";
-import { TYPE_CONFIG_FIELD } from "../../address/connection_classes";
 import { storedAddressOfFacts } from "../../address/stored_facts";
 import stated from "../../address/compiler_output.json";
 import { digest } from "../../address/digest";
-import { UnknownConnectionKeys } from "../../address/stored_identity";
-import {
-   recordConnectionType,
-   resolveConnectionTypes,
-   resolveManagedConnections,
-} from "../../connections/connection_type";
+import { recordConnectionType } from "../../connections/connection_type";
 import { COMPILE_ROOT } from "../../core/compile_root";
 import type { PackagePlan } from "../../materialization/domain/package_plan";
-import type { BuildPlanPackage } from "../../materialization/domain/plan_input";
-import { upstreamTableKey } from "../../materialization/domain/upstream_schemas";
 import {
    compilePackageBuildPlan,
    computeLoadPlan,
 } from "../../materialization/plan/build_plan_compile";
-import { readUpstreamSchemas } from "../../materialization/run/upstream_schema_read";
 import * as accessClosure from "../../materialization/plan/access_closure";
 import {
    containersToRead,
@@ -66,99 +56,10 @@ import {
 } from "../../materialization/domain/target_containers";
 import { planAtSettings } from "../../materialization/plan/plan_at_settings";
 import type { StoredTables } from "../../materialization/plan/stored_tables";
-import {
-   connectionStoredIdentity,
-   storedAddressPortOf,
-} from "../../package/stored_address_port";
-import { hashPackageTreeWithFiles } from "../../versions/package_content_hash";
-import type { GivenInput } from "./given_schemas";
-import type { MissingInput } from "./model_keys";
-import type { StoredTablesJob } from "./stored_tables_job";
-import { VersionFiles } from "./version_file";
-import { makeWholeSaves, writeVersionFile } from "./whole_saves";
+import { connectionStoredIdentity } from "../../package/stored_address_port";
 
-const packages = tempBuildPlanPackages();
-const cleanups: (() => unknown)[] = [];
-afterEach(async () => {
-   for (const cleanup of cleanups.splice(0)) await cleanup();
-   await packages.cleanup();
-});
-const unknownKeys = new UnknownConnectionKeys(() => {});
-const NAMES = { environmentName: "env", packageName: "pkg" };
-
-/**
- * The package of `models`, with every other file of `from`, on an empty DuckDB.
- * `dialect`: on `wh` too, which compiles as it and is asked for nothing.
- */
-async function open(
-   models: Record<string, string>,
-   { from, dialect }: { from?: string; dialect?: StoredDialect } = {},
-) {
-   const pkg = await packages.create(models);
-   const folder = pkg.getPackagePath();
-   if (from) fs.cpSync(from, folder, { recursive: true, force: false });
-   const duckdb = recordConnectionType(
-      new DuckDBConnection("duckdb", ":memory:", folder),
-      "duckdb",
-   );
-   const connections = new Map([["duckdb", duckdb]]);
-   if (dialect) {
-      const { type, at } = WAREHOUSES[dialect];
-      const settings = at ? { [at]: "one" } : {};
-      connections.set(
-         "wh",
-         recordConnectionType(new DialectConnection(dialect, folder), type, {
-            config: { name: "wh", type, [TYPE_CONFIG_FIELD[type]]: settings },
-         }),
-      );
-   }
-   for (const one of connections.values()) cleanups.push(() => one.close());
-   const { files } = await hashPackageTreeWithFiles(folder);
-   return { pkg, folder, duckdb, connections, dialect, files };
-}
-type Opened = Awaited<ReturnType<typeof open>>;
-
-const typesRead = async (
-   { duckdb, dialect }: Opened,
-   tables: Parameters<typeof readUpstreamSchemas>[0]["tables"],
-): ReturnType<typeof readUpstreamSchemas> => {
-   if (dialect) {
-      const columns = Object.entries(nativeTypesOf(dialect)).map(
-         ([name, nativeType]) => ({ name, nativeType }),
-      );
-      return Object.fromEntries(
-         tables.map((table) => [upstreamTableKey(table), { columns, dialect }]),
-      );
-   }
-   return readUpstreamSchemas({
-      tables,
-      connection: async () => duckdb as never,
-      refresh: true,
-   });
-};
-
-/** The published version, as a load and a run plan it. */
-function publishedOf(opened: Opened): BuildPlanPackage {
-   const { pkg, folder, connections, files } = opened;
-   const map = new FixedConnectionMap(connections, "duckdb");
-   const config = new MalloyConfig({ connections: {} });
-   config.wrapConnections(() => map);
-   return {
-      ...pkg,
-      getMalloyConfig: () => config,
-      getMalloyConnection: async (name) => connections.get(name) as never,
-      getVersionId: () => "1.0.0",
-      readUpstreamSchemas: (tables) => typesRead(opened, tables),
-      storedAddressPort: async () =>
-         storedAddressPortOf({
-            packagePath: folder,
-            ...NAMES,
-            versionId: "1.0.0",
-            files,
-            unknownKeys,
-         }),
-   };
-}
+const { open, publishedOf, versionFileOf, cleanup } = publishedVersions();
+afterEach(cleanup);
 
 /** The plan that a load of the published version makes. */
 async function loadPlanOf(opened: Opened): Promise<PackagePlan> {
@@ -166,94 +67,6 @@ async function loadPlanOf(opened: Opened): Promise<PackagePlan> {
 }
 
 const nameOf = (sourceID: string) => sourceID.split("@")[0]!;
-
-/** The version's file, as read back from disk. */
-async function versionFileOf(
-   opened: Opened,
-   {
-      withTypes = true,
-      ...changes
-   }: Partial<StoredTablesJob> & { withTypes?: boolean } = {},
-) {
-   const { folder, connections, files } = opened;
-   const directory = fs.mkdtempSync(path.join(folder, "..", "saves-"));
-   cleanups.push(() => fs.rmSync(directory, { recursive: true, force: true }));
-   const read = async (missing: MissingInput[]) => {
-      const inputs: GivenInput[] = [];
-      for (const input of missing) {
-         const connection = connections.get(input.connection)!;
-         if (input.kind === "sql") {
-            const { structDef, error } =
-               await connection.fetchSchemaForSQLStruct(
-                  {
-                     type: "sql_select",
-                     name: input.sql,
-                     selectStr: input.sql,
-                     connection: input.connection,
-                     dialect: input.dialect,
-                     fields: [],
-                  } as unknown as SQLSourceRequest,
-                  {},
-               );
-            if (!structDef) throw new Error(error);
-            inputs.push({ ...input, schema: structDef });
-         } else if (input.kind === "table") {
-            const { schemas, errors } = await connection.fetchSchemaForTables(
-               { table: input.name },
-               {},
-            );
-            if (!schemas.table) throw new Error(errors.table);
-            const table = {
-               connectionName: input.connection,
-               table: schemas.table.tablePath,
-            };
-            const types = (await typesRead(opened, [table]))[
-               upstreamTableKey(table)
-            ];
-            inputs.push({
-               ...input,
-               schema: schemas.table,
-               ...(withTypes && types && { types }),
-            });
-         }
-      }
-      return { inputs, connections: [] };
-   };
-   const saves = await makeWholeSaves(
-      {
-         folder,
-         directory,
-         paths: malloyFilesOf(folder),
-         inputs: [],
-         connections: [...connections].map(([name, { dialectName }]) => ({
-            name,
-            dialect: dialectName,
-         })),
-         queriesLimited: false,
-         storedTables: {
-            materialization: null,
-            versionScoped: false,
-            extractReaderStored: [],
-            version: { id: "1.0.0", files },
-            ...changes,
-         },
-      },
-      read,
-   );
-   const versions = new VersionFiles(directory);
-   const written = await writeVersionFile(versions, {
-      ...saves,
-      contentHash: "content",
-   });
-   const file = await versions.get(written!.key);
-   if (!file.found) throw new Error(file.reason);
-   const tables = file.version.storedTables!;
-   if ("failed" in tables) throw new Error(tables.failed);
-   const failed = saves.made.flatMap((one) =>
-      one.state === "failed" ? one.failed.message : [],
-   );
-   return { tables, failed, ...written! };
-}
 
 type Planned = Pick<PackagePlan, "tables" | "plan">;
 
@@ -308,30 +121,12 @@ function addressesOf(
 /** The plan the file gives under the settings of `opened`, less what only a load has. */
 function atSettings<T = ReturnType<typeof comparable>>(
    tables: StoredTables,
-   { connections }: Opened,
+   opened: Opened,
    as: (plan: ReturnType<typeof planAtSettings>) => T = (plan) =>
       comparable(plan) as T,
 ): T {
-   const types = resolveConnectionTypes(connections);
-   const managed = resolveManagedConnections(connections);
    const compiles = spyOn(Malloy, "compile");
-   const plan = planAtSettings(tables, {
-      ...NAMES,
-      connection: (name) => {
-         const connection = connections.get(name);
-         return (
-            connection && {
-               identity: connectionStoredIdentity(
-                  name,
-                  connection,
-                  unknownKeys,
-               ),
-               type: types[name]!,
-               managed: managed.includes(name),
-            }
-         );
-      },
-   });
+   const plan = planAtSettings(tables, settingsOf(opened));
    expect(compiles).not.toHaveBeenCalled();
    compiles.mockRestore();
    return as(plan);
@@ -423,23 +218,6 @@ async function proven(opened: Opened) {
    }
    return { tables, addresses: fromFile };
 }
-
-const modelsIn = (dir: string, edit = (text: string) => text) =>
-   Object.fromEntries(
-      // Builds of two connections or files stand in the files' order.
-      malloyFilesOf(dir)
-         .sort()
-         .map((file) => [
-            file,
-            edit(fs.readFileSync(path.join(dir, file), "utf8")),
-         ]),
-   );
-
-/** `text` with every source, query and view of it declared stored. */
-const allStored = (text: string) =>
-   text
-      .replace(/^(source|query): /gm, "#(materialize)\n$1: ")
-      .replace(/^( +)(view: )/gm, "$1#(materialize)\n$1$2");
 
 describe("a version's file holds the plan a load makes", () => {
    for (const dir of REPOSITORY_PACKAGES.filter((d) => !lacksItsData(d))) {
@@ -759,35 +537,13 @@ describe("on each dialect that stores a table, the same", () => {
    }
 });
 
-/** What {@link EVERY_KIND} lacks: an index, a gate, tables that are refused, and one refreshed in parts. */
-const BESIDE = `##! experimental.givens
-import "m.malloy"
-given: TEAMS :: string[]
-source: indexed is plain extend {
-  #(index)
-  dimension: label is category
-}
-#(authorize) 'a' in $TEAMS
-source: gated is plain extend { dimension: again is category }
-#(access_filter) category in $TEAMS
-source: rows is plain extend { join_one: over_plain on category = over_plain.category }
-#(materialize) name="s.bounded"
-source: bounded is orders -> { group_by: category; where: amount > $LEAST }
-#(materialize) name="s.plain"
-source: same_name is orders -> { group_by: id }
-#(materialize) name="s.over_gated"
-source: over_gated is gated -> { group_by: again }
-#(materialize) name="s.in_parts" refresh="incremental" watermark="id" merge_key=["category"] freshness.window="24h" freshness.max="48h" freshness.fallback="live"
-source: in_parts is orders -> { group_by: id, category }
-`;
-
 it("the release's own part in a version's key says what is planned", async () => {
    const planned = await Promise.all(
       (Object.keys(WAREHOUSES) as StoredDialect[])
          .sort()
          .map(async (dialect) => {
             const opened = await open(
-               { "m.malloy": EVERY_KIND, "beside.malloy": BESIDE },
+               { "m.malloy": EVERY_KIND, "beside.malloy": BESIDE_EVERY_KIND },
                { dialect },
             );
             const { tables, failed } = await versionFileOf(opened, {
