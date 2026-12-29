@@ -1,8 +1,8 @@
 ---
 section: operators
 breaking: no
-situation: You edit a published version's files by hand, under `publisher_data/<environment>/<package>/<version>/`, and then run a build
-before: the run builds the files as they are on disk, so it builds the edit
-after: the run builds what was published, and does not see the edit. A watched package, and a package with no version, still build their files as edited and loaded
-action: ship the edit as a new version. Change `version` in `publisher.json` and publish the package again. While you develop, serve the package with `--watch-env`
+situation: You edit a model file of a published version by hand, under `publisher_data/<environment>/<package>/<version>/`, and then run a build
+before: the run builds the model files as they are on disk, so it builds the edit
+after: a run does not build the edit. It builds what was published, or fails and says that the files of the package changed. A watched package, and a package with no version, still build their files as edited and loaded
+action: put the published file back, and ship the edit as a new version. Change `version` in `publisher.json` and publish the package again. Or serve the package watched, with `--watch-env`
 ---
