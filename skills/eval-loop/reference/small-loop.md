@@ -77,11 +77,14 @@ would do is a prediction until it is published.
 1. **Pick.** `next` lists a few tables: the queries each would answer, the time now and predicted, its size, what a
    build reads, and how often it is built. The same queries give the same list. A table that is not predicted to help
    is listed too, and says so. A query is predicted, and counted, only when the table is sure to answer it. One that
-   `may` be answered is named apart: only the build can tell. One that your draft's server would not build is left out: `next` tries each on a copy
-   of the model, and builds nothing. It also names the slowest queries that no table helps. A person picks one, or none. The choice is never yours. Show them the list, and submit
+   `may` be answered is named apart: only the build can tell. One that your draft's server would not build is left out, with the server's reason: `next` tries each on a copy
+   of the model, and builds nothing. Some tables need a change to the model with them, and the list says which: a rollup
+   answers only the source it is written on, and no view that filters by a given in its own text. Tell the person about
+   that change before they pick. Every time shown is the median of the query's timed calls, and each query is shown with
+   the model file it runs on: name that file, not another. It also names the slowest queries that no table helps. A person picks one, or none. The choice is never yours. Show them the list, and submit
    what they said: `{"pick": 1, "picked_by": "who", "reason": "what they said"}`, with `"pick": 0` for none. A script that stands in for a person
    adds `"decided_by": "script"`.
-2. **Draft.** Write the picked table into the model, and nothing else: `#(materialize)` on a source or view, or
+2. **Draft.** Write the picked table into the model, with the change the list names for it, and nothing else: `#(materialize)` on a source or view, or
    `#(rollup) grain=[...]` on a measure, with the grain and the measures the list names. The malloy-materialization
    skill has the syntax. Save, and submit one line on what you wrote. **Do not commit it first**: the
    script reads what changed since the last commit. `submit` checks that it compiles and that the server would build

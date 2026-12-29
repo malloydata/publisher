@@ -1778,6 +1778,7 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                     # On a view or named query the model has, it is an annotation, part of the edit; an ad hoc
                     # query becomes a new named query and its caller is rewritten: a model change for a person.
                     "tier": "annotation" if form in ("view", "query") else "model change",
+                    "view": (view.group(2) if form == "view" else query.group(1) if form == "query" else ident),
                     "model_change": form not in ("view", "query"), "stored_result": True,
                     "annotation": annotation, "change": note,
                     **({"file": d["file"], "line": d["line"]} if d else {})}

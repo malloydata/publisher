@@ -167,9 +167,37 @@ source: child is base extend { dimension: x is 1 }
         note = '\n#(rollup) grain=["g", "j.h"]\n'
         self.assertEqual(self.write(kind="rollup", measures=["n", "cost"]),
                          (True, self.MODEL.replace("n is count()", note + "n is count()").replace("cost is", note + "cost is")))
-        self.assertEqual(self.write(kind="answer", form="view", name="by_day"), (True, self.MODEL.replace("view:", "\n#(materialize)\nview:")))
+        self.assertEqual(self.write(kind="answer", form="view", name="stored view base.by_day", view="by_day"), (True, self.MODEL.replace("view:", "\n#(materialize)\nview:")))
         self.assertEqual(self.write(kind="materialized", source="child"), (True, self.MODEL.replace("source: child", "\n#(materialize)\nsource: child")))
-        self.assertFalse(self.write(kind="rollup", source="child", measures=["n"])[0])       # it is declared on base
+        self.assertFalse(self.write(kind="rollup", source="child", measures=["none"])[0])
+
+    def test_a_rollup_on_a_measure_from_another_source_is_written_as_the_server_builds_it(self):
+        """A rollup answers only the source it is written on. The server built this form, and it answered."""
+        done, text = self.write(kind="rollup", source="child", measures=["n"], grain=["g"], move={"where": "x = $X", "views": ["v"]})
+        self.assertTrue(done)
+        self.assertEqual(" ".join(text[text.index("source: child"):].split()), 'source: child is base extend { except: n } extend { #(rollup) grain=["g"] '
+                         'measure: n is count() where: x = $X dimension: x is 1 }')
+
+    def test_a_view_that_filters_by_a_given_is_answered_only_when_the_filter_moves_to_its_source(self):
+        model = """source: base is d.table('x') extend { view: v is { aggregate: n } }
+source: child is base extend {
+  view: a is v + { where: st ~ $ST }
+  view: b is { group_by: g; where: st ~ $ST
+    aggregate: n }
+  view: c is { aggregate: m is n { where: st ~ $ST or g = 1 } }
+}
+"""
+        tables = loop_speed.loop_tables
+        with tempfile.TemporaryDirectory() as tmp:
+            (pathlib.Path(tmp) / "m.malloy").write_text(model)
+            filters = tables.view_filters(pathlib.Path(tmp))
+        self.assertEqual(filters, {"child.a": {"st ~ $ST"}, "child.b": {"st ~ $ST"}, "child.c": None})
+        own, wide = set(filters), {**PICK, "source": "child", "grain": ["g", "st"]}
+        got, never = tables.with_filter(wide, {"1": "run: child -> a", "2": "run: child -> b", "3": "run: child -> v"}, filters, own)
+        self.assertEqual((got["move"], never), ({"where": "st ~ $ST", "views": ["a", "b"]}, {}))
+        for table, query in ((wide, "run: child -> c"), ({**wide, "grain": ["g"]}, "run: child -> a")):
+            got, never = tables.with_filter(table, {"1": query, "2": "run: child -> v"}, filters, own)
+            self.assertEqual((got, list(never)), (table, ["1"]))
 
     def test_the_server_says_which_field_a_measure_needs(self):
         said = ['#(rollup) on measure "cost" of source "s" is not built, so the measure is served live: it aggregates through join `p`, whose key `pid` '
@@ -362,15 +390,15 @@ class Steps(unittest.TestCase):
     def test_a_table_the_server_would_not_build_is_not_offered(self):
         self.offer()
         self.host.settings["publisher"] = "http://localhost:1"
-        with mock.patch.object(loop_speed.loop_tables, "would_build", lambda at, repo, tables: ([None] * len(tables), "")):
-            self.assertIn("would not build", self.next(3))
+        with mock.patch.object(loop_speed.loop_tables, "would_build", lambda at, repo, tables: ([None] * len(tables), "", {0: "it joins t"})):
+            self.assertRegex(self.next(3), r"would not build .*a rollup of s by g, holding n \(it joins t\)")
         self.assertEqual((self.run_row()["status"], self.host.rows("candidate")), ("ended", []))
 
     def test_a_query_the_table_may_answer_is_named_and_not_counted(self):
         self.offer()
         self.host.settings["publisher"] = "http://localhost:1"
         reach = iter(["yes", "may"])
-        with mock.patch.object(loop_speed.loop_tables, "would_build", lambda at, repo, tables: (list(tables), "")), \
+        with mock.patch.object(loop_speed.loop_tables, "would_build", lambda at, repo, tables: (list(tables), "", {})), \
                 mock.patch.object(loop_speed.loop_tables, "answers", lambda *a: next(reach)):
             self.assertIn("may answer 1 more", self.next(3))
         self.assertEqual(sorted(str(r["predicted_ms"]) for r in self.host.rows("query_change")), ["60", "None"])
