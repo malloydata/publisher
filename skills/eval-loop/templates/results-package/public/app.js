@@ -439,8 +439,8 @@ async function change(page, { target, runs }, runId, n) {
     facts([['Proposed in', link(when(c.run_started_at), 'run', c.run_id)], ['Decided', c.decided_at && link(when(c.decided_at), 'run', c.decided_in_run || c.run_id)], ['Decided by', WHO[c.decided_by] ?? c.decided_by],
       ['Changes model', version(c.base_model_version)], ['Makes model', version(c.model_version)]])]))
   if (stored) {
-    page.append(section('What it stores and costs', `Predicted. Costs are estimates.${buildNote(from)}`, async () => c, () => [facts([['Stores', c.table_source], ...holds(c.table_spec), ['Size', bytes(c.stored_bytes)], ['One build reads', bytes(c.build_bytes)],
-      ['One build costs', usd(c.est_build_usd)], ['Predicted to save', c.predicted_ms_saved_per_day == null ? 'not known' : `${saved(c.predicted_ms_saved_per_day)} of query time a day`], ['Built again', c.refreshes_per_day == null ? 'not known' : `${plural(c.refreshes_per_day, 'time')} a day`], ['Saves a day, after builds', usd(c.est_usd_per_day_saved)]]), needsList(c)]),
+    page.append(section('What it stores and costs', `Predicted. Costs are estimates.${buildNote(from)}`, async () => c, () => facts([['Stores', c.table_source], ...holds(c.table_spec), ['Size', bytes(c.stored_bytes)], ['One build reads', bytes(c.build_bytes)],
+      ['One build costs', usd(c.est_build_usd)], ['Predicted to save', c.predicted_ms_saved_per_day == null ? 'not known' : `${saved(c.predicted_ms_saved_per_day)} of query time a day`], ['Built again', c.refreshes_per_day == null ? 'not known' : `${plural(c.refreshes_per_day, 'time')} a day`], ['Saves a day, after builds', usd(c.est_usd_per_day_saved)]])),
     section(c.measured_query_count > 0 ? 'What it did to each query' : 'What it is predicted to do to each query', null, () => ask(queryChangesOf(c)), (rows) => [compared(rows), h('p', { cls: 'small muted' }, costNote(from))]))
   } else {
     page.append(section('What it gained and lost', `The tries ${c.stage === 'search' ? 'where search returned every needed field' : 'answered right'}, before the change and with it.`,
@@ -461,14 +461,11 @@ async function change(page, { target, runs }, runId, n) {
 }
 
 /** What a stored table holds, a line for each part of its plan. */
-/** What else in the model has to change for a stored table to work, as the loop wrote it. */
-const alsoNeeds = (c) => json(c.table_spec)?.changes ?? []
-const needsList = (c) => alsoNeeds(c).length > 0 && [h('p', { cls: 'label' }, 'What else has to change in the model for this table'), h('ul', {}, alsoNeeds(c).map((x) => h('li', {}, x)))]
-/** Parts said elsewhere on the page, and not again in the list of what the table holds. */
-const ELSEWHERE = ['source', 'changes', 'move', 'at_least_ms']
+/** Parts not listed under what the table holds: the page says the first two elsewhere, and the others are for the loop. */
+const LEFT_OUT = ['source', 'at_least_ms', 'move', 'changes']
 const PART = { kind: 'Kind', view: 'View or query', name: 'Name', form: 'Form', grain: 'One row for each', measures: 'Adds up', filters: 'Only rows where', may: 'May also answer' }
 const holds = (spec) => { const parts = json(spec)
-  return parts ? Object.entries(parts).filter(([k, v]) => !ELSEWHERE.includes(k) && v != null && v.length !== 0).map(([k, v]) => [PART[k] ?? k, k === 'may' ? plural([].concat(v).length, 'other query', 'other queries') : [].concat(v).map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(', ')]) : [] }
+  return parts ? Object.entries(parts).filter(([k, v]) => !LEFT_OUT.includes(k) && v != null && v.length !== 0).map(([k, v]) => [PART[k] ?? k, k === 'may' ? plural([].concat(v).length, 'other query', 'other queries') : [].concat(v).map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(', ')]) : [] }
 
 const diff = (all) => h('pre', { cls: 'code' }, all.split('\n').map((l) => h('span', { cls: /^\+(?!\+\+)/.test(l) ? 'add' : /^-(?!--)/.test(l) ? 'del' : null }, `${l}\n`)))
 
@@ -495,7 +492,7 @@ async function latency(page, { target, runs }) {
       if (timed.length) title.textContent = `${moved('faster')} of ${plural(rows.length, 'query', 'queries')} got faster${answers ? `, ${answers} more ${answers === 1 ? 'answers' : 'answer'} now` : ''}${moved('slower') ? `, ${moved('slower')} slower` : ''}${c.result === 'kept' ? '' : c.result === 'dropped' ? ', but the table was dropped' : ', not decided yet'}`
       else if (c.result === 'proposed') title.textContent = c.predicted_faster_count ? `One stored table would make ${c.predicted_faster_count} of ${plural(rows.length, 'query', 'queries')} faster, predicted` : 'No proposed table is sure to make a query faster'
       return [why, h('p', {}, c.result === 'proposed' ? 'The best table proposed: ' : 'With ', changeLink(c), ' ', word(c.result, RESULT), ` It ${timed.length ? 'was' : 'is'} predicted to serve ${c.predicted_query_count} of ${plural(rows.length, 'query', 'queries')}${c.answered_query_count != null ? `, and served ${c.answered_query_count}` : ''}.${changed ? ` ${plural(changed, 'query', 'queries')} gave a different answer with it.` : ''}`), numbers(totals(timed.length ? timed : rows, timed.length > 0)),
-        h('p', { cls: 'small muted' }, 'Each time is the middle of 3 tries. ', untimed > 0 && `These numbers leave out ${plural(untimed, 'query', 'queries')} that did not finish or failed. `, costNote(runs.find((r) => r.run_id === c.run_id))), needsList(c), compared(rows)]
+        h('p', { cls: 'small muted' }, 'Each time is the middle of 3 tries. ', untimed > 0 && `These numbers leave out ${plural(untimed, 'query', 'queries')} that did not finish or failed. `, costNote(runs.find((r) => r.run_id === c.run_id))), compared(rows)]
     }),
     section('Stored tables', `What each would take to build, and save. Predicted. Costs are estimates.${buildNote(newest)}`, tables, storedTables))
 }
@@ -504,7 +501,7 @@ async function latency(page, { target, runs }) {
 function storedTables(list) {
   if (!list.length) return none('None has been proposed.')
   const cols = [
-    { h: 'Table', get: (c) => [changeLink(c), alsoNeeds(c).length > 0 && h('div', { cls: 'small muted' }, `also needs ${plural(alsoNeeds(c).length, 'other change')} in the model`)] }, { h: 'Result', get: (c) => word(c.result, RESULT) },
+    { h: 'Table', get: changeLink }, { h: 'Result', get: (c) => word(c.result, RESULT) },
     { h: 'Queries it serves', n: true, get: (c) => c.predicted_query_count ?? '' }, { h: 'Time saved a day', n: true, get: (c) => saved(c.predicted_ms_saved_per_day) }, { h: 'Size', n: true, get: (c) => bytes(c.stored_bytes) ?? 'not known' }, { h: 'Builds a day', n: true, get: (c) => c.refreshes_per_day ?? 'not known' },
     list.some((c) => c.build_bytes != null) && { h: 'One build reads', n: true, get: (c) => bytes(c.build_bytes) ?? 'not known' },
     ...(list.some((c) => c.est_build_usd != null) ? [{ h: 'One build costs', n: true, get: (c) => usd(c.est_build_usd) }, { h: 'Saves a day, after builds', n: true, get: (c) => usd(c.est_usd_per_day_saved) }] : [])].filter(Boolean)
