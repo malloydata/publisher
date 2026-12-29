@@ -331,6 +331,18 @@ class Steps(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
+    def test_two_packages_may_time_the_same_query(self):
+        for target in ("sales", "sales-eu"):
+            self.host.settings["target"] = target
+            said = [loop_speed.cmd_next(self.host, "measure_latency") for _ in range(3)]
+            self.assertIn("2 queries", said[0])
+        kept = {t: {q["query_id"] for q in self.host.rows("query", target=t)} for t in ("sales", "sales-eu")}
+        self.assertEqual([len(x) for x in kept.values()], [2, 2])
+        self.assertFalse(kept["sales"] & kept["sales-eu"])
+        for r in self.host.rows("run"):
+            self.assertEqual((r["status"], r["kind"]), ("ended", "measure_latency"))
+            self.assertEqual({x["query_id"] for x in self.host.rows("query_time", run_id=r["run_id"])}, kept[r["target"]])
+
     def next(self, n: int = 1) -> str:
         for _ in range(n):
             said = loop_speed.cmd_next(self.host, None)

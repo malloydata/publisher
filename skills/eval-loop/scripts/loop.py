@@ -52,7 +52,7 @@ import loop_agents
 import loop_judge
 from loop_core import (CAUSES, MIN_JUDGED, NONE, FIX_OWNERS, TRIES, UNSCORED_SHARE, Row, Rows, Stop, Tally, counted, current_goldens,
                         decide_answers, decide_search, golden_content, hide, holds_answer, last_search, listed, moved, names_of, notes_text,
-                        schema, search_rows, search_said, tally)
+                        schema, search_rows, search_said, stored_id, tally)
 
 EDITS = 3            # edits each stage may make
 
@@ -553,6 +553,7 @@ def golden_is_right(host: Any, question: str, who: str, asks: Callable[[str], bo
     if any(r["status"] == "running" for r in host.rows("run", target=host.settings["target"])):
         raise Stop("a run is going on. Finish it first, or its own doubts would come after this")
     doubts = s.doubts(s.answered_best()) if s.last else set()
+    question = question if question in s.questions else stored_id(host.settings["target"], question)    # as the set writes it
     if question not in doubts:
         raise Stop(f"no doubt about the golden of {question} waits. Those that wait: {', '.join(sorted(doubts)) or 'none'}")
     g = s.goldens[question]

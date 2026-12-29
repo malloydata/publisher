@@ -405,7 +405,7 @@ def read_queries(s: State) -> Rows:
         if not isinstance(x, dict) or not x.get("query"):
             raise Stop(f'each line of {name} is an object like {{"query": "run: ...", "count": 3}}. Got {str(x)[:80]}')
         path, givens = x.get("modelPath") or s.host.settings["model_path"], json.dumps(x["givens"], sort_keys=True) if x.get("givens") else None
-        qid = "q" + hashlib.sha256(json.dumps([x["query"], givens, path]).encode()).hexdigest()[:10]
+        qid = "q" + hashlib.sha256(json.dumps([s.host.settings["target"], x["query"], givens, path]).encode()).hexdigest()[:10]
         runs = ((rows.get(qid) or {}).get("runs_per_day") or 0) + (x.get("count") or 0)
         rows[qid] = {"query_id": qid, "target": s.host.settings["target"], "query_text": x["query"], "givens": givens, "model_path": path,
                      "source_name": None, "runs_per_day": runs or None}

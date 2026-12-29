@@ -394,6 +394,48 @@ class Host(unittest.TestCase):
                          [(1, "5", "replaced", SAID), (2, "6", "approved", SAID)])
         self.assertEqual(self.host.rows("question")[0]["split"], "holdout")
 
+    def test_two_packages_may_ask_the_same_question(self):
+        """The tables are shared, and the ids of a set are its own. In both orders, each is then measured alone."""
+        given = self.top / "set"
+        given.mkdir()
+        right = {"sales": 100, "sales-eu": 7}
+        judged = []
+
+        def answers(questions, at, name, parallel):
+            return ((q, {"status": "ok", "answer_text": "a", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""})
+                    for q in questions)
+
+        def judge(question, g, answer, steps, files, name):
+            judged.append(g["golden_value"])
+            return {"outcome": "right", "reason": "r", "doubt": False, "doubt_reason": None, "usd": 0.0}
+        for order in (list(right), list(right)[::-1]):
+            top = self.top / order[0]
+            a_model(top, {"m.malloy": "orders total\n"})
+            host = PlainHost(top, loop_host_local.open_host(top, core.schema()).settings, core.schema())
+            old = {"target": order[0], "question_text": "how many?", "split": "working", "status": "active"}
+            host.load("question", [{**old, "question_id": q} for q in ("q1", "of-another-set")])   # from before the package was in the id
+            for target in order * 2:
+                (given / "cases.jsonl").write_text(json.dumps({"qid": "q1", "question": "how many?", "golden": {"value": right[target], "status": "verified"}}))
+                (given / "routes.jsonl").write_text(json.dumps({"qid": "q1", "routes": [{"needs": ["measure:orders:total"], "state": "reproduces"}]}))
+                host.settings["target"] = target
+                loop_host_local.import_set(host, given, "the set's owner")
+            self.assertEqual({(q["target"], q["question_id"]) for q in host.rows("question") if q["status"] == "active"},
+                             {(order[0], "of-another-set"), ("sales", "sales:q1"), ("sales-eu", "sales-eu:q1")})
+            self.assertEqual({(g["question_id"], g["version"], g["golden_value"], g["status"], g["needs"]) for g in host.rows("golden")},
+                             {(f"{t}:q1", 1, str(v), "approved", "orders.total") for t, v in right.items()})
+            host.load("question", [{**old, "question_id": "of-another-set", "status": "retired"}])
+            with (mock.patch.object(loop_agents, "version", lambda: "claude 1"), mock.patch.object(loop_agents, "answer_all", answers),
+                  mock.patch.object(loop_judge, "judge", judge)):
+                for target in order:
+                    host.settings["target"], judged[:] = target, []
+                    while not loop.cmd_next(host, "measure_quality").startswith("The run is over"):
+                        pass
+                    s = loop.State(host)
+                    self.assertEqual((s.last["status"], s.last["stop_reason"], s.right(s.best())), ("ended", "measured", {f"{target}:q1"}))
+                    self.assertEqual(judged, [str(right[target])] * core.TRIES)
+                    with self.assertRaisesRegex(core.Stop, f"golden of {target}:q1 waits"):   # named as its set names it
+                        loop.golden_is_right(host, "q1", "the owner", lambda shown: True)
+
     def test_the_set_version_is_of_what_the_set_says(self):
         """Not of when it was approved, by whom, or in which order its files are written."""
         def stamp(folder, when="2026-01-01 00:00:00", flip=False, **changed):

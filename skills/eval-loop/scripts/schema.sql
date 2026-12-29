@@ -8,7 +8,7 @@
 
 -- ---------------------------------------------------------------- Pin: what people own
 create table question (            -- [question_id]  one row per question of a set. 7 columns.
-  question_id   varchar,           -- key. Every quality table joins on it.
+  question_id   varchar,           -- key: the package and the id in its set, as sales:q1. Every quality table joins on it.
   target        varchar,           -- the package the question is about. Every page filters by it.
   question_text varchar,           -- Measure asks it. Q2 Q7 Q10 Q13, Question page.
   split         varchar,           -- working | holdout. loop: holdout results are never shown to the conducting agent. Quality page.
@@ -32,7 +32,7 @@ create table golden (              -- [question_id, version]  the right answer. 
   approved_at   timestamp          -- Q4.
 );
 create table query (               -- [query_id]  a logged query the latency loop times. 7 columns.
-  query_id     varchar,            -- key: a hash of the text and the givens, so the same query keeps its id across runs.
+  query_id     varchar,            -- key: a hash of the package, the text and the givens, so the same query keeps its id across runs.
   target       varchar,            -- Latency page filter.
   query_text   varchar,            -- Measure runs it. Q5 Q14, Latency page.
   givens       varchar,            -- the parameter values it ran with, JSON. Null for none. Without them a replay is a different query. Measure.

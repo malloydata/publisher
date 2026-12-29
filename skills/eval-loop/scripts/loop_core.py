@@ -54,6 +54,12 @@ def schema() -> dict[str, dict[str, Any]]:
     return out
 
 
+def stored_id(target: str, qid: str) -> str:
+    """A question's id in the tables: sales:q1 for q1 of the set about the package sales. A set's own ids are unique
+    only in that set, and the tables hold every package's questions."""
+    return f"{target}:{qid}"
+
+
 def current_goldens(rows: Rows) -> dict[str, Row]:
     """Each question's golden in force. Exactly one version is neither replaced nor retired: two is refused."""
     out: dict[str, Row] = {}

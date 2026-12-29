@@ -46,7 +46,7 @@ import time
 import tomllib
 from typing import Any
 
-from loop_core import SCHEMA, Stop, current_goldens, golden_content, schema
+from loop_core import SCHEMA, Stop, current_goldens, golden_content, schema, stored_id
 from publisher_client import CannotAsk, Package, mcp_call
 
 NEEDED = ("target", "environment", "package", "model_path", "repo", "publisher", "mcp_url", "answerer", "judge")
@@ -255,20 +255,21 @@ KEPT_NOTES = ("kind", "rubric", "mustState", "mustNotUse", "definitions")
 def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
     """Questions and goldens from a set folder (cases.jsonl, routes.jsonl). A golden that changed is a new version,
     and the one before it is marked replaced. A verified golden is approved by the person named."""
+    target = host.settings["target"]
     read = lambda name: [json.loads(x) for x in (set_dir / name).read_text().splitlines() if x.strip()] if (set_dir / name).exists() else []  # noqa: E731
     routes = {r["qid"]: r.get("routes") or [] for r in read("routes.jsonl")}
     old: dict[str, list[dict[str, Any]]] = {}
     for g in host.rows("golden"):
         old.setdefault(g["question_id"], []).append(g)
-    questions, goldens = [], []
-    for c in read("cases.jsonl"):
-        q, g = c["qid"], c.get("golden") or {}
-        questions.append({"question_id": q, "target": host.settings["target"], "question_text": c["question"],
+    questions, goldens, cases = [], [], read("cases.jsonl")
+    for c in cases:
+        q, g = stored_id(target, c["qid"]), c.get("golden") or {}
+        questions.append({"question_id": q, "target": target, "question_text": c["question"],
                           "split": "working" if (c.get("split") or "dev") == "dev" else "holdout", "status": "active",
                           "source": "log" if c.get("timesAsked") else "import", "times_asked": c.get("timesAsked")})
         # The fields a right answer needs: the golden's own `needs` ("orders.total, orders.day | daily.total"), else those
         # of each route that gives the golden on this model, where `measure:orders:total` is orders.total.
-        ways = [", ".join(".".join(n.split(":", 2)[1:]) if n[:7] != "source:" else n.split(":")[1] for n in r["needs"]) for r in routes.get(q, [])
+        ways = [", ".join(".".join(n.split(":", 2)[1:]) if n[:7] != "source:" else n.split(":")[1] for n in r["needs"]) for r in routes.get(c["qid"], [])
                 if r.get("needs") and r.get("state") in ("reproduces", "runs", "", None)]
         value = g.get("value")
         if value is None and g.get("path"):
@@ -287,9 +288,12 @@ def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
         goldens.append({"question_id": q, "version": max((x["version"] for x in old.get(q, [])), default=0) + 1, **new,
                         "approved_by": approved_by if ok else None,
                         "approved_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) if ok else None})
-    host.load("question", questions)
+    # A row from before the package was part of the id is the same question once more. Its answers stay.
+    bare, ids = {c["qid"] for c in cases}, {q["question_id"] for q in questions}
+    again = [{**q, "status": "retired"} for q in host.rows("question", target=target) if q["status"] == "active" and q["question_id"] in bare]
+    host.load("question", [*questions, *again])
     host.load("golden", goldens, by_a_person=True)
-    current_goldens(host.rows("golden"))
+    current_goldens([g for g in host.rows("golden") if g["question_id"] in ids])
     return f"{len(questions)} questions, {sum(g['status'] != 'replaced' for g in goldens)} new or changed goldens."
 
 

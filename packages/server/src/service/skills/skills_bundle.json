@@ -758,28 +758,28 @@
                "size": 8161
             },
             "scripts/loop.py": {
-               "digest": "sha256:3e2580c6d8308195108da3349c41546c84dfdb1fc78d3f0762b0b3b62fea2e2b",
-               "size": 51032
+               "digest": "sha256:5a695c6bbafd60a00fcd073f95480c557112f8173216ce2805bcf815e6391816",
+               "size": 51170
             },
             "scripts/loop_agents.py": {
                "digest": "sha256:3451dee80d0085b889eacc8bb93d92da541e689c1034e454513ccc8167db4e8c",
                "size": 14312
             },
             "scripts/loop_core.py": {
-               "digest": "sha256:ffe7f4b8d4a5622e1c176625906f8ef6a565f5ae3d3440d623e7a3c3cfb6c2dc",
-               "size": 20003
+               "digest": "sha256:e877c5afbba818bbcecef6dddc2439b8f1062aecb1a4dbffb2ee08f6593d4492",
+               "size": 20268
             },
             "scripts/loop_host_local.py": {
-               "digest": "sha256:b8b86c41eef35a3d48417ea9bdf9a5a572f290b6a2f8daa150c5fea32dc5a951",
-               "size": 19020
+               "digest": "sha256:d760be35e7b55ae61fe007b4777086aa6aa5c3b6e63da07e2cbc14b16169c70c",
+               "size": 19471
             },
             "scripts/loop_judge.py": {
                "digest": "sha256:2129d150601044e54a648acd70440a88ecc32ed1858ad5773461023e8f4c8605",
                "size": 5381
             },
             "scripts/loop_speed.py": {
-               "digest": "sha256:fb2177c2db79415db89490b6359839e0c8344a80a7bc7068c3c0ea3a4e21e39c",
-               "size": 80136
+               "digest": "sha256:d7f85065b635780baaef54e5c4ce1aff663798bb0750bc83a488f571495ac011",
+               "size": 80163
             },
             "scripts/loop_tables.py": {
                "digest": "sha256:c8d8e1dd595f9bd26190530f959cd7803fa6e37657f44ae90522a2994427f29b",
@@ -886,8 +886,8 @@
                "size": 16603
             },
             "scripts/schema.sql": {
-               "digest": "sha256:3996867b592ac335cf53d93b570e1ace9910eb1e844230d43cf1144cafc59a71",
-               "size": 16212
+               "digest": "sha256:54012ac2b1eb480d5da5e09c2fa7d51cfe6eed1ff5dd48d59386c68396389796",
+               "size": 16273
             },
             "scripts/search_probe.py": {
                "digest": "sha256:f8d44b186dd36ab74ae276b4d452d2581be7a3b5c45e7e34fc222a38cb66ba8f",
