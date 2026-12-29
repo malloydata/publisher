@@ -27,7 +27,9 @@ medium-effort review), high (a security path, an annotation or API surface, a gu
 a cache or an index beside it, a contract surface, a migration or a workflow: a high-effort review plus the agent
 security review). A deleted test, a new skip or suppression, or an edited workflow moves it up one. The same script derives the local
 checks (drift, typecheck and lint, the specs the diff touches, each changed module's own spec, and
-the specs importing a changed module, one hop out, or for a golden spec through its test helpers, and the specs that read a changed file from disk),
+the specs importing a changed module, one hop out, or for a golden spec through its test helpers, and the specs that read a changed file from disk;
+for a module that many specs import, only those in its own folder, and for the store, access rules or secrets, the whole area:
+[The test pyramid](docs/release-process.md#the-test-pyramid)),
 and `--run` runs them and prints the result block the review marker carries (`tier: <tier> checks: <check>=pass,...`). The merge check
 recomputes both at the pinned sha, and refuses a lower tier, a different check list, or a check
 that did not pass (a PR landed in [a group](docs/release-process.md#groups-tested-once) may leave the checks to
