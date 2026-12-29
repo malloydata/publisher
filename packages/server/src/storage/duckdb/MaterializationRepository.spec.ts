@@ -540,8 +540,8 @@ describe("MaterializationRepository.updateFrom while latest (both backends)", ()
          [ENV_ID],
       );
       await db.run(
-         `INSERT INTO packages (id, environment_id, name, manifest_path, latest_version, created_at, updated_at)
-          VALUES ('p-l', ?, ?, '/tmp/l-env/pkg', ?, now(), now())`,
+         `INSERT INTO packages (id, environment_id, name, latest_version, created_at, updated_at)
+          VALUES ('p-l', ?, ?, ?, now(), now())`,
          [ENV_ID, PKG, latest],
       );
       const repo = new MaterializationRepository(db);
