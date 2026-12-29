@@ -160,7 +160,7 @@ describePosix("emptyStaging", () => {
       return () => fs.chmodSync(locked, 0o700);
    };
 
-   it("empties a tree of any depth", async () => {
+   it("empties a tree deeper than one pass goes", async () => {
       const dirs = await made();
       nest(dirs.out, 100);
       await emptyStaging(dirs);
@@ -168,28 +168,40 @@ describePosix("emptyStaging", () => {
       expect(fs.readdirSync(dirs.out)).toEqual([]);
    });
 
-   it("gives up on a tree a child still deepens, closing the work directory until it stops", async () => {
+   it("gives up on a tree a child still writes, closing the work directory until it stops", async () => {
       const dirs = await made();
       nest(dirs.out, 40);
       const rename = fsp.rename.bind(fsp);
+      const readdir = fsp.readdir.bind(fsp) as unknown as (
+         ...args: unknown[]
+      ) => Promise<Buffer[]>;
       let moves = 0;
+      // Every pass finds a new deep tree. It ends on its own, so a removal with no bound fails the test and does not hang it.
       const deepening = spyOn(fsp, "rename").mockImplementation(
          async (from, to) => {
             await rename(from, to);
-            // Ends on its own, so a removal with no bound fails the test and does not hang it.
-            if ((moves += 1) < 200) nest(String(to), 40);
+            if ((moves += 1) < 12) nest(String(to), 40);
          },
       );
+      // Each listing also has many files that are gone by the time they are read, so no pass alone reaches the bound.
+      const gone = Array.from({ length: 1_000 }, (_, i) =>
+         Buffer.from(`gone-${i}`),
+      );
+      const listing = spyOn(fsp, "readdir").mockImplementation((async (
+         ...args: unknown[]
+      ) => [...(await readdir(...args)), ...gone]) as never);
       try {
          await expect(emptyStaging(dirs)).rejects.toMatchObject({
             code: "ingest-staging-unreadable",
          });
+         expect(moves).toBeGreaterThan(1);
       } finally {
          deepening.mockRestore();
+         listing.mockRestore();
       }
       await reopenWorkDir();
       expect(fs.readdirSync(dirs.staging).sort()).toEqual(["dlt", "out"]);
-   });
+   }, 60_000);
 
    // Elsewhere only Publisher's own user runs a child, and a path is read as it is.
    it.skipIf(process.platform !== "linux")(
@@ -556,7 +568,7 @@ describePosix("run directories", () => {
       await removeRunDirs(a);
    });
 
-   it("removes a tree of any depth, one the startup sweep finds included, and follows no link in it", async () => {
+   it("removes a tree deeper than one pass goes, one the startup sweep finds included, and follows no link in it", async () => {
       const root = useWorkDir({ command: ["uv"] });
       const outside = fs.mkdtempSync(path.join(scratch, "outside-"));
       fs.writeFileSync(path.join(outside, "precious"), "keep");
@@ -1089,38 +1101,55 @@ describePosix("run directories", () => {
          expect(fs.existsSync(alias)).toBe(true);
       });
 
-      it("ends the run and closes the work directory while what a refused claim moved cannot be removed", async () => {
-         const { dirs, file } = await staged();
-         const next = path.join(dirs.out, "next.parquet");
-         fs.writeFileSync(next, "x");
-         // The host makes its own `orders` only once it has checked the object.
-         after("mkdir", "/orders", () => {
-            fs.unlinkSync(file);
-            fs.mkdirSync(path.join(file, "CHILD-locked"), { recursive: true });
-            fs.writeFileSync(path.join(file, "CHILD-locked", "f"), "x");
-            fs.chmodSync(path.join(file, "CHILD-locked"), 0o500);
-         });
-         const logged = await warnings(async () => {
-            await expect(
-               claimStagedObjects([file, next], dirs, 1 << 30),
-            ).rejects.toMatchObject({
-               constructor: WorkDirUnsafeError,
-               code: "ingest-staging-unreadable",
+      it.each([
+         [
+            "it can be",
+            (_run: string, locked: string) => fs.chmodSync(locked, 0o700),
+         ],
+         [
+            "someone removes the run directory",
+            (run: string, locked: string) => {
+               fs.chmodSync(locked, 0o700);
+               fs.rmSync(run, { recursive: true });
+            },
+         ],
+      ])(
+         "ends the run and closes the work directory when what a refused claim moved cannot be removed, until %s",
+         async (_until, recover) => {
+            const { dirs, file } = await staged();
+            const next = path.join(dirs.out, "next.parquet");
+            fs.writeFileSync(next, "x");
+            // The host makes its own `orders` only once it has checked the object.
+            after("mkdir", "/orders", () => {
+               fs.unlinkSync(file);
+               fs.mkdirSync(path.join(file, "CHILD-locked"), {
+                  recursive: true,
+               });
+               fs.writeFileSync(path.join(file, "CHILD-locked", "f"), "x");
+               fs.chmodSync(path.join(file, "CHILD-locked"), 0o500);
             });
-         });
-         expect(logged).toEqual([
-            { code: "EACCES", entry: path.basename(dirs.host) },
-         ]);
-         // The run stopped: it claimed nothing after it.
-         expect(fs.readdirSync(dirs.host)).toEqual(["orders"]);
-         await expect(reopenWorkDir()).rejects.toBeInstanceOf(
-            WorkDirUnsafeError,
-         );
-         const moved = path.join(dirs.host, "orders", "part-0.parquet");
-         fs.chmodSync(path.join(moved, "CHILD-locked"), 0o700);
-         await reopenWorkDir();
-         expect(fs.existsSync(moved)).toBe(false);
-      });
+            const logged = await warnings(async () => {
+               await expect(
+                  claimStagedObjects([file, next], dirs, 1 << 30),
+               ).rejects.toMatchObject({
+                  constructor: WorkDirUnsafeError,
+                  code: "ingest-staging-unreadable",
+               });
+            });
+            expect(logged).toEqual([
+               { code: "EACCES", entry: path.basename(dirs.host) },
+            ]);
+            // The run stopped: it claimed nothing after it.
+            expect(fs.readdirSync(dirs.host)).toEqual(["orders"]);
+            await expect(reopenWorkDir()).rejects.toBeInstanceOf(
+               WorkDirUnsafeError,
+            );
+            const moved = path.join(dirs.host, "orders", "part-0.parquet");
+            recover(dirs.host, path.join(moved, "CHILD-locked"));
+            await reopenWorkDir();
+            expect(fs.existsSync(moved)).toBe(false);
+         },
+      );
 
       it("refuses a file swapped for a link between the check and the move, and removes what it moved", async () => {
          const { dirs, file } = await staged();

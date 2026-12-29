@@ -116,13 +116,13 @@ const entryOf = (via: string | Buffer, name: Buffer): Buffer =>
 /** How many directory levels a walk holds open at once. */
 const MAX_OPEN_DEPTH = 32;
 
-/** The most passes a removal takes, {@link MAX_OPEN_DEPTH} levels each: 2,048 levels, more than a path of Linux's 4,096 bytes can name, so only a child still writing reaches it. */
-const MAX_REMOVAL_PASSES = 64;
+/** The most entries one removal takes, over all its passes: a child that still writes could otherwise add them faster than they go. Twice {@link MAX_STAGING_ENTRIES}; a larger tree goes over several retries. */
+const MAX_REMOVED_ENTRIES = 200_000;
 
 /**
  * Empties `dir` without following a symlink at any level, removing what it can
  * and throwing the first failure. A directory below {@link MAX_OPEN_DEPTH} is
- * moved up into `dir` and removed on another pass, {@link MAX_REMOVAL_PASSES} at most.
+ * moved up into `dir` and removed on another pass. Stops at {@link MAX_REMOVED_ENTRIES}.
  * Returns false when `missingOk` and `dir` is gone.
  */
 async function removeContents(
@@ -140,14 +140,9 @@ async function removeContents(
    }
    try {
       const top = through(handle, dir);
-      // Until a pass moves nothing up.
-      for (let pass = 1; await removeLevel(top, top, 0); pass += 1) {
-         if (pass >= MAX_REMOVAL_PASSES) {
-            throw new WorkDirUnsafeError(
-               "A directory is still being written while it is removed",
-               "ingest-staging-unreadable",
-            );
-         }
+      const budget = { entries: MAX_REMOVED_ENTRIES };
+      while (await removeLevel(top, top, 0, budget)) {
+         // Until a pass moves nothing up.
       }
    } finally {
       await handle.close();
@@ -160,10 +155,18 @@ async function removeLevel(
    via: string | Buffer,
    top: string | Buffer,
    depth: number,
+   budget: { entries: number },
 ): Promise<boolean> {
    let failure: unknown;
    let moved = false;
    for (const name of await namesIn(via)) {
+      // Outside the try, so every level above ends at its next entry too.
+      if ((budget.entries -= 1) < 0) {
+         throw new WorkDirUnsafeError(
+            "A directory holds more entries than one removal takes",
+            "ingest-staging-unreadable",
+         );
+      }
       const child = entryOf(via, name);
       try {
          if ((await fs.lstat(child)).isDirectory()) {
@@ -180,7 +183,14 @@ async function removeLevel(
             }
             const handle = await fs.open(child, DIRECTORY_FLAGS);
             try {
-               if (await removeLevel(through(handle, child), top, depth + 1)) {
+               if (
+                  await removeLevel(
+                     through(handle, child),
+                     top,
+                     depth + 1,
+                     budget,
+                  )
+               ) {
                   moved = true;
                }
             } finally {
@@ -240,7 +250,7 @@ function refuseUnsafe(
    }
 }
 
-/** Makes the subtree `dir` unless it exists. It gets its name only once its mode is set: a crash in between would leave a mode that is refused from then on. */
+/** Makes the subtree `dir` unless it exists. It gets its name only once its mode is set: a crash in between would leave a mode that is refused from then on, where now it can leave an empty directory under the temporary name. */
 async function makeSubtree(dir: string, mode: number): Promise<void> {
    if (await fs.lstat(dir).catch(() => undefined)) return;
    const unnamed = `${dir}-${crypto.randomBytes(8).toString("hex")}`;
@@ -315,14 +325,8 @@ interface PendingCleanup {
 
 /** What failed cleanups left, which the next child could reach: while any of it remains, the work directory is closed and no child runs. Closed until {@link prepareWorkDir} has run. */
 class WorkDirClosure {
-   #failed: PendingCleanup[] = [
-      {
-         what: "The pull work directory is not prepared",
-         error: undefined,
-         retry: () =>
-            Promise.reject(new WorkDirUnsafeError("Startup has not run")),
-      },
-   ];
+   #started = false;
+   #failed: PendingCleanup[] = [];
    readonly #lock = new Lock("dltWorkDir");
 
    /** Runs `fn` alone: a retry and a run's own removal of one tree would each fail on what the other took. */
@@ -340,11 +344,18 @@ class WorkDirClosure {
 
    /** Closed from the start until `first` is done, whatever failed before. */
    startWith(first: PendingCleanup): void {
+      this.#started = true;
       this.#failed = [first];
    }
 
    /** Tries each failed cleanup once more; throws while one still fails. */
    async reopen(): Promise<void> {
+      if (!this.#started) {
+         throw new WorkDirUnsafeError(
+            "The pull work directory is not prepared",
+            "ingest-staging-unreadable",
+         );
+      }
       for (const failed of this.#failed.splice(0)) {
          try {
             await failed.retry();
