@@ -253,23 +253,13 @@ copy](#the-served-copy-materialization-v2), under gated sources). A
     result fail this check answers live, and the path report says `COMPARISON_SEMANTICS`, before a
     gate or past one.
 
-    **What it costs.** This is read on every answer, because a stored table is the one place that can
-    be altered after Publisher built it. Each time an answer would be read from a database
-    Postgres table, and its gates, scopes, filters or result compare, order or group a string,
-    Publisher runs these queries on the warehouse, one after another, before the query itself
-    (each once per answer, however many of those ask):
-    - for each string field the gates and scopes compare, one that names the field's collation
-      (`pg_collation_for` over a one-row read through the queried source's own SQL, so a
-      query-shaped source runs whatever its stages need to produce that row);
-    - one that reads the source connection's default collation (`pg_collation`, `pg_database`);
-    - for each database table the answer reads, one that reads its connection's default collation
-      and one that reads its columns' collations (`pg_attribute`).
-
-    Most of these are small catalog reads, so the cost is a few round trips per answer. A gate or
-    scope that compares no string (numbers, dates, booleans, non-string givens, a lock alone) runs
-    none of them. No setting turns them off. A probe that fails, or a collation it cannot read,
-    answers the query live rather than from the table. The path report then says `ROW_LEVEL_GATE`,
-    past a gate and under a scope on an ungated source alike.
+    **What it costs.** Nothing per query. How each source compares strings is read from the warehouse
+    once per bind (a load, a reload, a publish or a rebuild) and kept with the model. How a stored
+    table's columns compare is in the column contract its build recorded, and each bind holds the
+    table to it, so an `ALTER … COLLATE` is seen at the next bind. On Postgres a bind makes a few
+    catalog reads for each connection. No setting turns them off. Where a collation could not be read,
+    the query is answered live, and the path report says `ROW_LEVEL_GATE`, past a gate and under a
+    scope on an ungated source alike.
 
 Every refusal names the source and the remedy, and refuses that source alone rather than silently
 serving the gated source to everyone: it is not built, its queries answer live, and the rest of the
@@ -2535,7 +2525,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 
 The materialization history (`list` + `get` above) records per-run timings and how many sources were built vs. reused — enough to decide what to persist, what to stop persisting, and how to schedule it. The [materialization tuning guide](../skills/malloy-materialization/reference/tuning.md) walks an agent through reading those signals and proposing (recommendations-only) changes.
 
-On Postgres, a gated or scoped query answered from a database-tier table adds a few collation probes to the warehouse on every answer, whenever its gates or scopes compare a string ([what it costs](#access_filter-gated-sources-and-materialization)).
+On Postgres, each bind of a package with stored tables makes a few collation reads on the warehouse. A query makes none ([what it costs](#access_filter-gated-sources-and-materialization)).
 
 ## Pre-aggregation
 
