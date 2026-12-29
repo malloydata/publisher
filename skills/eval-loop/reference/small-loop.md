@@ -113,7 +113,9 @@ would do is a prediction until it is published.
 A table is kept when a query it answers got faster by more than the query's own times spread, no query got slower,
 and every row is the same. The last digits of a decimal number may differ, by up to a billionth of its value: a table
 adds the same numbers in another order. The reason then says so, with the largest difference. Whole numbers, text,
-dates and the number of rows have to be equal, and so does the order when the query sets one. A query that timed out before and has an answer now got faster. Only the picked table gets
+dates and the number of rows have to be equal, and so does the order when the query sets one. A query
+that timed out before and has an answer now is a reason to keep the table, but what it saves was not measured, and the
+reason says so. Only the picked table gets
 the credit, not one that was there before. A query that fails on both versions blocks nothing. The reason counts it with the
 others whose rows could not be compared. When rows differed and could not be read again to settle it, the table
 waits for a person. A query can go on without the table: `status` names each one that was predicted to use it
@@ -134,6 +136,11 @@ clearly helps. Nobody is asked to pick, nothing is written in the model, and not
 start an `improve_latency` run: it times the queries again and lists the tables for a person.
 When the tables cannot be worked out, the run keeps the times and ends with the reason. If a server only did not answer,
 it stops first, and one more `next` tries again. While an older run waits for a person, no measuring run starts.
+
+**Short turns.** Timing and proposing may each take several calls of `next`. A query goes on from its saved calls, and the
+answers the proposal needs are kept in `asked-RUN.json` beside `loop.toml`. That file is on this computer only: on another
+one, every query is sent once more. A query over the time limit, or cut off by the server, is listed with the time it took
+"at least". That is a limit, not a measured time: say "at least" when you pass it on.
 
 **Where the queries go.** A server that builds no tables cannot show what a table does. The `[speed]` part of
 `loop.toml` names the place every query is sent, when it is not the server your draft is on. It has to serve published

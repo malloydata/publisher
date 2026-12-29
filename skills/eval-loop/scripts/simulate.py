@@ -4560,7 +4560,8 @@ class Counter:
         row in it (a body rows_from_result could not read) is a failed count, never a count of None."""
         from boxes import measure_replay
         for q in tries:
-            got = measure_replay.timed_query(self.cfg.model_publisher(), self.cfg.get("model", "environment"),
+            got = (vars(self.cfg).get("send") or measure_replay.timed_query)(
+                                             self.cfg.model_publisher(), self.cfg.get("model", "environment"),
                                              self.cfg.get("model", "package"), self.model_of.get(source) or self.model, q,
                                              givens=givens, version=getattr(self.cfg, "target_version", None),
                                              sign_in=getattr(self.cfg, "sign_in", None) or measure_replay.token_sign_in())
@@ -4924,16 +4925,18 @@ def read_model(obj: dict[str, Any], repo: pathlib.Path | None, text: pathlib.Pat
 
 
 def predict(rows: list[dict[str, Any]], repo: pathlib.Path, target_model: str, publisher: str, environment: str, package: str,
-            version: str | None = None, sign_in: str = "", refused: Any = None, table_read_ms: float | None = None) -> dict[str, Any]:
+            version: str | None = None, sign_in: str = "", refused: Any = None, table_read_ms: float | None = None,
+            send: Any = None) -> dict[str, Any]:
     """What `simulate --from ... --count-rows` works out for tables in the source's own warehouse, for a caller that
     holds the timed rows and wants no file written: `options`, `predictions` and `result_skips`. Lookups, shared keys
     and extracts are left out. `refused` asks a server which measures of these tables it will not store at their grain
     ((source, measure) -> the fields the grain needs, or None): the tables are then proposed again with what it said.
-    `table_read_ms` is how long a small table takes to read here, when the built-in 40 is not it."""
+    `table_read_ms` is how long a small table takes to read here, when the built-in 40 is not it. `send` sends each count in place of
+    measure_replay.timed_query."""
     cfg = config.Config(repo, None, {"model": {"environment": environment, "package": package, "publisher": publisher, "repo": str(repo)},
                                      "performance": {"objective": "latency", "serving": "warehouse", **({"table_read_ms": table_read_ms} if table_read_ms else {})}},
                         {"targetModelPath": target_model})
-    cfg.target_version, cfg.sign_in = version, sign_in
+    cfg.target_version, cfg.sign_in, cfg.send = version, sign_in, send
     rows, obj = timed_rows(rows)[0], objective(cfg)
     obj.update(probe_gaps={}, propose_extracts=False)
     read_model(obj, repo, repo, target_model)

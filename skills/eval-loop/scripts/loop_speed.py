@@ -59,13 +59,40 @@ from loop import Row, Rows, Stop, now
 REPEATS = 3
 TOP = 20            # queries timed, unless loop.toml says another number
 OPTIONS = 12        # tables shown to the person. The simulator keeps as many for one source
-STEP_S = 420        # a call of `next` starts no query after this long: a host may end a command at ten minutes
-QUERY_S = 600       # a query that takes longer failed
+STEP_S = 420        # a call of `next` sends no query after this long: a host may end a command at ten minutes
+QUERY_S = 540       # a query that takes longer timed out. Its time is then "at least" this
+COUNT_S = 180       # a count of a table's rows that takes longer leaves its size unknown
 RETRY_S = 2
+SAVE_S = 20         # timed calls are saved when a query is done, and before that once its calls have taken this long
 TOO_BIG = "QUERY_RESOURCES_EXHAUSTED"     # an HTTP 503 about this query, and not about the server
 SPEC = ("kind", "form", "name", "source", "grain", "measures", "filters")     # what a candidate keeps of its table
 KINDS = ("improve_latency", "measure_latency")
 NOT_LOCAL = "the draft's server is not on this machine, so whether it would build the table was not checked"
+
+
+class Later(Exception):
+    """This call of `next` has no time left. What it did is saved, and the next one goes on."""
+
+
+class Clock:
+    """The time one call of `next` has. Its first query gets its whole limit, so every call of `next` gets something done.
+    A later one that is stopped only because the time is up was not timed: it raises Later, and is sent again first."""
+
+    def __init__(self) -> None:
+        self.started, self.sent = time.monotonic(), False
+
+    def left(self) -> float:
+        return self.started + max(STEP_S, QUERY_S) - time.monotonic()
+
+    def call(self, send: Any, most: float) -> Row:
+        """What `send` returns when it is given its limit in seconds, with `took_s`."""
+        if self.sent and (time.monotonic() - self.started >= STEP_S or self.left() <= 0):
+            raise Later()
+        limit, self.sent, began = min(most, self.left()) if self.sent else most, True, time.monotonic()
+        got = send(limit)
+        if limit < most and got["error"] and measure_replay.timed_out(got) and got.get("httpStatus") is None:
+            raise Later()
+        return {**got, "took_s": time.monotonic() - began}
 
 
 class Unreadable(Stop):
@@ -99,10 +126,11 @@ class Place:
 
     def send(self, *a: Any, **k: Any) -> Row:
         """One query. A call the server failed on (HTTP 500, 502, 503, or no answer) is sent once more."""
-        got = measure_replay.timed_query(*a, **k, sign_in=self.sign_in)
+        began, k = time.monotonic(), {"timeout": QUERY_S, **k, "sign_in": self.sign_in}
+        got = measure_replay.timed_query(*a, **k)
         if got["error"] and not measure_replay.timed_out(got) and (got.get("httpStatus") or 500) >= 500:
             time.sleep(RETRY_S)
-            got = measure_replay.timed_query(*a, **k, sign_in=self.sign_in)
+            got = measure_replay.timed_query(*a, **{**k, "timeout": max(1, k["timeout"] - (time.monotonic() - began))})
         return got
 
     def ask(self, q: Row, version: str | None, timeout: float = QUERY_S) -> Row:
@@ -137,6 +165,17 @@ def timed_out(rows: Rows) -> bool:
     return any((r["error"] or "").startswith("timed out") for r in rows)
 
 
+def at_least(rows: Rows) -> float | None:
+    """For a query that timed out: the milliseconds it took at least. A limit, and never a measured time."""
+    found = [re.match(r"timed out after ([1-9]\d*) s", r["error"] or "") for r in rows]
+    return max((int(m[1]) * 1000.0 for m in found if m), default=None)
+
+
+def own_failure(got: Row) -> bool:
+    """Whether a call failed because of its query, and not because the server is away."""
+    return measure_replay.timed_out(got) or str(got["error"]).startswith(("HTTP 4", "HTTP 500", "HTTP 504")) or TOO_BIG in str(got["error"])
+
+
 def query_result(before: Rows, after: Rows, mine: Any) -> dict[str, Any]:
     """One query on the two versions, timed in turns: how it moved, whether its rows are the same (None: cannot be told),
     and whether the picked table answered it. `mine` says whether a row's `answered_by` is the picked table."""
@@ -147,7 +186,7 @@ def query_result(before: Rows, after: Rows, mine: Any) -> dict[str, Any]:
            "same_rows": same, "table": any(mine(r["answered_by"]) for r in after), "move": "not_measured",
            "broke": any(r["error"] and r["error"] != CACHED for r in after) and (old is not None or timed_out(before))}
     if new is not None and timed_out(before) and not out["broke"]:       # it had no answer before, and has one now
-        return {**out, "base_ms": None, "same_rows": None, "move": "faster", "late": True}
+        return {**out, "base_ms": None, "same_rows": None, "late": True}
     if old is None or new is None or out["broke"]:
         return out
     noise = max(speed_rules.spread([r["ms"] for r in side if not r["error"]]) or 0 for side in (before, after))
@@ -185,11 +224,13 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
         result, why = "waits", (f"{said(unsure)} cannot be compared: its rows differ from one run of the query to the next, or were cut off, or could not be read again, "
                                 f"or the warehouse's cache answered every call. A cache is empty again after a day"
                                 + "".join(f". {q} did differ once: {results[q]['differ']}" for q in unsure if results[q].get("differ")))
-    elif not faster:
+    elif not faster and not late:
         result, why = "dropped", "no query the table answers got faster by more than its times spread"
     else:
-        result, why = "kept", f"{said(faster)} got faster, and every row that can be compared is the same"
-        why += f". {said(late)} timed out before, so its rows were not compared" if late else ""
+        result, why = "kept", (f"{said(faster)} got faster, and every row that can be compared is the same" if faster else
+                               "no query got slower, and every row that can be compared is the same")
+        why += (f". {said(late)} timed out without the table and is answered with it, so what it saves was not measured, and its rows "
+                "were not compared") if late else ""
         near = {q: r["rounding"] for q, r in results.items() if r.get("rounding")}
         if near:
             q = max(near, key=lambda q: near[q][0])
@@ -223,7 +264,7 @@ def answers_from(spec: Row, before: Rows) -> Any:
 
 class State:
     def __init__(self, host: Any):
-        self.host, self.place = host, Place(host.settings)
+        self.host, self.place, self.clock = host, Place(host.settings), Clock()
         runs = [r for r in host.rows("run", target=host.settings["target"])]
         runs.sort(key=lambda r: (r["started_at"], r["status"] == "running", r["run_id"]))
         self.newest = runs[-1] if runs else None
@@ -242,11 +283,30 @@ class State:
         return self.decided.get((c["run_id"], c["candidate_n"]))
 
     def times(self, run_id: str, model: str | None = None) -> dict[str, Rows]:
-        """The timings of a run by query, on one model version or on every one it timed."""
+        """The timings of a run by query, on one model version or on every one it timed. A call the warehouse's cache
+        answered counts for nothing beside one that was timed."""
         out: dict[str, Rows] = {}
         for r in self.host.rows("query_time", run_id=run_id, **({"model_version": model} if model else {})):
             out.setdefault(r["query_id"], []).append(r)
+        for q, rows in out.items():
+            ran = {r["model_version"] for r in rows if r["ms"] is not None}
+            out[q] = [r for r in rows if r["error"] != CACHED or r["model_version"] not in ran]
         return out
+
+    def sides(self) -> list[tuple[str, str | None]]:
+        """The (model, version) pairs this run times: the one before a picked table was published, and the one served."""
+        first = next((x for x in self.runs if self.picked and x["run_id"] == self.picked["run_id"]), None)
+        return [(x["base_model_version"], x["served_version"]) for x in (first, self.run) if x]
+
+    def untimed(self) -> dict[str, dict[str, int]]:
+        """For each query that is not timed yet, the calls saved so far on each model that still needs one. A model is
+        done after REPEATS calls, or one that failed or that a cache answered: the next one would too."""
+        ids, rows = json.loads(self.run["query_ids"]), {}
+        for r in self.host.rows("query_time", run_id=self.run["run_id"]):
+            rows.setdefault((r["query_id"], r["model_version"]), []).append(r["error"])
+        left = {q: {m: len(rows.get((q, m), [])) for m, _ in self.sides() if len(rows.get((q, m), [])) < REPEATS and not any(rows.get((q, m), []))}
+                for q in ids}
+        return {q: x for q, x in left.items() if x}
 
     def before(self, c: Row) -> dict[str, Rows]:
         """The timings without a proposed table: beside it when it was measured, else those it was predicted from."""
@@ -266,7 +326,7 @@ def step(s: State) -> str:
     """The next step. `pick`, `publish` and `go_back` are a person's, `draft` is the agent's, the rest are done by `next`."""
     r = s.run
     if r and r["status"] == "running":
-        if set(json.loads(r["query_ids"])) - set(s.times(r["run_id"])):
+        if s.untimed():
             return "time"
         if s.confirmed:
             return "end"
@@ -357,64 +417,85 @@ def pin(s: State, kind: str) -> str:
 
 def time_queries(s: State) -> str:
     """Time the queries that have no time yet, three times each, after a call that is not counted. For a published table
-    the version before it and the one with it take turns. Each query is saved as it ends, so a run that is cut short
-    goes on from the next one."""
-    r, started, done = s.run, time.monotonic(), s.times(s.run["run_id"])
-    left, said = [q for q in json.loads(r["query_ids"]) if q not in done], []
+    the version before it and the one with it take turns. A run that is cut short goes on from the calls that are saved,
+    in the middle of a query too."""
+    r, left, sides = s.run, s.untimed(), dict(s.sides())
     first = next((x for x in s.runs if s.picked and x["run_id"] == s.picked["run_id"]), None)
-    sides = [(x["base_model_version"], x["served_version"]) for x in (first, r) if x]
-    ran = s.times(first["run_id"]) if first else {}
+    ran, done, late = s.times(first["run_id"]) if first else {}, [], False
     if first and first["served_version"] == r["served_version"]:
         return end(s, f"the model changed and its version is still {r['served_version']}, so the model without the table can no longer be timed. "
                       f"Publish the table as a new version", "waiting_for_person")
-    for qid in left:
-        if time.monotonic() - started > STEP_S:
-            break
-        rows = time_query(s, s.queries[qid], sides)
-        failed = [x["error"] for x in rows if x["error"] not in (None, CACHED) and x["model_version"] == sides[0][0]]
-        if first and failed and not failed[0].startswith("timed out") and middle(ran.get(qid) or [], "ms") is not None:
-            return end(s, f"{qid} ran on version {first['served_version']} before the publish and fails there now, so there is nothing to compare "
-                          f"the table with: {failed[0]}. Is that version still published?", "waiting_for_person")
-        if s.place.model() != r["base_model_version"]:
-            return end(s, "the model served there changed while the queries were timed", "failed")
-        s.host.load("query_time", [{**x, "run_id": r["run_id"], "query_id": qid} for x in rows])
-        now_ = [x for x in rows if x["model_version"] == r["base_model_version"]]
-        said.append(f"  {qid}  {next((x['error'] for x in now_ if x['error']), None) or ms_said(middle(now_, 'ms'))}")
-    still = len(left) - len(said)
-    if not still and not any(middle(x, "ms") for x in s.times(r["run_id"]).values()):
+    rows: Rows = []         # not saved yet
+    saved = time.monotonic()
+    try:
+        for qid, needs in left.items():
+            warm: dict[str, Row] = {}
+            while needs:
+                model = min(needs, key=lambda m: needs[m])      # the one with fewer calls, and the older one first
+                new = time_call(s, s.queries[qid], sides[model], needs[model], warm if len(sides) == 1 else None)
+                error = new[0]["error"]
+                if first and error not in (None, CACHED) and model == first["base_model_version"] and not error.startswith("timed out") \
+                        and middle(ran.get(qid) or [], "ms") is not None:
+                    return end(s, f"{qid} ran on version {first['served_version']} before the publish and fails there now, so there is nothing to "
+                                  f"compare the table with: {error}. Is that version still published?", "waiting_for_person")
+                if s.place.model() != r["base_model_version"]:
+                    return end(s, "the model served there changed while the queries were timed", "failed")
+                rows += [{**x, "run_id": r["run_id"], "query_id": qid, "model_version": model, "repeat_n": needs[model] + n} for n, x in enumerate(new, 1)]
+                needs[model] += len(new)
+                if error or needs[model] >= REPEATS:
+                    del needs[model]
+                if not needs or time.monotonic() - saved >= SAVE_S:
+                    s.host.load("query_time", rows)
+                    rows, saved = [], time.monotonic()
+            done.append(qid)
+    except Later:
+        late = True
+    finally:
+        if rows:
+            s.host.load("query_time", rows)
+    times = s.times(r["run_id"], r["base_model_version"])
+    said = [f"  {q}  {next((x['error'] for x in times[q] if x['error']), None) or ms_said(middle(times[q], 'ms'))}" for q in done]
+    if not late and not any(middle(x, "ms") or at_least(x) for x in s.times(r["run_id"]).values()):
         return end(s, "no query ran:\n" + "\n".join(said), "failed")
-    return f"Timed {len(said)} queries." + (f" {still} still to time." if still else "") + "\n" + "\n".join(said)
+    return f"Timed {len(done)} queries." + (f" {len(left) - len(done)} still to time." if late else "") + "\n" + "\n".join(said)
 
 
-def time_query(s: State, q: Row, sides: list[tuple[str, str | None]]) -> Rows:
-    """One query's query_time rows on each (model, version), in turns when there are two."""
-    rounds, rows, gone = REPEATS if len(sides) > 1 else 1, [], set()
-    for n in range(rounds):
-        for model, version in sides:
-            if model in gone:
-                continue
-            at = argparse.Namespace(publisher=s.place.publisher, environment=s.place.environment, package=s.place.package, timeout=QUERY_S,
-                                    repeats=REPEATS // rounds, cold=True)      # cold: the warehouse's cached results answer none of them
-            try:
-                got = measure_replay.time_one({"qid": f"{q['query_id']}-{n}", "query": q["query_text"], "givens": json.loads(q["givens"] or "null"),
-                                               "modelPath": q["model_path"]}, at, version, timed_query=s.place.send,
-                                              compiled_sql=lambda *a, **k: (None, None))
-            except SystemExit as e:
-                raise Stop(f"{s.place.said} could not be asked: {e}") from e
-            error = str(got["error"] or "")
-            if error and not measure_replay.timed_out(got) and not error.startswith(("HTTP 4", "HTTP 500", "HTTP 504")) and TOO_BIG not in error:
-                raise Stop(f"{s.place.said} stopped answering: {error}\nWhat was timed is saved. Run `next` again when it answers")
-            if error:
-                gone.add(model)     # it would fail, or time out, again
-            if got.get("source"):
-                s.host.load("query", [{**q, "source_name": got["source"]}])
-            rows += [{**x, "model_version": model} for x in time_rows(got)]
-    timed = {x["model_version"] for x in rows if x["ms"] is not None}
-    rows = [x for x in rows if x.pop("cached", False) is False or x["model_version"] not in timed]
-    return [{**x, "repeat_n": 1 + sum(y["model_version"] == x["model_version"] for y in rows[:i])} for i, x in enumerate(rows)]
+def time_call(s: State, q: Row, version: str | None, n: int, warm: dict[str, Row] | None) -> Rows:
+    """One timed call of a query after one that is not counted, as query_time rows. When one version is timed, `warm` keeps
+    the uncounted call for the calls after it, and it is not sent again. The first pair of a turn always gives a time: when
+    no second call fits in the turn, the first one is taken, a failed one too. A later pair that does not fit is left to the next turn."""
+    calls: Rows = []
+    first = not s.clock.sent
+
+    def send(*a: Any, **k: Any) -> Row:
+        if warm and not calls:
+            calls.append(warm["call"])
+            return calls[0]
+        mine = calls[0] if first and calls else None
+        try:
+            if calls and s.clock.left() < calls[0]["took_s"]:
+                raise Later()
+            calls.append(s.clock.call(lambda limit: s.place.send(*a, **{**k, "timeout": limit}), QUERY_S))
+        except Later:
+            if mine is None:
+                raise
+            calls.append(mine)
+        return calls[-1]
+    at = argparse.Namespace(publisher=s.place.publisher, environment=s.place.environment, package=s.place.package, timeout=QUERY_S,
+                            repeats=1, cold=True)      # cold: the warehouse's cached results answer none of them
+    try:
+        got = measure_replay.time_one({"qid": f"{q['query_id']}-{n}", "query": q["query_text"], "givens": json.loads(q["givens"] or "null"),
+                                       "modelPath": q["model_path"]}, at, version, timed_query=send, compiled_sql=lambda *a, **k: (None, None))
+    except SystemExit as e:
+        raise Stop(f"{s.place.said} could not be asked: {e}") from e
+    if warm is not None and not warm and not calls[0]["error"]:
+        warm["call"] = calls[0]
+    if got.get("source") and not n:
+        s.host.load("query", [{**q, "source_name": got["source"]}])
+    return [{k: v for k, v in x.items() if k != "cached"} for x in time_rows(got, calls[-1]["took_s"])]
 
 
-def time_rows(row: Row) -> Rows:
+def time_rows(row: Row, took_s: float = 0) -> Rows:
     """One timed query as query_time rows. Rows that differ from one call to the next, or were cut off, have no hash."""
     said = row.get("served_by") or next(({"tableId": c["table_id"]} for c in row["call_log"] if c["table_id"]), {})
     by = json.dumps({"tableId": said["tableId"], "kind": said.get("kind"), "source": said.get("sourceName"), "grain": said.get("grain")}) \
@@ -422,7 +503,7 @@ def time_rows(row: Row) -> Rows:
     empty = dict.fromkeys(("ms", "bytes", "rows_hash", "served_from"))
     if row["error"]:
         late = measure_replay.timed_out(row) or row["error"].startswith(("HTTP 408", "HTTP 504"))
-        return [{**empty, "answered_by": by, "error": ("timed out: " if late else "") + row["error"]}]
+        return [{**empty, "answered_by": by, "error": (f"timed out after {took_s:.0f} s: " if late else "") + row["error"]}]
     if row.get("result_cache") == "every call":
         return [{**empty, "answered_by": by, "cached": True, "error": CACHED}]
     table = speed_rules.answered_from(row) == "table" and row["table_time"] is not False
@@ -441,25 +522,65 @@ def table_read(times: dict[str, Rows]) -> float:
     return max(1.0, min([simulate.config.BUILTIN["performance", "table_read_ms"], *here]))
 
 
+def no_rows(text: str) -> list[str]:
+    """A query in forms that find no rows, so that the server says at once what it groups and filters by."""
+    at_source = measure_replay.SOURCE_RUN.sub(lambda m: f"{m[1]}{m[2]} extend {{ where: false }}{m[3]}", text, count=1)
+    return [x for x in (at_source, f"{text.rstrip()} + {{ where: false }}") if x != text]
+
+
+class Asked:
+    """What the proposing step asks the served model, each reply kept in a file beside loop.toml as it comes. The step
+    saves its rows only at its end, so one that is cut short starts over: it then reads these and asks only the rest.
+    The file is on this computer only. On another one every query is sent once more."""
+
+    def __init__(self, s: State):
+        self.place, self.file, self.clock = s.place, s.host.folder / f"asked-{s.run['run_id']}.json", s.clock
+        try:
+            self.known = json.loads(self.file.read_text())
+        except (OSError, ValueError):
+            self.known = {}
+
+    def send(self, _publisher: Any, _environment: Any, _package: Any, model: str, malloy: str, givens: Any = None, version: str | None = None,
+             sign_in: str = "", most: float = 0) -> Row:
+        """One query, as measure_replay.timed_query sends it, always to this loop's place. Only the first row is kept."""
+        at, key = self.place, json.dumps([model, malloy, givens, version])
+        if key not in self.known:
+            got = self.clock.call(lambda limit: at.send(at.publisher, at.environment, at.package, model, malloy, timeout=limit, givens=givens,
+                                                        version=version), most or min(COUNT_S, QUERY_S))
+            said = {"error": got["error"], "rows": got["rows"][:1], "n_rows": len(got["rows"]), "path": got["path"]}
+            if got["error"] and not own_failure(got):
+                return said         # the server was away: ask again another time
+            self.known[key] = said
+            new = self.file.with_suffix(".new")
+            new.write_text(json.dumps(self.known))
+            new.replace(self.file)
+        return self.known[key]
+
+
 def simulated(s: State, times: dict[str, Rows]) -> dict[str, Any]:
-    """simulate.py over the saved times. Each query is sent once more, for what it groups and filters by."""
-    rows, at, version = [], s.place, s.run["served_version"]
+    """simulate.py over the saved times. Each query is sent once more, for what it groups and filters by. One that timed
+    out counts with the time it took at least, and is sent in a form that reads no rows."""
+    rows, at, version, asked = [], s.place, s.run["served_version"], Asked(s)
     for qid, mine in times.items():
-        q, got = s.queries[qid], at.ask(s.queries[qid], version) if middle(mine, "ms") is not None else {"error": "not timed"}
+        q, slow, got = s.queries[qid], at_least(mine) if middle(mine, "ms") is None else None, {"error": "not timed"}
+        for text in no_rows(q["query_text"]) if slow else [q["query_text"]] if middle(mine, "ms") is not None else []:
+            got = asked.send(None, None, None, q["model_path"], text, givens=json.loads(q["givens"] or "null"), version=version, most=QUERY_S)
+            if not got["error"]:
+                break
         if got["error"]:
             continue
         shape = measure_replay.shape(got["path"])
         rows.append({"qid": qid, "query": q["query_text"], "givens": json.loads(q["givens"] or "null"), "modelPath": q["model_path"],
                      "count": q["runs_per_day"] or 1, "rank": q["runs_per_day"] or 1, "source": (shape or {}).get("sourceName") or q["source_name"],
-                     "error": None, "median_ms": middle(mine, "ms"), "query_cost_bytes": middle(mine, "bytes"), "n_rows": len(got["rows"]),
+                     "error": None, "median_ms": slow or middle(mine, "ms"), "query_cost_bytes": middle(mine, "bytes"), "n_rows": None if slow else got["n_rows"],
                      "shape": shape, "served_by": measure_replay.served_by(got["path"]), "skipped": measure_replay.skipped(got["path"])})
     try:
         here = s.host.settings
         ask = (lambda tables: loop_tables.refused_measures(here, s.host.repo, tables)) if simulate.local_server(here["publisher"]) else None
         sim = simulate.predict(rows, s.host.repo, here["model_path"], at.publisher, at.environment, at.package, version, at.sign_in, ask,
-                              table_read(times))
+                              table_read(times), asked.send)
         return {**sim, "shapes": {x["qid"]: x["shape"] for x in rows}}
-    except Stop:
+    except (Stop, Later):
         raise
     except (SystemExit, Exception) as e:  # noqa: BLE001
         s.place.status()        # a server that is down stops here, and can be asked again
@@ -473,15 +594,26 @@ def table_said(t: dict[str, Any]) -> str:
     return f"a stored copy of {t['source']}" if t["kind"] == "materialized" else f"a {t['name']}"
 
 
-def helps(change: Row) -> bool:
+def base_of(change: Row, least: dict[str, float]) -> float | None:
+    """A query's time now, or for one that timed out the time it took at least."""
+    return change["base_ms"] if change["base_ms"] is not None else least.get(change["query_id"])
+
+
+def helps(change: Row, least: dict[str, float]) -> bool:
     """Whether a table is predicted to make this query clearly faster."""
-    return None not in (change["base_ms"], change["predicted_ms"]) and speed_rules.speed(change["base_ms"], change["predicted_ms"]) == "faster"
+    now_ = base_of(change, least)
+    return None not in (now_, change["predicted_ms"]) and speed_rules.speed(now_, change["predicted_ms"]) == "faster"
+
+
+def limits(times: dict[str, Rows]) -> dict[str, float]:
+    """The queries that timed out, and the milliseconds each took at least."""
+    return {q: ms for q, ms in ((q, at_least(x)) for q, x in times.items()) if ms is not None}
 
 
 def key_check(s: State) -> Any:
     """A test of a join, as the server makes it at a build: is its key unique in the joined source? Asked of the served
     model once for each join. False when it repeats, and when that cannot be asked."""
-    code, known = simulate.rules.code_only(simulate.model_text(s.host.repo)), {}
+    code, known, asked = simulate.rules.code_only(simulate.model_text(s.host.repo)), {}, Asked(s)
 
     def unique(join: str, on: str) -> bool:
         key = re.search(rf'\b{join}\.[`"]?(\w+)', on)
@@ -492,9 +624,9 @@ def key_check(s: State) -> Any:
         if not key or not plain or on.count("=") != 1:
             return False
         if (joined, key[1]) not in known:
-            got = s.place.ask({"model_path": s.host.settings["model_path"], "givens": None, "query_text":
-                               f"run: {joined} -> {{ group_by: k is `{key[1]}`; where: `{key[1]}` is not null; aggregate: n is count(); "
-                               f"having: n > 1; limit: 1 }}"}, s.run["served_version"])
+            got = asked.send(None, None, None, s.host.settings["model_path"],
+                             f"run: {joined} -> {{ group_by: k is `{key[1]}`; where: `{key[1]}` is not null; aggregate: n is count(); "
+                             f"having: n > 1; limit: 1 }}", version=s.run["served_version"])
             known[joined, key[1]] = not got["error"] and not got["rows"]
         return known[joined, key[1]]
     return unique
@@ -538,6 +670,7 @@ def propose(s: State) -> str:
     after those that are, with the reason. The simulator's
     own best set of several tables is left out: it is searched for by time, and one slow moment gives another set."""
     r, times, found, planned = s.run, s.times(s.run["run_id"]), [], []
+    least = limits(times)
     sim = simulated(s, times)
     for o in sim["options"]:
         if len(o.get("tables") or []) != 1 or not o["feasible"] or o["changes_shape"]:
@@ -561,8 +694,8 @@ def propose(s: State) -> str:
                     "predicted_ms": served[q]["predicted_ms"] if q in served else None,
                     "predicted_bytes": served[q]["bytes"] if q in served else None} for q, x in times.items()]
         if served or may:       # first what is sure to help, then what may, then the rest
-            maybe = any(speed_rules.speed(middle(times[q], "ms"), hoped[q]["predicted_ms"]) == "faster" for q in may)
-            found.append((0 if any(map(helps, changes)) else 1 if maybe else 2, -sum(s.queries[q]["runs_per_day"] or 1 for q in served), title, o, changes, may))
+            maybe = any(speed_rules.speed(middle(times[q], "ms") or least[q], hoped[q]["predicted_ms"]) == "faster" for q in may)
+            found.append((0 if any(helps(x, least) for x in changes) else 1 if maybe else 2, -sum(s.queries[q]["runs_per_day"] or 1 for q in served), title, o, changes, may))
     found.sort(key=lambda x: x[:3])
     refused.sort()
     if all(x[0] == 2 for x in found):
@@ -573,13 +706,15 @@ def propose(s: State) -> str:
     offers, rows = [], []
     for n, (_, _, title, o, changes, may) in enumerate(found[:OPTIONS], 1):
         key, [t] = {"run_id": r["run_id"], "candidate_n": n}, o["tables"]
+        slow = {x["query_id"]: least[x["query_id"]] for x in changes if x["base_ms"] is None and x["query_id"] in least and (x["predicted_ms"] is not None or x["query_id"] in may)}
         offers.append({**key, "kind": "table", "base_model_version": r["base_model_version"], "title": title, "table_source": t["source"],
-                       "table_spec": json.dumps({**{k: t[k] for k in SPEC if t.get(k)}, **({"may": may} if may else {})}), "stored_bytes": o["stored_bytes"],
+                       "table_spec": json.dumps({**{k: t[k] for k in SPEC if t.get(k)}, **({"may": may} if may else {}),
+                                              **({"at_least_ms": slow} if slow else {})}), "stored_bytes": o["stored_bytes"],
                        "build_bytes": o["build_bytes"], "refreshes_per_day": o["refreshes_per_day"]})
         rows += [{**key, **c} for c in changes]
     if r["kind"] == "measure_latency":
         s.host.load_all({"query_change": rows, "candidate": offers})
-        best, why = best_table(s, offers, rows)
+        best, why = best_table(s, offers, rows, least)
         told = end(s, f"{len(offers)} tables are proposed, and nothing was built. {why}")
         return "\n".join([told, "", *option_said(State(s.host), best), *([f"Tell them: {said}."] if said else [])])
     s.host.load_all({"query_change": rows, "candidate": offers,
@@ -589,17 +724,17 @@ def propose(s: State) -> str:
             + (f"\nNot listed, because the server would not build them: {'; '.join(refused)}." if refused else "") + (f"\nTell them: {said}." if said else ""))
 
 
-def best_table(s: State, offers: Rows, rows: Rows) -> tuple[Row, str]:
+def best_table(s: State, offers: Rows, rows: Rows, least: dict[str, float]) -> tuple[Row, str]:
     """The table that is sure to save the most time a day, the smaller of two that save the same, and what to say of it."""
     def saved(c: Row) -> float:
-        return sum((x["base_ms"] - x["predicted_ms"]) * (s.queries[x["query_id"]]["runs_per_day"] or 1)
-                   for x in rows if x["candidate_n"] == c["candidate_n"] and helps(x))
+        return sum((base_of(x, least) - x["predicted_ms"]) * (s.queries[x["query_id"]]["runs_per_day"] or 1)
+                   for x in rows if x["candidate_n"] == c["candidate_n"] and helps(x, least))
     best = max(offers, key=lambda c: (saved(c), -(c["stored_bytes"] or 0)))
-    sure = [x for x in rows if x["candidate_n"] == best["candidate_n"] and helps(x)]
+    sure = [x for x in rows if x["candidate_n"] == best["candidate_n"] and helps(x, least)]
     if not sure:        # the first one listed then
         return offers[0], f"None is sure to make a query clearly faster. The first that may is table 1, {offers[0]['title']}"
     return best, (f"The best is table {best['candidate_n']}, {best['title']}. It would surely make these faster: "
-                  + ", ".join(f"{x['query_id']} ({ms_said(x['base_ms'])} now, {ms_said(x['predicted_ms'])} predicted)" for x in sure))
+                  + ", ".join(f"{x['query_id']} ({now_said(x, least)} now, {ms_said(x['predicted_ms'])} predicted)" for x in sure))
 
 
 def confirm(s: State) -> str:
@@ -658,45 +793,50 @@ def ms_said(ms: float | None) -> str:
     return "not timed" if ms is None else f"{ms:,.0f} ms" if ms < 10_000 else f"{ms / 1000:,.1f} s"
 
 
+def now_said(change: Row, least: dict[str, float]) -> str:
+    late = change["base_ms"] is None and change["query_id"] in least
+    return ("at least " if late else "") + ms_said(base_of(change, least))
+
+
 def bytes_said(n: float | None) -> str:
     return "bytes not known" if n is None else next(f"{n / d:,.1f} {u}" for u, d in (("GB", 1e9), ("MB", 1e6), ("KB", 1e3), ("bytes", 1)) if n >= d or d == 1)
 
 
-def change_said(r: Row) -> str:
-    if None in (r["base_ms"], r["predicted_ms"]):
+def change_said(r: Row, least: dict[str, float]) -> str:
+    if None in (base_of(r, least), r["predicted_ms"]):
         return ""
-    way = speed_rules.speed(r["base_ms"], r["predicted_ms"])
+    way = speed_rules.speed(base_of(r, least), r["predicted_ms"])
     return "no clear change" if way == "within" else f"{way}, so it may be refused" if way == "slower" else way
 
 
 def not_helped(s: State) -> list[str]:
     """The slowest queries that no listed table is predicted to make faster."""
-    changes = [s.changes(c) for c in s.offered]
-    left = [q for q in changes[0] if not any(helps(x[q]) for x in changes)] if changes else []
-    left.sort(key=lambda q: -(changes[0][q]["base_ms"] or float("inf")))      # one with no time failed, or timed out
+    changes, least = [s.changes(c) for c in s.offered], limits(s.before(s.offered[0])) if s.offered else {}
+    left = [q for q in changes[0] if not any(helps(x[q], least) for x in changes)] if changes else []
+    left.sort(key=lambda q: -(base_of(changes[0][q], least) or float("inf")))      # one with no time failed
     if not left:
         return []
     return ["", f"No table listed makes {len(left)} of the {len(changes[0])} queries clearly faster. The slowest of them:",
-            *(f"   {q}: {ms_said(changes[0][q]['base_ms'])} now  {loop.clip(s.queries[q]['query_text'], 110)}" for q in left[:5])]
+            *(f"   {q}: {now_said(changes[0][q], least)} now  {loop.clip(s.queries[q]['query_text'], 110)}" for q in left[:5])]
 
 
 def option_said(s: State, c: Row) -> list[str]:
     out = [f"{c['candidate_n']}. Store {c['title']}", f"   size {bytes_said(c['stored_bytes'])}; one build reads {bytes_said(c['build_bytes'])}; "
            f"built {c['refreshes_per_day'] or 0:g} time(s) a day"]
-    before, served = s.before(c), [r for r in s.changes(c).values() if r["predicted_ms"] is not None or r["move"] == "faster"]
-    if not any(map(helps, served)):
+    least = limits(s.before(c))
+    served = [r for r in s.changes(c).values() if r["predicted_ms"] is not None or r["move"] == "faster" or r["candidate_ms"] is not None and r["query_id"] in least]
+    if not any(helps(r, least) for r in served):
         out.append(f"   Not predicted to help: no query gets faster by over {speed_rules.LATENCY_BAND:.0%} and {speed_rules.MIN_DELTA_MS:g} ms")
     # Before it is measured, only the queries that would clearly change; when none would, the three with the largest gain.
-    served.sort(key=lambda r: (r["predicted_ms"] or 0) - (r["base_ms"] or 0))
-    flat = [r for r in served if r["candidate_ms"] is None and r["move"] == "not_measured" and change_said(r) == "no clear change"]
+    served.sort(key=lambda r: (r["predicted_ms"] or 0) - (base_of(r, least) or 0))
+    flat = [r for r in served if r["candidate_ms"] is None and r["move"] == "not_measured" and change_said(r, least) == "no clear change"]
     flat = flat[3:] if len(flat) == len(served) else flat
     for r in [r for r in served if r not in flat]:
         q = s.queries[r["query_id"]]
-        out.append(f"   {r['query_id']}: " + ("timed out" if timed_out(before.get(r["query_id"], [])) else ms_said(r["base_ms"]))
-                   + (" before" if r["move"] != "not_measured" else " now")
+        out.append(f"   {r['query_id']}: " + now_said(r, least) + (" before" if r["candidate_ms"] is not None else " now")
                    + (f", {ms_said(r['predicted_ms'])} predicted" if r["predicted_ms"] is not None else "")
-                   + (f" ({change_said(r)})" if change_said(r) and r["candidate_ms"] is None else "")
-                   + (f", measured {ms_said(r['candidate_ms'])} ({r['move']})" if r["candidate_ms"] is not None else "")
+                   + (f" ({change_said(r, least)})" if change_said(r, least) and r["candidate_ms"] is None else "")
+                   + (f", measured {ms_said(r['candidate_ms'])} ({'it timed out before' if r['base_ms'] is None and r['query_id'] in least else r['move']})" if r["candidate_ms"] is not None else "")
                    + (f", {q['runs_per_day']:g} runs a day" if q["runs_per_day"] else "") + f"  {loop.clip(q['query_text'], 110)}")
     may = json.loads(c["table_spec"]).get("may") or []
     if may and c["model_version"] is None:
@@ -859,6 +999,9 @@ def cmd_next(host: Any, kind: str | None) -> str:
         return pin(s, kind or "improve_latency") + "\nRun `next` again."
     try:
         said = DO[name](s)
+    except Later:
+        return ("The tables are not worked out yet. What the server said so far is kept on this computer. "
+                "On another one every query is sent once more.\nRun `next` again.")
     except Stop as e:       # the run goes on when the cause is gone. Until then its row says what stopped it
         if name == "propose" and s.run["kind"] == "measure_latency" and (isinstance(e, Unreadable) or s.run["stop_reason"]):
             why = "the model cannot be read" if isinstance(e, Unreadable) else "this failed twice"

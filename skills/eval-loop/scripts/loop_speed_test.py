@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import tempfile
+import types
 import unittest
 from typing import Any
 from unittest import mock
@@ -59,8 +60,11 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.decide(a=(SLOW, FAST), b=(SLOW, times(error="HTTP 500: x")))[0], "waits")
         self.assertEqual(self.decide(a=(SLOW, FAST), b=(SLOW, times(95, table=T) + times(error="HTTP 500: x")))[0], "dropped")
 
-    def test_a_query_that_timed_out_before_and_answers_now_is_a_gain(self):
-        self.assertEqual(self.decide(a=(times(error="timed out: HTTP 504"), FAST)), ("kept", {"a": "faster"}))
+    def test_a_query_that_timed_out_before_and_answers_now_is_kept_and_never_a_measured_gain(self):
+        results = {"a": loop_speed.query_result(times(error="timed out after 30 s: x"), FAST, bool)}
+        said = loop_speed.decide(results)
+        self.assertEqual((said["result"], said["gained"], results["a"]["base_ms"], results["a"]["move"]), ("kept", 0, None, "not_measured"))
+        self.assertIn("was not measured", said["reason"])
 
     def test_a_time_out_is_told_from_the_warehouse_cache(self):
         self.assertEqual(self.decide(a=(SLOW, times(error=loop_speed.CACHED, table=T)))[0], "waits")
@@ -228,7 +232,7 @@ class Steps(unittest.TestCase):
             said = test.answer.get(version) or test.answer.get(malloy.split(" +")[0]) or {}
             return {**got, **(said.pop(0) if isinstance(said, list) else said)}
 
-        def predict(rows, repo, target, publisher, environment, package, version, sign_in, refused, table_read_ms):
+        def predict(rows, repo, target, publisher, environment, package, version, sign_in, refused, table_read_ms, send=None):
             test.asked.add((publisher, environment, package))
             return {"options": test.options, "result_skips": [], "predictions": [
                 {"option": o["option"], "qid": r["qid"], "covered": True, "cannot_tell": None, "predicted_ms": 60, "bytes": 1, "why_not": None}
@@ -327,7 +331,7 @@ class Steps(unittest.TestCase):
         self.answer["run: s -> big"] = {"error": "HTTP 503: QUERY_RESOURCES_EXHAUSTED", "httpStatus": 503}
         self.assertIn("Timed 3 queries", self.next(2))
         self.assertEqual(sorted({r["error"] for r in self.host.rows("query_time")}, key=str),
-                         ["HTTP 503: QUERY_RESOURCES_EXHAUSTED", None, "timed out: HTTP 504: x"])
+                         ["HTTP 503: QUERY_RESOURCES_EXHAUSTED", None, "timed out after 0 s: HTTP 504: x"])
 
     def test_the_draft_has_to_be_the_picked_table(self):
         def plan(**other):
@@ -568,6 +572,66 @@ class Steps(unittest.TestCase):
             self.next()                                 # stopped as the options were being saved
         self.assertIn("PICK", self.next())
         self.assertEqual(len(self.host.rows("candidate")), 1)
+
+    def slow_server(self, takes: Any, step_s: int, query_s: int) -> list[float]:
+        """Every query takes `takes(text, version)` seconds of a clock that only queries move. Returns when each `next` began."""
+        at, inner = [0.0], loop_speed.measure_replay.timed_query
+
+        def timed(*a, timeout=0, version=None, **k):
+            took = takes(a[4], version)
+            at[0] += min(took, timeout)
+            return {**inner(*a, version=version, **k), **({"error": "timed out", "rows": []} if took > timeout else {})}
+        clock = types.SimpleNamespace(monotonic=lambda: at[0], sleep=lambda s: None)
+        for patch in (mock.patch.object(loop_speed, "time", clock), mock.patch.object(loop_speed.measure_replay, "timed_query", timed),
+                      mock.patch.object(loop_speed, "STEP_S", step_s), mock.patch.object(loop_speed, "QUERY_S", query_s)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return at
+
+    def test_short_turns_go_on_inside_a_query_and_ask_no_query_twice_to_propose(self):
+        self.offer()
+        at = self.slow_server(lambda text, version: 60, step_s=130, query_s=100)
+        self.next()
+        said, turns, sent = "", 0, []
+        while "PICK" not in said:
+            began, turns, before = at[0], turns + 1, len(self.host.rows("query_time"))
+            timing = loop_speed.step(loop_speed.State(self.host)) == "time"
+            if not timing and not sent:
+                self.sent.clear()
+            said = self.next()
+            sent += [] if timing else self.sent
+            self.sent.clear()
+            self.assertLessEqual(at[0] - began, 130)        # no call goes on after the turn
+            self.assertTrue(not timing or len(self.host.rows("query_time")) > before)
+            self.assertLess(turns, 12)
+        self.assertEqual(sorted(sent), [("run: s -> a", "v-m1"), ("run: s -> b", "v-m1")])
+        self.assertEqual(sorted((r["query_id"], r["repeat_n"]) for r in self.host.rows("query_time")),
+                         sorted((q["query_id"], n) for q in self.host.rows("query") for n in (1, 2, 3)))
+
+    def test_a_long_query_that_fails_does_not_hold_up_the_rest(self):
+        self.answer = {"run: s -> a": {"error": "HTTP 400: x", "httpStatus": 400}}
+        self.slow_server(lambda text, version: 80, step_s=130, query_s=100)      # no second call fits in a turn
+        for _ in range(9):
+            if self.next() and self.run_row()["status"] != "running":
+                break
+        self.assertEqual([r["error"] for r in self.host.rows("query_time")].count("HTTP 400: x"), 1)
+        self.assertIn("nothing to do", self.run_row()["stop_reason"])
+
+    def test_a_query_over_the_limit_counts_with_at_least_that_time_and_never_as_measured(self):
+        self.offer()
+        self.slow_server(lambda text, version: 999 if text.startswith("run: s -> a") and version == "v-m1" and "where: false" not in text else 1, 420, 540)
+        said = self.next(4)       # the long call takes a whole turn
+        self.assertRegex(said, r"at least 540.0 s now, 60 ms predicted \(faster\)")
+        late = next(q["query_id"] for q in self.host.rows("query") if q["query_text"] == "run: s -> a")
+        self.assertEqual(json.loads(self.host.rows("candidate")[0]["table_spec"])["at_least_ms"], {late: 540_000})
+        self.assertIsNone(next(r for r in self.host.rows("query_change") if r["query_id"] == late)["base_ms"])
+        self.submit(pick=1, picked_by="the owner")
+        self.host.load("candidate", [{**self.host.rows("candidate")[0], "diff": "+#(rollup)"}])
+        self.model = "m2"
+        said = self.next(4)
+        self.assertIn("at least 540.0 s before", said)
+        self.assertIn("what it saves was not measured", said)
+        self.assertEqual((self.host.rows("decision")[0]["result"], self.host.rows("decision")[0]["gained"]), ("kept", 1))   # the other query
 
     def test_a_command_is_for_speed_when_the_kind_or_the_newest_run_says_so(self):
         self.assertFalse(loop.about_speed(self.host, "next", None))
