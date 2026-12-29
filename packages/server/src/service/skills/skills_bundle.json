@@ -1022,8 +1022,8 @@
                "size": 8264
             },
             "templates/results-package/public/app.js": {
-               "digest": "sha256:6a822132d7ac733f2cb1371b2bf4ba39a4c6a1be74572702f6c68523b5d4c02f",
-               "size": 59945
+               "digest": "sha256:9aae3851258599fb90db3f6ab18e19c8edaf683e1e94c2e70130976ce7f4eeb8",
+               "size": 60675
             },
             "templates/results-package/public/index.html": {
                "digest": "sha256:b958438f628c3a1d021df09e79c0fa78ac0980a54c2a8c1f9fbafb78f14da3b2",
@@ -1042,8 +1042,8 @@
                "size": 1226
             },
             "templates/results-package/tables/candidate.malloy": {
-               "digest": "sha256:975bdad5b45d84f992cb9f77337f113edca43a90b62391268f05839bfaf51648",
-               "size": 1780
+               "digest": "sha256:ad7c57c36b8df58f303e436b9f0016d30103a600feb364ac52d1f3fc7b02a965",
+               "size": 1915
             },
             "templates/results-package/tables/decision.malloy": {
                "digest": "sha256:3c841f59ccad2c0b66d045354752029175a9d7f4df93ebbcb78396569ccb225c",
