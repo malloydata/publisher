@@ -750,16 +750,16 @@
                "size": 8161
             },
             "scripts/loop.py": {
-               "digest": "sha256:6d36e697edb40d177f8fe4da26e5d65bd99f867ade8b5378023a4ee885459e04",
-               "size": 44466
+               "digest": "sha256:dd56bc87f74f0b704cade4bc6f9ff96eaf11a3173df7c89bf27e2a01c7ebd098",
+               "size": 45639
             },
             "scripts/loop_agents.py": {
                "digest": "sha256:001ed77a4fbdd098d61d5fd2ca81d224e34361fb8ccf5166196e54bc7d17abc6",
                "size": 13793
             },
             "scripts/loop_core.py": {
-               "digest": "sha256:57859dc0e44fae3dea9f5c223004726fc04ca739d05ed9e1703d5b9d042e6a05",
-               "size": 19216
+               "digest": "sha256:55eda8a64c15d8db0ced1f6f7cbddb32c9590d02be4ff259029d45a699f7699d",
+               "size": 19439
             },
             "scripts/loop_host_local.py": {
                "digest": "sha256:b1720ba29fb24feecf217b306d0b8addb2776db5e2cfc233df58b22d526f71e7",

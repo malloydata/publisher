@@ -410,7 +410,8 @@ def search(s: State, version: str, tries: list[tuple[str, int]]) -> str:
 def together(s: State) -> str:
     """Stage 2 starts by answering the best model of stage 1: its kept edits become one answer candidate."""
     kept = s.edits("search", "kept")
-    n = save_candidate(s, "answer", f"search edits {' and '.join(str(c['candidate_n']) for c in kept)} together",
+    title = kept[0]["title"] if len(kept) == 1 else f"search edits together: {'; '.join(c['title'] for c in kept)}"
+    n = save_candidate(s, "answer", title,
                        diff_of(s.host.changed([])), list(dict.fromkeys(q for c in kept for q in listed(c["aims"]))),
                        kept[-1]["model_version"], s.run["base_model_version"])
     return f"Stage 1 is done: {len(kept)} search edit(s) kept. Candidate {n} is all of them, and answers now decide it."
@@ -473,7 +474,32 @@ def put_back(s: State, candidate: Row) -> str:
     return f"The files are as they were before candidate {candidate['candidate_n']}. Its diff is saved."
 
 
+def lines_of(diff: str) -> set[str]:
+    """The lines a diff takes out and puts in, each with its file."""
+    out, path = set(), ""
+    for x in diff.splitlines():
+        if x.startswith("diff --git "):
+            path = x
+        elif x[:1] in ("+", "-") and x[1:].strip() and not x.startswith(("+++ ", "--- ")):
+            out.add(f"{path}\n{x}")
+    return out
+
+
+def settle(s: State) -> None:
+    """A waiting edit that a later kept edit made again, line for line, asks a person nothing: it is in the model."""
+    for c in s.edits("answer", "waits"):
+        again = next((k for k in s.edits("answer", "kept") if k["candidate_n"] > c["candidate_n"]
+                      and lines_of(c["diff"]) <= lines_of(k["diff"])), None)
+        if again:
+            was = s.decided[c["candidate_n"]]
+            save_decision(s, c["candidate_n"], {**was, "result": "dropped", "reason": (
+                f"candidate {again['candidate_n']} made the same edit later and was kept, so nothing is left to decide. It had waited: {was['reason']}")},
+                was["written_reason"], "script")
+
+
 def end(s: State, why: str, status: str = "ended") -> str:
+    settle(s)
+    s = State(s.host)
     waits = [str(d["candidate_n"]) for d in s.decisions if d["result"] == "waits"]
     if status == "ended" and waits:
         status, why = "waiting_for_person", f"{why}; candidate {', '.join(waits)} waits for a person"

@@ -206,6 +206,9 @@ def counted(before: Tally, after: Tally) -> str:
     return "gained" if by >= MOVED_BY else "lost" if by <= -MOVED_BY else "same"
 
 
+SAID = {"kept": "would be kept", "dropped": "would be dropped", "waits": "could not be decided"}
+
+
 def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str, Tally], aims: list[str],
                    doubted: Iterable[str] = ()) -> dict[str, Any]:
     """Kept, dropped, or waits for a person. Kept when half or more of the questions it aims at gained, more
@@ -243,8 +246,9 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
         # A gain that is not there with every question is not found by leaving some out: with too few left to say, it stays dropped.
         if rest["result"] != full["result"] and (full["result"], rest["result"]) != ("dropped", "waits"):
             return {**full, "result": "waits", "reason": (
-                f"it depends on {len(doubts)} question(s) whose golden the judge doubts: with them it would be "
-                f"{full['result']}, without them {rest['result']}. A person looks at those goldens")}
+                f"the judge doubts the golden of {len(doubts)} question(s), and the result rests on them. Counting them, the "
+                f"edit {SAID[full['result']]}. Leaving them out, it {SAID[rest['result']]}. A person checks those goldens and "
+                f"corrects the wrong ones; a new run can then try the edit again")}
         full["reason"] += f"; {len(doubts)} golden(s) doubted, and the result is the same without them"
     return full
 

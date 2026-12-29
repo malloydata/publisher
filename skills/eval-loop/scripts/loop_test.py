@@ -135,7 +135,7 @@ class DecideAnswers(unittest.TestCase):
     def test_a_result_that_rests_on_a_doubted_golden_waits_for_a_person(self):
         got = self.decide({"a": W3, "b": W3, "c": R3}, {"a": R3, "b": R3, "c": W3}, aims=("b",), doubted=["a"])
         self.assertEqual(got["result"], "waits")
-        self.assertIn("without them dropped", got["reason"])
+        self.assertIn("Leaving them out, it would be dropped", got["reason"])
         self.assertEqual(self.decide({"a": W3, "b": R3}, {"a": W3, "b": R3}, doubted=["a"])["result"], "dropped")
         self.assertEqual(self.decide({"a": W3, "b": R3}, {"a": R3, "b": R3}, doubted=["a"])["result"], "waits")
 
@@ -574,7 +574,7 @@ class WholeRun(unittest.TestCase):
 
     def test_search_first_then_answers_decide(self):
         self.assertEqual(self.decisions(self.plain), [("search", "summer", "kept", 1, 0), ("search", "no edit", "dropped", 0, 0),
-                                                      ("answer", "search edits 1 t", "kept", 1, 0), ("answer", "a note", "dropped", 0, 0),
+                                                      ("answer", "summer", "kept", 1, 0), ("answer", "a note", "dropped", 0, 0),
                                                       ("answer", "no edit", "dropped", 0, 0)])
         self.assertEqual(self.plain.text(), "orders total summer\n")
         self.assertIn("Now: 2 of 3 working questions right on every try, 1 of 1 held out.", self.said[-1])
@@ -724,6 +724,21 @@ class WholeRun(unittest.TestCase):
         said = loop.summary(s)
         self.assertIn("doubts the golden of plain. A person", said)
         self.assertIn("not with this one, it doubted the golden of summer.", said)
+
+    def test_a_waiting_edit_that_was_made_again_and_kept_asks_a_person_nothing(self):
+        def diff(*lines):
+            return "diff --git a/m b/m\n--- a/m\n+++ b/m\n@@ -1 +1 @@\n" + "".join(f"{x}\n" for x in lines)
+        for later, result, status in ((diff("-private x", "+public x", "+more"), "dropped", "ended"),
+                                      (diff("+more"), "waits", "waiting_for_person")):
+            with self.subTest(result):
+                s = self.open()
+                for n, (d, got) in enumerate(((diff("-private x", "+public x"), "waits"), (later, "kept")), 1):
+                    loop.save_candidate(s, "answer", f"t{n}", d, ["plain"], f"m{n}", s.run["base_model_version"])
+                    loop.save_decision(s, n, {"result": got, "reason": "why"}, None, "script")
+                    s = loop.State(s.host)
+                loop.end(s, "done")
+                s = loop.State(s.host)
+                self.assertEqual((s.decided[1]["result"], s.last["status"]), (result, status))
 
     def test_an_edit_that_holds_an_answer_is_refused(self):
         s = self.open()
