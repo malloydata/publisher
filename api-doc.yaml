@@ -12864,24 +12864,16 @@ components:
         text:
           type: string
           description: Text contents of the notebook cell (either markdown or Malloy code)
-        markdown:
-          type: string
-          description:
-            On a compiled document's code cell, the prose written on the
-            `(markdown)` route in its own tag lines (`#(markdown) text` lines,
-            `#|(markdown)` … `|#` blocks), which `text` still contains. Blocks
-            join with a blank line, adjacent lines with a newline. Author
-            prose, so it is served even when `queryInfo` is withheld. Absent
-            when the cell has none. Since 0.30.0 `#(markdown)` on a source, a
-            query or a given warns (`markdown-misplaced`, write `#(doc)`), and
-            0.32.0 refuses a new publish with it.
         proseLines:
           type: array
           description:
             Present on every code cell of a compiled document, and absent on
             a `.malloynb`'s cells or from a server that predates it. The lines of
-            `text` that hold `markdown`, as `[start, end]` pairs in file order;
-            `[]` when the cell has none. Lines are 0-based and inclusive,
+            `text` that hold the prose written on the `(markdown)` route
+            (`#(markdown) text` lines, `#|(markdown)` … `|#` blocks), as
+            `[start, end]` pairs in file order;
+            `[]` when the cell has none. Before 0.32.0 the cell's `markdown`
+            repeated that prose. Lines are 0-based and inclusive,
             counted on `text` split at `\n`. Strip exactly these lines to get
             the cell's code without its prose; do not re-derive them from
             `text`, whose first line has lost its indentation.
