@@ -44,8 +44,17 @@ class Decide(unittest.TestCase):
     def test_a_faster_query_with_the_same_rows_is_kept(self):
         self.assertEqual(self.decide(a=(SLOW, FAST), b=(times(500, 505, 510), times(500, 505, 510))), ("kept", {"a": "faster", "b": "same"}))
 
-    def test_a_difference_inside_the_spread_of_the_times_is_noisy_and_no_keep(self):
-        self.assertEqual(self.decide(a=(times(600, 1000, 1500), times(500, 700, 900, table=T))), ("dropped", {"a": "noisy"}))
+    def test_a_gain_inside_the_spread_of_the_times_waits_for_a_person_unless_the_times_lie_apart(self):
+        """A gain the spread hides is no keep and no reason to go back. Timed again, it is a gain when no time with the table reaches one without."""
+        self.assertEqual(self.decide(a=(times(600, 1000, 1500), times(500, 700, 900, table=T))), ("waits", {"a": "noisy"}))
+        wide, low = times(361, 166, 189, 185, 190, 200), times(54, 58, 48, 52, 55, 50, table=T)        # the first three of each were seen on a busy machine
+        self.assertEqual(self.decide(a=(wide, low)), ("kept", {"a": "faster"}))
+        self.assertEqual(self.decide(a=(wide[:3], low[:3])), ("waits", {"a": "noisy"}))                   # not timed again yet
+        got = loop_speed.query_result(wide, low[:5] + times(170, table=T), loop_speed.answers_from(PICK, wide))
+        self.assertEqual(got["move"], "noisy")
+        reason = loop_speed.decide({"a": got})["reason"]
+        self.assertIn("a took 190 ms before (166 ms to 361 ms), 54 ms now (48 ms to 170 ms). That is no reason to go back: a person decides", reason)
+        self.assertEqual(self.decide(a=(SLOW, times(900, 910, 920, table=T)))[0], "dropped")                # it clearly gains nothing
 
     def test_slower_or_different_rows_are_never_a_keep(self):
         self.assertEqual(self.decide(a=(SLOW, times(1500, 1510, 1520, table=T)))[0], "dropped")
@@ -699,7 +708,7 @@ class Steps(unittest.TestCase):
         self.model, self.answer = "m2", {"v-m2": unnamed(50)}
         self.next(3)
         self.assertEqual({d["result"] for d in self.host.rows("decision")}, {"waits"})
-        self.assertIn("the server did not say which of the picked ones, so it counts for none", self.host.rows("decision")[0]["reason"])
+        self.assertIn("the server did not say which of the picked ones, so it is a gain for none", self.host.rows("decision")[0]["reason"])
 
     def test_a_query_that_a_table_answers_already_is_not_counted_for_a_new_one(self):
         self.offer()
@@ -723,6 +732,35 @@ class Steps(unittest.TestCase):
         self.assertEqual((d["result"], d["gained"], d["lost"]), ("waits", 1, 0))
         self.assertIn("got slower on the new version, also when timed again, and no picked table answered it", said)
         self.assertIn("kept by the owner", self.submit(keep="it runs the same way", picked_by="the owner"))
+
+    def test_a_gain_the_spread_hides_is_timed_again_and_is_kept_or_waits_and_is_never_sent_back(self):
+        live = {"executionTimeMs": 900, "servedFrom": None, "path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "live"}}}
+        for with_table, found in ((50, "kept"), (150, "waits")):
+            self.setUp()
+            self.picked()
+            self.model, self.answer = "m2", {("run: s -> b", "v-m2"): live, ("run: s -> a", "v-m1"): [{"executionTimeMs": ms} for ms in (100, 400, 700)] * 9,
+                                             ("run: s -> a", "v-m2"): [{"executionTimeMs": ms} for ms in (50, 60, with_table)] * 9}
+            said = self.next(4)         # the second turn of timing is for the query whose gain the spread hid
+            rows = self.host.rows("query_time", run_id=self.run_row()["run_id"])
+            count = lambda q: len([r for r in rows if self.host.rows("query", query_id=r["query_id"])[0]["query_text"].endswith(q)])  # noqa: E731
+            self.assertEqual((count("a"), count("b")), (4 * loop_speed.REPEATS, 2 * loop_speed.REPEATS))
+            self.assertEqual(self.host.rows("decision")[0]["result"], found)
+            self.assertNotIn("GO BACK", said)
+        self.assertIn("took 400 ms before (100 ms to 700 ms), 60 ms now (50 ms to 150 ms). That is no reason to go back: a person decides", said)
+        self.assertIn("kept by the owner", self.submit(keep="it is faster every day", picked_by="the owner"))
+
+    def test_a_slower_query_that_a_table_the_server_did_not_name_answered_counts_against_each_that_fits(self):
+        unnamed = lambda ms: {"executionTimeMs": ms, "servedFrom": "database", "path": {"query": {"sourceName": "s"}, "servedBy": {"tableId": "t"}}}  # noqa: E731
+        self.offer()
+        self.options = [{**self.options[0], "option": f"o{g}", "tables": [{**PICK, "grain": [g]}]} for g in "gh"]
+        self.next(3)
+        self.submit(pick=[1, 2], picked_by="the owner")
+        self.host.load("candidate", [{**c, "diff": "+lines"} for c in self.host.rows("candidate")])
+        self.model, self.answer = "m2", {"v-m2": unnamed(5000)}
+        self.next(4)
+        self.assertEqual({d["lost"] for d in self.host.rows("decision")}, {2})
+        with self.assertRaisesRegex(loop.Stop, "cannot be kept"):
+            self.submit(keep="x", picked_by="the owner")
 
     def test_the_set_counts_no_gain_inside_a_query_s_spread_and_holds_no_needless_table(self):
         (self.host.folder / "q.jsonl").write_text("".join(f'{{"query": "run: s -> {v}"}}\n' for v in "abcd"))

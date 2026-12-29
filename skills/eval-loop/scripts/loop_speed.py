@@ -238,7 +238,9 @@ def own_failure(got: Row) -> bool:
 
 def query_result(before: Rows, after: Rows, mine: Any) -> dict[str, Any]:
     """One query on the two versions, timed in turns: how it moved, whether its rows are the same (None: cannot be told),
-    and whether the picked table answered it. `mine` says whether a row's `answered_by` is the picked table."""
+    and whether the picked table answered it. `mine` says whether a row's `answered_by` is the picked table. `noisy`: the
+    middle times moved beyond the band and the floor, and the times spread wider than that. Once it was timed again
+    (State.untimed), such a gain is `faster` when every time on the new version is under every time on the old one."""
     old, new = middle(before, "ms"), middle(after, "ms")
     hashes = [{r["rows_hash"] for r in side if not r["error"]} for side in (before, after)]
     same = None if any(len(h) != 1 or None in h for h in hashes) else hashes[0] == hashes[1]
@@ -249,10 +251,14 @@ def query_result(before: Rows, after: Rows, mine: Any) -> dict[str, Any]:
         return {**out, "base_ms": None, "same_rows": None, "late": True}
     if old is None or new is None or out["broke"]:
         return out
-    noise = max(speed_rules.spread([r["ms"] for r in side if not r["error"]]) or 0 for side in (before, after))
+    was, got = ([r["ms"] for r in side if not r["error"]] for side in (before, after))
+    noise = max(speed_rules.spread(x) or 0 for x in (was, got))
     by = "table" if any(r["served_from"] == "stored_table" for r in after) else "live"
     way, _ = speed_rules.query_move(old, new, speed_rules.LATENCY_BAND, speed_rules.MIN_DELTA_MS, noise, by)
     quiet = speed_rules.speed(old, new)     # what it would be if its times did not spread
+    if way == "within" and quiet == "faster" and min(len(was), len(got)) >= 2 * REPEATS and max(got) < min(was):
+        way = "faster"
+    out["times"] = f"{ms_said(old)} before ({ms_said(min(was))} to {ms_said(max(was))}), {ms_said(new)} now ({ms_said(min(got))} to {ms_said(max(got))})"
     return {**out, "move": way if way != "within" else "same" if quiet == "within" else "noisy"}
 
 
@@ -261,12 +267,15 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
     differs between them is the publish, and not the day or the warehouse. A query marked `other` was answered by another
     table of the same publish: it counts for and against that one. A query is called slower only beyond the band, the floor
     and the spread of its own times, after it was timed again (State.untimed). When no picked table answered it, nothing in the
-    publish changed how it runs: it keeps a table from being kept, and the table waits for a person."""
+    publish changed how it runs: it keeps a table from being kept, and the table waits for a person. So does a table whose only
+    gain is still inside the spread of the times after it was timed again: that is not shown, and it is no reason to go back.
+    A query marked `unclear` was answered by a new table the server did not name, maybe this one: slower, it counts against it."""
     def those(test) -> list[str]:
         return [q for q, r in results.items() if not r.get("other") and test(r)]
     by_table, broke, refused = those(lambda r: r["table"]), those(lambda r: r["broke"]), those(lambda r: r.get("refused"))
     faster, slower = those(lambda r: r["move"] == "faster" and r["table"]), those(lambda r: r["move"] == "slower")
-    changed, own = those(lambda r: r["same_rows"] is False), [q for q in slower if results[q]["table"]]
+    changed, own = those(lambda r: r["same_rows"] is False), [q for q in slower if results[q]["table"] or results[q].get("unclear")]
+    hidden = those(lambda r: r["table"] and r["move"] == "noisy" and r["candidate_ms"] < r["base_ms"])
     unsure = those(lambda r: r.get("unread") or r["table"] and not r.get("late") and (r["same_rows"] is None or r["move"] == "not_measured"))
     late, said = those(lambda r: r.get("late") and r["table"]), lambda qs: ", ".join(qs)
     if refused:
@@ -290,8 +299,11 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
         result, why = "waits", (f"{said(unsure)} cannot be compared: its rows differ from one run of the query to the next, or were cut off, or could not be read again, "
                                 f"or the warehouse's cache answered every call. A cache is empty again after a day"
                                 + "".join(f". {q} did differ once: {results[q]['differ']}" for q in unsure if results[q].get("differ")))
+    elif not faster and not late and hidden:
+        result, why = "waits", ("a query the table answers looks faster, and its times spread too widely to show it, also when timed again: "
+                                + "; ".join(f"{q} took {results[q]['times']}" for q in hidden) + ". That is no reason to go back: a person decides")
     elif not faster and not late:
-        result, why = "dropped", "no query the table answers got faster by more than its times spread"
+        result, why = "dropped", "no query the table answers got faster"
     elif slower:
         result, why = "waits", (f"{said(slower)} got slower on the new version, also when timed again, and no picked table answered it. Nothing "
                                 f"in this publish changes how it runs, so the script does not go back for it: a person decides")
@@ -379,14 +391,16 @@ class State:
     def untimed(self) -> dict[str, dict[str, int]]:
         """For each query that is not timed yet, the calls saved so far on each model that still needs one. A model is
         done after REPEATS calls, or one that failed or that a cache answered: the next one would too. A query that looks
-        slower on the new version after those gets as many again on both, in turns, before it counts (`self.most`)."""
+        slower on the new version after those, or that a table answers and looks faster by less than its times spread, gets
+        as many again on both, in turns, before it counts (`self.most`)."""
         ids, rows, self.most = json.loads(self.run["query_ids"]), {}, {}
         for r in sorted(self.host.rows("query_time", run_id=self.run["run_id"]), key=lambda r: r["repeat_n"]):
             rows.setdefault((r["query_id"], r["model_version"]), []).append(r)
         left = {}
         for q in ids:
             sides = [rows.get((q, m), []) for m, _ in self.sides()]
-            again = len(sides) == 2 and min(map(len, sides)) >= REPEATS and query_result(*(x[:REPEATS] for x in sides), lambda said: False)["move"] == "slower"
+            first = query_result(*(x[:REPEATS] for x in sides), bool) if len(sides) == 2 and min(map(len, sides)) >= REPEATS else {"move": None}
+            again = first["move"] == "slower" or first["move"] == "noisy" and first["table"] and first["candidate_ms"] < first["base_ms"]
             self.most[q] = REPEATS * (2 if again else 1)
             left[q] = {m: len(x) for (m, _), x in zip(self.sides(), sides) if len(x) < self.most[q] and not any(r["error"] for r in x)}
         return {q: x for q, x in left.items() if x}
@@ -1034,8 +1048,8 @@ def confirm(s: State) -> str:
     columns, rows, decisions = s.host.schema["query_change"]["columns"], [], []
     for c in s.picked:
         n = c["candidate_n"]
-        theirs = {q: {**x, "table": n in by[q], "refused": x["broke"] and n in no[q], "other": bool((by[q] | no[q]) - {n}) and n not in by[q] | no[q]}
-                  for q, x in results.items()}
+        theirs = {q: {**x, "table": n in by[q], "refused": x["broke"] and n in no[q], "other": bool((by[q] | no[q]) - {n}) and n not in by[q] | no[q],
+                      "unclear": n in unclear.get(q, ())} for q, x in results.items()}
         verdict = decide(theirs)
         missed: dict[str, list[str]] = {}       # the queries by the server's reason
         for q in [q for q, x in was[n].items() if x["predicted_ms"] is not None and not theirs[q]["table"] and not theirs[q]["broke"] and not theirs[q]["other"]]:
@@ -1044,7 +1058,7 @@ def confirm(s: State) -> str:
             verdict["reason"] += f". Predicted to use the table and did not: {', '.join(qs)}" + (f" ({why})" if why else "")
         mixed = sorted(q for q, fit in unclear.items() if n in fit)
         if mixed:
-            verdict["reason"] += (f". A new table answered {', '.join(mixed)}, and the server did not say which of the picked ones, so it counts for none. "
+            verdict["reason"] += (f". A new table answered {', '.join(mixed)}, and the server did not say which of the picked ones, so it is a gain for none. "
                                   f"Tables this server cannot tell apart cannot be measured in one publish: publish them one at a time")
         # A query that another picked table answered says nothing of this one: its row keeps the times before, and no measurement.
         rows += [{**was[n][q], **{k: v for k, v in {**x, **(NOT_ITS if x["other"] else {})}.items() if k in columns}} for q, x in theirs.items()]

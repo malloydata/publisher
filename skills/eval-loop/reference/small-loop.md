@@ -163,10 +163,14 @@ that timed out before and has an answer now is a reason to keep the table, but w
 reason says so. Each picked table gets the credit for the queries it answered, and none for a query that another
 picked table answered or one that was there before. An older server does not say which stored view answered. The credit
 then goes to the table whose view or named query the query calls by name. When that settles nothing, as for two rollups
-it does not name, the query counts for neither, the reason says so, and such tables are published one at a time.
+it does not name, the query is a gain for neither and, if it got slower, counts against both. The reason says so, and
+such tables are published one at a time.
 A query that looks slower on the new version is timed again on both, in turns, before it counts. If it is still slower
 and no picked table answered it, no table is dropped for it: nothing in the publish changes how it runs. The tables
-wait for a person, and the reason names the query. A query that fails on both versions blocks nothing. The reason counts it with the
+wait for a person, and the reason names the query. A query a table answers that looks faster by less than its times
+spread is timed again the same way. It then counts as faster when every time with the table is under every time
+without it. If not, the table waits for a person, with the times in the reason, and is not sent back. Go back is for a
+query that fails, returns other rows or got slower, and for a table that makes no query faster. A query that fails on both versions blocks nothing. The reason counts it with the
 others whose rows could not be compared. When rows differed and could not be read again to settle it, the table
 waits for a person. A query can go on without the table: `status` names each one that was predicted to use it
 and did not, with the server's reason. When no timing can settle it, such as a query whose rows change from one call to
