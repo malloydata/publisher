@@ -146,11 +146,16 @@ const notFound = (name: string) =>
       "CATALOG_NOT_FOUND",
       `No DuckLake catalog named '${name}' in the catalog database.`,
    );
-/** A refusal to write a table a build marked as its own, with no `detail`: the message names the holder for the operator, as the serving API's refusal does not. */
+/**
+ * A refusal to write a table a build marked as its own or, given its `mark`
+ * (the comment whole), to drop it. With no `detail`: the message names the
+ * holder for the operator, as the serving API's refusal does not.
+ */
 export const tableOwnedElsewhere = (
    schema: string,
    table: string,
    owner: string,
+   mark?: string,
 ) => {
    const [environment, pkg, ...extra] = owner.split("/");
    // A mark can be forged through the catalog, so only two plain names make a URL.
@@ -175,8 +180,12 @@ export const tableOwnedElsewhere = (
    return new CatalogAdminError(
       409,
       "TABLE_OWNED_ELSEWHERE",
-      `Table '${schema}.${table}' is a table a materialization of '${named}' built, so it is not written. ` +
-         `Write another table.${drop}`,
+      `Table '${schema}.${table}' is a table a materialization of '${named}' built, so it is not ${
+         mark === undefined ? "written. Write another table" : "dropped"
+      }.${drop}` +
+         (mark === undefined
+            ? ""
+            : ` To drop it without that check, as when the package is gone, repeat this request with the query parameter ownedBy set to the table's mark, URL-encoded: ${mark}`),
    );
 };
 /** A refusal to start or finish a load (503 `LOAD_BUSY`), counted by what was busy. */
@@ -1336,12 +1345,15 @@ export class CatalogAdmin {
    /**
     * Drops a table. A table that does not exist is not an error. A table in a
     * storage destination's build schema is refused, as a schema DELETE of it
-    * is: Publisher built it, and may be serving it.
+    * is: Publisher built it, and may be serving it. So is a table in any
+    * schema that carries a build's mark, unless `ownedBy` is that mark as the
+    * drop's own transaction reads it.
     */
    async deleteTable(
       name: string,
       schema: string,
       table: string,
+      ownedBy?: string,
    ): Promise<void> {
       refuseUnderSimulation("dropping a catalog table");
       attachableCatalogName(name, "catalog");
@@ -1358,6 +1370,18 @@ export class CatalogAdmin {
             destinationConnection: this.connection(name, owner),
             physicalTableName: `${schema}.${table}`,
             environmentPath: "",
+            check: async (session) => {
+               const [row] = (await rows(
+                  session,
+                  `SELECT comment FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' ` +
+                     `AND lower(schema_name) = lower('${escapeSQL(schema)}') AND lower(table_name) = lower('${escapeSQL(table)}')`,
+               )) as { comment: string | null }[];
+               const mark = row?.comment ?? undefined;
+               const marked = parseOwnedTableComment(mark);
+               if (marked !== undefined && mark !== ownedBy) {
+                  throw tableOwnedElsewhere(schema, table, marked, mark);
+               }
+            },
          });
       } catch (error) {
          throw this.redacted(error);

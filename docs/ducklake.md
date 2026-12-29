@@ -657,10 +657,26 @@ one, answers `409 TABLE_OWNED_ELSEWHERE` when the table carries the ownership ma
 writes as its comment ([whose table it is](materialization.md#whose-table-it-is)). The answer has no `detail`;
 its message names the package that built the table, because the admin API is the operator's surface, while the
 serving API's refusal of the same name ([the drop route](materialization.md#the-drop-route)) hides the holder.
+From 0.32.0 a table DELETE of such a table answers the same 409, and its message also names the mark.
 This holds on an admin-only listener too, because it reads the mark from the catalog, not from the loaded
 environments. Write another table. To drop the build's table, use the package's drop route on the serving
 API, which checks whether the package still serves it; a table DELETE here does not, so a DELETE followed by a
-write leaves the package serving the new rows. An extract's generation tables and each address's
+write leaves the package serving the new rows. When the package is gone, repeat the DELETE with `ownedBy` set to
+the mark from the message, whole and URL-encoded:
+
+```bash
+curl -s -G -X DELETE $A/catalogs/sales/schemas/stage/tables/orders_daily \
+  --data-urlencode "ownedBy=$MARK"   # malloy-publisher:table owner=prod%2Forders table=…
+```
+
+The mark is read and the table dropped in one transaction. A value that is not the mark read there answers the
+409 again, with the mark that is there, so a table built again since is kept, and so is one that a build swaps in
+while the drop runs. DuckLake sees no conflict with a commit that only adds rows or changes the comment, so an
+incremental refresh that commits within the drop's own transaction is dropped with its table. `ownedBy` lifts
+only this refusal: `SCHEMA_IS_DESTINATION` stands. A mark can be copied, so it stops a mistake and proves no
+right.
+
+An extract's generation tables and each address's
 `<address>__head` table carry the mark too, written in the build's transaction; the answer for a generation
 table names the serving API's `drop-storage-materialized-table` route, which drops a head table once no
 generation of its address is left (from 0.32.0). A table PUT that creates a

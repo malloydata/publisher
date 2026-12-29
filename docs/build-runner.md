@@ -53,7 +53,8 @@ on a serving Publisher, and a runner would keep it:
   ([standalone vs. hosted](materialization.md#standalone-vs-hosted-control-plane-deployments),
   "Physical-table GC"). An extract's generation tables and each address's head table carry the
   package's ownership mark, as every database-tier build's tables do, so an admin table write into one
-  answers `409 TABLE_OWNED_ELSEWHERE`, from an admin-only process too; the host drops them through the
+  answers `409 TABLE_OWNED_ELSEWHERE`, from an admin-only process too, and so does an admin table DELETE
+  that does not name the mark in `ownedBy` (from 0.32.0); the host drops them through the
   serving API's `drop-storage-materialized-table`, not by writing them.
 - **A lost install answers by what is missing.** A request that names an environment or package this
   process does not hold answers `404` with `reason` `ENVIRONMENT_NOT_FOUND` or `PACKAGE_NOT_FOUND`,

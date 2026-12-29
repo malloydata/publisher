@@ -471,6 +471,38 @@ describe("the admin listener", () => {
       ]);
    });
 
+   it("routes a table DELETE with its `ownedBy` decoded, and refuses one given twice", async () => {
+      const dropped: unknown[][] = [];
+      const app = createAdminApp(
+         catalogs({
+            deleteTable: async (...args: unknown[]) => {
+               dropped.push(args);
+            },
+         }),
+         watch,
+      );
+      const path = "/api/v0/catalogs/ds_x/schemas/s/tables/t";
+      const mark = "malloy-publisher:table owner=env%2Fpkg table=a.s.t";
+      expect((await request(app).delete(path)).status).toBe(204);
+      expect(
+         (
+            await request(app).delete(
+               `${path}?ownedBy=${encodeURIComponent(mark)}`,
+            )
+         ).status,
+      ).toBe(204);
+      expect(dropped).toEqual([
+         ["ds_x", "s", "t", undefined],
+         ["ds_x", "s", "t", mark],
+      ]);
+      const twice = await request(app).delete(`${path}?ownedBy=a&ownedBy=b`);
+      expect([twice.status, twice.body.reason, dropped.length]).toEqual([
+         400,
+         "INVALID_REQUEST",
+         2,
+      ]);
+   });
+
    it("lists a catalog's tables across schemas apart from one schema's", async () => {
       const app = createAdminApp(
          catalogs({
