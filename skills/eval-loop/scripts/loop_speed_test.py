@@ -16,6 +16,7 @@ import loop
 import loop_speed
 import publisher_client
 import simulate
+from boxes import same_rows
 
 LIVE = ("http://there", "live", "sales")
 PICK = {"kind": "rollup", "source": "s", "grain": ["g"], "measures": ["n"]}
@@ -63,6 +64,67 @@ class Decide(unittest.TestCase):
 
     def test_a_time_out_is_told_from_the_warehouse_cache(self):
         self.assertEqual(self.decide(a=(SLOW, times(error=loop_speed.CACHED, table=T)))[0], "waits")
+
+
+class SameRows(unittest.TestCase):
+    """The rows are what a server gave for one query over 50 million order lines, live and from a rollup."""
+    LIVE = [{"region": "South", "sales": 1562364160.0053692, "n": 18716000}, {"region": "West", "sales": 977436119.9997596, "n": 11896000},
+            {"region": "Midwest", "sales": 839453899.9999756, "n": 10250000}, {"region": "Northeast", "sales": 817101759.9996245, "n": 9850000}]
+    TABLE = [{"region": "South", "sales": 1562364160.0000005, "n": 18716000}, {"region": "West", "sales": 977436120.0000004, "n": 11896000},
+             {"region": "Midwest", "sales": 839453900.0000004, "n": 10250000}, {"region": "Northeast", "sales": 817101760, "n": 9850000}]
+
+    def compare(self, new, old=LIVE, by=("sales",)):
+        return same_rows.compare(old, new, lambda: list(by))
+
+    def test_rounding_is_not_another_answer(self):
+        got = self.compare(self.TABLE)
+        self.assertTrue(got["same"])
+        self.assertEqual((f"{got['largest']:.1e}", got["said"]), ("3.4e-12", "South: sales 1562364160.0053692 and 1562364160.0000005"))
+
+    def test_a_real_difference_is_one(self):
+        first, rest = self.TABLE[0], self.TABLE[1:]
+        for new, said in ((self.TABLE[:3], "4 rows and 3 rows"), ([{**first, "sales": first["sales"] * 1.0001}, *rest], "South: sales"),
+                          ([{**first, "n": first["n"] + 1}, *rest], "South: n 18716000 and 18716001"), ([{**first, "n": None}, *rest], "one side only"),
+                          ([{**first, "region": "north"}, *rest], "one side only"), ([first, first, *rest[1:]], "one side only")):
+            got = self.compare(new)
+            self.assertFalse(got["same"], new)
+            self.assertIn(said, got["said"])
+        self.assertFalse(self.compare([{"n": 1562364161}], [{"n": 1562364160}])["same"])        # two whole numbers are exact at any size
+        self.assertFalse(self.compare([{"n": "9007199254740993"}], [{"n": "9007199254740992"}])["same"])
+        self.assertTrue(self.compare([{"n": 1e-17}], [{"n": 0}])["same"])
+
+    def test_only_the_order_a_query_sets_counts(self):
+        a, b, c = {"k": "a", "n": 2}, {"k": "b", "n": 2}, {"k": "c", "n": 1}
+        self.assertTrue(self.compare([b, a, c], [a, b, c], ["n"])["same"])       # a tie
+        self.assertTrue(self.compare([c, a, b], [a, b, c], [])["same"])
+        got = self.compare([c, a, b], [a, b, c], ["n"])
+        self.assertEqual((got["same"], got["said"]), (False, "the rows are the same and their order by n is not, from row 1"))
+        self.assertEqual(same_rows.ordered_by({"annotations": [{"value": "#(malloy) limit = 3 drillable ordered_by = [{ s = desc }, { \"my k\" }]\n"}]}), ["s", "my k"])
+
+
+class Answers(unittest.TestCase):
+    """What the server would build a rollup with, and which queries it then answers."""
+    SQL = """SELECT
+   products_0."category" as "category",
+   base."day" as "day",
+   regions_0."region" as "region",
+   COALESCE(SUM(base."price"),0) as "sales__partial"
+FROM 'orders' as base
+ LEFT JOIN 'products' AS products_0
+  ON products_0."id"=base."product_id"
+ LEFT JOIN 'customers' AS customers_0
+  ON customers_0."id"=base."customer_id"
+ LEFT JOIN 'regions' AS regions_0
+  ON regions_0."state"=customers_0."state"
+GROUP BY 1,2,3"""
+
+    def test_a_query_that_passes_over_a_join_is_not_promised(self):
+        def says(*fields, grain=("category", "day", "region"), sql=self.SQL, unique=True):
+            return loop_speed.loop_tables.answers({"grain": list(grain), "sql": sql}, {"groupedBy": fields, "measures": ["sales"]}, lambda *a: unique)
+        self.assertEqual((says("region"), says("region", unique=False), says("region", "category", unique=False)), ("yes", "may", "yes"))
+        self.assertEqual((says("day"), says("category")), ("no", "no"))         # regions is reached through customers, and never checked
+        self.assertEqual((says("day", sql=None), says("region", "day", "category", sql=None)), ("may", "yes"))
+        self.assertEqual(says("day", sql='SELECT base."day" as "day"\nFROM x as base'), "yes")
 
 
 class WriteIn(unittest.TestCase):
@@ -146,7 +208,7 @@ class Steps(unittest.TestCase):
             used = {"kind": "rollup", "tableId": "new", "sourceName": "s", "grain": ["g"], "outcome": "used"}
             got = {"rows": [{"n": 1}], "error": None, "executionTimeMs": 50 if table else 900, "servedFrom": "database" if table else None,
                    "queryCostBytes": 5, "queryCorrelationId": None, "roundTripMs": 901, "rowsCapped": None,
-                   "path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "rollup", "tableId": "new"} if table else {"kind": "live"},
+                   "path": {"query": {"sourceName": "s", "groupedBy": ["g"]}, "servedBy": {"kind": "rollup", "tableId": "new"} if table else {"kind": "live"},
                             "considered": [used] if table else []}}
             said = test.answer.get(version) or test.answer.get(malloy.split(" +")[0]) or {}
             return {**got, **(said.pop(0) if isinstance(said, list) else said)}
@@ -281,9 +343,29 @@ class Steps(unittest.TestCase):
     def test_a_table_the_server_would_not_build_is_not_offered(self):
         self.offer()
         self.host.settings["publisher"] = "http://localhost:1"
-        with mock.patch.object(loop_speed.loop_tables, "would_build", lambda at, repo, tables: ([False] * len(tables), "")):
+        with mock.patch.object(loop_speed.loop_tables, "would_build", lambda at, repo, tables: ([None] * len(tables), "")):
             self.assertIn("would not build", self.next(3))
         self.assertEqual((self.run_row()["status"], self.host.rows("candidate")), ("ended", []))
+
+    def test_a_query_the_table_may_answer_is_named_and_not_counted(self):
+        self.offer()
+        self.host.settings["publisher"] = "http://localhost:1"
+        reach = iter(["yes", "may"])
+        with mock.patch.object(loop_speed.loop_tables, "would_build", lambda at, repo, tables: (list(tables), "")), \
+                mock.patch.object(loop_speed.loop_tables, "answers", lambda *a: next(reach)):
+            self.assertIn("may answer 1 more", self.next(3))
+        self.assertEqual(sorted(str(r["predicted_ms"]) for r in self.host.rows("query_change")), ["60", "None"])
+
+    def test_rounding_is_kept_and_says_so_and_a_changed_sum_goes_back(self):
+        for n, result, said in ((1562364160.0000005, "kept", "3.4e-12 of the value"), (1562520396.4, "dropped", "n 1562364160.0053692 and 1562520396.4")):
+            self.setUp()
+            self.picked()
+            self.model = "m2"
+            self.answer = {"v-m1": {"rows": [{"n": 1562364160.0053692}]}, "v-m2": {"rows": [{"n": n}]}}
+            self.next(3)
+            d = next(d for d in self.host.rows("decision") if d["result"] != "waits")
+            self.assertEqual(d["result"], result)
+            self.assertIn(said, d["reason"])
 
     def test_another_pick_takes_the_place_of_a_table_that_cannot_be_drafted(self):
         self.picked()

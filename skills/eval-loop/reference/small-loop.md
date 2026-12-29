@@ -76,7 +76,8 @@ would do is a prediction until it is published.
 
 1. **Pick.** `next` lists a few tables: the queries each would answer, the time now and predicted, its size, what a
    build reads, and how often it is built. The same queries give the same list. A table that is not predicted to help
-   is listed too, and says so. One that your draft's server would not build is left out: `next` tries each on a copy
+   is listed too, and says so. A query is predicted, and counted, only when the table is sure to answer it. One that
+   `may` be answered is named apart: only the build can tell. One that your draft's server would not build is left out: `next` tries each on a copy
    of the model, and builds nothing. It also names the slowest queries that no table helps. A person picks one, or none. The choice is never yours. Show them the list, and submit
    what they said: `{"pick": 1, "picked_by": "who", "reason": "what they said"}`, with `"pick": 0` for none. A script that stands in for a person
    adds `"decided_by": "script"`.
@@ -110,7 +111,9 @@ would do is a prediction until it is published.
    stay published until this is done.
 
 A table is kept when a query it answers got faster by more than the query's own times spread, no query got slower,
-and every row is the same. A query that timed out before and has an answer now got faster. Only the picked table gets
+and every row is the same. The last digits of a decimal number may differ, by up to a billionth of its value: a table
+adds the same numbers in another order. The reason then says so, with the largest difference. Whole numbers, text,
+dates and the number of rows have to be equal, and so does the order when the query sets one. A query that timed out before and has an answer now got faster. Only the picked table gets
 the credit, not one that was there before. A query can go on without the table: `status` names each one that was predicted to use it
 and did not, with the server's reason. When no timing can settle it, such as a query whose rows change from one call to
 the next, a person may settle it: submit `{"keep": "what they said", "picked_by": "who"}`, or the same with

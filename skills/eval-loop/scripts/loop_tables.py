@@ -9,6 +9,7 @@ import pathlib
 import re
 import shutil
 import tempfile
+from typing import Any
 
 import rules
 import simulate
@@ -16,6 +17,7 @@ from loop import Row, Rows, Stop
 
 NO_PLACE = "its extracts were not checked, because the draft's server has no managed database to keep them in"
 KEY = re.compile(r'on measure "([^"]+)" of source "([^"]+)" is not built.*? whose key `([^`]+)` is not in the grain')
+JOINED = re.compile(r'\bAS\s+[`"]?(\w+)[`"]?\s+ON\s+([^\n]+)', re.I)       # each join of a build's SQL: its alias, and its condition
 NEVER = re.compile(r'on measure "([^"]+)" of source "([^"]+)": [^\n]*\[rollup-not-mergeable\]')
 
 
@@ -83,6 +85,8 @@ def plan(at: Row, repo: pathlib.Path, tables: Rows = ()) -> tuple[Rows, list[str
             said = NO_PLACE
             for f in simulate.config.malloy_files(copy):
                 f.write_text(re.sub(r"(?m)^(\s*)#\(extract\)", r"\1// (extract)", f.read_text()))
+    sql = {x.get("name"): x.get("sql") for x in ((got.get("buildPlan") or {}).get("sources") or {}).values()}
+    built = [{**t, "sql": sql.get(t.get("name"))} for t in built]
     built += [{"source": "(package)", "kind": "refused", "verdict": "refused", "verdict_message": x} for x in errors]
     return built, [str(w.get("message")) for w in got.get("warnings") or []], said
 
@@ -109,11 +113,49 @@ def refused_measures(at: Row, repo: pathlib.Path, tables: Rows) -> dict[tuple[st
     return out
 
 
-def would_build(at: Row, repo: pathlib.Path, tables: Rows) -> tuple[list[bool], str]:
-    """For each table, whether the server would build it as it is; and what could not be checked. The rollups are asked
+def answers(table: Row, shape: Row, unique: Any = lambda join, on: False) -> str:
+    """Whether a rollup that holds a query's fields and measures answers it: "yes", "no", or "may", which only the built
+    table can tell. A rollup whose grain reads a join answers a query that reads nothing through that join only when the
+    build found that the join's key never repeats, and it checks no join that is reached through another one
+    (docs/preaggregation.md, "A grain read through a join_one"). `sql` is what the server would build the table with, and
+    `unique` says whether the key of one of its joins is known not to repeat."""
+    uses = [*(shape.get("groupedBy") or []), *(shape.get("filteredBy") or []), *(shape.get("measures") or [])]
+    if not set(table["grain"]) - set(uses):
+        return "yes"
+    if not table.get("sql"):
+        return "may"
+    joins = {m[1]: m[2] for m in JOINED.finditer(table["sql"])}
+    if not joins:
+        return "yes"
+
+    def through(name: str) -> set[str] | None:
+        """The joins one field or measure reads, or None when the SQL has no column for it."""
+        made = re.findall(rf'(?im)^\s*(.*?)\s+as\s+[`"]?{re.escape(name.replace(".", "__"))}(?:__\w+)?[`"]?,?\s*$', table["sql"])
+        return {j for j in joins for x in made if re.search(rf"\b{j}\b", x)} if made else None
+
+    grain, read = [through(g) for g in table["grain"]], [through(u) for u in uses]
+    if None in grain or None in read:
+        return "may"
+    read, said = set().union(*read), "yes"
+    for j in set().union(*grain) - read:
+        past = {j}
+        while True:
+            more = past | {k for k in joins for x in past if re.search(rf"\b{k}\b", joins[x])}
+            if more == past:
+                break
+            past = more
+        if past != {j} and not past & read:
+            return "no"
+        if past != {j} or not unique(j, joins[j]):
+            said = "may"
+    return said
+
+
+def would_build(at: Row, repo: pathlib.Path, tables: Rows) -> tuple[Rows, str]:
+    """For each table, the table the server would build for it, or None; and what could not be checked. The rollups are asked
     about together, and any other table alone, since it changes what is built over it."""
     rollups = [t for t in tables if t["kind"] == "rollup"]
     together, _, said = plan(at, repo, rollups) if rollups else ([], [], "")
     if any(t["source"] == "(package)" for t in together):       # one of them fails the whole package
         together = [b for t in rollups for b in plan(at, repo, [t])[0]]
-    return [any(is_table(b, t) for b in (together if t["kind"] == "rollup" else plan(at, repo, [t])[0])) for t in tables], said
+    return [next((b for b in (together if t["kind"] == "rollup" else plan(at, repo, [t])[0]) if is_table(b, t)), None) for t in tables], said
