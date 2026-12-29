@@ -26,6 +26,11 @@
 import * as fs from "fs";
 import * as path from "path";
 import { ArchiveTooLargeError, PackageVersionError } from "../../errors";
+import {
+   copyBoundedFile,
+   type MeasuredFile,
+   SourceChangedError,
+} from "../core/bounded_file_copy";
 
 /** Why an entry was removed from a staged tree. */
 type DroppedReason =
@@ -89,16 +94,8 @@ async function linksAndSpecials(
 }
 
 /** A regular file as it was when resolved: copied only while it still is that file. */
-interface ResolvedFile {
+interface ResolvedFile extends MeasuredFile {
    file: string;
-   /**
-    * Its identity, as BigInt: a Windows file id is 64 bits wide, and as a
-    * Number the ids of two files next to each other often read as equal.
-    */
-   dev: bigint;
-   ino: bigint;
-   /** Its size when resolved, charged against the copy limits. */
-   size?: number;
 }
 
 /**
@@ -169,34 +166,13 @@ export async function copyResolvedFile(
       throw error;
    }
    try {
-      const stats = await handle.stat({ bigint: true });
-      if (
-         !stats.isFile() ||
-         stats.dev !== source.dev ||
-         stats.ino !== source.ino
-      ) {
-         throw new PackageTreeChangedError();
-      }
-      const out = await fs.promises.open(target, "w");
       try {
-         const buffer = Buffer.alloc(1 << 20);
-         for (let position = 0; ; ) {
-            const { bytesRead } = await handle.read(
-               buffer,
-               0,
-               buffer.length,
-               position,
-            );
-            if (bytesRead === 0) break;
-            position += bytesRead;
-            // Grown since it was resolved: never more than was counted.
-            if (source.size !== undefined && position > source.size) {
-               throw new PackageTreeChangedError("grew while it was copied");
-            }
-            await out.write(buffer, 0, bytesRead);
+         await copyBoundedFile(handle, target, source, { flags: "w" });
+      } catch (error) {
+         if (error instanceof SourceChangedError) {
+            throw new PackageTreeChangedError(error.detail);
          }
-      } finally {
-         await out.close();
+         throw error;
       }
    } finally {
       await handle.close();

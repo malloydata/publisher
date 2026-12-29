@@ -11,6 +11,7 @@ import {
    LOCK_RANKS,
    LockOrderError,
    locks,
+   releaseUnlessAborted,
 } from ".";
 
 // On in every spec through the test preload; on here too, so this spec
@@ -172,6 +173,53 @@ describe("locks.with, locks.within and locks.detach", () => {
       expect(await detached).toEqual(["package(p)"]);
       release();
       await holding;
+   });
+});
+
+describe("releaseUnlessAborted", () => {
+   it("gives up a queued take at the abort, and hands its turn on when it comes", async () => {
+      const lock = new Lock("package", "p");
+      const release = await lock.acquire();
+      const abort = new AbortController();
+      let abandoned = 0;
+      const taken = releaseUnlessAborted(
+         lock.acquire(),
+         abort.signal,
+         () => (abandoned += 1),
+      );
+      expect(await settled(taken)).toBe(false);
+      abort.abort();
+      expect(await taken).toBeUndefined();
+      expect(abandoned).toBe(1);
+      release();
+      await settled(Promise.resolve());
+      expect(lock.isLocked()).toBe(false);
+   });
+
+   it("gives up at once on a signal that has already aborted", async () => {
+      const lock = new Lock("package", "p");
+      const release = await lock.acquire();
+      const taken = releaseUnlessAborted(lock.acquire(), AbortSignal.abort());
+      expect(await settled(taken)).toBe(true);
+      expect(await taken).toBeUndefined();
+      release();
+   });
+
+   it("answers the release when the lock comes first, and an abort after that takes nothing back", async () => {
+      const lock = new Lock("package", "p");
+      const abort = new AbortController();
+      let abandoned = 0;
+      const release = await releaseUnlessAborted(
+         lock.acquire(),
+         abort.signal,
+         () => (abandoned += 1),
+      );
+      abort.abort();
+      await settled(Promise.resolve());
+      expect(lock.isLocked()).toBe(true);
+      expect(abandoned).toBe(0);
+      release!();
+      expect(lock.isLocked()).toBe(false);
    });
 });
 

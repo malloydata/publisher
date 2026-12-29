@@ -67,6 +67,38 @@ export class Lock {
 }
 
 /**
+ * Waits for a pending take of a lock (`acquired`, a release) unless `signal`
+ * aborts first: then undefined. A lock cannot cancel one waiter, so the
+ * abandoned take hands its turn straight on when it arrives; `abandoned` runs
+ * once, when it is given up.
+ */
+export async function releaseUnlessAborted<R extends () => unknown>(
+   acquired: Promise<R>,
+   signal: AbortSignal,
+   abandoned?: () => void,
+): Promise<R | undefined> {
+   let onAbort!: () => void;
+   const aborted = new Promise<undefined>((resolve) => {
+      onAbort = () => resolve(undefined);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+   });
+   try {
+      const release = await Promise.race([acquired, aborted]);
+      if (!release) {
+         abandoned?.();
+         void acquired.then(
+            (handOn) => handOn(),
+            () => undefined,
+         );
+      }
+      return release;
+   } finally {
+      signal.removeEventListener("abort", onAbort);
+   }
+}
+
+/**
  * A {@link Lock} per key, for a lock whose holders are named by a key rather
  * than an object: the package's table lock (SD-L4, `tableSet`) and the
  * owned-name lock (SD-L5, `tableName`). A key's lock is removed once nobody

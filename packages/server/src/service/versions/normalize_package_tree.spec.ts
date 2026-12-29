@@ -426,6 +426,17 @@ describe("copyResolvedFile", () => {
       ).rejects.toBeInstanceOf(PackageTreeChangedError);
    });
 
+   it("refuses a file that shrank after it was resolved, and leaves no short copy", async () => {
+      const dir = root();
+      fs.writeFileSync(path.join(dir, "x.csv"), "in");
+      const source = { ...resolved(path.join(dir, "x.csv")), size: 2 };
+      fs.truncateSync(path.join(dir, "x.csv"), 1);
+      await expect(
+         copyResolvedFile(source, path.join(dir, "copy.csv")),
+      ).rejects.toBeInstanceOf(PackageTreeChangedError);
+      expect(fs.existsSync(path.join(dir, "copy.csv"))).toBe(false);
+   });
+
    it("refuses a file replaced by another after it was resolved", async () => {
       const dir = root();
       fs.writeFileSync(path.join(dir, "x.csv"), "in");
