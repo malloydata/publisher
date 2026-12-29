@@ -444,6 +444,44 @@ it("answers from the tables that a run of its own builds, through a save and a r
    }
 }, 60_000);
 
+it.each([
+   ["watched, on a save", true, save],
+   ["in the environment's folder, on a reload", false, reload],
+])(
+   "builds the text as it was edited, for a package that is %s",
+   async (_, isWatched, again) => {
+      if (isWatched) await open({ "orders.malloy": ORDERS });
+      else {
+         folder = path.join(environment().getEnvironmentPath(), PKG);
+         write({ "orders.malloy": ORDERS });
+         await environment().addPackage(PKG);
+      }
+      const nameOf = ({ built }: { built: string[] }) =>
+         built.map((each) => each.split(" ")[0]);
+      expect(nameOf(await stand.server.build(PKG))).toEqual(["by_region"]);
+      const edited = ORDERS.replace(
+         "source: by_region is",
+         "source: renamed is",
+      );
+      write({
+         "orders.malloy": edited.replace(
+            "aggregate: n }",
+            "aggregate: twice is n * 2 }",
+         ),
+      });
+      await again();
+      expect(await stand.server.build(PKG)).toMatchObject({
+         status: "MANIFEST_FILE_READY",
+         built: [expect.stringMatching(/^renamed /)],
+         failures: [],
+      });
+      const answer = await ask(all("renamed"));
+      expect(answer).toMatchObject(STORED);
+      expect(JSON.stringify(answer)).toContain("twice");
+   },
+   60_000,
+);
+
 /** The rows of a data file before, and after each change of its columns. */
 const BEFORE = "SELECT * FROM (VALUES (5, 'a'), (7, 'b')) t(v, w)";
 const CHANGES = {
