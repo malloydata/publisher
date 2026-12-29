@@ -231,8 +231,6 @@ def step(s: State, served: str | None = None) -> tuple[str, dict[str, Any]]:
         return "end", {"status": "failed", "why": s.unusable(base)}
     if s.run["kind"] == "measure_quality":
         return "end", {"why": "measured"}
-    # LATENCY GOES HERE: a run of kind measure_latency or improve_latency has its own steps over `query`,
-    # `query_time` and `query_change`, and the same candidate and decision rows. Not built; `pin` refuses it.
 
     if open_:
         if open_["stage"] == "search":
@@ -703,11 +701,11 @@ DO: dict[str, Callable[..., str]] = {"answer": answer, "judge": judge, "search":
                                      "decide": decide, "put_back": put_back, "end": end}
 
 
-def cmd_next(host: Any, kind: str) -> str:
+def cmd_next(host: Any, kind: str | None) -> str:
     s = State(host)
     name, args = step(s)
     if name == "pin":
-        return pin(s, kind) + "\nRun `next` again."
+        return pin(s, kind or "improve_quality") + "\nRun `next` again."
     if name in ("diagnose", "propose"):
         return (ask_diagnose if name == "diagnose" else ask_propose)(s, **args)
     if name == "served":
@@ -758,6 +756,16 @@ def cmd_status(host: Any) -> str:
     return summary(s) + drift + f"\nNext: { {'diagnose': 'your findings', 'propose': 'your edit', 'served': 'your edit, or the files put back'}.get(name, name)}."
 
 
+def about_speed(host: Any, cmd: str, kind: str | None) -> bool:
+    """Whether a command is for loop_speed.py, which has its own steps over the same rows: the kind asked for says so,
+    or else the newest run does."""
+    if kind:
+        return kind.endswith("_latency")
+    runs = host.rows("run", target=host.settings["target"])
+    newest = max(runs, key=lambda r: (r["started_at"], r["run_id"]), default=None)
+    return bool(newest) and newest["kind"].endswith("_latency") and (cmd != "next" or newest["status"] != "ended")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -765,14 +773,15 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(name)
         p.add_argument("--loop", type=pathlib.Path, required=True, help="the folder that holds loop.toml")
         if name == "next":
-            p.add_argument("--kind", default="improve_quality", help="of a new run: improve_quality or measure_quality")
+            p.add_argument("--kind", help="of a new run: improve_quality (when left out), measure_quality, improve_latency or measure_latency")
         if name == "submit":
             p.add_argument("file", type=pathlib.Path)
     a = ap.parse_args(argv)
     try:
         host = importlib.import_module("loop_host_local").open_host(a.loop, schema())
         with host.one_at_a_time():
-            print(cmd_next(host, a.kind) if a.cmd == "next" else cmd_submit(host, a.file) if a.cmd == "submit" else cmd_status(host))
+            do = importlib.import_module("loop_speed") if about_speed(host, a.cmd, getattr(a, "kind", None)) else sys.modules[__name__]
+            print(do.cmd_next(host, a.kind) if a.cmd == "next" else do.cmd_submit(host, a.file) if a.cmd == "submit" else do.cmd_status(host))
         return 0
     except Stop as e:
         print(e)

@@ -675,7 +675,7 @@ class SameData(unittest.TestCase):
         rows = [{"qid": "q1", "source": "orders", "modelPath": "m.malloy", "error": None},
                 {"qid": "q2", "source": "orders", "modelPath": "m.malloy", "error": None},
                 {"qid": "q3", "source": "users", "modelPath": "u.malloy", "error": "HTTP 500"}]
-        with unittest.mock.patch.object(qr.publisher_rest, "timed_query",
+        with unittest.mock.patch.object(qr, "timed_query",
                                         return_value={"rows": [{"rows__": 42}], "error": None}) as tq:
             calls: dict = {}
             self.assertEqual(qr.source_rows(a, rows, "1.0.0", calls), {"orders": 42})
@@ -685,7 +685,7 @@ class SameData(unittest.TestCase):
         self.assertLessEqual(calls["orders"]["start"], calls["orders"]["end"])
         self.assertEqual(tq.call_count, 1)
         self.assertEqual(tq.call_args.args[4], "run: orders -> { aggregate: rows__ is count() }")
-        with unittest.mock.patch.object(qr.publisher_rest, "timed_query",
+        with unittest.mock.patch.object(qr, "timed_query",
                                         return_value={"rows": [], "error": "HTTP 403"}):
             self.assertEqual(qr.source_rows(a, rows, None), {"orders": None})
 
@@ -696,7 +696,7 @@ class SameData(unittest.TestCase):
                                as_of="2026-12-08T03:48:00Z", time_field=["orders=created_at"])
         rows = [{"qid": "q1", "source": "orders", "modelPath": "m.malloy", "error": None},
                 {"qid": "q2", "source": "users", "modelPath": "u.malloy", "error": None}]
-        with unittest.mock.patch.object(qr.publisher_rest, "timed_query",
+        with unittest.mock.patch.object(qr, "timed_query",
                                         return_value={"rows": [{"rows__": 7}], "error": None}) as tq:
             calls: dict = {}
             qr.source_rows(a, rows, None, calls)
@@ -723,7 +723,7 @@ class FloorAndNoise(unittest.TestCase):
         def fake(*a, **kw):
             sent.append((a[4], kw["givens"]))
             return {"executionTimeMs": 800, "error": None}
-        with unittest.mock.patch.object(qr.publisher_rest, "timed_query", fake):
+        with unittest.mock.patch.object(qr, "timed_query", fake):
             low = qr.floor(self.ARGS, self.ROWS, None)
         self.assertEqual(sent[0], ("run: orders -> { where: false; aggregate: n__ is count() }", {"ORG": "x"}))
         self.assertEqual(low, {"ms": 800, "by": "a query on orders that reads no rows"})
@@ -732,7 +732,7 @@ class FloorAndNoise(unittest.TestCase):
         self.assertIn("80% of the target", said[1])
         self.assertEqual(len(qr.fmt_floor(low, 5000)), 1)
         # Refused, it is the fastest repeat.
-        with unittest.mock.patch.object(qr.publisher_rest, "timed_query", lambda *a, **k: {"error": "HTTP 403"}):
+        with unittest.mock.patch.object(qr, "timed_query", lambda *a, **k: {"error": "HTTP 403"}):
             self.assertEqual(qr.floor(self.ARGS, self.ROWS, None), {"ms": 850, "by": "the fastest repeat (a)"})
 
     def test_wide_repeats_are_called_too_noisy_with_how_many_to_use(self):
@@ -751,7 +751,7 @@ class FloorAndNoise(unittest.TestCase):
         def fake(*a, **kw):
             sent.append(kw["givens"])
             return {"rows": [{"rows__": 3}], "error": None}
-        with unittest.mock.patch.object(qr.publisher_rest, "timed_query", fake):
+        with unittest.mock.patch.object(qr, "timed_query", fake):
             self.assertEqual(qr.source_rows(self.ARGS, self.ROWS, None), {"orders": 3})
             qr.source_rows(self.ARGS, [*self.ROWS, {**self.ROWS[0], "givens": {"ORG": "y"}}], None)
         self.assertEqual(sent, [{"ORG": "x"}, None])
@@ -855,11 +855,7 @@ class StubPublisher(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(StubPublisher.fail_body)
             return
-        result = {"schema": {"fields": [{"name": k} for k in self.rows[0]]},
-                  "data": {"array_value": [{"kind": "record_cell", "record_value": [
-                      {"number_value": v} if isinstance(v, (int, float)) else {"string_value": v}
-                      for v in r.values()]} for r in self.rows]}}
-        out = json.dumps({"result": json.dumps(result), "executionTimeMs": 12,
+        out = json.dumps({"result": json.dumps(self.rows), "executionTimeMs": 12,
                           "servedFrom": "storage", "queryCostBytes": None}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -873,7 +869,7 @@ class Rest(unittest.TestCase):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             StubPublisher.bodies = []
-            r = publisher_rest.timed_query(f"http://127.0.0.1:{srv.server_port}", "e", "p",
+            r = qr.timed_query(f"http://127.0.0.1:{srv.server_port}", "e", "p",
                                            "m.malloy", "run: t -> v", version="1.0.1",
                                            givens={"region": "west"})
         finally:
@@ -902,7 +898,7 @@ class Rest(unittest.TestCase):
         srv = http.server.HTTPServer(("127.0.0.1", 0), Compile)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
-            got = publisher_rest.compiled_sql(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
+            got = qr.measure_replay.compiled_sql(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
                                               "run: t -> v", version="1.0.1", givens={"region": "west"})
         finally:
             srv.shutdown()
@@ -921,7 +917,7 @@ class Rest(unittest.TestCase):
             "message": "EXTRACT_AWAITING_BUILD: the extract into lake.orders (source orders in "
                        "o.malloy) cannot answer: it has no built table here yet." + " x" * 300}).encode()
         try:
-            r = publisher_rest.timed_query(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
+            r = qr.timed_query(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
                                            "run: orders -> v")
         finally:
             StubPublisher.fail, StubPublisher.fail_body = False, b'{"message": "down"}'
@@ -942,7 +938,7 @@ class Rest(unittest.TestCase):
             "detail": {"legacyReason": "EXTRACT_EXPIRED"},
             "message": "refused"}).encode()
         try:
-            r = publisher_rest.timed_query(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
+            r = qr.timed_query(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
                                            "run: orders -> v")
         finally:
             StubPublisher.fail, StubPublisher.fail_body = False, b'{"message": "down"}'
@@ -1220,8 +1216,8 @@ class Replay(ReplayBase):
         self.assertEqual(m["tables"]["eval_attempts"]["rows"], 0)
 
     def test_an_unversioned_package_records_its_publisher_json_version(self):
-        with unittest.mock.patch.object(qr.rb, "base_version", return_value="1.2.0"), \
-                unittest.mock.patch.object(qr.rb, "served_package_dir", return_value=None):
+        with unittest.mock.patch.object(qr.publisher_client, "base_version", return_value="1.2.0"), \
+                unittest.mock.patch.object(qr.publisher_client, "served_package_dir", return_value=None):
             a = argparse.Namespace(publisher=self.url, environment="e", package="p",
                                    target_version=None)
             with unittest.mock.patch.object(qr, "package_version", return_value={"id": None}):

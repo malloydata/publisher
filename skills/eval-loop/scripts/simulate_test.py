@@ -34,6 +34,16 @@ ROWS = [row("by_category", ["category"], ["total_sales"], 35, 120),
         row("by_brand", ["brand"], ["total_sales"], 200, 8)]
 
 
+def answered_by(rows_of):
+    """timed_query over a stand-in that gives a query's rows, or raises."""
+    def one(*a, **k):
+        try:
+            return {"rows": rows_of(*a, **k), "error": None}
+        except Exception as e:  # noqa: BLE001
+            return {"rows": [], "error": str(e)}
+    return one
+
+
 class Coverage(unittest.TestCase):
     def table(self, grain, measures):
         return {"kind": "rollup", "source": "order_items", "grain": grain, "measures": measures}
@@ -616,11 +626,11 @@ class CountRows(unittest.TestCase):
         cfg = unittest.mock.MagicMock()
         cfg.get.side_effect = lambda s, k: {"environment": "e", "package": "p"}[k]
         t = {"kind": "rollup", "source": "order_items", "grain": ["category", "brand.name"]}
-        with unittest.mock.patch("publisher_rest.query", fake):
+        with unittest.mock.patch("boxes.measure_replay.timed_query", answered_by(fake)):
             failed = sim.count_rows(cfg, [{**ROWS[0], "modelPath": "m.malloy"}], [t])
         self.assertEqual((failed, t["rows"]), ([], 42))
         # A source no query reads yet, in a package that may have no index.malloy.
-        with unittest.mock.patch("publisher_rest.query", fake):
+        with unittest.mock.patch("boxes.measure_replay.timed_query", answered_by(fake)):
             sim.count_rows(cfg, [{**ROWS[0], "modelPath": "m.malloy"}],
                            [{"kind": "materialized", "source": "new_source", "grain": []}])
         self.assertEqual(sent.pop()[0], "m.malloy")
@@ -631,7 +641,7 @@ class CountRows(unittest.TestCase):
         # A second count of the same table reads the cache, not the warehouse.
         import tempfile
         cache = pathlib.Path(tempfile.mkdtemp()) / "row-counts.json"
-        with unittest.mock.patch("publisher_rest.query", fake):
+        with unittest.mock.patch("boxes.measure_replay.timed_query", answered_by(fake)):
             sim.count_rows(cfg, [{**ROWS[0], "modelPath": "m.malloy"}], [dict(t, rows=None)], cache)
             again = dict(t, rows=None)
             sim.count_rows(cfg, [{**ROWS[0], "modelPath": "m.malloy"}], [again], cache)
@@ -644,7 +654,7 @@ class CountRows(unittest.TestCase):
         cache = pathlib.Path(tempfile.mkdtemp()) / "row-counts.json"
         self.addCleanup(shutil.rmtree, cache.parent, True)
         t = {"kind": "materialized", "source": "order_items", "grain": []}
-        with unittest.mock.patch("publisher_rest.query", lambda *a, **kw: []):
+        with unittest.mock.patch("boxes.measure_replay.timed_query", answered_by(lambda *a, **kw: [])):
             failed = sim.count_rows(cfg, [{**ROWS[0], "modelPath": "m.malloy"}], [t], cache)
         self.assertEqual((t["rows"], t.get("rows_count_failed")), (None, True))
         self.assertIn("no row count", failed[0])
@@ -685,7 +695,7 @@ source: east is visits extend { where: region = 'east' }
         def fake(base, env, pkg, model, malloy, givens=None, **kw):
             sent.append((malloy, givens))
             return [answers[min(len(sent), len(answers)) - 1]]
-        with unittest.mock.patch("publisher_rest.query", fake), \
+        with unittest.mock.patch("boxes.measure_replay.timed_query", answered_by(fake)), \
              unittest.mock.patch("check_findable.current_entities",
                                  return_value=({"visits": {"dimension:region", "dimension:unique_visitors"}}, None)):
             sim.check_lookup_keys(self.cfg, rows, tables, None, obj)
@@ -757,7 +767,7 @@ class HonestForecasts(unittest.TestCase):
         def fake(base, env, pkg, model, malloy, givens=None, **kw):
             sent.append((malloy, givens))
             return [answer(malloy, givens)]
-        with unittest.mock.patch("publisher_rest.query", fake):
+        with unittest.mock.patch("boxes.measure_replay.timed_query", answered_by(fake)):
             self.assertEqual(sim.count_rows(cfg, rows, [table], None, obj), [])
         return sent
 
@@ -2231,7 +2241,7 @@ class OvernightBugs(unittest.TestCase):
         rollup = {"kind": "rollup", "source": "observations", "grain": ["SUB_ID", "count_month", "season"],
                   "measures": ["checklist_count"], "tier": "estimate"}
         copy = {"kind": "materialized", "source": "observations", "grain": [], "tier": "estimate"}
-        with unittest.mock.patch("publisher_rest.query", fake):
+        with unittest.mock.patch("boxes.measure_replay.timed_query", answered_by(fake)):
             failed = sim.count_rows(self.count_cfg(), [{**ROWS[0], "modelPath": "index.malloy"}],
                                     [rollup, copy])
         self.assertEqual(failed, [])
@@ -2256,7 +2266,7 @@ class OvernightBugs(unittest.TestCase):
              "tier": "estimate"}
         copy = {"kind": "materialized", "source": "llm_usage", "grain": [], "tier": "estimate",
                 "rows": 9_000_000}
-        with unittest.mock.patch("publisher_rest.query", fake):
+        with unittest.mock.patch("boxes.measure_replay.timed_query", answered_by(fake)):
             failed = sim.count_rows(self.count_cfg(), [{**ROWS[0], "modelPath": "m.malloy"}], [t])
         self.assertEqual(len(failed), 1)
         self.assertIn("kept with rows unknown (at most its source's 9,000,000)", failed[0])
@@ -2280,7 +2290,7 @@ class OvernightBugs(unittest.TestCase):
         cache.write_text(json.dumps({"p|rollup|observations|SUB_ID|season": {
             "rows": 44_900_000, "method": "at most its source's rows (the grain could not be counted)"}}))
         t = {"kind": "rollup", "source": "observations", "grain": ["SUB_ID", "season"]}
-        with unittest.mock.patch("publisher_rest.query", lambda *a, **k: [{"rows__": 4_000_000}]):
+        with unittest.mock.patch("boxes.measure_replay.timed_query", answered_by(lambda *a, **k: [{"rows__": 4_000_000}])):
             sim.count_rows(self.count_cfg(), [{**ROWS[0], "modelPath": "m.malloy"}], [t], cache)
         self.assertEqual((t["rows"], t["rows_method"]), (4_000_000, "counted"))
 
@@ -2306,7 +2316,7 @@ class OvernightBugs(unittest.TestCase):
         def fake(base, env, pkg, model, malloy, **kw):
             raise urllib.error.HTTPError("u", 500, "Server Error", {}, io.BytesIO(b"down"))
         t = {"kind": "rollup", "source": "order_items", "grain": ["category"], "measures": ["total_sales"]}
-        with unittest.mock.patch("publisher_rest.query", fake):
+        with unittest.mock.patch("boxes.measure_replay.timed_query", answered_by(fake)):
             failed = sim.count_rows(self.count_cfg(), [{**ROWS[0], "modelPath": "m.malloy"}], [t])
         self.assertEqual(len(failed), 1)
         self.assertIsNone(t["rows"])

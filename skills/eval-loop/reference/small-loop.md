@@ -1,7 +1,7 @@
 # The Small Loop
 
 One script, `scripts/loop.py`, and three commands. It is not the loop `SKILL.md` describes, and its rows are not
-`R`'s: use one or the other for a target.
+`R`'s: use one or the other for a target. It improves answers, or the speed of the queries people run.
 
 ```bash
 python3 loop.py next   --loop DIR          # do the next step, or say what is wanted from you
@@ -63,6 +63,41 @@ result rests on a golden the judge doubts, or on too few verdicts, and a person 
 
 One mistake can hide another. An edit that is right gains nothing while a second mistake still spoils the same answer.
 Mend the second one first. Once that edit is kept, hand the first in again as a new answer edit.
+
+## Working on speed
+
+```bash
+python3 loop.py next --loop DIR --kind improve_latency
+```
+
+This starts a run about speed. After that, plain `next` goes on with it. It times the queries that cost the most,
+three times each, and works out what a stored table would save. **Nothing is built to try a table.** What a table
+would do is a prediction until it is published.
+
+1. **Pick.** `next` lists a few tables: the queries each would answer, the time now and predicted, its size, what a
+   build reads, and how often it is built. A person picks one, or none. The choice is never yours. Show them the
+   list, and submit what they said.
+2. **Draft.** Write the picked table into the model, and nothing else: `#(materialize)` on a source or view, or
+   `#(rollup) grain=[...]` on a measure, with the grain and the measures the list names. The malloy-materialization
+   skill has the syntax. Save, and submit one line on what you wrote. `submit` checks that it compiles and that the
+   server would build it.
+3. **Publish.** A person publishes the model, and publishing builds the table. Stop there. The run waits, for days if
+   it must.
+4. **Measure.** After the publish, `next` starts a second run. It times the same queries on the published model and
+   says keep the table or go back.
+
+A table is kept when a query it answers got faster by more than the query's own times spread, no query got slower,
+and every row is the same. A query can go on without the table: `status` names each one that was predicted to use it
+and did not, with the server's reason. When no timing can settle it, such as a query that depends on today's date, a
+person may keep or reject the table.
+
+If it says go back, take the table out of the model again, and have a person publish that.
+
+`next --kind measure_latency` only times the queries.
+
+**Where the queries go.** A server that builds no tables cannot show what a table does. The `[speed]` part of
+`loop.toml` names the place every query is sent, when it is not the server your draft is on. `scripts/loop_speed.py`
+lists what `[speed]` holds, also how to name the queries or the log they come from.
 
 ## Rules
 

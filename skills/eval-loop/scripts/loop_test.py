@@ -39,7 +39,8 @@ def golden(value: Any = None, query: str | None = None, **notes: Any) -> dict[st
 
 
 class OldPython(unittest.TestCase):
-    FILES = ("loop.py", "loop_core.py", "loop_agents.py", "loop_judge.py", "loop_host_local.py", "publisher_client.py")
+    FILES = ("loop.py", "loop_core.py", "loop_agents.py", "loop_judge.py", "loop_host_local.py", "publisher_client.py",
+             "loop_speed.py")
 
     @unittest.skipIf(sys.version_info < (3, 12), "an older Python that got this far parsed them all")
     def test_it_runs_on_python_3_11(self):

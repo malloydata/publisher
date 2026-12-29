@@ -20,13 +20,14 @@ import json
 import os
 import re
 import statistics
+import time
 import urllib.parse
 from typing import Any, Callable
 
 from boxes import measure_rules, values
 
 import ledger  # noqa: E402
-import publisher_rest  # noqa: E402
+import publisher_client  # noqa: E402
 import record_text  # noqa: E402
 
 INSTRUMENT = "replay"
@@ -37,6 +38,76 @@ from boxes.measure_rules import ROWS_KEPT, QUERY_TIMEOUT_S, repeats as configure
 # (`rows_sha_digits`): a hash made at another precision is not compared with
 # this one.
 from boxes.score_rules import ROWS_SHA_DIGITS  # noqa: E402
+
+
+# ------------------------------------------------------------------ one query sent, and its SQL
+
+def token_sign_in() -> str:
+    """The variable that holds the sign-in header, for a command that is given EVAL_PUBLISHER_TOKEN: "" without one."""
+    if os.environ.get("EVAL_PUBLISHER_TOKEN"):
+        os.environ["EVAL_PUBLISHER_SIGN_IN"] = f"Bearer {os.environ['EVAL_PUBLISHER_TOKEN']}"
+        return "EVAL_PUBLISHER_SIGN_IN"
+    return ""
+
+
+def _body(malloy: str, givens: dict[str, Any] | None, version: str | None) -> dict[str, Any]:
+    return {"query": malloy, "compactJson": True, **({"givens": givens} if givens else {}), **({"versionId": version} if version else {})}
+
+
+def timed_query(base: str, environment: str, package: str, model: str, malloy: str, timeout: int = 180,
+                givens: dict[str, Any] | None = None, version: str | None = None, sign_in: str = "") -> dict[str, Any]:
+    """Run a Malloy query and keep what the server says about how it ran. Never raises.
+
+    `executionTimeMs` is the server's own figure, and `roundTripMs` what this caller waited. `path` is the server's
+    path report: which table answered, each it passed over and why, and the query's shape. It is the only proof that a
+    table answered: `servedFrom` names a tier. `rowsCapped` is the server's default row limit when it cut the result
+    off: the time is real, and the rows are not the whole answer. A refusal also carries `httpStatus` and, when the
+    server names them, `errorReason`, `errorFindingCode`, and `errorExtract` when an extract refused."""
+    out: dict[str, Any] = {"rows": [], "error": None, "roundTripMs": None, "rowsCapped": None,
+                           **dict.fromkeys(("executionTimeMs", "servedFrom", "queryCostBytes", "path", "queryCorrelationId"))}
+    t0 = time.perf_counter()
+    try:
+        got = publisher_client.Package(base, environment, package, sign_in).post(
+            f"/models/{urllib.parse.quote(model, safe='')}/query", _body(malloy, givens, version), timeout)
+    except publisher_client.CannotAsk as e:
+        # A refusal reads `HTTP 403: ...`: the address is the same on every query.
+        return {**out, "error": re.sub(r"^(HTTP \d+) from \S+: ", r"\1: ", str(e))[:400], **refusal_of(e)}
+    out["roundTripMs"] = round((time.perf_counter() - t0) * 1000, 1)
+    got = got if isinstance(got, dict) else {}
+    try:
+        rows = json.loads(got["result"]) if isinstance(got.get("result"), str) else got.get("result")
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list):
+        return {**out, "error": f"unreadable result: the answer holds no rows and no error: {json.dumps(got)[:200]}"}
+    out |= {k: got.get(k) for k in ("executionTimeMs", "servedFrom", "queryCostBytes", "path", "queryCorrelationId")}
+    limit = got.get("queryRowLimit") if got.get("queryRowLimitSource") == "server_default" else None
+    return {**out, "rows": rows, "rowsCapped": limit if limit and len(rows) >= limit else None}
+
+
+def refusal_of(e: publisher_client.CannotAsk) -> dict[str, Any]:
+    """What a refusal says beside its message. Empty when nothing answered."""
+    said = e.payload if isinstance(e.payload, dict) else {}
+    finding = said.get("finding")
+    found = {"httpStatus": e.status, "errorReason": said.get("reason"), "errorFindingCode": finding.get("code") if isinstance(finding, dict) else None,
+             "errorExtract": isinstance(said.get("extract"), dict)}
+    return {k: v for k, v in found.items() if v}
+
+
+def compiled_sql(base: str, environment: str, package: str, model: str, malloy: str, timeout: int = 60,
+                 givens: dict[str, Any] | None = None, version: str | None = None, sign_in: str = "") -> tuple[str | None, str | None]:
+    """The SQL Publisher compiles a query to, and None or why not. Never raises. The query route returns no SQL. The
+    compile route uses the same connections and the same built tables, so it gives the SQL a live answer ran."""
+    try:
+        got = publisher_client.Package(base, environment, package, sign_in).post(
+            f"/models/{urllib.parse.quote(model, safe='')}/compile" + (f"?versionId={urllib.parse.quote(version)}" if version else ""),
+            {"source": malloy, "scope": "append", "includeSql": True, **({"givens": givens} if givens else {})}, timeout)
+    except publisher_client.CannotAsk as e:
+        return None, str(e)[:300]
+    if got.get("sql"):
+        return got["sql"], None
+    errors = [str(p.get("message")) for p in got.get("problems") or [] if p.get("severity") == "error"]
+    return None, f"compile error: {'; '.join(errors)[:200]}" if errors else "the compile route returned no sql"
 
 
 def canon(v: Any) -> Any:
@@ -195,12 +266,12 @@ def utc_now() -> str:
 
 
 def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
-             timed_query: Callable[..., dict[str, Any]] = publisher_rest.timed_query,
-             compiled_sql: Callable[..., tuple[str | None, str | None]] = publisher_rest.compiled_sql
+             timed_query: Callable[..., dict[str, Any]] = timed_query,
+             compiled_sql: Callable[..., tuple[str | None, str | None]] = compiled_sql
              ) -> dict[str, Any]:
     """One query: a warm-up, then `a.repeats` timed calls, then its SQL's hash
-    (`sql_identity`). None is made after one that timed out. `timed_query` sends one call (publisher_rest.timed_query)
-    and `compiled_sql` asks for the SQL (publisher_rest.compiled_sql);
+    (`sql_identity`). None is made after one that timed out. `timed_query` sends one call (timed_query above)
+    and `compiled_sql` asks for the SQL (compiled_sql above);
     query_replay passes its own names for them, so a test that replaces those
     names still reaches every call."""
     cold = getattr(a, "cold", False) is True
@@ -505,7 +576,7 @@ def result_cache(first: dict[str, Any], timed: list[dict[str, Any]],
 
 def unauthorized(publisher: str) -> str:
     """What a 401 means here: the token, which is read only from
-    EVAL_PUBLISHER_TOKEN (publisher_rest.auth_headers), is missing or is not
+    EVAL_PUBLISHER_TOKEN (token_sign_in), is missing or is not
     one that host takes."""
     host = urllib.parse.urlsplit(publisher).netloc or publisher
     held = (" (one is set, and that host refused it)"
@@ -722,9 +793,9 @@ def measure_run(run_dir: Any, w: values.Workload, subject: values.Subject) -> va
 
 def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str, *, repeats: int | None = None,
             cold: bool = False, timeout: int = QUERY_TIMEOUT_S,
-            timed_query: Callable[..., dict[str, Any]] = publisher_rest.timed_query,
+            timed_query: Callable[..., dict[str, Any]] = timed_query,
             progress: Callable[[int, int], None] | None = None,
-            compiled_sql: Callable[..., tuple[str | None, str | None]] = publisher_rest.compiled_sql
+            compiled_sql: Callable[..., tuple[str | None, str | None]] = compiled_sql
             ) -> values.Measurement:
     """Time every item: a warm-up and `repeats` timed calls each (time_one),
     then count each source the queries read, once (query_replay.source_rows),

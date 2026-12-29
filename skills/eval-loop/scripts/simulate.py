@@ -149,10 +149,9 @@ import dry_run_bytes  # noqa: E402
 import extracts  # noqa: E402
 import lookups  # noqa: E402
 import shared_keys  # noqa: E402
-import reconcile_jobs  # noqa: E402
 import rules  # noqa: E402
 import ledger  # noqa: E402
-from boxes import decide_rules, diagnose_rules, propose_rules  # noqa: E402
+from boxes import decide_rules, diagnose_rules  # noqa: E402
 
 OBJECTIVES = ("targets", "latency", "weighted_ms", "p95_ms")
 MAX_GRAIN = 6
@@ -249,7 +248,7 @@ def sim_label(from_run: str, candidate: bool = False, label: str = "", hand: boo
     of its own too: the ending is how record.py and the app know that its
     options are not the run's to choose from."""
     out = label or f"sim-{pathlib.Path(str(from_run).rstrip('/')).name}" + ("-candidate" if candidate else "")
-    return out + propose_rules.HAND_TABLES if hand and not propose_rules.hand_written(out) else out
+    return out + decide_rules.HAND_TABLES if hand and not decide_rules.hand_written(out) else out
 
 
 CONNECTION_READ = re.compile(r"\b([A-Za-z_]\w*)\.(?:table|sql)\s*\(")
@@ -4113,10 +4112,10 @@ def full_report(sim: dict[str, Any]) -> str:
                 f"{table_name(t)}" + (f" ({t['rows']:,.0f} rows)" if t.get("rows") is not None else "")
                 for t in best["tables"])]
         elif any(x.get("tables") for x in sim["options"]):
-            helps = propose_rules.option_help(sim["options"])
+            helps = decide_rules.option_help(sim["options"])
             over = next((x["why_not"] for x in sim["options"] if is_option(x, "baseline") and x.get("why_not")), None)
             lines += ["", ("the simulation picked no fastest set of tables, but it scored some that may help ("
-                           + propose_rules.option_help_words({**helps, "unknown": []})
+                           + decide_rules.option_help_words({**helps, "unknown": []})
                            + "). It picks a table only when the table earns its place (min_table_saved_ms_per_day, "
                              "min_table_gain), has a forecast, and changes no model (allow_model_changes)."
                            if helps["faster"] else
@@ -4543,18 +4542,17 @@ class Counter:
             errs: list[str]) -> dict[str, Any] | None:
         """The first row the first of `tries` that runs answers, or None, each reason in `errs`. An answer with no
         row in it (a body rows_from_result could not read) is a failed count, never a count of None."""
-        import publisher_rest  # noqa: E402
+        from boxes import measure_replay
         for q in tries:
-            try:
-                got = publisher_rest.query(self.cfg.model_publisher(), self.cfg.get("model", "environment"),
-                                           self.cfg.get("model", "package"),
-                                           self.model_of.get(source) or self.model, q, givens=givens)
-            except Exception as e:  # noqa: BLE001 - one failed count leaves that table unknown
-                body = e.read().decode(errors="replace")[:300] if hasattr(e, "read") else ""
-                errs.append(f"{str(e)[:200]} {body}".strip())
+            got = measure_replay.timed_query(self.cfg.model_publisher(), self.cfg.get("model", "environment"),
+                                             self.cfg.get("model", "package"), self.model_of.get(source) or self.model, q,
+                                             givens=givens, version=getattr(self.cfg, "target_version", None),
+                                             sign_in=getattr(self.cfg, "sign_in", None) or measure_replay.token_sign_in())
+            if got["error"]:                # one failed count leaves that table unknown
+                errs.append(got["error"])
                 continue
-            if got and isinstance(got[0], dict) and all(v is not None for v in got[0].values()):
-                return got[0]
+            if got["rows"] and isinstance(got["rows"][0], dict) and all(v is not None for v in got["rows"][0].values()):
+                return got["rows"][0]
             errs.append("the answer held no row count")
         return None
 
@@ -4949,10 +4947,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="propose no stored result (on by default for each slow live query no rollup "
                          "or copy serves; [performance] stored_results = false does the same)")
     ap.add_argument("--label", default=None)
+    ap.add_argument("--target-version", help="with --count-rows: count on this published version; default: latest")
+    ap.add_argument("--sign-in", metavar="NAME", help="the environment variable that holds the sign-in header for the counts")
     ap.add_argument("--package", action="store_true",
                     help="also write the options app, a servable package, under the simulation")
     a = ap.parse_args(argv)
     cfg = config.load(pathlib.Path(a.set_dir))
+    cfg.target_version, cfg.sign_in = a.target_version, a.sign_in
     runs, sims = cfg.workdir() / "runs", cfg.workdir() / "simulations"
     if a.check:
         if not a.against:
@@ -4969,6 +4970,7 @@ def main(argv: list[str] | None = None) -> int:
                     (meta.get("materialization") or {}).get("builds"), a.option, a.against, meta,
                     min_delta_ms=decide_rules.min_delta_of(cfg))
         got["against"] = a.against
+        import reconcile_jobs   # only this check reads the warehouse's own job log
         if a.reconcile_jobs:
             # Optional, read-only: the bytes the calls reported beside what
             # BigQuery's job log says they processed and billed. Every query

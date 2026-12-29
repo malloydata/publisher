@@ -1337,3 +1337,46 @@ def tries_side_by_side(runs: Iterable[dict[str, Any]]) -> dict[str, Any]:
             "base_right_every": base and base["every"], "base_right_some": base and base["some"],
             "cand_right_every": cand and cand["every"], "cand_right_some": cand and cand["some"],
             "baseline_tokens_per_answer": per_answer("baseline"), "candidate_tokens_per_answer": per_answer("candidate")}
+
+
+# ---------------------------------------------------------------- which options help
+
+# How the name of a simulation of tables an agent wrote by hand ends (`simulate --tables`, simulate.sim_label). Its
+# options are not the run's to choose from. templates/history-package/latency.malloy reads the same ending (hand_written).
+HAND_TABLES = "-hand-tables"
+
+
+def hand_written(simulation: str | None) -> bool:
+    """Whether a simulation scored tables an agent wrote by hand, by its name."""
+    return str(simulation or "").endswith(HAND_TABLES)
+
+
+def option_help(options: Iterable[dict[str, Any]]) -> dict[str, list[str]]:
+    """Which of these options help, by name: `faster`, the ones within every limit whose tables are forecast to make a
+    query faster by more than the noise band; `unknown`, the ones within every limit whose tables answer a query and
+    have no forecast that says so. `options` are simulate.py's or the stored rows. Read before any sentence says that
+    no table helps: an option can help and not be the simulation's pick."""
+    out: dict[str, list[str]] = {"faster": [], "unknown": []}
+    for o in options:
+        if not has_tables(o) or str(o.get("feasible")).lower() in ("false", "no") or str(o.get("covered")) in ("0", "0.0"):
+            continue
+        n = o.get("faster_queries")
+        if n in (None, ""):
+            out["unknown"].append(str(o["option"]))
+        elif float(n) > 0:
+            out["faster"].append(str(o["option"]))
+    return out
+
+
+def has_tables(option: dict[str, Any] | None) -> bool:
+    """Whether an option builds any table: false for the model as it is, and for a search that picked none."""
+    return bool(option) and (option.get("kind") or "none") != "none"
+
+
+def option_help_words(found: dict[str, list[str]]) -> str:
+    """option_help in words, the first few options named. Empty when none helps."""
+    def named(xs: list[str]) -> str:
+        return ", ".join(xs[:3]) + (f" and {len(xs) - 3} more" if len(xs) > 3 else "")
+    return "; ".join(filter(None, (
+        found["faster"] and f"forecast to make a query faster within the limits: {named(found['faster'])}",
+        found["unknown"] and f"answers a query, how fast is not known: {named(found['unknown'])}")))

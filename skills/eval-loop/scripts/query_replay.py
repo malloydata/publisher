@@ -149,16 +149,17 @@ import domains  # noqa: E402
 import ledger  # noqa: E402
 import rules  # noqa: E402
 import slices  # noqa: E402
-import run_baseline as rb  # noqa: E402
+import publisher_client  # noqa: E402
 from flip_table import verdicts  # noqa: E402
 import publisher_rest  # noqa: E402
 from publisher_rest import (materialization_state, package_version,  # noqa: E402
-                            package_versions, timed_query, compiled_sql)
+                            package_versions)
 
 # The timing of one query and what it reads off each response live in the
 # Measure box, and the per-query answer check in the Score box
 # (boxes/measure_replay.py, boxes/score_replay.py); the keep rule's speed test
 # in the Decide box. This script uses them from there, so the two paths cannot drift.
+from boxes.measure_replay import timed_query, compiled_sql, token_sign_in  # noqa: E402
 from boxes.measure_replay import (COLD_FORMS, COLD_NONCE, EXTRACT_REASONS,  # noqa: E402,F401
                                   ROWS_KEPT, ROWS_SHA_DIGITS, SOURCE_RUN, canon,
                                   cold_query, cold_source, extract_refusal, retry_once, result_cache, rows_sha,
@@ -431,8 +432,8 @@ def stale_refusal(publisher: str, environment: str, package: str, st: dict[str, 
 def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> dict[str, Any]:
     """One query: a warm-up, then `a.repeats` timed calls (boxes/measure_replay.time_one),
     each sent through this module's `timed_query`, and its SQL asked through its `compiled_sql`."""
-    return measure_replay.time_one(q, a, version, lambda *x, **k: timed_query(*x, **k),
-                                   lambda *x, **k: compiled_sql(*x, **k))
+    return measure_replay.time_one(q, a, version, lambda *x, **k: timed_query(*x, **k, sign_in=token_sign_in()),
+                                   lambda *x, **k: compiled_sql(*x, **k, sign_in=token_sign_in()))
 
 
 def as_of_literal(ts: str) -> str:
@@ -747,9 +748,10 @@ def source_rows(a: argparse.Namespace, rows: list[dict[str, Any]],
     for src, model in sorted(model_of.items()):
         start = utc_now()
         cut = ts if ts and src in fields else None
-        got = publisher_rest.timed_query(a.publisher, a.environment, a.package, model,
+        got = timed_query(a.publisher, a.environment, a.package, model,
                                          count_query(src, fields.get(src), cut), timeout=a.timeout,
-                                         givens=givens[src][0] if len(givens[src]) == 1 else None, version=version)
+                                         givens=givens[src][0] if len(givens[src]) == 1 else None, version=version,
+                          sign_in=token_sign_in())
         if calls is not None:
             # Each count is a warehouse job too: when it ran, so a reconcile
             # can tell it from the replay's own queries.
@@ -778,9 +780,9 @@ def floor(a: argparse.Namespace, rows: list[dict[str, Any]], version: str | None
     if live:
         r = min(live, key=lambda r: r["min_ms"])
         for _ in range(2):      # the first call may compile
-            got = publisher_rest.timed_query(a.publisher, a.environment, a.package, r["modelPath"],
+            got = timed_query(a.publisher, a.environment, a.package, r["modelPath"],
                                              f"run: {r['source']} -> {{ where: false; aggregate: n__ is count() }}",
-                                             timeout=a.timeout, givens=r.get("givens"), version=version)
+                                             timeout=a.timeout, givens=r.get("givens"), version=version, sign_in=token_sign_in())
             ms = got.get("executionTimeMs") if got.get("executionTimeMs") is not None else got.get("roundTripMs")
             if not got.get("error") and isinstance(ms, (int, float)) and ms < out["ms"]:
                 out = {"ms": round(ms, 1), "by": f"a query on {r['source']} that reads no rows"}
@@ -970,7 +972,7 @@ def resolve(a: argparse.Namespace) -> config.Config:
     if a.baseline:
         a.baseline = run_path(runs, a.baseline, "--baseline")
     if a.out is None:
-        a.label = a.label or rb.next_run_label(runs / "_", cfg.set_name, "perf")
+        a.label = a.label or publisher_client.next_run_label(runs / "_", cfg.set_name, "perf")
         a.out = runs / a.label
     a.label = a.label or a.out.name
     return cfg
@@ -1006,7 +1008,7 @@ def pin_version(a: argparse.Namespace) -> dict[str, Any] | None:
         if not pv.get("id"):
             # An unversioned package: record the version its publisher.json
             # names, as an answer run does, so `versions` can tell edits apart.
-            base = rb.base_version(rb.served_package_dir(a.publisher, a.environment, a.package))
+            base = publisher_client.base_version(publisher_client.served_package_dir(a.publisher, a.environment, a.package, token_sign_in()))
             return ({"id": None, "contentHash": pv.get("contentHash"), "latest": None,
                      "served": "publisher", "baseVersion": base} if base else None)
         return {"id": pv["id"], "contentHash": pv.get("contentHash"), "latest": True,
@@ -1607,7 +1609,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         # later run can tell the same model from another when no version
         # names it (an unversioned package has no contentHash).
         **pin_rules.served_pins(a.publisher, a.environment, a.package,
-                                rb.served_model_bytes(a.publisher, a.environment, a.package, default_model)
+                                publisher_client.served_model_bytes(a.publisher, a.environment, a.package, default_model, token_sign_in())
                                 if default_model else None),
         "packageSha": sha, "bootId": served_model.get("bootId"),
         "setName": cfg.set_meta.get("name") or cfg.set_name,

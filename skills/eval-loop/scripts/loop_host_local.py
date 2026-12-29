@@ -23,6 +23,8 @@ DIR/loop.toml:
   parallel    = 4                          # answering agents at a time
   usd_per_tib = 6.25                       # or usd_per_compute_hour: what the warehouse bills. Neither for a local file
 
+A run about speed also reads a [speed] part, for where its queries go and which they are: loop_speed.py says what it holds.
+
 The rows folder holds goldens, held-out ones too. The conducting agent has no business there: keep it out of
 the folder that agent works in, and out of the tools it is allowed.
 """
@@ -64,7 +66,7 @@ def open_host(folder: pathlib.Path, schema: dict[str, dict[str, Any]]) -> Host:
 
 class Host:
     def __init__(self, folder: pathlib.Path, settings: dict[str, Any], schema: dict[str, dict[str, Any]]):
-        self.settings, self.schema = settings, schema
+        self.folder, self.settings, self.schema = folder, settings, schema
         self.repo = (folder / settings["repo"]).resolve()
         self.where = (folder / settings.get("rows", "rows")).resolve()
         self.where.mkdir(parents=True, exist_ok=True, mode=0o700)
