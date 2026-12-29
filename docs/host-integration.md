@@ -228,8 +228,10 @@ the field ignores it.
   - At an in-place write on Postgres or DuckDB, inside the write's transaction, against the epoch the
     `publisher_fences` table in the table's schema records for it. An in-place write is an incremental
     delta, or the swap of a full refresh onto the table's name.
-  - An instruction whose `generation` is older than the build its table already holds is refused
-    too, from 0.32.0 with or without a fence.
+  - A stored table's instruction whose `generation` is older than the build its table already holds is
+    refused too, from 0.32.0 with or without a fence. The build is read once, before this one starts, so
+    of two builds that run at once the older can still finish last: only a fence covers that, on Postgres
+    and DuckDB.
   - A write refused this way fails its source with `code: fence_stale`. Nothing is written, and the
     source is not `retryable`.
   - An equal epoch is the same owner, and passes.

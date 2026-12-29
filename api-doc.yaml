@@ -17973,10 +17973,10 @@ components:
             swap of a full refresh onto the table's name), inside the write's
             transaction, against the epoch recorded for the table in the
             `publisher_fences` table Publisher keeps in the table's schema.
-            An instruction whose `generation` is older than the one its
-            address's table already holds is refused too, from 0.32.0 with
-            or without a fence. A
-            write refused there fails its source with `code: fence_stale`,
+            A stored table's instruction whose `generation` is older than
+            the one its address's table already holds is refused too, from
+            0.32.0 with or without a fence; an extract's only under a fence.
+            A write refused there fails its source with `code: fence_stale`,
             nothing written, not `retryable`. An equal epoch is the same
             owner and passes. A stored table on another warehouse has no
             epoch check at its write: it relies on its fresh generation, and
@@ -18780,9 +18780,10 @@ components:
             nothing was written; `retryable`).
             `fence_stale` (from 0.29.0: a newer epoch than the run's
             `buildInstructions.fence` wrote the table or the extract's
-            address, or the instruction's generation is older than the one
-            its table holds, which before 0.32.0 was refused only on a run
-            that carried a `fence`; nothing was written; not `retryable`).
+            address, or a stored table's instruction has a generation older
+            than the one its table holds, which before 0.32.0 was refused
+            only on a run that carried a `fence`, as an extract's still is;
+            nothing was written; not `retryable`).
             `source_refused` (from 0.30.0: the build reads an input, itself or
             through a source that it does not read from a stored table, that
             the source's queries are refused for: from 0.30.1, any input that
