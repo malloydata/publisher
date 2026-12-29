@@ -424,6 +424,27 @@ class Steps(unittest.TestCase):
             loop_speed.cmd_next(self.host, "measure_latency")
         self.assertIn("PICK", self.next())
 
+    def test_a_query_whose_last_digits_change_is_compared_and_what_cannot_be_is_counted(self):
+        """run: s -> b, which the table does not answer, never gives the same last digits twice."""
+        live = {"path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "live"}, "considered": []}, "servedFrom": None}
+        for new, flaky, result, said in ((5.5, False, "kept", None), (6.5, False, "waits", "cannot be compared"),
+                                         (5.5, True, "kept", "The rows of 1 of 2 queries could not be compared: ")):
+            self.setUp()
+            self.picked()
+            self.assertIn("Next: a person publishes", loop_speed.cmd_status(self.host))
+            self.model, stub, n = "m2", loop_speed.measure_replay.timed_query, itertools.count()
+            self.assertIn("with plain `next`", loop_speed.cmd_status(self.host))
+
+            def timed(*a, version=None, **k):
+                got = stub(*a, version=version, **k)
+                value = (5.5 if version == "v-m1" else new) * (1 + next(n) * (0.1 if flaky else 5e-12))
+                return {**got, **live, "rows": [{"n": value}]} if "-> b" in a[4] else got
+            with mock.patch.object(loop_speed.measure_replay, "timed_query", timed):
+                self.next(3)
+            d = self.host.rows("decision")[0]
+            self.assertEqual(d["result"], result)
+            self.assertIn(said, d["reason"]) if said else self.assertNotIn("could not be compared", d["reason"])
+
     def test_another_pick_takes_the_place_of_a_table_that_cannot_be_drafted(self):
         self.picked()
         self.host.load("candidate", [{**c, **other} for c in self.host.rows("candidate") for other in ({"diff": None}, {"candidate_n": 2, "diff": None})])

@@ -192,6 +192,12 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
             q = max(near, key=lambda q: near[q][0])
             why += (f". The rows of {said(near)} are the same but for rounding. The largest difference is {near[q][0]:.1e} of the value, "
                     f"in {q}: {near[q][1]}")
+    blind = those(lambda r: r["same_rows"] is None and not r.get("late") and not r["broke"])
+    if blind:
+        never = [q for q in blind if None in (results[q]["base_ms"], results[q]["candidate_ms"])]
+        why += f". The rows of {len(blind)} of {len(results)} queries could not be compared: " + "; ".join(
+            f"{said(qs)} {because}" for qs, because in ((never, "did not run on both versions"),
+                                                         ([q for q in blind if q not in never], "gave no rows that can be compared")) if qs)
     return {"result": result, "gained": len(faster), "lost": len(slower), "reason": f"{why}. The picked table answered "
             f"{len(by_table)} of {len(results)} queries" + (f": {said(by_table)}" if by_table else "")}
 
@@ -494,11 +500,12 @@ def key_check(s: State) -> Any:
 def compare_rows(s: State, results: dict[str, Row], old: str, new: str) -> None:
     """Whether each query returns the same rows on the two versions, from the rows themselves. A hash cannot tell rounding
     from another answer, nor see the order, so the queries the table answered are asked again too, after those whose
-    hashes differ. A query that does not even match itself on the old version cannot be compared."""
+    hashes differ, and those whose hash changed from one call to the next. A query that does not even match itself on the
+    old version cannot be compared. One that matched itself only now, and has other rows on the new version, is a person's to judge."""
     started = time.monotonic()
     todo = [q for q, r in results.items() if not r.get("late") and not r["broke"] and None not in (r["base_ms"], r["candidate_ms"])
-            and (r["table"] or r["same_rows"] is False)]
-    for qid in sorted(todo, key=lambda q: results[q]["same_rows"] is True):
+            and (r["table"] or r["same_rows"] is not True)]
+    for qid in sorted(todo, key=lambda q: (False, None, True).index(results[q]["same_rows"])):
         r, q = results[qid], s.queries[qid]
         if time.monotonic() - started > STEP_S:         # the hashes that are equal stand, and no other says anything
             r.update(same_rows=r["same_rows"] or None, unread=r["same_rows"] is False)
@@ -512,6 +519,9 @@ def compare_rows(s: State, results: dict[str, Row], old: str, new: str) -> None:
             again = s.place.ask(q, old)
             if again["error"] or not same_rows.compare(was["rows"], again["rows"], lambda: [])["same"]:
                 r["same_rows"] = None
+                continue
+            if not found["same"] and r["same_rows"] is None:
+                r["unread"] = True
                 continue
         r.update(same_rows=found["same"], differ=found["said"] if not found["same"] else None,
                  rounding=(found["largest"], found["said"]) if found["same"] and found["largest"] else None)
@@ -870,4 +880,6 @@ def cmd_submit(host: Any, file: pathlib.Path) -> str:
 
 def cmd_status(host: Any) -> str:
     s = State(host)
+    if step(s) == "pin" and s.picked:
+        return summary(s) + "\nNext: the published table is timed, with plain `next`."
     return summary(s) + f"\nNext: { {'pick': 'a person picks a table', 'draft': 'your draft', 'publish': 'a person publishes', 'go_back': 'going back', 'pin': 'a new run, with `next --kind improve_latency`'}.get(step(s), step(s))}."
