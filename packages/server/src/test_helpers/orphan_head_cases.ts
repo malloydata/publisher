@@ -169,6 +169,20 @@ export function orphanHeadCases(
       expect(await tables()).toEqual([HEAD]);
    });
 
+   it("404s one whose mark this release cannot read, whatever a run records", async () => {
+      await makeHead(`${ownedTableComment("e1/pkg")} later=1`);
+      expect(await refusal(drop([run(`${ADDRESS}__g1`)]))).toBeInstanceOf(
+         TableNotFoundError,
+      );
+      expect(await tables()).toEqual([HEAD]);
+   });
+
+   it("drops an earlier release's, with no mark, by the record of a run that failed", async () => {
+      await makeHead();
+      expect(await drop([run(`${ADDRESS}__g1`, "FAILED")])).toBe("dropped");
+      expect(await tables()).toEqual([]);
+   });
+
    it("drops an earlier release's, with no mark, by a run record of its address", async () => {
       await makeHead();
       expect(

@@ -5520,14 +5520,21 @@ paths:
         in the destination; earlier releases answer 404 `TABLE_NOT_FOUND`.
         While one is left it is 409 `TABLE_IN_USE`, and the message names
         it. No run records a head table, so it is this package's when it
-        carries the package's ownership mark or, with no mark, when a
-        committed run of the package records a generation of the address in
-        this destination; otherwise it is 404 `TABLE_NOT_FOUND`. The check
-        and the drop are one transaction: when a build of the address
-        commits first, on any server, the drop is refused, and when the drop
-        commits first, that build fails, retryable. The next build makes the
-        head table again. When the package is gone, the admin API's
-        `delete-table` drops it.
+        carries the package's ownership mark or, with no mark, when a run of
+        the package, failed or not, records a generation of the address in
+        this destination; otherwise, and for a mark this release cannot read,
+        it is 404 `TABLE_NOT_FOUND`. A head table that a failed first build
+        left has no mark and no record, so it is 404 here. For that one, and
+        when the package is gone, the admin API's `delete-table` drops it.
+
+        The check and the drop are one transaction: when a build of the
+        address commits first, on any server, the drop is refused, and when
+        the drop commits first, that build fails with `extract-build-conflict`
+        or, when it had not read the destination yet, with the catalog's own
+        error and no such code. Both are worth a retry, and the next build
+        makes the head table again. A destination whose catalog cannot be
+        reached answers 500, to be retried; earlier releases answered 404
+        for a head table without asking it.
 
         A table that is already gone answers 204 when a run record of this
         package still records it in this destination, so a retried drop

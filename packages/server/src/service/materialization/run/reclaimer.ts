@@ -114,7 +114,11 @@ import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
 import { redactConnectionSecrets } from "./connection_redaction";
 import { redactSecrets } from "../../../redaction";
-import { packageOwner, parseOwnedTableComment } from "./table_mark_sql";
+import {
+   packageOwner,
+   parseOwnedTableComment,
+   startsAsOwnedTableMark,
+} from "./table_mark_sql";
 import {
    headTableAddress,
    quoted,
@@ -2316,8 +2320,9 @@ export class Reclaimer {
     * generation table of `address` is left in the destination:
     * `TABLE_IN_USE` while one is. No run records a head table, so it is the
     * package's when its mark names the package, or, carrying no mark (an
-    * earlier release's), when a committed run of the package records a
-    * generation of the address there; `TableNotFoundError` otherwise. Read
+    * earlier release's), when a run of the package, failed or not, records a
+    * generation of the address there; `TableNotFoundError` otherwise, as for a
+    * mark this release cannot read. Read
     * in the drop's own transaction, which first updates the head's row as a
     * build's claim does: a build of the address on any server that commits
     * meanwhile makes the drop conflict and check again, and one that commits
@@ -2331,7 +2336,7 @@ export class Reclaimer {
          request;
       const where = `'${physicalTableName}' in destination '${destinationName}'`;
       const generationOf = (table: string | undefined) =>
-         tableGeneration(table?.toLowerCase(), address.toLowerCase());
+         tableGeneration(table && leafKey(table), leafKey(address));
       return this.dropRecordedTable(request, {
          where,
          names: (name) => mayBeSameTable(name, physicalTableName),
@@ -2345,7 +2350,7 @@ export class Reclaimer {
          drop: async ({ recorded, written }) => {
             const notFound = () =>
                new TableNotFoundError(
-                  `Table ${where} is not dropped (TABLE_NOT_FOUND): no head table there carries package ${packageName}'s mark, and no run record of the package names a generation of its address there, so nothing proves it is this package's.`,
+                  `Table ${where} is not dropped (TABLE_NOT_FOUND): nothing proves it is this package's. It is when it carries package ${packageName}'s mark or, with no mark at all, when a run record of the package names a generation of its address there.`,
                );
             const owner = packageOwner(
                environment.getEnvironmentName(),
@@ -2362,20 +2367,18 @@ export class Reclaimer {
                   schema,
                   address,
                );
-               const head = tables.find(
-                  (t) =>
-                     String(t.name).toLowerCase() ===
-                     physicalTableName.toLowerCase(),
+               const head = tables.find((t) =>
+                  mayBeSameTable(String(t.name), physicalTableName),
                );
                absent = head === undefined;
                if (head === undefined) {
                   if (!recorded && !written) throw notFound();
                   return;
                }
-               const holder = parseOwnedTableComment(head.comment);
-               if (holder === undefined ? !recorded : holder !== owner) {
-                  throw notFound();
-               }
+               const ours = startsAsOwnedTableMark(head.comment)
+                  ? parseOwnedTableComment(head.comment) === owner
+                  : recorded;
+               if (!ours) throw notFound();
                const left = tables.find(
                   (t) => generationOf(String(t.name)) !== undefined,
                );
