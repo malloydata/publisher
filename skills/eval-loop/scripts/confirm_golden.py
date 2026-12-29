@@ -201,7 +201,7 @@ def ran_in(work: pathlib.Path) -> dict[int, dict[str, Any]]:
 
 
 def ask_agent(item: dict[str, Any], server: Any, files: dict[str, str], *, givens: Any = None, model: str = "opus",
-              asked: dict[str, str] = VALUE, max_usd: float = golden_rules.CONFIRM_USD,
+              asked: dict[str, str] = VALUE,
               timeout: int = 900, retries: int = 2, backoff: float = 20.0,
               transcript: pathlib.Path | None = None, set_dir: pathlib.Path | None = None,
               stop: threading.Event | None = None) -> dict[str, Any]:
@@ -209,8 +209,8 @@ def ask_agent(item: dict[str, Any], server: Any, files: dict[str, str], *, given
     all it is told of the golden, `asked` what it decides (VALUE, REFUSAL), and `files` the model's files.
     Its folder holds a golden's value, so it is deleted.
 
-    Only a call that cost nothing (it never started) is made again, so `max_usd` is the limit for the golden. The CLI
-    stops after the turn that passes it. One that says no cost is counted at `max_usd`. None starts after `stop`.
+    Only a call that cost nothing (it never started) is made again. One that says no cost is counted at
+    golden_rules.CONFIRM_USD, as an estimate. None starts after `stop`.
 
     It reads its own folder and its skills: no file tool is allowed beyond them, and a run with nobody to ask refuses
     the rest. The CLI holds the shell to the one command, and to commands that only read those folders. `set_dir`,
@@ -235,10 +235,10 @@ def ask_agent(item: dict[str, Any], server: Any, files: dict[str, str], *, given
                 skills=[], files=agent_harness.role_files("confirmer"), skills_root=agent_harness.skills_roots(),
                 model=model, mcp_url=None, tools=(f"Bash({command}:*)",), builtins=("Read", "Grep", "Glob", "Bash"),
                 blocked=(*agent_harness.NO_EDITS, *agent_harness.set_denied(set_dir)), cwd=work, turns=40,
-                timeout=timeout, retries=0, save_transcript=transcript, estimate_usd=max_usd, max_usd=max_usd)
+                timeout=timeout, retries=0, save_transcript=transcript, estimate_usd=golden_rules.CONFIRM_USD)
             cost, guessed = r.cost_usd, r.cost_estimated_usd
             if cost is None or (stop.is_set() and not cost):
-                cost = guessed = max_usd
+                cost = guessed = golden_rules.CONFIRM_USD
             if r.text or cost or n == retries or stop.wait(backoff * (n + 1)):
                 break
         return {"reply": agent_harness.last_json_object(r.text or ""), "ran": ran_in(work), "costUsd": cost,
@@ -595,21 +595,18 @@ def sides_of(set_dir: pathlib.Path, server: Any, raw: argparse.Namespace | None)
     return Sides(server, files, "", raw)
 
 
-class NoCallLeft(Exception):
-    """This golden needs a paid call, and the pass has made all it may (confirm `calls`)."""
-
-
 def confirm(set_dir: pathlib.Path, server: Any = None, qids: list[str] | None = None, parallel: int = 4, *,
-            raw: argparse.Namespace | None = None, minutes: float | None = None, calls: int | None = None,
+            raw: argparse.Namespace | None = None, minutes: float | None = None,
             again: bool = False, by: str | None = None, **call: Any) -> dict[str, dict[str, Any]]:
     """Confirm the goldens still `awaiting` it (of `qids`), and store what came of each. `raw`: the truth package
     (default: the set's own). No call starts after `minutes`, but the first `parallel` always do: those left out
-    are not in what is returned, and the next call takes them. Nor are those that would take more than `calls` paid
-    calls. A verdict kept before is used where it still answers (answers_now), and costs nothing. `again` asks all of
+    are not in what is returned, and the next call takes them. A verdict kept before is used where it still
+    answers (answers_now), and costs nothing. `again` asks all of
     `qids` anew, those an agent settled included. `by`: the workflow run that asks.
 
     A stop (Ctrl-C, or an error that ends the pass) starts no more calls, keeps what finished, and is raised again. A
-    call is on disk at its full limit before it is made, so one that a stop of any kind cuts off is counted as spent."""
+    call is on disk with an estimate of its cost before it is made, so one that a stop of any
+    kind cuts off is counted as spent."""
     cases = golden_routes.cases_by_qid(set_dir)
     for q in qids or []:
         if q not in cases:
@@ -623,35 +620,22 @@ def confirm(set_dir: pathlib.Path, server: Any = None, qids: list[str] | None = 
     sides = sides_of(set_dir, server, raw or raw_args(set_dir))
     approved = approval(set_dir, sides.model) if sides.model else None
     started, done = time.monotonic(), {}
-    usd = call.get("max_usd", golden_rules.CONFIRM_USD)
     paying: dict[str, dict[str, Any]] = {}   # each golden an agent was asked about, as it is on disk until the reply
     writing, stop = threading.Lock(), threading.Event()
-    looked = [threading.Event() for _ in chosen]   # each golden's: it took its call, or needs none
 
     def one(n: int, q: str) -> dict[str, Any] | None:
         if stop.is_set() or n >= parallel and minutes is not None and time.monotonic() - started > minutes * 60:
-            looked[n].set()
             return None
 
         def asking(out: dict[str, Any]) -> None:
-            if calls is not None:   # they go to the goldens in order, not to the first thread here
-                for earlier in looked[:n]:
-                    earlier.wait()
             if stop.is_set():
                 raise concurrent.futures.CancelledError
             with writing:
-                if calls is not None and len(paying) >= calls:
-                    raise NoCallLeft
-                paying[q] = {**out, "outcome": "unknown", "costUsd": usd, "costEstimatedUsd": usd,
+                paying[q] = {**out, "outcome": "unknown", "costUsd": golden_rules.CONFIRM_USD,
+                             "costEstimatedUsd": golden_rules.CONFIRM_USD,
                              "error": "stopped before the agent's reply was read"}
                 keep(set_dir, q, paying[q])
-            looked[n].set()
-        try:
-            return confirm_one(cases[q], set_dir, sides, conventions, asking, again=again, by=by, stop=stop, **call)
-        except NoCallLeft:
-            return None
-        finally:
-            looked[n].set()
+        return confirm_one(cases[q], set_dir, sides, conventions, asking, again=again, by=by, stop=stop, **call)
 
     def take(f: concurrent.futures.Future, q: str) -> None:
         # Stored one by one: a stop keeps the calls already paid for.

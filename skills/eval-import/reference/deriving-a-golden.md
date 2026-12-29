@@ -142,8 +142,7 @@ For a golden with a value it does this:
    Each must give the value the golden holds, in every column. One is enough. **No raw data is needed**: a
    golden whose query on the model gives its value goes on without a truth package.
 2. Where both run and they differ, it asks nobody. The golden goes to a person with both values (next section).
-3. An agent that did not write the golden checks it (`confirm_golden.py`; one paid call for each golden,
-   capped by `--max-usd-each`). It is given the question, the value, the query and the model's files, and nothing
+3. An agent that did not write the golden checks it (`confirm_golden.py`; one paid call for each golden). It is given the question, the value, the query and the model's files, and nothing
    the writer reasoned. It looks for what could make the value wrong and runs queries to find out.
 4. The script runs the agent's checks again. One that reads no data, or that is the golden's query with another
    order, column name or limit, does not count, unless a larger limit gives more rows. When they give the same rows and the agent says the value is
@@ -182,7 +181,7 @@ have no golden yet:
 
 ```bash
 D=skills/eval-loop/scripts/derive_keys.py
-python3 $D --set <set> --rewrite <work folder> --max-usd 30 --minutes 60 [--qid <qid> ...]    # paid: one call a question
+python3 $D --set <set> --rewrite <work folder> --minutes 60 [--qid <qid> ...]    # paid: one call a question
 python3 skills/eval-import/scripts/import_cases.py --set <set> --stamp    # which goldens rest on each convention
 python3 skills/eval-answer/scripts/verify_goldens.py --set <set> --promote
 ```

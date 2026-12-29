@@ -369,7 +369,8 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
         statuses=list(STATUSES), items=values.stamp(verdicts, workload),
         totals={**totals(verdicts, {"joins": JOINS_KNOWN[joins is not None],
-                                    **({"server": m.settings["server"]} if (m.settings or {}).get("server") else {})}),
+                                    **{k: m.settings[k] for k in ("server", "serverRelease")
+                                       if (m.settings or {}).get(k)}}),
                 **model_use(m)}, at=ledger.now(),
         scorer_id=by.id, items_version=workload.items_version, goldens_version=workload.goldens_version,
         routes_id=routes.id if routes else "")
@@ -396,9 +397,9 @@ def measure_cli(a: Any, w: values.Workload, s: values.Subject) -> values.Measure
     kept = pin_rules.index_record(index)
     try:
         # `server`: which engine answered, for Compare's provenance rule (compare_rules.provenance_refusal).
-        return measure_search.measure(w.items, s, w.id, send,
-                                      settings={"timeout": timeout, "server": ledger.public_url(s.mcp_url),
-                                                **({"index": kept} if kept else {})})
+        return pin_rules.on_release(s.publisher, lambda: measure_search.measure(
+            w.items, s, w.id, send, settings={"timeout": timeout, "server": ledger.public_url(s.mcp_url),
+                                              **({"index": kept} if kept else {})}))
     except measure_search.NotReady as e:
         raise SystemExit(f"Refused: {e} Fix: {e.fix}.") from None
 

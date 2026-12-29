@@ -82,10 +82,7 @@ number is their total time, and it spends no model tokens. `--serve` starts the
 servers and stops the ones it started, so a person, CI or an agent needs
 nothing else.
 
-`--max-cost-usd` caps the run. Answering stops once answerers reach it (running attempts finish, so it can
-pass by up to `--parallel` cases) and the run has no number; a run that
-finished at or over the cap keeps its number and is not diagnosed. Each cost is
-in the result file. Voided cases are answered once more before scoring
+What each step cost is in the result file. Voided cases are answered once more before scoring
 (`reference/measurement.md`).
 
 A routine writes `<workdir>/routines/<label>.json`: the kind, the number, each
@@ -98,8 +95,8 @@ and the UTC time.
 | 0 | Done. The number is recorded. |
 | 1 | A step failed. Nothing after it ran. |
 | 3 | Could not start: the set's config, or no run to take queries from. |
-| 4 | Done, and a person should look: a case was voided twice and left out of the rate, the diagnosis was skipped at the cost cap, a stored answer's rows changed, or a query errored. The number is recorded. |
-| 5 | No number: the run did not finish, stopped at the cost cap, too many cases were voided or unjudged, or no case was decided. |
+| 4 | Done, and a person should look: a case was voided twice and left out of the rate, a stored answer's rows changed, or a query errored. The number is recorded. |
+| 5 | No number: the run did not finish, too many cases were voided or unjudged, or no case was decided. |
 
 `eval.py versions` shows how each version scored and how fast its queries ran.
 

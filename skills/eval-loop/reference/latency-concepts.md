@@ -28,7 +28,8 @@ replay must then measure that gain on a query it was aimed at ("The keep
 rule" below). How often a
 query ran only orders what to fix first. Between two options equally fast,
 the one with fewer tables wins. An instruction may add a dollar limit
-(`max_usd_per_day`, `max_cost_vs_baseline`) or another objective
+(`max_usd_per_day`, `max_cost_vs_baseline`), a limit in bytes
+(`max_bytes_per_day`) or another objective
 (`objective = "weighted_ms"` or `"p95_ms"`). Write all of it into the set's
 `eval.toml` under `[performance]` before simulating.
 

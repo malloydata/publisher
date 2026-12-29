@@ -96,10 +96,10 @@ class Queries(unittest.TestCase):
         (d / "run.json").write_text(json.dumps({"phase": "query-replay"}))
         (d / "results.jsonl").write_text(json.dumps(
             {"qid": "q", "query": "run: a -> b", "givens": {"g": 1}, "modelPath": "m.malloy",
-             "source": "a", "median_ms": 3}) + "\n")
+             "source": "a", "median_ms": 3, "logged": {"runs": 4, "days": 2.0}}) + "\n")
         self.assertEqual(qr.queries_from(d, None), [
             {"qid": "q", "tags": None, "query": "run: a -> b", "givens": {"g": 1},
-             "modelPath": "m.malloy", "count": 1, "source": "a"}])
+             "modelPath": "m.malloy", "count": 1, "source": "a", "logged": {"runs": 4, "days": 2.0}}])
 
     def test_source_of(self):
         self.assertEqual(qr.source_of("  run: order_items -> {\n group_by: x }"), "order_items")
@@ -1037,6 +1037,8 @@ class Extracts(unittest.TestCase):
         self.assertEqual(len(sent), 4)
         self.assertEqual([c["role"] for c in row["call_log"]], ["other", "warmup", "timed", "timed"])
         self.assertEqual(row["call_log"][0]["error_reason"], "EXTRACT_AWAITING_BUILD")
+        # The refused call did not say what it read, so what the replay read is not known.
+        self.assertIsNone(row["replay_bytes"])
         # An expired copy is not retried: every replica computes the same instant.
         self.assertFalse(qr.retry_once({"errorReason": "EXTRACT_EXPIRED"}))
 
@@ -1918,6 +1920,15 @@ class WorkloadRows(unittest.TestCase):
         self.assertEqual(by["ai"]["weighted_ms"], 10.0)
         self.assertEqual(by[qr.rules.UNNAMED_SURFACE]["runs"], 2)
         self.assertIsNone(qr.summarize([{**rows[1], "surfaces": None}], None)["by_surface"])
+
+    def test_what_a_log_said_of_a_query_adds_up_and_a_typed_line_drops_it(self):
+        log = {"runs": 8, "days": 2.0, "bytes": 9, "bytes_runs": 8, "cached_runs": 1}
+        a = {"query": "run: a -> b", "surface": "ai", "logged": {"runs": 3, "days": 2.0, "bytes": 5, "bytes_runs": 2,
+                                                                 "cached_runs": 1, "at": [9.0], "log": log}}
+        b = {**a, "surface": "dashboard", "logged": {"runs": 5, "days": 2.0, "at": [1.0], "log": log}}
+        self.assertEqual(self.wl(a, b)[0]["logged"], {"runs": 8, "days": 2.0, "bytes": 5, "bytes_runs": 2,
+                                                      "cached_runs": 1, "at": [1.0, 9.0], "log": log})
+        self.assertNotIn("logged", self.wl(a, {"query": "run: a -> b"})[0])
 
     def test_a_surface_that_is_not_text_is_refused_with_the_fix(self):
         with self.assertRaises(SystemExit) as e:

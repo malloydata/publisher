@@ -19,7 +19,7 @@ can change in any release, and an older record is refused, not converted.
 |---|---|---|
 | "How good is this model?" Measure quality | `workflows/measure-quality.md` | `R begin --task measure-quality --target <package>` |
 | Fix wrong answers, one or many | `workflows/improve-quality.md` | `R begin --task improve-quality --target <package>` |
-| The same, with nobody watching | `workflows/improve-quality.md`, "One command" | `python3 <eval-loop>/scripts/eval.py optimize --set <set> --budget-usd <N>` |
+| The same, with nobody watching | `workflows/improve-quality.md`, "One command" | `python3 <eval-loop>/scripts/eval.py optimize --set <set>` |
 | "How fast is it?" Time its queries | `workflows/measure-latency.md` | `R begin --task measure-latency --target <package>` |
 | Make its queries faster | `workflows/improve-latency.md` | `R begin --task improve-latency --target <package>` |
 | Add the questions people asked, from the logs | `workflows/sample-logs.md` | `R begin --task sample-logs --target <package>` |

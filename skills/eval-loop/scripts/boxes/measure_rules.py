@@ -5,7 +5,7 @@ what happened (reference/boxes.md). These are the rules it owns, so every
 runner and every reader asks here instead of keeping a copy:
 
 - the answerer's limits (turns, time, how many at once, earlier questions of
-  a follow-up, the cost cap);
+  a follow-up);
 - how a query is timed (how many repeats, the typical time);
 - when one item's result is void, and which kind of void it is;
 - whether a measurement finished (`run_status`);
@@ -26,7 +26,6 @@ It never reads a golden and never says right or wrong.
 from __future__ import annotations
 
 import datetime
-import math
 import re
 
 from typing import Any, Iterable, Sequence
@@ -53,24 +52,9 @@ MAX_PRIOR = 3
 # used it. Chosen by judgement, not measured.
 RECOVERY_TURN_FACTOR = 2
 # Answers in a row that failed, were cut off at the turn cap, or found the
-# server dead, before the run stops spending. Chosen by judgement, not
+# server dead, before the run stops. Chosen by judgement, not
 # measured: one or two is bad luck, four is the environment.
 ABORT_AFTER_IN_A_ROW = 4
-
-# The cost cap for a run: its questions times the measured cost of one answer,
-# times CAP_MARGIN, and never under CAP_FLOOR_USD. DEFAULT_ANSWER_USD is the
-# cost of one answer before any run of the set measured it. All three are
-# chosen by judgement, not measured; the cap replaced a fixed $15 that an
-# 88-question run sat right at.
-DEFAULT_ANSWER_USD = 0.25
-CAP_MARGIN = 1.5
-CAP_FLOOR_USD = 2.0
-
-
-def cost_cap(questions: int, answer_usd: float) -> float:
-    """A run's cost cap in dollars, for `questions` answers at `answer_usd` each."""
-    return round(max(CAP_FLOOR_USD, questions * answer_usd * CAP_MARGIN), 2)
-
 
 # A search item with no search targets sends nothing. It is stored with this
 # in its error column and read as skipped, not failed: a measurement is
@@ -142,12 +126,6 @@ CUT_WORDS = {
                    "join, and served on its own source instead)",
     "left_out": "it was picked for this target, and the response did not hold it",
 }
-
-
-# What one question of the search probe (search_probe.py) should cost, as a share of what one answer
-# costs: its agent searches as an answerer does and runs no query. An estimate for the budget until a
-# probe is paid for and measured; the probe records what it did cost.
-SEARCH_PROBE_ANSWER_SHARE = 0.5
 
 
 def not_indexed_of(indexed: Any) -> dict[str, str]:
@@ -376,72 +354,12 @@ def skipped(item: dict) -> bool:
     return item.get("error") == NO_SEARCH_TARGETS
 
 
-def calls_cap(calls: int) -> float:
-    """The default cost cap for paid work that is not an answer run: a judge
-    check's judgements, a diagnosis's agents. Each call is priced as one answer
-    before any run measured it (DEFAULT_ANSWER_USD), with cost_cap's margin and
-    floor. A judge call or a diagnosing agent has cost less than that so far."""
-    return paid_calls(calls)[1]
-
-
-def paid_calls(calls: int, per_call_usd: float | None = None) -> tuple[float, float]:
-    """(expected dollars, cost cap) for `calls` paid calls that are not an
-    answer run (a judge check's judgements, a diagnosis's agents), each priced
-    at `per_call_usd`: what a run measured one like it cost, else
-    DEFAULT_ANSWER_USD. The cap is cost_cap's, so it has its margin and floor.
-    The command prints both before it spends."""
-    per = per_call_usd if per_call_usd and per_call_usd > 0 else DEFAULT_ANSWER_USD
-    return round(calls * per, 2), cost_cap(calls, per)
-
-
-# A diagnosis (eval-diagnose) is one agent per failed question and one
-# grouping agent. Each reads far more than an answer does, so each is priced
-# at DIAGNOSE_CALL_ANSWERS answers of the run (diagnose_cost). Measured, paid
-# run 4: an answer cost $0.107; the three diagnoses $0.19 to $0.23 and the
-# grouping agent $0.25. Priced at one answer each, the estimate said $0.43
-# for $0.90.
-DIAGNOSE_CALL_ANSWERS = 2.0
-
-
-def diagnose_cost(questions: int, per_answer_usd: float | None = None) -> tuple[float, float]:
-    """(expected dollars, cost cap) of diagnosing `questions` failed questions:
-    paid_calls for one agent each and the grouping agent, each at
-    DIAGNOSE_CALL_ANSWERS times what one answer of the run cost (else
-    DEFAULT_ANSWER_USD)."""
-    per = per_answer_usd if per_answer_usd and per_answer_usd > 0 else DEFAULT_ANSWER_USD
-    return paid_calls(questions + 1, per * DIAGNOSE_CALL_ANSWERS)
-
-
-# The judge check before the first paid candidate (R judge-check): by
-# default a sample of the base's answers that costs about JUDGE_CHECK_USD,
-# each judged JUDGE_CHECK_REPEAT times, the fewest that can disagree. Chosen
-# by judgement: paid run 3 judged 15 answers twice for $2.69, and found no
-# answer split.
-JUDGE_CHECK_USD = 1.0
+# The judge check before the first candidate (R judge-check): by default this
+# many of the base's answers, each judged JUDGE_CHECK_REPEAT times, the fewest
+# that can disagree. Chosen by judgement: paid run 3 judged 15 answers twice
+# and found no answer split.
+JUDGE_CHECK_ANSWERS = 15
 JUDGE_CHECK_REPEAT = 2
-
-
-def judge_check_sample(per_judgement_usd: float | None, repeat: int, answers: int) -> int:
-    """How many of `answers` the default judge check judges again: as many as
-    JUDGE_CHECK_USD buys at `per_judgement_usd` (DEFAULT_ANSWER_USD when no
-    run measured it), `repeat` judgements each; at least one."""
-    per = per_judgement_usd if per_judgement_usd and per_judgement_usd > 0 else DEFAULT_ANSWER_USD
-    return max(1, min(answers, int(round(JUDGE_CHECK_USD / (per * max(repeat, 1)), 9))))
-
-
-def over_cap(expected: float, cap: float, units: int, unit: str,
-             sample_flag: str = "--sample") -> tuple[str, list[str]] | None:
-    """Why paid work that is not an answer run must not start, and the flags
-    that fix it: its estimate (`expected` dollars for `units` items) passes
-    its cost cap, so it would stop part way, store nothing and still be paid
-    for. The fixes are a sample of items that fits the cap, or a cap that
-    fits the estimate. None when it fits."""
-    if units <= 0 or expected <= cap:
-        return None
-    fits = int(cap // (expected / units))
-    return (f"expects about ${expected:.2f} for {units} {unit}(s), past its cost cap ${cap:g}, so it would stop "
-            f"part way and store nothing",
-            ([f"{sample_flag} {fits}"] if fits else []) + [f"--max-cost-usd {math.ceil(expected * CAP_MARGIN):g}"])
 
 
 # Seconds one get_context call of a search check may take. Chosen by
@@ -631,7 +549,7 @@ def unfinished(blocks: Sequence[str]) -> bool:
 VOID_SHARE_LIMIT = 0.5
 
 # What a run's `status` can be. `aborted`: the runner stopped before it tried
-# every item (four in a row failed, the cost cap, a refused sign-in).
+# every item (four in a row failed, a refused sign-in).
 # `incomplete`: every item was tried and the result still cannot be used (the
 # package version moved during it; too many items void; a void answer not yet
 # given its second attempt). `complete`: otherwise.
