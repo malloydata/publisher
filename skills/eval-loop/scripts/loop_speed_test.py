@@ -44,8 +44,12 @@ class Decide(unittest.TestCase):
     def test_a_faster_query_with_the_same_rows_is_kept(self):
         self.assertEqual(self.decide(a=(SLOW, FAST), b=(times(500, 505, 510), times(500, 505, 510))), ("kept", {"a": "faster", "b": "same"}))
 
-    def test_a_difference_inside_the_spread_of_the_times_is_noisy_and_no_keep(self):
-        self.assertEqual(self.decide(a=(times(600, 1000, 1500), times(500, 700, 900, table=T))), ("dropped", {"a": "noisy"}))
+    def test_a_gain_inside_the_spread_of_the_times_waits_for_a_person_and_is_no_reason_to_go_back(self):
+        got = loop_speed.query_result(times(361, 166, 189), times(54, 58, 48, table=T), loop_speed.answers_from(PICK, []))      # seen on a busy machine
+        found = loop_speed.decide({"a": got})
+        self.assertEqual((got["move"], found["result"]), ("noisy", "waits"))
+        self.assertIn("a took 189 ms before (166 ms to 361 ms), 54 ms now (48 ms to 58 ms). That is no reason to go back", found["reason"])
+        self.assertEqual(self.decide(a=(SLOW, times(900, 910, 920, table=T)))[0], "dropped")                # it clearly gains nothing
 
     def test_slower_or_different_rows_are_never_a_keep(self):
         self.assertEqual(self.decide(a=(SLOW, FAST), b=(times(100, 101, 102), times(400, 401, 402)))[0], "dropped")
@@ -325,7 +329,7 @@ class Steps(unittest.TestCase):
                    "queryCostBytes": self.bytes, "queryCorrelationId": None, "roundTripMs": 901, "rowsCapped": None,
                    "path": {"query": {"sourceName": "s", "groupedBy": ["g"]}, "servedBy": {"kind": "rollup", "tableId": "new"} if table else {"kind": "live"},
                             "considered": [used] if table else []}}
-            said = test.answer.get(version) or test.answer.get(malloy.split(" +")[0]) or {}
+            said = test.answer.get((malloy.split(" +")[0], version)) or test.answer.get(version) or test.answer.get(malloy.split(" +")[0]) or {}
             return {**got, **(said.pop(0) if isinstance(said, list) else said)}
 
         def predict(rows, repo, target, publisher, environment, package, version, sign_in, refused, table_read_ms, send=None, file_of=None, store="warehouse", unread=()):
@@ -635,6 +639,19 @@ class Steps(unittest.TestCase):
         mine = loop_speed.answers_from(spec, [])
         self.assertEqual([mine(by(spec["stored_as"])), mine(by("lake.another")), mine(json.dumps(T))], [True, False, False])
         self.assertFalse(loop_speed.answers_from(spec, times(5, table=json.loads(by(spec["stored_as"]))))(by(spec["stored_as"])))     # it answered before too
+
+    def test_a_table_whose_gain_the_spread_hides_waits_and_next_times_both_versions_afresh(self):
+        live = {"executionTimeMs": 900, "servedFrom": None, "path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "live"}}}
+        self.picked()
+        self.model, self.answer = "m2", {("run: s -> b", "v-m2"): live, ("run: s -> a", "v-m1"): [{"executionTimeMs": ms} for ms in (100, 400, 700)] * 4,
+                                         ("run: s -> a", "v-m2"): [{"executionTimeMs": ms} for ms in (50, 60, 150)] * 4}
+        said = self.next(3)
+        self.assertEqual(self.host.rows("decision")[0]["result"], "waits")
+        self.assertIn("took 400 ms before (100 ms to 700 ms), 60 ms now (50 ms to 150 ms). That is no reason to go back", said)
+        self.assertNotIn("GO BACK", said)
+        first, self.answer = self.run_row()["run_id"], {("run: s -> b", "v-m2"): live}
+        self.assertIn("keep the table", self.next(3))          # a new run, with times of its own
+        self.assertNotEqual(self.run_row()["run_id"], first)
 
     def test_the_line_of_a_copy_is_checked_like_any_other(self):
         tables, was = loop_speed.loop_tables, "source: s is t extend {\n  view: a is { group_by: g }\n  view: b is { group_by: g }\n}\nquery: q is s -> a\nsource: c is t -> { select: * }\n"

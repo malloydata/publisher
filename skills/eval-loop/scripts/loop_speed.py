@@ -245,7 +245,9 @@ def query_result(before: Rows, after: Rows, mine: Any) -> dict[str, Any]:
         return {**out, "base_ms": None, "same_rows": None, "late": True}
     if old is None or new is None or out["broke"]:
         return out
-    noise = max(speed_rules.spread([r["ms"] for r in side if not r["error"]]) or 0 for side in (before, after))
+    was, got = ([r["ms"] for r in side if not r["error"]] for side in (before, after))
+    noise = max(speed_rules.spread(x) or 0 for x in (was, got))
+    out["times"] = f"{ms_said(old)} before ({ms_said(min(was))} to {ms_said(max(was))}), {ms_said(new)} now ({ms_said(min(got))} to {ms_said(max(got))})"
     by = "table" if any(r["served_from"] == "stored_table" for r in after) else "live"
     way, _ = speed_rules.query_move(old, new, speed_rules.LATENCY_BAND, speed_rules.MIN_DELTA_MS, noise, by)
     quiet = speed_rules.speed(old, new)     # what it would be if its times did not spread
@@ -260,6 +262,7 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
     by_table, broke, refused = those(lambda r: r["table"]), those(lambda r: r["broke"]), those(lambda r: r.get("refused"))
     faster, slower = those(lambda r: r["move"] == "faster" and r["table"]), those(lambda r: r["move"] == "slower")
     changed = those(lambda r: r["same_rows"] is False)
+    hidden = those(lambda r: r["table"] and r["move"] == "noisy" and r["candidate_ms"] < r["base_ms"])     # a gain its times spread too widely to show
     unsure = those(lambda r: r.get("unread") or r["table"] and not r.get("late") and (r["same_rows"] is None or r["move"] == "not_measured"))
     late, said = those(lambda r: r.get("late") and r["table"]), lambda qs: ", ".join(qs)
     if refused:
@@ -283,8 +286,12 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
         result, why = "waits", (f"{said(unsure)} cannot be compared: its rows differ from one run of the query to the next, or were cut off, or could not be read again, "
                                 f"or the warehouse's cache answered every call. A cache is empty again after a day"
                                 + "".join(f". {q} did differ once: {results[q]['differ']}" for q in unsure if results[q].get("differ")))
+    elif not faster and not late and hidden:
+        result, why = "waits", ("a query the table answers looks faster, and its times spread too widely to show it: "
+                                + "; ".join(f"{q} took {results[q]['times']}" for q in hidden)
+                                + ". That is no reason to go back. Run `next` to time both versions again, or a person decides")
     elif not faster and not late:
-        result, why = "dropped", "no query the table answers got faster by more than its times spread"
+        result, why = "dropped", "no query the table answers got faster"
     else:
         result, why = "kept", (f"{said(faster)} got faster, and every row that can be compared is the same" if faster else
                                "no query got slower, and every row that can be compared is the same")

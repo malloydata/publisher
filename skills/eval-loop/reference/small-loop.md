@@ -155,7 +155,8 @@ adds the same numbers in another order. The reason then says so, with the larges
 dates and the number of rows have to be equal, and so does the order when the query sets one. A query
 that timed out before and has an answer now is a reason to keep the table, but what it saves was not measured, and the
 reason says so. Only the picked table gets
-the credit, not one that was there before. A query that fails on both versions blocks nothing. The reason counts it with the
+the credit, not one that was there before. A table whose only gain is inside the spread of the query's times is not
+sent back: it waits for a person, with the times in the reason, and one more `next` times both versions afresh. A query that fails on both versions blocks nothing. The reason counts it with the
 others whose rows could not be compared. When rows differed and could not be read again to settle it, the table
 waits for a person. A query can go on without the table: `status` names each one that was predicted to use it
 and did not, with the server's reason. When no timing can settle it, such as a query whose rows change from one call to
