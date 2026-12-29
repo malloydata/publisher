@@ -105,20 +105,22 @@ class Place:
             got = measure_replay.timed_query(*a, **k, sign_in=self.sign_in)
         return got
 
-    def ask(self, q: Row, version: str | None) -> Row:
+    def ask(self, q: Row, version: str | None, timeout: float = QUERY_S) -> Row:
         return self.send(self.publisher, self.environment, self.package, q["model_path"], q["query_text"],
-                         timeout=QUERY_S, givens=json.loads(q["givens"] or "null"), version=version)
+                         timeout=timeout, givens=json.loads(q["givens"] or "null"), version=version)
 
 
-    def ordered_by(self, q: Row, version: str | None) -> list[str]:
+    def ordered_by(self, q: Row, version: str | None, timeout: float) -> list[str]:
         """The columns the server orders this query's rows by, which only the full form of a result names."""
+        if timeout <= 0:
+            raise Stop("the rows come in another order, and there was no time left to ask how they are ordered")
         try:
             got = self.served.post(f"/models/{urllib.parse.quote(q['model_path'], safe='')}/query",
                                    {"query": q["query_text"], **({"givens": json.loads(q["givens"])} if q["givens"] else {}),
-                                    **({"versionId": version} if version else {})}, QUERY_S)
+                                    **({"versionId": version} if version else {})}, min(timeout, QUERY_S))
             return same_rows.ordered_by(json.loads(got["result"]))
         except (publisher_client.CannotAsk, ValueError, KeyError, TypeError) as e:
-            raise Stop(f"{self.said} did not say how {q['query_id']} is ordered: {e}") from e
+            raise Stop(f"the rows come in another order, and {self.said} did not say how they are ordered: {e}") from e
 
 
 # ------------------------------------------------------------------ keep it or go back: plain functions over timings
@@ -181,7 +183,8 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
         result, why = "dropped", f"{said(slower)} got slower"
     elif unsure:
         result, why = "waits", (f"{said(unsure)} cannot be compared: its rows differ from one run of the query to the next, or were cut off, or could not be read again, "
-                                f"or the warehouse's cache answered every call. A cache is empty again after a day")
+                                f"or the warehouse's cache answered every call. A cache is empty again after a day"
+                                + "".join(f". {q} did differ once: {results[q]['differ']}" for q in unsure if results[q].get("differ")))
     elif not faster:
         result, why = "dropped", "no query the table answers got faster by more than its times spread"
     else:
@@ -497,34 +500,34 @@ def key_check(s: State) -> Any:
     return unique
 
 
-def compare_rows(s: State, results: dict[str, Row], old: str, new: str) -> None:
+def compare_rows(s: State, results: dict[str, Row], old: str, new: str, until: float) -> None:
     """Whether each query returns the same rows on the two versions, from the rows themselves. A hash cannot tell rounding
-    from another answer, nor see the order, so the queries the table answered are asked again too, after those whose
-    hashes differ, and those whose hash changed from one call to the next. A query that does not even match itself on the
-    old version cannot be compared. One that matched itself only now, and has other rows on the new version, is a person's to judge."""
-    started = time.monotonic()
+    from another answer, nor see the order, so every query is asked again but those the table did not answer whose hashes
+    are equal. No call goes on after `until`: a query that is not reached by then was not read, and the step still ends."""
+    def rows(q: Row, version: str) -> Rows | None:
+        left = until - time.monotonic()
+        got = s.place.ask(q, version, min(left, QUERY_S)) if left > 0 else {"error": "no time left"}
+        return None if got["error"] or got["rowsCapped"] else got["rows"]
+
     todo = [q for q, r in results.items() if not r.get("late") and not r["broke"] and None not in (r["base_ms"], r["candidate_ms"])
             and (r["table"] or r["same_rows"] is not True)]
     for qid in sorted(todo, key=lambda q: (False, None, True).index(results[q]["same_rows"])):
-        r, q = results[qid], s.queries[qid]
-        if time.monotonic() - started > STEP_S:         # the hashes that are equal stand, and no other says anything
-            r.update(same_rows=r["same_rows"] or None, unread=r["same_rows"] is False)
-            continue
-        was, got = s.place.ask(q, old), s.place.ask(q, new)
-        if any(x["error"] or x["rowsCapped"] for x in (was, got)):
-            r.update(same_rows=r["same_rows"] or None, unread=r["same_rows"] is False)
-            continue
-        found = same_rows.compare(was["rows"], got["rows"], lambda: s.place.ordered_by(q, new))
-        if not found["same"] or r["same_rows"] is None:
-            again = s.place.ask(q, old)
-            if again["error"] or not same_rows.compare(was["rows"], again["rows"], lambda: [])["same"]:
-                r["same_rows"] = None
-                continue
-            if not found["same"] and r["same_rows"] is None:
-                r["unread"] = True
-                continue
-        r.update(same_rows=found["same"], differ=found["said"] if not found["same"] else None,
-                 rounding=(found["largest"], found["said"]) if found["same"] and found["largest"] else None)
+        r, q, pair, itself, found = results[qid], s.queries[qid], None, None, {"said": None, "largest": 0}
+        was = rows(q, old)
+        got = rows(q, new) if was is not None else None
+        if got is not None:
+            try:
+                found = same_rows.compare(was, got, lambda: s.place.ordered_by(q, new, until - time.monotonic()))
+                pair = found["same"]
+            except Stop as e:       # the order differs, and nothing says whether it may
+                pair, found = False, {"said": str(e), "largest": 0}
+            if not pair or r["same_rows"] is None:
+                again = rows(q, old)
+                itself = None if again is None else same_rows.compare(was, again, lambda: [])["same"]
+        says = same_rows.verdict(r["same_rows"], pair, itself)
+        r.update(same_rows={"same": True, "different": False}.get(says), unread=says == "unread",
+                 differ=found["said"] if pair is False and says in ("different", "unread") else None,
+                 rounding=(found["largest"], found["said"]) if says == "same" and pair and found["largest"] else None)
 
 
 def propose(s: State) -> str:
@@ -601,15 +604,17 @@ def best_table(s: State, offers: Rows, rows: Rows) -> tuple[Row, str]:
 
 def confirm(s: State) -> str:
     """The picked table's queries without it and with it, beside what was predicted; then keep it or go back."""
-    c, r = s.picked, s.run
+    c, r, until = s.picked, s.run, time.monotonic() + STEP_S
     was, old, new = s.changes(c), s.times(r["run_id"], c["base_model_version"]), s.times(r["run_id"], r["base_model_version"])
     mine = answers_from(json.loads(c["table_spec"]), [x for rows in old.values() for x in rows])
     results = {q: query_result(old[q], new[q], mine) for q in was}
-    compare_rows(s, results, next(x["served_version"] for x in s.runs if x["run_id"] == c["run_id"]), r["served_version"])
+    compare_rows(s, results, next(x["served_version"] for x in s.runs if x["run_id"] == c["run_id"]), r["served_version"], until)
     verdict = decide(results)
     missed: dict[str, list[str]] = {}       # the queries by the server's reason
     for q in [q for q, x in was.items() if x["predicted_ms"] is not None and not results[q]["table"] and not results[q]["broke"]]:
-        why = [x.get("detail") or x["reason"] for x in measure_replay.skipped(s.place.ask(s.queries[q], r["served_version"])["path"])]
+        left = until - time.monotonic()
+        path = s.place.ask(s.queries[q], r["served_version"], min(left, QUERY_S))["path"] if left > 0 else None
+        why = [x.get("detail") or x["reason"] for x in measure_replay.skipped(path)]
         missed.setdefault(loop.clip(why[0], 300) if why else "", []).append(q)
     for why, qs in missed.items():
         verdict["reason"] += f". Predicted to use the table and did not: {', '.join(qs)}" + (f" ({why})" if why else "")

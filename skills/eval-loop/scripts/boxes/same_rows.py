@@ -90,6 +90,26 @@ def compare(old: list[Any], new: list[Any], order: Callable[[], list[str]]) -> d
     return {"same": why is None, "largest": largest, "said": why or said}
 
 
+def verdict(hashes: bool | None, pair: bool | None, itself: bool | None) -> str:
+    """What is known of a query's rows on the old and the new version, from three readings:
+
+      hashes   the row hashes of the timed calls: equal, different, or None when they changed from call to call
+      pair     the rows of one more call on each version: the same or not, None when they were not read
+      itself   the old version's rows against its own of another call, None when that was not read
+
+    "same", "different", or one of two that say neither. "unread": a difference was seen and not settled, so a person
+    has to look. "blind": the query does not repeat itself, or was not read, and nothing says that it differs."""
+    if pair is None:
+        return "same" if hashes else "blind" if hashes is None else "unread"
+    if pair:
+        return "blind" if hashes is None and not itself else "same"
+    if itself is None or hashes is None and itself:
+        return "unread"
+    if itself:
+        return "different"
+    return "unread" if hashes is False else "blind"
+
+
 def ordered_by(result: dict[str, Any]) -> list[str]:
     """The columns the server ordered a result by, from the full form of that result. Empty when it ordered by none."""
     for note in result.get("annotations") or []:

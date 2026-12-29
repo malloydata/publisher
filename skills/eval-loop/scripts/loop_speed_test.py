@@ -102,6 +102,21 @@ class SameRows(unittest.TestCase):
         self.assertEqual(same_rows.ordered_by({"annotations": [{"value": "#(malloy) limit = 3 drillable ordered_by = [{ s = desc }, { \"my k\" }]\n"}]}), ["s", "my k"])
 
 
+    def test_every_set_of_readings_has_one_verdict(self):
+        yes, no, none = True, False, None
+        table = {       # (hashes, pair, itself)
+            (yes, yes, yes): "same", (yes, yes, no): "same", (yes, yes, none): "same",
+            (yes, no, yes): "different", (yes, no, no): "blind", (yes, no, none): "unread",
+            (yes, none, yes): "same", (yes, none, no): "same", (yes, none, none): "same",
+            (no, yes, yes): "same", (no, yes, no): "same", (no, yes, none): "same",
+            (no, no, yes): "different", (no, no, no): "unread", (no, no, none): "unread",
+            (no, none, yes): "unread", (no, none, no): "unread", (no, none, none): "unread",
+            (none, yes, yes): "same", (none, yes, no): "blind", (none, yes, none): "blind",
+            (none, no, yes): "unread", (none, no, no): "blind", (none, no, none): "unread",
+            (none, none, yes): "blind", (none, none, no): "blind", (none, none, none): "blind"}
+        self.assertEqual({k: same_rows.verdict(*k) for k in itertools.product((yes, no, none), repeat=3)}, table)
+
+
 class Answers(unittest.TestCase):
     """What the server would build a rollup with, and which queries it then answers."""
     SQL = """SELECT
@@ -444,6 +459,48 @@ class Steps(unittest.TestCase):
             d = self.host.rows("decision")[0]
             self.assertEqual(d["result"], result)
             self.assertIn(said, d["reason"]) if said else self.assertNotIn("could not be compared", d["reason"])
+
+    def test_rows_that_differ_wait_when_the_third_call_fails(self):
+        live = {"path": {"query": {"sourceName": "s"}, "servedBy": {"kind": "live"}, "considered": []}, "servedFrom": None}
+        self.picked()
+        self.model, stub, asked = "m2", loop_speed.measure_replay.timed_query, []
+
+        def timed(*a, version=None, **k):
+            got = stub(*a, version=version, **k)
+            if "-> b" not in a[4]:
+                return got
+            asked.append(version)
+            if self.deciding and asked.count("v-m1") > 1:
+                return {**got, "error": "HTTP 400: no", "httpStatus": 400}
+            return {**got, **live, "rows": [{"n": 1 if version == "v-m1" else 2}]}
+        with mock.patch.object(loop_speed.measure_replay, "timed_query", timed):
+            self.deciding = False
+            self.next(2)
+            self.deciding = True
+            asked.clear()
+            self.assertIn("did differ once: {\"n\": 1}: n 1 and 2", self.next())
+        self.assertEqual((asked[:3], self.host.rows("decision")[0]["result"]), (["v-m1", "v-m2", "v-m1"], "waits"))
+
+    def test_a_deciding_step_with_no_time_left_ends_and_asks_nothing(self):
+        for rows, result in (({}, "kept"), ({"v-m2": {"rows": [{"n": 2}]}}, "waits")):      # equal hashes stand; others were not read
+            self.setUp()
+            self.picked()
+            self.model, self.answer = "m2", rows
+            self.next(2)
+            self.sent.clear()
+            with mock.patch.object(loop_speed, "STEP_S", 0):
+                self.next()
+            self.assertEqual((self.sent, self.host.rows("decision")[0]["result"]), ([], result))
+            self.assertNotEqual(self.run_row()["status"], "running")
+
+    def test_no_call_of_the_deciding_step_may_take_longer_than_the_step(self):
+        self.picked()
+        self.model, stub, allowed = "m2", loop_speed.measure_replay.timed_query, []
+        self.next(2)
+        with mock.patch.object(loop_speed, "STEP_S", 5), \
+                mock.patch.object(loop_speed.measure_replay, "timed_query", lambda *a, **k: allowed.append(k["timeout"]) or stub(*a, **k)):
+            self.next()
+        self.assertTrue(allowed and max(allowed) <= 5, allowed)
 
     def test_another_pick_takes_the_place_of_a_table_that_cannot_be_drafted(self):
         self.picked()

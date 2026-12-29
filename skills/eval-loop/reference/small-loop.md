@@ -115,7 +115,8 @@ and every row is the same. The last digits of a decimal number may differ, by up
 adds the same numbers in another order. The reason then says so, with the largest difference. Whole numbers, text,
 dates and the number of rows have to be equal, and so does the order when the query sets one. A query that timed out before and has an answer now got faster. Only the picked table gets
 the credit, not one that was there before. A query that fails on both versions blocks nothing. The reason counts it with the
-others whose rows could not be compared. A query can go on without the table: `status` names each one that was predicted to use it
+others whose rows could not be compared. When rows differed and could not be read again to settle it, the table
+waits for a person. A query can go on without the table: `status` names each one that was predicted to use it
 and did not, with the server's reason. When no timing can settle it, such as a query whose rows change from one call to
 the next, a person may settle it: submit `{"keep": "what they said", "picked_by": "who"}`, or the same with
 `"reject"`. A table that made a query slower or changed its rows cannot be kept. If the data was loaded after the
