@@ -19,7 +19,7 @@ before measuring, and say which and why:
 
       python3 <eval-loop>/scripts/logs_rows.py <logs>/queries.json > <logs>/queries.jsonl
       python3 <eval-loop>/scripts/workload_from_logs.py --package <target> \
-        --rows <logs>/queries.jsonl > <logs>/workload.jsonl
+        --rows <logs>/queries.jsonl --reuse-windows 600,3600,86400 > <logs>/workload.jsonl
 
   `count` is runs a day; rows with no time need `--days <the window>`. On a
   local Publisher with the logs store, `workload_from_logs.py --package
@@ -27,6 +27,20 @@ before measuring, and say which and why:
   instead; it keeps no query text, so for ad hoc queries read its debug log
   with `--publisher-log`. Logs keep no given values, so when the model's
   sources need one, add `--given NAME=VALUE` with a value a real caller has.
+  Each line's `logged` says how many runs the log counted and the bytes they
+  read (`scannedBytes` on a row, when the log has it): keep it when you
+  rewrite a line, since only counted runs can say whether a table's reads pay
+  for its builds. On a warehouse billed by the hour it is awake, add
+  `--run-times`, so runs close together count as one wake-up.
+  Its summary says two things to pass on, both counted from the log
+  (`../reference/query-performance.md`, "Time what people ran"):
+  - **Likely automated runs**: a monitor or a test suite, with the figures with
+    and without them. It is a guess: show the owner the questions it names, and
+    pass what they say as `--test-question` or `--not-test-question`. When most
+    of the time is automated, suggest a cheaper check or a longer interval
+    before any table.
+  - **Repeated answers**: the runs that would not reach the warehouse if the
+    calling application reused an answer for that long.
 - **A written workload**: `workload.jsonl` in the history package. Read its
   `workloadNote` in `set.json`. Pass it with `R measure --workload <file>`. A
   hosted run cannot read it; there, use the logs.
@@ -107,10 +121,19 @@ can build and confirm a candidate here (`../reference/optimizing-locally.md`,
 6. **The history app:** `build-history-app.md`, "Rebuild the app", says
    whether this run needs one.
 
-**Reply:** this run's page in the history app; the workload and why; queries
+**Reply:** lead with the largest saving the run found, even when it is not a
+table: automated runs, or answers to reuse. Label each number *counted* (from the
+log), *predicted* or *measured*. Then: this run's page in the history app; the
+workload and why; queries
 timed and failed; the p50, the p95 and the share of runs over 1 second (`R
 measure` prints all three, `runs over 1 s`) against the
 baseline, if any, and whether each change is outside the keep rule's band
 (`../reference/latency-concepts.md`); and for a confirm: each query's
 measured time against its prediction, each build's time against the budget,
-and whether every answer held, with any query whose data moved.
+and whether every answer held, with any query whose data moved. Then what a
+day costs as measured, in bytes or database time a day, with its unit, and
+in dollars only where there is a price (`../reference/cost-model.md`); after
+a confirm, beside the predicted range: `simulate --check` prints both, for the
+queries still live, the reads of the tables and the builds. A replay that
+reported no bytes has an unknown cost, never $0. `R end` prints what this
+run's own replays read; say it, and keep it out of the day's cost.

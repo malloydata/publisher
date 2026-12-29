@@ -50,6 +50,10 @@ export interface StoredTextData {
    aliases: readonly string[];
    givens: readonly string[];
    flags: readonly string[];
+   /** Which definition each name read stands for, when the texts alone do not say. */
+   links?: readonly unknown[];
+   /** Each source or given its text reads that names no declaration the scan found. */
+   unresolved?: readonly string[];
 }
 
 /** A package file a stored source reads, as the text address hashes it: by content in a published version, else by path. */
@@ -115,6 +119,12 @@ export interface StoredAddressPort {
     * {@link foldVersionId} stands for the files.
     */
    manifestFiles?: readonly PackageFileData[];
+   /**
+    * A table over a column whose type no database gives
+    * (inputs/untyped_reads.ts) has an address all the same: a version published
+    * before 0.31.0, until it is published again (`keepsUntyped`).
+    */
+   keepsUntyped?: true;
    /**
     * A published version whose files exceed the caps, or were published
     * before their hashes were kept: its id, folded in place of the hashes

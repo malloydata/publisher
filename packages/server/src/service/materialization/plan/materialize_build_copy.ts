@@ -25,7 +25,7 @@ import {
    inverseRenameBlocks,
    type TextEdit,
 } from "../text/declaration_text";
-import { offsetOf } from "../text/malloy_lexer";
+import { textOffset, textSpan } from "../../core/text_span";
 import {
    NOT_FOUND,
    declarationOf,
@@ -153,14 +153,14 @@ function buildCopyParts(
    const edits = [...found.edits];
    if (chain) {
       for (const omitted of plan.buildsOver?.omit ?? []) {
-         const from = offsetOf(text, omitted.range.start);
-         const to = offsetOf(text, omitted.range.end);
-         const stub =
-            from >= 0 && to >= from
-               ? emptySourceOver(text.slice(from, to), chain.parent)
-               : undefined;
+         const span = textSpan(text, omitted.range);
+         if (!span) return { reason: PARENT_NOT_REROOTED };
+         const stub = emptySourceOver(
+            text.slice(span.start, span.end),
+            chain.parent,
+         );
          if (stub === undefined) return { reason: PARENT_NOT_REROOTED };
-         edits.push({ start: from, end: to, insert: stub });
+         edits.push({ ...span, insert: stub });
       }
    }
    let copy = applyEdits(text, edits);
@@ -250,8 +250,8 @@ export function buildCopyDeclarationAt(
          ? [{ sourceID: d?.sourceID as string, declaration }]
          : [];
    });
-   const point = offsetOf(parts.copy, at);
-   if (point < 0) return undefined;
+   const point = textOffset(parts.copy, at);
+   if (point === undefined) return undefined;
    // An author offset outside every edit, where the copy has it.
    const inCopy = (offset: number) => {
       let out = offset;
@@ -264,11 +264,12 @@ export function buildCopyDeclarationAt(
       return out;
    };
    for (const { sourceID, declaration } of candidates) {
-      const from = offsetOf(text, declaration.range.start);
-      const to = offsetOf(text, declaration.range.end);
-      if (from < 0 || to < from) continue;
-      if (parts.edits.some((e) => e.start < to && from < e.end)) continue;
-      if (inCopy(from) <= point && point <= inCopy(to)) {
+      const span = textSpan(text, declaration.range);
+      if (!span) continue;
+      if (parts.edits.some((e) => e.start < span.end && span.start < e.end)) {
+         continue;
+      }
+      if (inCopy(span.start) <= point && point <= inCopy(span.end)) {
          return { sourceID, declaration };
       }
    }
@@ -351,12 +352,13 @@ function ownAndParentEdits(
    const edits: TextEdit[] = [];
    const given = givenReadTerms(plan);
    const range = parent ? plan.buildsOver?.declaration.range : undefined;
-   const parentFrom = range ? offsetOf(text, range.start) : -1;
-   const parentTo = range ? offsetOf(text, range.end) : -1;
+   const parentSpan = range && textSpan(text, range);
    // A window the parent writes is left out of its re-root instead
    // (`leftOutParentTerms`).
    const inParent = (span: { start: number; end: number }) =>
-      parentFrom >= 0 && span.start >= parentFrom && span.end <= parentTo;
+      parentSpan !== undefined &&
+      span.start >= parentSpan.start &&
+      span.end <= parentSpan.end;
    if (given.length > 0) {
       const found = termSpans(text, plan, given);
       if ("reason" in found) return found;
@@ -394,17 +396,10 @@ function ownAndParentEdits(
       edits.push(reroot);
    }
    if (liftAccess) {
-      const from = plan.declaration
-         ? offsetOf(text, plan.declaration.range.start)
-         : -1;
-      const to = plan.declaration
-         ? offsetOf(text, plan.declaration.range.end)
-         : -1;
-      const lifted =
-         from >= 0 && to >= from
-            ? accessLiftEdits(text.slice(from, to))
-            : undefined;
+      const span = plan.declaration && textSpan(text, plan.declaration.range);
+      const lifted = span && accessLiftEdits(text.slice(span.start, span.end));
       if (!lifted) return { reason: ACCESS_NOT_LIFTED };
+      const { start: from, end: to } = span;
       edits.push(
          ...lifted.map((e) => ({
             start: from + e.start,
@@ -430,9 +425,9 @@ function parentRerootEdit(
 ): TextEdit | undefined {
    const over = plan.buildsOver;
    const range = over?.declaration.range;
-   const from = range ? offsetOf(text, range.start) : -1;
-   const to = range ? offsetOf(text, range.end) : -1;
-   if (from < 0 || to < from) return undefined;
+   const place = range && textSpan(text, range);
+   if (!place) return undefined;
+   const { start: from, end: to } = place;
    // The terms the parent's build leaves out, left out of its re-root too,
    // so the extension's table holds every caller's and window's rows; one
    // a base of the parent writes is not in the declaration, nor the re-root.
@@ -475,13 +470,13 @@ function joinedRerootEdit(
    text: string,
    side: JoinedCopySide,
 ): TextEdit | undefined {
-   const from = offsetOf(text, side.declaration.range.start);
-   const to = offsetOf(text, side.declaration.range.end);
-   if (from < 0 || to < from) return undefined;
-   const rerooted = rerootOnBuildSource(text.slice(from, to), side.plan);
-   return rerooted === undefined
-      ? undefined
-      : { start: from, end: to, insert: rerooted };
+   const span = textSpan(text, side.declaration.range);
+   if (!span) return undefined;
+   const rerooted = rerootOnBuildSource(
+      text.slice(span.start, span.end),
+      side.plan,
+   );
+   return rerooted === undefined ? undefined : { ...span, insert: rerooted };
 }
 
 const JOINED_NOT_REROOTED =
@@ -565,15 +560,9 @@ export function crossFileCopyTexts(args: {
    if (reroot === undefined) return { reason: PARENT_NOT_REROOTED };
    const sideEdits: TextEdit[] = [];
    for (const side of args.parentSides ?? []) {
-      const from = offsetOf(args.parentText, side.declaration.range.start);
-      const to = offsetOf(args.parentText, side.declaration.range.end);
-      if (from < 0 || to < from) return { reason: PARENT_NOT_REROOTED };
-      const rerooted = rerootOnBuildSource(
-         args.parentText.slice(from, to),
-         side.plan,
-      );
-      if (rerooted === undefined) return { reason: PARENT_NOT_REROOTED };
-      sideEdits.push({ start: from, end: to, insert: rerooted });
+      const edit = joinedRerootEdit(args.parentText, side);
+      if (edit === undefined) return { reason: PARENT_NOT_REROOTED };
+      sideEdits.push(edit);
    }
    const sideImports = args.parentImportOf
       ? importRewrites(args.parentText, args.parentImportOf)
@@ -662,23 +651,22 @@ export function storedSourcesCopyText(
 ): string | undefined {
    const edits: TextEdit[] = [...extra];
    for (const { plan, declaration } of bases) {
-      const from = offsetOf(text, declaration.range.start);
-      const to = offsetOf(text, declaration.range.end);
-      if (from < 0 || to < from) return undefined;
+      const span = textSpan(text, declaration.range);
+      if (!span) return undefined;
       const pairBase =
          plan.pair || plan.pairBlocks ? pairRerootBase(plan) : undefined;
       if ((plan.pair || plan.pairBlocks) && pairBase === undefined) {
          return undefined;
       }
       const rerooted = rerootOnBuildSource(
-         text.slice(from, to),
+         text.slice(span.start, span.end),
          plan,
          pairBase === undefined
             ? {}
             : { base: pairBase, dropJoinManys: pairRerootJoins(plan) },
       );
       if (rerooted === undefined) return undefined;
-      edits.push({ start: from, end: to, insert: rerooted });
+      edits.push({ ...span, insert: rerooted });
    }
    const copy = applyEdits(text, edits);
    if (copy === undefined) return undefined;

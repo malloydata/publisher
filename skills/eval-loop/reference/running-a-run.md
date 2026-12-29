@@ -150,12 +150,8 @@ eval.py package --set <set> --label <label>
    holds the golden) and prints both URLs; `--no-register` builds without
    registering.
 
-Cost, for planning: on local DuckDB a Sonnet arm over a few dozen cases costs
-single-digit dollars, about a dime per case. A proxied warehouse runs about
-$0.33 per case on Sonnet and $0.57 to 0.71 on Opus, about 100 s per case:
-budget 4x when the data is not local. A defensible claim takes five arms (a
-baseline, two for the A/A, two after the edit) plus diagnose and improve.
-Record measured figures in the set's `CALIBRATION.md`.
+A defensible claim takes five arms (a baseline, two for the A/A, two after the
+edit) plus diagnose and improve.
 
 `--rebuild` re-derives the ledger from saved transcripts without calling a
 model; `--rebuild --rejudge` re-scores existing answers in place. A re-derived

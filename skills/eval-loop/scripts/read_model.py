@@ -73,7 +73,7 @@ INSTRUMENT = "model_reader"
 # The one item of a model reader's Finding stands for the model, not a question.
 MODEL_ITEM = "(model)"
 CLAIMS = ("same_expression", "example_fails", "different_numbers", "published_copy")
-# What one reading is expected to cost, for a budget check before it is paid for. Three paid readings
+# What a reading that reports no cost is counted at. Three paid readings
 # of storefront (six model files, opus) cost $0.31 to $0.48 each, as the script printed them.
 READ_USD = 0.5
 REQUEST = """You are the model reader. Follow the malloy-review skill ({skills_dir}/malloy-review/SKILL.md) to
@@ -393,7 +393,8 @@ def store_reply(set_dir: pathlib.Path, record_dir: pathlib.Path, reply: dict[str
     if publisher:
         server.publisher = publisher
     s = pin.subject(server)
-    st = Store(record_dir, s.package)
+    workflow = open_workflow(record_dir)
+    st = Store(record_dir, s.package, workflow_run_id=workflow or "")
     if not st.rows("subject", subject_id=s.id):
         st.write_subject(s)
     checked = check(reply, model_text(set_dir), compiler(set_dir, publisher), runner(set_dir, publisher),
@@ -406,7 +407,6 @@ def store_reply(set_dir: pathlib.Path, record_dir: pathlib.Path, reply: dict[str
     call = call or {}
     f = reading_file(record_dir, s.id)
     f.parent.mkdir(parents=True, exist_ok=True)
-    workflow = open_workflow(record_dir)
     # A second reading of this model in the same workflow run replaces the findings and adds its cost:
     # `cost_usd` is what the run paid for readings of this model, over `calls` agent calls.
     before = next((n for n in read_in(record_dir, workflow) if n.get("subject") == s.id), {})

@@ -279,10 +279,10 @@ describe("materialization_metrics", () => {
          "swept",
       ]);
       // 16 (table_rebuilt_since_ledger the newest), plus head_mismatch and
-      // base_snapshot_missing (an extract's), address_scheme_changed (the
+      // base_snapshot_missing and base_moved (an extract's), address_scheme_changed (the
       // flip's one reseed), and upstream_types_changed and
       // upstream_types_unrecorded (an upstream column retyped).
-      expect(INCREMENTAL_STEP_REASONS).toHaveLength(21);
+      expect(INCREMENTAL_STEP_REASONS).toHaveLength(22);
 
       // Each kind builds in one tier: a stored kind in `database`, an extract
       // in `extract`. build_total: failure_class is none for the four other
@@ -399,7 +399,7 @@ describe("materialization_metrics", () => {
 
    it("counts serving's binds by scope, outcome and reason", async () => {
       recordManifestBind("bound");
-      recordManifestBind("timeout");
+      recordManifestBind("failed");
       recordSourceBound();
       recordSourceBound();
       recordSourceDeclined("build_plan_unavailable");
@@ -409,7 +409,7 @@ describe("materialization_metrics", () => {
          await bind({ scope: "manifest", outcome: "bound", reason: "none" }),
       ).toBe(1);
       expect(
-         await bind({ scope: "manifest", outcome: "timeout", reason: "none" }),
+         await bind({ scope: "manifest", outcome: "failed", reason: "none" }),
       ).toBe(1);
       expect(
          await bind({ scope: "source", outcome: "bound", reason: "none" }),
@@ -645,13 +645,7 @@ describe("the routing and bind label vocabularies", () => {
 
    it("names exactly the bind counter's scopes, outcomes and reasons", () => {
       expect([...BIND_SCOPES]).toEqual(["manifest", "source"]);
-      expect([...BIND_OUTCOMES]).toEqual([
-         "bound",
-         "declined",
-         "failed",
-         "timeout",
-         "unchanged",
-      ]);
+      expect([...BIND_OUTCOMES]).toEqual(["bound", "declined", "failed"]);
       expect([...SERVED_COPY_OUTCOMES]).toEqual(["partial", "declined"]);
       expect(["none", ...SOURCE_DECLINE_REASONS]).toEqual([
          "none",
@@ -661,6 +655,7 @@ describe("the routing and bind label vocabularies", () => {
          "unquotable_name",
          "connection_mismatch",
          "address_moved",
+         "bind_failed",
          "compile_failed",
          "column_types",
          "no_declaration",
@@ -869,7 +864,6 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
       expect([...REBIND_TRIGGERS]).toEqual([
          "store",
          "lapse",
-         "capability",
          "catalog",
          "retry",
       ]);
@@ -1076,7 +1070,7 @@ const FRESHNESS_CHECK =
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "incremental-shared-address": SET_ASIDE,
    "deprecated-malloynb-notebook": DEPRECATION,
-   // A deprecated host input (0.28.0, refusal planned for 0.31.0): logged
+   // A deprecated host input (0.28.0, refusal planned for 1.0.0): logged
    // once per lineage and counted in publisher_deprecated_usage_total.
    "deprecated-stored-entry-without-generation": HOST_INPUT_DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,

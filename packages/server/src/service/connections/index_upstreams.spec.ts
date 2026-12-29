@@ -22,7 +22,10 @@ import {
    type LoadedTempPackage,
 } from "../../test_helpers/temp_package";
 import { recordConnectionsAsForTests } from "./connection_type";
-import { indexReaches } from "../materialization/plan/index_upstreams";
+import {
+   declaredSourceIn,
+   indexReaches,
+} from "../materialization/plan/index_upstreams";
 
 type BuildPlan = components["schemas"]["BuildPlan"];
 type IndexUpstreams = components["schemas"]["IndexUpstreams"];
@@ -81,6 +84,9 @@ function planState(): {
       connectionDigests: { ...lifecycle.connectionDigests },
    };
 }
+
+/** What the loaded package holds of each index: its dimension, and what that reaches. */
+const heldReaches = () => loaded!.pkg["mz"]["indexEntries"]!;
 
 /** The `sourceEntityId` of the planned source named `name`. */
 function idOf(plan: BuildPlan, name: string): string {
@@ -290,19 +296,10 @@ source: orders is ${ROWS} extend {
          entry(plan, "orders", "region_label").readsSourceEntityIds,
       ).toEqual([idOf(plan, "accounts")]);
       // Malloy's lookups never see a `#(materialize)` table (it is not
-      // `persistent`), so A1 records nothing and the struct walk binds
-      // nothing; the declared reach lists it.
-      const [dimension] = loaded!.pkg["indexedDimensions"];
-      expect(dimension.recorded).toEqual({ buildIds: [] });
-      const [walked] = indexReaches([dimension], {
-         modelDefOf: (p) => loaded!.pkg.getModel(p)?.getModelDef(),
-         plan: loaded!.pkg.getBuildPlan(),
-         compilerKeys: planState().compilerKeys,
-         connectionDigests: planState().connectionDigests,
-         declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
-         storesNothing: false,
-      });
-      expect(walked.reach).toMatchObject({
+      // `persistent`), so nothing recorded or walked is bound; the declared
+      // reach lists it.
+      const [{ reach }] = heldReaches();
+      expect(reach).toMatchObject({
          bound: [],
          reachable: expect.arrayContaining([
             expect.stringMatching(/^accounts@/),
@@ -368,8 +365,9 @@ source: orders_live is orders extend {
    dimension: region_label is concat('r-', region)
 }
 `);
-      const recorded = loaded!.pkg["indexedDimensions"].map((d) => d.recorded);
-      expect(recorded).toEqual([{ buildIds: [] }]);
+      expect(heldReaches().map(({ reach }) => reach)).toMatchObject([
+         { bound: [] },
+      ]);
       expect(
          entry(plan, "orders_live", "region_label").readsSourceEntityIds,
       ).toEqual([idOf(plan, "orders")]);
@@ -408,14 +406,20 @@ source: orders_live is orders extend {
       expect(
          entry(plan, "orders_live", "region_label").readsSourceEntityIds,
       ).toHaveLength(1);
-      const [reach] = indexReaches(loaded!.pkg["indexedDimensions"], {
-         modelDefOf: (p) => loaded!.pkg.getModel(p)?.getModelDef(),
-         plan,
-         compilerKeys: planState().compilerKeys,
-         connectionDigests: {},
-         declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
-         storesNothing: false,
-      });
+      const modelDefOf = (p: string) => loaded!.pkg.getModel(p)?.getModelDef();
+      const [{ dimension }] = heldReaches();
+      const [reach] = indexReaches(
+         [{ ...dimension, recorded: { buildIds: [] } }],
+         {
+            modelDefOf,
+            plan,
+            compilerKeys: planState().compilerKeys,
+            connectionDigests: {},
+            declaredSource: (id) =>
+               declaredSourceIn(loaded!.dir, id, modelDefOf),
+            storesNothing: false,
+         },
+      );
       expect(reach.reach).toEqual({
          bound: [],
          reachable: [

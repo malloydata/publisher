@@ -4,14 +4,10 @@
 import type { Entity, JoinSourceMetadata } from "./internal_types";
 import { docOf, parseDocAnnotation } from "../core/annotations/doc_note";
 import { AccessModifierEnum, EntityTypeEnum } from "./internal_types";
-import {
-   extractCodeFromEntity,
-   modelCode,
-   modelOffset,
-   type ModelCode,
-} from "./model_text";
-import { motlyTag } from "../core/annotations/motly";
+import { extractCodeFromEntity, modelCode, type ModelCode } from "./model_text";
+import { hiddenByTag } from "../core/annotations/motly";
 import { statementHead } from "../core/malloy_lexer_core";
+import { textOffset, type TextPosition } from "../core/text_span";
 import type {
    AtomicField,
    Explore,
@@ -176,14 +172,9 @@ export function inferFieldDataType(field: Field): string | null {
 // helper text reads it too (governance/given.ts).
 export { parseDocAnnotation };
 
-interface Position {
-   line?: number;
-   character?: number;
-}
-
 interface MalloyDocLocation {
    url?: string;
-   range?: { start?: Position; end?: Position };
+   range?: { start?: TextPosition; end?: TextPosition };
 }
 
 interface MalloyNote {
@@ -240,8 +231,7 @@ const ownNoteSpans = (model: ModelCode, at: number): [number, number][] => {
 /**
  * Whether each same-file note is the explore's own, read from the text the
  * model compiled from; undefined when that text can't be read. Read by where
- * a note starts: Malloy's reported end skews with astral characters earlier
- * in the file.
+ * a note starts.
  */
 const ownNoteTest = (
    exploreLoc: MalloyDocLocation,
@@ -249,11 +239,13 @@ const ownNoteTest = (
 ): ((note: MalloyNote) => boolean) | undefined => {
    const model = exploreLoc.url ? codeOf(exploreLoc.url) : undefined;
    if (!model) return undefined;
-   const at = modelOffset(model, exploreLoc.range?.start);
+   const start = exploreLoc.range?.start;
+   const at = start && textOffset(model.text, start);
    if (at === undefined) return undefined;
    const spans = ownNoteSpans(model, at);
    return (note) => {
-      const from = modelOffset(model, note.at?.range?.start);
+      const noteStart = note.at?.range?.start;
+      const from = noteStart && textOffset(model.text, noteStart);
       if (from === undefined) return false;
       // Inside its own declaration, or in the trivia that tags it.
       return from >= at || spans.some(([s, e]) => from >= s && from < e);
@@ -451,26 +443,8 @@ export function getDescriptionFromTags(tags: string[]): string | undefined {
 }
 
 export function isFieldHidden(field: Field): boolean {
-   const { name, parentExplore } = field;
-   // Through motlyTag, which drops a line that reads the server's environment:
-   // `tagParse()` would hydrate `# hidden.pattern=@env.X` into a RegExp, and
-   // which fields come back hidden would then tell a caller about the secret.
-   const tag = motlyTag(parentExplore.getTaglines() ?? []);
-   if (!tag) return false;
-   const strings =
-      tag
-         .array("hidden")
-         ?.map((tag) => tag.text())
-         .filter(isStringTag) || [];
-
-   const patternText = tag.text("hidden", "pattern");
-   const pattern = patternText ? new RegExp(patternText) : undefined;
-
-   return !!(pattern?.test(name) || strings.includes(name));
+   return hiddenByTag(field.parentExplore.getTaglines() ?? [])(field.name);
 }
-
-const isStringTag = (tag: string | undefined): tag is string =>
-   typeof tag === "string";
 
 function isFieldAggregate(field: Field) {
    return field.isAtomicField() && field.isCalculation();

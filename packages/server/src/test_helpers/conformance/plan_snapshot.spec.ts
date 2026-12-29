@@ -12,6 +12,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { COMPILE_ROOT, compileURL } from "../../service/core/compile_root";
 import { normalizer, planSnapshot } from "./plan_snapshot";
 
 const dirs: string[] = [];
@@ -50,6 +51,14 @@ describe("normalizer", () => {
       expect(normalizer(gone)(`${pathToFileURL(gone).href}/m.malloy`)).toBe(
          "<pkg>/m.malloy",
       );
+   });
+});
+
+describe.skipIf(process.platform === "win32")("the compile folder", () => {
+   it("is written as the package's, however it is spelled", () => {
+      const norm = normalizer(path.join(os.tmpdir(), "env", "pkg"));
+      expect(norm(`o@${compileURL("m.malloy").href}`)).toBe("o@<pkg>/m.malloy");
+      expect(norm(COMPILE_ROOT)).toBe("<pkg>");
    });
 });
 

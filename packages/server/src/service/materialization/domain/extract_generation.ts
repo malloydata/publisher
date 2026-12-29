@@ -148,6 +148,12 @@ export interface PlannedExtract {
       unlocated?: boolean;
    }[];
    /**
+    * Each relation its own query reaches, by input key (`inputKey`): what a
+    * build of it reads. The served models read its target instead, so they
+    * do not say. Absent when its model could not be read. Never on the wire.
+    */
+   inputs?: string[];
+   /**
     * The sources its compiled query reads with an argument other than their
     * default, by name and file, with those parameters, and the query-shaped
     * sources each read is inside (model/ir/extract_view_reads.ts). A stored
@@ -160,11 +166,32 @@ export interface PlannedExtract {
       within: { modelPath: string; source: string }[];
    }[];
    /**
-    * Its query passes an argument and does not compile, so which rows it asks
-    * for is not known. It is planned only to be refused, when it reads a
-    * stored table; one that reads none is left out of the plan.
+    * The tables its compiled query reads, with the columns of each and, for one
+    * read whole, all of its columns (`tableColumnsOf`): what decides whether a
+    * database types them all. Never on the wire.
     */
-   argumentsUnread?: boolean;
+   tableReads?: {
+      connectionName: string;
+      table: string;
+      columns: readonly string[] | "all";
+      tableColumns?: string[];
+   }[];
+   /**
+    * Its query passes an argument and does not compile, so which rows it asks
+    * for is not known: for the query itself, or only because its origin does
+    * not answer now. Its copy is withheld when it reads a stored table, and
+    * for an origin that does not answer, when its text may ask the table's
+    * source for another value than its default.
+    */
+   argumentsUnread?: "query" | "origin";
+   /** What kept its query from being read, for `argumentsUnread`. Never on the wire. */
+   unreadWhy?: string;
+   /**
+    * Its query does not compile now, and these are the extracts it copies
+    * (`<connection>.<name>`, lower case): its copy is withheld with one of
+    * theirs. Never on the wire.
+    */
+   copiesUnread?: string[];
    /**
     * The package's stored tables its query reads (a `#(materialize)` or
     * `#@ persist` source, a `#(rollup)` rollup's base, a `#@ persist` view it
@@ -201,7 +228,16 @@ export interface PlannedExtract {
       code: string;
       message: string;
       why?: string;
+      /** For the author and the operator: what the message leaves out. */
+      detail?: string;
+      /** Who can repair it, for the 409 of its readers, where that is known. */
+      fixedBy?: components["schemas"]["LoadFinding"]["fixedBy"];
       fix?: ExtractFinding["fix"];
+      /**
+       * Set while it is not decided, and planned again until it is: its
+       * `build` waits, or its readers too (`read`, 503). Never on the wire.
+       */
+      undecided?: "build" | "read";
    };
 }
 
@@ -583,6 +619,7 @@ export function extractFindingOf(
       },
       message: refusal.message,
       why: refusal.why ?? "",
+      ...(refusal.detail !== undefined ? { detail: refusal.detail } : {}),
       fix: refusal.fix ?? [],
       into: extractIntoOf(planned),
    };

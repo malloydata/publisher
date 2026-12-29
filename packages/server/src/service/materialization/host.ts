@@ -22,11 +22,11 @@ import type {
    PackageName,
    VersionRef,
 } from "../core/identity";
-import type { SourceRefusedError } from "../../errors";
+import type { InputCheckPendingError, SourceRefusedError } from "../../errors";
 import type { ApiConnection } from "../package/model";
-import type { ServingReader } from "./domain/serving_line";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type { ColumnContract } from "./domain/column_contract";
+import type { ExtractPlaces } from "../extracts/extract_places";
 import type { ExtractDescription } from "../extracts/extract_types";
 import type {
    extractTargetFormOf,
@@ -50,6 +50,12 @@ import type {
    ManifestEntry,
    RunManifestLoad,
 } from "./domain/types";
+
+/** Why a build may not read its inputs now; undefined when it may. */
+export type BuildRefusal =
+   | SourceRefusedError
+   | InputCheckPendingError
+   | undefined;
 
 /**
  * What a package version binds now, read live at each call: its database
@@ -107,6 +113,11 @@ export interface StoredEntriesOnly {
 /** The package surface a run reads: its plan, its metadata, its connections. */
 export interface MaterializationPackage extends BuildPlanPackage {
    getPackageName(): string;
+   /**
+    * Whether the package's contract reads connection `name`, or an extract of
+    * its is stored there. Absent: not known.
+    */
+   readsConnection?(name: string): Promise<boolean>;
    /** The published version this package is; undefined for an unversioned one. */
    getVersionId(): string | undefined;
    /** The build manifest the package names that this server may read (Package.getReadableManifestLocation), if any. */
@@ -123,6 +134,8 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * a standalone run builds. Absent, or empty, it declares none.
     */
    getExtractPlan?(): readonly PlannedExtract[];
+   /** Plan the extracts again, where the plan left one undecided. It waits for a bounded time, and the plan stays in force until the next. */
+   planUndecidedExtracts?(): Promise<void>;
    /**
     * How an extract's origin describes its query now: a staged build's
     * column types (run/extract_staged_build.ts). Absent, no origin with no
@@ -137,24 +150,47 @@ export interface MaterializationPackage extends BuildPlanPackage {
    extractPackageFilesChanged?(
       planned: PlannedExtract,
    ): Promise<string | undefined>;
+   /** Where the extract builds it has bound are. Absent: only their commits say. */
+   extractPlaces?(): ExtractPlaces | undefined;
    /**
     * Why a build of the source `name`, compiled as `root` in
-    * `modelDef`, may not read its inputs: this server's DuckDB reads one as
-    * another type than the version was published with, or no check has read
-    * it yet (docs/inputs.md, §5). Undefined when it may. Absent: nothing is
-    * refused.
+    * `modelDef`, may not read its inputs: this server's last check found one
+    * that no longer holds what the version needs, or no check has read it
+    * yet (docs/inputs.md, §5). Undefined when it may. Absent: nothing is
+    * refused. Asked for each source before the run claims a table, with what
+    * its build compiles, and again before the table it built replaces the one
+    * served. It is compiled with a strict manifest, so what a stored source it
+    * reads was built from does not count (`CompiledQuery.build`).
     */
    buildRefusal?(
       name: string,
       root: unknown,
       modelDef: unknown,
-   ): SourceRefusedError | undefined;
-   /** Wait, for a few seconds at most, for the check {@link buildRefusal} may be waiting for. */
-   firstInputCheck?(signal: AbortSignal | undefined): Promise<boolean>;
-   /** {@link buildRefusal}, of an extract's query. */
+   ): BuildRefusal | Promise<BuildRefusal>;
+   /**
+    * {@link buildRefusal}, of an extract's query: as `compiled` over stored
+    * tables when it is built from them, else as its model compiled it. Its
+    * author SQL is that of the model's own query in both (`readsOfBuild`).
+    * One that the plan leaves undecided is refused as that.
+    */
    extractBuildRefusal?(
       planned: PlannedExtract,
-   ): SourceRefusedError | undefined;
+      compiled?: {
+         query: unknown;
+         modelDef: unknown;
+         tables?: ReadonlySet<string>;
+      },
+   ): BuildRefusal | Promise<BuildRefusal>;
+   /**
+    * Why no other extract is built from the copy at `snapshot` of `table`, of the
+    * extract into `target`: its columns differ from those that the version was compiled
+    * over, and that is not only reported.
+    */
+   extractUpstreamRefusal?(upstream: {
+      target: string;
+      table: string;
+      snapshot: number;
+   }): Promise<Awaited<BuildRefusal>>;
    /**
     * An extract over stored tables' query routed over the stored tables
     * `entries` name, never run: the SQL of the leg that answers, its
@@ -170,6 +206,8 @@ export interface MaterializationPackage extends BuildPlanPackage {
            connectionName: string | undefined;
            columns: string[];
            reads: ReadonlySet<string>;
+           /** The query as compiled over those tables. */
+           compiled: { query: unknown; modelDef: unknown };
         }
       | {
            notAnswered: string;
@@ -201,6 +239,12 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * silently serving a check over rows the run rewrote.
     */
    forgetKeyUniqueness(sourceEntityIds: Iterable<string>): void;
+   /**
+    * Whether a model that answers from the tables at these addresses was compiled
+    * on their key checks. It answers nothing once they are forgotten, so a run binds
+    * them again first.
+    */
+   isCompiledOnKeysOf(sourceEntityIds: Iterable<string>): boolean;
    /**
     * The bound tables a bind found incompatible with their contracts, by
     * address, which a standalone run rebuilds in full rather than carry.
@@ -274,10 +318,7 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * it read of the warehouse, before the run's manifest binds (see
     * Package.replanWhereRunPlans). Nothing when they agree.
     */
-   replanWhereRunPlans?(
-      planned: ReadonlySet<string>,
-      options?: { isStale?: () => boolean },
-   ): Promise<boolean>;
+   replanWhereRunPlans?(planned: ReadonlySet<string>): Promise<boolean>;
    /**
     * Re-derive the package's plan when a run found sources dispatched at
     * addresses of it (`dispatched`) compiling to others now
@@ -287,7 +328,6 @@ export interface MaterializationPackage extends BuildPlanPackage {
     */
    replanWhereDefinitionChanged?(
       dispatched: readonly string[],
-      options?: { isStale?: () => boolean },
    ): Promise<boolean>;
    /**
     * The physical names of the database tables this copy is bound to now,
@@ -379,6 +419,14 @@ export interface MaterializationEnvironment {
       reload?: boolean,
       options?: { versionId?: VersionRef },
    ): Promise<MaterializationPackage>;
+   /**
+    * Check what a version's inputs hold now, before a run builds from it
+    * (Environment.checkInputsForRun): the copy to build. Absent: nothing is
+    * checked.
+    */
+   checkInputsForRun?(
+      pkg: MaterializationPackage,
+   ): Promise<MaterializationPackage>;
    getLoadedPackages(): MaterializationPackage[];
    /**
     * Whether the package serves a model older than its files, because its
@@ -387,12 +435,6 @@ export interface MaterializationEnvironment {
    getRefusedReloads(): ReadonlyMap<string, unknown>;
    /** The packages a build refuses up front (see Environment.getBuildRefusingReloads). */
    getBuildRefusingReloads(): ReadonlySet<string>;
-   /**
-    * Re-derive the package's plan when a container it refused sources for
-    * as `container_not_found` exists now (Environment.replanIfContainersAppeared).
-    * Never throws.
-    */
-   replanIfContainersAppeared?(pkg: MaterializationPackage): Promise<boolean>;
    withPackageLock<T>(packageName: string, fn: () => Promise<T>): Promise<T>;
    /**
     * Whether a compiled copy of the package is in memory; never loads it
@@ -459,7 +501,6 @@ export interface MaterializationEnvironment {
    rebindVersionFromStore(
       packageName: string,
       versionId: string,
-      read: (reader: ServingReader) => Promise<Record<string, ManifestEntry>>,
       options?: { onlyIfMoved?: boolean; keepServingOnTransient?: boolean },
    ): Promise<boolean>;
    /**

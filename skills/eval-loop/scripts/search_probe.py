@@ -18,8 +18,7 @@ measure of search. What a call returned to the probe's agent is not kept: the
 check's own sending is the measurement.
 
 It reads no golden: an item that carries one is refused. It is a paid step,
-one small agent call a question (`estimate_usd`), which R runs behind the
-run's budget and after the golden audit (`R measure --search --probe`). The
+one small agent call a question, which R runs after the golden audit (`R measure --search --probe`). The
 agent is `agent_harness.spawn_agent`, with the model and the skills of the
 answer runs whose tries it stands in for, so it searches as that answerer
 would.
@@ -36,7 +35,6 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
-from boxes import measure_rules  # noqa: E402
 
 import ledger  # noqa: E402
 
@@ -72,12 +70,6 @@ Do not answer the question and do not write a query: you hold no tool that runs 
 
 Finish with one JSON object, last: {{"source": "<the source you would query>", "fields": ["<each field you would
 read, as get_context named it>"], "missing": ["<anything the question needs that you did not find>"]}}"""
-
-
-def estimate_usd(questions: int, answer_usd: float) -> float:
-    """What a probe of `questions` questions should cost: a share of what an answer costs each
-    (measure_rules.SEARCH_PROBE_ANSWER_SHARE: it searches and runs no query)."""
-    return round(questions * answer_usd * measure_rules.SEARCH_PROBE_ANSWER_SHARE, 2)
 
 
 def tool_uses(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -104,8 +104,8 @@ def beyond_fastest(found: list[dict[str, Any]], sped_up: float, row_grain: float
     if not k:
         return None
     return (f"fastest speeds up {sped_up:.0%} of the slow runs, and {k['slow_share']:.0%} of them share one key: "
-            f"{k['source']} by {', '.join(k['key'])} ({len(k['slow'])} slow queries). No table on the sources as they "
-            f"are holds one row per key: a new source would, which a person approves (improve-latency.md, \"A new "
+            f"{k['source']} by {', '.join(k['key'])} ({len(k['slow'])} slow queries). A new source with one "
+            f"row per key, stored, would work each group out once: a person approves it (improve-latency.md, \"A new "
             f"source for a shared key\")")
 
 

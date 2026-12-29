@@ -136,8 +136,10 @@ ledger step, one tracking issue and one agent brief, generated when the plan mer
 - **Domains:** the domain directories the row changes, from the target tree in
   [design/server-structure.md](../design/server-structure.md#2-target-tree) (such as
   `service/materialization/` or `storage/`), or `none`. Split a row that crosses more than one.
-- **Size:** the files it is likely to change. Split a row likely over 100 files, CodeRabbit's
-  limit.
+- **Size:** the files it is likely to change, then the changed lines (`40 files, 3,000 lines`; `plan-check.mjs`
+  reads the first number as the files). Split a row likely over 100 files, CodeRabbit's limit, or about
+  5,000 changed lines: rows that build the new code beside the old, a small row that switches it on,
+  and one or more rows that delete the old code. The switch never ships.
 - **Depends on:** real code dependencies only, naming other rows by their Order (`PR 3`, `M0`), or
   `none`. An ordering preference is a note below the table, not a dependency.
 - **Design, Reservations:** the part 2 rows or decisions the row relies on, and its part 5 claims,
@@ -147,6 +149,11 @@ ledger step, one tracking issue and one agent brief, generated when the plan mer
 
 A cell left empty, `TBD`, `unknown`, `unset`, `pending`, `to confirm` or ending in `?` is not
 filled; `none` is. A row whose PR cell starts `deferred`, `dropped` or `moved` is skipped.
+
+A minor has at most one large change, its theme; a second one goes to the next minor.
+
+The first row updates Malloy to its newest version. If that also moves DuckDB, it is the minor's one big theme
+([the rule](../release-process.md#1-plan-the-release)).
 
 | Order | PR  | Feature | Domains | Size | Depends on (real code dependency) | Design | Reservations | Consumers | Rollout | Monitoring |
 | ----- | --- | ------- | ------- | ---- | --------------------------------- | ------ | ------------ | --------- | ------- | ---------- |
@@ -199,6 +206,19 @@ Upgrade test expects:
 
 -
 
+Heavy jobs, from 0.31.0 ([Heavy test jobs](../release-process.md#heavy-test-jobs)). Priority is 1 for
+the release's final checks, 2 for fixes in review, 3 for work for later releases.
+
+| Job | When | Owner | Time limit | Priority |
+| --- | ---- | ----- | ---------- | -------- |
+|     |      |       |            |          |
+
+Major engine upgrades (DuckDB, Malloy, Bun), from 0.31.0, or "none": each with its PR row, and the
+job above that compares generated queries on the old and the new version before it merges
+([section 2](../release-process.md#2-build-the-release-branch)).
+
+-
+
 ## 9. Risks and rollback
 
 What can go wrong, how we would know, and what rolling back means. State the rollback floor: the
@@ -238,20 +258,22 @@ release's own.
 
 ## 12. Budget and release trigger
 
-What must be true to cut the release, the caps, and external dependencies. No dates and no effort
-or calendar estimates: the release is cut when its trigger holds. A cap left as `default` takes the
+The target date, what must be true to release on it, the caps, and external dependencies. No effort
+estimates. When something is late, it moves, not the date
+([the rule](../release-process.md#1-plan-the-release)). A cap left as `default` takes the
 default given.
 
-| Cap or trigger            | Value                                                                                                                                                                                                                                                                                                            |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Release trigger           | The conditions that cut the release, such as "every row marked `holds release` has landed; the previous minor is released and the consumer runs it"                                                                                                                                                              |
-| Scope cap                 | default: a row not landed when every other trigger condition holds moves to the next minor's plan, logged under Decisions, unless the trigger names it; no new row after kickoff without a reviewed plan edit; scope freezes when the [last batch](../release-process.md#batches-of-prs-that-share-files) starts |
-| Linux CI minutes          | default: no cap beyond the [Costs](../release-process.md#costs) rules                                                                                                                                                                                                                                            |
-| Windows and macOS minutes | default: the heavy tier only                                                                                                                                                                                                                                                                                     |
-| Tokens                    | default: no cap; the ledger records each run                                                                                                                                                                                                                                                                     |
-| Concurrent agents         | default: one per ready row                                                                                                                                                                                                                                                                                       |
-| Review rounds per PR      | default: one full review and at most two delta reviews; a third goes to the maintainer                                                                                                                                                                                                                           |
-| External dependencies     |                                                                                                                                                                                                                                                                                                                  |
+| Cap or trigger            | Value                                                                                                                                                                                                                                                                                                                 |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Target date               | Set at the start. The scope closes three days before it                                                                                                                                                                                                                                                               |
+| Release trigger           | The conditions the release must meet on that date, such as "the gates pass on the branch's tip; the previous minor is released and the consumer runs it"                                                                                                                                                              |
+| Scope cap                 | default: a row not landed when the scope closes moves to the next minor's plan, with two exceptions ([the rule](../release-process.md#1-plan-the-release)); no new row after kickoff without a reviewed plan edit; after the scope closes, only blockers (fix PRs, with no row), or what the maintainer agrees to add |
+| Linux CI minutes          | default: no cap beyond the [Costs](../release-process.md#costs) rules                                                                                                                                                                                                                                                 |
+| Windows and macOS minutes | default: the heavy tier only                                                                                                                                                                                                                                                                                          |
+| Tokens                    | default: no cap; the ledger records each run                                                                                                                                                                                                                                                                          |
+| Concurrent agents         | default: one per ready row                                                                                                                                                                                                                                                                                            |
+| Review rounds per PR      | default: one full review and at most two delta reviews; a third goes to the maintainer                                                                                                                                                                                                                                |
+| External dependencies     |                                                                                                                                                                                                                                                                                                                       |
 
 ## 13. Done
 
@@ -288,8 +310,19 @@ The steps that are not PR rows (kickoff, checkpoints, the landing, the release, 
 stage), each with its dependencies, inputs and done check. Each PR row of part 4 is a step already,
 `pr-<order>`, generated with it. The consumer's rollout steps are rows here too. A step id is one
 token (`kickoff`, `checkpoint-storage`); Depends on names step ids or PR rows (`PR M0`), comma
-separated, or `none`. With part 4 this table seeds the ledger (`plan-check.mjs --generate`); status,
-leases, outputs and evidence are kept there, not here.
+separated, or `none`. From 0.31.0 one step is the first full load test (`load-test-halfway`). Its
+Depends on names the rows expected to be the first half; run it once any half of the rows have merged.
+
+From 0.32.0 two more steps are here:
+
+- `early-speed-check`, if the minor has a large change: the main-thread check and a short load test on
+  it. Its Depends on names the last row that builds the new code, not the one that switches it on. It
+  is done at the latest before the review of the PR that switches the change on.
+- `sync-release-branch`: the one sync of `main`, after the last large PR and before the final test
+  runs. Its Depends on names the last large PR's row.
+
+With part 4 this table seeds the ledger
+(`plan-check.mjs --generate`); status, leases, outputs and evidence are kept there, not here.
 
 | Step | Depends on | Inputs | Done check |
 | ---- | ---------- | ------ | ---------- |
@@ -302,24 +335,24 @@ The reviewer marks each of the sixteen parts pass or fail. Kickoff is gated per 
 Design, Reservations), and lands only once it is ready to land (Consumers, Rollout, Monitoring).
 The release review needs every part passing, the three design reviews included.
 
-| Part               | Passes when                                                                                                                                       | Pass/fail |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| Scope              | Every item has an outcome and an issue; the deferred list exists                                                                                  |           |
-| Design             | No behavior change lacks a linked, approved design; the design-doc diff is present or "none" holds                                                |           |
-| Breaking changes   | Every breaking item has its upgrade row and register entry                                                                                        |           |
-| PR breakdown       | No PR holds two features, crosses two domains or is likely over 100 files; every dependency is a real code dependency; the critical path is named |           |
-| Reservations       | No number or name is claimed twice, here or in open PRs                                                                                           |           |
-| Consumers          | Every consumer change names its consumer PR, confirmer and date; every removal has a usage scan                                                   |           |
-| Deploy order       | Each change works with its neighbor one deploy older, in both directions                                                                          |           |
-| Test plan          | Every PR has its tiers; every platform-sensitive or storage change has a checkpoint                                                               |           |
-| Risks and rollback | The floor is stated: the oldest version that can serve what this release wrote, proven by a test                                                  |           |
-| Decisions          | None marked "settle before kickoff" is open; each names the rows it blocks                                                                        |           |
-| Autonomy           | The ask list and the never list are written down                                                                                                  |           |
-| Budget and trigger | The release trigger is written as conditions; each cap is set or `default`; no date or estimate appears                                           |           |
-| Done               | Each exit criterion can be checked by a script or a named person                                                                                  |           |
-| Rollout            | Every stage has a validation, a watch window, a promoter and a rollback trigger                                                                   |           |
-| Monitoring         | Every signal is a runnable query with a threshold and a previous-tag baseline; each breaking change has a signal showing it works                 |           |
-| Steps              | Every step has its dependencies, inputs and done check                                                                                            |           |
+| Part               | Passes when                                                                                                                                                                                                            | Pass/fail |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| Scope              | Every item has an outcome and an issue; the deferred list exists                                                                                                                                                       |           |
+| Design             | No behavior change lacks a linked, approved design; the design-doc diff is present or "none" holds                                                                                                                     |           |
+| Breaking changes   | Every breaking item has its upgrade row and register entry                                                                                                                                                             |           |
+| PR breakdown       | No PR holds two features, crosses two domains or is likely over 100 files or about 5,000 changed lines; the minor has at most one large change; every dependency is a real code dependency; the critical path is named |           |
+| Reservations       | No number or name is claimed twice, here or in open PRs                                                                                                                                                                |           |
+| Consumers          | Every consumer change names its consumer PR, confirmer and date; every removal has a usage scan                                                                                                                        |           |
+| Deploy order       | Each change works with its neighbor one deploy older, in both directions                                                                                                                                               |           |
+| Test plan          | Every PR has its tiers; every platform-sensitive or storage change has a checkpoint; from 0.31.0, each heavy job has an owner, a time limit and a priority, and each major engine upgrade has its comparison           |           |
+| Risks and rollback | The floor is stated: the oldest version that can serve what this release wrote, proven by a test                                                                                                                       |           |
+| Decisions          | None marked "settle before kickoff" is open; each names the rows it blocks                                                                                                                                             |           |
+| Autonomy           | The ask list and the never list are written down                                                                                                                                                                       |           |
+| Budget and trigger | The target date is set; the trigger is written as conditions; each cap is set or `default`; no effort estimate                                                                                                         |           |
+| Done               | Each exit criterion can be checked by a script or a named person                                                                                                                                                       |           |
+| Rollout            | Every stage has a validation, a watch window, a promoter and a rollback trigger                                                                                                                                        |           |
+| Monitoring         | Every signal is a runnable query with a threshold and a previous-tag baseline; each breaking change has a signal showing it works                                                                                      |           |
+| Steps              | Every step has its dependencies, inputs and done check; from 0.31.0, the first full load test is a step at the halfway point; from 0.32.0, so are the early speed check of a large change and the one sync of `main`   |           |
 
 The three design reviews, marked with part 2:
 

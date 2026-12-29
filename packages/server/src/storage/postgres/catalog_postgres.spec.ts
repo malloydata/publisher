@@ -275,6 +275,49 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       expect(/UNIQUE|Constraint/.test((err as Error).message)).toBe(false);
    });
 
+   it("keeps what a version is bound to, for the content it has", async () => {
+      const m = manager();
+      await m.initialize();
+      const repo = m.getRepository();
+      const env = await repo.createEnvironment({
+         name: `bound_${Date.now()}`,
+         path: "/tmp/bound",
+      });
+      const AT = { manifestPath: "s3://m.json", manifestDigest: "d" };
+      const put = (binding: string, contentHash = "h") =>
+         repo.putVersionBinding!(env.id, "pkg", "1.0.0", {
+            contentHash,
+            ...AT,
+            binding,
+         });
+      const get = () => repo.getVersionBinding!(env.id, "pkg", "1.0.0");
+      expect(await put("early")).toBe(false);
+      await repo.commitPublish(
+         {
+            environmentId: env.id,
+            packageName: "pkg",
+            versionId: "1.0.0",
+            dirName: "1.0.0",
+            contentHash: "h",
+            sourceLocation: null,
+            manifestPath: null,
+            description: null,
+         },
+         () => true,
+         { createPackage: true },
+      );
+      expect(await put("first")).toBe(true);
+      expect(await put("second")).toBe(true);
+      expect(await put("late", "other")).toBe(false);
+      expect(await get()).toEqual({
+         contentHash: "h",
+         ...AT,
+         binding: "second",
+      });
+      await repo.deleteVersion(env.id, "pkg", "1.0.0");
+      expect(await get()).toBeNull();
+   });
+
    it("moves a revision on each update, and refuses a write that names a stale one", async () => {
       const m = manager();
       await m.initialize();

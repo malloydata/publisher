@@ -41,7 +41,11 @@ export class DescribeTimeoutError extends Error {
 export class DescribeDeadline {
    private readonly at: number;
 
-   constructor(readonly ms: number) {
+   constructor(
+      readonly ms: number,
+      /** Told of each call {@link bound} that did not end in time. */
+      private readonly late: () => void = () => {},
+   ) {
       this.at = Date.now() + ms;
    }
 
@@ -79,6 +83,7 @@ export class DescribeDeadline {
     */
    bound<T>(what: string, work: Promise<T>): Promise<T> {
       return within(work, this.remaining(), () => {
+         this.late();
          throw new DescribeTimeoutError(what, this.ms);
       });
    }

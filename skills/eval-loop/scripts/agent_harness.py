@@ -809,8 +809,7 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
                 files: Iterable[str] | None = None,
                 subagents: bool = False,
                 builtins: Iterable[str] | None = None,
-                estimate_usd: float = CUT_OFF_USD,
-                max_usd: float | None = None) -> AgentResult:
+                estimate_usd: float = CUT_OFF_USD) -> AgentResult:
     """Run one agent to completion, retrying while it returns no usable text.
 
     The retry and its reasoning live in `run_cli`, which the answerer in
@@ -834,7 +833,6 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     role that holds only some passes `mcp_denied(...)` there.
 
     `estimate_usd` is what a call that reports no cost is counted at (run_cli).
-    `max_usd` is where the CLI stops a call for its cost (`--max-budget-usd`).
     """
     # The MCP server's NAME is part of the OAuth cache key and of every tool
     # name (mcp__<server>__<tool>), so a hosted target has to say what it is.
@@ -869,8 +867,6 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     cmd += ["--strict-mcp-config"]
     if mcp_url:
         cmd += ["--mcp-config", str(work / "mcp.json")]
-    if max_usd:
-        cmd += ["--max-budget-usd", str(max_usd)]
     if builtins is not None:
         cmd += ["--tools", *(list(builtins) or [""])]
     if tools:

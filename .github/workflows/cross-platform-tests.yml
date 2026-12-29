@@ -12,12 +12,16 @@
 # - `macos_windows` (cross-platform-nightly.yml on dispatch, which is how a
 #   platform-sensitive PR runs it once on its reviewed head, on a
 #   platform-sensitive release-branch push;
-#   release-gates.yml's gate on a release candidate, checked out by `ref`): the
+#   release-gates.yml and release-macs.yml on a release candidate, checked out by `ref`): the
 #   whole suite on each OS, split the same way into eight jobs: the server
 #   suites in shards (four on Windows, three on macOS) and the client suites in
 #   a job of their own on Windows and in the last server shard on macOS. The
-#   `Platform: (macOS, Windows)` job needs every one of them, and
-#   release-gates.yml marks the commit from it.
+#   `Platform: (macOS, Windows)` job needs every one of them. With
+#   `macos: false` (a release-branch push, and the release gates) only the
+#   Windows jobs run, and with `windows: false` (release-macs.yml) only the Mac
+#   ones. The roll-up is then named `Platform: (Windows)` or
+#   `Platform: (macOS)`, so nothing takes a run of one for a pass of both.
+#   release-gates.yml marks the commit from the Windows one.
 #
 # Both default to what build.yml wants, so a bare `uses:` runs the Linux split.
 
@@ -36,6 +40,20 @@ on:
         type: boolean
         required: false
         default: false
+      macos:
+        description: >-
+          With macos_windows, whether the macOS jobs run. Without them the
+          roll-up is named `Platform: (Windows)`.
+        type: boolean
+        required: false
+        default: true
+      windows:
+        description: >-
+          With macos_windows, whether the Windows jobs run. Without them the
+          roll-up is named `Platform: (macOS)`.
+        type: boolean
+        required: false
+        default: true
       skip_tests:
         description: >-
           build.yml's test gate skips (.github/actions/test-gate): the Linux
@@ -147,6 +165,7 @@ jobs:
           expect: component
       - name: Upload measured shard timings
         if: ${{ !cancelled() }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: shard-timings-component-${{ matrix.shard }}
@@ -161,7 +180,9 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    # Near 25 minutes in all when the shards are balanced; one that took many new
+    # specs without a timing was cancelled at 30 while passing.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -200,6 +221,7 @@ jobs:
           if-no-files-found: warn
       - name: Upload measured shard timings
         if: ${{ !cancelled() }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: shard-timings-unit-${{ matrix.shard }}
@@ -229,6 +251,7 @@ jobs:
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:integration --serial $quarantined \
+            --timings="$RUNNER_TEMP/shard-timings.json" --update-timings \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/integration.xml"
         shell: bash
       - uses: ./.github/actions/test-report
@@ -236,6 +259,16 @@ jobs:
         with:
           name: server-integration
           expect: integration
+      # Not sharded here, but the macOS and Windows jobs shard it. It holds only
+      # what ran here: without `--shard`, bun would keep a given file's other entries.
+      - name: Upload measured shard timings
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-timings-integration
+          path: ${{ runner.temp }}/shard-timings.json
+          if-no-files-found: ignore
 
   # The flake quarantine (CONTEXT.md, Flake quarantine): the server specs
   # listed in packages/server/tests/quarantine.json, which the jobs above skip.
@@ -425,8 +458,12 @@ jobs:
   # with `clients` runs the client steps; one with a `shard` runs that server
   # shard. `suites` is the rest of its name.
   #
-  # `Platform: (macOS, Windows)` needs every one of these jobs and passes only
-  # when all of them passed; release-gates.yml marks the commit from it.
+  # A release-branch push and the release gates leave the macOS jobs out
+  # (`macos: false`); release-macs.yml runs those alone (`windows: false`).
+  #
+  # The roll-up, `Platform: (macOS, Windows)` for both, needs every one of these
+  # jobs and passes only when all of them passed; release-gates.yml marks the
+  # commit from the Windows one.
   #
   # The Windows steps that come first: a temp directory on D:, and Defender's
   # real-time monitoring off (see the note at the top).
@@ -443,17 +480,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: windows-latest, clients: true, suites: "SDK, Console, skills, examples, scripts, CLI" }
-          - { os: windows-latest, shard: 1, of: 4, suites: "server (1/4)" }
-          - { os: windows-latest, shard: 2, of: 4, suites: "server (2/4)" }
-          - { os: windows-latest, shard: 3, of: 4, suites: "server (3/4)" }
-          - { os: windows-latest, shard: 4, of: 4, suites: "server (4/4)" }
-          - { os: macos-latest, shard: 1, of: 3, suites: "server (1/3)" }
-          - { os: macos-latest, shard: 2, of: 3, suites: "server (2/3)" }
-          - { os: macos-latest, shard: 3, of: 3, clients: true, suites: "server (3/3), SDK, Console, skills, examples, scripts, CLI" }
+        # One JSON row per job; `macos: false` leaves the macOS rows out,
+        # `windows: false` the Windows ones.
+        include: >-
+          ${{ fromJSON(format('[{0}{1}{2}]',
+          inputs.windows && '{"os":"windows-latest","clients":true,"suites":"SDK, Console, skills, examples, scripts, CLI"},
+          {"os":"windows-latest","shard":1,"of":4,"suites":"server (1/4)"},
+          {"os":"windows-latest","shard":2,"of":4,"suites":"server (2/4)"},
+          {"os":"windows-latest","shard":3,"of":4,"suites":"server (3/4)"},
+          {"os":"windows-latest","shard":4,"of":4,"suites":"server (4/4)"}' || '',
+          inputs.windows && inputs.macos && ',' || '',
+          inputs.macos && '{"os":"macos-latest","shard":1,"of":3,"suites":"server (1/3)"},
+          {"os":"macos-latest","shard":2,"of":3,"suites":"server (2/3)"},
+          {"os":"macos-latest","shard":3,"of":3,"clients":true,"suites":"server (3/3), SDK, Console, skills, examples, scripts, CLI"}' || '')) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.shard && 45 || 30 }}
+    # A macOS server shard has room for a slow machine: one ran past 75 minutes
+    # with its tests still passing. A Windows shard takes up to about 40: the
+    # materialization specs run nearly twice as long there as on Linux, whose
+    # durations place the files, so a fifth shard would not shorten the longest.
+    timeout-minutes: ${{ matrix.shard && (matrix.os == 'macos-latest' && 120 || 60) || 30 }}
 
     steps:
       - name: Configure Temp Directory (Windows)
@@ -593,10 +638,10 @@ jobs:
       # processes: unit specs under src/, component specs (tests/component:
       # real DuckDB, compiler and worker pool, but no fixed ports), and
       # integration specs (tests/integration: real servers and sockets, run
-      # serially). Every layer is split the same way with bun's `--shard`; unit
-      # and component are balanced by the per-file durations Linux measured
-      # (packages/server/tests/shard-timings.json, which lists no integration
-      # spec), integration by file.
+      # serially). Every layer is split the same way with bun's `--shard`,
+      # balanced by the per-file durations Linux measured
+      # (packages/server/tests/shard-timings.json). Balanced by time, not by
+      # test count: a shard of many quick tests holds more of them.
       #
       # The three processes run at the same time. They share no state: the
       # integration servers own packages/server's publisher.db and
@@ -638,7 +683,8 @@ jobs:
           component_pid=$!
 
           # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
-          if bun run --cwd packages/server test:integration --serial $quarantined --shard="$SHARD" \
+          if bun run --cwd packages/server test:integration --serial $quarantined \
+            --shard="$SHARD" --timings="$timings" \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/integration.xml"; then
             integration_status=0
           else
@@ -664,6 +710,17 @@ jobs:
           [ "$unit_status" -eq 0 ] && [ "$component_status" -eq 0 ] && [ "$integration_status" -eq 0 ]
         shell: bash
 
+      # A shard that is cancelled at its limit never prints the two logs above.
+      # Their ends tell a slow suite from one that hangs, and in which spec.
+      - name: Show how far the unit and component tests came
+        if: ${{ cancelled() && matrix.shard }}
+        run: |
+          for suite in unit component; do
+            echo "===== $suite tests, when they were stopped ====="
+            tail -n 100 "$RUNNER_TEMP/server-$suite-tests.log" || true
+          done
+        shell: bash
+
       # The failed specs by name, and the JUnit files, whatever the logs above
       # kept. Last, so it sees every step's report.
       - uses: ./.github/actions/test-report
@@ -673,20 +730,24 @@ jobs:
           expect: ${{ matrix.shard && 'unit,component,integration' || '' }}
 
   # The roll-up release-gates.yml marks the commit from: green only when every
-  # macOS and Windows job above ran and passed. A failed, cancelled or skipped
+  # macOS and Windows job asked for above ran and passed. A failed, cancelled or skipped
   # job fails it, so resharding never touches the gate. `!cancelled()` rather
   # than `always()`, so a cancelled run reports this job cancelled, not red.
   # Skipped itself when the caller asks for Linux only, and a skipped job is
   # not a success to the gate.
   cross_platform_test:
-    name: "Platform: (macOS, Windows)"
+    # Its own name for one platform: a run of one is never read as a pass of
+    # both (PLATFORM_CHECK in scripts/release/markers.mjs).
+    name: >-
+      ${{ inputs.windows && inputs.macos && 'Platform: (macOS, Windows)'
+      || inputs.windows && 'Platform: (Windows)' || 'Platform: (macOS)' }}
     if: ${{ !cancelled() && inputs.macos_windows }}
     needs:
       - cross_platform
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require every macOS and Windows job to pass
+      - name: Require every job that was asked for to pass
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |

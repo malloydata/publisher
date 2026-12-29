@@ -8,7 +8,7 @@ import {
 } from "../../test_helpers/fcj_fixture";
 import {
    buildCatalog,
-   catalogInputOf,
+   withCatalogInput,
    JOIN_WALK_MAX_HOPS,
    walkJoins,
    type Catalog,
@@ -123,7 +123,7 @@ describe("join walk on a compiled package", () => {
    let indexed: Catalog;
    beforeAll(async () => {
       const { pkgIndex } = await compileFcjFixture(FCJ_DEEP_FILES, {});
-      indexed = buildCatalog(await catalogInputOf(pkgIndex));
+      indexed = await withCatalogInput(pkgIndex, buildCatalog);
    });
 
    it("records the four-join chain and reports the walk", () => {

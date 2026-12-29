@@ -131,6 +131,14 @@ class Store(unittest.TestCase):
                        f'pull = "cp -R {remote}/{{run_id}} {{dest}}"\n')
         with self.assertRaises(SystemExit):
             run_store.pull(cfg, "base")
+        # What a failed command says is stored by its caller, and the command can hold a secret: it is left out,
+        # from the shell's own error too, which quotes the line.
+        for command in ("KEY=s3cret; echo no such bucket >&2; exit 4", "KEY=s3cret; echo no such bucket >&2; )"):
+            with self.assertRaises(SystemExit) as e:
+                run_store.shell(command)
+            self.assertNotIn("s3cret", str(e.exception))
+            # sh and dash spell "Syntax error" differently.
+            self.assertIn("command failed (4): no such bucket" if "exit" in command else "syntax error", str(e.exception).lower())
         self.assertEqual(list((cfg.workdir() / "runs").iterdir()), [])
         (remote / "base" / "run.json").write_text('{"status": "complete"}')
         self.assertEqual(run_store.pull(cfg, "base"), "pulled base")

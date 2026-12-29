@@ -103,13 +103,11 @@ describe("a package write reads one row and loads one package", () => {
       envPath = path.join(rootDir, "env");
       await fs.mkdir(envPath, { recursive: true });
       created = [];
-      const original = Package.create.bind(Package);
-      sinon
-         .stub(Package, "create")
-         .callsFake(async (...args: Parameters<typeof Package.create>) => {
-            created.push(String(args[1]));
-            return original(...args);
-         });
+      const original = Package.ofVersion.bind(Package);
+      sinon.stub(Package, "ofVersion").callsFake(async (of) => {
+         created.push(of.packageName);
+         return original(of);
+      });
    });
 
    afterEach(async () => {

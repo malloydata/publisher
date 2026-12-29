@@ -7,6 +7,7 @@
  * was recorded over and no other.
  */
 
+import { ModelFacts } from "../../model/version_facts";
 import { describe, expect, it } from "bun:test";
 import type { ModelDef } from "@malloydata/malloy";
 import { setEventLoopYieldBudgetMsForTesting } from "../../core/event_loop_yield";
@@ -186,12 +187,12 @@ const modelDef = {
 
 describe("recorded scope facts", () => {
    it("answer each named source as the walk does, for the snapshot recorded", async () => {
-      const runtime = {};
+      const kept = new ModelFacts();
       const snapshot = makeSnapshot([
          { sourceIDs: [ORDERS], virtualHandle: "h" } as never,
       ]);
-      await recordScopeFacts(runtime, { modelDef, snapshot });
-      const facts = scopeFactsOf(runtime, snapshot);
+      await recordScopeFacts(kept, { modelDef, snapshot });
+      const facts = scopeFactsOf(kept, snapshot);
       expect(facts).toBeDefined();
       for (const stored of [new Set<string>(), new Set([ORDERS])]) {
          const walked = gateReadsOfSource(
@@ -208,7 +209,7 @@ describe("recorded scope facts", () => {
          compositeRowFilter: false,
       });
       // Another snapshot (a later bind) reads nothing recorded for this one.
-      expect(scopeFactsOf(runtime, makeSnapshot([]))).toBeUndefined();
+      expect(scopeFactsOf(kept, makeSnapshot([]))).toBeUndefined();
       expect(recordedReads(facts!, "elsewhere", new Set(), new Set())).toBe(
          "unrecorded",
       );
@@ -294,9 +295,9 @@ describe("recorded scope facts", () => {
          ),
       );
       const lane = { stored: new Set([STORED]), rerooted: new Set([STORED]) };
-      const runtime = {};
-      await recordScopeFacts(runtime, { modelDef: model, snapshot, lane });
-      const facts = scopeFactsOf(runtime, snapshot)!;
+      const kept = new ModelFacts();
+      await recordScopeFacts(kept, { modelDef: model, snapshot, lane });
+      const facts = scopeFactsOf(kept, snapshot)!;
       expect(facts).toBeDefined();
       const cases: [ReadonlySet<string>, ReadonlySet<string>][] = [
          ...sets.flatMap((s): [ReadonlySet<string>, ReadonlySet<string>][] => [
@@ -326,15 +327,12 @@ describe("recorded scope facts", () => {
             ranWhileRecording = !done;
          });
          const recording = Promise.resolve(
-            recordScopeFacts(
-               {},
-               {
-                  modelDef,
-                  snapshot: makeSnapshot([
-                     { sourceIDs: [ORDERS], virtualHandle: "h" } as never,
-                  ]),
-               },
-            ),
+            recordScopeFacts(new ModelFacts(), {
+               modelDef,
+               snapshot: makeSnapshot([
+                  { sourceIDs: [ORDERS], virtualHandle: "h" } as never,
+               ]),
+            }),
          ).then(() => {
             done = true;
          });
@@ -350,11 +348,11 @@ describe("recorded scope facts", () => {
       // walk asks the re-rooted set about each join), and those walks read
       // the same thing whichever table is bound.
       const { model, others, snapshot, lane, recordedPairs } = hubModel(24);
-      const runtime = {};
+      const kept = new ModelFacts();
       takeScopeFactWalksForTesting();
-      await recordScopeFacts(runtime, { modelDef: model, snapshot, lane });
+      await recordScopeFacts(kept, { modelDef: model, snapshot, lane });
       const { walked } = takeScopeFactWalksForTesting();
-      const facts = scopeFactsOf(runtime, snapshot)!;
+      const facts = scopeFactsOf(kept, snapshot)!;
       for (const name of Object.keys(model.contents)) {
          const objects = new Set<unknown>();
          const shapes = new Set<string | undefined>();
@@ -382,9 +380,9 @@ describe("recorded scope facts", () => {
 
    it("answer a pair the bind never recorded as a fresh walk does, when it holds the same of what a walk asked", async () => {
       const { model, others, snapshot, lane } = hubModel(6);
-      const runtime = {};
-      await recordScopeFacts(runtime, { modelDef: model, snapshot, lane });
-      const facts = scopeFactsOf(runtime, snapshot)!;
+      const kept = new ModelFacts();
+      await recordScopeFacts(kept, { modelDef: model, snapshot, lane });
+      const facts = scopeFactsOf(kept, snapshot)!;
       // Bound sets are one table each; these pairs were never recorded. An
       // ID no source has, and a second table the hub's walk never asks the
       // stored set about, change nothing any walk asked.
@@ -436,11 +434,11 @@ describe("recorded scope facts", () => {
             gateReadsOfSource(model.contents.hub, model, set, rerooted),
          ).toBeUndefined();
       }
-      const runtime = {};
+      const kept = new ModelFacts();
       takeScopeFactWalksForTesting();
-      await recordScopeFacts(runtime, { modelDef: model, snapshot, lane });
+      await recordScopeFacts(kept, { modelDef: model, snapshot, lane });
       const { walked } = takeScopeFactWalksForTesting();
-      const facts = scopeFactsOf(runtime, snapshot)!;
+      const facts = scopeFactsOf(kept, snapshot)!;
       for (const [set, rerooted] of recordedPairs) {
          expect(recordedReads(facts, "hub", set, rerooted)).toBeUndefined();
       }
@@ -458,9 +456,9 @@ describe("recorded scope facts", () => {
       // every subset of up to two of the model's IDs (and one it lacks),
       // under no, the lane's, one, and every re-rooted source.
       const { model, others, snapshot, lane, recordedPairs } = hubModel(6);
-      const runtime = {};
-      await recordScopeFacts(runtime, { modelDef: model, snapshot, lane });
-      const facts = scopeFactsOf(runtime, snapshot)!;
+      const kept = new ModelFacts();
+      await recordScopeFacts(kept, { modelDef: model, snapshot, lane });
+      const facts = scopeFactsOf(kept, snapshot)!;
       const ids = [
          ...Object.values(model.contents).map(
             (c) => (c as { sourceID: string }).sourceID,
@@ -536,9 +534,9 @@ describe("recorded scope facts", () => {
       const snapshot = makeSnapshot([
          { sourceIDs: [...both], virtualHandle: "h0" } as never,
       ]);
-      const runtime = {};
-      await recordScopeFacts(runtime, { modelDef: model, snapshot });
-      const facts = scopeFactsOf(runtime, snapshot)!;
+      const kept = new ModelFacts();
+      await recordScopeFacts(kept, { modelDef: model, snapshot });
+      const facts = scopeFactsOf(kept, snapshot)!;
       const none = new Set<string>();
       const one = new Set([xy.sourceID]);
       const walked = gateReadsOfSource(hub, model, one, none);

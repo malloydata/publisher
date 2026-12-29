@@ -27,7 +27,10 @@ import {
    setFilterDeprecationHeaders,
 } from "./filter_deprecation";
 import { logger } from "../logger";
-import { recordDeprecatedFormatUsage } from "../service/deprecated/lints";
+import {
+   deprecatedFormatWarnings,
+   recordDeprecatedFormatUsage,
+} from "../service/deprecated/lints";
 import {
    declaredDeprecatedManifestKeys,
    recordDeprecatedManifestKeys,
@@ -252,12 +255,14 @@ describe("publisher_deprecated_usage_total", () => {
             declaredFilterSourceNames: () => filtered,
          }) as unknown as Model;
       recordDeprecatedFormatUsage(
-         new Map([
-            ["a.malloynb", model([])],
-            ["b.malloynb", model([])],
-            ["base.malloy", model(["orders", "items"])],
-            ["other.malloy", model([])],
-         ]),
+         deprecatedFormatWarnings(
+            new Map([
+               ["a.malloynb", model([])],
+               ["b.malloynb", model([])],
+               ["base.malloy", model(["orders", "items"])],
+               ["other.malloy", model([])],
+            ]),
+         ),
       );
       expect(await used("malloynb")).toBe(2);
       expect(await used("filter_annotation")).toBe(2);

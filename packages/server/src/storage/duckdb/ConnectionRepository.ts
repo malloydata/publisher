@@ -173,8 +173,7 @@ export class ConnectionRepository {
 
    async deleteConnection(id: string): Promise<void> {
       await this.db.transaction(async (tx) => {
-         await deleteSecret(tx, "connections", id);
-         await tx.run("DELETE FROM connections WHERE id = ?", [id]);
+         await deleteConnectionRow(tx, id);
       });
    }
 
@@ -183,8 +182,7 @@ export class ConnectionRepository {
       if (ids.length === 0) return;
       await this.db.transaction(async (tx) => {
          for (const id of ids) {
-            await deleteSecret(tx, "connections", id);
-            await tx.run("DELETE FROM connections WHERE id = ?", [id]);
+            await deleteConnectionRow(tx, id);
          }
       });
    }
@@ -195,6 +193,22 @@ export class ConnectionRepository {
          await tx.run("DELETE FROM connections WHERE environment_id = ?", [id]);
       });
    }
+}
+
+/** Delete connection `id`, with its secret and what checks found through it. */
+async function deleteConnectionRow(
+   tx: CatalogQueries,
+   id: string,
+): Promise<void> {
+   await deleteSecret(tx, "connections", id);
+   await tx.run(
+      `DELETE FROM input_observations WHERE EXISTS (
+          SELECT 1 FROM connections c
+           WHERE c.id = ? AND c.environment_id = input_observations.environment_id
+             AND c.name = input_observations.connection_name)`,
+      [id],
+   );
+   await tx.run("DELETE FROM connections WHERE id = ?", [id]);
 }
 
 /** The connections `sql` selects, each entry read from its settings and secret. */

@@ -20,8 +20,8 @@ patches defined here. It is not the catalog store's DuckDB driver, which is
 
 **Public files:** `duckdb_file_names.ts`, `duckdb_instance_sharing.ts`,
 `duckdb_lockdown.ts`, `duckdb_old_sql_forms.ts`, `duckdb_schema_names.ts`,
-`duckdb_session_setup.ts`, `duckdb_star_pattern.ts` and
-`duckdb_type_names.ts`.
+`duckdb_session_setup.ts`, `duckdb_star_pattern.ts`, `duckdb_type_names.ts` and
+`idle_instance.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 
@@ -115,6 +115,7 @@ Other files are imported from outside only on allowlisted edges.
 | Storage destinations | [`destination_session_pool.ts`](./destination_session_pool.ts), [`destination_sessions.ts`](./destination_sessions.ts), [`storage_read.ts`](./storage_read.ts), [`ducklake_catalog_unavailable.ts`](./ducklake_catalog_unavailable.ts) |
 | Memory               | [`duckdb_instance_caps.ts`](./duckdb_instance_caps.ts), [`duckdb_memory_budget.ts`](./duckdb_memory_budget.ts), [`duckdb_instance_memory.ts`](./duckdb_instance_memory.ts), [`duckdb_memory_release.ts`](./duckdb_memory_release.ts)   |
 | Sandbox telemetry    | [`package_sandbox_use.ts`](./package_sandbox_use.ts)                                                                                                                                                                                   |
+| Idle close           | [`idle_instance.ts`](./idle_instance.ts): closes a package's own instance five minutes after its last use.                                                                                                                             |
 
 **Patches.** Five modules wrap `@malloydata/db-duckdb`'s connection, each
 with an `install…` function that `connections/connection.ts` calls at import,

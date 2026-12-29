@@ -103,10 +103,5 @@ class Probe(unittest.TestCase):
         self.assertIn("carries expectedEntities, golden", str(e.exception))
         self.assertEqual(self.spawned, [])
 
-    def test_the_estimate_is_a_share_of_what_an_answer_costs(self):
-        from boxes import measure_rules
-        self.assertEqual(search_probe.estimate_usd(10, 0.2), round(10 * 0.2 * measure_rules.SEARCH_PROBE_ANSWER_SHARE, 2))
-
-
 if __name__ == "__main__":
     unittest.main()

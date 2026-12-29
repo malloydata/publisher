@@ -141,6 +141,7 @@ export interface CompiledBuildPlan<Finding = unknown> {
                >
             >;
             input?: string;
+            tableColumns?: Readonly<Record<number, readonly string[]>>;
          }
       >
    >;
@@ -182,7 +183,7 @@ export interface CompiledBuildPlan<Finding = unknown> {
    /**
     * The container each source refused `container_not_found` was placed in,
     * by sourceID: what a later check reads again to tell whether it exists
-    * now (`Package.replanIfContainersAppeared`). Absent: none refused so.
+    * now. Absent: none refused so.
     */
    missingContainers?: Readonly<Record<string, TargetContainer>>;
    /**

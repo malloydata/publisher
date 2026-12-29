@@ -85,13 +85,13 @@ export function isHostOwner(owner: VersionOwner): boolean {
 /** The stored form: `standalone` or `host:<id>` (the `versions.owner` column). */
 type VersionOwnerCode = "standalone" | `host:${string}`;
 
-export function encodeOwner(owner: VersionOwner): VersionOwnerCode {
+function encodeOwner(owner: VersionOwner): VersionOwnerCode {
    return owner.kind === "standalone" ? "standalone" : `host:${owner.hostId}`;
 }
 
 /**
  * The owner a stored code names, read from `versions.owner` alone (#2852):
- * `host_owned`, still written for the release before, is no longer read.
+ * `host_owned`, the mark before it, is neither read nor written.
  * Migration owner_and_run_columns gave every row an owner; one with none reads standalone.
  */
 export function decodeOwner(code: string | null | undefined): VersionOwner {
@@ -103,6 +103,22 @@ export function decodeOwner(code: string | null | undefined): VersionOwner {
    // A form this release cannot read (a later one's): the host's, as the
    // safer reading, which never binds this server's own run store.
    return { kind: "host", hostId: code };
+}
+
+/**
+ * The owner a version's row names, read alone (§1.4.1): what a site that
+ * decides from the row, before or without a copy, asks the policy of. A
+ * row read from the store is read from its `owner` (#2852); a version held
+ * in memory, which was never read (no `owner`), by its mark.
+ */
+export function rowOwner(version: {
+   hostOwned: boolean;
+   owner?: string | null;
+}): VersionOwner {
+   if (version.owner === undefined) {
+      return version.hostOwned ? LEGACY_HOST : STANDALONE;
+   }
+   return decodeOwner(version.owner);
 }
 
 /** Whether two owners are the same. */

@@ -13,6 +13,7 @@
 import { BigQueryConnection } from "@malloydata/db-bigquery";
 import type { Connection, PersistSource } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
+import { expectRefused } from "../../../test_helpers/expect_refused";
 import { PublisherSnowflakeConnection } from "../../connections/snowflake_connection";
 import { DatabaseTier } from "./database_build_strategy";
 import type { DatabaseBuildRequest } from "./tier";
@@ -52,8 +53,11 @@ function within(built: Promise<unknown>, ms = 5000): Promise<unknown> {
    let timer: ReturnType<typeof setTimeout>;
    return Promise.race([
       built,
-      new Promise((resolve) => {
-         timer = setTimeout(() => resolve("still running"), ms);
+      new Promise((_resolve, reject) => {
+         timer = setTimeout(
+            () => reject(new Error(`still running ${ms} ms after its stop`)),
+            ms,
+         );
       }),
    ]).finally(() => clearTimeout(timer));
 }
@@ -112,7 +116,7 @@ describe("R2: a stopped build cancels its warehouse job", () => {
       await until(() => ctasStarted);
       run.abort();
       // The driver's own error; the run settles CANCELLED from its signal.
-      await expect(within(built)).rejects.toThrow();
+      await expectRefused(within(built), /was aborted before/);
       expect(cancelled.filter((q) => /CREATE/i.test(q))).toHaveLength(1);
    });
 
@@ -162,7 +166,7 @@ describe("R2: a stopped build cancels its warehouse job", () => {
       await until(() => ctasStarted);
       run.abort();
       // The driver's own error; the run settles CANCELLED from its signal.
-      await expect(within(built)).rejects.toThrow();
+      await expectRefused(within(built), /^cancelled$/);
       expect(cancelled.filter((q) => /CREATE/i.test(q))).toHaveLength(1);
    });
 });

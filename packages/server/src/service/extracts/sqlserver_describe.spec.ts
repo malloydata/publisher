@@ -18,7 +18,10 @@ import {
    refused,
    typeTable,
 } from "../../test_helpers/conformance/dialect_describe";
-import { describeExtractColumns } from "./describe_extract";
+import {
+   describeExtractColumns,
+   describeOutputTypes,
+} from "./describe_extract";
 import {
    sqlserverCollationComparison,
    sqlserverDescribeBatch,
@@ -99,6 +102,21 @@ describeSessionConformance("SQL Server", {
 });
 
 describe("SQL Server describe", () => {
+   it("tells an SQL text's columns with no name by their place, and an extract refuses them", async () => {
+      const unnamed = { ...row("", "int"), name: null };
+      const { connection: mssql } = connection([row("a", "int"), unnamed]);
+      const sql = "SELECT a, COUNT(*) FROM t GROUP BY a";
+      expect(await describeOutputTypes(mssql, sql)).toEqual({
+         columns: [{ name: "a", nativeType: "int" }],
+         unnamed: [2],
+      });
+      const { findings } = await describeExtractColumns(mssql, {
+         sql,
+         columns: [],
+      });
+      expect(findings[0].message).toContain("a result column with no name");
+   });
+
    it("sends the caller's SQL only as sp_describe_first_result_set's literal", () => {
       expect(sqlserverDescribeBatch("SELECT N'it''s' AS id")).toBe(
          "EXEC sys.sp_describe_first_result_set @tsql = N'SELECT N''it''''s'' AS id', @params = NULL, @browse_information_mode = 0",

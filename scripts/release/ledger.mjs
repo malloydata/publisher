@@ -142,7 +142,7 @@ const isRouteTarget = (v) => v === BACKLOG || VERSION.test(String(v));
 /** The step whose done record names the commit the release gates passed on. */
 export const GATES_STEP = "gates-on-main";
 /**
- * A patch's last step: main merged into the running minor's release branch
+ * A minor's step near its end: main merged into its release branch
  * through a PR (scripts/release/sync-release-branch.mjs). Done, it records
  * that PR's number.
  */
@@ -150,7 +150,7 @@ export const SYNC_STEP = "sync-release-branch";
 /** A commit a ledger names for good: a full SHA, or one of at least 10 characters. */
 const RECORDED_SHA = /^[0-9a-f]{10,64}$/i;
 /** A calendar date written YYYY-MM-DD, one that exists (not 2026-02-31). */
-const isDate = (v) =>
+export const isDate = (v) =>
   /^\d{4}-\d{2}-\d{2}$/.test(String(v)) &&
   !Number.isNaN(Date.parse(v)) &&
   new Date(v).toISOString().slice(0, 10) === v;

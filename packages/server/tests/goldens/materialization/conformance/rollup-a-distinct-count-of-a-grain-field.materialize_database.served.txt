@@ -1,8 +1,21 @@
 // conformance: rollup: a distinct count of a grain field [materialize_database]: files generated while serving
 
-// ==== <pkg>/m.malloy (text 1 of 10)
+// ==== <pkg>/m.malloy (text 1 of 9)
 ##! experimental { access_modifiers persistence virtual_source }
-import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+import { edges, no_orders } from "m.malloy.rollup-author.malloy"
+
+import { orders__rollup__created_day_region__8294fb46__built is orders__rollup__created_day_region__8294fb46 } from "m.malloy.preaggregate.malloy"
+source: orders__rollup__created_day_region__8294fb46__served is orders__rollup__created_day_region__8294fb46__built extend {
+  measure:
+    #(rollup) grain=["region", "created_day"]
+    order_days is count(created_day) { where: order_days__partial > 0 }
+}
+source: orders is orders__rollup__created_day_region__8294fb46__served include { internal: order_days__partial public: * }
+export { orders, edges, no_orders }
+
+// ==== <pkg>/m.malloy (text 2 of 9)
+##! experimental { access_modifiers persistence virtual_source }
+import { edges, no_orders } from "m.malloy.rollup-author.malloy"
 
 import { orders__rollup__customer_id_region__8d1f78d6__built is orders__rollup__customer_id_region__8d1f78d6 } from "m.malloy.preaggregate.malloy"
 source: orders__rollup__customer_id_region__8d1f78d6__served is orders__rollup__customer_id_region__8d1f78d6__built extend {
@@ -17,11 +30,11 @@ source: orders__rollup__customer_id_region__8d1f78d6__served is orders__rollup__
     shipped_buyers is count(customer_id) { where: shipped_buyers__partial > 0 }
 }
 source: orders is orders__rollup__customer_id_region__8d1f78d6__served include { internal: buyers__partial, revenue__partial, revenue_per_buyer__partial0, revenue_per_buyer__partial1, shipped_buyers__partial public: * }
-export { orders, edges, edges_nocase, no_orders }
+export { orders, edges, no_orders }
 
-// ==== <pkg>/m.malloy (text 2 of 10)
+// ==== <pkg>/m.malloy (text 3 of 9)
 ##! experimental { access_modifiers persistence virtual_source }
-import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+import { edges, no_orders } from "m.malloy.rollup-author.malloy"
 
 import { orders__rollup__customer_id_region_status__8a6be01a__built is orders__rollup__customer_id_region_status__8a6be01a } from "m.malloy.preaggregate.malloy"
 source: orders__rollup__customer_id_region_status__8a6be01a__served is orders__rollup__customer_id_region_status__8a6be01a__built extend {
@@ -34,11 +47,11 @@ source: orders__rollup__customer_id_region_status__8a6be01a__served is orders__r
     statuses is count(status) { where: statuses__partial > 0 }
 }
 source: orders is orders__rollup__customer_id_region_status__8a6be01a__served include { internal: buyers_rs__partial, orders_rs__partial, statuses__partial public: * }
-export { orders, edges, edges_nocase, no_orders }
+export { orders, edges, no_orders }
 
-// ==== <pkg>/m.malloy (text 3 of 10)
+// ==== <pkg>/m.malloy (text 4 of 9)
 ##! experimental { access_modifiers persistence virtual_source }
-import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+import { edges, no_orders } from "m.malloy.rollup-author.malloy"
 
 import { orders__rollup__customers_segment_region__2e4ddc16__built is orders__rollup__customers_segment_region__2e4ddc16 } from "m.malloy.preaggregate.malloy"
 source: orders__rollup__customers_segment_region__2e4ddc16__served is orders__rollup__customers_segment_region__2e4ddc16__built extend {
@@ -52,29 +65,11 @@ source: orders is orders__rollup__customers_segment_region__2e4ddc16__served inc
       segment is customers__segment
     }
 }
-export { orders, edges, edges_nocase, no_orders }
+export { orders, edges, no_orders }
 
-// ==== <pkg>/m.malloy (text 4 of 10)
+// ==== <pkg>/m.malloy (text 5 of 9)
 ##! experimental { access_modifiers persistence virtual_source }
-import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
-
-import { orders__rollup__region_twin_status__50a1680e__built is orders__rollup__region_twin_status__50a1680e } from "m.malloy.preaggregate.malloy"
-source: orders__rollup__region_twin_status__50a1680e__served is orders__rollup__region_twin_status__50a1680e__built extend {
-  measure:
-    #(rollup) grain=["region", "twin.status"]
-    twin_statuses is count(twin__status) { where: twin_statuses__partial > 0 }
-}
-source: orders is orders__rollup__region_twin_status__50a1680e__served include { internal: twin_statuses__partial, twin__status public: * } extend {
-  dimension:
-    twin is {
-      status is twin__status
-    }
-}
-export { orders, edges, edges_nocase, no_orders }
-
-// ==== <pkg>/m.malloy (text 5 of 10)
-##! experimental { access_modifiers persistence virtual_source }
-import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+import { edges, no_orders } from "m.malloy.rollup-author.malloy"
 
 import { orders__rollup__lines_sku_region__28611baf__built is orders__rollup__lines_sku_region__28611baf } from "m.malloy.preaggregate.malloy"
 source: orders__rollup__lines_sku_region__28611baf__served is orders__rollup__lines_sku_region__28611baf__built extend {
@@ -88,24 +83,29 @@ source: orders is orders__rollup__lines_sku_region__28611baf__served include { i
       sku is lines__sku
     }
 }
-export { orders, edges, edges_nocase, no_orders }
+export { orders, edges, no_orders }
 
-// ==== <pkg>/m.malloy (text 6 of 10)
+// ==== <pkg>/m.malloy (text 6 of 9)
 ##! experimental { access_modifiers persistence virtual_source }
-import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+import { edges, no_orders } from "m.malloy.rollup-author.malloy"
 
-import { orders__rollup__created_day_region__8294fb46__built is orders__rollup__created_day_region__8294fb46 } from "m.malloy.preaggregate.malloy"
-source: orders__rollup__created_day_region__8294fb46__served is orders__rollup__created_day_region__8294fb46__built extend {
+import { orders__rollup__region_twin_status__50a1680e__built is orders__rollup__region_twin_status__50a1680e } from "m.malloy.preaggregate.malloy"
+source: orders__rollup__region_twin_status__50a1680e__served is orders__rollup__region_twin_status__50a1680e__built extend {
   measure:
-    #(rollup) grain=["region", "created_day"]
-    order_days is count(created_day) { where: order_days__partial > 0 }
+    #(rollup) grain=["region", "twin.status"]
+    twin_statuses is count(twin__status) { where: twin_statuses__partial > 0 }
 }
-source: orders is orders__rollup__created_day_region__8294fb46__served include { internal: order_days__partial public: * }
-export { orders, edges, edges_nocase, no_orders }
+source: orders is orders__rollup__region_twin_status__50a1680e__served include { internal: twin_statuses__partial, twin__status public: * } extend {
+  dimension:
+    twin is {
+      status is twin__status
+    }
+}
+export { orders, edges, no_orders }
 
-// ==== <pkg>/m.malloy (text 7 of 10)
+// ==== <pkg>/m.malloy (text 7 of 9)
 ##! experimental { access_modifiers persistence virtual_source }
-import { edges_nocase, no_orders, orders } from "m.malloy.rollup-author.malloy"
+import { no_orders, orders } from "m.malloy.rollup-author.malloy"
 
 import { edges__rollup__region_who__826fd815__built is edges__rollup__region_who__826fd815 } from "m.malloy.preaggregate.malloy"
 source: edges__rollup__region_who__826fd815__served is edges__rollup__region_who__826fd815__built extend {
@@ -114,11 +114,11 @@ source: edges__rollup__region_who__826fd815__served is edges__rollup__region_who
     whos is count(who) { where: whos__partial > 0 }
 }
 source: edges is edges__rollup__region_who__826fd815__served include { internal: whos__partial public: * }
-export { edges, edges_nocase, no_orders, orders }
+export { edges, no_orders, orders }
 
-// ==== <pkg>/m.malloy (text 8 of 10)
+// ==== <pkg>/m.malloy (text 8 of 9)
 ##! experimental { access_modifiers persistence virtual_source }
-import { edges_nocase, no_orders, orders } from "m.malloy.rollup-author.malloy"
+import { no_orders, orders } from "m.malloy.rollup-author.malloy"
 
 import { edges__rollup__region_x__05697452__built is edges__rollup__region_x__05697452 } from "m.malloy.preaggregate.malloy"
 source: edges__rollup__region_x__05697452__served is edges__rollup__region_x__05697452__built extend {
@@ -127,24 +127,11 @@ source: edges__rollup__region_x__05697452__served is edges__rollup__region_x__05
     xs is count(x) { where: xs__partial > 0 }
 }
 source: edges is edges__rollup__region_x__05697452__served include { internal: xs__partial public: * }
-export { edges, edges_nocase, no_orders, orders }
+export { edges, no_orders, orders }
 
-// ==== <pkg>/m.malloy (text 9 of 10)
+// ==== <pkg>/m.malloy (text 9 of 9)
 ##! experimental { access_modifiers persistence virtual_source }
-import { edges, no_orders, orders } from "m.malloy.rollup-author.malloy"
-
-import { edges_nocase__rollup__region_who__7bc386f2__built is edges_nocase__rollup__region_who__7bc386f2 } from "m.malloy.preaggregate.malloy"
-source: edges_nocase__rollup__region_who__7bc386f2__served is edges_nocase__rollup__region_who__7bc386f2__built extend {
-  measure:
-    #(rollup) grain=["region", "who"]
-    whos is count(who) { where: whos__partial > 0 }
-}
-source: edges_nocase is edges_nocase__rollup__region_who__7bc386f2__served include { internal: whos__partial public: * }
-export { edges_nocase, edges, no_orders, orders }
-
-// ==== <pkg>/m.malloy (text 10 of 10)
-##! experimental { access_modifiers persistence virtual_source }
-import { edges, edges_nocase, orders } from "m.malloy.rollup-author.malloy"
+import { edges, orders } from "m.malloy.rollup-author.malloy"
 
 import { no_orders__rollup__customer_id_region__4d129371__built is no_orders__rollup__customer_id_region__4d129371 } from "m.malloy.preaggregate.malloy"
 source: no_orders__rollup__customer_id_region__4d129371__served is no_orders__rollup__customer_id_region__4d129371__built extend {
@@ -153,9 +140,22 @@ source: no_orders__rollup__customer_id_region__4d129371__served is no_orders__ro
     none_buyers is count(customer_id) { where: none_buyers__partial > 0 }
 }
 source: no_orders is no_orders__rollup__customer_id_region__4d129371__served include { internal: none_buyers__partial public: * }
-export { no_orders, edges, edges_nocase, orders }
+export { no_orders, edges, orders }
 
-// ==== <pkg>/m.malloy.preaggregate.malloy (text 1 of 10)
+// ==== <pkg>/m.malloy.preaggregate.malloy (text 1 of 9)
+##! experimental.persistence
+import { orders__rollup_base is orders } from "m.malloy.rollup-author.malloy"
+
+#@ persist
+source: orders__rollup__created_day_region__8294fb46 is orders__rollup_base -> {
+  group_by:
+    created_day
+    region
+  aggregate:
+    order_days__partial is count(created_day)
+}
+
+// ==== <pkg>/m.malloy.preaggregate.malloy (text 2 of 9)
 ##! experimental.persistence
 import { orders__rollup_base is orders } from "m.malloy.rollup-author.malloy"
 
@@ -172,7 +172,7 @@ source: orders__rollup__customer_id_region__8d1f78d6 is orders__rollup_base -> {
     shipped_buyers__partial is count(customer_id) { where: status = 'shipped' }
 }
 
-// ==== <pkg>/m.malloy.preaggregate.malloy (text 2 of 10)
+// ==== <pkg>/m.malloy.preaggregate.malloy (text 3 of 9)
 ##! experimental.persistence
 import { orders__rollup_base is orders } from "m.malloy.rollup-author.malloy"
 
@@ -188,7 +188,7 @@ source: orders__rollup__customer_id_region_status__8a6be01a is orders__rollup_ba
     statuses__partial is count(status)
 }
 
-// ==== <pkg>/m.malloy.preaggregate.malloy (text 3 of 10)
+// ==== <pkg>/m.malloy.preaggregate.malloy (text 4 of 9)
 ##! experimental.persistence
 import { orders__rollup_base is orders } from "m.malloy.rollup-author.malloy"
 
@@ -201,20 +201,7 @@ source: orders__rollup__customers_segment_region__2e4ddc16 is orders__rollup_bas
     segments__partial is count(customers.segment)
 }
 
-// ==== <pkg>/m.malloy.preaggregate.malloy (text 4 of 10)
-##! experimental.persistence
-import { orders__rollup_base is orders } from "m.malloy.rollup-author.malloy"
-
-#@ persist
-source: orders__rollup__region_twin_status__50a1680e is orders__rollup_base -> {
-  group_by:
-    region
-    twin__status is twin.status
-  aggregate:
-    twin_statuses__partial is count(twin.status)
-}
-
-// ==== <pkg>/m.malloy.preaggregate.malloy (text 5 of 10)
+// ==== <pkg>/m.malloy.preaggregate.malloy (text 5 of 9)
 ##! experimental.persistence
 import { orders__rollup_base is orders } from "m.malloy.rollup-author.malloy"
 
@@ -227,20 +214,20 @@ source: orders__rollup__lines_sku_region__28611baf is orders__rollup_base -> {
     skus__partial is count(lines.sku)
 }
 
-// ==== <pkg>/m.malloy.preaggregate.malloy (text 6 of 10)
+// ==== <pkg>/m.malloy.preaggregate.malloy (text 6 of 9)
 ##! experimental.persistence
 import { orders__rollup_base is orders } from "m.malloy.rollup-author.malloy"
 
 #@ persist
-source: orders__rollup__created_day_region__8294fb46 is orders__rollup_base -> {
+source: orders__rollup__region_twin_status__50a1680e is orders__rollup_base -> {
   group_by:
-    created_day
     region
+    twin__status is twin.status
   aggregate:
-    order_days__partial is count(created_day)
+    twin_statuses__partial is count(twin.status)
 }
 
-// ==== <pkg>/m.malloy.preaggregate.malloy (text 7 of 10)
+// ==== <pkg>/m.malloy.preaggregate.malloy (text 7 of 9)
 ##! experimental.persistence
 import { edges__rollup_base is edges } from "m.malloy.rollup-author.malloy"
 
@@ -253,7 +240,7 @@ source: edges__rollup__region_who__826fd815 is edges__rollup_base -> {
     whos__partial is count(who)
 }
 
-// ==== <pkg>/m.malloy.preaggregate.malloy (text 8 of 10)
+// ==== <pkg>/m.malloy.preaggregate.malloy (text 8 of 9)
 ##! experimental.persistence
 import { edges__rollup_base is edges } from "m.malloy.rollup-author.malloy"
 
@@ -266,20 +253,7 @@ source: edges__rollup__region_x__05697452 is edges__rollup_base -> {
     xs__partial is count(x)
 }
 
-// ==== <pkg>/m.malloy.preaggregate.malloy (text 9 of 10)
-##! experimental.persistence
-import { edges_nocase__rollup_base is edges_nocase } from "m.malloy.rollup-author.malloy"
-
-#@ persist
-source: edges_nocase__rollup__region_who__7bc386f2 is edges_nocase__rollup_base -> {
-  group_by:
-    region
-    who
-  aggregate:
-    whos__partial is count(who)
-}
-
-// ==== <pkg>/m.malloy.preaggregate.malloy (text 10 of 10)
+// ==== <pkg>/m.malloy.preaggregate.malloy (text 9 of 9)
 ##! experimental.persistence
 import { no_orders__rollup_base is no_orders } from "m.malloy.rollup-author.malloy"
 
@@ -338,16 +312,6 @@ source: edges is duckdb.sql("""
   measure: xs is count(x)
 }
 
-source: edges_nocase is duckdb.sql("""
-  SELECT CAST(id AS BIGINT) AS id, region, who COLLATE NOCASE AS who
-  FROM (VALUES (1, 'north', 'Bob'), (2, 'south', 'bob'), (3, 'north', 'BOB'),
-               (4, 'south', 'al'), (5, 'east', NULL)) t(id, region, who)
-""") extend {
-  primary_key: id
-  #(rollup) grain=["region", "who"]
-  measure: whos is count(who)
-}
-
 source: no_orders is duckdb.sql("""
   SELECT CAST(id AS BIGINT) AS id, region, CAST(customer_id AS BIGINT) AS customer_id
   FROM (VALUES (1, 'north', 1)) t(id, region, customer_id) WHERE false
@@ -357,26 +321,20 @@ source: no_orders is duckdb.sql("""
   measure: none_buyers is count(customer_id)
 }
 
-// ==== <pkg>/m.malloy.rollup.malloy (text 1 of 4)
+// ==== <pkg>/m.malloy.rollup.malloy (text 1 of 3)
 ##! experimental { access_modifiers persistence virtual_source }
 import { orders_raw, customers_raw, lines_raw } from "raw.malloy"
 import { orders } from "m.malloy"
-import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+import { edges, no_orders } from "m.malloy.rollup-author.malloy"
 
-// ==== <pkg>/m.malloy.rollup.malloy (text 2 of 4)
+// ==== <pkg>/m.malloy.rollup.malloy (text 2 of 3)
 ##! experimental { access_modifiers persistence virtual_source }
 import { orders_raw, customers_raw, lines_raw } from "raw.malloy"
-import { orders, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+import { orders, no_orders } from "m.malloy.rollup-author.malloy"
 import { edges } from "m.malloy"
 
-// ==== <pkg>/m.malloy.rollup.malloy (text 3 of 4)
+// ==== <pkg>/m.malloy.rollup.malloy (text 3 of 3)
 ##! experimental { access_modifiers persistence virtual_source }
 import { orders_raw, customers_raw, lines_raw } from "raw.malloy"
-import { orders, edges, no_orders } from "m.malloy.rollup-author.malloy"
-import { edges_nocase } from "m.malloy"
-
-// ==== <pkg>/m.malloy.rollup.malloy (text 4 of 4)
-##! experimental { access_modifiers persistence virtual_source }
-import { orders_raw, customers_raw, lines_raw } from "raw.malloy"
-import { orders, edges, edges_nocase } from "m.malloy.rollup-author.malloy"
+import { orders, edges } from "m.malloy.rollup-author.malloy"
 import { no_orders } from "m.malloy"

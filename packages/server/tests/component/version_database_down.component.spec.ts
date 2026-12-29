@@ -34,6 +34,7 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../../src/test_helpers/temp_storage";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 setDefaultTimeout(300_000);
 
@@ -162,7 +163,9 @@ for (const refuseOnDrift of [true, false]) {
 
       it("compiles and plans what it was published with", async () => {
          const pkg = await loaded();
-         expect(pkg.getModel("m.malloy")?.getSources()?.length).toBe(5);
+         expect((await heldModel(pkg, "m.malloy"))?.getSources()?.length).toBe(
+            5,
+         );
          expect(await addresses()).toEqual(published);
       });
    });

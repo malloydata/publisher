@@ -24,7 +24,7 @@
  */
 
 import { MalloyError } from "@malloydata/malloy";
-import { offsetOf } from "../text/malloy_lexer";
+import { textOffset } from "../../core/text_span";
 import { overlayKey } from "../../core/overlay_key";
 import type { ServedCopySpan } from "./served_copy";
 
@@ -85,8 +85,8 @@ export function failingReroots(
       const text = textOf.get(key);
       const list = spansOf.get(key);
       if (text === undefined || !list) return [];
-      const offset = offsetOf(text, start);
-      if (offset < 0) return [];
+      const offset = textOffset(text, start);
+      if (offset === undefined) return [];
       const span = list.find(
          (s) =>
             (offset >= s.declaration.start && offset < s.declaration.end) ||

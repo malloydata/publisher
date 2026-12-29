@@ -53,7 +53,11 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    read its "Red first" section, then run that test yourself in a scratch worktree, at the base
    commit, where it must fail, and at the head, where it must pass. Record both runs (command and
    result) in your report; a fix with no "Red first" section, or whose test passes at the base, is a
-   blocking finding.
+   blocking finding. A security fix shows a neutral test there, where one exists, and
+   keeps the revealing test and both its runs in its private advisory
+   ([the rule](../../../docs/release-process.md#2-build-the-release-branch)): run that test from there,
+   and report its runs, and any finding about it or about a missing neutral test, privately, never on
+   the PR.
 2. **The full review** reads the whole change, walks every item of REVIEW.md's checklist for every
    changed file, and raises every finding in that one review. Also check what the process asks of
    a PR: the upgrade-guide row and changeset for anything user-visible, the plan's Consumers row
@@ -78,7 +82,8 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    ([Batches of PRs that share files](../../../docs/release-process.md#batches-of-prs-that-share-files)).
 4. **The cap.** A PR gets at most two counted delta reviews. If fixes need a third, stop and hand the
    PR to the maintainer with the open findings: a third round means the change or the review went
-   wrong, which a person decides. A round counts unless every changed line is docs, comments or
+   wrong, which a person decides. A patch's fix stops after
+   [two failed rounds](../../../docs/release-process.md#4-patch-releases). A round counts unless every changed line is docs, comments or
    specs, or you name each code change and why it only narrows behavior (it fails closed). A change
    to a gate's decision (what passes, holds or merges) always counts. Every round still gets its
    delta review, and every delta summary classifies it in one line: `Round counts: yes|no (<why>)`;
@@ -99,8 +104,9 @@ self-reported): in a scratch worktree of the head you reviewed (`git worktree ad
 touched files, and the specs for what changed (not the full suites, which run on the branch). Run
 them as `node scripts/release/review-tier.mjs <base>..<head> --run` in that worktree: it derives the
 list from the diff (drift, typecheck and lint; the specs the diff touches; each changed module's
-own spec; the specs importing a changed module, one hop out, or for a golden spec through its test helpers) and prints the result block,
+own spec; the specs importing a changed module, one hop out, or for a golden spec through its test helpers; the specs that read a changed file from disk) and prints the result block,
 `<!-- review: pass @<full head sha> tier: <tier> checks: drift=pass,typecheck=pass,lint=pass,spec:<path>=pass -->`.
+A spec file that ran no test prints as `spec:<path>=skipped`: say in your report why it skipped and what covers it, and if only a local database was missing, start it and run again.
 The block names the head by its full 40-character sha, as printed: a shorter prefix reads as a fail. The block is your run, never the author's claim: do not accept one the author pasted. Put the block in your report, as printed, with `fail` in place of `pass` while a major finding
 remains. Only the maintainer's main session posts it on the PR, as the end of your verdict's
 comment, as it alone posts approvals; you never post it, and neither does the agent that started

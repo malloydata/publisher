@@ -99,7 +99,16 @@ interface FingerprintFailure {
    sourceName: string;
    fieldName: string;
    error: string;
+   /** See {@link ranOut}. */
+   ranOut?: true;
 }
+
+/**
+ * Whether the machine stopped the work, for want of stack or memory: the same
+ * file may pass elsewhere.
+ */
+const ranOut = (error: unknown) =>
+   error instanceof RangeError ? { ranOut: true as const } : {};
 
 /**
  * One model file's entities, planned before which of its sources the query
@@ -139,6 +148,8 @@ export type ModelEntitiesPlan =
         relativePath: string;
         packageRoot: string;
         error: string;
+        /** See {@link ranOut}. */
+        ranOut?: true;
      };
 
 interface PlanModelEntitiesOptions {
@@ -187,6 +198,7 @@ async function planOrFail(
          relativePath: file.relativePath,
          packageRoot: options.packageRoot,
          error: errMessage(error),
+         ...ranOut(error),
       };
    }
 }
@@ -402,6 +414,7 @@ async function buildDimIndexFingerprintLookup(args: {
             sourceName: candidate.sourceName,
             fieldName: candidate.fieldName,
             error: errMessage(err),
+            ...ranOut(err),
          };
          failures.push(
             candidate.guard ? { value, guard: candidate.guard } : { value },
@@ -423,7 +436,7 @@ async function buildDimIndexFingerprintLookup(args: {
          {
             sqlFingerprint,
             requiredFilterDimensions: candidate.requiredFilterDimensions,
-            recordedBuildIds: reach,
+            ...(reach && { recordedBuildIds: reach }),
          },
       );
    }

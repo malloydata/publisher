@@ -31,6 +31,7 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
  * Two persisted sources that compile to one build: `named`, at its author's
@@ -184,11 +185,12 @@ async function answer(
    const pkg = await env.getPackage(parsePackageName(PKG), false, {
       versionId: VersionRef.parse(versionId),
    });
-   const result = await pkg
-      .getModel("model.malloy")!
-      .runQuery(unrecordedAudit(), {
+   const result = await (await heldModel(pkg, "model.malloy"))!.runQuery(
+      unrecordedAudit(),
+      {
          query: `run: ${source} -> { select: who }`,
-      });
+      },
+   );
    const typed = result as unknown as {
       compactResult: { who: string }[];
       servedFrom?: string;

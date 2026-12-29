@@ -6,6 +6,7 @@ export. The words are here because a code and what it says belong together. Noth
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import sys
@@ -78,7 +79,7 @@ STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "run
 # run is never unable to end a step; add it here when it should read better.
 STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "no_questions": "there were no questions to work on",
-                     "budget_reached": "the budget was reached",
+                     "platform_limit": "a limit the platform sets was reached",
                      "turn_limit": "the turn limit was reached",
                      "refused": "a command refused to run",
                      "check_invalid": "the check came out invalid",
@@ -184,7 +185,9 @@ ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 
 # What a `spend` row is for (spend).
 SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "definitions", "golden_repair", "search_probe",
-               "derived_goldens", "confirmed_goldens")
+               "derived_goldens", "confirmed_goldens",
+               # What a run's own folder holds the cost of (record.store_folder_spend).
+               "answers", "judging", "diagnosis", "flip_classifier", "model_reading")
 
 # table -> (key columns, [(column, type, allowed values or None)])
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
@@ -210,7 +213,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("origin", "varchar", ("local", "hosted")), ("started_at", "timestamp", V),
         ("base_version", "varchar", V), ("request", "varchar", V), ("agents_version", "varchar", V),
         # The commit of the skills this run's scripts and agents read, and
-        # whether the skills differed from it: what reproduces the run.
+        # whether the skills differed from it as it began: what reproduces the
+        # run. A resume with another agents_version or commit adds it ("a, b").
         ("harness_commit", "varchar", V), ("harness_dirty", "boolean", V),
         # A caveat from whoever ran it, shown wherever the run or its
         # candidates appear (`R begin --caveat`, `R caveat`): for example, that
@@ -231,14 +235,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # (snapshot_tree): the model the run keeps until a candidate is kept
         # (kept_tree). Empty with no model repository, and on another task.
         ("start_tree", "varchar", V),
-        # What the whole run may spend (`R begin --budget-usd`): every step
-        # that spends is refused once it would pass it (budget_refusal). And
-        # who conducts when it is not an agent session: `optimize` for
+        # Who conducts when it is not an agent session: `optimize` for
         # `eval.py optimize`, whose conductor calls are the transcripts the
-        # golden audit reads. Both empty when not set. A resume reads them.
-        ("budget_usd", "double", V), ("conductor", "varchar", ("optimize", "")),
+        # golden audit reads. Empty when not set. A resume reads it.
+        ("conductor", "varchar", ("optimize", "")),
         # What a quality run works for (loop_rules.RUN_OBJECTIVES), set once at R begin. A resume reads it back.
-        # Empty on another kind of run, and on a row written before it was stored: loop_rules.DEFAULT_OBJECTIVE.
+        # Empty on another kind of run, and on a row written before it was stored: loop_rules.UNSTORED_OBJECTIVE.
         ("objective", "varchar", (*loop_rules.RUN_OBJECTIVES, "")),
         # The record shape the loop that began the run wrote (RECORD_SCHEMA_VERSION): a run an older loop began
         # stores rows this loop never reads, so a resume refuses it.
@@ -268,6 +270,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # What it measured: a quality run's set (set_version.set_sha,
         # ledger.dataset_sha) or a latency replay's workload file, hashed.
         ("set_sha", "varchar", V), ("workload_sha", "varchar", V), ("retrieval_mode", "varchar", V),
+        # The release of the server that answered, as the server says it (GET /api/v0/status); empty when it
+        # did not say.
+        ("server_release", "varchar", V),
         ("started_at", "timestamp", V), ("status", "varchar", V),
         # The workload file a latency replay ran (R measure --workload, else
         # the set's own), as R was given it: a confirm after a resume replays
@@ -340,13 +345,16 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
         ("copy_run_id", "varchar", V), ("why", "varchar", ("cleared", "rejudged", "reopened", "reanswered")),
         ("qids", "varchar", V), ("at", "timestamp", V)]),
-    # What a run paid for that no run folder holds (spend): the judge check,
-    # the golden agent's routes on an edit, and each agent call of `eval.py
-    # optimize`. One row a payment, written when it is charged. A resume
-    # adds them up again, so the run's spend and its budget do not undercount.
+    # What a run paid for. Of what no run folder holds (spend: the judge check,
+    # the golden agent's routes on an edit, each agent call of `eval.py
+    # optimize`), one row a payment, written when it is charged. Of what a run
+    # folder holds, named in `run_id`, what was paid since the last row, written
+    # as the command that paid it ends (store_folder_spend). A resume
+    # adds them up again, so the run's spend does not undercount.
     "spend": (("workflow_run_id", "n"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("n", "integer", V),
-        ("what", "varchar", SPEND_KINDS), ("candidate_id", "varchar", V), ("usd", "double", V),
+        ("what", "varchar", SPEND_KINDS), ("candidate_id", "varchar", V), ("run_id", "varchar", V),
+        ("usd", "double", V),
         # How much of `usd` is an estimate: a call that was cut off reports no cost, and may have been billed.
         ("estimated_usd", "double", V), ("at", "timestamp", V)]),
     # A person's correction of one answer's verdict (`R override`). The
@@ -665,6 +673,17 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # (its runs and its builds), in bytes read and in time.
         ("build_bytes", "double", V), ("warehouse_bytes_per_day", "double", V),
         ("warehouse_ms_per_day", "double", V),
+        # The day's least and most: before a build, what a table's read and its build cost is a range. Null when
+        # that end is unknown.
+        ("warehouse_bytes_basis", "varchar", ("measured", "estimated", "predicted", "")),
+        ("warehouse_bytes_per_day_low", "double", V), ("warehouse_bytes_per_day_high", "double", V),
+        ("warehouse_ms_per_day_low", "double", V), ("warehouse_ms_per_day_high", "double", V),
+        ("usd_per_day_low", "double", V), ("usd_per_day_high", "double", V),
+        # How many reads its tables get between two refreshes (null unless a log counted them), how many pay for
+        # one refresh, least and most, and whether they do (simulate.pays_for_itself). It never refuses an option.
+        ("reads_per_refresh", "double", V), ("break_even_reads_per_refresh_low", "double", V),
+        ("break_even_reads_per_refresh_high", "double", V),
+        ("pays_for_builds", "varchar", ("yes", "no", "about even", "never", "")),
         # When `R options` recorded the simulation: each simulation its own
         # time, so the newest of two in one run is told apart.
         ("simulated_at", "timestamp", V)]),
@@ -1348,11 +1367,71 @@ def stored_source(table: str) -> str:
     return STORED_SOURCE.format(table)
 
 
-# The stored tables a resumed workflow run and its decisions read: pull_set.py --answers fetches each one. A test
-# resumes and decides from what it fetched alone, and fails when a table that is not here is read.
-RESUME_TABLES = ("workflow", "workflow_event", "measurement", "check", "candidate", "decision", "golden",
-                 "log_sample", "option", "candidate_target", "scorecard", "verdict", "comparison", "comparison_item",
-                 "workload", "workload_item", "subject", "finding", "finding_item")
+# The stored tables a resumed workflow run and its decisions read: pull_set.py --answers fetches each one, in this
+# order (a table of RESUME_NAMED comes after the tables that name its rows). A test resumes and decides from what it
+# fetched alone, and fails when a table that is not here is read.
+RESUME_TABLES = ("workflow", "workflow_event", "measurement", "set_member", "check", "candidate", "decision", "golden",
+                 "review", "log_sample", "option", "candidate_target", "model_edit", "comparison", "comparison_item", "scorecard", "verdict",
+                 "workload", "workload_item", "subject", "finding", "finding_item", "call_field")
+# The rows of those tables that a run id alone does not find. A value of boxes/values.py is keyed by its content and
+# stored once: a later run, or a box or the model reader outside any run, that writes the same value replaces its row
+# and the run id on it. So a resume reads these rows by the ids the run's own rows name, as well as by run id:
+# {table: ((its column, ((the table that names it, the column there, a `_json` one a list of ids), ...)), ...)}.
+# Every other table's key holds the run's id, or a name made from it, so only that run writes its rows; a golden's
+# holds its revision, and a later run stores a new one.
+RESUME_NAMED = {
+    "set_member": (("set_sha", (("measurement", "set_sha"),)),),
+    # Another run stores a person's review of what this one repaired.
+    "review": (("qid", (("golden", "qid"),)),),
+    "comparison": (("comparison_id", (("decision", "comparison_id"), ("check", "comparison_id"))),),
+    "comparison_item": (("comparison_id", (("comparison", "comparison_id"),)),),
+    "scorecard": (("measurement_id", (("measurement", "measurement_id"),)),
+                  ("scorecard_id", tuple(("comparison", c) for c in (
+                      "base_scorecard_id", "candidate_scorecard_id", "base_scorecard_ids_json",
+                      "candidate_scorecard_ids_json")))),
+    "verdict": (("scorecard_id", (("scorecard", "scorecard_id"),)),),
+    "workload": (("workload_id", (("measurement", "workload_id"), ("scorecard", "workload_id"))),),
+    "workload_item": (("workload_id", (("workload", "workload_id"),)),),
+    "subject": (("subject_id", (("measurement", "subject_id"), ("scorecard", "subject_id"),
+                                ("comparison", "base_subject_id"), ("comparison", "candidate_subject_id"))),),
+    "finding": (("scorecard_id", (("scorecard", "scorecard_id"),)),),
+    "finding_item": (("finding_id", (("finding", "finding_id"),)),),
+    "call_field": (("run_id", (("measurement", "run_id"),)),),
+}
+# Of those, the values a resumed run reads by their own id: one that is named and stored nowhere refuses the resume.
+RESUME_MUST_HOLD = ("comparison", "scorecard", "workload", "subject")
+# The one kind of a shared table a resume reads, where the table's other kinds are large: the searches each try sent
+# (R show's words for a failing question), not every hit they returned.
+RESUME_KIND_OF = {"call_field": "search_target"}
+# The columns of those tables that hold an edit's diff. An edit can state a golden, and that is one reason it is
+# dropped: such a diff is left out of the fetched rows (pull_set.write_answers).
+RESUME_DIFFS = {"model_edit": "diff", "subject": "model_diff"}
+# The column beside each that is set only when there was a diff.
+DIFF_MARKS = {"model_edit": "diff_bytes", "subject": "model_diff_sha"}
+
+
+def diff_withheld(table: str, row: dict) -> bool:
+    """Whether `row` is one whose diff a resume left out. Such a row is only read: a keyed load of it would replace
+    the stored diff with an empty one, so record_io.write never writes it."""
+    return table in RESUME_DIFFS and not row.get(RESUME_DIFFS[table]) \
+        and str(row.get(DIFF_MARKS[table]) or "0") != "0"
+
+
+
+
+def resume_names(table: str, rows: dict[str, list[dict]]) -> dict[tuple[str, str], str]:
+    """What a run's rows name of `table` (RESUME_NAMED): {(the table's column, the id): the row that names it}.
+    `rows` holds the run's rows by table, those of the tables before it at least."""
+    out: dict[tuple[str, str], str] = {}
+    for col, sources in RESUME_NAMED[table]:
+        for by, named in sources:
+            for r in rows.get(by) or []:
+                for x in (json.loads(r.get(named) or "[]") if named.endswith("_json") else [r.get(named)]):
+                    if x:
+                        out.setdefault((col, str(x)), f"{by} {r.get(SCHEMA[by][0][0]) or ''}".strip())
+    return out
+
+
 # A table a resume reads that also holds a golden's content (golden_audit.CONTENT_COLUMNS): the columns the
 # resume reads of it, and nothing else of it is fetched. A golden: which question, which revision, its
 # status (what the run repaired, what it holds for a person), and the run that stored the row.

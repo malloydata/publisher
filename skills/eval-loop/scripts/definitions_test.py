@@ -277,12 +277,6 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertEqual(self.defined(), [])
         self.assertIn("nothing to propose, and no agent was asked", self.err)
 
-    def test_a_budget_reached_leaves_the_run_as_it_ended(self):
-        with mock.patch.object(definitions, "DEFINE_USD", 1e6):
-            self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
-        self.assertEqual(self.defined(), [])
-        self.assertIn("no definition proposed: Refused: proposing definitions", self.err)
-
     def test_the_kept_model_that_cannot_be_served_again_stops_the_run(self):
         def reload(*_):
             self.served.append(self.text())
@@ -299,10 +293,21 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         d = self.state()["definitions"]
         self.assertEqual(self.git("rev-list", f"{self.head}..{d['branch']}"), d["proposed"][0]["commit"])
         self.assertIn("This run kept no fix", self.pr())
+        # Its edits were refused, and it says so, though it ends well for the definition it proposed.
+        summary = json.loads((self.out / "optimize.json").read_text())
+        self.assertIn("This run opened no edit at all.", summary["refused"])
+        self.assertIn("The run still leaves 0 kept edit(s) and 1 proposed definition(s).", self.err)
         self.R("pr", "--url", "https://example.com/pull/7")
         self.assertEqual(self.state()["definitions"]["pr_url"], "https://example.com/pull/7")
         # A second call lists them again and asks nobody.
         self.assertEqual(len(self.defined()), 1)
+
+    def test_refused_edits_and_no_definition_proposed_stop_the_run(self):
+        self.edit_targets = ["no-such-question"]
+        self.reply = [{"term": "active user", "question": "Who is active?"}, {"term": "churn"}]  # questions, no proposal
+        self.assertEqual(self.optimize(), optimize.EXIT_REFUSED, self.err)
+        self.assertEqual(len(self.defined()), 1)  # it was asked, and defined nothing
+        self.assertIn("This run opened no edit at all.", self.err)
 
     def test_a_person_s_agent_runs_the_same_command_after_the_last_decision(self):
         self.baseline()
@@ -311,6 +316,9 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.R("reject", "--reason", "other")
         a = record.argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
         self.assertIn("R definitions", record.end_steps(a, record.State.load(self.out), "done")[0])
+        # R end names it first, once, while the step it needs is open; nothing is recorded.
+        self.assertIn("R definitions comes before R end", self.refused("end"))
+        self.assertEqual(self.state()["step"]["task"], "improve-quality")
         self.R("definitions")
         self.assertIn("a pull request of branch eval/", record.end_steps(a, record.State.load(self.out), "done")[0])
         # What it cost is R definitions' own (a real run called it eval.py optimize's, which never ran).
@@ -319,6 +327,22 @@ class DefinitionsTest(optimize_test.GitOptimizeBase):
         self.assertFalse([k for k in steps if "optimize" in k])
         self.assertEqual(self.text(), "source: s\n// base\n")
         self.assertIn("tries no more", self.refused("candidate", "--targets", "q1", "--title", "t"))
+        self.assertEqual(self.R("end")[0], 0, self.err)
+
+    def test_an_end_with_a_candidate_open_does_not_ask_for_definitions(self):
+        """R end named R definitions, which refuses while a candidate is open."""
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.assertEqual(self.R("end")[0], 0, self.err)
+
+    def test_a_run_may_end_without_its_definitions_and_then_proposes_none(self):
+        """R definitions after R end refused with "no step is open", and its Fix was to begin another run."""
+        self.baseline()
+        self.refused("end")
+        self.assertEqual(self.R("end")[0], 0, self.err)
+        said = self.refused("definitions")
+        self.assertIn("this run has ended", said)
+        self.assertNotIn("R begin", said)
 
     def test_an_edit_made_after_the_last_confirmed_one_is_not_put_on_the_branch(self):
         """The run began on clean files and kept an edit, so the files' other change went out as measured."""

@@ -41,6 +41,7 @@ import { serviceOverEnvironment } from "../../../src/test_helpers/materializatio
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 import { openTempStorage } from "../../../src/test_helpers/temp_storage";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -145,13 +146,11 @@ describe.skipIf(!url)(
       const served: Record<string, { ids: number[]; kind?: string }> = {};
 
       const ask = async (s: string) => {
-         const result = await pkg
-            .getModel("m.malloy")!
-            .runQuery(
-               unrecordedAudit(),
-               { query: query(s) } as never,
-               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-            );
+         const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+            unrecordedAudit(),
+            { query: query(s) } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
          return {
             ids: (result.compactResult as { id: unknown }[]).map((r) =>
                Number(r.id),

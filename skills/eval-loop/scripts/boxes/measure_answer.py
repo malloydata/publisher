@@ -8,7 +8,7 @@ returned when re-executed, its tool calls, how long it took, what it cost,
 and any error. It never reads a golden and never scores.
 
 This module is the answerer loop. `answer_all` spawns one blind answerer per
-item (`run_answerer`, with its server checks and its cost cap) and saves its
+item (`run_answerer`, with its server checks) and saves its
 transcript; `recover_voided` answers a voided item once more. Reading a run
 back for free is the same loop with `rebuild` set: `capture_answerer` reads
 the saved transcript instead of spawning, and `derive_attempt` turns it into
@@ -47,7 +47,7 @@ from mcp_payload import (doc_tokens, entity_hits, entity_ids, search_targets, se
 INSTRUMENT = "answer"
 # The run's pins that say how the answerer ran. Score adds the judge's.
 SETTINGS = ("answererModel", "answererManifest", "maxTurns", "effort", "target", "retrievalModel",
-            "retrievalJudgeModel")
+            "retrievalJudgeModel", "serverRelease")
 
 
 def _num(x: Any) -> float | None:
@@ -1004,7 +1004,7 @@ def replay_prior(case: dict[str, Any], a: argparse.Namespace, work: str, mcp: st
     prompt and each later one as a resumed turn. Their transcripts go to
     `prior.jsonl` and are never judged or scored: the attempt is the last
     turn alone. derive_attempt still checks them for contamination and
-    counts their cost, toward --max-cost-usd too. Returns (the session to resume, the prompt for the judged
+    counts their cost. Returns (the session to resume, the prompt for the judged
     question), or (None, prompt) when the case has no earlier questions."""
     prior = ((case.get("context") or {}).get("priorQuestions") or [])[-MAX_PRIOR:]
     if not prior:
@@ -1655,18 +1655,17 @@ def failures_said(attempts: list[dict[str, Any]]) -> str:
 def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
                art: pathlib.Path) -> tuple[dict[str, dict[str, Any]], bool, str | None]:
     """Answer every item, `a.parallel` at a time, stopping early on four
-    strikes, the cost cap or a served model that moved (served_moved). Returns the attempts, whether the run aborted, and
+    strikes or a served model that moved (served_moved). Returns the attempts, whether the run aborted, and
     why. The items carry no golden (refuse_goldens)."""
     refuse_goldens(cases)
     attempts: dict[str, dict[str, Any]] = {}
     # Four strikes (measure_rules.ABORT_AFTER_IN_A_ROW): that many answers in
     # a row that failed, were cut off at the turn cap, or found the server dead
-    # abort the run instead of spending the rest of the budget on attempts
-    # nobody will trust. A contaminated answer is not a strike: it is a fence,
+    # abort the run instead of making attempts nobody will trust. A contaminated answer is not a strike: it is a fence,
     # not the environment.
     strikes, aborted = 0, False
     struck: list[dict[str, Any]] = []  # the answers of the row of failures now running
-    spent, abort_reason = 0.0, None
+    abort_reason = None
     with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
         fut = {ex.submit(run_answerer, c, a, art): c for c in cases}
         for i, f in enumerate(futures.as_completed(fut), 1):
@@ -1687,7 +1686,6 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
             struck = [*struck, att] if strikes else []
             flag = "!" if att.get("error") else ("." if att["submitted"] else "?")
             print(progress_line(i, len(cases), flag, told(c), att), flush=True)
-            spent += att.get("cost_usd") or 0
             if strikes >= measure_rules.ABORT_AFTER_IN_A_ROW and not aborted:
                 aborted, abort_reason = True, "four_strikes"
                 ex.shutdown(wait=False, cancel_futures=True)
@@ -1696,17 +1694,9 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
                       f"the remaining cases were not attempted. What they said: {failures_said(struck)}",
                       flush=True)
                 break
-            if over_cost_cap(spent, a.max_cost_usd, i, len(cases)) and not aborted:
-                aborted, abort_reason = True, "max_cost"
-                ex.shutdown(wait=False, cancel_futures=True)
-                print(f"  !! answerers have cost ${spent:.2f}, at or over "
-                      f"--max-cost-usd {a.max_cost_usd:g}, with {len(cases) - i} "
-                      f"case(s) not finished -- aborting the run; no more are "
-                      f"started", flush=True)
-                break
     # Leaving the `with` waited for the answerers already running when the run
     # aborted. They finished and were paid for, so they are kept: dropped,
-    # their cost never reached `answererCostUsd`, which a budget reads.
+    # their cost never reached `answererCostUsd`.
     for f, c in fut.items():
         if c["qid"] not in attempts and f.done() and not f.cancelled():
             try:
@@ -1714,15 +1704,6 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
             except ModelMoved:
                 pass
     return attempts, aborted, abort_reason
-
-
-def over_cost_cap(spent: float, cap: float | None, done: int, total: int) -> bool:
-    """Has the run spent its cap with cases still to answer?
-
-    Not once the last case is in: there is nothing left to stop, and aborting
-    a run that finished would throw its number away for nothing.
-    """
-    return cap is not None and spent >= cap and done < total
 
 
 def queried_packages(calls: list[dict[str, Any]]) -> list[str]:

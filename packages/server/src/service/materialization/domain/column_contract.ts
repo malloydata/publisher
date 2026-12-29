@@ -35,7 +35,7 @@ import {
 import { columnNamed, diffColumns, namesOf } from "./column_diff";
 import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
 import { integerReadAsFloat, losslessWidening } from "./lossless_widening";
-import { releaseSpelling } from "./native_synonyms";
+import { releaseSpelling, withLimits } from "./native_synonyms";
 import { spelledNative } from "./native_type";
 
 /** The contract shape this release writes and reads. */
@@ -57,6 +57,39 @@ type ContractCompare = "exact" | "equality" | "none";
  * was refused or saw too little, which a rebuild may read.
  */
 type CompareFrom = "read" | "unread";
+
+/** A Postgres identity whose `collisdeterministic` is false (`PG_COLLATION_IDENTITY`). */
+const NONDETERMINISTIC_IDENTITY = /^\w+:coll\|[^|]*\|false\|/;
+
+/** Postgres's `citext`, wherever it is installed, and its unpadded `bpchar`. */
+const MERGING_POSTGRES_TYPE = /^((.*\.)?citext|bpchar)$/i;
+
+/** Postgres types Malloy reads as strings that have no collation and one spelling per value. */
+const EXACT_POSTGRES_TYPE = /^(bytea|inet|oid|xid|regtype|"char")$/i;
+
+/**
+ * Whether a Postgres or BigQuery table holds a string column that reads
+ * different spellings as equal, so that a `GROUP BY` keeps one of them: a
+ * Postgres collation that is not deterministic, any BigQuery collation, a
+ * Postgres type that does so itself, or a string its build recorded no
+ * collation for (a column of a Postgres domain over text).
+ */
+export function mergesSpellings({ dialect, columns }: ColumnContract): boolean {
+   const scope = capabilitiesOf(dialect).stringCollation;
+   const postgres = scope === "column";
+   if (!postgres && scope !== "dataset") return false;
+   return columns.some(({ nativeType, collation, compare, declaredType }) => {
+      if (collation !== null) {
+         return postgres
+            ? NONDETERMINISTIC_IDENTITY.test(collation)
+            : collation !== BINARY_COLLATION;
+      }
+      if (!postgres) return compare === "none";
+      if (MERGING_POSTGRES_TYPE.test(nativeType)) return true;
+      const string = compare === "none" || declaredType === "string";
+      return string && !EXACT_POSTGRES_TYPE.test(nativeType);
+   });
+}
 
 /** One column a build recorded. */
 type ContractColumn = {
@@ -566,6 +599,11 @@ type Compatibility =
          * (`load-type-field-widened`): the table holds as built.
          */
         widened?: string[];
+        /**
+         * Those read now as a type that holds less, which is answered as a
+         * wider one is (`load-type-field-narrowed`).
+         */
+        narrowed?: string[];
      }
    | { ok: false; code: IncompatibleCode; columns: string[] };
 
@@ -594,7 +632,12 @@ export function compatible(
       (
          c,
          now,
-      ): "column_retyped" | "collation_changed" | "widened" | undefined => {
+      ):
+         | "column_retyped"
+         | "collation_changed"
+         | "widened"
+         | "narrowed"
+         | undefined => {
          const type = now.nativeType ?? now.type;
          if (
             type === undefined ||
@@ -615,9 +658,11 @@ export function compatible(
          }
          // Read only when the table is compatible, so no column judged
          // recollated is ever left out of it.
-         return widens(c.nativeType, type, contract.dialect)
-            ? "widened"
-            : undefined;
+         if (!widens(c.nativeType, type, contract.dialect)) return undefined;
+         const [from, to] = [c.nativeType, type].map((t) =>
+            withLimits(releaseSpelling(t, contract.dialect), contract.dialect),
+         );
+         return losslessWidening(from, to) ? "widened" : "narrowed";
       },
    );
    for (const [kind, code] of [
@@ -644,7 +689,12 @@ export function compatible(
       }
    }
    const widened = namesOf(diff, "widened");
-   return widened.length > 0 ? { ok: true, widened } : { ok: true };
+   const narrowed = namesOf(diff, "narrowed");
+   return {
+      ok: true,
+      ...(widened.length > 0 ? { widened } : {}),
+      ...(narrowed.length > 0 ? { narrowed } : {}),
+   };
 }
 
 /**

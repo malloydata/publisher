@@ -12,7 +12,7 @@
  * named reason (`not_rerooted`).
  */
 
-import { sourceIDNamed } from "../core/source_identity";
+import { mkSourceID, sourceIDNamed } from "../core/source_identity";
 import { isRollupOrigin, originOf } from "./domain/table_plans";
 import { isSourceDef, type SourceDef } from "@malloydata/malloy";
 import { logger } from "../../logger";
@@ -27,9 +27,10 @@ import { collectEntryPointGates } from "../governance/gate_classification";
 import { structsReachedFrom } from "../model/ir/source_graph";
 import { keepsGatesWhenReadExact } from "./domain/admission";
 import type { TableRead } from "./domain/gate_policy";
-import { pin, type Snapshot } from "./domain/binding";
+import { type Binding, pin, type Snapshot } from "./domain/binding";
 import type { FreshnessManifest } from "./domain/types";
 import type { PlanLifecycle } from "./plan_lifecycle";
+import type { StoredTables } from "./plan/stored_tables";
 
 type BuildPlan = PlanLifecycle["buildPlan"];
 import {
@@ -53,6 +54,13 @@ import {
    type ServeVerdict,
 } from "./serve/serve_verdict";
 import type { ServedCopyProblem } from "./serve/served_copy_types";
+import {
+   basesReadThrough,
+   type CompiledServedCopy,
+   copyAt,
+   type CopyReport,
+   holdsSource,
+} from "./serve/copy_report";
 import { byActionability } from "./domain/source_decline";
 import { previewNativeSchema } from "./stored_column_types";
 import { reachableSourceIDs, SourceMap } from "./text/source_map";
@@ -107,6 +115,23 @@ export interface DeploymentFacts {
    planInstaller?(): (apply: () => void) => Promise<boolean>;
 }
 
+/** What a version's file says of its stored tables, for a version that keeps no model in memory. */
+export interface VersionTables {
+   /** Absent: it plans none, or they could not be planned. */
+   stored?: StoredTables;
+   /** Whether there is a model of each file at `paths`, or of every file. */
+   readable(paths: readonly string[] | undefined): boolean;
+   /** `PackageMaterialization.declaredOnSurface`. */
+   declaredOnSurface: readonly string[];
+   /** Each model file that reads a bound table. No report: its copy is not made. */
+   copies: readonly { modelPath: string; report?: CopyReport }[];
+}
+
+/** What a version would answer from, were its tables built. Nothing is bound. */
+export interface CopiesAsIfBuilt extends Pick<VersionTables, "copies"> {
+   bindings: readonly Binding[];
+}
+
 /** What the verdicts read of the facade that holds them. */
 interface ServeVerdictsHost {
    readonly plan: PlanLifecycle;
@@ -124,6 +149,10 @@ interface ServeVerdictsHost {
    deploymentFacts(): DeploymentFacts | undefined;
    declarationOf(sourceID: string): unknown;
    persistedViewBuildIDs(): Set<string>;
+   /** Of a version that keeps no model in memory. Absent: `models` has them all. */
+   versionTables(): VersionTables | undefined;
+   /** Of such a version: its copies over the tables of its plan, as if each were built. */
+   copiesAsIfBuilt(): Promise<CopiesAsIfBuilt>;
 }
 
 /** The live serve verdicts the path report reads, by table and by source. */
@@ -249,8 +278,8 @@ export class ServeVerdicts {
          bound: bound ?? {},
          ...(plan.buildPlan
             ? {
-                 refused: new Set(
-                    Object.keys(plan.buildPlan.refusedSources ?? {}),
+                 refused: new Map(
+                    Object.entries(plan.buildPlan.refusedSources ?? {}),
                  ),
               }
             : {}),
@@ -289,19 +318,48 @@ export class ServeVerdicts {
       }
    }
 
-   private compute(): ServeVerdict[] {
-      const host = this.host;
-      const plan = host.plan;
-      const buildPlan = plan.buildPlan;
+   /** What the verdicts read of the models, or of what the version's file says of them. */
+   private ofModels(): {
+      index: EntryPointIndex | undefined;
+      persistedViews: ReadonlyMap<string, PersistedResultOf>;
+      servedCopy: ServedCopyState;
+   } {
+      const { host } = this;
+      const tables = host.versionTables();
+      if (tables) {
+         return {
+            index: entryPointsOf(tables, host.publishedSurface()),
+            persistedViews: persistedResultsOf(tables),
+            servedCopy: this.servedCopies(),
+         };
+      }
       const models = host.models();
-      const index = this.entryPointIndex(models);
       const persistedViews = new Map<string, PersistedResultOf>();
       for (const model of models.values()) {
          for (const v of model.persistedViewBuilds() ?? []) {
             persistedViews.set(v.buildSourceID, v);
          }
       }
-      const servedCopy = servedCopyState(models);
+      return {
+         index: this.entryPointIndex(models),
+         persistedViews,
+         servedCopy: this.servedCopies(),
+      };
+   }
+
+   private servedCopies(): ServedCopyState {
+      const { host } = this;
+      const tables = host.versionTables();
+      return tables
+         ? reportedCopies(tables, host.snapshot().bindings, new Date())
+         : servedCopyState(host.models());
+   }
+
+   private compute(): ServeVerdict[] {
+      const host = this.host;
+      const plan = host.plan;
+      const buildPlan = plan.buildPlan;
+      const { index, persistedViews, servedCopy } = this.ofModels();
       const materializeIDs = new Set(Object.keys(plan.materializePlans));
       // Pinned now: freshness is read once, as a query reads it.
       const pinned = pin(host.snapshot(), new Date());
@@ -338,6 +396,7 @@ export class ServeVerdicts {
                   : { rollup: false, table: { tier: "database" } },
             ),
          refusedAtBind: (_sourceID, source) => this.refusedAtBind(source),
+         manifestUnread: pinned.snapshot.manifestUnread === true,
          boundEntityIds: new Set(Object.keys(host.databaseEntries() ?? {})),
          freshEntityIds: new Set(Object.keys(pinned.compilerManifest.entries)),
          contractVerdicts: host.contractVerdicts(),
@@ -414,6 +473,8 @@ export class ServeVerdicts {
 
    /** {@link declaredMaterializeMemo}'s read. */
    private declaredMaterialize(plan: unknown, sourceID: string): boolean {
+      const tables = this.host.versionTables();
+      if (tables) return isAuthored(tables, sourceID);
       const models = this.host.models();
       let memo = this.declaredMaterializeMemo;
       if (!memo || memo.plan !== plan || memo.models !== models) {
@@ -438,7 +499,8 @@ export class ServeVerdicts {
    private liveVerdictsByTable(): LiveVerdicts | undefined {
       const host = this.host;
       const plan = host.plan;
-      const models = host.models();
+      const tables = host.versionTables();
+      const models = tables ? undefined : host.models();
       const key = [
          plan.buildPlan,
          host.databaseEntries(),
@@ -450,7 +512,7 @@ export class ServeVerdicts {
          this.deploymentSignature(),
          // Each model's served copy compiles after the bind and is dropped on
          // invalidation; a `#(materialize)` verdict reads it.
-         servedCopyState(models).signature,
+         signatureOf(this.servedCopies()),
       ];
       const cached = this.liveVerdictCache;
       if (cached && cached.key.every((part, i) => part === key[i])) {
@@ -550,60 +612,18 @@ export class ServeVerdicts {
    private async withServePaths(
       verdicts: ServeVerdict[],
    ): Promise<ServeVerdict[]> {
-      const host = this.host;
-      const plan = host.plan;
-      const sources = plan.servingPlan()?.sources ?? {};
-      const eligible = plan.databaseSourceEligibility?.eligibleEntityIds;
-      const viewBuilds = host.persistedViewBuildIDs();
-      const entries: FreshnessManifest = {};
-      for (const source of Object.values(sources)) {
-         entries[source.sourceEntityId] = {
-            tableName: `preview_${source.sourceEntityId}`,
-            connectionName: source.connectionName,
-         };
-      }
-      const persistSchema = (sourceID: string) =>
-         persistStoredColumnsOf(host.declarationOf(sourceID));
-      const bindings = deriveDatabaseServeBindings({
-         entries,
-         planSources: sources,
-         materializePlans: plan.materializePlans,
-         eligible: (sourceID) =>
-            !!eligible?.has(sources[sourceID]?.sourceEntityId ?? ""),
-         persistSchema,
-         notPersist: (sourceID) => viewBuilds.has(sourceID),
-      }).map((b) => previewNativeSchema(b, sources));
-      const rerooted = new Set<string>();
-      const throughBase = new Set<string>();
-      const gateDeclined = new Set<string>();
+      const copies = await this.previewCopies();
+      const rerooted = new Set(copies.flatMap((c) => [...c.rerooted]));
+      const throughBase = new Set(copies.flatMap((c) => [...c.throughBase]));
+      const gateDeclined = new Set(
+         copies.flatMap((c) => [...(c.gateDeclined ?? [])]),
+      );
       const problems = new Map<string, string>();
-      // Each model's preview copy, for what a refused refinement reads
-      // through: judged from the preview's own bindings, never the bind's.
-      const copies: CompiledServedCopy[] = [];
-      for (const [modelPath, model] of host.models()) {
-         const preview = await model.previewServedCopy?.(bindings);
-         if (preview) {
-            copies.push({
-               modelPath,
-               modelDef: model.getModelDef?.(),
-               rerooted: preview.rerooted,
-               throughBase: preview.throughBase,
-               gateDeclined: preview.gateDeclined,
-               gateDeclinesSource: preview.gateDeclinesSource,
-               chainDeclined: preview.chainDeclined,
-               problems: preview.problems,
-            });
-         }
-         for (const id of preview?.rerooted ?? []) rerooted.add(id);
-         for (const id of preview?.throughBase ?? []) throughBase.add(id);
-         for (const id of preview?.gateDeclined ?? []) gateDeclined.add(id);
-         for (const p of preview?.problems ?? []) {
-            if (p.sourceID && !problems.has(p.sourceID)) {
-               problems.set(p.sourceID, p.reason);
-            }
-         }
+      for (const { sourceID, reason } of copies.flatMap((c) => c.problems)) {
+         if (sourceID && !problems.has(sourceID))
+            problems.set(sourceID, reason);
       }
-      const buildPlan = plan.buildPlan;
+      const { buildPlan } = this.host.plan;
       return verdicts.map((verdict) => {
          const v = refusedReadThrough(verdict, buildPlan, (sourceID) =>
             readThroughBaseIn(
@@ -628,6 +648,60 @@ export class ServeVerdicts {
                : {}),
          };
       });
+   }
+
+   /**
+    * Each model's served copy over the tables of the plan, for what a refused
+    * refinement reads through: judged from the preview's own bindings, never the
+    * bind's.
+    */
+   private async previewCopies(): Promise<readonly CompiledServedCopy[]> {
+      const host = this.host;
+      const tables = host.versionTables();
+      if (tables) {
+         const { copies, bindings } = await host.copiesAsIfBuilt();
+         const now = new Date();
+         return reportedCopies({ ...tables, copies }, bindings, now).compiled;
+      }
+      const plan = host.plan;
+      const sources = plan.servingPlan()?.sources ?? {};
+      const eligible = plan.databaseSourceEligibility?.eligibleEntityIds;
+      const viewBuilds = host.persistedViewBuildIDs();
+      const entries: FreshnessManifest = {};
+      for (const source of Object.values(sources)) {
+         entries[source.sourceEntityId] = {
+            tableName: `preview_${source.sourceEntityId}`,
+            connectionName: source.connectionName,
+         };
+      }
+      const persistSchema = (sourceID: string) =>
+         persistStoredColumnsOf(host.declarationOf(sourceID));
+      const bindings = deriveDatabaseServeBindings({
+         entries,
+         planSources: sources,
+         materializePlans: plan.materializePlans,
+         eligible: (sourceID) =>
+            !!eligible?.has(sources[sourceID]?.sourceEntityId ?? ""),
+         persistSchema,
+         notPersist: (sourceID) => viewBuilds.has(sourceID),
+      }).map((b) => previewNativeSchema(b, sources));
+      const copies: CompiledServedCopy[] = [];
+      for (const [modelPath, model] of host.models()) {
+         const preview = await model.previewServedCopy?.(bindings);
+         if (preview) {
+            copies.push({
+               modelPath,
+               modelDef: model.getModelDef?.(),
+               rerooted: preview.rerooted,
+               throughBase: preview.throughBase,
+               gateDeclined: preview.gateDeclined,
+               gateDeclinesSource: preview.gateDeclinesSource,
+               chainDeclined: preview.chainDeclined,
+               problems: preview.problems,
+            });
+         }
+      }
+      return copies;
    }
 
    /**
@@ -758,28 +832,115 @@ export class ServeVerdicts {
    }
 }
 
-/**
- * What the models' served copies re-root, by author `sourceID`,
- * as each one's last committed compile left them: `on` when any model's
- * served copy is enabled, `uncompiled` when one has yet to compile for the
- * first time, and a `signature` that changes whenever either does.
- * `uncompiledHolds` says whether such a model holds a source, so its
- * judgement waits for that model's first compile.
- */
-function servedCopyState(models: ReadonlyMap<string, Model>): {
+/** {@link servedCopyState} from the reports of the copies. */
+function reportedCopies(
+   { copies, stored }: VersionTables,
+   bindings: readonly Binding[],
+   now: Date,
+): ServedCopyState {
+   const compiled: CompiledServedCopy[] = [];
+   const uncompiled: string[] = [];
+   for (const { modelPath, report } of copies) {
+      if (report) compiled.push(copyAt(modelPath, report, bindings, now));
+      else uncompiled.push(modelPath);
+   }
+   return {
+      on: true,
+      uncompiled: uncompiled.length > 0,
+      compiled,
+      uncompiledHolds: (sourceID) =>
+         uncompiled.some((path) => stored?.reached[path]?.includes(sourceID)),
+   };
+}
+
+/** {@link ServeVerdicts.buildEntryPointIndex} from what the version's file says. */
+function entryPointsOf(
+   { stored, readable }: VersionTables,
+   surface: ReturnType<ServeVerdictsHost["publishedSurface"]>,
+): EntryPointIndex | undefined {
+   if (!stored || !readable(surface?.map(({ modelPath }) => modelPath))) {
+      return undefined;
+   }
+   const listed = new Set(
+      surface?.flatMap(({ modelPath, names, queries = [] }) =>
+         [...names, ...queries].map((name) => mkSourceID(name, modelPath)),
+      ),
+   );
+   const roots = stored.entryPoints
+      .filter(
+         ({ modelPath, name }) =>
+            !surface || listed.has(mkSourceID(name, modelPath)),
+      )
+      .map(({ gated, reads }) => ({ gated, ids: new Set(reads) }));
+   return {
+      roots,
+      reached: surface && new Set(roots.flatMap(({ ids }) => [...ids])),
+   };
+}
+
+function persistedResultsOf({
+   stored,
+}: VersionTables): ReadonlyMap<string, PersistedResultOf> {
+   const found = new Map<string, PersistedResultOf>();
+   for (const { sourceID, runsOn, tables } of stored?.readers ?? []) {
+      for (const id of tables) {
+         const view = stored!.plan.persistedViews[id];
+         if (view && sourceID !== undefined)
+            found.set(id, { ...view, sourceID });
+         const query = stored!.plan.persistedQueries?.[id];
+         if (query) found.set(id, { ...query, ...runsOn });
+      }
+   }
+   return found;
+}
+
+/** Whether an author declared the source, and no rollup, view or query made it. */
+function isAuthored({ stored }: VersionTables, sourceID: string): boolean {
+   const { refusedRollups, persistedViews, persistedQueries } =
+      stored?.plan ?? {};
+   return [refusedRollups, persistedViews, persistedQueries].every(
+      (made) => made?.[sourceID] === undefined,
+   );
+}
+
+interface ServedCopyState {
+   /** Any model's served copy is enabled. */
    on: boolean;
+   /** One has yet to compile for the first time. */
    uncompiled: boolean;
-   ids: ReadonlySet<string>;
    /** Each model whose served copy has compiled, and what it left. */
    compiled: readonly CompiledServedCopy[];
    uncompiledHolds: (sourceID: string) => boolean;
-   signature: string;
-} {
+}
+
+/** It changes whenever what `state` says does. */
+function signatureOf({ on, uncompiled, compiled }: ServedCopyState): string {
+   if (!on) return "off";
+   const sorted = (ids: Iterable<string> = []) => [...ids].sort();
+   return JSON.stringify([
+      uncompiled,
+      compiled.map((copy) => [
+         copy.modelPath,
+         copy.problems.map((p) => [p.reason, p.sourceID]),
+         sorted(copy.rerooted),
+         sorted(copy.throughBase),
+         sorted(copy.gateDeclined),
+      ]),
+   ]);
+}
+
+/**
+ * What the models' served copies re-root, by author `sourceID`,
+ * as each one's last committed compile left them: `on` when any model's
+ * served copy is enabled, and `uncompiled` when one has yet to compile for
+ * the first time.
+ * `uncompiledHolds` says whether such a model holds a source, so its
+ * judgement waits for that model's first compile.
+ */
+function servedCopyState(models: ReadonlyMap<string, Model>): ServedCopyState {
    let on = false;
    let uncompiled = false;
-   const ids = new Set<string>();
    const compiled: CompiledServedCopy[] = [];
-   const parts: string[] = [];
    const uncompiledModels: Model[] = [];
    for (const [modelPath, model] of models) {
       const reread = model.servedCopySourceIDs?.();
@@ -790,7 +951,6 @@ function servedCopyState(models: ReadonlyMap<string, Model>): {
          uncompiledModels.push(model);
          continue;
       }
-      for (const id of reread) ids.add(id);
       const problems = model.servedCopyProblems?.() ?? [];
       const throughBase = model.servedCopyThroughBaseIDs?.() ?? new Set();
       const gateDeclined = model.servedCopyGateDeclinedIDs?.() ?? new Set();
@@ -805,15 +965,7 @@ function servedCopyState(models: ReadonlyMap<string, Model>): {
          chainDeclined: model.servedCopyChainDeclinedIDs?.() ?? new Set(),
          problems,
       });
-      parts.push(
-         `${modelPath}=${problems.map((p) => `${p.reason}/${p.sourceID ?? ""}`).join(";")}` +
-            `/${[...throughBase].sort().join(";")}` +
-            `/${[...gateDeclined].sort().join(";")}`,
-      );
    }
-   const signature = on
-      ? `${uncompiled ? "uncompiled" : "compiled"}:${[...ids].sort().join(",")}:${parts.join("|")}`
-      : "off";
    // Holds as `servedCopyOutcomeOf` reads it: the model declares or
    // imports the source.
    const uncompiledHolds = (sourceID: string) =>
@@ -823,10 +975,8 @@ function servedCopyState(models: ReadonlyMap<string, Model>): {
    return {
       on,
       uncompiled,
-      ids,
       compiled,
       uncompiledHolds,
-      signature,
    };
 }
 
@@ -857,35 +1007,6 @@ function copyGeneration(problems: readonly ServedCopyProblem[]): number {
       copyGenerations.set(problems, generation);
    }
    return generation;
-}
-
-/** One model's compiled served copy, as the verdicts read it. */
-interface CompiledServedCopy {
-   modelPath: string;
-   modelDef: unknown;
-   /** The sources it re-rooted on a stored table. */
-   rerooted: ReadonlySet<string>;
-   /** The sources it left as written, read through a base it re-rooted. */
-   throughBase: ReadonlySet<string>;
-   /**
-    * The sources it re-roots, or serves through a re-rooted base, whose
-    * row-level gate it cannot graft: their queries are answered live.
-    */
-   gateDeclined?: ReadonlySet<string>;
-   /**
-    * Whether it would decline a query on the source of this name for a
-    * row-level gate it cannot graft, for a source it holds no binding for.
-    * Absent: never.
-    */
-   gateDeclinesSource?(name: string): boolean;
-   /**
-    * The sources whose presence on a query's chain makes it decline the
-    * query (opted out of persist, or exposing an uncarried field), as
-    * `checkOptOut` reads them. Absent: none.
-    */
-   chainDeclined?: ReadonlySet<string>;
-   /** What its `served-copy-not-served` warnings are read from. */
-   problems: readonly ServedCopyProblem[];
 }
 
 /**
@@ -935,9 +1056,7 @@ export function servedCopyOutcomeOf(
       // A source the copy re-roots and declines for its gate is held, named
       // or not (an import of an import, held only as a named source's base).
       const holds =
-         own.length > 0 ||
-         gateDeclined ||
-         SourceMap.of(copy.modelDef).node(sourceID) !== undefined;
+         own.length > 0 || gateDeclined || holdsSource(copy, sourceID);
       if (!holds) continue;
       const whole = copy.problems.filter((p) => p.sourceID === undefined);
       const reasons = byActionability([...own, ...whole].map((p) => p.reason));
@@ -976,43 +1095,10 @@ export function readThroughBaseIn(
    entityIdOf: (sourceID: string) => string | undefined,
 ): ReadThroughBase | undefined {
    for (const copy of compiled) {
-      const map = SourceMap.of(copy.modelDef);
-      let node = map.node(sourceID);
-      // A query on it that the copy declines for its own gate is answered
-      // live, whatever base it reads: judged as a query on it is, by name
-      // (it holds no binding, so it is never in `throughBase`).
-      if (
-         !node ||
-         gateDeclinedIn(copy, sourceID) ||
-         (node.name !== undefined &&
-            copy.gateDeclinesSource?.(node.name) === true)
-      ) {
-         continue;
-      }
-      // Nor is one whose chain holds a source the copy declines every query
-      // through (opted out of persist, or exposing an uncarried field), as
-      // `checkOptOut` declines it.
-      if (map.chainOf(node.def).some((id) => copy.chainDeclined?.has(id))) {
-         continue;
-      }
-      for (let hops = 0; node && hops < 64; hops++) {
-         const base = node.base;
-         if (!base || base.hop === "query" || base.sourceID === undefined) {
-            break;
-         }
-         if (
-            copy.rerooted.has(base.sourceID) &&
-            !gateDeclinedIn(copy, base.sourceID)
-         ) {
-            const tableId = entityIdOf(base.sourceID);
-            return {
-               sourceName: map.node(base.sourceID)?.name ?? base.sourceID,
-               sourceID: base.sourceID,
-               ...(tableId !== undefined ? { tableId } : {}),
-            };
-         }
-         node = map.node(base.sourceID);
-      }
+      const [base] = basesReadThrough(copy, sourceID);
+      if (!base) continue;
+      const tableId = entityIdOf(base.sourceID);
+      return { ...base, ...(tableId !== undefined ? { tableId } : {}) };
    }
    return undefined;
 }

@@ -107,15 +107,16 @@ interface JoinGates {
  * route would deny on it.
  */
 function gatesOn(struct: IrJoin, modelDef: ModelDef | undefined): JoinGates {
-   const known = gatesMemo.get(struct);
-   if (known) return known;
-   const gates = readGatesOn(struct, modelDef);
-   gatesMemo.set(struct, gates);
+   if (!modelDef) return readGatesOn(struct, modelDef);
+   let byStruct = gatesMemo.get(modelDef);
+   if (!byStruct) gatesMemo.set(modelDef, (byStruct = new WeakMap()));
+   let gates = byStruct.get(struct);
+   if (!gates) byStruct.set(struct, (gates = readGatesOn(struct, modelDef)));
    return gates;
 }
 
-/** A joined struct's gates, read once: the registry walk behind them is the cost. */
-const gatesMemo = new WeakMap<IrJoin, JoinGates>();
+/** A model's joined structs' gates, read once: the registry walk behind them is the cost. */
+const gatesMemo = new WeakMap<ModelDef, WeakMap<IrJoin, JoinGates>>();
 
 function readGatesOn(
    struct: IrJoin,

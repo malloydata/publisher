@@ -18,10 +18,10 @@ import {
    nothingAt,
    pathInFolder,
    settledOrThrow,
-   unlessAborted,
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
+import { unlessAborted } from "../core/unless_aborted";
 import { assertDistinctLocalNames } from "./local_names";
 import { capped, downloadAndUnzip, MAX_ARCHIVE_BYTES, writeBody } from "./zip";
 

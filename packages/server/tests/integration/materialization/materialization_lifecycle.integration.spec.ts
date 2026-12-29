@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import path from "path";
 import { fileURLToPath } from "url";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
-import { Package } from "../../../src/service/package/package";
+import { HeldVersions } from "../../../src/service/start/held_versions";
 import { parseEnvironmentName } from "../../../src/service/core/identity";
 import { bootMainServer } from "../../harness/main_server";
 import { pollFor, TERMINAL_STATUSES, waitUntilOk } from "./polling";
@@ -384,7 +384,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
             // byte-compatible with the CREATE side's quoteTablePath: a
             // case-folding engine (Snowflake uppercases unquoted identifiers)
             // can only resolve the case-preserved created table through the
-            // same quoting (Package.quoteBoundTableNames).
+            // same quoting (bindDatabaseEntries).
             expect(routed.tableSql).toContain('"order_summary"');
             expect(routedCompiled).toContain('"order_summary"');
 
@@ -430,7 +430,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
       }
 
       /**
-       * Hold the next manifest load (`Package.reloadAllModels`, which the run
+       * Hold the next manifest load (`HeldVersions.rebind`, which the run
        * calls under the package's lock) until `release`; later calls pass.
        */
       function holdNextLoad() {
@@ -438,22 +438,21 @@ describe("Materialization REST API: single-call (E2E)", () => {
          const loading = new Promise<void>((r) => (entered = r));
          let release!: () => void;
          const released = new Promise<void>((r) => (release = r));
-         const original = Package.prototype.reloadAllModels;
+         const original = HeldVersions.prototype.rebind;
          let held = false;
-         const spy = spyOn(
-            Package.prototype,
-            "reloadAllModels",
-         ).mockImplementation(async function (
-            this: Package,
-            ...args: Parameters<Package["reloadAllModels"]>
-         ) {
-            if (!held) {
-               held = true;
-               entered();
-               await released;
-            }
-            return original.apply(this, args);
-         });
+         const spy = spyOn(HeldVersions.prototype, "rebind").mockImplementation(
+            async function (
+               this: HeldVersions,
+               ...args: Parameters<HeldVersions["rebind"]>
+            ) {
+               if (!held) {
+                  held = true;
+                  entered();
+                  await released;
+               }
+               return original.apply(this, args);
+            },
+         );
          return { loading, release, restore: () => spy.mockRestore() };
       }
 
@@ -535,18 +534,18 @@ describe("Materialization REST API: single-call (E2E)", () => {
          "records a load that fails on the run, which still settles, and the package serves as before",
          async () => {
             await fetch(`${baseUrl}${API}?reload=true`);
-            const original = Package.prototype.reloadAllModels;
+            const original = HeldVersions.prototype.rebind;
             let failed = false;
             const spy = spyOn(
-               Package.prototype,
-               "reloadAllModels",
+               HeldVersions.prototype,
+               "rebind",
             ).mockImplementation(async function (
-               this: Package,
-               ...args: Parameters<Package["reloadAllModels"]>
+               this: HeldVersions,
+               ...args: Parameters<HeldVersions["rebind"]>
             ) {
                if (!failed) {
                   failed = true;
-                  throw new Error("the package no longer compiles");
+                  return new Error("the bind could not be made");
                }
                return original.apply(this, args);
             });
@@ -561,8 +560,8 @@ describe("Materialization REST API: single-call (E2E)", () => {
                expect(settled.status).toBe("MANIFEST_FILE_READY");
                expect(settled.metadata).toMatchObject({
                   autoLoad: "failed",
-                  autoLoadStep: "reload",
-                  autoLoadError: "the package no longer compiles",
+                  autoLoadStep: "bind",
+                  autoLoadError: "the bind could not be made",
                });
                expect(String(settled.error)).toContain("Built, but not served");
                expect(await executedSql()).toContain("data/orders.csv");

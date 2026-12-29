@@ -64,7 +64,6 @@ const UNSERVED: UnservedTableCode[] = [
    "load-table-expired",
    "load-table-unbuilt",
    "load-table-withdrawn",
-   "load-table-key-conflict",
 ];
 
 describe("a source refusal names its source once", () => {

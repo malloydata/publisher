@@ -24,16 +24,18 @@ import {
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { pathToFileURL } from "url";
 
 import { AccessDeniedError } from "../../errors";
 import { logger } from "../../logger";
 import { Environment } from "../environment/environment";
+import { compileURL } from "../core/compile_root";
 import { Model } from "./model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import type { Package } from "./package";
 import { installSettings } from "../../test_helpers/settings_env";
 import { parsePackageName } from "../core/identity";
 import { QueryPrivileges } from "../query/model_query_request";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 /** Puts back the settings the current test installed. */
 let restoreSettings: (() => void) | undefined;
@@ -185,7 +187,7 @@ describe("one QueryModel per hydrated model", () => {
       "builds it once for every query, and none at load when the worker prepared the render-tag results",
       async () => {
          const pkg = await loadPackage();
-         const model = pkg.getModel("m.malloy")!;
+         const model = (await heldModel(pkg, "m.malloy"))!;
          const modelDef = model.getModelDef();
          // The load worker prepares the render-tag targets (see
          // SerializedModel.renderTagResults), so the load builds none here.
@@ -202,7 +204,9 @@ describe("one QueryModel per hydrated model", () => {
       async () => {
          const shared = await loadPackage();
          const sharedWarnings = shared.getPackageMetadata().warnings;
-         const sharedAnswers = await answers(shared.getModel("m.malloy")!);
+         const sharedAnswers = await answers(
+            (await heldModel(shared, "m.malloy"))!,
+         );
          const sharedBuilds = builds;
 
          // The old behaviour: never build the shared one.
@@ -218,9 +222,9 @@ describe("one QueryModel per hydrated model", () => {
             expect(perCompile.getPackageMetadata().warnings).toEqual(
                sharedWarnings,
             );
-            expect(await answers(perCompile.getModel("m.malloy")!)).toEqual(
-               sharedAnswers,
-            );
+            expect(
+               await answers((await heldModel(perCompile, "m.malloy"))!),
+            ).toEqual(sharedAnswers);
             // Per compile: one per query.
             expect(builds).toBeGreaterThan(sharedBuilds);
          } finally {
@@ -256,12 +260,12 @@ describe("one QueryModel per materializer a query compiles against", () => {
       dirs.push(dir);
       await fs.writeFile(path.join(dir, "m.malloy"), text);
       const duckdb = new DuckDBConnection("duckdb", ":memory:");
-      const model = await Model.create(
-         "pkg",
-         dir,
-         "m.malloy",
-         new Map<string, Connection>([["duckdb", duckdb]]),
-      );
+      const model = await modelFromFile({
+         packageName: "pkg",
+         packagePath: dir,
+         modelPath: "m.malloy",
+         connections: new Map<string, Connection>([["duckdb", duckdb]]),
+      });
       return { model, duckdb };
    }
 
@@ -359,7 +363,7 @@ source: X is duckdb.sql("SELECT 'org1' AS org_id, 1 AS id UNION ALL SELECT 'org2
          dirs.push(dir);
          const file = path.join(dir, "m.malloy");
          await fs.writeFile(file, text);
-         const fileUrl = pathToFileURL(file).toString();
+         const fileUrl = compileURL("m.malloy").href;
          const duckdb = new DuckDBConnection("duckdb", ":memory:");
          try {
             // The stored table answers 99 where the live source answers 10.

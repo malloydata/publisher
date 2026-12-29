@@ -18,7 +18,8 @@ import * as os from "os";
 import * as path from "path";
 import { AccessDeniedError, QueryCancelledError } from "../../errors";
 import { parseRetrievalConfig } from "../../settings/retrieval_config";
-import { Model } from "../../service/package/model";
+import type { Model } from "../../service/package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 import { indexValueFetcherFor } from "../index/values_index";
 import { valueFetcherFor } from "./values";
 import { keptValues } from "./judge";
@@ -251,12 +252,12 @@ describe("the lookup query over a real model (gates are the query path's)", () =
       dir = fs.mkdtempSync(path.join(os.tmpdir(), "values-real-"));
       fs.writeFileSync(path.join(dir, "m.malloy"), REAL_MODEL);
       duckdb = new DuckDBConnection("duckdb", ":memory:", dir);
-      const model = await Model.create(
-         "pkg",
-         dir,
-         "m.malloy",
-         new Map<string, Connection>([["duckdb", duckdb]]),
-      );
+      const model = await modelFromFile({
+         packageName: "pkg",
+         packagePath: dir,
+         modelPath: "m.malloy",
+         connections: new Map<string, Connection>([["duckdb", duckdb]]),
+      });
       expect(
          (model as unknown as { compilationError?: Error }).compilationError,
       ).toBeUndefined();
@@ -538,17 +539,26 @@ describe("the lookup query over a real model (gates are the query path's)", () =
    });
 });
 
-describe("the model resolver a lookup reads through", () => {
-   it("throws the installed resolver's worded refusal, not its cause", async () => {
+describe("the words of a lookup that cannot be set up", () => {
+   it("are the ones installed, not the cause's", async () => {
       const registry = new RetrievalRegistry({
-         queryModelResolver: async () => ({
-            error: { message: "worded by the adapter", suggestions: [] },
-            cause: new Error("raw cause"),
-         }),
+         setupWording: {
+            modelNotFound: () => {
+               throw new Error("unused");
+            },
+            setupError: (cause) => ({
+               message: `worded by the adapter: ${(cause as Error).message}`,
+               suggestions: [],
+            }),
+         },
       });
       await expect(
          valueFetcherFor(registry)({
-            environmentStore: {} as PackageLookup,
+            environmentStore: {
+               getEnvironment: async () => {
+                  throw new Error("no such place");
+               },
+            } as unknown as PackageLookup,
             environmentName: "env",
             packageName: "pkg",
             modelPath: "m.malloy",
@@ -557,6 +567,6 @@ describe("the model resolver a lookup reads through", () => {
             limit: 5,
             timeoutMs: 1000,
          }),
-      ).rejects.toThrow("worded by the adapter");
+      ).rejects.toThrow("worded by the adapter: no such place");
    });
 });

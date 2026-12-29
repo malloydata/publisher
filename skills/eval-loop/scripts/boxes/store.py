@@ -456,7 +456,7 @@ class Store:
                "package": s.package, "environment": s.environment, "host": record_io.host_of(s.publisher),
                "full": m.finished, "instrument": m.instrument, "subject_id": m.subject_id,
                "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else "",
-               "finishes": m.finishes,
+               "finishes": m.finishes, "server_release": m.settings.get("serverRelease") or "",
                # Who made the row, said when it is written (measure_rules.MADE_BY): the workflow that named
                # the run, or a box alone. A row a script stores later under a run's name says `run` too, and
                # is told apart by its start time (measure_rules.made_by, `after_run`).
@@ -751,14 +751,22 @@ class Store:
 
     # ------------------------------------------------------------ read
     def workload(self, wid: str, goldens_version: str | None = None) -> values.Workload:
-        """The Workload as last pinned, or as pinned with `goldens_version`."""
+        """The Workload as last pinned, or as pinned with `goldens_version`. A version whose items are not all here
+        is passed over (another run may be loading it now): every version of one id has the same items."""
         self.one("workload", "workload", workload_id=wid)
         rows = sorted(self.rows("workload", workload_id=wid), key=lambda x: x.get("at") or "")
-        r = next((x for x in reversed(rows) if goldens_version is None or x.get("goldens_version") == goldens_version), None)
-        if r is None:
+        rows = [x for x in rows if goldens_version is None or x.get("goldens_version") == goldens_version]
+        if not rows:
             raise SystemExit(f"Refused: workload {wid} was never pinned with keys version {goldens_version}.")
-        got = [x for x in self.rows("workload_item", workload_id=wid)
-               if (x.get("set_sha") or r["set_sha"]) == r["set_sha"]]
+        items = self.rows("workload_item", workload_id=wid)
+        for r in reversed(rows):
+            got = [x for x in items if (x.get("set_sha") or r["set_sha"]) == r["set_sha"]]
+            if len(got) >= (r.get("items") or 0):
+                break
+        else:
+            raise SystemExit(f"Refused: no version of workload {wid} has all of its items "
+                             f"({len(got)} of {r['items']} in version {(r['set_sha'] or '')[:12]}).\n"
+                             f"Fix: load the rows its writer stored and did not load, then the same command.")
         return values.read_as(values.Workload(
             set_name=r["set_name"], version=r["set_sha"], items=[json.loads(x["item_json"]) for x in got],
             set_dir=r["set_dir"], items_version=r.get("items_version") or "",
@@ -789,6 +797,22 @@ class Store:
         m = self.rows("measurement", run_id=run_id)
         mid = m[-1].get("measurement_id") if m else None
         return measure_rules.run_scorecard(run_id, mid, self.rows("scorecard", measurement_id=mid) if mid else [])
+
+    def search_check_stands(self, run_id: str) -> bool:
+        """Did R take this search check, read from its rows: not when a call of it errored, the server changed release
+        during it, or too many tries were served unpicked. R measure --search stores such a check and refuses it, so
+        a resume must not make it the loop's base. It reads only what a resume on another machine fetches
+        (record_schema.RESUME_TABLES): the error of a failed call is on its question's verdict."""
+        m = self.rows("measurement", run_id=run_id)
+        if not m or compare_rules.two_releases(m[-1].get("server_release")):
+            return False
+        sc = self.run_scorecard_row(run_id) or {}
+        if any(json.loads(v.get("detail_json") or "{}").get("error")
+               for v in (self.rows("verdict", scorecard_id=sc["scorecard_id"]) if sc else [])):
+            return False
+        t = json.loads(sc.get("totals_json") or "{}")
+        n, tries = t.get("unpicked_tries"), t.get("try_count")
+        return not (isinstance(n, int) and isinstance(tries, int) and measure_rules.too_unpicked(n, tries))
 
     def run_scorecard(self, run_id: str) -> values.Scorecard | None:
         """The Scorecard of `run_scorecard_row`, with its verdicts. None when the record holds none."""

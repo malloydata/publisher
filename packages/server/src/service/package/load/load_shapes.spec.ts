@@ -23,13 +23,16 @@
  * it can be published as-is to a deployed server and its `check_*` queries run
  * there for the same answers.
  */
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { unrecordedAudit } from "../../governance/access_record";
-import { Package } from "../package";
+import { diskFile } from "../../core/compile_root";
+import { loadJob } from "../../../test_helpers/load_job";
+import { packageFromFolder } from "../../../test_helpers/package_from_folder";
+import type { Package } from "../package";
 import { memoryDuckdbConfig } from "../../../test_helpers/memory_duckdb";
 import {
    PackageLoadPool,
@@ -96,7 +99,9 @@ function rowsOf(compactResult: unknown): unknown {
 function problemFile(problem: unknown, packagePath: string): string {
    const url = (problem as { at?: { url?: string } }).at?.url;
    if (!url) return "";
-   return path.relative(packagePath, fileURLToPath(url)).replace(/\\/g, "/");
+   return path
+      .relative(packagePath, diskFile(packagePath, url))
+      .replace(/\\/g, "/");
 }
 
 describe("the load-shapes fixture", () => {
@@ -112,30 +117,20 @@ describe("the load-shapes fixture", () => {
       packagePath = path.join(rootDir, "load-shapes");
       await fs.cp(FIXTURE, packagePath, { recursive: true });
 
-      // One load, the one `Package.create` makes through the pool: the
-      // assertions on the load's outcome and the queries run on the package
-      // both read it. It is asked for its problems as well, which a served
-      // load does not collect.
-      const pool = new PackageLoadPool(2);
-      await __setPackageLoadPoolForTests(pool);
-      const loadPackage = pool.loadPackage.bind(pool);
-      const loads: Promise<LoadPackageOutcome>[] = [];
-      spyOn(pool, "loadPackage").mockImplementation((request) => {
-         const load = loadPackage({ ...request, collectProblems: true });
-         loads.push(load);
-         return load;
-      });
-
+      await __setPackageLoadPoolForTests(new PackageLoadPool(2));
       const { malloyConfig, duckdb } = memoryDuckdbConfig();
       closeDuckdb = () => duckdb.close();
-      pkg = await Package.create(
-         "env",
-         "load-shapes",
+      outcome = await loadJob(packagePath, malloyConfig, {
+         computeBuildPlan: true,
+         withEntities: true,
+         collectProblems: true,
+      });
+      pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "load-shapes",
          packagePath,
-         malloyConfig,
-      );
-      expect(loads).toHaveLength(1);
-      outcome = await loads[0];
+         connections: malloyConfig,
+      });
       models = new Map(outcome.models.map((m) => [m.modelPath, m]));
    }, 60_000);
 

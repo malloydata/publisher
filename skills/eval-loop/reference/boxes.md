@@ -266,7 +266,7 @@ answer text, its queries and final query, the rows that query returned, its
 tool calls, time, cost and any error. It refuses a run whose recorded model
 is not the subject's. It does not run the answerer: that is still
 `run_baseline.py`, whose answering is tied to its run folder, its server
-checks, its recovery of voided cases and its cost cap.
+checks and its recovery of voided cases.
 
 Score (`boxes/score_answer.py`) settles each verdict with the answer run's
 own code: `run_judge` (its gates, the rule-based scorer, the saved judge
@@ -520,7 +520,7 @@ nothing else. It takes:
 
 - Propose is a stub: it records a diff a person or agent made, or a simulate option.
 - The answer run's Measure reads a run `run_baseline.py` finished, and its Score reads the judge replies that
-  run saved. Starting the answerer and the judge, the server checks, recovering voided cases and the cost cap
+  run saved. Starting the answerer and the judge, the server checks and recovering voided cases
   stay in `run_baseline.py`.
 - `R measure` and `R decide` run on the boxes; `R check` does not yet.
   `query_replay.py` and `simulate.py` call the boxes' code for their timing and forecast.

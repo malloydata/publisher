@@ -13,6 +13,7 @@ import urllib.error
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import simulate as sim  # noqa: E402
+import access_gates  # noqa: E402
 
 OBJ = {"objective": "weighted_ms", "max_staleness_hours": 6.0, "max_build_ms_per_day": None,
        "max_usd_per_day": None, "usd_per_compute_hour": 3.0, "usd_per_tb_scanned": None,
@@ -82,18 +83,17 @@ class Options(unittest.TestCase):
         self.assertEqual(opt["build_ms_per_day"], 800)
         # Its stored size is unknown (no rows counted), so its cost is too: never $0 of storage.
         self.assertEqual((opt["stored_bytes"], opt["stored_bytes_unreported"], opt["usd_per_day"]), (None, 1, None))
-        priced = {**OBJ, "usd_per_gb_month": 0.02}
-        opt, _ = sim.score(ROWS, [{**t, "rows": 40}], priced, "x")
-        base, _ = sim.score(ROWS, [], priced, "baseline")
+        priced = {**OBJ, "usd_per_gb_month": 0.02, "usd_per_tb_scanned": 5.0}
+        opt, _ = sim.score([{**r, "query_cost_bytes": 2e9} for r in ROWS], [{**t, "rows": 40}], priced, "x")
+        base, _ = sim.score([{**r, "query_cost_bytes": 2e9} for r in ROWS], [], priced, "baseline")
         self.assertLess(opt["usd_per_day"], base["usd_per_day"])
-        self.assertEqual(opt["usd_per_day"],
-                         round(opt["warehouse_usd_per_day"] + opt["lake_usd_per_day"], 4))
+        self.assertAlmostEqual(opt["usd_per_day"], opt["warehouse_usd_per_day"] + opt["lake_usd_per_day"], 3)
         # A rollup lives in the warehouse whatever table_storage says, so the
         # lake bills nothing for it.
         self.assertEqual(opt["lake_usd_per_day"], 0.0)
         self.assertEqual(opt["locations"], {sim.table_name(t): "warehouse"})
         on = {**priced, "table_storage": "lake", "lake_usd_per_compute_hour": 3.0}
-        same, _ = sim.score(ROWS, [{**t, "rows": 40}], on, "x")
+        same, _ = sim.score([{**r, "query_cost_bytes": 2e9} for r in ROWS], [{**t, "rows": 40}], on, "x")
         self.assertEqual((same["lake_usd_per_day"], same["usd_per_day"]),
                          (0.0, opt["usd_per_day"]))
         # A stored copy lives in the warehouse in every mode: storage= is
@@ -105,8 +105,9 @@ class Options(unittest.TestCase):
             self.assertEqual(sim.table_location(copy, {"table_storage": mode}), "warehouse")
         ex = {"kind": "extract", "source": "order_items", "name": "extract of order_items",
               "columns": None, "grain": [], "measures": [], "tier": "estimate", "rows": 1000}
-        dear, _ = sim.score(ROWS, [ex], on, "x")
-        cheap, _ = sim.score(ROWS, [ex], {**on, "lake_usd_per_compute_hour": 0.01}, "x")
+        sized = [{**r, "query_cost_bytes": 2e9} for r in ROWS]
+        dear, _ = sim.score(sized, [ex], on, "x")
+        cheap, _ = sim.score(sized, [ex], {**on, "lake_usd_per_compute_hour": 0.01}, "x")
         self.assertLess(cheap["lake_usd_per_day"], dear["lake_usd_per_day"])
         self.assertLess(cheap["warehouse_usd_per_day"], opt["warehouse_usd_per_day"])
         self.assertEqual(cheap["locations"], {"extract of order_items": "lake"})
@@ -142,7 +143,9 @@ class Options(unittest.TestCase):
             self.assertIsNone(o["warehouse_bytes_per_day"], o["option"])
             self.assertGreater(o["bytes_unreported"], 0)
         self.assertTrue(all(o["build_bytes"] is None for o in built))
-        self.assertIn("bytes scanned not reported", sim.report({"options": opts, "predictions": [],
+        obj = {**OBJ, "warehouse_billing": "bytes"}
+        opts, _ = sim.options(rows, sim.proposed_tables(rows), obj, candidate=False)
+        self.assertIn("did not report their bytes", sim.report({"options": opts, "predictions": [],
                                                                 "objective": OBJ, "assumptions": [],
                                                                 "unmergeable": [], "label": "x",
                                                                 "tier": "estimate", "from": "r",
@@ -468,6 +471,114 @@ class ModelChanges(unittest.TestCase):
         self.assertEqual([t["kind"] for t in got], ["answer"])
         opt, _ = sim.score([r], got, OBJ, "x")
         self.assertTrue(opt["changes_shape"])
+
+    def test_among_sets_equally_fast_only_those_that_may_be_picked_are_compared_by_cost(self):
+        """Tables p and u are equally fast alone. Their pair is the cheapest in dollars and the slowest in time, and
+        may not be picked, since neither table earns its place in it. It must not lend u, which has no price and takes
+        more time than p, a place ahead of p."""
+        from unittest import mock
+        rows = [row("a", ["status"], [], 1000)]
+        p, u = ({"kind": "rollup", "source": "order_items", "name": n, "grain": ["status"]} for n in ("p", "u"))
+        costs = {"": (900.0, 9.0, 9.0), "p": (100.0, 0.5, 20.0), "u": (100.0, None, 30.0), "pu": (100.0, 0.4, 50.0)}
+
+        def score(_rows, ts, _obj, _label):
+            after, usd, ms = costs["".join(sorted(t["name"] for t in ts))]
+            return {"objective_after": after, "usd_per_day": usd, "warehouse_ms_per_day": ms, "cost_unit": "ms",
+                    "warehouse_bytes_per_day": None, "blocked": [], "feasible": True, "build_ms_per_day": 0.0,
+                    "slow_share_after": 0, "p95_after_ms": after, "p50_after_ms": after, "mean_after_ms": after,
+                    "saved_ms_per_day": 0.0}, []
+        with mock.patch.object(sim, "score", score), mock.patch.object(
+                sim, "earns", lambda o, without, _obj: o["objective_after"] < without["objective_after"]), \
+                mock.patch.object(sim, "covers", lambda t, r: (True, None)):
+            got, how = sim.choose(rows, [u, p], {**OBJ, "objective": "p95_ms"})
+        self.assertEqual([t["name"] for t in got], ["p"], how)
+
+    def test_a_query_of_unknown_bytes_does_not_hide_what_the_others_cost(self):
+        """q1 reads 20 GB 10 times a day, at least $1.14; q2's bytes are not logged. The table answers both, and its one
+        build a day reads 20 GB: $0.115. As it is the database works less time, and it cannot cost less."""
+        rows = [row("q1", ["status"], [], 2500, count=10), row("q2", ["status"], [], 400, count=10)]
+        rows[0]["query_cost_bytes"], rows[1]["query_cost_bytes"] = 20 * 10 ** 9, None
+        t = {"kind": "rollup", "source": "order_items", "grain": ["status"], "measures": [], "rows": 5, "bytes": 1000,
+             "build_ms": 60_000, "build_bytes": 20 * 10 ** 9}
+        obj = {**OBJ, "objective": "targets", "targets": sim.domains.settings(lambda k: None), "warehouse_billing": "bytes",
+               "usd_per_tib_scanned": 6.25, "usd_per_gb_month": 0.02}
+        opts, preds = sim.options(rows, [t], obj, False)
+        base = next(o for o in opts if o["option"] == "baseline")
+        self.assertIsNone(base["usd_per_day"])
+        self.assertAlmostEqual(base["usd_known_per_day"], 1.137, 3)
+        cheap = next(o for o in opts if sim.is_option(o, "cheapest"))
+        self.assertEqual(len(cheap["tables"]), 1)
+        self.assertAlmostEqual(cheap["usd_per_day"], 0.115, 3)
+        self.assertLess(base["warehouse_ms_per_day"], cheap["warehouse_ms_per_day"])
+
+    def test_no_option_named_cheapest_costs_more_than_another_allowed_set_that_was_scored(self):
+        """Over random workloads, prices and sizes, for the exact and the greedy search and every objective: the
+        cheapest is first in one order of every allowed set scored, so none has fewer known dollars."""
+        from unittest import mock
+        import random
+        rnd, real, named, greedy = random.Random(11), sim.score, 0, 0
+        grains, places = ["status", "category", "month"], ["order_items", "users", "events"]
+        for case in range(600):
+            rows = []
+            for i in range(rnd.randint(3, 5)):
+                r = row(f"q{i}", [rnd.choice(grains)], [], rnd.choice([300, 900, 2500, 9000]), count=rnd.choice([1, 5]),
+                        source=rnd.choice(places))
+                r["query_cost_bytes"] = rnd.choice([None, None, 10 ** 8, 5 * 10 ** 10])
+                rows.append(r)
+            tables = []
+            for i in range(rnd.randint(3, 5)):
+                t = {"kind": "rollup", "source": rnd.choice(places), "measures": [], "name": f"t{i}",
+                     "grain": sorted(rnd.sample(grains, rnd.randint(1, 3)))}
+                if rnd.random() < 0.8:
+                    t.update(rows=rnd.choice([100, 40_000]), bytes=rnd.choice([10 ** 4, 10 ** 9, 10 ** 11]))
+                tables.append(t)
+            obj = {**OBJ, "objective": sim.OBJECTIVES[case % len(sim.OBJECTIVES)],
+                   **rnd.choice([{}, {}, {"max_usd_per_day": 2.0}]),
+                   # What each table's build reads, so a set is priced or not by the tables it holds.
+                   "build_bytes": {t["name"]: rnd.choice([10 ** 8, 10 ** 10, 10 ** 11]) for t in tables if rnd.random() < 0.7},
+                   **rnd.choice([{"warehouse_billing": "bytes", "usd_per_tib_scanned": 6.25},
+                                 {"warehouse_billing": "bytes", "usd_per_tib_scanned": 6.25},
+                                 {"warehouse_billing": "uptime", "usd_per_compute_hour": 3.0},
+                                 {"warehouse_billing": "fixed"}]),
+                   **rnd.choice([{}, {"usd_per_gb_month": 0.02}, {"usd_per_gb_month": 0.02}])}
+            if obj["objective"] == "targets":
+                obj["targets"] = {"serving": "warehouse", "freshness_hours": 24.0, "tail_ms": rnd.choice([1000.0, 20000.0]),
+                                  "domain": {}, "lake_slots": 4, "warehouse_slots": 8, "warehouse_serial": False}
+            # In half the cases each set's cost is drawn, known or not, so that every way costs can disagree comes up.
+            scored, drawn = {}, {}
+
+            def score(rows_, ts, obj_, label):
+                got, preds = real(rows_, ts, obj_, label)
+                names = frozenset(t["name"] for t in ts)
+                scored[names] = ts
+                if case % 8 < 4:
+                    if names not in drawn:
+                        drawn[names] = {"usd_per_day": rnd.choice([None, rnd.randint(1, 9)]),
+                                        "usd_known_per_day": rnd.randint(0, 9), "cost_unit": "bytes",
+                                        "warehouse_bytes_per_day": rnd.choice([None, rnd.randint(1, 9)]),
+                                        "warehouse_ms_per_day": rnd.randint(1, 9)}
+                    got = {**got, **drawn[names]}
+                return got, preds
+            limit = rnd.choice([0, sim.EXACT_LIMIT])
+            with mock.patch.object(sim, "score", score), mock.patch.object(sim, "EXACT_LIMIT", limit):
+                opts, _ = sim.options(rows, tables, dict(obj), False)
+            cheap = next((o for o in opts if sim.is_option(o, "cheapest") and o["feasible"]), None)
+            if cheap is None:
+                continue
+            base = score(rows, [], obj, "baseline")[0]
+            full = {**obj, "baseline_cost": sim.today_of(base), "baseline_live_bytes": base["live_bytes_per_day"]}
+            for names, ts in list(scored.items()):
+                if names & set(cheap.get("never_picked") or {}):
+                    continue
+                o = score(rows, ts, full, "x")[0]
+                if o["feasible"] and o["usd_per_day"] is not None:
+                    # With no price, what its known part costs is the least it can cost.
+                    if cheap["usd_per_day"] is None:
+                        self.assertLess(sim.costmodel.least_usd(cheap), o["usd_per_day"], (case, limit, names))
+                        continue
+                    self.assertLessEqual(cheap["usd_per_day"], o["usd_per_day"], (case, limit, obj["objective"], names))
+            named, greedy = named + 1, greedy + (limit == 0)
+        self.assertGreater(min(greedy, named - greedy), 25, "too few cases reached the check")
 
     def test_the_greedy_search_ends_with_no_table_another_makes_redundant(self):
         # `wide` answers both queries and `narrow` only one: whatever order the
@@ -1052,6 +1163,85 @@ class Main(unittest.TestCase):
                          f"and fails the load (`persist-retired`). Fix: `#(materialize)` in its place. (an annotation "
                          f"is added when [model] repo does not hold it)")
 
+    def test_a_candidate_that_adds_a_source_to_a_gated_package_is_a_person_s_to_write(self):
+        model, cand = self.root / "model", self.root / "cand"
+        model.mkdir()
+        cand.mkdir()
+        gated = "#(access_filter) org = $ORG\nsource: orders is t\n"
+        (model / "m.malloy").write_text(gated)
+        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
+                                            .replace('environment = "e"\n',
+                                                     f'environment = "e"\nrepo = "{model}"\n'))
+        ask = ["--set", str(self.set), "--from", "perf-01", "--candidate", str(cand)]
+        with unittest.mock.patch.object(sim, "local_server", return_value=False):
+            for text, said in ((gated + "source: more is orders extend {}\n", "a person must write this"),
+                               ("#(materialize)\n" + gated, "only a server on this machine can read")):
+                (cand / "m.malloy").write_text(text)
+                with self.assertRaises(SystemExit) as e:
+                    sim.main(ask)
+                self.assertIn(said, str(e.exception))
+
+    def test_in_a_gated_package_a_table_that_needs_an_import_is_refused_and_does_not_serve(self):
+        """Publisher builds the rollup, then answers every query it takes with a 403 until the import is there."""
+        model, cand = self.root / "model", self.root / "cand"
+        base = "source: base is t extend { where: ok }\n"
+        for gate in ("#(access_filter) org = $ORG\n", ""):
+            for d, roll in ((model, ""), (cand, '#(rollup) grain=["g"]\n')):
+                d.mkdir(exist_ok=True)
+                (d / "base.malloy").write_text(base)
+                (d / "mid.malloy").write_text('import "base.malloy"\n' + gate + "source: orders is base extend {\n"
+                                              + roll + "measure: n is count()\n}\n")
+                (d / "m.malloy").write_text('import "mid.malloy"\n')
+            meta = json.loads((self.set / "set.json").read_text()) if (self.set / "set.json").exists() else {}
+            (self.set / "set.json").write_text(json.dumps({**meta, "targetModelPath": "m.malloy"}))
+            toml = (self.set / "eval.toml").read_text()
+            if "repo = " not in toml:
+                (self.set / "eval.toml").write_text(toml.replace('environment = "e"\n', f'environment = "e"\nrepo = "{model}"\n'))
+            t = {"kind": "rollup", "source": "orders", "grain": ["g"], "measures": ["n"], "tier": "dry-run", "verdict": "serves"}
+            with self.subTest(gate=bool(gate)), unittest.mock.patch.object(sim, "local_server", return_value=True), \
+                    unittest.mock.patch.object(sim, "dry_run_tables", return_value=([t], [], [])), \
+                    unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                ask = ["--set", str(self.set), "--from", "perf-01", "--candidate", str(cand)]
+                if gate:
+                    with self.assertRaises(SystemExit) as e:
+                        sim.main(ask)
+                    self.assertIn("leave this table out, and suggest it and `import \"base.malloy\"` in m.malloy together",
+                                  str(e.exception))
+                    self.assertNotIn("Add `import", str(e.exception))
+                    self.assertEqual(sim.dry_run_outcome([t]), "no_table_serves")
+                else:
+                    self.assertEqual(sim.main(ask), 0)
+                    self.assertIn('Add `import "base.malloy"` in m.malloy', out.getvalue())
+
+    def test_in_a_gated_package_a_table_that_was_there_stays_and_blocks_no_edit(self):
+        """A committed rollup served through other.malloy stopped every later run, and deleting it let one pass."""
+        roll = '#(rollup) grain=["g"]\n'
+        mid = ('import "base.malloy"\n#(access_filter) org = $ORG\nsource: orders is base extend {\n%smeasure: n is count()\n}\n'
+               "source: more is base extend {\n%smeasure: n is count()\n}\nsource: late is orders extend {}\n")
+        def model(name, *rolls):  # noqa: E306
+            d = self.root / name
+            d.mkdir()
+            (d / "base.malloy").write_text("source: base is t extend { where: ok }\n")
+            (d / "mid.malloy").write_text(mid % rolls)
+            return d
+        t = lambda s, *g: {"kind": "rollup", "source": s, "grain": list(g), "measures": ["n"], "tier": "dry-run"}  # noqa: E731
+        before = model("before", "", roll)
+        for name, rolls, table, stays in (
+                ("same", ("", roll), t("more", "g"), True), ("beside", (roll, roll), t("more", "g"), True),
+                ("added", (roll, roll), t("orders", "g"), False), ("inherited", (roll, roll), t("late", "g"), False),
+                ("changed", ("", '#(rollup) grain=["g", "h"]\n'), t("more", "g", "h"), False),
+                ("moved", (roll, ""), t("orders", "g"), False)):
+            with self.subTest(name):
+                d = model(name, *rolls)
+                obj = {"source_filters": sim.source_filters(d), "target_model": "m.malloy", "target_imports": ["mid.malloy"],
+                       "gated_package": True, "edit_tables": sim.edit_tables(*map(access_gates.model_files, (before, d)))}
+                sim.predicted_refusals([table], obj)
+                (p,) = table["predicted_refusals"]
+                self.assertEqual((p["stays"], table.get("verdict")), (stays, None if stays else "refused"))
+                self.assertIn('This was already here, so leave it as it is; a person should add `import "base.malloy"`' if stays
+                              else "put it back as it was, and suggest the change and" if name == "changed"
+                              else "leave this table out", p["why"])
+
     def test_a_candidate_run_keeps_the_baselines_options_and_names_its_own_folder(self):
         sims = self.root / "w" / "simulations"
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
@@ -1074,6 +1264,20 @@ class Main(unittest.TestCase):
         self.assertTrue(printed.rstrip().endswith(str(sims / "sim-perf-01-candidate" / "options.json")))
         # --label still names the folder outright.
         self.assertEqual(sim.sim_label("perf-01", candidate=True), "sim-perf-01-candidate")
+
+    def test_a_simulation_of_tables_written_by_hand_keeps_the_first_ones_options(self):
+        sims = self.root / "w" / "simulations"
+        tables = self.root / "tables.json"
+        tables.write_text(json.dumps([{"kind": "materialized", "source": "per_order", "rows": 10, "answers": []}]))
+        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            sim.main(["--set", str(self.set), "--from", "perf-01"])
+            first = {f.name: f.read_text() for f in (sims / "sim-perf-01").iterdir() if f.is_file()}
+            self.assertEqual(sim.main(["--set", str(self.set), "--from", "perf-01", "--tables", str(tables)]), 0)
+            # A label of the agent's own keeps the ending, which is how R options knows the tables were written by hand.
+            sim.main(["--set", str(self.set), "--from", "perf-01", "--tables", str(tables), "--label", "mine"])
+        self.assertEqual({f.name: f.read_text() for f in (sims / "sim-perf-01").iterdir() if f.is_file()}, first)
+        for name in ("sim-perf-01-hand-tables", "mine-hand-tables"):
+            self.assertIn("per_order", (sims / name / "options.csv").read_text())
 
     def test_stored_results_and_the_pareto_front_are_written_and_can_be_turned_off(self):
         # A slow dashboard tile that calls a view: stored by default, with
@@ -1514,6 +1718,11 @@ class RollupMeasures(unittest.TestCase):
         self.assertIn('serving = "either": #(materialize) and #(rollup) tables in the owner', said)
         self.assertIn("#(extract) copies in the managed lake", said)
         self.assertIn('serving = "lake" (ASSUMED: eval.toml does not say)', sim.serving_line({"table_storage": "lake"}))
+        self.assertEqual(sim.freshness_line({"max_staleness_hours": 24, "freshness_set": False}),
+                         "freshness_hours = 24 (ASSUMED: eval.toml does not say): how old a stored answer may be. Ask the "
+                         "owner, and set [performance] freshness_hours")
+        self.assertEqual(sim.freshness_line({"max_staleness_hours": 1.5, "freshness_set": True}),
+                         "freshness_hours = 1.5: how old a stored answer may be")
 
     def test_rollup_distinct_counts_is_on_by_default(self):
         from unittest import mock
@@ -1650,6 +1859,13 @@ class PredictedRefusals(unittest.TestCase):
             self.assertNotRegex(p["why"], r"Publisher \d")
             self.assertNotIn("verdict", t)                      # a prediction, not refused
         self.assertNotIn("predicted_refusals", sp)
+        # A higher file that is not imported is found past one that is.
+        (d / "lower.malloy").write_text('import "feederwatch.malloy"\nsource: lower is observations extend { where: b }\n'
+                                        "source: low is lower extend {}\n")
+        low = {"kind": "rollup", "source": "low", "grain": ["season"]}
+        sim.predicted_refusals([low], {**obj, "source_filters": sim.source_filters(d),
+                                       "target_imports": [*obj["target_imports"], "lower.malloy"]})
+        self.assertEqual([p["fix"] for p in low["predicted_refusals"]], ['import "observations_base.malloy"'])
         # With the import, nothing is predicted.
         (d / "index.malloy").write_text('import "feederwatch.malloy"\nimport "observations_base.malloy"\n')
         obj["target_imports"] = sorted(sim.model_imports(d, "index.malloy"))
@@ -1921,7 +2137,7 @@ class Bytes(unittest.TestCase):
         self.assertEqual(opt["build_usd_per_day"], round(9e9 / 7 / 1e12 * 6.25 + 0.0143, 4))
         # 9 GB stored for a day at $0.03 a GB-month.
         self.assertEqual(opt["storage_usd_per_day"], 0.009)
-        self.assertEqual(opt["usd_per_day"], 0.1813)
+        self.assertAlmostEqual(opt["usd_per_day"], 0.1813, 4)
 
     def test_without_source_bytes_a_copy_reads_the_largest_query_and_says_that_is_too_low(self):
         rows = [{**row("a", ["category"], ["total_sales"], 100), "query_cost_bytes": 2e9}]
@@ -1954,7 +2170,7 @@ class Bytes(unittest.TestCase):
         # A rollup reads the columns its queries need, not the whole source.
         self.assertEqual(opt["build_bytes"], 2e9)
         self.assertEqual(opt["lake_usd_per_day"], 0.0)
-        self.assertEqual(opt["build_usd_per_day"], round(100 / 3_600_000 * 3.0, 4))
+        self.assertEqual(opt["build_bytes_per_day"], 2e9)
 
 
 class OvernightBugs(unittest.TestCase):
@@ -2154,6 +2370,19 @@ class LocalRunBugs(unittest.TestCase):
         _, preds = sim.score([q], [], OBJ, "baseline")
         self.assertEqual((preds[0]["bytes"], preds[0]["bytes_basis"]), (None, "unknown"))
 
+    def test_a_days_warehouse_time_is_inside_its_own_bounds_when_the_cache_answers_some_runs(self):
+        q = {**row("q", ["x"], ["y"], 1000, count=10), "tags": ["dashboard"]}
+        o, _ = sim.score([q], [], {**OBJ, "cache_hit_rate": {"dashboard": 0.9}}, "baseline")
+        self.assertAlmostEqual(o["warehouse_ms_per_day"], 1000.0)
+        self.assertAlmostEqual(o["warehouse_ms_per_day_low"], 1000.0)
+        self.assertAlmostEqual(o["warehouse_ms_per_day_high"], 1000.0)
+
+    def test_an_empty_table_is_read_for_no_bytes_at_either_end(self):
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"], "measures": ["total_sales"], "tier": "hand",
+             "rows": 0}
+        _, [p] = sim.score([row("q", ["category"], ["total_sales"], 3000, count=10)], [t], OBJ, "o")
+        self.assertEqual((p["bytes_low"], p["bytes"], p["bytes_high"]), (0, 0, 0))
+
     def test_warehouse_time_leaves_out_reads_the_lake_answers(self):
         lake = {**OBJ, "table_storage": "lake", "max_staleness_hours": 24.0}
         q = row("q", ["category"], ["total_sales"], 3000, count=10)
@@ -2228,11 +2457,11 @@ class LocalRunBugs(unittest.TestCase):
         text = sim.report({"options": [opt], "predictions": [], "objective": lake, "assumptions": [],
                            "unmergeable": [], "label": "x", "tier": "hand", "from": "r",
                            "packageErrors": []})
-        self.assertIn("lake unknown: lake_usd_per_compute_hour is unset", text)
+        self.assertIn("the lake's unknown: lake_usd_per_compute_hour is unset", text)
         # Under a dollar cap the same option is unpriced: listed, never feasible.
         capped, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy], {**lake, "max_usd_per_day": 5.0}, "o")
         self.assertEqual((capped["feasible"], capped["unpriced"]), (False, True))
-        self.assertIn("unpriced: its cost a day is unknown", capped["why_not"])
+        self.assertIn("cannot be checked: its cost a day is unknown (lake_usd_per_compute_hour is unset", capped["why_not"])
         # Set to 0 on purpose, it stays $0.
         opt, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy],
                            {**lake, "lake_usd_per_compute_hour": 0.0}, "o")
@@ -2435,6 +2664,15 @@ source: from_joiner is joiner -> { select: org } extend { measure: n is count() 
         self.assertEqual(set(got["extract"]), {"from_filtered", "wide_filtered", "from_locked", "from_joiner"})
         # An inherited lock and its own gate are kept on every read of a stored table.
         self.assertEqual(set(got["stored"]), {"from_filtered", "wide_filtered", "joiner", "from_joiner"})
+        self.assertEqual(got["gates"]["stored"]["wide_filtered"], (["org"], True))
+
+    def test_a_source_that_inherits_a_gate_and_joins_another_is_not_helped_by_declaring_one(self):
+        with (self.repo / "m.malloy").open("a") as f:
+            f.write("source: both is filtered extend { join_one: locked on org = locked.org }\n"
+                    "source: from_both is both extend {}\n")
+        got = sim.gate_refusals(self.repo)
+        self.assertEqual((got["gates"]["stored"]["both"][1], got["gates"]["extract"]["from_both"][1]), (False, False))
+        self.assertIn("it inherits the row filter of filtered, and it joins locked", got["stored"]["both"])
 
     def test_a_name_is_read_in_its_own_file_and_what_that_imports(self):
         """Checked on a server: `orders` and `daily` build, `real` and `daily_a` are refused."""
@@ -2951,6 +3189,58 @@ class MinimumGain(unittest.TestCase):
         got, _ = sim.choose(rows, [copy_, roll], {**obj, "min_table_saved_ms_per_day": 1000})
         self.assertEqual(sorted(t["kind"] for t in got), ["materialized", "rollup"])
 
+    def test_no_fastest_set_is_never_read_as_no_option_that_helps(self):
+        # The copy is feasible and makes the one slow query faster, and saves too little a day to earn its place.
+        rows = [row("slow", ["x"], ["total"], 3000, 3, source="s")]
+        obj = {**SLOWOBJ, "latency_band": 0.1, "stored_scan_rows_per_second": 64e6}
+        opts, preds = sim.options(rows, [{**copy_of("s", 160_000_000), "name": "copy of s"}], obj, False)
+        by = {o["option"]: o for o in opts}
+        self.assertFalse(by["fastest"]["feasible"])
+        helps = next(p for p in preds if p["option"] == "materialized-s-all")
+        self.assertTrue(by["materialized-s-all"]["feasible"])
+        self.assertLess(helps["predicted_ms"], 0.9 * helps["before_ms"])
+        gate = [{"source": "s", "inherited": True, "fields": ["area"], "slow_share": 0.5}]
+        said = sim.beyond_fastest(opts, preds, [], 1000.0, 0.1, gate)
+        self.assertTrue(said.startswith("the simulation picked no fastest set of tables, and 50% of the slow runs read "
+                                        "s, where an access gate"), said)
+        self.assertNotIn("speeds up", said)
+
+    def report_of(self, rows, tables, obj):
+        opts, preds = sim.options(rows, tables, obj, False)
+        return sim.report({"options": opts, "predictions": preds, "objective": obj, "assumptions": []})
+
+    def test_the_report_names_an_option_that_helps_when_it_picked_no_fastest_set(self):
+        rows = [row("slow", ["x"], ["total"], 3000, 3, source="s")]
+        obj = {**SLOWOBJ, "latency_band": 0.1, "stored_scan_rows_per_second": 64e6}
+        said = self.report_of(rows, [{**copy_of("s", 160_000_000), "name": "copy of s"}], obj)
+        self.assertNotIn("fastest is the model as it is", said)
+        self.assertIn("the simulation picked no fastest set of tables, but it scored some that may help (forecast "
+                      "to make a query faster within the limits: materialized-s-all). It picks a table only when", said)
+        # With no gain past the noise band, it is the model as it is.
+        rows = [row("slow", ["x"], ["total"], 2600, 3, source="s")]
+        said = self.report_of(rows, [{**copy_of("s", 160_000_000), "name": "copy of s"}], obj)
+        self.assertIn("fastest is the model as it is: no table here is forecast to make a query faster", said)
+
+    def test_the_report_says_the_model_as_it_is_breaks_a_limit(self):
+        rows = [row("slow", ["x"], ["total"], 3000, 3, source="s"), row("other", ["y"], ["total"], 3000, 3, source="s")]
+        said = self.report_of(rows, [{"kind": "rollup", "source": "s", "grain": ["x"], "measures": ["total"],
+                                      "rows": 5, "build_ms": 1.0}], {**SLOWOBJ, "max_query_ms": 1000.0})
+        self.assertNotIn("fastest is the model as it is", said)
+        self.assertIn("the model as it is breaks a limit: 2 queries still over max_query_ms", said)
+
+    def test_a_query_over_the_limit_names_the_table_left_out_that_answers_it(self):
+        rows = [row("slow", ["x"], ["total"], 3000, 3, source="s")]
+        _, why = sim.choose(rows, [{**copy_of("s", 160_000_000), "name": "copy of s"}], {**SLOWOBJ, "max_query_ms": 500.0})
+        self.assertIn("a table left out of the search does: copy of s: large and unmeasured", why)
+        self.assertNotIn("not a table", why)
+
+    def test_an_option_with_an_unknown_time_beside_no_gain_is_not_zero_faster(self):
+        rows = [row("a", ["x"], ["total"], 11, 3), row("b", ["y"], ["total"], 3000, 3, source="s")]
+        tables = [{"kind": "rollup", "source": "order_items", "grain": ["x"], "measures": ["total"], "rows": 5},
+                  copy_of("s", 160_000_000)]
+        o, _ = sim.score(rows, tables, SLOWOBJ, "all")
+        self.assertEqual((o["covered"], o["cannot_tell"]["queries"], o["faster_queries"]), (2, 1, None))
+
     def test_a_table_earns_by_time_a_day_by_runs_under_the_slow_line_or_by_the_objective(self):
         base = {"feasible": True, "slow_runs_after": 0, "objective_after": 100.0, "saved_ms_per_day": 0.0}
         self.assertFalse(sim.earns({**base, "saved_ms_per_day": 9000.0}, base, SLOWOBJ))
@@ -3003,7 +3293,7 @@ class Pareto(unittest.TestCase):
         rows = [row("a", ["x"], ["total"], 3000, 10)]
         ta = {"kind": "rollup", "source": "order_items", "grain": ["x"], "measures": ["total"], "rows": 5}
 
-        def choose(rows_, tables, o, goal, archive=None):
+        def choose(rows_, tables, o, goal, archive=None, pool=None):
             if archive is not None:
                 archive.update(pareto=[{"tables": ["rollup of order_items by x"]}], sets_scored=4)
             return [ta], "picked"

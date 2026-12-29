@@ -156,6 +156,18 @@ export type ErrorReason =
    // 503: a query read an extract whose destination's catalog could not be
    // read here, with no generation served here before; retry shortly.
    | "EXTRACT_CATALOG_UNREADABLE"
+   // 503 (with Retry-After): a query reads an input that no check has judged
+   // yet, and its check did not finish in the time a query waits; retry.
+   | "INPUT_CHECK_PENDING"
+   // 503: the version's contract, or a table that says what callers may see,
+   // cannot be read now; `detail.reason` says which. Retry shortly.
+   | "CONTRACT_UNAVAILABLE"
+   // 503 (with Retry-After): a stored table is expired or not where its
+   // connection points, and the query may not run live; a rebuild repairs it.
+   | "STORED_TABLE_UNAVAILABLE"
+   // 503 (with Retry-After): this server cannot read the manifest that names the
+   // version's stored tables, and the query may not run live; try another server.
+   | "PACKAGE_MANIFEST_UNAVAILABLE"
    // 503 (no Retry-After): the package's #(extract) declarations could not be
    // read, so a managed connection's routes are refused; a retry fails the
    // same way until the package reloads.
@@ -174,6 +186,9 @@ export type ErrorReason =
    // package-load worker pool failed, the theme store is initializing); not
    // a limit, so nothing to raise. The message says which part.
    | "UNAVAILABLE"
+   // 503 (with Retry-After): this server has not finished its start; /status
+   // says how far it is.
+   | "SERVER_STARTING"
    // 503, no Retry-After: this server finished draining for shutdown and
    // answers nothing but its probes and metrics; send the request to another
    // replica. Written by the drain guard (health.ts), not ERROR_TABLE.
@@ -238,21 +253,27 @@ export type ErrorReason =
    // committed run of the package, a loaded package's binding, or a
    // registered version's manifest names it (the body's `heldBy` says which).
    | "TABLE_IN_USE"
+   // 409: an environment update would move a storage destination that
+   // published versions read a table in (the body's `affectedVersions`).
+   | "DESTINATION_IN_USE"
    // 400: a materialization create's body or build instructions are not a
    // run this package can take (a field of the wrong shape, an unknown
    // source, a table named twice, a ledger entry that does not fit); the
    // message says which. Retrying unchanged fails the same way.
    | "BUILD_INSTRUCTIONS_INVALID"
-   // 400: a `contractLocation` a request named (a placement, a manifest
+   // 424: a `contractLocation` a request named (a placement, a manifest
    // bind, a reload) holds no contract, or one that cannot be read: nothing
    // is there, it is a directory or other non-file, it is over the size
    // limit, or it is not a contract. A host starts recovery on it: clear
    // its record, capture again, send again.
    | "CONTRACT_UNREADABLE"
-   // 400: a `contractLocation` a request named is not where this server may
+   // 424: inputs.policy is `require`, and this server has no contract that
+   // the version's host named. Another server may; ask one, once.
+   | "CONTRACT_REQUIRED"
+   // 424: a `contractLocation` a request named is not where this server may
    // read one: outside its package storage and every contractLocationRoots
-   // root, or with a `.`/`..` segment, percent-encoding or a control
-   // character. Not retried: name a location under an allowed root.
+   // root, with a `.`/`..` segment, percent-encoding or a control
+   // character, or an https:// link it does not read. Not retried: name a location under an allowed root.
    | "CONTRACT_LOCATION_NOT_ALLOWED"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
@@ -278,10 +299,6 @@ export type ErrorReason =
    // a run that sent a fence. Permanent: retrying the same epoch fails the
    // same way.
    | "FENCE_STALE"
-   // 409: a publish, an unarchive or a move of `latest` to a version whose
-   // materialization scope differs from the package's (SD-K-D5);
-   // `packageScope` and `requestedScope` name the two.
-   | "PACKAGE_SCOPE_CONFLICT"
    // 409: the package's build plan could not be derived at load; a reload
    // derives it again, a retry does not.
    | "BUILD_PLAN_UNAVAILABLE"
@@ -314,10 +331,6 @@ export type ErrorReason =
    // version has applied (docs/inputs.md, §3, I13); nothing was applied. The
    // same record again, at the generation applied, is answered 200.
    | "INPUTS_GENERATION_STALE"
-   // 409: a version's load was superseded by newer binding records while it
-   // compiled, MAX_SUPERSEDED_COMPILES times in a row; nothing changed.
-   // Transient: send the request again.
-   | "COMPILE_SUPERSEDED"
    // 409: a query read a model file of a published version refused at load
    // because it, or a file it imports, did not compile (docs/inputs.md, §5).
    | "MODEL_REFUSED"
@@ -505,6 +518,12 @@ export function filesystemAccessFailure(
       current = errno.cause;
    }
    return undefined;
+}
+
+/** Whether a full volume or a quota is behind `error`. */
+export function isOutOfSpace(error: unknown): boolean {
+   const code = filesystemAccessFailure(error)?.code;
+   return code !== undefined && OUT_OF_SPACE_CODES.has(code);
 }
 
 /**
@@ -1003,6 +1022,10 @@ export interface ErrorDetailFields {
    inputFindings?: LoadFinding[];
    /** With `INPUTS_GENERATION_STALE`: the generation the version has applied. */
    appliedGeneration?: number;
+   /** On the 404 of a version with no whole contract: the inputs in the way. */
+   missingInputs?: readonly MissingInputAnswer[];
+   /** With `CONTRACT_UNREADABLE` or `CONTRACT_UNAVAILABLE`: which of its causes. */
+   detail?: { reason: string };
    /** A refused package's `#(extract)` declaration findings. */
    extractFindings?: ExtractDeclarationFinding[];
    /** Query text that does not compile: the compiler's located problems. */
@@ -1015,14 +1038,12 @@ export interface ErrorDetailFields {
    cause?: QueryResourcesExhaustedCause;
    /** With `TABLE_IN_USE`: what on this server holds the table. */
    heldBy?: TableHeldBy;
+   /** With `DESTINATION_IN_USE`: the published versions that read through a destination the request would move. */
+   affectedVersions?: AffectedVersion[];
    /** With `MATERIALIZATION_CONFLICT` for the single active run: its id. */
    activeMaterializationId?: string;
    /** With `activeMaterializationId`: the version that run builds, if any. */
    activeVersion?: string;
-   /** With `PACKAGE_SCOPE_CONFLICT`: the scope of the package's `latest`. */
-   packageScope?: "package" | "version";
-   /** With `PACKAGE_SCOPE_CONFLICT`: the scope the refused version declares. */
-   requestedScope?: "package" | "version";
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -1194,6 +1215,10 @@ export function errorDetailFields(
    if (appliedGeneration !== undefined) {
       fields.appliedGeneration = appliedGeneration;
    }
+   const missingInputs = row.missingInputs?.(e);
+   if (missingInputs !== undefined) fields.missingInputs = missingInputs;
+   const detail = row.detail?.(e);
+   if (detail !== undefined) fields.detail = detail;
    const extractFindings = row.extractFindings?.(e);
    if (extractFindings !== undefined) {
       fields.extractFindings = [...extractFindings];
@@ -1208,10 +1233,9 @@ export function errorDetailFields(
    if (cause !== undefined) fields.cause = cause;
    const heldBy = row.heldBy?.(e);
    if (heldBy !== undefined) fields.heldBy = { ...heldBy };
-   const scopes = row.scopes?.(e);
-   if (scopes !== undefined) {
-      fields.packageScope = scopes.packageScope;
-      fields.requestedScope = scopes.requestedScope;
+   const affectedVersions = row.affectedVersions?.(e);
+   if (affectedVersions !== undefined) {
+      fields.affectedVersions = affectedVersions.map((v) => ({ ...v }));
    }
    const active = row.active?.(e);
    if (active !== undefined) {
@@ -1295,7 +1319,8 @@ export class SkillSetsUnavailableError extends Error {
 
 /**
  * A package's build plan is being re-derived after a connection change and
- * the wait for it passed its cap: answered 503 with Retry-After, rather than
+ * the wait for it passed its cap, or it has not decided an extract a query
+ * reads: answered 503 with Retry-After, rather than
  * holding the request until the re-derivation finishes.
  */
 export class BuildPlanRefreshingError extends Error {
@@ -1349,21 +1374,29 @@ export class BuildInstructionsInvalidError extends BadRequestError {
  * A `contractLocation` that holds no contract, or one that cannot be read
  * (docs/inputs.md, §2): nothing is at it, it is a directory or other
  * non-file, it is over the size limit, or what is there is not a contract.
- * 400 with `reason: CONTRACT_UNREADABLE`; the message says which. A
- * malformed location, or one outside the allowed roots, is a plain 400.
+ * 424 with `reason: CONTRACT_UNREADABLE`; the message says which. A
+ * malformed location is a plain 400.
  */
 export class ContractLocationUnreadableError extends BadRequestError {
    override get kind(): "contract_unreadable" {
       return "contract_unreadable";
+   }
+
+   constructor(
+      message: string,
+      /** The body's `detail.reason`: what is wrong with what the request names. */
+      readonly why?: "not_found" | "hash_mismatch" | "format_unsupported",
+   ) {
+      super(message);
    }
 }
 
 /**
  * A `contractLocation` outside where this server may read one (docs/
  * inputs.md, §2): not under its package storage or a `contractLocationRoots`
- * root, or holding a `.` or `..` segment, percent-encoding or a control
- * character. 400 with `reason: CONTRACT_LOCATION_NOT_ALLOWED`; the message
- * says why. Nothing is read.
+ * root, holding a `.` or `..` segment, percent-encoding or a control
+ * character, or an `https://` link it does not read. 424 with `reason:
+ * CONTRACT_LOCATION_NOT_ALLOWED`; the message says why. Nothing is read.
  */
 export class ContractLocationNotAllowedError extends BadRequestError {
    override get kind(): "contract_location_not_allowed" {
@@ -1403,6 +1436,16 @@ export interface ExtractDeclarationFinding {
     * query as sent and the warehouse's error.
     */
    detail?: string;
+}
+
+/**
+ * A published version whose files this server refuses as they are, so that no
+ * load can serve it. A plain 400; the message says why.
+ */
+export class VersionRefusedError extends BadRequestError {
+   override get kind(): "version_refused" {
+      return "version_refused";
+   }
 }
 
 /**
@@ -1917,17 +1960,24 @@ export class UnconfiguredConnectionError extends Error {
     */
    readonly callerMessage: string;
 
-   /** `known`, when given, is the names the environment does have. */
-   constructor(name: string, options?: { cause?: unknown; known?: string[] }) {
+   /**
+    * `known`, when given, is the names the environment does have. `told`, when given,
+    * is the whole message, with the model line, as a compile said it.
+    */
+   constructor(
+      name: string,
+      options?: { cause?: unknown; known?: string[]; told?: string },
+   ) {
       const known = options?.known;
       const callerMessage = `No connection named "${name}" found in config`;
       super(
-         callerMessage +
-            (known === undefined
-               ? ""
-               : known.length === 0
-                 ? `; none is configured here besides each package's own "duckdb"`
-                 : `; the connections configured here are ${known.map((k) => `"${k}"`).join(", ")}, and each package's own "duckdb"`),
+         options?.told ??
+            callerMessage +
+               (known === undefined
+                  ? ""
+                  : known.length === 0
+                    ? `; none is configured here besides each package's own "duckdb"`
+                    : `; the connections configured here are ${known.map((k) => `"${k}"`).join(", ")}, and each package's own "duckdb"`),
          options,
       );
       this.callerMessage = callerMessage;
@@ -2485,7 +2535,11 @@ export class ModelCompilationError extends Error {
    declare readonly problems?: readonly { code?: string; message?: string }[];
 
    // Any message-bearing object, so callers can add context and keep the 424.
-   constructor(error: { message: string }) {
+   constructor(
+      error: { message: string },
+      /** What the model reads could not be read: nothing is known to be wrong with its own text. */
+      readonly isInputUnread = false,
+   ) {
       super(error.message);
       const { problems } = error as { problems?: unknown };
       if (Array.isArray(problems)) {
@@ -3137,11 +3191,12 @@ export class IndexSourceUnbuiltError extends Error {
    }
 
    constructor(
-      readonly sourceName: string,
+      /** The name for the caller (query/refused_source_name.ts), undefined for none. */
+      readonly sourceName: string | undefined,
       readonly unbuiltReason: IndexSourceUnbuiltReason,
    ) {
       super(
-         `Source "${sourceName}" declares a stored table, and index queries on it are answered only from that table, which is not ready: ${INDEX_SOURCE_UNBUILT_PHRASES[unbuiltReason]}. ` +
+         `${sourceName === undefined ? "This query reads a source that" : `Source "${sourceName}"`} declares a stored table, and index queries on it are answered only from that table, which is not ready: ${INDEX_SOURCE_UNBUILT_PHRASES[unbuiltReason]}. ` +
             `The query was not run against the warehouse. ` +
             (unbuiltReason === "refused"
                ? "It is answered once a change to the package or the server's settings lets the table be built."
@@ -3311,17 +3366,19 @@ export function extractExpired(
 }
 
 /**
- * `Source <name> is refused: <clause> <why>`: the source named once, in the
- * prefix, and the finding's text as a clause about it (`it reads a column its
- * input no longer has.`), never the finding's own sentence, which in the
- * caller's form names `a source`.
+ * `Source <name> is refused: <clause> <why>` (`This query is refused: …` with
+ * no name to give): the source named once, in the prefix, and the finding's
+ * text as a clause about it (`it reads a column its input no longer has.`),
+ * never the finding's own sentence, which in the caller's form names `a source`.
  */
 function sourceRefusalMessage(
-   sourceName: string,
+   sourceName: string | undefined,
    finding: LoadFinding,
    readThrough = false,
 ): string {
-   return `Source ${sourceName} is refused: ${refusalClause(finding.code, readThrough)} ${finding.why}`;
+   const subject =
+      sourceName === undefined ? "This query" : `Source ${sourceName}`;
+   return `${subject} is refused: ${refusalClause(finding.code, readThrough)} ${finding.why}`;
 }
 
 /**
@@ -3338,8 +3395,11 @@ export class SourceRefusedError extends Error {
    }
 
    constructor(
-      /** The refused source, as the model names it. */
-      readonly sourceName: string,
+      /**
+       * The refused source, as the model names it. In a query's answer, the
+       * name for the caller (query/refused_source_name.ts), undefined for none.
+       */
+      readonly sourceName: string | undefined,
       /** The finding that refused it, in the caller's form (no `detail`). */
       readonly finding: LoadFinding,
       /**
@@ -3352,6 +3412,8 @@ export class SourceRefusedError extends Error {
        * base), so the message does not pin it on `sourceName` itself.
        */
       readThrough = false,
+      /** The input that refused it: for a build's own report, never a caller's. */
+      readonly input?: { connectionName: string; handle: string },
    ) {
       super(
          extract?.message ??
@@ -3369,7 +3431,7 @@ export class SourceRefusedError extends Error {
  * A strict publish refused because its inputs fail their binding check
  * (docs/inputs.md, §4): 424 `INPUTS_REFUSED`, with every finding. The package
  * text is fine; what it reads is not. Nothing is published. A capture load
- * whose findings refused its capture (`load-input-type-unchecked`) answers
+ * whose findings refused its capture answers
  * the same, with those findings: nothing is captured.
  */
 export class InputsRefusedError extends Error {
@@ -3416,22 +3478,6 @@ export class InputsGenerationStaleError extends Error {
 }
 
 /**
- * A version's load that newer binding records superseded while it compiled,
- * as many times as a load compiles again (docs/inputs.md, §9, item 30): 409
- * `COMPILE_SUPERSEDED`. Nothing was loaded; the request may be sent again.
- */
-export class CompileSupersededError extends Error {
-   get kind(): "compile_superseded" {
-      return "compile_superseded";
-   }
-
-   constructor(message: string) {
-      super(message);
-      this.name = "CompileSupersededError";
-   }
-}
-
-/**
  * A query that reaches a model file a published version's load refused
  * (docs/inputs.md, §5): 409 `MODEL_REFUSED`, with the finding. A file is
  * refused only when it, or a file it imports (`load-import-refused`), did not
@@ -3473,29 +3519,6 @@ export class VersionLoadRefusedError extends Error {
       // Each finding's sentence says the version is refused, and why.
       super(findings.map((f) => `${f.message} ${f.why}`).join(" "));
       this.name = "VersionLoadRefusedError";
-   }
-}
-
-/**
- * A version whose materialization scope differs from the package's (SD-K-D5):
- * `scope` is one package attribute, the scope of its `latest`, so a publish,
- * an unarchive or a move of `latest` to a version declaring the other scope
- * is refused (with no `latest`, a publish is compared with the unarchived
- * versions). 409 `PACKAGE_SCOPE_CONFLICT`, with
- * `packageScope` and `requestedScope`.
- */
-export class PackageScopeConflictError extends Error {
-   get kind(): "package_scope_conflict" {
-      return "package_scope_conflict";
-   }
-
-   constructor(
-      message: string,
-      readonly packageScope: "package" | "version",
-      readonly requestedScope: "package" | "version",
-   ) {
-      super(message);
-      this.name = "PackageScopeConflictError";
    }
 }
 
@@ -3564,6 +3587,38 @@ export interface TableHeldBy {
    versionId?: string;
    loaded: boolean;
    via: "run" | "binding" | "manifest";
+}
+
+/** A published version, as the `affectedVersions` of a refusal names it. */
+export interface AffectedVersion {
+   packageName: string;
+   versionId: string;
+}
+
+/**
+ * An environment update that would move storage destinations in which
+ * published versions read their tables (`DESTINATION_IN_USE`). Those
+ * destinations are as they were; the rest of the request is applied.
+ */
+export class DestinationInUseError extends Error {
+   get kind(): "destination_in_use" {
+      return "destination_in_use";
+   }
+
+   constructor(
+      destinationNames: readonly string[],
+      readonly affectedVersions: readonly AffectedVersion[],
+   ) {
+      const names = destinationNames.map((name) => `'${name}'`).join(", ");
+      super(
+         `${destinationNames.length === 1 ? "Storage destination" : "Storage destinations"} ${names} ` +
+            `${destinationNames.length === 1 ? "was" : "were"} not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to ` +
+            `(${affectedVersions.map((v) => `${v.packageName}@${v.versionId}`).join(", ")}). ` +
+            `The rest of the request was applied. Archive those versions, or bind them to ` +
+            `tables in another destination, then send the move again.`,
+      );
+      this.name = "DestinationInUseError";
+   }
 }
 
 /**
@@ -3767,9 +3822,166 @@ export class ExtractCatalogUnreadableError extends ServiceUnavailableError {
 
    readonly retryAfterSeconds = 5;
 
-   constructor(message: string) {
-      super(message);
+   constructor(message: string, options?: ErrorOptions) {
+      super(message, options);
       this.name = "ExtractCatalogUnreadableError";
+   }
+}
+
+/** An input that a version's contract waits for, as `GET …/contract` answers it. */
+export interface MissingInputAnswer {
+   connectionName: string;
+   handle: string;
+   reason: "table_unreadable" | "sql_refused" | "not_finished";
+}
+
+/**
+ * `GET …/contract` of a version that has no whole contract: a 404 with no
+ * `reason`, and `missingInputs`, empty where no try to capture it has ended.
+ */
+export class VersionContractNotFoundError extends Error {
+   get kind(): "version_contract_not_found" {
+      return "version_contract_not_found";
+   }
+
+   constructor(
+      message: string,
+      readonly missingInputs: readonly MissingInputAnswer[],
+   ) {
+      super(message);
+      this.name = "VersionContractNotFoundError";
+   }
+}
+
+/**
+ * A query on a version without the contract that `inputs.policy` `require`
+ * asks for (docs/inputs.md, §8): 424 `CONTRACT_REQUIRED`. Another server of
+ * the version may have it; here nothing helps until its host names it.
+ */
+export class ContractRequiredError extends Error {
+   get kind(): "contract_required" {
+      return "contract_required";
+   }
+
+   constructor() {
+      super(
+         "This server answers a query only on a version whose input contract it has been given, and it has none for this one. Whoever hosts the version names its contract.",
+      );
+      this.name = "ContractRequiredError";
+   }
+}
+
+/**
+ * A version's contract, or a table that the file that says what callers may
+ * see reads, cannot be read now (docs/inputs.md, §2): 503
+ * `CONTRACT_UNAVAILABLE` with `detail.reason`. Nothing was changed.
+ */
+export class ContractUnavailableError extends ServiceUnavailableError {
+   override get kind(): "contract_unavailable" {
+      return "contract_unavailable";
+   }
+
+   constructor(
+      message: string,
+      readonly why: "storage_unavailable" | "table_unreadable",
+      readonly retryAfterSeconds = 5,
+   ) {
+      super(message);
+      this.name = "ContractUnavailableError";
+   }
+}
+
+/**
+ * A query reads an input that no finished check has judged, and the check it
+ * waited for did not finish: whether the input still is what its version
+ * relies on is not known, so the query is neither run nor refused. A 503 to
+ * retry.
+ */
+export class InputCheckPendingError extends ServiceUnavailableError {
+   override get kind(): "input_check_pending" {
+      return "input_check_pending";
+   }
+
+   readonly retryAfterSeconds: number;
+
+   /** `unread`: the last check was tried and could not read it. */
+   constructor(sourceName: string | undefined, unread?: "file" | "input") {
+      const subject =
+         sourceName === undefined ? "This query" : `Source ${sourceName}`;
+      super(
+         unread
+            ? `${subject} cannot answer yet: ${unread === "file" ? "a file of its package could not be read" : "the last check of something it reads got no answer from its database"}. It is tried again by the first query after a minute. The server's log names it and the reason.`
+            : `${subject} cannot answer yet: a table or a SQL source it reads has not been checked since the version was loaded or its connection was edited, and the check has not finished. Retry shortly.`,
+      );
+      this.retryAfterSeconds = unread ? 60 : 5;
+      this.name = "InputCheckPendingError";
+   }
+}
+
+/** Until the start is done, only the probes, the metrics and `/status` answer. */
+export class ServerStartingError extends ServiceUnavailableError {
+   override get kind(): "server_starting" {
+      return "server_starting";
+   }
+
+   readonly retryAfterSeconds = 5;
+
+   constructor() {
+      super(
+         "This server is still starting: it makes ready every version it holds before it answers. Retry shortly; GET /api/v0/status says how far it is.",
+      );
+      this.name = "ServerStartingError";
+   }
+}
+
+/**
+ * A query needs a stored table that is past its freshness bound, or no longer where
+ * its connection or destination points, and a source it reads must not be answered
+ * live. A rebuild repairs it, so a 503 to retry, never a final refusal. It names the
+ * source whose table must be rebuilt, and not where that table was. An extract whose
+ * destination has moved since its build answers it too, named by its target
+ * (`<connection>.<name>`, as `into=` writes it).
+ */
+export class StoredTableUnavailableError extends ServiceUnavailableError {
+   override get kind(): "stored_table_unavailable" {
+      return "stored_table_unavailable";
+   }
+
+   readonly retryAfterSeconds = 60;
+
+   /** The extract's target, where it is an extract's table. */
+   readonly extract?: string;
+
+   constructor(of?: string | { extract: string }) {
+      const extract = typeof of === "object" ? of.extract : undefined;
+      super(
+         extract !== undefined
+            ? `The table of the extract into ${extract} must be rebuilt: it was built where its storage destination no longer points, and an extract is never answered live. Try again after the rebuild.`
+            : `${of ? `The stored table of source ${of}` : "A stored table that this query reads"} must be rebuilt: it is past its freshness bound, or was built where its connection no longer points, and this query reads a source that must not be answered live. Try again after the rebuild.`,
+      );
+      this.name = "StoredTableUnavailableError";
+      if (extract !== undefined) this.extract = extract;
+   }
+}
+
+/**
+ * A query needs a source that must not be answered live, and this server could not
+ * read the manifest that names the version's stored tables, nor has a record of what
+ * it named. The manifest is read again every minute, and another server may have it.
+ * It names the source, and not where the manifest is.
+ */
+export class PackageManifestUnavailableError extends ServiceUnavailableError {
+   override get kind(): "package_manifest_unavailable" {
+      return "package_manifest_unavailable";
+   }
+
+   readonly retryAfterSeconds = 60;
+
+   constructor(sourceName?: string) {
+      super(
+         `${sourceName ? `Source ${sourceName}` : "A source that this query reads"} cannot answer on this server now: the manifest that says where the version's stored tables are could not be read, and this query must not be answered live. Another server may have it. This one reads it again every minute.`,
+      );
+      this.name = "PackageManifestUnavailableError";
    }
 }
 
@@ -4302,6 +4514,7 @@ type BadRequestKind =
    | "extract_timezone_refused"
    | "extract_describe_origin_refused"
    | "extract_declarations_refused"
+   | "version_refused"
    | "duckdb_query_crashed"
    | "invalid_argument"
    | "invalid_model_path"
@@ -4328,7 +4541,12 @@ type ServiceUnavailableKind =
    | "duckdb_stream_stalled"
    | "ducklake_catalog_unavailable"
    | "extract_catalog_unreadable"
+   | "contract_unavailable"
    | "extract_declarations_unreadable"
+   | "input_check_pending"
+   | "server_starting"
+   | "stored_table_unavailable"
+   | "package_manifest_unavailable"
    | PackageAdmissionKind;
 type PayloadTooLargeKind =
    | "payload_too_large"
@@ -4353,6 +4571,7 @@ interface ErrorByKind {
    extract_timezone_refused: ExtractTimezoneRefusedError;
    extract_describe_origin_refused: ExtractDescribeOriginRefusedError;
    extract_declarations_refused: ExtractDeclarationsRefusedError;
+   version_refused: VersionRefusedError;
    duckdb_query_crashed: DuckDBQueryCrashedError;
    invalid_argument: InvalidArgumentError;
    compile_refused: CompileRefusedError;
@@ -4363,6 +4582,7 @@ interface ErrorByKind {
    environment_not_found: EnvironmentNotFoundError;
    package_not_found: PackageNotFoundError;
    model_not_found: ModelNotFoundError;
+   version_contract_not_found: VersionContractNotFoundError;
    report_not_found: ReportNotFoundError;
    skill_not_found: SkillNotFoundError;
    workflow_not_found: WorkflowNotFoundError;
@@ -4414,15 +4634,15 @@ interface ErrorByKind {
    off_surface: OffSurfaceError;
    materialization_not_found: MaterializationNotFoundError;
    materialization_conflict: MaterializationConflictError;
-   package_scope_conflict: PackageScopeConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
    source_refused: SourceRefusedError;
+   contract_required: ContractRequiredError;
    inputs_refused: InputsRefusedError;
    inputs_generation_stale: InputsGenerationStaleError;
-   compile_superseded: CompileSupersededError;
    model_refused: ModelRefusedError;
    version_load_refused: VersionLoadRefusedError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
+   destination_in_use: DestinationInUseError;
    write_conflict: WriteConflictError;
    installed_from_location: InstalledFromLocationError;
    write_rolled_back: WriteRolledBackError;
@@ -4439,7 +4659,12 @@ interface ErrorByKind {
    duckdb_stream_stalled: DuckDBStreamStalledError;
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError;
    extract_catalog_unreadable: ExtractCatalogUnreadableError;
+   contract_unavailable: ContractUnavailableError;
    extract_declarations_unreadable: ExtractDeclarationsUnreadableError;
+   input_check_pending: InputCheckPendingError;
+   server_starting: ServerStartingError;
+   stored_table_unavailable: StoredTableUnavailableError;
+   package_manifest_unavailable: PackageManifestUnavailableError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -4496,6 +4721,7 @@ const ERROR_CLASSES: {
    extract_timezone_refused: ExtractTimezoneRefusedError,
    extract_describe_origin_refused: ExtractDescribeOriginRefusedError,
    extract_declarations_refused: ExtractDeclarationsRefusedError,
+   version_refused: VersionRefusedError,
    duckdb_query_crashed: DuckDBQueryCrashedError,
    invalid_argument: InvalidArgumentError,
    compile_refused: CompileRefusedError,
@@ -4506,6 +4732,7 @@ const ERROR_CLASSES: {
    environment_not_found: EnvironmentNotFoundError,
    package_not_found: PackageNotFoundError,
    model_not_found: ModelNotFoundError,
+   version_contract_not_found: VersionContractNotFoundError,
    report_not_found: ReportNotFoundError,
    skill_not_found: SkillNotFoundError,
    workflow_not_found: WorkflowNotFoundError,
@@ -4557,15 +4784,15 @@ const ERROR_CLASSES: {
    off_surface: OffSurfaceError,
    materialization_not_found: MaterializationNotFoundError,
    materialization_conflict: MaterializationConflictError,
-   package_scope_conflict: PackageScopeConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
    source_refused: SourceRefusedError,
+   contract_required: ContractRequiredError,
    inputs_refused: InputsRefusedError,
    inputs_generation_stale: InputsGenerationStaleError,
-   compile_superseded: CompileSupersededError,
    model_refused: ModelRefusedError,
    version_load_refused: VersionLoadRefusedError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
+   destination_in_use: DestinationInUseError,
    write_conflict: WriteConflictError,
    installed_from_location: InstalledFromLocationError,
    write_rolled_back: WriteRolledBackError,
@@ -4582,7 +4809,12 @@ const ERROR_CLASSES: {
    duckdb_stream_stalled: DuckDBStreamStalledError,
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError,
    extract_catalog_unreadable: ExtractCatalogUnreadableError,
+   contract_unavailable: ContractUnavailableError,
    extract_declarations_unreadable: ExtractDeclarationsUnreadableError,
+   input_check_pending: InputCheckPendingError,
+   server_starting: ServerStartingError,
+   stored_table_unavailable: StoredTableUnavailableError,
+   package_manifest_unavailable: PackageManifestUnavailableError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -4694,10 +4926,16 @@ export interface ErrorMapping<E> {
    finding?: (error: E) => LoadFinding | undefined;
    /** The HTTP body's `appliedGeneration`, beside `reason: INPUTS_GENERATION_STALE`. */
    appliedGeneration?: (error: E) => number | undefined;
+   /** The HTTP body's `missingInputs`, on the 404 of a version's contract. */
+   missingInputs?: (error: E) => readonly MissingInputAnswer[] | undefined;
+   /** The HTTP body's `detail`, beside `reason: CONTRACT_UNREADABLE` or `CONTRACT_UNAVAILABLE`. */
+   detail?: (error: E) => { reason: string } | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** The HTTP body's `heldBy`, beside `reason: TABLE_IN_USE`. */
    heldBy?: (error: E) => TableHeldBy | undefined;
+   /** The HTTP body's `affectedVersions`, beside `reason: DESTINATION_IN_USE`. */
+   affectedVersions?: (error: E) => readonly AffectedVersion[] | undefined;
    /**
     * The HTTP body's `activeMaterializationId` and `activeVersion`, beside
     * `reason: MATERIALIZATION_CONFLICT` for the single active run.
@@ -4705,13 +4943,6 @@ export interface ErrorMapping<E> {
    active?: (
       error: E,
    ) => { materializationId: string; version?: string } | undefined;
-   /** The HTTP body's `packageScope` and `requestedScope`, beside `reason: PACKAGE_SCOPE_CONFLICT`. */
-   scopes?: (error: E) =>
-      | {
-           packageScope: "package" | "version";
-           requestedScope: "package" | "version";
-        }
-      | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
    log?: LogLine | ((error: E) => LogLine | undefined);
    /** The HTTP body also carries the compile problems. */
@@ -4728,12 +4959,6 @@ const STORED_TABLE_SUGGESTIONS: Readonly<Record<string, string>> = {
    "load-table-unbuilt": "a stored table it reads has not been built yet",
    "load-table-withdrawn":
       "a stored table it reads was taken out of serving because it no longer matches its build",
-};
-
-/** The MCP suggestions for a SOURCE_REFUSED a host's manifest must fix. */
-const HOST_MANIFEST_SUGGESTIONS: Readonly<Record<string, string>> = {
-   "load-table-key-conflict":
-      "two manifest entries claim this table's compiler key; the host must send one",
 };
 
 const UNHANDLED_LOG: LogLine = {
@@ -4935,6 +5160,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       ...BAD_REQUEST,
       extractFindings: (error) => error.findings,
    },
+   version_refused: {
+      ...BAD_REQUEST,
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: this server refuses the version as it was published, and only a new version cures it. The message says why.",
+         ],
+      },
+   },
    extract_describe_origin_refused: {
       retry: "none",
       scope: "all",
@@ -4962,22 +5197,23 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    contract_unreadable: {
       retry: "none",
       scope: "all",
-      status: 400,
+      status: 424,
       reason: "CONTRACT_UNREADABLE",
+      detail: ({ why }) => (why ? { reason: why } : undefined),
       // Raised by a host's route, never while a model is set up.
       mcpSetup: "resource",
       mcp: {
          advice: "fixed",
          suggestions: [
             "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
-            "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns.",
+            "Nothing the request named was recorded. Name a location that holds a contract that a publish or a reload with strict=true returned, and send again. When the version's own recorded contract cannot be read either, send the right file or publish a new version.",
          ],
       },
    },
    contract_location_not_allowed: {
       retry: "none",
       scope: "all",
-      status: 400,
+      status: 424,
       reason: "CONTRACT_LOCATION_NOT_ALLOWED",
       // Raised by a host's route, never while a model is set up.
       mcpSetup: "resource",
@@ -5168,6 +5404,13 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    model_not_found: { ...NOT_FOUND, mcpSetup: "model" },
+   version_contract_not_found: {
+      status: 404,
+      mcp: { advice: "internal" },
+      retry: "none",
+      scope: "all",
+      missingInputs: (error) => error.missingInputs,
+   },
    report_not_found: {
       status: 404,
       mcp: { advice: "internal" },
@@ -5295,7 +5538,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: {
          advice: "fixed",
          suggestions: [
-            "Retry in a few seconds: the build plan is being re-derived after a connection change.",
+            "Retry in a few seconds: the package's build plan is being made again (after a connection change, or for an extract its database could not answer for).",
          ],
       },
       mcpSetup: "package",
@@ -5643,22 +5886,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       retry: "none",
       scope: "all",
    },
-   package_scope_conflict: {
-      retry: "none",
-      scope: "all",
-      status: 409,
-      reason: "PACKAGE_SCOPE_CONFLICT",
-      scopes: (error) => ({
-         packageScope: error.packageScope,
-         requestedScope: error.requestedScope,
-      }),
-      mcp: {
-         advice: "fixed",
-         suggestions: [
-            "This is not transient: the version's materialization scope differs from the package's latest version, and a retry fails the same way.",
-         ],
-      },
-   },
    fence_stale: {
       retry: "none",
       scope: "all",
@@ -5682,6 +5909,14 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       status: 409,
       reason: (error) => error.reason,
       heldBy: (error) => error.heldBy,
+      mcp: { advice: "internal" },
+   },
+   destination_in_use: {
+      retry: "none",
+      scope: "all",
+      status: 409,
+      reason: "DESTINATION_IN_USE",
+      affectedVersions: (error) => error.affectedVersions,
       mcp: { advice: "internal" },
    },
    index_source_unbuilt: {
@@ -5748,13 +5983,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                   "The package's author changes that SQL and publishes a new version. The rest of the package still answers.",
                ];
             }
-            const hostManifest = HOST_MANIFEST_SUGGESTIONS[error.finding.code];
-            if (hostManifest) {
-               return [
-                  `The query is fine. Do not rewrite it, and do not query another source in its place: ${hostManifest}.`,
-                  "A build alone does not clear it; it answers again once the host binds a manifest in which one entry claims the key. The rest of the package still answers.",
-               ];
-            }
             const builtTable = STORED_TABLE_SUGGESTIONS[error.finding.code];
             return builtTable
                ? [
@@ -5795,20 +6023,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation.",
-         ],
-      },
-   },
-   compile_superseded: {
-      retry: "same_target",
-      scope: "copy",
-      status: 409,
-      reason: "COMPILE_SUPERSEDED",
-      // A query's lazy load of a version can meet it.
-      mcpSetup: "resource",
-      mcp: {
-         advice: "fixed",
-         suggestions: [
-            "The version's host sent newer binding records while it compiled, several times in a row. Nothing is wrong with the request: send it again.",
          ],
       },
    },
@@ -5969,6 +6183,62 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
       mcpSetup: "resource",
    },
+   input_check_pending: {
+      retry: "same_target",
+      scope: "copy",
+      status: 503,
+      reason: "INPUT_CHECK_PENDING",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry the same query in a few seconds: a check of what the source reads is under way, and nothing is known to be wrong with the source.",
+            "If it repeats, the check cannot reach the source's database: ask the operator to look at its connection.",
+         ],
+      },
+   },
+   server_starting: {
+      retry: "same_target",
+      scope: "copy",
+      status: 503,
+      reason: "SERVER_STARTING",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a few seconds: the server is still starting, and nothing is known to be wrong with the request.",
+            "get_status answers while the server starts, and its `startup` says how many versions are done.",
+         ],
+      },
+   },
+   stored_table_unavailable: {
+      retry: "same_target",
+      scope: "all",
+      status: 503,
+      reason: "STORED_TABLE_UNAVAILABLE",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The query is fine, and changing it does not help: a stored table that it reads must be rebuilt first. Tell the user which one, where the message names its source.",
+            "Retry the same query after the rebuild.",
+         ],
+      },
+   },
+   package_manifest_unavailable: {
+      retry: "other_replica",
+      scope: "copy",
+      status: 503,
+      reason: "PACKAGE_MANIFEST_UNAVAILABLE",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The query is fine, and changing it does not help: this server cannot read the list of the package's stored tables now.",
+            "Retry the same query in a minute. If it repeats, ask the operator to look at the package's manifest location.",
+         ],
+      },
+   },
    duckdb_stream_stalled: {
       retry: "same_target",
       scope: "copy",
@@ -6009,6 +6279,34 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   contract_required: {
+      retry: "other_replica",
+      scope: "copy",
+      status: 424,
+      reason: "CONTRACT_REQUIRED",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Do not retry, and do not rewrite the query: it fails the same way here until the version's host names its contract. Report it to the operator.",
+         ],
+      },
+   },
+   // Each server answers for its own copy.
+   contract_unavailable: {
+      retry: "same_target",
+      scope: "copy",
+      status: 503,
+      reason: "CONTRACT_UNAVAILABLE",
+      detail: (error) => ({ reason: error.why }),
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a few seconds. The request itself is fine: this server could not read what the version is checked against just now.",
          ],
       },
       mcpSetup: "resource",

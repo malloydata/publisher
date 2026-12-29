@@ -3,6 +3,17 @@
 // ==== <pkg>/m.malloy (text 1 of 3)
 ##! experimental { access_modifiers persistence virtual_source }
 
+import { typed__rollup__dec__dadb73aa__built is typed__rollup__dec__dadb73aa } from "m.malloy.preaggregate.malloy"
+source: typed__rollup__dec__dadb73aa__served is typed__rollup__dec__dadb73aa__built extend {
+  measure:
+    #(rollup) grain=["dec"]
+    n_by_dec is n_by_dec__partial.sum()
+}
+source: typed is typed__rollup__dec__dadb73aa__served include { internal: n_by_dec__partial public: * }
+
+// ==== <pkg>/m.malloy (text 2 of 3)
+##! experimental { access_modifiers persistence virtual_source }
+
 import { typed__rollup__g__b3e24831__built is typed__rollup__g__b3e24831 } from "m.malloy.preaggregate.malloy"
 source: typed__rollup__g__b3e24831__served is typed__rollup__g__b3e24831__built extend {
   measure:
@@ -12,17 +23,6 @@ source: typed__rollup__g__b3e24831__served is typed__rollup__g__b3e24831__built 
     dec_sum is dec_sum__partial.sum()
 }
 source: typed is typed__rollup__g__b3e24831__served include { internal: big_sum__partial, dec_sum__partial public: * }
-
-// ==== <pkg>/m.malloy (text 2 of 3)
-##! experimental { access_modifiers persistence virtual_source }
-
-import { typed__rollup__dec__dadb73aa__built is typed__rollup__dec__dadb73aa } from "m.malloy.preaggregate.malloy"
-source: typed__rollup__dec__dadb73aa__served is typed__rollup__dec__dadb73aa__built extend {
-  measure:
-    #(rollup) grain=["dec"]
-    n_by_dec is n_by_dec__partial.sum()
-}
-source: typed is typed__rollup__dec__dadb73aa__served include { internal: n_by_dec__partial public: * }
 
 // ==== <pkg>/m.malloy (text 3 of 3)
 ##! experimental { access_modifiers persistence virtual_source }
@@ -40,12 +40,11 @@ source: typed is typed__rollup__tstz__7a053bfd__served include { internal: n_by_
 import { typed__rollup_base is typed } from "m.malloy.rollup-author.malloy"
 
 #@ persist
-source: typed__rollup__g__b3e24831 is typed__rollup_base -> {
+source: typed__rollup__dec__dadb73aa is typed__rollup_base -> {
   group_by:
-    g
+    dec
   aggregate:
-    big_sum__partial is big.sum()
-    dec_sum__partial is dec.sum()
+    n_by_dec__partial is count()
 }
 
 // ==== <pkg>/m.malloy.preaggregate.malloy (text 2 of 3)
@@ -53,11 +52,12 @@ source: typed__rollup__g__b3e24831 is typed__rollup_base -> {
 import { typed__rollup_base is typed } from "m.malloy.rollup-author.malloy"
 
 #@ persist
-source: typed__rollup__dec__dadb73aa is typed__rollup_base -> {
+source: typed__rollup__g__b3e24831 is typed__rollup_base -> {
   group_by:
-    dec
+    g
   aggregate:
-    n_by_dec__partial is count()
+    big_sum__partial is big.sum()
+    dec_sum__partial is dec.sum()
 }
 
 // ==== <pkg>/m.malloy.preaggregate.malloy (text 3 of 3)

@@ -249,6 +249,10 @@ describe("a native type name that is more than one type", () => {
       );
       expect(fs.readFileSync(stored, "utf8")).toBe(good);
       fs.writeFileSync(stored, PACKAGES.in_query["m.malloy"]);
+      // Which has no compiled models.
+      fs.rmSync(path.join(root.dir, "publisher_data", ".compiled"), {
+         recursive: true,
+      });
       server = await spawnServer({ serverRoot: root.dir, env });
       await server.waitUntilServing();
 

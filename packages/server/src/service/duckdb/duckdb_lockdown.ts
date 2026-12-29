@@ -63,7 +63,8 @@ import {
    getExtensionFetchPolicy,
 } from "../../config";
 import { externalEnv } from "../../settings";
-import { markSessionSetupFailure } from "../../errors";
+import { BadRequestError, markSessionSetupFailure } from "../../errors";
+import { ownRefusal } from "../core/own_refusal";
 import { logger } from "../../logger";
 import { assertTestSeam } from "../../test_seam";
 import {
@@ -80,6 +81,7 @@ import {
    textOfExpression,
    type AuthorSqlExpression,
    type AuthorSqlInventory,
+   minusBeforeArgument,
 } from "../model/author_sql_inventory";
 import { runSQLBounded } from "../core/bounded_sql";
 import { Lock } from "../locks";
@@ -87,9 +89,10 @@ import type { BoundCatalogScope } from "../connections/connection_type";
 import {
    boundCatalogReads,
    extractReadOutOfScopeMessage,
-   modelTextOutOfScope,
    managedCatalogMessage,
-   managedCatalogRefusal,
+   savedTargetRefusal,
+   managedTextFact,
+   managedTextRefusal,
 } from "../connections/managed_catalog_scope";
 import {
    assertSingleSelect,
@@ -1922,8 +1925,10 @@ async function assertMalloyParts(
                   words[2] === "replace" &&
                   words[3] === "macro")));
       if (!macro) {
-         throw new DuckDBStatementRefusedError(
-            "a statement placed before the query",
+         throw ownRefusal(
+            new DuckDBStatementRefusedError(
+               "a statement placed before the query",
+            ),
          );
       }
    }
@@ -1994,7 +1999,7 @@ export async function assertStatementAllowed(
    const reason =
       refusedOnLockedInstance(sql, parsed.statements !== undefined) ??
       refusedByParser(parsed);
-   if (reason) throw new DuckDBStatementRefusedError(reason);
+   if (reason) throw ownRefusal(new DuckDBStatementRefusedError(reason));
    // One statement per call for anything not Publisher's own (its setup, or a
    // script it marked by exact text): SQL a caller or an author shaped, a
    // build's CTAS of the author's query included, cannot end the statement
@@ -2084,7 +2089,16 @@ export async function authorSqlRefusals(
    }
    for (const { connection, what, sql } of byConnection) {
       const scope = bound.get(connection);
-      if (!scope || what !== "A .table() source") continue;
+      if (!scope) continue;
+      const saved = await savedTargetRefusal(
+         connection,
+         what,
+         sql,
+         scope.targets,
+      );
+      if (saved.refused) refusals.push(`${modelPath}: ${saved.refused}`);
+      if (saved.refused || saved.isTarget) continue;
+      if (what !== "A .table() source") continue;
       const read = await boundCatalogReads(sql, scope);
       if ("refused" in read) {
          refusals.push(
@@ -2106,25 +2120,15 @@ export async function authorSqlRefusals(
          }
          const schemas = managed.get(connection);
          if (!schemas) continue;
-         const publisher =
-            (await options.publisherSchemas?.(connection)) ?? new Set();
-         const outOfScope = await modelTextOutOfScope(
-            sql,
-            connection,
-            publisher,
+         const refusal = managedTextRefusal(
+            await managedTextFact(connection, what, sql),
+            {
+               schemas,
+               publisherSchemas:
+                  (await options.publisherSchemas?.(connection)) ?? new Set(),
+            },
          );
-         if (outOfScope) {
-            refusals.push(
-               `${modelPath}: ${extractReadOutOfScopeMessage(what, connection, outOfScope)}`,
-            );
-            continue;
-         }
-         const refused = await managedCatalogRefusal(sql, connection, schemas);
-         if (refused) {
-            refusals.push(
-               `${modelPath}: ${managedCatalogMessage(what, connection, refused)}`,
-            );
-         }
+         if (refusal) refusals.push(`${modelPath}: ${refusal}`);
       }
    }
    const refuse = (what: string, sql: string, fix = "") => {
@@ -2230,11 +2234,11 @@ export interface AuthorSqlWarning {
  * comment (pinned in author_sql_places.spec.ts).
  */
 async function toleratedExpression(
-   { fragments, argCount, inQuery }: AuthorSqlExpression,
+   expression: AuthorSqlExpression,
    held: (connection: string) => Promise<boolean>,
 ): Promise<AuthorSqlWarning | undefined> {
-   const minus = fragments.some((f, i) => i < argCount && f.endsWith("-"));
-   if (!inQuery || !minus) return undefined;
+   const { fragments, argCount, inQuery } = expression;
+   if (!inQuery || !minusBeforeArgument(expression)) return undefined;
    if (
       containsStatementSeparator(fragments.join("")) ||
       introspectionIn(
@@ -2401,7 +2405,10 @@ export function installDuckDBStatementLockdown(): void {
             (this as { name?: string }).name ?? "duckdb",
             sqlRef.selectStr,
             "locked-down DuckDB connection",
-         );
+         ).catch((error) => {
+            // Not where the parser had no memory to judge it.
+            throw error instanceof BadRequestError ? ownRefusal(error) : error;
+         });
       }
       return fetchSelectSchema.call(this, sqlRef);
    };

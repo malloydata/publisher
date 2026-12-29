@@ -38,6 +38,7 @@ import {
    ContractCaptureFailedError,
    CutSwapUnsettledError,
    FenceStaleError,
+   InputCheckPendingError,
    SchemaIncompatibleError,
    SourceRefusedError,
    UnsupportedCatalogFormatError,
@@ -45,6 +46,7 @@ import {
    sessionBrokerRefusal,
    type SessionPoolExhaustion,
 } from "../../../errors";
+import { redactSecrets } from "../../../redaction";
 import {
    causeChain,
    classifyDriverError,
@@ -211,6 +213,7 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (err instanceof SourceRefusedError) {
       return err.finding.code === "load-check-incomplete";
    }
+   if (err instanceof InputCheckPendingError) return true;
    // DuckDB stopped returning a stream's rows and the statement was interrupted.
    if (err instanceof DuckDBStreamStalledError) return true;
    // The plan was stale: the package derives it again, and a retry builds
@@ -269,11 +272,42 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    return undefined;
 }
 
+/**
+ * What a failure over an input of `sourceName` that may not be read reports:
+ * `source_refused`, and why, with the input named and any credential in its
+ * name masked. Undefined for any other error.
+ */
+export function refusedInputFields(
+   err: unknown,
+   sourceName: string,
+): { code: "source_refused"; reason: string } | undefined {
+   if (err instanceof SourceRefusedError) {
+      const { input, message } = err;
+      const named = input?.handle.startsWith("sql:")
+         ? "a SQL source"
+         : `'${redactSecrets(input?.handle ?? "", "operator")}'`;
+      return {
+         code: "source_refused",
+         reason: input
+            ? `${message} The input is ${named} on connection '${input.connectionName}'.`
+            : message,
+      };
+   }
+   return err instanceof InputCheckPendingError
+      ? {
+           code: "source_refused",
+           reason: `'${sourceName}' is not built: whether a table or a SQL source it reads still is as it was when the version was published is not known, since its check did not finish. The table it has is kept. Build again once the database answers.`,
+        }
+      : undefined;
+}
+
 /** A source that failed earlier in the same run, as a dependent sees it. */
 export interface FailedUpstream {
    name: string;
    reason: string;
    retryable: BuildRetryable;
+   /** The refusal of an input that stopped it. */
+   inputRefusal?: Error;
 }
 
 /**
@@ -406,8 +440,8 @@ export function strictMissReason(
    const why = perValue
       ? `${upstream} has no table this build can read.${tail}`
       : `${upstream} has no table this build can read (it is not built ` +
-        `yet, or was supplied where this build cannot read it), and a build ` +
-        `never recomputes a persisted upstream from its definition` +
+        `yet, or was supplied where this build cannot read it), and this ` +
+        `build does not recompute a persisted upstream from its definition` +
         (tail ? `.${tail}` : "");
    return prefix + why;
 }

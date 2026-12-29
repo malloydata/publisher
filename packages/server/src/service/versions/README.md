@@ -81,7 +81,7 @@ read as the hash and kept with the version, so no load reads the files again.
 
 **Owner** ([`version_owner.ts`](./version_owner.ts)). `standalone` or
 `host:<id>`, stored in `versions.owner` (`encodeOwner`/`decodeOwner`; a
-missing code reads `standalone`, and `host_owned` is written but not read). `ownerPolicy(owner)` is
+missing code reads `standalone`, and `host_owned` is neither written nor read). `ownerPolicy(owner)` is
 the one answer to every host-or-standalone question: which binding sources a
 version accepts (a host's excludes `run_store`), what a clear serves, whether
 auto runs build it, who captures its contract and who reclaims. On `/api/v0`
@@ -101,15 +101,14 @@ version, started from `locks.detach` under a deadline of their own, so a
 caller's cancel never stops another's wait and the load holds none of its
 first caller's locks (§2.3 rule 3). A generation per key, bumped by every
 evict, lets a load tell it was overtaken. A copy stays until archive, delete,
-a failed rebind or the memory governor (`leastRecentlyUsed`) evicts it; being
-superseded as `latest` does not. `detach` keeps an evicted copy alive for a
-build that holds it; `replaceIfGeneration` swaps a reload's copy beside the
+or a failed rebind evicts it; being
+superseded as `latest` does not. `replaceIfGeneration` swaps a reload's copy beside the
 served one.
 
 **Phase.** The cache moves the version slot's `VersionPhase` (`registered` /
 `loading` / `serving`) through `VersionSlot.apply`, whose `LEGAL_FROM` table
 names the legal moves, and keeps the not-loaded cause `/status` reports
-(`load_failed`, `memory_unloaded`, `bind_failed`). `isVersionFault`
+(`load_failed`). `isVersionFault`
 ([`load_fault.ts`](./load_fault.ts)) decides which failures say something
 about the version (a refusal, a compile error) and which may pass on their
 own (a 503, a transient database error, a timeout), and are not reported.
@@ -120,11 +119,10 @@ own (a 503, a transient database error, a timeout), and are not reported.
 One per environment. `resolve` maps a request's `versionId` (absent, `""` and
 `latest` mean the package's `latest`; a non-semver is a 400,
 `requestedVersionId`) to a row and its loaded copy. `publish` stages, hashes,
-refuses a scope change (`PACKAGE_SCOPE_CONFLICT`) and a watch-mounted
-package, places the folder, commits the row, and promotes `latest`
+refuses a watch-mounted package, places the folder, commits the row, and promotes `latest`
 (`promoteOnPublish`). `setLatest`, `setArchived`, `deleteVersion`,
 `setManifest` (a host's manifest bind, with its binding record and contract
-location) and `reloadBeside` are the other writes. Reads are answered from
+location) are the other writes. Reads are answered from
 `records`, a per-package memo of the registry that every write forgets. A
 missing folder is restored lazily from the version's source location
 (`restoreIfMissing`). `rebindRow` keeps the object when the environment's row
@@ -140,9 +138,8 @@ awaited and it holds no state, so it is not yet one object for the version's
 whole life as §1.2 plans. Long work runs outside the locks where it can
 (§2.3 rule 3): a lazy restore fetches with no lock and takes
 `versionSlotFiles` only to place (`restoreIfMissing`), and a manifest bind
-prefetches and, where it may, loads ahead of `versionSlot`
-(`loadBeforeBind`), re-checking the version's write count under the lock; a
-bind naming a binding record or a contract location still loads under it.
+fetches the manifest ahead of `versionSlot`. The bind itself runs under it and
+compiles no model that is saved (`bindPrepared`).
 
 **Persistence.** Version rows through `storage/` (`DatabaseInterface`); the
 version folders and placement markers on disk.

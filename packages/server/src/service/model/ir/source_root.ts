@@ -11,7 +11,12 @@
  * Pure: reads the compiled definitions it is handed.
  */
 
-import { expressionIsScalar } from "@malloydata/malloy";
+import {
+   expressionIsScalar,
+   isSourceDef,
+   type ModelDef,
+   type SourceDef,
+} from "@malloydata/malloy";
 import { isRealJoin } from "./fields";
 import { isQueryShaped } from "../../materialization/domain/query_shaped";
 import { governanceRouteOf } from "../../core/annotations/annotation_reader";
@@ -200,4 +205,21 @@ export function sourceRootOf(def: unknown, head?: unknown): SourceRoot {
       return { connection: d.connection, table: d.tablePath };
    }
    return { other: true };
+}
+
+/** The source at `name`, or that a query at `name` runs on, by the name it has. */
+export function sourceAt(
+   modelDef: ModelDef,
+   name: string,
+): { name: string; source: SourceDef } | undefined {
+   const at = modelDef.contents[name];
+   if (at?.type !== "query") {
+      return at && isSourceDef(at) ? { name, source: at } : undefined;
+   }
+   const { structRef } = at;
+   // One extended where it is queried goes by the name of what it extends.
+   const base = typeof structRef === "string" ? structRef : structRef.as;
+   return base === undefined || base === name
+      ? undefined
+      : sourceAt(modelDef, base);
 }

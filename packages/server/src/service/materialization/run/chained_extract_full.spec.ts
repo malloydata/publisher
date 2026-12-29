@@ -12,6 +12,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { InputCheckPendingError } from "../../../errors";
 import { logger } from "../../../logger";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import { buildExtracts } from "../../../test_helpers/extract_builds";
@@ -267,6 +268,26 @@ describe("a chained incremental extract", () => {
       expect(await rowsOf(second.entries[B])).toEqual(EXPECTED);
    });
 
+   it("is ordered beside an upstream that is not decided yet, which the run then fails, and without one refused for good", async () => {
+      const refusal = { code: "extract-origin-incompatible", message: "m" };
+      const ordered = async (over: Partial<PlannedExtract>) =>
+         (
+            await autoExtractOrders(
+               [{ ...upstream, ...over }, chained],
+               {},
+               {
+                  environment: context(() => FIRST).environment,
+                  runId: "run",
+                  reseed: false,
+               },
+            )
+         ).map(({ planned }) => planned.address);
+      expect(
+         await ordered({ refusal: { ...refusal, undecided: "build" } }),
+      ).toEqual([A, B]);
+      expect(await ordered({ refusal })).toEqual([B]);
+   });
+
    it("is never planned incremental, whatever its prior generation; an extract of an origin still is", () => {
       const prior = {
          target: chained.target,
@@ -297,4 +318,34 @@ describe("a chained incremental extract", () => {
          base: 1,
       });
    });
+});
+
+it("fails B for the input that stopped A, and for A alone where something else did", async () => {
+   const orders = checkExtractInstructions(
+      [instruction(upstream, 1), instruction(chained, 1)],
+      [upstream, chained],
+   ).extracts;
+   const refused = await buildExtracts(orders, {
+      ...context(() => FIRST),
+      refusedInput: ({ queryName }) =>
+         queryName === upstream.queryName
+            ? new InputCheckPendingError(queryName)
+            : undefined,
+   });
+   expect(refused.entries).toEqual({});
+   for (const address of [A, B]) {
+      expect(refused.failures[address]).toMatchObject({
+         code: "source_refused",
+         retryable: true,
+      });
+   }
+   const broken = await buildExtracts(orders, {
+      ...context(() => FIRST),
+      packageFilesChanged: async ({ queryName }) =>
+         queryName === upstream.queryName ? "data.csv" : undefined,
+   });
+   expect(broken.failures[B]!.code).toBeUndefined();
+   expect(broken.failures[B]!.reason).toContain(
+      "its upstream credible.orders failed to build in this run",
+   );
 });

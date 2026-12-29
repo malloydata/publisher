@@ -23,7 +23,7 @@
 import { freshnessOf, freshnessWindowSeconds } from "./freshness";
 import { generationTable, tableGeneration } from "./extract_generation";
 import { namedGeneration } from "./generation";
-import type { SnapshotTag } from "./extract_snapshots";
+import type { CommitTag } from "./extract_snapshots";
 
 /**
  * A bound manifest entry that names an extract's generation, as the host
@@ -107,7 +107,8 @@ export type ExtractResolution<
         expired?: true;
      }
    | { state: "refused"; refusal: R }
-   | { state: "awaiting_build"; problem?: string }
+   /** `elsewhere`: a build is bound, but at another place than the destination's now. */
+   | { state: "awaiting_build"; problem?: string; elsewhere?: true }
    /** The destination's catalog could not be read, and nothing was bound here before. */
    | { state: "catalog_unreadable"; problem: string };
 
@@ -348,12 +349,29 @@ export interface ExtractTableFacts {
    baseTable: boolean;
 }
 
+/**
+ * Whether a build's table is where the reading session's destination is:
+ * `here`; `elsewhere`, so it is lost until another build; or
+ * `unconfirmed`, on a server whose catalog must say first that it is the
+ * same build.
+ */
+export type BuildStanding = "here" | "elsewhere" | "unconfirmed";
+
+/** Why a build at another place than its destination's is not read. */
+const ELSEWHERE =
+   "was built where the destination no longer is: its table is lost until another build";
+const LOST_ELSEWHERE = {
+   state: "awaiting_build",
+   problem: ELSEWHERE,
+   elsewhere: true,
+} as const;
+
 /** What the destination's catalog says of the generations a resolution reads. */
 interface CatalogFacts {
    /** Each generation table's facts, by table. */
    facts: ReadonlyMap<string, ExtractTableFacts>;
    /** Each snapshot's tag, by snapshot. */
-   tags: ReadonlyMap<number, SnapshotTag | undefined>;
+   tags: ReadonlyMap<number, CommitTag | undefined>;
    /** The snapshots known to have changed each table, by table. */
    changing: ReadonlyMap<string, ReadonlySet<number>>;
 }
@@ -406,6 +424,15 @@ interface ResolveExtractsContext<R extends ExtractRefusalLike> {
    readCatalog: (
       wanted: readonly { named?: ServedGeneration; last?: ServedGeneration }[],
    ) => Promise<CatalogFacts>;
+   /**
+    * Where the build of `generation` at `address` is; `commit` is what the
+    * catalog says of it, absent where the catalog could not be read.
+    */
+   standing: (
+      address: string,
+      generation: ServedGeneration,
+      commit?: CommitTag,
+   ) => BuildStanding;
    /** The catalog could not be read: what its problem says. */
    unreadable: (error: unknown, handles: number) => string;
    /** The catalog was read. */
@@ -518,15 +545,18 @@ export async function resolveExtracts<R extends ExtractRefusalLike>(
       // serving; with none, readers are told to retry.
       const problem = ctx.unreadable(error, wanted.length);
       for (const { handle, last } of wanted) {
+         const standing = last && ctx.standing(handle.address, last);
          states.set(
             handle.address,
-            last
+            last && standing === "here"
                ? bound(
                     handle,
                     last,
                     `${problem}; generation ${last.generation} serves until it can`,
                  )
-               : { state: "catalog_unreadable", problem },
+               : standing === "elsewhere"
+                 ? LOST_ELSEWHERE
+                 : { state: "catalog_unreadable", problem },
          );
       }
       return states;
@@ -537,12 +567,17 @@ export async function resolveExtracts<R extends ExtractRefusalLike>(
    // table, and is tagged with its address and generation (docs/
    // extracts.md, "Binding checks the echoed snapshot"): a tag alone
    // could be another table's commit.
-   const holds = (g: ServedGeneration | undefined, address?: string) =>
+   const listed = (g: ServedGeneration | undefined, address: string) =>
       g !== undefined &&
       facts.get(g.table)?.baseTable === true &&
       changing.get(g.table)?.has(g.snapshot) === true &&
       tags.get(g.snapshot)?.address === address &&
       tags.get(g.snapshot)?.generation === g.generation;
+   // The catalog may list a build whose files are elsewhere, or be another
+   // server's, with a build of its own at the same generation.
+   const holds = (g: ServedGeneration | undefined, address: string) =>
+      listed(g, address) &&
+      ctx.standing(address, g!, tags.get(g!.snapshot)) === "here";
    for (const { handle, named, last, outlasted } of wanted) {
       if (outlasted && !holds(named, handle.address)) {
          // Only the generation the manifest binds outlasts the finding.
@@ -559,6 +594,17 @@ export async function resolveExtracts<R extends ExtractRefusalLike>(
             `the generation its manifest entry names, ${named!.generation}, is not in the destination yet; generation ${last!.generation} serves until it is`,
          );
          states.set(handle.address, bound(handle, last!));
+      } else if (
+         listed(named, handle.address) ||
+         // The catalog of the place it moved to does not know the build. Asked
+         // with no commit: one at this snapshot would be of another table.
+         ctx.standing(handle.address, named!) !== "here"
+      ) {
+         ctx.problem(
+            handle.address,
+            `the generation its manifest entry names, ${named!.generation}, ${ELSEWHERE}`,
+         );
+         states.set(handle.address, LOST_ELSEWHERE);
       } else {
          ctx.problem(
             handle.address,

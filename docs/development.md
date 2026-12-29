@@ -113,13 +113,14 @@ registered in a Bun preload. Run them from that package (`cd packages/sdk &&
 bun test`) rather than from the repo root, since Bun reads `bunfig.toml` from
 the working directory. `packages/sdk/test/README.md` covers the patterns.
 
-When several agents run specs on one machine, run each local spec command through
-`scripts/dev/spec-slot.sh run [--exclusive] -- <command>`: runs share 1 to 6 slots,
-sized to the machine's memory less Docker's VM (`SPEC_SLOTS` overrides it), and `--exclusive`,
-only for a run against the local Postgres (`PG_URL`), also takes a lock that serializes those runs. `scripts/dev/spec-slot.sh status` shows who holds what.
-A slot limits runs, not processes, and one suite starts many, so never run a suite or a load loop
-outside the queue; a push runs the pre-push suites, so queue it too. A stopped run keeps its slot
-until all its processes are gone ([decision of 2026-12-22](process-decisions/decisions/2026-12-22-local-runs-are-sized-to-memory.md)).
+When several agents, or several projects, share one machine, run each local spec command, suite,
+load loop and push (it runs the pre-push suites) through
+`scripts/dev/spec-slot.sh run [--exclusive] [--places 2] -- <command>`. `--exclusive` is only for a
+run against the local Postgres (`PG_URL`), `--places 2` for one with containers or a JVM build. The
+script queues the run, waits while the machine is busy, and stops what is left of it at its end or
+time limit; `status` shows who holds what. Its header has the settings, the reasons for their
+defaults, and the slot folder's format for another project's script
+([decision of 2026-12-22](process-decisions/decisions/2026-12-22-local-runs-are-sized-to-memory.md)).
 
 A change to `get_context` retrieval (`packages/server/src/retrieval/`) is checked by the retrieval
 replay, which compares the whole response of a fixed set of calls with committed snapshots.

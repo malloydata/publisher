@@ -31,6 +31,8 @@ const SOURCE_DECLINES = {
    // built for another definition than the one at the address it is filed
    // under (a host keyed the pre-edit table by the new address).
    address_moved: { stage: "bind" },
+   // A manifest entry that a step of the bind failed on: it is left out alone.
+   bind_failed: { stage: "bind" },
    // The served copy's compile (`serve/served_copy_serve.ts`).
    compile_failed: { stage: "served_copy" },
    column_types: { stage: "served_copy" },
@@ -75,6 +77,9 @@ type DeclinedAt<S extends "bind" | "served_copy"> = {
 
 /** The bind's reasons. */
 export type BindDeclineReason = DeclinedAt<"bind">;
+
+/** Why nothing reads a good table: no model is there, or it could not be read this time. */
+export type UnreadTable = "no_form" | "form_unread";
 
 /** The served copy's reasons (`ServedCopyProblem`'s). */
 export type ServedCopyProblemReason = DeclinedAt<"served_copy">;

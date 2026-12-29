@@ -7,7 +7,15 @@
 // publish. The reads go through one environment connection, shared by every
 // load, as a server's are.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   beforeEach,
+   describe,
+   expect,
+   it,
+} from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -16,8 +24,13 @@ import {
    usePackageLoadPool,
    writePackageFiles,
 } from "../../test_helpers/temp_package";
-import { Package } from "../package/package";
-import type { PackageLoadInputs } from "./contract";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import type { Package } from "../package/package";
+import { InputChecker } from "./checker";
+import type { PackageLoadInputs, VersionContract } from "./contract";
+import { describeOutputTypes } from "../extracts/describe_extract";
+import { InputObservations } from "./observations";
+import type { Reading } from "./read_inputs";
 
 usePackageLoadPool();
 
@@ -37,14 +50,15 @@ async function load(
    inputs?: PackageLoadInputs,
    packageDir: string = dir,
 ): Promise<Package> {
-   const pkg = await Package.create(
-      "env",
-      "shop",
-      packageDir,
-      environmentConfig(),
-      false,
-      { versionId: "1.0.0", ...(inputs ? { inputs } : {}) },
-   );
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: packageDir,
+      connections: environmentConfig(),
+      versionId: "1.0.0",
+      contract: inputs?.contract,
+      ...(inputs?.check === "later" && { isUnchecked: true }),
+   });
    loaded.push(pkg);
    return pkg;
 }
@@ -134,4 +148,105 @@ source: s2 is lake.table('u') -> { group_by: k }
          { table: "u", columns: [{ name: "k", nativeType: "BIGINT" }] },
       ]);
    });
+});
+
+describe("the checker", () => {
+   const place = { value: "one", lasting: true };
+   let own: DuckDBConnection;
+   let before: DuckDBConnection;
+   const opened: DuckDBConnection[] = [];
+   let shop: string;
+   let checker: InputChecker;
+
+   beforeEach(async () => {
+      before = lake;
+      shop = fs.mkdtempSync(path.join(dir, "checked-"));
+      writePackageFiles(
+         shop,
+         { "m.malloy": MODEL },
+         { manifest: { name: "shop" } },
+      );
+      own = lake = new DuckDBConnection("lake", `${shop}.duckdb`);
+      opened.push(own);
+      await own.runSQL("CREATE TABLE t AS SELECT 1::INTEGER AS k");
+      checker = new InputChecker({
+         observations: await InputObservations.open({
+            listInputObservations: async () => [],
+            putInputObservations: async () => {},
+         }),
+         facts: () => ({
+            identity: place,
+            dialect: "duckdb",
+            editedAt: new Date(0),
+            measured: true,
+            needsCompute: false,
+            describesSql: true,
+         }),
+         open: async () => own,
+         describe: describeOutputTypes,
+         broken: () => [],
+         columns: () => [],
+         intervalMs: () => 900_000,
+         clock: { now: () => new Date(), after: () => () => {} },
+      });
+   });
+   afterEach(() => void (lake = before));
+   afterAll(async () => {
+      for (const one of opened) await one.close();
+   });
+
+   /** A version that an older release published. */
+   const VERSIONS: [string, (c: VersionContract) => PackageLoadInputs][] = [
+      [
+         "a contract of 0.30.0",
+         (contract) => ({
+            contract: { ...contract, capturedBy: { publisher: "0.30.0" } },
+            check: "later",
+         }),
+      ],
+   ];
+   const READINGS: Reading[] = [
+      { columns: [{ name: "k", nativeType: "VARCHAR" }] },
+      { columns: [{ name: "k", type: "string" }] },
+   ];
+
+   for (const [has, inputsOf] of VERSIONS) {
+      it(`changes how the input of a version with ${has} stands, and neither its plan nor its addresses`, async () => {
+         const contract = (await load(undefined, shop)).getInputContract()!;
+         const inputs = inputsOf(contract);
+         const planned = addresses(await load(inputs, shop));
+         const [held] = contract.inputs;
+         const input = {
+            name: {
+               connectionName: "lake",
+               kind: "table" as const,
+               asked: held.handle,
+            },
+            contract: held,
+            capturedBy: inputs.contract?.capturedBy,
+         };
+         const state = async () =>
+            (await checker.beforeQuery("e", [input], new Date(0), new Set()))[0]
+               .verdict.state;
+         expect(await state()).toBe("bound");
+
+         await own.runSQL("ALTER TABLE t ALTER k TYPE VARCHAR");
+         await checker.check("e", [input], new Date());
+         expect(await state()).toBe("broken");
+         expect(addresses(await load(inputs, shop))).toBe(planned);
+
+         for (const reading of READINGS) {
+            await checker.recordReadings("e", [
+               {
+                  input: input.name,
+                  reading,
+                  startedAt: new Date(),
+                  identity: place,
+               },
+            ]);
+            expect(await state()).toBe("broken");
+            expect(addresses(await load(inputs, shop))).toBe(planned);
+         }
+      });
+   }
 });

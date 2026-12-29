@@ -48,6 +48,24 @@ answers live under `live`, provided its upstream is bound, and answers `409 SOUR
 table with no window and no `freshness.max` never expires. The full rules, including what a
 failed stored read does, are in [materialization](materialization.md#freshness-a-window-and-a-fallback).
 
+**`refuse` applies while the build plan has the table.** Until the table is built, a query on its
+source answers `409 SOURCE_REFUSED` with `load-table-unbuilt`. That includes a table whose target
+schema does not exist yet (`container_not_found`), since the plan keeps it. The same holds, with no
+table in the plan, when Publisher could not read a table the source reads (`upstream_unread`) or
+could not work out the stored table's address (`address_unresolved`), until a later load can plan
+the table; for some sources, such as one that reads a `virtual()` source, that needs a change to
+the model.
+
+For almost every other reason to refuse the declaration, there is no table to wait for: for
+example, the stored query itself reads a given (`reads_given`). The source is then answered as if
+it had no `#(materialize)`, under `refuse` too: live, or from the stored source it reads, which may
+itself refuse. The package loads with a warning that names the source and the reason
+(`materialize-not-built`, or `rollup-not-built` for a rollup). To keep such a source from running
+live, change its text so that it can be stored: a filter that reads a given, for example, can go in
+the source's own `extend { where: … }`, outside the stored query. The stored query must then output
+the field the filter reads. The API's `RefusedSource.reason` lists every reason and what a query
+gets.
+
 ### 2.2 Where a window comes from
 
 From 0.26.0 a table's freshness is its own declaration, else the package default

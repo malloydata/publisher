@@ -253,18 +253,27 @@ source: query_pairs is confirm_items extend {
 #(doc) Each option the latency simulator scored, and the candidate that wrote it (`chosen`), if one did: the stored candidate_id and candidates (propose_rules.option_writers), with that candidate's status codes as its row stores them. `simulated_at` is when `R options` recorded its simulation.
 source: options is option extend {
   primary_key: `key`
+  join_one: baseline is option on baseline.simulation_id = simulation_id and baseline.target = target and baseline.`option` = 'baseline'
   dimension:
+    #(doc) The bytes the warehouse reads a day for the same queries with the model as it is: what `warehouse_bytes_per_day_low` and `_high` are read against.
+    today_bytes_per_day is baseline.warehouse_bytes_per_day
+    #(doc) Whether `today_bytes_per_day` is `measured` (every replayed query reported its bytes) or `estimated` (some are a dry run's).
+    today_bytes_basis is baseline.warehouse_bytes_basis
     #(doc) A candidate wrote it.
     chosen is candidate_id is not null
+    #(doc) Its tables were written by hand (`simulate --tables`), so it is not one of the sets the run proposed.
+    hand_written is simulation_id ~ r'-hand-tables$'
   measure: option_count is count()
   view: by_option is {
     select: workflow_run_id, run_id, simulation_id, `option`, kind, `source`, grain, measures, covered,
       objective_before, objective_after, p50_before_ms, p50_after_ms, p95_before_ms, p95_after_ms,
       slow_share_before, slow_share_after, slow_query_ms, faster_queries,
       build_ms, refreshes_per_day, build_ms_per_day, max_build_ms_per_day, stored_bytes, build_bytes,
-      warehouse_bytes_per_day, warehouse_ms_per_day, feasible, infeasible_because, chosen,
+      warehouse_bytes_per_day, warehouse_ms_per_day, warehouse_bytes_per_day_low, warehouse_bytes_per_day_high,
+      today_bytes_per_day, today_bytes_basis, reads_per_refresh, break_even_reads_per_refresh_low, break_even_reads_per_refresh_high,
+      pays_for_builds, feasible, infeasible_because, chosen,
       candidate_id, candidates, candidate_status, candidate_reason, candidate_undecided, candidate_confirm_run_id,
-      simulated_at, `key`
+      simulated_at, hand_written, `key`
     order_by: simulated_at desc, chosen desc, slow_share_after, p95_after_ms, objective_after, `option`, simulation_id
     limit: 2000
   }
@@ -281,6 +290,7 @@ source: option_rows is option_query extend {
     option_source is o.`source`
     option_grain is o.grain
     chosen is o.chosen
+    hand_written is o.hand_written
     candidate_id is o.candidate_id
     #(doc) The writer's status codes, stored with its option: the app says them in words (candidateWords).
     candidate_status is o.candidate_status
@@ -298,7 +308,7 @@ source: option_rows is option_query extend {
     simulated_at is o.simulated_at
   #(doc) Every option's forecast for one replayed row, filtered by query_id: the newest simulation first, the option a candidate wrote first in it.
   view: for_row is {
-    select: workflow_run_id, simulation_id, simulated_at, `option`, option_key, option_kind, option_source,
+    select: workflow_run_id, simulation_id, simulated_at, hand_written, `option`, option_key, option_kind, option_source,
       option_grain, before_ms, predicted_ms, saves_ms, covered, stored_table, missed_because, missed_code, `bytes`,
       chosen, candidate_id, candidate_status, candidate_reason, candidate_undecided, candidate_confirm_run_id,
       feasible, option_infeasible_because, build_ms, build_ms_per_day,
@@ -384,7 +394,7 @@ source: domain_results is domain_result extend {
     measured_report_load_ms is m.measured_report_load_ms
     measured_meets is m.measured_meets
     measured_run_id is m.measured_run_id
-    #(doc) From the simulation the target's domain pages show (the option's stored `shown`, propose_rules.shown_simulation): the one its newest kept latency change's option came from, else its newest.
+    #(doc) From the simulation the target's domain pages show (the option's stored `shown`, propose_rules.shown_simulation): the one its newest kept latency change's option came from, else its newest that is not of tables written by hand.
     newest is o.shown ?? false
   #(doc) Per domain, the option the newest simulation picked: the target and the result side by side, its cost a day in time and bytes, and where it serves from. Its price is in cost.malloy's domain_costs, not here.
   view: by_domain is {
@@ -405,9 +415,9 @@ source: domain_results is domain_result extend {
     order_by: `domain`, chosen desc, `option`
     limit: 5000
   }
-  #(doc) The picked option's result per domain in each simulation, oldest first.
+  #(doc) The picked option's result per domain in each simulation, oldest first. A simulation of tables written by hand is left out unless it is the one shown.
   view: over_time is {
-    where: chosen
+    where: chosen and (newest or not (simulation_id ~ r'-hand-tables$'))
     select: simulated_at, simulation_id, `domain`, p95_ms, report_load_ms, build_ms_per_day, meets,
       measured_p95_ms, serving
     order_by: simulated_at, `domain`

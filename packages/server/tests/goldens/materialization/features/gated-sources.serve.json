@@ -82,8 +82,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "by_column",
-            "tableId": "7cb2ab126c930000b6f75a8f509016485dc210e9adc12299f908a183bdf4e789"
+            "tableId": "7cb2ab126c930000b6f75a8f509016485dc210e9adc12299f908a183bdf4e789",
+            "viewCount": 0
           }
         ],
         "notConsidered": [
@@ -193,8 +195,10 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "queryKind": "no_view",
             "sourceName": "by_lock",
-            "tableId": "39db575a1f1e5287801446ef8cd9815d356bdfcbefd2e4c0132d4dd1a056b75f"
+            "tableId": "39db575a1f1e5287801446ef8cd9815d356bdfcbefd2e4c0132d4dd1a056b75f",
+            "viewCount": 0
           }
         ],
         "notConsidered": [

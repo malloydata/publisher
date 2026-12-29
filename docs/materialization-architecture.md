@@ -140,7 +140,8 @@ A data choice can change *which relation* a source reads, never *which rows* of 
 That holds because every runnable that reaches SQL went through step 3.
 
 The code enforces the order by type, not by convention. A compiled query becomes SQL in exactly
-three modules, one per kind, plus a fourth for a raw file's row count (`packages/server/src/service/`):
+three modules, one per kind (`packages/server/src/service/`). A raw data file's row count is SQL
+of Publisher's own, with no model:
 
 | Kind | Made only by | Becomes SQL only in | What comes out |
 |---|---|---|---|
@@ -162,7 +163,7 @@ three modules, one per kind, plus a fourth for a raw file's row count (`packages
     and `searchValueMap`. It matches each by its declaring symbol, so a `Pick<>` or an alias is
     caught. It also catches a structural stand-in, a literal, constant or computed element
     access, a destructuring, and an `as any` cast of a SQL-bearing value. It fails on any of them
-    outside the four modules above; there is no list of allowed sites. It also pins who may
+    outside the three modules above; there is no list of allowed sites. It also pins who may
     import `build_statement.ts`, `readMetadata` and `raw_table_facts.ts`.
   - Two ratchets in the same spec cover what hides a SQL member from those checks. Both are
     keyed by file and enclosing symbol, so a new site, or one more in a symbol, fails:

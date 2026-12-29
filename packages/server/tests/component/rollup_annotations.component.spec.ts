@@ -21,6 +21,7 @@ import type { Package } from "../../src/service/package/package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { rollupEntityIds } from "../../src/test_helpers/rollup_entity_ids";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 let rootDir: string;
 let restore: () => void;
@@ -89,9 +90,11 @@ function notesOf(
 
 async function run(pkg: Package, modelPath: string, query: string) {
    const audit = unrecordedAudit();
-   const r = await pkg
-      .getModel(modelPath)!
-      .runQuery(audit, { query } as never, QueryPrivileges.of({}));
+   const r = await (await heldModel(pkg, modelPath))!.runQuery(
+      audit,
+      { query } as never,
+      QueryPrivileges.of({}),
+   );
    return {
       rows: r.compactResult,
       notes: notesOf((r.result?.schema?.fields ?? []) as Field[]),
@@ -164,15 +167,13 @@ describe("a #(rollup) rollup's annotations", () => {
       await connection.runSQL(
          `CREATE OR REPLACE TABLE built_rollup AS ${rollup.sql}`,
       );
-      await pkg.materialization().bindCompiled({
-         database: {
-            [ids[0]]: {
-               tableName: "built_rollup",
-               connectionName: "duckdb",
-               contract: contractFor(),
-            },
-         } as never,
-      });
+      await bindTables(pkg, {
+         [ids[0]]: {
+            tableName: "built_rollup",
+            connectionName: "duckdb",
+            contract: contractFor(),
+         },
+      } as never);
 
       for (let i = 0; i < queries.length; i++) {
          const served = await run(pkg, "model.malloy", queries[i]);

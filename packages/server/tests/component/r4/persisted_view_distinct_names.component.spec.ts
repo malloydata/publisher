@@ -21,6 +21,7 @@ import {
    loadFixture,
 } from "../../../src/test_helpers/conformance/package_runner";
 import { rowDifference } from "./harness";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const MODEL = `##! experimental { persistence }
 source: orders is duckdb.sql("""
@@ -102,13 +103,11 @@ describe("database persisted views and queries of one build, each under its own 
    const live = new Map<string, Record<string, unknown>[]>();
 
    async function ask(malloy: string) {
-      const result = await fixture.pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query: malloy } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(fixture.pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query: malloy } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       return {
          rows: result.compactResult as Record<string, unknown>[],
          servedBy: result.path?.servedBy as

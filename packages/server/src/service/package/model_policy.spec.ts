@@ -12,11 +12,12 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { unrecordedAudit } from "../governance/access_record";
 import { NotQueryableError } from "../../errors";
 import {
-   Model,
+   type Model,
    ModelPolicy,
    PackageModelPolicy,
    QueryPrivileges,
 } from "./model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
 
 const MODEL = `source: orders is duckdb.sql("select 1 as id") extend {
    view: v is { aggregate: n is count() }
@@ -94,13 +95,13 @@ describe("Model built with a policy", () => {
       duckdb = standalone.duckdb;
       const written = writeTempPackage({ "m.malloy": MODEL });
       cleanupDir = written.cleanup;
-      undecided = await Model.create(
-         "pkg",
-         written.dir,
-         "m.malloy",
-         new Map<string, Connection>([["duckdb", duckdb]]),
-         { policy: new PackageModelPolicy().forModel("m.malloy") },
-      );
+      undecided = await modelFromFile({
+         packageName: "pkg",
+         packagePath: written.dir,
+         modelPath: "m.malloy",
+         connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         policy: new PackageModelPolicy().forModel("m.malloy"),
+      });
    });
 
    afterAll(async () => {

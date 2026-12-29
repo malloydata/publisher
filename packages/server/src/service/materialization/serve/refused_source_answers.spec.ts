@@ -14,12 +14,14 @@ import { join, resolve } from "path";
 import { parse } from "yaml";
 import type { components } from "../../../api";
 import { SourceRefusedError } from "../../../errors";
+import { compactQueryPath } from "../../../mcp/query_provenance";
 import {
    usePackageLoadPool,
    writePackageFiles,
 } from "../../../test_helpers/temp_package";
 import { unrecordedAudit } from "../../governance/access_record";
-import { Package } from "../../package/package";
+import { packageFromFolder } from "../../../test_helpers/package_from_folder";
+import type { Package } from "../../package/package";
 import { heldRefused } from "../domain/never_live";
 
 type Reason = components["schemas"]["RefusedSource"]["reason"];
@@ -87,14 +89,13 @@ describe("what a query on a refused source gets", () => {
                "lake",
             ).lookupConnection(name),
       }));
-      const pkg = await Package.create(
-         "env",
-         "shop",
-         dir,
-         config,
-         false,
-         versionId ? { versionId } : {},
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "shop",
+         packagePath: dir,
+         connections: config,
+         ...(versionId ? { versionId } : {}),
+      });
       cleanups.push(async () => {
          await pkg.releaseConnections();
          await lake.close();
@@ -127,7 +128,7 @@ describe("what a query on a refused source gets", () => {
 source: s is lake.table('t') -> { group_by: k }
 `;
 
-   it("is the fallback's answer while the plan holds the table, as a published version's does", async () => {
+   it("is the fallback's answer while the plan holds the table, in a published version and in a package with none", async () => {
       const answers = async (fallback: string, versionId?: string) => {
          const pkg = await load(
             { "m.malloy": FLAGS + stored("no_such_schema.s", fallback) },
@@ -136,15 +137,120 @@ source: s is lake.table('t') -> { group_by: k }
          expect(refusals(pkg)).toEqual([
             ["container_not_found", fallback === "refuse"],
          ]);
-         expect(planned(pkg)).toEqual(versionId ? ["s"] : []);
+         expect(planned(pkg)).toEqual(["s"]);
          return answerOf(pkg, "m.malloy", "run: s -> { group_by: k }");
       };
-      expect(await answers("refuse", "1.0.0")).toEqual([
-         "s",
-         "load-table-unbuilt",
+      for (const versionId of ["1.0.0", undefined]) {
+         expect(await answers("refuse", versionId)).toEqual([
+            "s",
+            "load-table-unbuilt",
+         ]);
+         expect(await answers("live", versionId)).toBe("live");
+      }
+   });
+
+   /** A rollup, a stored view and a stored query, none with an address: no query reads the join, whose table has none. */
+   const unaddressed = (fallback: string) => {
+      const keys = `freshness.window="1h" freshness.fallback="${fallback}"`;
+      return `##! experimental { persistence composite_sources virtual_source }
+type: ext__t is { k :: string }
+source: ext is lake.virtual('nowhere')::ext__t extend { primary_key: k }
+source: x is lake.table('t') extend {
+  join_one: ext on k = ext.k
+  #(rollup) grain=[k] ${keys}
+  measure: n is count()
+  #(materialize) ${keys}
+  view: v is { group_by: k; aggregate: longest is max(length(k)) }
+}
+source: joined is lake.table('t') extend { join_one: ext on k = ext.k }
+#(materialize) ${keys}
+query: q is joined -> { group_by: k; aggregate: shortest is min(length(k)) }
+`;
+   };
+
+   it("is the fallback's answer for a rollup, a view and a query whose address cannot be computed", async () => {
+      const answers = async (fallback: string) => {
+         const pkg = await load({ "m.malloy": unaddressed(fallback) });
+         expect(refusals(pkg)).toEqual(
+            Array(3).fill(["address_unresolved", fallback === "refuse"]),
+         );
+         expect(planned(pkg)).toEqual([]);
+         return Promise.all(
+            [
+               "run: x -> { group_by: k; aggregate: n }",
+               "run: x -> v",
+               "run: q",
+               // Covered by none of the three.
+               "run: x -> { aggregate: m is min(k) }",
+            ].map((query) => answerOf(pkg, "m.malloy", query)),
+         );
+      };
+      const refused = await answers("refuse");
+      expect(refused.map((a) => a[1])).toEqual([
+         ...Array(3).fill("load-table-unbuilt"),
+         "i",
       ]);
-      expect(await answers("live", "1.0.0")).toBe("live");
-      expect(await answers("refuse")).toBe("live");
+      expect(await answers("live")).toEqual(Array(4).fill("live"));
+   });
+
+   it("is named by the path report of the live answer, with no tableId", async () => {
+      const pkg = await load({ "m.malloy": unaddressed("live") });
+      const named = async (query: string) => {
+         const { path } = await pkg
+            .getModel("m.malloy")!
+            .runQuery(unrecordedAudit(), { query });
+         expect(path?.servedBy).toEqual({ kind: "live" });
+         const considered = path?.considered ?? [];
+         for (const entry of considered) {
+            expect(entry).toMatchObject({
+               outcome: "skipped",
+               reason: "NOT_SERVED",
+               code: "refused",
+               detail:
+                  "This table is not built: the package's warnings say why.",
+            });
+            expect(entry).not.toHaveProperty("tableId");
+         }
+         expect(compactQueryPath(path!).firstSkip).toEqual({
+            reason: "NOT_SERVED",
+            code: "refused",
+            message: "This table is not built: the package's warnings say why.",
+         });
+         return considered.map((c) => [c.kind, c.sourceName]);
+      };
+      const rollup = ["rollup", "x"];
+      expect(await named("run: x -> { group_by: k; aggregate: n }")).toEqual([
+         rollup,
+      ]);
+      expect(await named("run: x -> v")).toEqual([["view", undefined], rollup]);
+      expect(await named("run: q")).toEqual([["query", undefined]]);
+
+      const source = await load({
+         "m.malloy": `##! experimental { persistence composite_sources virtual_source }
+type: ext__t is { k :: string }
+source: ext is lake.virtual('nowhere')::ext__t extend { primary_key: k }
+#(materialize)
+source: s is lake.table('t') extend { join_one: ext on k = ext.k } -> { group_by: k }
+source: over is s extend {}
+`,
+      });
+      expect(refusals(source)).toEqual([["address_unresolved", false]]);
+      const { path } = await source
+         .getModel("m.malloy")!
+         .runQuery(unrecordedAudit(), {
+            query: "run: over -> { group_by: k }",
+         });
+      expect(path?.considered).toEqual([
+         {
+            kind: "materialized",
+            origin: "materialize",
+            sourceName: "s",
+            outcome: "skipped",
+            reason: "NOT_SERVED",
+            code: "refused",
+            detail: "This table is not built: the package's warnings say why.",
+         },
+      ]);
    });
 
    it("is its stored base's answer for a rollup the plan does not hold", async () => {

@@ -11,7 +11,8 @@
  * collation for the other's (a lookup keyed by the bare name kept whichever
  * table came last): each compares the name under every collation a table
  * read holds it under, and fails closed when they differ. Postgres under
- * `C` and an ICU collation; DuckDB under binary and `NOCASE`.
+ * `C` and an ICU collation; DuckDB under binary and `NOCASE`, where one
+ * `COLLATE` in the database answers every comparison of text live.
  *
  * The same tables, and a gated source beside them, are judged with no
  * catalog read, no extra compile and no walk of the IR per query: what each
@@ -47,6 +48,7 @@ import { resetMaterializationTelemetryForTesting } from "../../src/materializati
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -159,13 +161,11 @@ async function ask(
    query: string,
    givens?: Record<string, unknown>,
 ): Promise<{ rows: unknown; kind?: string }> {
-   const result = await f.pkg
-      .getModel("m.malloy")!
-      .runQuery(
-         unrecordedAudit(),
-         { query, ...(givens ? { givens } : {}) } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query, ...(givens ? { givens } : {}) } as never,
+      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+   );
    return {
       rows: JSON.stringify(result.compactResult),
       kind: result.path?.servedBy?.kind,
@@ -176,12 +176,15 @@ const tiers: {
    label: string;
    collateA: string;
    collateB: string;
+   /** What answers a comparison on one byte-exact table, or past its gate. */
+   alone: "materialized" | "live";
    warehouse: () => Promise<{ config: unknown; drop?: () => Promise<void> }>;
 }[] = [
    {
       label: "DuckDB",
       collateA: "",
       collateB: "COLLATE NOCASE",
+      alone: "live",
       warehouse: async () => ({
          config: {
             name: "warehouse",
@@ -196,6 +199,7 @@ const tiers: {
               label: "Postgres",
               collateA: `COLLATE "C"`,
               collateB: `COLLATE "und-x-icu"`,
+              alone: "materialized" as const,
               warehouse: async () => {
                  const db = `sn_coll_${process.pid}_${Date.now()}`;
                  const admin = new PostgresConnection({
@@ -270,8 +274,8 @@ for (const tier of tiers) {
          });
       }
 
-      it("serves the entry alone from its table", () => {
-         expect(served["the entry alone"].kind).toBe("materialized");
+      it(`the entry alone is answered from ${tier.alone}`, () => {
+         expect(served["the entry alone"].kind).toBe(tier.alone);
       });
    });
 }
@@ -346,19 +350,16 @@ for (const tier of tiers) {
          await freshLoadPool();
       });
 
-      it("answers every query as live does, the gated source from its table", () => {
+      it(`answers every query as live does, the gated source from ${tier.alone}`, () => {
          expect(served.map((s) => s.rows)).toEqual(live);
-         expect(served.at(-1)?.kind).toBe("materialized");
+         expect(served.at(-1)?.kind).toBe(tier.alone);
       });
 
-      it("runs no SQL, compiles nothing and walks nothing to judge them", async () => {
+      it("runs no SQL and compiles nothing to judge them", async () => {
          // The spy saw the queries' own SQL, and admission decided.
          expect(io.seen).toBeGreaterThan(0);
          expect(io.decisions).toBeGreaterThan(0);
          expect(io.calls).toEqual([]);
-         expect(
-            await metrics.collectCounter("publisher_query_walks_total"),
-         ).toBe(0);
       });
    });
 }

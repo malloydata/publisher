@@ -27,6 +27,7 @@ import {
    unsentUnreadableFields,
 } from "./sealed_values";
 import { storedJson } from "./duckdb/rows";
+import { STORE_MARK_ENVIRONMENT } from "./store_mark";
 
 /**
  * The key of a row's `settings` that names the fields its secret holds, each
@@ -305,7 +306,13 @@ export async function rebuildMissingSettings(
                continue;
             }
             try {
-               await writeSettings(tx, table, row.id, config, now);
+               // An encrypted `config` keeps its secret encrypted.
+               const ring = keyring();
+               const seals = configSecretState(config).keyIds.size > 0;
+               await writeSettings(tx, table, row.id, config, now, {
+                  ...ring,
+                  seals: ring.seals || seals,
+               });
             } catch (error) {
                if (!(error instanceof SecretKeyError)) throw error;
                // Thrown before anything is written. Left as it is, so the
@@ -412,6 +419,7 @@ export async function writeSecrets(
    table: SettingsTable,
    entries: readonly { id: string; secrets: Record<string, unknown> | null }[],
    now: string,
+   ring: Keyring = keyring(),
 ): Promise<void> {
    await deleteSecrets(
       q,
@@ -431,7 +439,7 @@ export async function writeSecrets(
          // Sealed under store.secretsKey once this release seals (key_id
          // names it), plaintext with key_id NULL otherwise.
          const ref = secretRef(table, e.id);
-         const sealed = sealSecretRow(JSON.stringify(e.secrets), ref);
+         const sealed = sealSecretRow(JSON.stringify(e.secrets), ref, ring);
          return [ref, sealed.ciphertext, sealed.keyId, now, now];
       }),
    );
@@ -531,14 +539,15 @@ export async function writeSettings(
    id: string,
    config: Record<string, unknown>,
    now: string,
+   ring: Keyring = keyring(),
 ): Promise<void> {
    // An envelope-shaped input is opened, as sealConfig opened it for the
    // config column, so the secrets row holds the same value.
    const { settings, secrets } = splitSettings(
-      openConfig(config, { table, rowId: id }, "the entry written"),
+      openConfig(config, { table, rowId: id }, "the entry written", ring),
    );
    const ref = secretRef(table, id);
-   await writeSecrets(q, table, [{ id, secrets }], now);
+   await writeSecrets(q, table, [{ id, secrets }], now, ring);
    const owned = await q.all(
       `UPDATE ${table} SET settings = ?, secret_ref = ? WHERE id = ? RETURNING id`,
       [
@@ -558,11 +567,14 @@ export async function writeSettings(
  * Delete every secret of a connection, destination or sync whose row is gone,
  * and first the syncs of an environment that is. The release before, after a
  * rollback, deletes such a row without its secret, and an environment without
- * its syncs; run at every open, this removes what such a delete left.
+ * its syncs; run at every open, this removes what such a delete left. The
+ * store's mark is a sync of no environment, and stays: never take that
+ * exception into a 0.30.x patch, nor out of a later release (store_mark.ts).
  */
 export async function sweepOrphanSecrets(q: CatalogQueries): Promise<void> {
    await q.run(
-      "DELETE FROM syncs WHERE environment_id NOT IN (SELECT id FROM environments)",
+      "DELETE FROM syncs WHERE environment_id <> ? AND environment_id NOT IN (SELECT id FROM environments)",
+      [STORE_MARK_ENVIRONMENT],
    );
    // Only refs under the prefixes this release owns: a secret of a kind a
    // later release adds is left alone after a rollback to this one. `left`
@@ -622,22 +634,40 @@ interface ResealOutcome {
     * `secrets` row by its ref), each with the field that does not open.
     */
    unreadable: string[];
+   /**
+    * Rows this pass left sealed under `store.secretsKeyPrevious`, which must
+    * stay set while there are any.
+    */
+   underPrevious: number;
 }
 
 /**
- * Bring every stored secret to the form this release writes, at boot. While
- * it seals ({@link Keyring.seals}) with `store.secretsKey` set: seal what is
- * plaintext or sealed under another key (rotation). Otherwise, with any key
- * set (`store.secretsKey` or `store.secretsKeyPrevious`): open every sealed
- * value back to plaintext, so the store opens on the release before this
- * one. With no key: change nothing, and count the plaintext. One
- * transaction. A row a key cannot open is left as it is and named.
+ * Bring every stored secret to the form the keys set ask for, at boot, in one
+ * transaction:
+ *
+ * - `store.secretsKey` set, in a release that seals ({@link Keyring.seals}):
+ *   seal what is plaintext or sealed under another key (rotation).
+ * - `store.secretsKey` set, in one that does not: change nothing. What a
+ *   release that seals wrote stays sealed, and is read with its key.
+ * - `store.secretsKeyPrevious` alone, which is how sealing is turned off: open
+ *   every sealed value back to plaintext.
+ * - No key: change nothing, and count the plaintext.
+ *
+ * A row no key opens is left as it is and named.
  */
 export async function resealSecrets(
    db: CatalogDriver,
    ring: Keyring = keyring(),
 ): Promise<ResealOutcome> {
-   const outcome: ResealOutcome = { resealed: 0, plaintext: 0, unreadable: [] };
+   const outcome: ResealOutcome = {
+      resealed: 0,
+      plaintext: 0,
+      unreadable: [],
+      underPrevious: 0,
+   };
+   const keeps = ring.current !== undefined && !ring.seals;
+   const isPrevious = (id: string) =>
+      id !== ring.current?.id && ring.byId.has(id);
    const target = ring.seals ? (ring.current?.id ?? null) : null;
    const active = ring.byId.size > 0;
    await db.transaction(async (tx) => {
@@ -674,6 +704,12 @@ export async function resealSecrets(
                );
                continue;
             }
+            if (keeps) {
+               if ([...state.keyIds].some(isPrevious)) {
+                  outcome.underPrevious += 1;
+               }
+               continue;
+            }
             await tx.run(`UPDATE ${table} SET config = ? WHERE id = ?`, [
                JSON.stringify(sealConfig(opened.config, binding, ring)),
                row.id,
@@ -705,6 +741,12 @@ export async function resealSecrets(
             sealed = sealSecretRow(openSecretRow(row, ring), row.ref, ring);
          } catch {
             outcome.unreadable.push(row.ref);
+            continue;
+         }
+         if (keeps) {
+            if (sealedUnder !== null && isPrevious(sealedUnder)) {
+               outcome.underPrevious += 1;
+            }
             continue;
          }
          await tx.run(

@@ -127,7 +127,7 @@ loaded versions depends on besides, on the system it runs on:
 | `steps`    | Live heap and RSS per loaded version, bound and unbound. Under Node, also how near the heap comes to its ceiling                         |
 | `replace`  | Where RSS settles while versions are loaded and unloaded at the budget, one every 10 seconds and one every 2                             |
 | `unload`   | Whether the runtime collects on its own after an unload, what a collection returns, and whether the process's RSS and the kernel's agree |
-| `governor` | Whether the memory governor, over its high-water mark with idle versions loaded, unloads more than it needs                              |
+| `governor` | What RSS does while the memory governor, over its high-water mark, refuses loads with idle versions loaded                               |
 | `saved`    | Versions loaded from a save. Skipped until saved compiled models exist                                                                   |
 
 In the Docker image, which has the server but not the harness, mount the harness beside it. `/m0`
@@ -175,7 +175,7 @@ one fingerprint query, and only `GET …/entities` reads the result
 publishes one `--m0-preset` package `--fingerprint-loads` times under new names (each publish is
 one load), first with no `#(index)` (`plain`), then with the four indexable dimensions of every
 source tagged (`indexed`). It reports, per load, the mean of each phase of
-`publisher_package_load_phase_duration_ms` (`worker`, `entities`, `index_upstreams`, `total`),
+`publisher_package_load_phase_duration_ms` (`worker`, `entities`, `total`, and `index_upstreams` of a build before 0.31.0),
 plus the fingerprinted dimensions and the worker's entities-plan time from the "Package entities
 computed" log line. The `indexed − plain` row is what the fingerprints cost one load. It is a
 measurement for deciding #1727's fix; the harness changes nothing about how loads plan entities.
@@ -226,8 +226,7 @@ Each sample splits memory into the main heap, the load workers' heaps, DuckDB's 
 Linux, the process's private memory. Memory is judged on Linux only: on macOS a process's size does
 not fall when it frees memory.
 
-A check's outcome is `holds`, `FAILS`, or one of four that are not a pass:
-`pending` (it waits for storage work planned for 0.31.0, and names the plan's row), `not judged`
+A check's outcome is `holds`, `FAILS`, or one of three that are not a pass: `not judged`
 (this run or machine cannot answer it), `not measured` (a reading it needs did not come) and
 `reported` (a figure with no bar). With `--must-measure`, which `load-test.yml` passes, one check
 `not measured` fails the run. So does a check named in `--checks` that is `not measured` or gives no
@@ -251,29 +250,41 @@ nothing.
 | D10      | The whole mix, steady, with rebuilds                                                                           | every rebuild succeeds; over the last half: private memory ≤ 1% a minute; open files and threads flat. Judged at 5 minutes or longer                                                                      |
 | D10b     | Queries, loads and replacements in a memory limit the kernel enforces, governor on, default load workers and 4 | right; memory the kernel cannot take back stays under the limit from when the server is ready; nothing is killed                                                                                          |
 
-| `storage` | What it does                                                                                            | Holds when                                                                                                |
-| --------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| S1        | Restart with many versions: time and CPU to ready, to every `latest`'s first answer, to every version's | right; time and CPU to ready ≤ 1.25 × (vs). Pending: a restart compiles nothing (C2a, C2b)                |
-| S2        | Restart with the saves deleted                                                                          | pending saved compiled models (C2a, C2b)                                                                  |
-| S3        | Kill the server under queries and publishes, then restart                                               | every version whose publish answered is there and right; the one cut off is whole or absent               |
-| S4        | Replace versions under load, then delete all but one of each package                                    | right; the deleted ones unload and their sandboxes close                                                  |
-| S5        | Versions that change no model file, one, or the file all others import                                  | reported: memory and disk per version. Pending: sharing (C2a, M4)                                         |
-| S6        | A build plan asked for once, again, and by eight clients at once                                        | the same plan each time. Pending: computed only when asked for, and once (C2d)                            |
-| S7        | Reads over every version, and replacements, in the memory limit of D10b                                 | as D10b                                                                                                   |
-| S7b       | More versions than the byte budget on loaded versions holds                                             | pending the budget (M4)                                                                                   |
-| S8        | A manifest bound under load                                                                             | pending a bind that recompiles nothing (C5, [#2745](https://github.com/malloydata/publisher/issues/2745)) |
-| S9        | Damaged saves, and a full disk                                                                          | pending saved compiled models (C2a, C2d)                                                                  |
-| S10       | A server root an earlier release made (`--upgrade-from`), opened by this build                          | every version answers right                                                                               |
+| `storage` | What it does                                                                                                                                                                                           | Holds when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1        | Restart with many versions: time and CPU to ready, to every `latest`'s first answer, to every version's                                                                                                | right; nothing is compiled; time and CPU to ready ≤ 1.25 × (vs)                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| S2        | Restart with the saves of the compiled models deleted                                                                                                                                                  | right; they are made again before the server is ready                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| S3        | Kill the server under queries and publishes, then restart                                                                                                                                              | every version whose publish answered is there and right; the one cut off is whole or absent                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| S4        | Replace versions under load, then delete all but one of each package                                                                                                                                   | right; the deleted ones unload and their sandboxes close                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| S5        | Versions that change no model file, one, or the file all others import                                                                                                                                 | reported: memory and disk per version                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| S6        | A build plan asked for once, again, and by eight clients at once                                                                                                                                       | the same plan each time                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| S7        | Reads over every version, and replacements, in the memory limit of D10b                                                                                                                                | as D10b                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| S10       | A server root an earlier release made (`--upgrade-from`), opened by this build                                                                                                                         | every version answers right                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| S13       | Steady reads over three times the versions the limit on compiled models holds, while versions are published, built and deleted. A restart every half hour; from two hours on, the second half has none | right, and every version and stored table read; a restart compiles nothing; a deleted version stays deleted, and the saves are exactly those a start makes for the live versions; only a publish, a build and a bind compile, and a bind with only new tables nothing; compiled models stay inside their limit. Judged in stretches of 5 minutes or longer: memory ≤ 1.15 × at the end of the last equal one; open files flat. Judged from four hours on: memory ≤ 10% over the last half of the stretch without a restart |
+
+Specs prove what S5, S6 and S13 leave out: that two versions share the saves of the files they do not
+change (`make_saves.spec.ts`), that no start works out a plan by compiling (`compile_goal.integration.spec.ts`),
+that a damaged save is made again (`make_once.spec.ts`), and what a full disk does (`full_disk.spec.ts`,
+`kept_versions.spec.ts`).
 
 D10b and S7 run the server in a container to set the limit, so their memory is `not measured` without
 Docker on Linux with cgroup v2, and the outcome names what is missing. The container has the harness's
 version of Bun and the host's network, and its data, databases and spill files are on the host's disk.
 The page cache fills any limit and is given back on demand, so they count what cannot be given back.
-D7's extract needs `--extract-postgres`, a Postgres to make the managed database in.
+D7's extract needs `--extract-postgres`, a Postgres to make the managed database in. S13 keeps its
+stored tables there; without it they are in each package's own database, which a restart empties.
+
+S13 judges a leak only in a run of four hours or longer: in the stretch without a restart, from an hour
+after its start. **A shorter run says nothing about a leak there.** The limit of 1.15 × compares separate
+processes, so it sees only what grows on over a restart, such as versions or saves. The reason for the
+hour is that a server first fills up: with S13's load both 0.30.2 and a build shortly before 0.31.0 grew
+by roughly half a percent a minute over the second half of a 75-minute run, and that build by 0.04% in the
+second hour of a longer stretch. This rests on few runs, so look at the curve before you call a rise just
+over the limit a leak. The figures of every stretch are printed.
 
 What one run does not settle: a difference near a bar (runs on GitHub's hosted machines varied by 10
-to 20%; other machines have not been measured, so repeat it), a leak slower than about 1% a minute
-(use `--duration 14400`, without a comparison: one build takes over four hours, and the CI job stops
+to 20%; other machines have not been measured, so repeat it), a leak slower than about 1% a minute in D10, or any leak in S13
+(use `--duration 14400`, which sets D10's length and S13's, without a comparison: one build takes over four hours, and the CI job stops
 at six), and a fault that shows once in thousands of queries.
 
 Two checks say less than their names:
@@ -335,6 +346,32 @@ with the Postgres catalog (except in a comparison), by hand or from
 regression profile: all three scenarios at `default`) and its `soak` job (an hour of `churn` after an hour's baseline) are
 off on the schedule until the repository variables `NIGHTLY_LOAD_TEST` and `NIGHTLY_SOAK` are
 `'true'`; turning them on changes no file. `load-test.yml` runs on Credible's on-demand runners only.
+
+## Cold loads, starts and compiles
+
+The scripts in [`perf/storage/`](../packages/server/k6-tests/perf/storage/) compare one server with
+another on one machine: a published image (`--server image:0.30.0`), a published npm release
+(`npm:0.30.0`) or a built checkout (`dir:/path/to/packages/server`). Each needs `--home` (where it
+keeps what it prepares) and `--out` (its results: one file for each finished run, so a stopped script
+goes on where it was). The head of each file lists its options.
+
+| Script            | What it measures                                                                                                                                                           |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `start.ts`        | A start, over a kept disk and an empty one: time to ready, and until every version has answered.                                                                           |
+| `cold.ts`         | The first query on a version that is not in memory, while others serve steady traffic.                                                                                     |
+| `whole.ts`        | One load on a quiet server: CPU, first answer, the longest time the main thread answered nothing, memory. `--hold` is `small` (10 versions), `main` (50) or `large` (200). |
+| `phases.ts`       | Each event in a server's life (a restart, a publish, a bind, a connection edit) against the steady state beside it, its busiest ten seconds included.                      |
+| `recompile.ts`    | One version's compile, by part.                                                                                                                                            |
+| `report.ts`       | The tables that set two servers' results side by side.                                                                                                                     |
+| `compile-goal.ts` | Whether the server compiles models while it serves; below.                                                                                                                 |
+
+**Compiles while serving.** A server that is ready should compile a model only for a reason it can
+name, and never one it compiled before. `publisher_model_compiles_total` counts compiles by reason
+([configuration.md](configuration.md#package-load-metrics)). `compile-goal.ts` takes a server through a
+start, a publish, first queries, two builds with their binds, a connection edit and a restart, and
+exits 1 when a step compiled for a reason it may not have. The spec
+`tests/integration/compiles/compile_goal.integration.spec.ts` runs the same steps in CI and holds the
+server to its list of what still compiles.
 
 ## Not measured yet
 

@@ -33,7 +33,8 @@ import {
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment/environment";
 import { parsePackageName } from "../core/identity";
-import { Package } from "./package";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import type { Package } from "./package";
 import { formatPublishRejections } from "./publish_checks";
 import {
    PackageMaterialization,
@@ -47,6 +48,7 @@ import {
    recordConnectionsAsForTests,
    recordConnectionsManagedForTests,
 } from "../connections/connection_type";
+import { heldModel } from "../../test_helpers/spec_environment";
 
 let rootDir: string;
 let envPath: string;
@@ -315,14 +317,15 @@ describe("a source over author SQL on a managed connection", () => {
          ]);
          expect(Object.keys(pkg.getBuildPlan()?.sources ?? {})).toEqual([]);
          // Answered live: no table is bound, and the query reads the source.
-         const result = await pkg
-            .getModel("model.malloy")!
-            .runQuery(unrecordedAudit(), {
+         const result = await (await heldModel(pkg, "model.malloy"))!.runQuery(
+            unrecordedAudit(),
+            {
                query: "run: daily -> { select: * }",
                filterParams: {},
                givens: {},
                responseShape: "compact",
-            });
+            },
+         );
          expect(result.servedFrom ?? null).toBeNull();
       },
       { timeout: 30000 },
@@ -627,17 +630,29 @@ source: other is raw extend { where: amount < 0 }
                   },
                },
             );
-            const version = await Package.create(
-               "testEnv",
-               "pkg",
-               path.join(envPath, "pkg"),
-               new Map(),
-               false,
-               { versionId: "1.0.0" },
-            );
+            const version = await packageFromFolder({
+               environmentName: "testEnv",
+               packageName: "pkg",
+               packagePath: path.join(envPath, "pkg"),
+               connections: new Map(),
+               versionId: "1.0.0",
+            });
             try {
                expect(coded(version, "materialize-not-built")).toEqual([]);
-               expect(version.formatInvalidAnnotations()).toBe("");
+               const { held } = version as unknown as {
+                  held: { version: { listing: { refusals: unknown } } };
+               };
+               expect(held.version.listing.refusals).toEqual([]);
+               const stored = Object.values(
+                  version.getBuildPlan()?.sources ?? {},
+               );
+               expect(stored.map((s) => s.name).sort()).toEqual([
+                  "daily",
+                  "other",
+               ]);
+               expect(new Set(stored.map((s) => s.sourceEntityId)).size).toBe(
+                  2,
+               );
             } finally {
                await version.releaseConnections();
             }
