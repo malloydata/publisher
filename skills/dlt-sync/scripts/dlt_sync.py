@@ -291,7 +291,7 @@ SECRET_VARIABLE = re.compile(r"DLT_SECRET_[0-9]+")  # where the host sets a secr
 CURSOR_TYPES = ("number", "date", "timestamp", "timestamptz")
 CHILD_RANGES = 8
 BACKFILL_GAP = timedelta(days=7)
-# The host's text for each code (child_protocol.ts CHILD_MESSAGES): a message here never carries a row or a secret.
+# A message here never carries a row or a secret. The host reads only the code (child_protocol.ts CHILD_CODES) and writes its own text.
 FIXED_MESSAGES = {
     "credential-host-refused": "A request to a host the sync may not reach was refused.",
     "credential-rejected": "The source rejected the sync's credentials.",
