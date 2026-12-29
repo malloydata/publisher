@@ -9,6 +9,9 @@ A table is proposed in one run and measured in another, with a person's publish 
   next run     time the same queries on the version before the publish and on the one after, in turns, and say
                keep the table or go back.
 
+A run of kind measure_latency does the first run up to the pick: it times the queries, saves the same tables with their
+predictions, names the best one and ends. Nobody is asked, and nobody decides those tables, so they have no decision.
+
 What it reads from loop.toml:
 
   [speed]
@@ -216,8 +219,8 @@ class State:
         ids = {r["run_id"]: r for r in self.runs}
         self.options = [c for c in host.rows("candidate") if c["run_id"] in ids]
         self.decided = {(d["run_id"], d["candidate_n"]): d for d in host.rows("decision") if d["run_id"] in ids}
-        last = max((c["run_id"] for c in self.options), key=lambda r: ids[r]["started_at"], default=None)
-        self.offered = [c for c in self.options if c["run_id"] == last]            # the tables of the newest proposal
+        last = max((c["run_id"] for c in self.options if ids[c["run_id"]]["kind"] == "improve_latency"), key=lambda r: ids[r]["started_at"], default=None)
+        self.offered = [c for c in self.options if c["run_id"] == last]            # the tables of the newest proposal a person is asked about
         self.undecided = [c for c in self.offered if self.of(c) is None]
         self.picked = next((c for c in self.offered if (self.of(c) or {}).get("result") == "waits"), None)
         self.queries = {q["query_id"]: q for q in host.rows("query", target=host.settings["target"])}
@@ -252,7 +255,7 @@ def step(s: State) -> str:
     if r and r["status"] == "running":
         if set(json.loads(r["query_ids"])) - set(s.times(r["run_id"])):
             return "time"
-        if s.confirmed or r["kind"] == "measure_latency":
+        if s.confirmed:
             return "end"
         if s.picked and s.picked["run_id"] != r["run_id"]:
             return "confirm"
@@ -556,11 +559,29 @@ def propose(s: State) -> str:
                        "table_spec": json.dumps({**{k: t[k] for k in SPEC if t.get(k)}, **({"may": may} if may else {})}), "stored_bytes": o["stored_bytes"],
                        "build_bytes": o["build_bytes"], "refreshes_per_day": o["refreshes_per_day"]})
         rows += [{**key, **c} for c in changes]
+    if r["kind"] == "measure_latency":
+        s.host.load_all({"query_change": rows, "candidate": offers})
+        best, why = best_table(s, offers, rows)
+        told = end(s, f"{len(offers)} tables are proposed, and nothing was built. {why}")
+        return "\n".join([told, "", *option_said(State(s.host), best), *([f"Tell them: {said}."] if said else [])])
     s.host.load_all({"query_change": rows, "candidate": offers,
                      "run": [ended(r, "waiting_for_person", f"a person picks one of {len(offers)} tables, or none")]})
     left = [x[2] for x in found[OPTIONS:]]
     return (ask_pick(State(s.host)) + (f"\nNot listed, for room: {'; '.join(left)}." if left else "")
             + (f"\nNot listed, because the server would not build them: {'; '.join(refused)}." if refused else "") + (f"\nTell them: {said}." if said else ""))
+
+
+def best_table(s: State, offers: Rows, rows: Rows) -> tuple[Row, str]:
+    """The table that is sure to save the most time a day, the smaller of two that save the same, and what to say of it."""
+    def saved(c: Row) -> float:
+        return sum((x["base_ms"] - x["predicted_ms"]) * (s.queries[x["query_id"]]["runs_per_day"] or 1)
+                   for x in rows if x["candidate_n"] == c["candidate_n"] and helps(x))
+    best = max(offers, key=lambda c: (saved(c), -(c["stored_bytes"] or 0)))
+    sure = [x for x in rows if x["candidate_n"] == best["candidate_n"] and helps(x)]
+    if not sure:        # the first one listed then
+        return offers[0], f"None is sure to make a query clearly faster. The first that may is table 1, {offers[0]['title']}"
+    return best, (f"The best is table {best['candidate_n']}, {best['title']}. It would surely make these faster: "
+                  + ", ".join(f"{x['query_id']} ({ms_said(x['base_ms'])} now, {ms_said(x['predicted_ms'])} predicted)" for x in sure))
 
 
 def confirm(s: State) -> str:

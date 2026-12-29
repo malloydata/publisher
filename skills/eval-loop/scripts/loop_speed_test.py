@@ -390,6 +390,20 @@ class Steps(unittest.TestCase):
                     self.assertIn("could not be read again", self.next())
             self.assertEqual((self.host.rows("decision")[0]["result"], self.run_row()["status"]), ("waits", "waiting_for_person"))
 
+    def test_measuring_proposes_tables_and_asks_nobody(self):
+        self.offer()
+        loop_speed.cmd_next(self.host, "measure_latency")
+        self.assertIn("The best is table 1, a rollup of s by g, holding n. It would surely make these faster: ", self.next(2))
+        self.assertIn("(900 ms now, 60 ms predicted)", self.run_row()["stop_reason"])
+        self.assertEqual((self.run_row()["status"], len(self.host.rows("candidate")), self.host.rows("decision")), ("ended", 1, []))
+        self.assertEqual({r["predicted_ms"] for r in self.host.rows("query_change")}, {60})
+        self.assertEqual(loop_speed.step(loop_speed.State(self.host)), "pin")       # no pick waits
+        self.assertIn("PICK", self.next(3))                                         # and an improving run still asks for one
+        self.setUp()
+        loop_speed.cmd_next(self.host, "measure_latency")
+        self.assertIn("nothing to do: no table is predicted", self.next(2))
+        self.assertEqual(self.run_row()["status"], "ended")
+
     def test_another_pick_takes_the_place_of_a_table_that_cannot_be_drafted(self):
         self.picked()
         self.host.load("candidate", [{**c, **other} for c in self.host.rows("candidate") for other in ({"diff": None}, {"candidate_n": 2, "diff": None})])
