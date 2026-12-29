@@ -37,8 +37,10 @@ RULES THIS FILE KEEPS
 - A person picks the table and a person publishes it.
 - No script writes Malloy into the model.
 - Slower, or different rows, is never a keep. Rounding is not a difference (boxes/same_rows.py). A difference inside the spread of a query's own times is not one.
-- A picked table gets the credit for the queries it answered, and for no other. A query that got slower, failed or changed
-  rows counts against the table that answered it, and against every picked table when none of them did.
+- A picked table gets the credit for the queries it answered, and for no other: none when the server did not say which
+  table answered, unless the query calls its view or named query by name. A query that got slower, failed or changed rows
+  counts against the table that answered it. A query that looks slower is timed again before it counts. One that is still
+  slower, and that no picked table answered, drops no table: they wait for a person.
 - A run that cannot measure ends or waits, with its reason saved.
 """
 from __future__ import annotations
@@ -257,13 +259,14 @@ def query_result(before: Rows, after: Rows, mine: Any) -> dict[str, Any]:
 def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Keep one table or go back, from query_result of every query. The two versions were timed in turns, so what
     differs between them is the publish, and not the day or the warehouse. A query marked `other` was answered by another
-    table of the same publish: it counts for and against that one. A query no picked table answered counts against each,
-    as nothing says which of them slowed it. It is called slower only beyond the band, the floor and the spread of its own times."""
+    table of the same publish: it counts for and against that one. A query is called slower only beyond the band, the floor
+    and the spread of its own times, after it was timed again (State.untimed). When no picked table answered it, nothing in the
+    publish changed how it runs: it keeps a table from being kept, and the table waits for a person."""
     def those(test) -> list[str]:
         return [q for q, r in results.items() if not r.get("other") and test(r)]
     by_table, broke, refused = those(lambda r: r["table"]), those(lambda r: r["broke"]), those(lambda r: r.get("refused"))
     faster, slower = those(lambda r: r["move"] == "faster" and r["table"]), those(lambda r: r["move"] == "slower")
-    changed = those(lambda r: r["same_rows"] is False)
+    changed, own = those(lambda r: r["same_rows"] is False), [q for q in slower if results[q]["table"]]
     unsure = those(lambda r: r.get("unread") or r["table"] and not r.get("late") and (r["same_rows"] is None or r["move"] == "not_measured"))
     late, said = those(lambda r: r.get("late") and r["table"]), lambda qs: ", ".join(qs)
     if refused:
@@ -281,14 +284,17 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
         result, why = "dropped", (f"{said(changed)} returns different rows on the new version"
                                   + "".join(f". {q}: {results[q]['differ']}" for q in changed if results[q].get("differ"))
                                   + ". If the data was loaded after the table was built, build it again before you try it again")
-    elif slower:
-        result, why = "dropped", f"{said(slower)} got slower"
+    elif own:
+        result, why = "dropped", f"{said(own)} got slower"
     elif unsure:
         result, why = "waits", (f"{said(unsure)} cannot be compared: its rows differ from one run of the query to the next, or were cut off, or could not be read again, "
                                 f"or the warehouse's cache answered every call. A cache is empty again after a day"
                                 + "".join(f". {q} did differ once: {results[q]['differ']}" for q in unsure if results[q].get("differ")))
     elif not faster and not late:
         result, why = "dropped", "no query the table answers got faster by more than its times spread"
+    elif slower:
+        result, why = "waits", (f"{said(slower)} got slower on the new version, also when timed again, and no picked table answered it. Nothing "
+                                f"in this publish changes how it runs, so the script does not go back for it: a person decides")
     else:
         result, why = "kept", (f"{said(faster)} got faster, and every row that can be compared is the same" if faster else
                                "no query got slower, and every row that can be compared is the same")
@@ -305,7 +311,7 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
         why += f". The rows of {len(blind)} of {len(results)} queries could not be compared: " + "; ".join(
             f"{said(qs)} {because}" for qs, because in ((never, "did not run on both versions"),
                                                          ([q for q in blind if q not in never], "gave no rows that can be compared")) if qs)
-    return {"result": result, "gained": len(faster), "lost": len(slower), "reason": f"{why}. The picked table answered "
+    return {"result": result, "gained": len(faster), "lost": len(own), "reason": f"{why}. The picked table answered "
             f"{len(by_table)} of {len(results)} queries" + (f": {said(by_table)}" if by_table else "")}
 
 
@@ -372,12 +378,17 @@ class State:
 
     def untimed(self) -> dict[str, dict[str, int]]:
         """For each query that is not timed yet, the calls saved so far on each model that still needs one. A model is
-        done after REPEATS calls, or one that failed or that a cache answered: the next one would too."""
-        ids, rows = json.loads(self.run["query_ids"]), {}
-        for r in self.host.rows("query_time", run_id=self.run["run_id"]):
-            rows.setdefault((r["query_id"], r["model_version"]), []).append(r["error"])
-        left = {q: {m: len(rows.get((q, m), [])) for m, _ in self.sides() if len(rows.get((q, m), [])) < REPEATS and not any(rows.get((q, m), []))}
-                for q in ids}
+        done after REPEATS calls, or one that failed or that a cache answered: the next one would too. A query that looks
+        slower on the new version after those gets as many again on both, in turns, before it counts (`self.most`)."""
+        ids, rows, self.most = json.loads(self.run["query_ids"]), {}, {}
+        for r in sorted(self.host.rows("query_time", run_id=self.run["run_id"]), key=lambda r: r["repeat_n"]):
+            rows.setdefault((r["query_id"], r["model_version"]), []).append(r)
+        left = {}
+        for q in ids:
+            sides = [rows.get((q, m), []) for m, _ in self.sides()]
+            again = len(sides) == 2 and min(map(len, sides)) >= REPEATS and query_result(*(x[:REPEATS] for x in sides), lambda said: False)["move"] == "slower"
+            self.most[q] = REPEATS * (2 if again else 1)
+            left[q] = {m: len(x) for (m, _), x in zip(self.sides(), sides) if len(x) < self.most[q] and not any(r["error"] for r in x)}
         return {q: x for q, x in left.items() if x}
 
     def before(self, c: Row) -> dict[str, Rows]:
@@ -578,7 +589,7 @@ def time_queries(s: State) -> str:
                     new["query"] = [q for q in new["query"] if q["query_id"] != qid] + [{**s.queries[qid], "source_name": source}]
                 new["query_time"] += [{**x, "run_id": r["run_id"], "query_id": qid, "model_version": model, "repeat_n": needs[model] + n} for n, x in enumerate(calls, 1)]
                 needs[model] += len(calls)
-                if error or needs[model] >= REPEATS:
+                if error or needs[model] >= s.most[qid]:
                     del needs[model]
                 if time.monotonic() - saved >= max(loop_agents.SAVE_EVERY * took, SAVE_S if needs else 0):
                     save()
@@ -855,7 +866,8 @@ def propose(s: State) -> str:
     for o in sim["options"]:
         if len(o.get("tables") or []) != 1 or not o["feasible"] or o["changes_shape"]:
             continue
-        served = {p["qid"]: p for p in sim["predictions"] if p["option"] == o["option"] and p["covered"] and not p["cannot_tell"]}
+        served = {p["qid"]: p for p in sim["predictions"] if p["option"] == o["option"] and p["covered"] and not p["cannot_tell"]
+                  and p.get("method") != simulate.ALREADY}       # a query that a table answers today is not this table's
         [t] = o["tables"]
         if served and t["kind"] == "rollup":
             theirs = loop_tables.not_declared(s.host.repo, t)
@@ -949,7 +961,7 @@ def propose(s: State) -> str:
         s.host.load_all({"query_change": rows, "candidate": offers})
         s = State(s.host)
         mine = [c for c in s.options if c["run_id"] == r["run_id"]]
-        told = end(s, f"{len(offers)} tables are proposed, and nothing was built. {set_said(s, mine)[0].rstrip('.')}"
+        told = end(s, f"{len(offers)} tables are proposed, and nothing was built. {set_said(s, mine).rstrip('.')}"
                    + "".join(f". {x}" for x in [*([no_place] if no_place else []), *waits]))
         return "\n".join([told, "", *(x for c in recommended(s, mine)[0] or mine[:1] for x in option_said(s, c)), read_said(s, times), *out])
     s.host.load_all({"query_change": rows, "candidate": offers,
@@ -997,7 +1009,17 @@ def confirm(s: State) -> str:
     old, new = s.times(r["run_id"], s.picked[0]["base_model_version"]), s.times(r["run_id"], r["base_model_version"])
     before = [x for rows in old.values() for x in rows]
     mine = {n: answers_from(spec, before) for n, spec in specs.items()}
-    by = {q: {n for n in specs if any(mine[n](x["answered_by"]) for x in new[q])} for q in new}        # the tables that answered each query
+    unclear: dict[str, set[int]] = {}       # the queries of which the server did not say which picked table answered
+
+    def answered(q: str) -> set[int]:
+        """The picked tables that answered a query. When the reply fits several of them, it is the one whose view or named
+        query the query calls by name, and none when that settles it for not one."""
+        fit = {n for n in specs if any(mine[n](x["answered_by"]) for x in new[q])}
+        named = {n for n in fit if loop_tables.calls(s.queries[q]["query_text"], specs[n])} if len(fit) > 1 else fit
+        if len(named) != 1 and fit:
+            unclear[q] = fit
+        return named if len(named) == 1 else set()
+    by = {q: answered(q) for q in new}
     no = {q: {n for n in specs if refused_by(specs[n], new[q])} for q in new}                           # and those it was refused for
     results = {q: query_result(old[q], new[q], lambda said: any(m(said) for m in mine.values())) for q in next(iter(was.values()))}
     compare_rows(s, results, s.first["served_version"], r["served_version"], until)
@@ -1020,6 +1042,10 @@ def confirm(s: State) -> str:
             missed.setdefault(why_missed(q), []).append(q)
         for why, qs in missed.items():
             verdict["reason"] += f". Predicted to use the table and did not: {', '.join(qs)}" + (f" ({why})" if why else "")
+        mixed = sorted(q for q, fit in unclear.items() if n in fit)
+        if mixed:
+            verdict["reason"] += (f". A new table answered {', '.join(mixed)}, and the server did not say which of the picked ones, so it counts for none. "
+                                  f"Tables this server cannot tell apart cannot be measured in one publish: publish them one at a time")
         # A query that another picked table answered says nothing of this one: its row keeps the times before, and no measurement.
         rows += [{**was[n][q], **{k: v for k, v in {**x, **(NOT_ITS if x["other"] else {})}.items() if k in columns}} for q, x in theirs.items()]
         decisions.append({**s.of(c), **verdict, "decided_at": now(), "decided_by": "script", "decided_in_run": r["run_id"]})
@@ -1053,7 +1079,9 @@ def go_back(s: State) -> str:
     gone = [spec_of(s, c) for c in dropped(s)]
     return (f"GO BACK. Take {'this line' if len(gone) == 1 else 'these lines'} out of the model in {s.host.settings['repo']} again, by hand, and have a "
             f"person publish that as a new version. Until then the served model still has {'the table' if len(gone) == 1 else 'these tables'}."
-            + ("" if len(gone) == len(s.confirmed) else " The other tables of this publish stay.") + "\n\n"
+            + ("" if len(gone) == len(s.confirmed) else " The other tables of this publish stay.")
+            + (f" {tables_said(s.picked).capitalize()} still {'waits' if len(s.picked) == 1 else 'wait'}: `next` times {'it' if len(s.picked) == 1 else 'them'} again "
+               f"after that publish." if s.picked else "") + "\n\n"
             + "\n".join(f"  {loop_tables.line_of(t)}   before {where_said(t)}" for t in gone))
 
 
@@ -1147,67 +1175,49 @@ def read_said(s: State, times: dict[str, Rows]) -> str:
     return f"A small stored table is assumed to answer in {ms_said(took)}" + (", less than any query of this run took." if fastest else ".")
 
 
-def recommended(s: State, offered: Rows | None = None) -> tuple[Rows, list[str]]:
-    """The tables to take together, and what to say of the others. A table is in the set when it is predicted to make a query
-    faster by more than the band, the floor and the spread of that query's own times, and no table already in the set
-    makes that query as fast: so of two sets that do the same, it is the smaller. The order is by the time saved a
-    day, and then by size. Each table's prediction is its own, from the simulator: the tables offered answer their
-    queries one by one, so the set is predicted at each query's fastest table. `offered`: the tables of a run that asks
-    nobody, in place of those a person is asked about."""
-    offered = s.offered if offered is None else offered
-    least, changes = limits(s.before(offered[0])), {c["candidate_n"]: s.changes(c) for c in offered}
-    noise = {q: speed_rules.spread([r["ms"] for r in rows if not r["error"]]) or 0 for q, rows in s.before(offered[0]).items()}
-    sure, shaky = {}, {}
-    for c in offered:
-        helped = {q: x for q, x in changes[c["candidate_n"]].items() if helps(x, least)}
-        sure[c["candidate_n"]] = {q: x for q, x in helped.items() if x["base_ms"] is None
-                                  or speed_rules.query_move(x["base_ms"], x["predicted_ms"], speed_rules.LATENCY_BAND, speed_rules.MIN_DELTA_MS, noise.get(q), "table")[0] == "faster"}
-        shaky[c["candidate_n"]] = sorted(set(helped) - set(sure[c["candidate_n"]]))
+def recommended(s: State, offered: Rows | None = None) -> tuple[Rows, dict[str, tuple[float, float]], Rows]:
+    """The tables to take together, each query they make faster with its time now and predicted, and the tables left out
+    because a query may fail under them. A gain counts when it is beyond the band, the floor and the spread of that
+    query's own times. A table that the others make needless is dropped, the last one listed first, so no table of the
+    set is. Each table's prediction is its own, from the simulator: the tables offered answer their queries one by one, so
+    the set is predicted at each query's fastest table. `offered`: the tables of a run that asks nobody."""
+    offered = sorted(s.offered if offered is None else offered, key=lambda c: c["candidate_n"])
+    times = s.before(offered[0])
+    least, noise = limits(times), {q: speed_rules.spread([r["ms"] for r in rows if not r["error"]]) for q, rows in times.items()}
+    risky = [c for c in offered if json.loads(c["table_spec"])["kind"] == "extract" and json.loads(c["table_spec"]).get("may")]
+    gains = {c["candidate_n"]: {q: x for q, x in s.changes(c).items() if helps(x, least) and (x["base_ms"] is None or speed_rules.query_move(
+        x["base_ms"], x["predicted_ms"], speed_rules.LATENCY_BAND, speed_rules.MIN_DELTA_MS, noise.get(q), "table")[0] == "faster")} for c in offered if c not in risky}
 
-    def saved(c: Row) -> float:
-        return sum((base_of(x, least) - x["predicted_ms"]) * (s.queries[q]["runs_per_day"] or 1) for q, x in sure[c["candidate_n"]].items())
-    best: dict[str, float] = {}
-    taken, left = [], []
-    for c in sorted(offered, key=lambda c: (-saved(c), c["stored_bytes"] or 0, c["candidate_n"])):
-        n = c["candidate_n"]
-        new = {q: x["predicted_ms"] for q, x in sure[n].items() if q not in best or speed_rules.speed(best[q], x["predicted_ms"]) == "faster"}
-        if new:
-            taken.append(c)
-            best.update(new)
-        elif sure[n]:
-            left.append(f"table {n} adds nothing to the set: another table in it makes {', '.join(sorted(sure[n]))} as fast")
-        elif shaky[n]:
-            left.append(f"table {n} is not settled: what it gains on {', '.join(shaky[n])} is no more than that query's own times spread, so another "
-                        f"timing could put it in the set")
-    return sorted(taken, key=lambda c: c["candidate_n"]), left
+    def fastest(some: Rows) -> dict[str, float]:
+        return {q: min(gains[c["candidate_n"]][q]["predicted_ms"] for c in some if q in gains[c["candidate_n"]]) for c in some for q in gains[c["candidate_n"]]}
+    taken = [c for c in offered if c not in risky and gains[c["candidate_n"]]]
+    for c in taken[::-1]:       # from the last one listed
+        rest = fastest([t for t in taken if t is not c])
+        if all(q in rest and speed_rules.speed(rest[q], x["predicted_ms"]) != "faster" for q, x in gains[c["candidate_n"]].items()):
+            taken.remove(c)
+    best = {q: (base_of(next(gains[c["candidate_n"]][q] for c in taken if q in gains[c["candidate_n"]]), least), ms) for q, ms in fastest(taken).items()}
+    return taken, best, risky
 
 
-def set_said(s: State, offered: Rows | None = None) -> list[str]:
+def set_said(s: State, offered: Rows | None = None) -> str:
     """The recommended set, with what it is predicted to do as a whole."""
-    taken, left = recommended(s, offered)
+    taken, best, risky = recommended(s, offered)
+    out = "".join(f" Table {c['candidate_n']} is not in the set: whether {', '.join(json.loads(c['table_spec'])['may'])} would still run under it "
+                  f"cannot be told. See its entry." for c in risky)
     if not taken:
-        return ["No set is recommended: no table is predicted to make a query faster by more than that query's own times spread."
-                + "".join(f" {x[0].upper()}{x[1:]}." for x in left)]
-    least, per_day = limits(s.before(taken[0])), lambda q: s.queries[q]["runs_per_day"] or 1
-    best: dict[str, tuple[float, float]] = {}
-    for c in taken:
-        for q, x in s.changes(c).items():
-            if helps(x, least) and (q not in best or x["predicted_ms"] < best[q][1]):
-                best[q] = (base_of(x, least), x["predicted_ms"])
-    now_, then = (sum(v[i] * per_day(q) for q, v in best.items()) for i in (0, 1))
-    return [f"Recommended: {tables_said(taken)}" + (", together" if len(taken) > 1 else "") + f". {'They are' if len(taken) > 1 else 'It is'} predicted to make "
+        return "No set is recommended" + ("." if risky else ": no table is predicted to make a query faster by more than that query's own times spread.") + out
+    now_, then = (sum(v[i] * (s.queries[q]["runs_per_day"] or 1) for q, v in best.items()) for i in (0, 1))
+    return (f"Recommended: {tables_said(taken)}" + (", together" if len(taken) > 1 else "") + f". {'They are' if len(taken) > 1 else 'It is'} predicted to make "
             f"{len(best)} of the {len(s.changes(taken[0]))} queries faster: over a day's runs these take {ms_said(now_)} now and {ms_said(then)} predicted."
             + (" Each table helps on its own, and none needs another, so any part of the set can be taken. One publish adds all that are picked." if len(taken) > 1 else "")
-            + "".join(f" Table {c['candidate_n']} has a query of which it cannot be told whether it would still run: see its entry." for c in taken
-                      if json.loads(c["table_spec"])["kind"] == "extract" and json.loads(c["table_spec"]).get("may"))
-            + "".join(f" {x[0].upper()}{x[1:]}." for x in left)]
+            + out)
 
 
 def ask_pick(s: State) -> str:
     return "\n".join([
         "PICK. This choice is a person's, not yours. Show them this list and ask which: the recommended set, some of the numbers, or none. "
         "Nothing has been built, and every number after `now` is a prediction. " + read_said(s, s.times(s.offered[0]["run_id"])), "",
-        *(x for c in s.offered for x in option_said(s, c)), *not_helped(s), "", *set_said(s), "",
+        *(x for c in s.offered for x in option_said(s, c)), *not_helped(s), "", set_said(s), "",
         "When they have answered, submit a file holding", json.dumps({"pick": [c["candidate_n"] for c in recommended(s)[0]] or [1], "picked_by": "who picked", "reason": "what they said"}),
         "with the numbers they picked, or, for none, the same with", json.dumps({"pick": []}), "If no person is here to ask, stop now. The run waits."])
 
@@ -1360,13 +1370,14 @@ def take_draft(s: State, what: str) -> str:
 
 
 def settle(s: State, result: str, why: str, who: str, by: str) -> str:
-    """A person keeps or rejects the tables that wait. Nobody keeps one that made a query slower or changed its rows."""
+    """A person keeps or rejects the tables that wait. Nobody keeps one that made a query it answered slower, or changed rows."""
     if not s.picked or not who:
         raise Stop("only a person settles a table that waits. Say who in picked_by" if s.picked else "no table waits")
     for c in s.picked if result == "kept" else []:
-        bad = [q for q, r in s.changes(c).items() if r["move"] == "slower" or r["same_rows"] is False]
-        if bad or not c["model_version"]:
-            raise Stop(f"table {c['candidate_n']} cannot be kept: " + (f"{', '.join(bad)} got slower or changed rows" if bad else "it was never measured"))
+        bad = [q for q, r in s.changes(c).items() if r["same_rows"] is False]
+        if bad or s.of(c)["lost"] or not c["model_version"]:
+            raise Stop(f"table {c['candidate_n']} cannot be kept: " + (f"{', '.join(bad)} changed rows" if bad else "a query it answered got slower"
+                                                                     if s.of(c)["lost"] else "it was never measured"))
     named = tables_said(s.picked)
     s.host.load("decision", [{**s.of(c), "result": result, "reason": f"{result} by {who}", "written_reason": why, "decided_at": now(), "decided_by": by} for c in s.picked])
     return end(s, f"{named} {'was' if len(s.picked) == 1 else 'were'} {result} by {who}")

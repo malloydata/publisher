@@ -223,6 +223,13 @@ def given_views(repo: pathlib.Path) -> dict[str, set[str]]:
     return out
 
 
+def calls(query: str, table: Row) -> bool:
+    """Whether a query calls this table's view or named query by name, at its head."""
+    if table.get("form") == "view":
+        return called(query) == f"{table['source']}.{table['view']}"
+    return table.get("form") == "query" and bool(re.match(rf"\s*run\s*:\s*{re.escape(table['view'])}\b", simulate.plain_names(rules.code_only(query))))
+
+
 def called(query: str) -> str | None:
     """The view a query calls by name, as `source.view`."""
     hit = re.match(r"\s*run\s*:\s*(\w+)\s*->\s*(\w+)\b", simulate.plain_names(rules.code_only(query)))

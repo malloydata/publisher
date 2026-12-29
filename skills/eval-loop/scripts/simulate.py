@@ -1808,6 +1808,9 @@ def import_forms(repo: pathlib.Path | None) -> dict[str, dict[str, str | None]]:
     return out
 
 
+ALREADY = "measured: already answered by a table"       # a prediction's `method` for a query no new table changes
+
+
 def named_elsewhere(repo: pathlib.Path | None, t: dict[str, Any]) -> list[str]:
     """Where the model's own text names a view or a named query again, apart from declaring it, as `file:line`. The
     server refuses a whole version in which another view or query refines or nests a copied view (`extract-refined`).
@@ -2523,7 +2526,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                          else "unknown")
         else:
             new = lo = hi = was
-            method = "measured: already answered by a table" if already else "measured live"
+            method = ALREADY if already else "measured live"
         saved += (was - new) * count
         # Where the query runs: where its table lives, else the warehouse.
         if already:

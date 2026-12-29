@@ -116,8 +116,8 @@ write a line. This page repeats none of them.
    the model file it runs on: name that file, not another. It also names the slowest queries that no table helps.
    After the list `next` recommends a set of tables to take together, with what the set is predicted to do as a whole.
    A table is in the set only when it makes a query faster by more than that query's own times spread, and no table
-   already in the set makes that query as fast: of two sets that do the same, it is the smaller. A table left out is
-   named with the reason, and one whose gain is no more than the spread is called not settled. Each table listed
+   of the set is one the others make needless. The set's prediction counts the same gains and no other. A table with
+   a query of which `next` cannot tell whether it would still run is not in the set, and is named. Each table listed
    helps by itself and needs no other, so any part of the set can be taken. A person takes the set, some of the
    numbers, or none. The choice is never yours. Show them the list and the set, and submit what they said:
    `{"pick": [1, 3], "picked_by": "who", "reason": "what they said"}`, with `"pick": []` for none. One publish adds
@@ -161,13 +161,17 @@ adds the same numbers in another order. The reason then says so, with the larges
 dates and the number of rows have to be equal, and so does the order when the query sets one. A query
 that timed out before and has an answer now is a reason to keep the table, but what it saves was not measured, and the
 reason says so. Each picked table gets the credit for the queries it answered, and none for a query that another
-picked table answered or one that was there before. A query that no picked table answered and that got slower, by more
-than the band, the floor and the spread of its own times, counts against each of them: nothing says which one slowed it. A query that fails on both versions blocks nothing. The reason counts it with the
+picked table answered or one that was there before. An older server does not say which stored view answered. The credit
+then goes to the table whose view or named query the query calls by name. When that settles nothing, as for two rollups
+it does not name, the query counts for neither, the reason says so, and such tables are published one at a time.
+A query that looks slower on the new version is timed again on both, in turns, before it counts. If it is still slower
+and no picked table answered it, no table is dropped for it: nothing in the publish changes how it runs. The tables
+wait for a person, and the reason names the query. A query that fails on both versions blocks nothing. The reason counts it with the
 others whose rows could not be compared. When rows differed and could not be read again to settle it, the table
 waits for a person. A query can go on without the table: `status` names each one that was predicted to use it
 and did not, with the server's reason. When no timing can settle it, such as a query whose rows change from one call to
 the next, a person may settle it: submit `{"keep": "what they said", "picked_by": "who"}`, or the same with
-`"reject"`. A table that made a query slower or changed its rows cannot be kept. If the data was loaded after the
+`"reject"`. A table that made a query it answered slower, or changed rows, cannot be kept. If the data was loaded after the
 table was built, its rows can differ for that reason alone: have it built again, then offer it in a new run.
 
 If it says keep, two things are a person's. The old version is no longer needed for measuring and can be retired. The
