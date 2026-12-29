@@ -21,6 +21,9 @@ source: `query` is duckdb.table('data/query.parquet') include {
   internal:
     // The parameter values it ran with. They may be a person's own values, so nothing shows them.
     givens
+
+    // The model file it runs against. Only the loop needs it, to send the query there again.
+    model_path
 }
 extend {
   primary_key: query_id

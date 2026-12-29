@@ -107,6 +107,13 @@ source: table_saving is query_change extend { join_one: k is `query` with query_
   aggregate: bytes_saved_per_day is sum((base_bytes - predicted_bytes) * k.runs_per_day)
 }
 
+// Building block, not published: the held-out questions each change broke. The keep rule's own counts leave them out.
+source: holdout_loss is question_change extend { join_one: q is question with question_id } -> {
+  where: q.split = 'holdout' and move = 'lost'
+  group_by: run_id, candidate_n
+  aggregate: holdout_lost_count is count()
+}
+
 #|(doc)
 Proposed changes and what was decided about each. One row per change. A change is an edit to
 the model (quality) or a stored table (latency). Use it for what changed in a run, whether it
@@ -116,6 +123,7 @@ source: changes is candidate extend {
   internal join_one: d is decision on d.run_id = run_id and d.candidate_n = candidate_n
   internal join_one: proposed_in is runs on proposed_in.run_id = run_id
   internal join_one: saving is table_saving on saving.run_id = run_id and saving.candidate_n = candidate_n
+  internal join_one: held_out is holdout_loss on held_out.run_id = run_id and held_out.candidate_n = candidate_n
   internal join_one: decided_in is runs on decided_in.run_id = d.decided_in_run
 
   dimension:
@@ -143,11 +151,14 @@ source: changes is candidate extend {
     #(doc) The reason a person or the agent wrote, when the rule asked for one.
     written_reason is d.written_reason
 
-    #(doc) How many questions (or queries) got better with the change, as the keep rule counted them.
+    #(doc) How many questions (or queries) got better with the change, as the keep rule counted them: working questions only.
     gained is d.gained
 
-    #(doc) How many questions (or queries) got worse with the change, as the keep rule counted them.
+    #(doc) How many questions (or queries) got worse with the change, as the keep rule counted them: working questions only. Held-out ones are in holdout_lost.
     lost is d.lost
+
+    #(doc) How many held-out questions got worse with the change. One is enough for the keep rule to drop it.
+    holdout_lost is held_out.holdout_lost_count ?? 0
 
     #(doc) Gained minus lost.
     net is d.net
@@ -173,13 +184,21 @@ source: changes is candidate extend {
 
   #(doc) Each change, newest run first: what it is, what was decided, why, and how many questions or queries it gained and lost.
   view: decisions is {
-    select: run_started_at, run_id, candidate_n, kind, title, result, reason, written_reason, gained, lost, net
+    select: run_started_at, run_id, candidate_n, kind, title, result, reason, written_reason, gained, lost, net, holdout_lost
     order_by: run_started_at desc, run_id, candidate_n
     limit: 100
   }
 }
 
 // ----------------------------------------------------------------------------------------- Quality
+
+// Building block, not published: the change behind each model version. Two changes can make the same model: the edits
+// kept on search one by one, then the same edits answered together. The last one is taken, so nothing counts twice.
+source: model_change is candidate -> {
+  where: model_version is not null
+  group_by: run_id, model_version
+  aggregate: candidate_n is max(candidate_n)
+}
 
 // Building block, not published: for each try, whether search returned every needed field, by any search and by the
 // first, and which search was its last. An agent's searches and the ones sent again are never mixed. Whether search
@@ -255,7 +274,8 @@ needed field came back is counted here too. Whether the answer was right is in q
 source: searches is search_result extend {
   internal join_one: in_run is runs on in_run.run_id = run_id
   internal join_one: q is question with question_id
-  internal join_one: c is changes on c.run_id = run_id and c.model_version = model_version
+  internal join_one: made_by is model_change on made_by.run_id = run_id and made_by.model_version = model_version
+  internal join_one: c is changes on c.run_id = run_id and c.candidate_n = made_by.candidate_n
   internal join_one: s is question_search on s.run_id = run_id and s.model_version = model_version
     and s.sent_by = sent_by and s.question_id = question_id
   internal join_one: l is try_search on l.run_id = run_id and l.model_version = model_version
@@ -282,7 +302,7 @@ source: searches is search_result extend {
     #(doc) Whether the search ran on the model the run started from (base) or on a proposed change (change).
     side is pick 'base' when model_version = in_run.base_model_version else 'change'
 
-    #(doc) The number of the proposed change this model version holds. Empty for the base model.
+    #(doc) The number of the proposed change that made this model version, the last one when several made the same. Empty for the base model.
     candidate_n is c.candidate_n
 
     #(doc) What the proposed change on this model version is. Empty for the base model.
@@ -519,7 +539,8 @@ extend {
   internal join_one: q is question with question_id
   internal join_one: f is finding on f.run_id = run_id and f.model_version = model_version
     and f.question_id = question_id
-  internal join_one: c is changes on c.run_id = run_id and c.model_version = model_version
+  internal join_one: made_by is model_change on made_by.run_id = run_id and made_by.model_version = model_version
+  internal join_one: c is changes on c.run_id = run_id and c.candidate_n = made_by.candidate_n
 
   dimension:
     #(doc) The question as it was asked.
@@ -560,7 +581,7 @@ extend {
     #(doc) Whether the result is on the model the run started from (base) or on a proposed change (change).
     side is pick 'base' when model_version = in_run.base_model_version else 'change'
 
-    #(doc) The number of the proposed change this model version holds. Empty for the base model.
+    #(doc) The number of the proposed change that made this model version, the last one when several made the same. Empty for the base model.
     candidate_n is c.candidate_n
 
     #(doc) What the proposed change on this model version is. Empty for the base model.
@@ -640,6 +661,9 @@ source: question_changes is question_change extend {
   dimension:
     #(doc) The question as it was asked.
     question_text is q.question_text
+
+    #(doc) Which part of the set the question is in: working or holdout. The keep rule counts gains and losses on working ones, and drops an edit that breaks a held-out one.
+    split is q.split
 
     #(doc) What the change is, in one line.
     change_title is c.title

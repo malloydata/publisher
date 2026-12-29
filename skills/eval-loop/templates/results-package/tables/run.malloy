@@ -33,6 +33,9 @@ source: `run` is duckdb.table('data/run.parquet') include {
     #(doc) The version of the question set the run pinned. A quality run only.
     set_version
 
+    #(doc) The ids of the logged queries the run set out to time, as a JSON list. A latency run only.
+    query_ids
+
     #(doc) The model that answered the questions. A quality run only.
     answerer
 

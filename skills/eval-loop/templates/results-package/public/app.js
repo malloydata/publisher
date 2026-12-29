@@ -16,13 +16,13 @@ import { ask, bytes, code, count, day, facts, failed, h, json, lit, long, ms, nu
 
 const RUNS = `run: runs -> {
   select: run_id, kind, loop, target, status, stop_reason, started_at, run_minutes, base_model_version, final_model_version,
-    set_version, answerer, judge, search_mode, server_version, loop_version, usd_per_tib, usd_per_compute_hour, is_newest_finished
+    set_version, answerer, judge, search_mode, server_version, loop_version, query_ids, usd_per_tib, usd_per_compute_hour, is_newest_finished
   order_by: started_at desc, run_id }`
 const ANSWER_SCORES = 'run: question_results -> score_by_run'
 const SEARCH_SCORES = 'run: searches -> search_score_by_run'
 const POSITIONS = 'run: searches -> search_positions_by_run'
 const CHANGES = `run: changes -> {
-  select: run_id, candidate_n, target, run_started_at, kind, stage, title, result, gained, lost, model_version, table_source,
+  select: run_id, candidate_n, target, run_started_at, kind, stage, title, result, gained, lost, holdout_lost, base_model_version, model_version, table_source,
     stored_bytes, build_bytes, est_build_usd, refreshes_per_day, est_usd_per_day_saved
   order_by: run_started_at desc, run_id, candidate_n desc }`
 const APPROVALS = 'run: goldens -> { group_by: target; aggregate: unapproved_count; order_by: target }'
@@ -55,9 +55,11 @@ const word = (v, words = {}) => v != null && tag(words[v] ?? v, GOOD.includes(v)
 const href = (...parts) => `#/${parts.map((p) => encodeURIComponent(p)).join('/')}`
 const link = (label, ...parts) => h('a', { href: href(...parts) }, label)
 const runName = (r) => `${KIND[r.kind] || r.kind}, ${day(r.started_at)}`
-const changeLink = (c) => link(c.title || `Change ${c.candidate_n}`, 'change', c.run_id, c.candidate_n)
-const modelName = (r) => (r.side === 'base' ? 'The model it started from' : `Change ${r.candidate_n ?? ''}: ${r.change_title ?? r.model_version}`)
-const whyNot = (r) => r.cause && `${r.cause}${r.fix_owner ? ` (${{ model: 'fix the model', set: 'fix the question or golden', agent: 'the agent', engine: 'the engine' }[r.fix_owner] ?? r.fix_owner})` : ''}`
+/** A title cut to a line or so for a list. The change's own page has all of it. */
+const brief = (s) => (s?.length > 90 ? `${s.slice(0, 88).replace(/\s+\S*$/, '')} ...` : s)
+const changeLink = (c) => link(brief(c.title) || `Change ${c.candidate_n}`, 'change', c.run_id, c.candidate_n)
+const modelName = (r) => (r.side === 'base' ? 'The model it started from' : `Change ${r.candidate_n ?? ''}: ${brief(r.change_title) ?? r.model_version}`)
+const whyNot = (r) => r.cause && `${r.cause.toLowerCase().replaceAll('-', ' ')}${r.fix_owner ? ` (${{ model: 'fix the model', set: 'fix the question or golden', agent: 'the agent', engine: 'the engine' }[r.fix_owner] ?? r.fix_owner})` : ''}`
 /** What a run's warehouse bills by, and so which of the two costs is shown, with how far to trust it. */
 const DATA_READ = 'A cost is an estimate: the data read times the price of reading it. Free tiers and minimum charges are not counted.'
 const RUNNING_TIME = 'A cost is rough: the query\'s time times the price of an hour. It takes the query to have had the warehouse to itself, and leaves out idle time, minimum charges and sharing. Use it to compare before with after, not as a bill.'
@@ -117,17 +119,17 @@ function scoreTable(search, answers, withRun) {
 }
 
 /** How high in the results the needed fields came back, for each model. */
-const positions = (load) => section('How high the needed fields came back', 'Search returns a list, best first. An agent reads the top of it most.', load, (rows) => (rows.length ? table([
-  { h: 'Model', get: (r) => (r.candidate_n == null ? modelName(r) : changeLink({ ...r, title: modelName(r) })) },
+const positions = (load, name = (r) => (r.candidate_n == null ? modelName(r) : changeLink({ ...r, title: modelName(r) }))) => section('How high the needed fields came back', 'Search returns a list, best first. An agent reads the top of it most.', load, (all) => { const rows = all.filter((r) => searchScore(all, r.run_id, r.model_version) === r); return rows.length ? table([
+  { h: 'Model', get: name },
   { h: 'First', n: true, get: (r) => percent(r.share_at_top) }, { h: 'In the top five', n: true, get: (r) => percent(r.share_in_top_5) },
   { h: 'Middle position', n: true, get: (r) => r.median_position ?? 'not known' },
-  { h: 'Place not known', n: true, get: (r) => percent(r.share_position_unknown) }], rows) : none('No search was saved.')))
+  { h: 'Place not known', n: true, get: (r) => percent(r.share_position_unknown) }], rows) : none('No search was saved.') })
 
 const changeTable = (list) => (list.length ? table([
   { h: 'Change', get: changeLink },
   { h: 'What it is', get: (c) => (c.kind === 'table' ? 'a stored table' : `an edit, decided on ${c.stage === 'search' ? 'search' : 'answers'}`) },
   { h: 'Result', get: (c) => word(c.result, RESULT) },
-  { h: 'Better', n: true, get: (c) => c.gained ?? '' }, { h: 'Worse', n: true, get: (c) => c.lost ?? '' },
+  { h: 'Better', n: true, get: (c) => c.gained ?? '' }, { h: 'Worse', n: true, get: (c) => [c.lost ?? '', c.holdout_lost > 0 && `, and ${c.holdout_lost} held out`] },
   { h: 'Run', get: (c) => link(day(c.run_started_at), 'run', c.run_id) }], list) : none('No change has been proposed yet.'))
 
 // ---- Overview
@@ -191,8 +193,23 @@ async function set(page, { target }) {
 }
 
 const labelled = (label, value) => value && [h('p', { cls: 'label' }, label), value]
-const goldenBody = (g) => [labelled('The right answer', g.golden_value && long(g.golden_value, text)), labelled('What counts as right', g.scoring_notes && text(g.scoring_notes)),
-  labelled('The query that gives it', g.golden_query && code(g.golden_query)), labelled('The fields it needs', g.needs && text(g.needs))]
+/** What counts as right, in words. The loop stores it as JSON, with the parts below; anything else is shown as it is. */
+function scoring(notes) {
+  const n = json(notes)
+  if (!n || typeof n !== 'object') return text(notes)
+  const r = n.rubric && typeof n.rubric === 'object' ? n.rubric : { notes: n.rubric }, value = (v) => (v == null ? '' : `: ${typeof v === 'string' ? v : JSON.stringify(v)}`)
+  const must = r.mustState ?? n.mustState
+  const lines = [must && `The answer must state ${typeof must === 'string' ? must : JSON.stringify(must)}.`, r.notes,
+    ...(r.readings ?? []).map((x) => `Right: ${x.reading ?? 'the answer'}${value(x.value)}`), ...(r.traps ?? []).map((x) => `Wrong: ${x.name ?? 'a trap'}${value(x.value)}${x.why ? `. ${x.why}` : ''}`)]
+  return [text(lines.filter(Boolean).join('\n')), h('details', {}, h('summary', { cls: 'small' }, 'As it is stored'), code(JSON.stringify(n, null, 2)))]
+}
+/** The fields a right answer reads. The first set is the usual one; any other does as well. */
+function fields(needs) {
+  const ways = needs.split('|').map((w) => w.trim()).filter(Boolean)
+  return [text(ways[0]), ways.length > 1 && h('details', {}, h('summary', { cls: 'small' }, `Or any of ${plural(ways.length - 1, 'other set')}`), text(ways.slice(1).join('\n')))]
+}
+const goldenBody = (g) => [labelled('The right answer', g.golden_value && g.golden_value !== 'null' && long(g.golden_value, text)), labelled('What counts as right', g.scoring_notes && scoring(g.scoring_notes)),
+  labelled('The query that gives it', g.golden_query && code(g.golden_query)), labelled('The fields it needs', g.needs && fields(g.needs))]
 
 // ---- Run
 
@@ -206,7 +223,7 @@ async function run(page, { target, runs }, id) {
       ['Answered by', r.answerer], ['Judged by', r.judge], ['Search', r.search_mode], ['Server', r.server_version], ['Loop', r.loop_version],
       ['Price', r.loop !== 'latency' ? null : r.usd_per_tib != null ? `${usd(r.usd_per_tib)} per TiB read` : r.usd_per_compute_hour != null ? `${usd(r.usd_per_compute_hour)} an hour of running` : 'not known']]))
   if (r.loop === 'latency') {
-    page.append(section('Queries', ['The average of the timed runs, slowest first. Failed ones are left out and counted. ', costNote(r)], () => ask(timingsOf(`run_id = ${lit(r.run_id)}`)), timingTable))
+    page.append(section('Queries', ['The average of the timed runs, slowest first. Failed ones are left out and counted. ', costNote(r)], () => ask(timingsOf(`run_id = ${lit(r.run_id)}`)), (rows) => [timingTable(rows), notTimed(r, rows)]))
   } else {
     const mine = (query) => ask(query).then((rows) => rows.filter((x) => x.run_id === r.run_id))
     page.append(
@@ -232,6 +249,12 @@ const questionGrid = (r) => (rows) => {
       return x && link(word(x.result, { [x.result]: x.tries_scored ? `${x.tries_right} of ${x.tries_scored}` : 'no verdict' }), 'question', q.question_id, r.run_id, m.model_version)
     } })),
     { h: 'Why it was last not right', get: (q) => whyNot(models.map((m) => cell(q, m)).filter((x) => x?.cause).at(-1) ?? {}) }], questions)
+}
+
+/** The queries the run pinned to time and has no time for. */
+function notTimed(r, rows) {
+  const left = (json(r.query_ids) ?? []).filter((q) => !rows.some((x) => x.query_id === q))
+  return left.length > 0 && h('p', { cls: 'note' }, `The run set out to time ${plural(json(r.query_ids).length, 'query', 'queries')}. ${left.length} not timed: ${left.join(', ')}.`)
 }
 
 const timingTable = (rows) => (rows.length ? table([
@@ -267,7 +290,9 @@ async function question(page, { target, runs }, id, runId, model) {
     ask(rowsOf('tries', where, 'try_n, status, answer_text, final_query, answer_seconds, usd, outcome, judge_reason, golden_doubted, doubt_reason, golden_version, golden_value', 'try_n')),
     ask(rowsOf('searches', where, 'try_n, search_n, sent_by, targets, returned, found, missing', 'sent_by, try_n, search_n'))]),
   ([tries, searches]) => {
-    if (tries.length) return tries.map((t) => tryCard(t, searches.filter((s) => s.sent_by === 'agent' && s.try_n === t.try_n), g, `${where}, try_n = ${Number(t.try_n)}`))
+    const again = searches.filter((s) => s.sent_by === 'loop')
+    if (tries.length) return [...tries.map((t) => tryCard(t, searches.filter((s) => s.sent_by === 'agent' && s.try_n === t.try_n), g, `${where}, try_n = ${Number(t.try_n)}`)),
+      again.length > 0 && h('details', {}, h('summary', {}, 'Searches of earlier tries, sent again on this model before any agent answered'), searchTable(again))]
     return searches.length ? [none('No agent answered on this model. The searches of earlier tries were sent again, to see what came back.'), searchTable(searches)] : none('No try was saved for this question on this model.')
   }))
 }
@@ -298,7 +323,8 @@ const searchTable = (searches) => table([
 
 /** The transcript is asked for only when it is opened: one query, for this try alone. */
 function transcript(where) {
-  const step = (s) => h('li', {}, h('div', { cls: 'small muted' }, { said: 'The agent said', tool_call: `Called ${s.tool || 'a tool'}` }[s.kind] ?? `${s.tool || 'The tool'} returned`, s.is_error && [' ', tag('error', 'bad')]),
+  const tool = (s) => s.tool?.split('__').at(-1)
+  const step = (s) => h('li', {}, h('div', { cls: 'small muted' }, { said: 'The agent said', tool_call: `Called ${tool(s) || 'a tool'}` }[s.kind] ?? `${tool(s) || 'The tool'} returned`, s.is_error && [' ', tag('error', 'bad')]),
     s.kind === 'said' ? long(s.text, text, 2000) : long(s.text))
   const open = (e) => { if (e.target.open && e.target.children.length === 1) e.target.append(section(null, null, () => ask(rowsOf('transcript_steps', where, 'step_n, kind, tool, is_error, text', 'step_n')),
     (steps) => (steps.length ? h('ol', { cls: 'steps' }, steps.map(step)) : none('No transcript was saved for this try.')))) }
@@ -310,12 +336,13 @@ function transcript(where) {
 async function change(page, { target, runs }, runId, n) {
   const list = (await ask(CHANGES)).filter((c) => c.target === target)
   const c = runId ? list.find((x) => x.run_id === runId && String(x.candidate_n) === n) : list[0]
-  if (list.length) page.append(picker('Change', list.map((x) => [href('change', x.run_id, x.candidate_n), `${day(x.run_started_at)}: ${x.title}`]), c && href('change', c.run_id, c.candidate_n)))
+  if (list.length) page.append(picker('Change', list.map((x) => [href('change', x.run_id, x.candidate_n), `${day(x.run_started_at)}, change ${x.candidate_n}: ${brief(x.title)}`]), c && href('change', c.run_id, c.candidate_n)))
   if (!c) return page.append(h('h1', {}, 'Changes'), none(list.length ? 'There is no such change.' : 'No change has been proposed yet.'))
   const where = `run_id = ${lit(c.run_id)}, candidate_n = ${Number(c.candidate_n)}`, stored = c.kind === 'table'
-  const detail = () => ask(rowsOf('changes', where, 'candidate_n, diff, base_model_version, reason, written_reason, decided_by, decided_at, decided_in_run', 'candidate_n'))
+  const detail = () => ask(rowsOf('changes', where, 'candidate_n, diff, table_spec, base_model_version, reason, written_reason, decided_by, decided_at, decided_in_run', 'candidate_n'))
   const from = runs.find((r) => r.run_id === c.run_id)
   const later = c.model_version && runs.filter((r) => r.base_model_version === c.model_version && r.started_at > from.started_at).at(-1)
+  const tally = (right, of) => (of ? `${right} of ${of}` : '')
   page.append(h('h1', {}, c.title), h('p', { cls: 'lead' }, word(c.result, RESULT), stored ? ' A stored table.' : ' An edit to the model. ',
     !stored && (c.stage === 'search' ? 'It was tested on search alone: did every needed field come back. No agent answered.' : 'It was tested on answers: did the agent get them right.')),
   section('Why', null, detail, ([d]) => [
@@ -326,24 +353,31 @@ async function change(page, { target, runs }, runId, n) {
     facts([['Proposed in', link(day(c.run_started_at), 'run', c.run_id)], ['Decided', d.decided_at && link(when(d.decided_at), 'run', d.decided_in_run || c.run_id)], ['Decided by', WHO[d.decided_by] ?? d.decided_by],
       ['Changes model', d.base_model_version], ['Makes model', c.model_version]])]))
   if (stored) {
-    page.append(section('What it stores and costs', `Predicted. Costs are estimates.${buildNote(from)}`, async () => c, () => facts([['Stores', c.table_source], ['Size', bytes(c.stored_bytes)], ['One build reads', bytes(c.build_bytes)],
+    page.append(section('What it stores and costs', `Predicted. Costs are estimates.${buildNote(from)}`, detail, ([d]) => facts([['Stores', c.table_source], ...holds(d.table_spec), ['Size', bytes(c.stored_bytes)], ['One build reads', bytes(c.build_bytes)],
       ['One build costs', usd(c.est_build_usd)], ['Built again', c.refreshes_per_day != null && `${plural(c.refreshes_per_day, 'time')} a day`], ['Saves a day, after builds', usd(c.est_usd_per_day_saved)]])),
     section('What it did to each query', null, () => ask(queryChangesOf(target)), (rows) => [queryTable(rows.filter((r) => r.run_id === c.run_id && r.candidate_n === c.candidate_n)), h('p', { cls: 'small muted' }, costNote(from))]))
   } else {
     page.append(section('What it gained and lost', `The tries ${c.stage === 'search' ? 'where search returned every needed field' : 'answered right'}, before the change and with it.`,
-      () => ask(rowsOf('question_changes', where, 'question_id, question_text, base_right, base_tries, candidate_right, candidate_tries, move, aimed, doubted', 'question_id')), (rows) => {
+      () => ask(rowsOf('question_changes', where, 'question_id, question_text, split, base_right, base_tries, candidate_right, candidate_tries, move, aimed, doubted', 'question_id')), (rows) => {
         if (!rows.length) return none('It has not been compared yet.')
         const rank = { gained: 0, lost: 1 }, moved = (m) => rows.filter((r) => r.move === m).length
-        return [h('p', {}, `${plural(moved('gained'), 'question')} gained and ${moved('lost')} lost, of ${rows.length} compared.`), table([
+        return [h('p', {}, `${plural(moved('gained'), 'question')} gained and ${moved('lost')} lost, of ${rows.filter((r) => r.move !== 'not_compared').length} compared.${moved('gained') + moved('lost') > (c.gained ?? 0) + (c.lost ?? 0) ? ' The held-out ones among them are not in the keep rule\'s count.' : ''}`), table([
           { h: 'Question', get: (r) => link(r.question_text || r.question_id, 'question', r.question_id, c.run_id, c.model_version ?? '') },
-          { h: 'Before', n: true, get: (r) => `${r.base_right} of ${r.base_tries}` }, { h: 'With it', n: true, get: (r) => `${r.candidate_right} of ${r.candidate_tries}` },
-          { h: 'Move', get: (r) => word(r.move, MOVE) }, { h: 'Notes', get: (r) => [r.aimed && 'aimed at', r.doubted && 'golden doubted'].filter(Boolean).join(', ') }],
+          { h: 'Before', n: true, get: (r) => tally(r.base_right, r.base_tries) }, { h: 'With it', n: true, get: (r) => tally(r.candidate_right, r.candidate_tries) },
+          { h: 'Move', get: (r) => word(r.move, MOVE) }, { h: 'Notes', get: (r) => [r.split === 'holdout' && 'held out', r.aimed && 'aimed at', r.doubted && 'golden doubted'].filter(Boolean).join(', ') }],
         [...rows].sort((a, b) => (rank[a.move] ?? 2) - (rank[b.move] ?? 2) || cmp(a.question_id, b.question_id)))]
       }),
-    positions(() => ask(POSITIONS).then((rows) => rows.filter((r) => r.run_id === c.run_id && [c.model_version, from.base_model_version].includes(r.model_version)))))
+    // Its own before and after. A change decided on search is measured by searches sent again, not by an agent's.
+    positions(() => ask(POSITIONS).then((rows) => [c.base_model_version, c.model_version].map((m) => { const of = rows.filter((r) => r.run_id === c.run_id && r.model_version === m)
+      return (c.stage === 'search' && of.find((r) => r.sent_by === 'loop')) || of.find((r) => r.sent_by === 'agent') || of[0] }).filter(Boolean)), (r) => (r.model_version === c.model_version ? 'With it' : 'Before')))
   }
   page.append(section('What changed', null, detail, ([d]) => (d.diff ? long(d.diff, diff, 6000) : none('No text of the change was saved.'))))
 }
+
+/** What a stored table holds, a line for each part of its plan. */
+const PART = { grain: 'One row for each', measures: 'Adds up', filters: 'Only rows where' }
+const holds = (spec) => { const parts = json(spec)
+  return parts ? Object.entries(parts).filter(([, v]) => v != null && v.length !== 0).map(([k, v]) => [PART[k] ?? k, [].concat(v).map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(', ')]) : [] }
 
 const diff = (all) => h('pre', { cls: 'code' }, all.split('\n').map((l) => h('span', { cls: /^\+(?!\+\+)/.test(l) ? 'add' : /^-(?!--)/.test(l) ? 'del' : null }, `${l}\n`)))
 
