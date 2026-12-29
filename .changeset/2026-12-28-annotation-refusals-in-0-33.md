@@ -8,4 +8,4 @@ The refusals that 0.32.0 was to bring ship in 0.33.0. In 0.32.0 these go on work
 
 `#(agent-hidden)` goes on warning until 1.0.0, which refuses a new publish with it. Remove it now: it has no effect.
 
-After the upgrade the first start lists each stored version again before it is ready; it compiles no model.
+After the upgrade the first start lists each stored version again before it is ready, which takes longer than usual; it compiles no model file.
