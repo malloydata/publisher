@@ -674,9 +674,10 @@ The mark is read and the table dropped in one transaction. A value that is not t
 while the drop runs. A write of the marked table that commits while the drop runs (rows, a merge of its files, a
 first mark or another one) answers the 409 too, even for the mark that `ownedBy` names, because a rebuild can
 carry the same mark: look at the table, then repeat the call. A table with no mark is dropped with the rows of
-such a write; when writes keep committing, the answer is `409 LOAD_CONFLICT`, to be retried. Two commits are
-still not seen, because DuckLake sees no conflict with them, and the table is dropped: one that adds a column,
-and one that puts a mark on a table with no rows. A comment that starts as a mark and that this release cannot
+such a write; when writes keep committing, the answer is `409 LOAD_CONFLICT`, to be retried. In a table with no
+rows, a commit that only changes the columns or puts a mark on it is not seen, because DuckLake sees no conflict
+with it, and the table is dropped. A table whose data files are gone or are not Parquet can still be dropped, and
+its mark still counts, but no write that commits during that drop is seen. A comment that starts as a mark and that this release cannot
 read is refused as a mark, and the message says so. `ownedBy` lifts
 only this refusal: `SCHEMA_IS_DESTINATION` stands. A mark can be copied, so it stops a mistake and proves no
 right.

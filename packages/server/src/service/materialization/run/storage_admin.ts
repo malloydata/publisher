@@ -90,8 +90,8 @@ export async function dropStorageTable(params: {
     * DuckLake sees no conflict between a drop alone and rows added to the
     * table, a merge of its files or a comment put on it by a commit that
     * lands between the check and the drop's own, so `check` also deletes or
-    * updates the rows, which does conflict. Still not seen: a column added,
-    * and, where the table is empty, a comment.
+    * updates the rows, which does conflict. Still not seen, where the table
+    * is empty: a column added or dropped, and a comment.
     */
    check?: (session: DuckDBConnection) => Promise<void>;
 }): Promise<void> {

@@ -603,8 +603,10 @@ paths:
             is there, so a table built again since is kept. So does the mark
             itself when a write of the table (rows, a merge, a new mark)
             commits during the drop, since a rebuild can carry the same mark;
-            a column added then, or a mark put on an empty table, is not
-            seen, and that table is dropped. It lifts only that
+            where the table has no rows, a commit that only changes its
+            columns or marks it is not seen, and that table is dropped. A
+            table whose data files are gone or are not Parquet can still be
+            dropped, but no write during that drop is seen. It lifts only that
             refusal, not `SCHEMA_IS_DESTINATION`, and proves no right to the
             table. A table with no mark is dropped with or without it. An
             earlier release ignores it, and drops.

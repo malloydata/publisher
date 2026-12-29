@@ -1540,11 +1540,36 @@ export function tableFileMissing(
    }
    const said = error.message.split(ECHOED_SQL)[0];
    if (objects.some((uri) => said.includes(uri))) return false;
+   const named = tableFilesNamed(said);
+   return named.length > 0 && readerFault(error, named) === "missing";
+}
+
+/** The DuckLake-named files a message names. */
+function tableFilesNamed(said: string): string[] {
    // DuckDB quotes a path with double quotes locally and single quotes over HTTP.
-   const named = [...said.matchAll(/(["'])([^"']+\.parquet)\1/g)]
+   return [...said.matchAll(/(["'])([^"']+\.parquet)\1/g)]
       .map((m) => m[2])
       .filter((path) => DUCKLAKE_FILE.test(path));
-   return named.length > 0 && readerFault(error, named) === "missing";
+}
+
+/** Azure's own words for a blob that is not there, which carry no HTTP status. */
+const AZURE_MISSING =
+   /\b(Blob|Path)NotFound\b|The specified (blob|path) does not exist/;
+
+/**
+ * A statement on the table that failed because one of the table's own files is
+ * gone or is not Parquet, which no retry cures. A refused credential or a
+ * store that does not answer is not that. DuckDB's client gives every failure
+ * one error class, so its message is all there is to tell them by.
+ */
+export function tableFileUnreadable(error: unknown): boolean {
+   if (!(error instanceof Error)) return false;
+   const said = error.message.split(ECHOED_SQL)[0];
+   const named = tableFilesNamed(said);
+   return (
+      named.length > 0 &&
+      (readerFault(error, named) !== null || AZURE_MISSING.test(said))
+   );
 }
 
 /** Defense in depth: DuckDB's NOT NULL refusal as the load's own, should a NULL get past the staged-row check. */

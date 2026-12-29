@@ -97,6 +97,7 @@ import {
    loadStorageTable,
    mergeStorageTable,
    tableFileMissing,
+   tableFileUnreadable,
 } from "./storage_table_load";
 import { LoadRefusalError, quotedList } from "./storage_table_sql";
 import { runSQLBounded } from "../core/bounded_sql";
@@ -1355,7 +1356,8 @@ export class CatalogAdmin {
     * is: Publisher built it, and may be serving it. So is a table in any
     * schema that carries a build's mark, read or not, unless `ownedBy` is
     * that mark as the drop's own transaction reads it and no write of the
-    * table commits during the drop: a rebuild can carry the same mark.
+    * table commits during the drop: a rebuild can carry the same mark. A
+    * table whose data files are lost is dropped without that last check.
     */
    async deleteTable(
       name: string,
@@ -1373,8 +1375,8 @@ export class CatalogAdmin {
          return this.schemaOwner(pg, name);
       });
       let written = false;
-      try {
-         await dropStorageTable({
+      const dropTable = (deleteRows: boolean) =>
+         dropStorageTable({
             destinationName: name,
             destinationConnection: this.connection(name, owner),
             physicalTableName: `${schema}.${table}`,
@@ -1405,12 +1407,21 @@ export class CatalogAdmin {
                }
                // Checked again only after a conflict.
                written = true;
+               if (!deleteRows) return;
                // DuckLake sees no conflict between a drop alone and rows, a merge
                // or a mark that commits meanwhile; it does with this.
                await session.runSQL(
                   `DELETE FROM ${q(name)}.${q(row.schema_name)}.${q(row.table_name)}`,
                );
             },
+         });
+      try {
+         await dropTable(true).catch((error) => {
+            // The delete opens the table's files, and dropping the table is
+            // how one that lost them is repaired.
+            if (!tableFileUnreadable(error)) throw error;
+            written = false;
+            return dropTable(false);
          });
       } catch (error) {
          const mapped = this.redacted(error);

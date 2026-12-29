@@ -13,7 +13,7 @@
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -1152,6 +1152,16 @@ describe.skipIf(!SUPERUSER)(
                3,
             ],
             [
+               "an added column",
+               mark,
+               mark,
+               (t) => [
+                  `ALTER TABLE ds_standalone.stage.${t} ADD COLUMN x INTEGER`,
+               ],
+               mark,
+               2,
+            ],
+            [
                "a merge of its files",
                mark,
                mark,
@@ -1224,6 +1234,98 @@ describe.skipIf(!SUPERUSER)(
                await drop("plain_busy");
                expect(await rows("plain_busy")).toBe(0);
             });
+         });
+
+         it("a table whose data file is gone or is no Parquet can still be dropped, and a mark on it still has to be named", async () => {
+            const breakFiles = (table: string, how: "gone" | "garbage") => {
+               const dir = join(root, "ds_standalone", "stage", table);
+               const files = readdirSync(dir).filter((f) =>
+                  f.endsWith(".parquet"),
+               );
+               expect(files.length).toBeGreaterThan(0);
+               for (const f of files) {
+                  if (how === "gone") rmSync(join(dir, f));
+                  else writeFileSync(join(dir, f), "x".repeat(5000));
+               }
+            };
+            const listed = async (table: string) =>
+               (await admin.listTables("ds_standalone", "stage")).some(
+                  (t) => t.name === table,
+               );
+            for (const how of ["gone", "garbage"] as const) {
+               for (const [table, comment] of [
+                  [`lost_plain_${how}`, ""],
+                  [`lost_marked_${how}`, mark],
+               ]) {
+                  await marked(table, comment);
+                  breakFiles(table, how);
+                  try {
+                     if (comment) {
+                        for (const ownedBy of [undefined, later]) {
+                           const said = await refusedDrop(drop(table, ownedBy));
+                           expect(said).toEndWith(mark);
+                        }
+                        expect(await listed(table)).toBe(true);
+                     }
+                     await drop(table, comment || undefined);
+                     expect(await listed(table)).toBe(false);
+                  } finally {
+                     await cleanUp(table);
+                  }
+               }
+            }
+         });
+
+         it("a mark committed while a table with lost files is dropped again without its rows is not named by the call, so the table is kept", async () => {
+            const table = "lost_then_marked";
+            await marked(table, "");
+            rmSync(join(root, "ds_standalone", "stage", table), {
+               recursive: true,
+            });
+            const proto = IsolatedSessionConnection.prototype;
+            const original = proto.runSQL;
+            let ran = false;
+            proto.runSQL = async function (
+               this: IsolatedSessionConnection,
+               ...args: Parameters<typeof original>
+            ) {
+               const run = original.apply(this, args);
+               if (!ran && args[0].startsWith("DELETE FROM")) {
+                  ran = true;
+                  await run.catch(() => undefined);
+                  await rawSql("ds_standalone", [comment(table, mark)]);
+               }
+               return run;
+            } as typeof original;
+            try {
+               expect(await refusedDrop(drop(table))).toEndWith(mark);
+               expect(ran).toBe(true);
+            } finally {
+               restoreOn(proto, "runSQL", original);
+               await cleanUp(table);
+            }
+         });
+
+         it("an empty table: rows committed during the drop are seen, a column or a mark is not", async () => {
+            const q = "ds_standalone.stage.owned_empty";
+            for (const [write, kept] of [
+               [`INSERT INTO ${q} VALUES (1)`, true],
+               [`ALTER TABLE ${q} ADD COLUMN x INTEGER`, false],
+               [comment("owned_empty", later), false],
+            ] as const) {
+               await rawSql("ds_standalone", [
+                  `CREATE TABLE ${q} (id INTEGER)`,
+                  comment("owned_empty", mark),
+               ]);
+               await during(
+                  "owned_empty",
+                  () => rawSql("ds_standalone", [write]),
+                  async () => {
+                     if (kept) await refusedDrop(drop("owned_empty", mark));
+                     else await drop("owned_empty", mark);
+                  },
+               );
+            }
          });
 
          it("a mark this release cannot read is refused, and says so, until `ownedBy` is the whole of it", async () => {
