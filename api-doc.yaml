@@ -17973,8 +17973,9 @@ components:
             swap of a full refresh onto the table's name), inside the write's
             transaction, against the epoch recorded for the table in the
             `publisher_fences` table Publisher keeps in the table's schema.
-            Under a fence, an instruction whose `generation` is older than
-            the one its address's table already holds is refused too. A
+            An instruction whose `generation` is older than the one its
+            address's table already holds is refused too, from 0.32.0 with
+            or without a fence. A
             write refused there fails its source with `code: fence_stale`,
             nothing written, not `retryable`. An equal epoch is the same
             owner and passes. A stored table on another warehouse has no
@@ -17984,8 +17985,8 @@ components:
             from a run whose echo is older than your current epoch. A server
             that does not know the field (0.28.x or older, or after a rollback to one)
             ignores it and echoes nothing: a run with no `metadata.fence`
-            was not fenced. A run without a fence over a table a fenced run
-            wrote is not checked.
+            was not fenced. The epoch of a table a fenced run wrote is not
+            checked by a run without a fence.
         referenceManifest:
           type: array
           description: >-
@@ -18216,12 +18217,10 @@ components:
             instruction naming the same generation of the same address into
             the same table as a build that already happened is a re-send: it
             builds nothing and commits that build's entry, marked `reused:
-            "already_built"` (see `ManifestEntry.reused`). 0.28.0 refuses no
-            generation for being older; 0.29.0 refuses one older than its
-            table's build only on a run that carries a `fence`, and a later
-            release may refuse a stored instruction whose generation is not
-            newer than the newest Publisher has committed for the table's
-            address. An extract's instruction that names
+            "already_built"` (see `ManifestEntry.reused`). From 0.32.0 one
+            older than the build its table holds is refused: the source
+            fails with `code: fence_stale`. From 0.29.0 that happened only
+            on a run that carried a `fence`. An extract's instruction that names
             its generation only as `extract.generation`, a name no longer
             read, answers 400.
         extract:
@@ -18779,11 +18778,11 @@ components:
             runner cut short at its table, and could neither put the previous
             table back nor prove the table at the name is a committed build;
             nothing was written; `retryable`).
-            `fence_stale` (from 0.29.0, only on a run whose
-            `buildInstructions` carried a `fence`: a newer epoch wrote the
-            table or the extract's address, or, under the fence, the
-            instruction's generation is older than the one its table holds;
-            nothing was written; not `retryable`).
+            `fence_stale` (from 0.29.0: a newer epoch than the run's
+            `buildInstructions.fence` wrote the table or the extract's
+            address, or the instruction's generation is older than the one
+            its table holds, which before 0.32.0 was refused only on a run
+            that carried a `fence`; nothing was written; not `retryable`).
             `source_refused` (from 0.30.0: the build reads an input, itself or
             through a source that it does not read from a stored table, that
             the source's queries are refused for: from 0.30.1, any input that

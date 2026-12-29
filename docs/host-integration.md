@@ -217,8 +217,8 @@ one, so the host keeps it. [Inputs](inputs.md#2-contracts) has the whole rule; i
 
 From 0.29.0 a host that moves packages between workers can send an epoch with each run,
 `buildInstructions.fence`: an integer of 1 or more that you raise each time you place the package on
-another worker. It is opt-in. A run without one is exactly as before, and a server that does not
-know the field ignores it.
+another worker. It is opt-in: a run without one has no epoch to check. A server that does not know
+the field ignores it.
 
 - **Where it is checked.**
   - At create: an epoch older than one a run of the package that this server still records carried
@@ -228,15 +228,15 @@ know the field ignores it.
   - At an in-place write on Postgres or DuckDB, inside the write's transaction, against the epoch the
     `publisher_fences` table in the table's schema records for it. An in-place write is an incremental
     delta, or the swap of a full refresh onto the table's name.
-  - Under a fence, an instruction whose `generation` is older than the build its table already holds
-    is refused too.
+  - An instruction whose `generation` is older than the build its table already holds is refused
+    too, from 0.32.0 with or without a fence.
   - A write refused this way fails its source with `code: fence_stale`. Nothing is written, and the
     source is not `retryable`.
   - An equal epoch is the same owner, and passes.
 - **What is not checked.** A stored table on BigQuery, Snowflake or any other warehouse has no epoch
   check at its write: it relies on a fresh generation per placement, as before. The generation check
-  above still applies there under a fence. A run without a fence is not checked, even over a table
-  a fenced run wrote. Send the fence on every run of a fenced package.
+  above still applies there. A run without a fence has no epoch check, even over a table a fenced
+  run wrote. Send the fence on every run of a fenced package.
 - **The echo.** A fenced run carries its epoch in `metadata.fence`. Before you commit a run's
   manifest or advance a ledger from it, check the echo against your current epoch, and refuse a run
   whose echo is older.
@@ -250,9 +250,10 @@ know the field ignores it.
   check is an early answer, not the guard; the write-time checks are, and they do not read run
   records. A host that resets its counter is refused with 422 on that worker until it sends an epoch
   above the old ones.
-- **`fence_stale` from an older generation.** Under a fence, an instruction whose `generation` is
-  older than the build its table holds fails `fence_stale` even when its epoch is the newest: number
-  generations upward across placements.
+- **`fence_stale` from an older generation.** An instruction whose `generation` is older than the
+  build its table holds fails `fence_stale`, with no fence or with the newest epoch: number
+  generations upward across placements. A host that restores its counter raises it above the
+  generation the failure's `reason` names.
 - **The `publisher_fences` table** holds one row per fenced table, `(table_name, fence)`. It is
   Publisher's, and costs one row per table. A fenced run needs permission to create it in the
   written table's schema, and it shows when that schema's tables are listed. Dropping it forgets the
