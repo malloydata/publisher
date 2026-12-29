@@ -36,12 +36,9 @@ import datetime
 import hashlib
 import json
 import pathlib
-import re
 import secrets
-import shutil
 import statistics
 import sys
-import tempfile
 import time
 import urllib.parse
 from typing import Any
@@ -49,6 +46,7 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
 import access_gates
 import loop
+import loop_tables
 import publisher_client
 import simulate
 from boxes import measure_replay, speed_rules
@@ -60,8 +58,10 @@ OPTIONS = 12        # tables shown to the person. The simulator keeps as many fo
 STEP_S = 420        # a call of `next` starts no query after this long: a host may end a command at ten minutes
 QUERY_S = 600       # a query that takes longer failed
 RETRY_S = 2
+TOO_BIG = "QUERY_RESOURCES_EXHAUSTED"     # an HTTP 503 about this query, and not about the server
 SPEC = ("kind", "form", "name", "source", "grain", "measures", "filters")     # what a candidate keeps of its table
 KINDS = ("improve_latency", "measure_latency")
+NOT_LOCAL = "the draft's server is not on this machine, so whether it would build the table was not checked"
 
 
 class Place:
@@ -366,7 +366,7 @@ def time_query(s: State, q: Row, sides: list[tuple[str, str | None]]) -> Rows:
             except SystemExit as e:
                 raise Stop(f"{s.place.said} could not be asked: {e}") from e
             error = str(got["error"] or "")
-            if error and not measure_replay.timed_out(got) and not error.startswith(("HTTP 4", "HTTP 500", "HTTP 504")):
+            if error and not measure_replay.timed_out(got) and not error.startswith(("HTTP 4", "HTTP 500", "HTTP 504")) and TOO_BIG not in error:
                 raise Stop(f"{s.place.said} stopped answering: {error}\nWhat was timed is saved. Run `next` again when it answers")
             if error:
                 gone.add(model)     # it would fail, or time out, again
@@ -411,7 +411,11 @@ def simulated(s: State, times: dict[str, Rows]) -> dict[str, Any]:
                      "error": None, "median_ms": middle(mine, "ms"), "query_cost_bytes": middle(mine, "bytes"), "n_rows": len(got["rows"]),
                      "shape": shape, "served_by": measure_replay.served_by(got["path"]), "skipped": measure_replay.skipped(got["path"])})
     try:
-        return simulate.predict(rows, s.host.repo, s.host.settings["model_path"], at.publisher, at.environment, at.package, version, at.sign_in)
+        here = s.host.settings
+        ask = (lambda tables: loop_tables.refused_measures(here, s.host.repo, tables)) if simulate.local_server(here["publisher"]) else None
+        return simulate.predict(rows, s.host.repo, here["model_path"], at.publisher, at.environment, at.package, version, at.sign_in, ask)
+    except Stop:
+        raise
     except (SystemExit, Exception) as e:  # noqa: BLE001
         raise Stop(f"what a table would do could not be worked out: {type(e).__name__}: {e}") from e
 
@@ -431,7 +435,8 @@ def helps(change: Row) -> bool:
 def propose(s: State) -> str:
     """Each table that would answer a query, one table an option, with its prediction. Nothing is built.
     Which tables are listed comes from what the queries group by and not from their times, so the same queries give the
-    same list. A table that is not predicted to help is listed after those that are, with the reason. The simulator's
+    same list. A table the draft's server says it would not build is not listed. One that is not predicted to help is listed
+    after those that are, with the reason. The simulator's
     own best set of several tables is left out: it is searched for by time, and one slow moment gives another set."""
     r, times, found = s.run, s.times(s.run["run_id"]), []
     sim = simulated(s, times)
@@ -446,11 +451,15 @@ def propose(s: State) -> str:
         if served:
             found.append((not any(map(helps, changes)), -sum(s.queries[q]["runs_per_day"] or 1 for q in served), title, o, changes))
     found.sort(key=lambda x: x[:3])
+    said, refused = NOT_LOCAL, []
+    if found and simulate.local_server(s.host.settings["publisher"]):
+        built, said = loop_tables.would_build(s.host.settings, s.host.repo, [x[3]["tables"][0] for x in found])
+        refused, found = [x[2] for x, ok in zip(found, built) if not ok], [x for x, ok in zip(found, built) if ok]
     if all(x[0] for x in found):
         why = sorted({p["why_not"] for p in sim["predictions"] if p["why_not"] and p["option"] != "baseline"}) + sim["result_skips"]
         return end(s, f"nothing to do: no table is predicted to make any of these {len(times)} queries clearly faster. "
                    + (f"Would answer some, and not clearly faster: {'; '.join(x[2] for x in found)}. " if found else "")
-                   + "; ".join(why[:3]))
+                   + (f"Left out, because the server would not build them: {'; '.join(refused[:5])}. " if refused else "") + "; ".join(why[:3]))
     offers, rows = [], []
     for n, (_, _, title, o, changes) in enumerate(found[:OPTIONS], 1):
         key, [t] = {"run_id": r["run_id"], "candidate_n": n}, o["tables"]
@@ -461,7 +470,8 @@ def propose(s: State) -> str:
     s.host.load_all({"query_change": rows, "candidate": offers,
                      "run": [ended(r, "waiting_for_person", f"a person picks one of {len(offers)} tables, or none")]})
     left = [x[2] for x in found[OPTIONS:]]
-    return ask_pick(State(s.host)) + (f"\nNot listed, for room: {'; '.join(left)}." if left else "")
+    return (ask_pick(State(s.host)) + (f"\nNot listed, for room: {'; '.join(left)}." if left else "")
+            + (f"\nNot listed, because the server would not build them: {'; '.join(refused)}." if refused else "") + (f"\nTell them: {said}." if said else ""))
 
 
 def confirm(s: State) -> str:
@@ -518,35 +528,62 @@ def bytes_said(n: float | None) -> str:
     return "bytes not known" if n is None else next(f"{n / d:,.1f} {u}" for u, d in (("GB", 1e9), ("MB", 1e6), ("KB", 1e3), ("bytes", 1)) if n >= d or d == 1)
 
 
+def change_said(r: Row) -> str:
+    if None in (r["base_ms"], r["predicted_ms"]):
+        return ""
+    way = speed_rules.speed(r["base_ms"], r["predicted_ms"])
+    return "no clear change" if way == "within" else f"{way}, so it may be refused" if way == "slower" else way
+
+
+def not_helped(s: State) -> list[str]:
+    """The slowest queries that no listed table is predicted to make faster."""
+    changes = [s.changes(c) for c in s.offered]
+    left = [q for q in changes[0] if not any(helps(x[q]) for x in changes)] if changes else []
+    left.sort(key=lambda q: -(changes[0][q]["base_ms"] or float("inf")))      # one with no time failed, or timed out
+    if not left:
+        return []
+    return ["", f"No table listed makes {len(left)} of the {len(changes[0])} queries clearly faster. The slowest of them:",
+            *(f"   {q}: {ms_said(changes[0][q]['base_ms'])} now  {loop.clip(s.queries[q]['query_text'], 110)}" for q in left[:5])]
+
+
 def option_said(s: State, c: Row) -> list[str]:
     out = [f"{c['candidate_n']}. Store {c['title']}", f"   size {bytes_said(c['stored_bytes'])}; one build reads {bytes_said(c['build_bytes'])}; "
            f"built {c['refreshes_per_day'] or 0:g} time(s) a day"]
     before, served = s.before(c), [r for r in s.changes(c).values() if r["predicted_ms"] is not None or r["move"] == "faster"]
     if not any(map(helps, served)):
         out.append(f"   Not predicted to help: no query gets faster by over {speed_rules.LATENCY_BAND:.0%} and {speed_rules.MIN_DELTA_MS:g} ms")
-    for r in sorted(served, key=lambda r: (r["predicted_ms"] or 0) - (r["base_ms"] or 0)):
+    # Before it is measured, only the queries that would clearly change; when none would, the three with the largest gain.
+    served.sort(key=lambda r: (r["predicted_ms"] or 0) - (r["base_ms"] or 0))
+    flat = [r for r in served if r["candidate_ms"] is None and r["move"] == "not_measured" and change_said(r) == "no clear change"]
+    flat = flat[3:] if len(flat) == len(served) else flat
+    for r in [r for r in served if r not in flat]:
         q = s.queries[r["query_id"]]
         out.append(f"   {r['query_id']}: " + ("timed out" if timed_out(before.get(r["query_id"], [])) else ms_said(r["base_ms"]))
                    + (" before" if r["move"] != "not_measured" else " now")
                    + (f", {ms_said(r['predicted_ms'])} predicted" if r["predicted_ms"] is not None else "")
+                   + (f" ({change_said(r)})" if change_said(r) and r["candidate_ms"] is None else "")
                    + (f", measured {ms_said(r['candidate_ms'])} ({r['move']})" if r["candidate_ms"] is not None else "")
                    + (f", {q['runs_per_day']:g} runs a day" if q["runs_per_day"] else "") + f"  {loop.clip(q['query_text'], 110)}")
-    return out
+    return out + ([f"   and {len(flat)} more that it would answer, with no clear change"] if flat else [])
 
 
 def ask_pick(s: State) -> str:
     return "\n".join([
         "PICK. This choice is a person's, not yours. Show them this list and ask which one, or none. Nothing has been built, and "
-        "every number after `now` is a prediction.", "", *(x for c in s.offered for x in option_said(s, c)), "",
+        "every number after `now` is a prediction.", "", *(x for c in s.offered for x in option_said(s, c)), *not_helped(s), "",
         "When they have answered, submit a file holding", json.dumps({"pick": 1, "picked_by": "who picked", "reason": "what they said"}),
         "or, for none, the same with", json.dumps({"pick": 0}), "If no person is here to ask, stop now. The run waits."])
+
+
+ANOTHER = ("If this table cannot be written so that the server builds it, take what you wrote out again and ask the person for "
+           'another pick. Hand it in like the first one: "pick": 3 takes table 3 in its place, and "pick": 0 takes none.')
 
 
 def ask_draft(s: State) -> str:
     return "\n".join([
         f"DRAFT. A person picked: store {s.picked['title']}.", f"Write that into the model in {s.host.settings['repo']}, and nothing else: "
         "`#(materialize)` on a source or view, `#(rollup) grain=[...]` on a measure. The malloy-materialization skill says how. Do not "
-        "build or publish it.", "Save, then submit a file holding", json.dumps({"draft": "one line: what you wrote, and where"})])
+        "build or publish it.", "Save, then submit a file holding", json.dumps({"draft": "one line: what you wrote, and where"}), ANOTHER])
 
 
 def ask_publish(s: State) -> str:
@@ -577,59 +614,30 @@ def summary(s: State) -> str:
 
 def take_pick(s: State, given: Row) -> str:
     who, n = str(given.get("picked_by") or "").strip(), given["pick"]
-    if not who or n not in [0, *(c["candidate_n"] for c in s.undecided)]:
-        raise Stop(f"a pick needs picked_by, who picked, and pick, one of {', '.join(str(c['candidate_n']) for c in s.undecided)} or 0 for none")
+    if not who or n not in [0, *(c["candidate_n"] for c in s.offered)]:
+        raise Stop(f"a pick needs picked_by, who picked, and pick, one of {', '.join(str(c['candidate_n']) for c in s.offered)} or 0 for none")
     s.host.load("decision", [{"run_id": c["run_id"], "candidate_n": c["candidate_n"], "gained": 0, "lost": 0, "decided_at": now(), "decided_by": "person",
                               "written_reason": given.get("reason"), "result": "waits" if c["candidate_n"] == n else "dropped",
                               "reason": f"picked by {who}, to be published" if c["candidate_n"] == n else f"not picked by {who}",
-                              "decided_in_run": c["run_id"]} for c in s.undecided])
+                              "decided_in_run": c["run_id"]} for c in s.offered])     # a second pick takes the place of the first
     if not n:
         return end(s, f"{who} picked none of the tables")
     save_run(s, "waiting_for_person", f"table {n} is picked, and its draft is not written yet")
     return ask_draft(State(s.host))
 
 
-def would_build(at: Row, name: str, repo: pathlib.Path) -> Rows:
-    """The tables a publish of this folder would build, from a dry run on the draft's own server. Builds nothing."""
-    try:
-        tables, errors, _ = simulate.dry_run_tables(at["publisher"], at["environment"], name, repo)
-    except (OSError, ValueError) as e:
-        raise Stop(f"the server at {at['publisher']} could not check the draft: {e}") from e
-    return tables + [{"source": "(package)", "kind": "refused", "verdict": "refused", "verdict_message": x} for x in errors]
-
-
-def is_pick(t: Row, spec: Row) -> bool:
-    """Whether a table the server would build is the one that was picked: its source, kind, grain and measures."""
-    return ((t["kind"], t["source"]) == (spec["kind"], spec["source"]) and set(t.get("grain") or []) == set(spec.get("grain") or [])
-            and set(spec.get("measures") or []) <= set(t.get("measures") or []) and (t["kind"] != "answer" or t["name"] == spec["name"]))
-
-
 def check_draft(s: State) -> str:
-    """Stop unless the draft compiles and the server would build the picked table. Returns what could not be checked, or "".
-    A server with no managed database refuses a whole package that keeps an extract in one, whatever the draft says. The
-    draft is then checked on a copy without its #(extract) notes. The model's folder is not touched."""
-    c, at, said = s.picked, s.host.settings, ""
+    """Stop unless the draft compiles and the server would build the picked table. Returns what could not be checked, or ""."""
+    c, at = s.picked, s.host.settings
     if not simulate.local_server(at["publisher"]):      # a dry run names a folder, which another machine cannot read
-        tables, problems = None, s.host.problems()
-    else:
-        name = f"{at['package']}-draft"
-        tables, problems = would_build(at, name, s.host.repo), []
-        codes = {x for t in tables for x in t.get("load_codes") or []}
-        if codes and codes <= set(simulate.DESTINATION_CODES):
-            said = "its extracts were not checked, because the draft's server has no managed database to keep them in"
-            with tempfile.TemporaryDirectory(prefix="loop-draft-") as tmp:
-                copy = pathlib.Path(tmp) / s.host.repo.name
-                shutil.copytree(s.host.repo, copy, ignore=shutil.ignore_patterns(".git"))
-                for f in copy.rglob("*.malloy"):
-                    f.write_text(re.sub(r"(?m)^(\s*)#\(extract\)", r"\1// (extract)", f.read_text()))
-                tables = would_build(at, name, copy)
-    if problems:
-        raise Stop("the draft does not compile, so it was not taken:\n  " + "\n  ".join(problems[:10]))
-    if tables is None:
-        return "the draft's server is not on this machine, so whether it would build the table was not checked"
+        problems = s.host.problems()
+        if problems:
+            raise Stop("the draft does not compile:\n  " + "\n  ".join(problems[:10]))
+        return NOT_LOCAL
+    tables, _, said = loop_tables.plan(at, s.host.repo)
     errors = [f"{t['source']}: {t['verdict_message']}" for t in tables if t.get("verdict") in ("refused", "load_fails")
               and t["source"] in ("(package)", c["table_source"])]
-    if not errors and not any(is_pick(t, json.loads(c["table_spec"])) for t in tables):
+    if not errors and not any(loop_tables.is_table(t, json.loads(c["table_spec"])) for t in tables):
         errors = [f"a person picked {c['title']}, and its build plan holds "
                   + ("; ".join(table_said(t) for t in tables if t["source"] == c["table_source"]) or f"no table on {c['table_source']}")]
     if errors:
@@ -652,7 +660,7 @@ def take_draft(s: State, what: str) -> str:
         unchecked = check_draft(s)
     except Stop as e:
         save_run(s, "waiting_for_person", f"the draft of table {c['candidate_n']} was not taken: {e}")
-        raise
+        raise Stop(f"{e}\n{ANOTHER}") from e
     s.host.load("candidate", [{**c, "diff": diff}])
     save_run(s, "waiting_for_person", f"a person publishes the draft of table {c['candidate_n']}: {what}" + (f" ({unchecked})" if unchecked else ""))
     return ask_publish(State(s.host)) + (f"\nTell them: {unchecked}." if unchecked else "")
@@ -674,7 +682,7 @@ def settle(s: State, result: str, why: str, who: str) -> str:
 
 DO = {"time": time_queries, "propose": propose, "confirm": confirm, "end": end}
 ASK = {"pick": ask_pick, "draft": ask_draft, "publish": ask_publish, "go_back": go_back}
-TAKES = {"pick": ("pick",), "draft": ("draft", "reject"), "publish": ("draft", "reject"), "pin": ("keep", "reject")}
+TAKES = {"pick": ("pick",), "draft": ("draft", "pick", "reject"), "publish": ("draft", "reject"), "pin": ("keep", "reject")}
 
 
 def cmd_next(host: Any, kind: str | None) -> str:

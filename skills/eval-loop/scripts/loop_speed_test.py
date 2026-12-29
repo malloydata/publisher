@@ -65,6 +65,39 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.decide(a=(SLOW, times(error=loop_speed.CACHED, table=T)))[0], "waits")
 
 
+class WriteIn(unittest.TestCase):
+    MODEL = """source: base is d.table('x') extend {
+  // n is not here
+  #(doc) how many. n is a count
+  measure: n is count(), cost is
+    price.sum()
+  view: by_day is { aggregate: n }
+}
+source: child is base extend { dimension: x is 1 }
+"""
+
+    def write(self, **table):
+        with tempfile.TemporaryDirectory() as tmp:
+            (pathlib.Path(tmp) / "m.malloy").write_text(self.MODEL)
+            done = loop_speed.loop_tables.write_in(pathlib.Path(tmp), {"source": "base", "grain": ["g", "j.h"], "measures": [], **table})
+            return done, (pathlib.Path(tmp) / "m.malloy").read_text()
+
+    def test_a_table_is_written_before_what_declares_it(self):
+        note = '\n#(rollup) grain=["g", "j.h"]\n'
+        self.assertEqual(self.write(kind="rollup", measures=["n", "cost"]),
+                         (True, self.MODEL.replace("n is count()", note + "n is count()").replace("cost is", note + "cost is")))
+        self.assertEqual(self.write(kind="answer", form="view", name="by_day"), (True, self.MODEL.replace("view:", "\n#(materialize)\nview:")))
+        self.assertEqual(self.write(kind="materialized", source="child"), (True, self.MODEL.replace("source: child", "\n#(materialize)\nsource: child")))
+        self.assertFalse(self.write(kind="rollup", source="child", measures=["n"])[0])       # it is declared on base
+
+    def test_the_server_says_which_field_a_measure_needs(self):
+        said = ['#(rollup) on measure "cost" of source "s" is not built, so the measure is served live: it aggregates through join `p`, whose key `pid` '
+                'is not in the grain, so a row could be counted twice.',
+                'm.malloy: #(rollup) on measure "u" of source "s": it counts `a`. [rollup-not-mergeable]\nm.malloy: other']
+        with mock.patch.object(loop_speed.loop_tables, "plan", lambda *a: ([], said, "")):
+            self.assertEqual(loop_speed.loop_tables.refused_measures({}, pathlib.Path("."), [PICK]), {("s", "cost"): {"pid"}, ("s", "u"): None})
+
+
 class Host:
     """The rows in memory, and a model no step may ask for unless the test says so."""
 
@@ -114,7 +147,7 @@ class Steps(unittest.TestCase):
             said = test.answer.get(version) or test.answer.get(malloy.split(" +")[0]) or {}
             return {**got, **(said.pop(0) if isinstance(said, list) else said)}
 
-        def predict(rows, repo, target, publisher, environment, package, version, sign_in):
+        def predict(rows, repo, target, publisher, environment, package, version, sign_in, refused):
             test.asked.add((publisher, environment, package))
             return {"options": test.options, "result_skips": [], "predictions": [
                 {"option": o["option"], "qid": r["qid"], "covered": True, "cannot_tell": None, "predicted_ms": 60, "bytes": 1, "why_not": None}
@@ -209,13 +242,16 @@ class Steps(unittest.TestCase):
     def test_a_504_is_the_query_s_own_and_one_500_is_sent_again(self):
         self.answer = {"run: s -> a": {"error": "HTTP 504: x", "httpStatus": 504}, "run: s -> b": [{"error": "HTTP 500: x", "httpStatus": 500}]}
         self.answer["run: s -> b"] += [{}] * 9
-        self.assertIn("Timed 2 queries", self.next(2))
-        self.assertEqual(sorted({r["error"] for r in self.host.rows("query_time")}, key=str), [None, "timed out: HTTP 504: x"])
+        self.host.folder.joinpath("q.jsonl").write_text(self.host.folder.joinpath("q.jsonl").read_text() + '{"query": "run: s -> big"}\n')
+        self.answer["run: s -> big"] = {"error": "HTTP 503: QUERY_RESOURCES_EXHAUSTED", "httpStatus": 503}
+        self.assertIn("Timed 3 queries", self.next(2))
+        self.assertEqual(sorted({r["error"] for r in self.host.rows("query_time")}, key=str),
+                         ["HTTP 503: QUERY_RESOURCES_EXHAUSTED", None, "timed out: HTTP 504: x"])
 
     def test_the_draft_has_to_be_the_picked_table(self):
         def plan(**other):
             table = {**PICK, "verdict": "serves", **other}
-            return mock.patch.object(simulate, "dry_run_tables", lambda *a: ([table], [], []))
+            return mock.patch.multiple(simulate, dry_run_publish=lambda *a: {}, planned_tables=lambda *a: ([table], [], []))
         self.picked()
         self.host.settings["publisher"] = "http://localhost:1"
         s = loop_speed.State(self.host)
@@ -226,7 +262,7 @@ class Steps(unittest.TestCase):
                 loop_speed.check_draft(s)
 
     def test_a_draft_is_checked_without_the_extracts_its_server_has_no_place_for(self):
-        def dry_run(base, environment, name, folder):
+        def planned(got, folder):
             if "\n#(extract)" in (folder / "m.malloy").read_text():
                 return [{"source": "(package)", "kind": "refused", "verdict": "load_fails", "verdict_message": "no", "load_codes": ["extract-into-invalid"]}], [], []
             return [{**PICK, "verdict": "serves"}], [], []
@@ -234,9 +270,24 @@ class Steps(unittest.TestCase):
         self.host.settings["publisher"] = "http://localhost:1"
         model = self.host.repo / "m.malloy"
         model.write_text('// a\n#(extract) into="lake.t"\nsource: x is y')
-        with mock.patch.object(simulate, "dry_run_tables", dry_run):
+        with mock.patch.multiple(simulate, dry_run_publish=lambda *a: {}, planned_tables=planned):
             self.assertIn("extracts were not checked", loop_speed.check_draft(loop_speed.State(self.host)))
         self.assertIn("\n#(extract)", model.read_text())
+
+    def test_a_table_the_server_would_not_build_is_not_offered(self):
+        self.offer()
+        self.host.settings["publisher"] = "http://localhost:1"
+        with mock.patch.object(loop_speed.loop_tables, "would_build", lambda at, repo, tables: ([False] * len(tables), "")):
+            self.assertIn("would not build", self.next(3))
+        self.assertEqual((self.run_row()["status"], self.host.rows("candidate")), ("ended", []))
+
+    def test_another_pick_takes_the_place_of_a_table_that_cannot_be_drafted(self):
+        self.picked()
+        self.host.load("candidate", [{**c, **other} for c in self.host.rows("candidate") for other in ({"diff": None}, {"candidate_n": 2, "diff": None})])
+        self.submit(pick=2, picked_by="the owner")
+        self.assertEqual(loop_speed.State(self.host).picked["candidate_n"], 2)
+        self.submit(pick=0, picked_by="the owner")
+        self.assertEqual((loop_speed.State(self.host).picked, self.run_row()["status"]), (None, "ended"))
 
     def test_nothing_helps_ends_the_run_and_says_so(self):
         self.assertIn("nothing to do", self.next(3))

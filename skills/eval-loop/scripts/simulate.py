@@ -1827,16 +1827,20 @@ LOAD_LINE = re.compile(r"^(?P<at>\S+?:\d+): \[(?P<code>[a-z][a-z0-9-]*)\] ", re.
 DESTINATION_CODES = ("extract-into-invalid", "extract-destination-unconfigured")
 
 
+def message_of(body: str) -> str:
+    """The `message` of a server's JSON error, or the body as it is."""
+    try:
+        return str(json.loads(body).get("message") or body)
+    except (ValueError, AttributeError):
+        return body
+
+
 def load_failure(code: int, body: str) -> dict[str, Any]:
     """The table a dry run that would not load stands for: verdict
     `load_fails`, with the load error's `<file>:<line>: [<code>]` lines and
     their codes. A load failure is not a table that does not serve, and not a
     check that could not run: the package as written would not publish."""
-    try:
-        message = json.loads(body).get("message") or body
-    except (ValueError, AttributeError):
-        message = body
-    message = str(message)
+    message = message_of(body)
     lines = [l for l in message.splitlines() if LOAD_LINE.match(l)]
     codes = sorted({LOAD_LINE.match(l).group("code") for l in lines})
     return {"name": "(package)", "kind": "refused", "source": "(package)", "grain": [], "measures": [],
@@ -1844,9 +1848,31 @@ def load_failure(code: int, body: str) -> dict[str, Any]:
             "verdict_message": f"the package does not load (HTTP {code}): {message[:600]}"}
 
 
+def dry_run_publish(base: str, environment: str, name: str, location: pathlib.Path) -> dict[str, Any]:
+    """What the server says to a dry-run publish of this folder. For one that would not load: `failed`, its
+    load_failure, and the whole message under `warnings`."""
+    url = f"{base.rstrip('/')}/api/v0/environments/{environment}/packages?dryRun=true"
+    req = urllib.request.Request(url, data=json.dumps({"name": name, "location": str(with_version(location))}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        # The package would not load: an annotation that cannot be honoured,
+        # such as a rollup on a measure it cannot merge, or an #(extract)
+        # this server has no destination for. Nothing would serve.
+        body = e.read().decode(errors="replace")
+        return {"failed": load_failure(e.code, body), "warnings": [{"message": message_of(body)}]}
+
+
 def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Path
                    ) -> tuple[list[dict[str, Any]], list[str], list[str]]:
-    """The tables an edited package would build, from a dry-run publish: each
+    """planned_tables of a dry-run publish of this folder."""
+    return planned_tables(dry_run_publish(base, environment, name, location), location)
+
+
+def planned_tables(d: dict[str, Any], location: pathlib.Path) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """The tables an edited package would build, from a dry-run publish (dry_run_publish): each
     with its grain, measures and serve verdict. Nothing is built. Returns
     (tables, the package's error warnings, its OLD_FORM_WARNINGS).
 
@@ -1856,18 +1882,8 @@ def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Pat
     that its origin could not be described from this server: `not_checkable`.
     A package that would not load (a declaration finding, among others) is
     one `load_fails` table (load_failure)."""
-    location = with_version(location)
-    url = f"{base.rstrip('/')}/api/v0/environments/{environment}/packages?dryRun=true"
-    req = urllib.request.Request(url, data=json.dumps({"name": name, "location": str(location)}).encode(),
-                                 headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=300) as r:
-            d = json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        # The package would not load: an annotation that cannot be honoured,
-        # such as a rollup on a measure it cannot merge, or an #(extract)
-        # this server has no destination for. Nothing would serve.
-        return [load_failure(e.code, e.read().decode(errors="replace"))], [], []
+    if d.get("failed"):
+        return [d["failed"]], [], []
     verdicts = {v.get("sourceName"): v for v in d.get("serveVerdicts") or []}
     tables = []
     if not isinstance(d.get("buildPlan"), dict):
@@ -4824,6 +4840,11 @@ def classify_rows(rows: list[dict[str, Any]], repo: pathlib.Path | None, obj: di
     on = bool(obj.get("rollup_distinct_counts"))
     distinct = distinct_needs(repo) if on else {}
     distinct_src = source_distinct_needs(repo) if on else {}
+    # What a server said of a measure (predict's `refused`) beats what its text looks like.
+    for (src, name), keys in (obj.get("refused_measures") or {}).items():
+        need = distinct_src.setdefault(src, {}).get(name, set())
+        distinct_src[src][name] = None if keys is None or need is None else need | keys
+        by_src.setdefault(src, {})[name] = by_src.get(src, {}).get(name) or "read through a join"
     # What a rollup may hold, for proposed_tables: the model's own measures,
     # mergeable ones, and a distinct count only with its field in the grain.
     obj["measure_kinds"], obj["distinct_needs"] = kinds, distinct
@@ -4903,18 +4924,26 @@ def read_model(obj: dict[str, Any], repo: pathlib.Path | None, text: pathlib.Pat
 
 
 def predict(rows: list[dict[str, Any]], repo: pathlib.Path, target_model: str, publisher: str, environment: str, package: str,
-            version: str | None = None, sign_in: str = "") -> dict[str, Any]:
+            version: str | None = None, sign_in: str = "", refused: Any = None) -> dict[str, Any]:
     """What `simulate --from ... --count-rows` works out for tables in the source's own warehouse, for a caller that
     holds the timed rows and wants no file written: `options`, `predictions` and `result_skips`. Lookups, shared keys
-    and extracts are left out."""
+    and extracts are left out. `refused` asks a server which measures of these tables it will not store at their grain
+    ((source, measure) -> the fields the grain needs, or None): the tables are then proposed again with what it said."""
     cfg = config.Config(repo, None, {"model": {"environment": environment, "package": package, "publisher": publisher, "repo": str(repo)},
                                      "performance": {"objective": "latency", "serving": "warehouse"}}, {"targetModelPath": target_model})
     cfg.target_version, cfg.sign_in = version, sign_in
     rows, obj = timed_rows(rows)[0], objective(cfg)
     obj.update(probe_gaps={}, propose_extracts=False)
     read_model(obj, repo, repo, target_model)
-    classify_rows(rows, repo, obj)
-    tables = block_tables(proposed_tables(rows, obj), rules.string_gate_blocks(rows))
+    known: dict[tuple[str, str], set[str] | None] = {}
+    for _ in range(4):      # a wider grain can bring in a measure that was not asked about
+        obj["refused_measures"] = known
+        classify_rows(rows, repo, obj)
+        tables = block_tables(proposed_tables(rows, obj), rules.string_gate_blocks(rows))
+        new = {k: v for k, v in (refused(tables) if refused else {}).items() if k not in known or known[k] is not None and v != known[k]}
+        if not new:
+            break
+        known = {**known, **{k: None if v is None else v | (known.get(k) or set()) for k, v in new.items()}}
     predicted_refusals(tables, obj)
     for t in tables if obj.get("refused_fields") else []:
         t.setdefault("refused_fields", obj["refused_fields"])

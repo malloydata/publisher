@@ -76,13 +76,16 @@ would do is a prediction until it is published.
 
 1. **Pick.** `next` lists a few tables: the queries each would answer, the time now and predicted, its size, what a
    build reads, and how often it is built. The same queries give the same list. A table that is not predicted to help
-   is listed too, and says so. A person picks one, or none. The choice is never yours. Show them the list, and submit
+   is listed too, and says so. One that your draft's server would not build is left out: `next` tries each on a copy
+   of the model, and builds nothing. It also names the slowest queries that no table helps. A person picks one, or none. The choice is never yours. Show them the list, and submit
    what they said: `{"pick": 1, "picked_by": "who", "reason": "what they said"}`, with `"pick": 0` for none.
 2. **Draft.** Write the picked table into the model, and nothing else: `#(materialize)` on a source or view, or
    `#(rollup) grain=[...]` on a measure, with the grain and the measures the list names. The malloy-materialization
    skill has the syntax. Save, and submit one line on what you wrote. **Do not commit it first**: the
    script reads what changed since the last commit. `submit` checks that it compiles and that the server would build
    the table that was picked. It says so when something could not be checked. Pass that on to the person.
+   If the table cannot be written so that the server builds it, take what you wrote out again and ask the person for
+   another pick. Submit it as the first one: it takes the place of the first, and `"pick": 0` ends the run.
 3. **Publish.** Stop there: this is a person's to do, and the run waits, for days if it must. They commit the draft,
    raise `version` in `publisher.json`, publish that as a new version beside the old one, and have its tables built.
    On a Publisher they run themselves, PUBLISHER, ENV and PACKAGE being those of `[speed]`:
@@ -120,7 +123,7 @@ publish that as a new version. No script does it.
 
 **Where the queries go.** A server that builds no tables cannot show what a table does. The `[speed]` part of
 `loop.toml` names the place every query is sent, when it is not the server your draft is on. It has to serve published
-versions. Your draft's server is asked one thing only: whether the draft compiles and would build the table.
+versions. Your draft's server is asked one thing only: which tables it would build.
 `scripts/loop_speed.py` lists what `[speed]` holds. The queries come from one file, the one
 `scripts/workload_from_logs.py` writes, or one you write: a JSON object on each line,
 `{"query": "run: orders -> by_day", "count": 120}`, where `count` is how often it runs in a day.
