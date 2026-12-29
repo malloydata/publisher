@@ -77,7 +77,7 @@ score `#(materialize)` too.
 
 **`lake`: no table may be built in the owner's warehouse.** The only form is
 `#(extract) into="<managed connection>.<name>"`. How to write one is the
-`malloy-materialization` skill's `reference/serving.md`. An extract never
+`malloy-materialization` skill's `reference/extract.md`. An extract never
 answers live: a query it cannot answer fails. Check all of these before
 proposing one, and say which you checked and how:
 
