@@ -166,7 +166,7 @@ async function withRootLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
       try {
          connection = await instance.connect();
          await connection.run(
-            "CREATE OR REPLACE TABLE held AS SELECT now() AS since",
+            "CREATE OR REPLACE TABLE held AS SELECT true AS held",
          );
       } catch (error) {
          connection?.closeSync();

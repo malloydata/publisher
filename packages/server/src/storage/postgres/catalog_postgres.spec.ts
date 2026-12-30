@@ -40,6 +40,7 @@ import {
 } from "./PostgresCatalogDriver";
 import { readLedger } from "../migrations/runner";
 import { MIGRATIONS } from "../migrations/index";
+import { notInUtc } from "../../test_helpers/spec_catalog";
 
 const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
@@ -302,7 +303,7 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       const url = new URL(PG_URL!);
       url.host = `127.0.0.1:${proxy.port}`;
       url.pathname = `/${database}`;
-      postgresUrl = url.toString();
+      postgresUrl = notInUtc(url.toString());
    });
 
    afterEach(async () => {
