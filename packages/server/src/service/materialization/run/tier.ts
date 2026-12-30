@@ -43,6 +43,12 @@ export interface DroppedTable {
     * generations used.
     */
    leftoverGeneration?: number;
+   /**
+    * No table held the name: only those staging and backup names are
+    * dropped (`staging`: the staging names alone), never whatever has taken
+    * the name since.
+    */
+   leftoversOnly?: "all" | "staging";
 }
 
 /** A key check: one row when a key value repeats or is NULL. */

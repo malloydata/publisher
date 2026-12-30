@@ -202,9 +202,9 @@ simulated time as a table's.
       `constraint` is for a limit the dry run showed broken (the build
       budget), never for "the build takes longer than it saves".
       **A string comparison the table cannot prove:** when a replay's path
-      report passes over the table with `ROW_LEVEL_GATE` (or
-      `COMPARISON_SEMANTICS`), no table on that source serves under that
-      filter. Reject (`--reason no_table_serves`), pass that replay to every
+      report passes over the table with `COMPARISON_SEMANTICS`, or with
+      `ROW_LEVEL_GATE` and a `detail` that says so, no table on that source
+      serves under that filter. Reject (`--reason no_table_serves`), pass that replay to every
       later `simulate` with `--blocked-by <replay>`, and name the Publisher
       fix in the reply (`GATE-BLOCKED`, owned by Publisher).
    7. **Build and confirm, on a direct connection.** The model server runs

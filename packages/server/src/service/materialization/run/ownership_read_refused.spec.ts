@@ -18,18 +18,34 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { logger } from "../../../logger";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import type { ManifestEntry } from "../domain/types";
+import { withWriteTargets } from "../domain/serving_line";
+import {
+   backupNameOf,
+   runBackupNameOf,
+   stagingNamesOf,
+} from "./build_table_names";
 import { Reclaimer } from "./reclaimer";
 import { parseOwnedTableMark } from "./table_mark_sql";
 import { databaseTableSite } from "./table_site";
-import { markOwnedTable, markedElsewhere } from "./table_ownership";
+import {
+   markOwnedTable,
+   markedElsewhere,
+   ownedTableComment,
+} from "./table_ownership";
 
 const TABLE = "orders__p0123abcd";
 const OWNER = "e1/pkg";
+/** A name an author chose with `name=`. */
+const NAMED = "orders_report";
 
 let dir: string;
 let duckdb: DuckDBConnection;
 /** While set, every ownership probe (a read of duckdb_tables()) is refused. */
 let refuseProbe: boolean;
+/** While set, every ownership probe fails as one whose dataset is gone. */
+let datasetGone: boolean;
+/** Run once, right after the next ownership probe has read. */
+let afterProbe: (() => Promise<void>) | undefined;
 /** A credential a refusal's driver text may echo. */
 const PASSWORD = "hunter2-connection-secret";
 const CONNECTION_STRING = `postgres://admin:${PASSWORD}@db.internal:5432/app`;
@@ -49,6 +65,21 @@ const warehouse = new Proxy({} as DuckDBConnection, {
                   ),
                );
             }
+            if (datasetGone && sql.includes("duckdb_tables()")) {
+               return Promise.reject(
+                  new Error("Not found: Dataset proj:analytics was not found"),
+               );
+            }
+            if (afterProbe && sql.includes("duckdb_tables()")) {
+               const then = afterProbe;
+               afterProbe = undefined;
+               return duckdb
+                  .runSQL(sql, options as never)
+                  .then(async (read) => {
+                     await then();
+                     return read;
+                  });
+            }
             return duckdb.runSQL(sql, options as never);
          };
       }
@@ -63,6 +94,8 @@ beforeEach(() => {
    dir = mkdtempSync(join(tmpdir(), "ownership-read-refused-"));
    duckdb = new DuckDBConnection("wh", join(dir, "db.duckdb"));
    refuseProbe = false;
+   datasetGone = false;
+   afterProbe = undefined;
 });
 
 afterEach(async () => {
@@ -77,10 +110,10 @@ async function tables(): Promise<string[]> {
    return result.rows.map((r) => String(r.table_name));
 }
 
-function run(): Materialization {
+function run(physicalTableName = TABLE): Materialization {
    const entry: ManifestEntry = {
       sourceEntityId: "orders",
-      physicalTableName: TABLE,
+      physicalTableName,
       connectionName: "wh",
    } as ManifestEntry;
    return {
@@ -97,6 +130,20 @@ function run(): Materialization {
       createdAt: new Date(),
       completedAt: new Date(),
    } as unknown as Materialization;
+}
+
+/** A run that failed as a whole, having recorded only that it would write the table. */
+function failedRun(physicalTableName: string): Materialization {
+   const { manifest, ...rest } = run(physicalTableName);
+   return {
+      ...rest,
+      status: "FAILED",
+      manifest: null,
+      metadata: withWriteTargets(
+         rest.metadata,
+         Object.values(manifest!.entries!) as never,
+      ),
+   } as Materialization;
 }
 
 /** A reclaimer of archived version 1.0.0 of `pkg`, over `runs`. */
@@ -228,5 +275,202 @@ describe("an ownership read that is refused", () => {
       } finally {
          warn.mockRestore();
       }
+   });
+});
+
+describe("a reclaim of the table at an author's name=", () => {
+   const mark = (table = NAMED) =>
+      markOwnedTable(databaseTableSite(warehouse), table, OWNER);
+   const reclaim = async (recorded: Materialization) => {
+      const runs = new Map([["r1", recorded]]);
+      const reclaimer = reclaimerOver(runs);
+      await reclaimer.reclaimVersionTables("e1", "pkg", "1.0.0");
+      return { runs, reclaimer };
+   };
+
+   for (const [which, recorded] of [
+      ["a committed run built", run(NAMED)],
+      ["a failed run recorded", failedRun(NAMED)],
+   ] as const) {
+      it(`drops one ${which}, marked as the package's there`, async () => {
+         await duckdb.runSQL(`CREATE TABLE ${NAMED} AS SELECT 1 AS x`);
+         await mark();
+         const { runs } = await reclaim(recorded);
+         expect(await tables()).toEqual([]);
+         expect(runs.has("r1")).toBe(false);
+      });
+
+      it(`keeps one ${which} with no mark, and does not owe it`, async () => {
+         await duckdb.runSQL(`CREATE TABLE ${NAMED} AS SELECT 1 AS x`);
+         const { runs } = await reclaim(recorded);
+         expect(await tables()).toEqual([NAMED]);
+         expect(runs.has("r1")).toBe(false);
+      });
+
+      it(`keeps one ${which} whose mark names another place`, async () => {
+         await duckdb.runSQL(`CREATE TABLE elsewhere AS SELECT 1 AS x`);
+         await mark("elsewhere");
+         await duckdb.runSQL(`ALTER TABLE elsewhere RENAME TO ${NAMED}`);
+         const { runs } = await reclaim(recorded);
+         expect(await tables()).toEqual([NAMED]);
+         expect(runs.has("r1")).toBe(false);
+      });
+
+      it(`owes one ${which} while its mark cannot be read, then keeps it unmarked`, async () => {
+         await duckdb.runSQL(`CREATE TABLE ${NAMED} AS SELECT 1 AS x`);
+         refuseProbe = true;
+         const { runs, reclaimer } = await reclaim(recorded);
+         expect(await tables()).toEqual([NAMED]);
+         expect(runs.has("r1")).toBe(true);
+         refuseProbe = false;
+         await reclaimer.retryVetoedReclaims("e1", "pkg");
+         expect(await tables()).toEqual([NAMED]);
+         expect(runs.has("r1")).toBe(false);
+      });
+   }
+
+   /** The staging and backup copies a crash of `run(NAMED)`'s build can leave. */
+   const BACKUP = backupNameOf(NAMED, "orders");
+   const COPIES = [...stagingNamesOf(NAMED, "orders"), BACKUP].sort();
+   /** Leave the copies, the backup marked as `owner`'s at the name it had. */
+   const crashed = async (owner: string | undefined = OWNER) => {
+      for (const name of COPIES) {
+         await duckdb.runSQL(`CREATE TABLE ${name} AS SELECT 1 AS x`);
+      }
+      if (owner === undefined) return;
+      const mark = ownedTableComment(owner, `db.main.${NAMED}`);
+      await duckdb.runSQL(`COMMENT ON TABLE ${BACKUP} IS '${mark}'`);
+   };
+   const warned = async (fn: () => Promise<unknown>) => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         await fn();
+         return (warn.mock.calls as unknown as [string, unknown][]).filter(
+            ([message]) => String(message).startsWith("Keeping the table"),
+         );
+      } finally {
+         warn.mockRestore();
+      }
+   };
+
+   for (const [which, recorded] of [
+      ["a committed run built", run(NAMED)],
+      ["a failed run recorded", failedRun(NAMED)],
+   ] as const) {
+      it(`drops the copies beside one ${which} that is gone, and says nothing is kept`, async () => {
+         await crashed();
+         await duckdb.runSQL("CREATE TABLE orders_report_2 AS SELECT 1 AS x");
+         expect(await warned(() => reclaim(recorded))).toEqual([]);
+         expect(await tables()).toEqual(["orders_report_2"]);
+      });
+
+      it(`leaves the copies beside one ${which} that it keeps, and names them`, async () => {
+         await crashed();
+         await duckdb.runSQL(`CREATE TABLE ${NAMED} AS SELECT 1 AS x`);
+         const lines = await warned(() => reclaim(recorded));
+         expect(await tables()).toEqual([NAMED, ...COPIES].sort());
+         expect(lines).toHaveLength(1);
+         expect(lines[0][1]).toMatchObject({
+            physicalTableName: NAMED,
+            guard: "not_marked",
+         });
+         expect(
+            (
+               lines[0][1] as { copiesNotChecked: string[] }
+            ).copiesNotChecked.sort(),
+         ).toEqual([...COPIES, runBackupNameOf(NAMED, "r1")].sort());
+      });
+   }
+
+   it("keeps the backup beside a name that is gone unless it carries the package's mark", async () => {
+      await crashed();
+      await duckdb.runSQL(`COMMENT ON TABLE ${BACKUP} IS NULL`);
+      const { runs } = await reclaim(run(NAMED));
+      expect(await tables()).toEqual([BACKUP]);
+      expect(runs.has("r1")).toBe(false);
+
+      await duckdb.runSQL(`DROP TABLE ${BACKUP}`);
+      await crashed("elsewhere/pkg");
+      await reclaim(run(NAMED));
+      expect(await tables()).toEqual([BACKUP]);
+   });
+
+   it("owes a name that is gone while its backup's mark cannot be read", async () => {
+      await crashed();
+      afterProbe = async () => {
+         refuseProbe = true;
+      };
+      const { runs, reclaimer } = await reclaim(run(NAMED));
+      expect(await tables()).toEqual(COPIES);
+      expect(runs.has("r1")).toBe(true);
+      refuseProbe = false;
+      await reclaimer.retryVetoedReclaims("e1", "pkg");
+      expect(await tables()).toEqual([]);
+      expect(runs.has("r1")).toBe(false);
+   });
+
+   it("keeps the table and the backup when only an error's text says the dataset is gone, and is not held by it", async () => {
+      await duckdb.runSQL(`CREATE TABLE ${NAMED} AS SELECT 1 AS x`);
+      await crashed();
+      datasetGone = true;
+      const { runs } = await reclaim(run(NAMED));
+      expect(await tables()).toEqual([BACKUP, NAMED].sort());
+      expect(runs.has("r1")).toBe(false);
+   });
+
+   it("names the backup it leaves when an error's text says the dataset is gone", async () => {
+      await crashed();
+      datasetGone = true;
+      const info = spyOn(logger, "info").mockImplementation(() => logger);
+      try {
+         await reclaim(run(NAMED));
+         const line = (info.mock.calls as unknown as [string, unknown][]).find(
+            ([message]) => String(message).startsWith("No table found at"),
+         );
+         expect(line?.[1]).toMatchObject({
+            copiesNotChecked: [BACKUP, runBackupNameOf(NAMED, "r1")],
+         });
+      } finally {
+         info.mockRestore();
+      }
+      expect(await tables()).toEqual([BACKUP]);
+   });
+
+   it("names the run's own backup beside a name that is gone, and leaves it", async () => {
+      const own = runBackupNameOf(NAMED, "r1");
+      await duckdb.runSQL(`CREATE TABLE ${own} AS SELECT 1 AS x`);
+      const info = spyOn(logger, "info").mockImplementation(() => logger);
+      try {
+         await reclaim(run(NAMED));
+         const line = (info.mock.calls as unknown as [string, unknown][]).find(
+            ([message]) => String(message).startsWith("No table found at"),
+         );
+         expect(line?.[1]).toMatchObject({ copiesNotChecked: [own] });
+      } finally {
+         info.mockRestore();
+      }
+      expect(await tables()).toEqual([own]);
+   });
+
+   for (const [which, recordedAs] of [
+      ["a committed run built", run],
+      ["a failed run recorded", failedRun],
+   ] as const) {
+      it(`keeps one ${which} on a connection with no mark, whatever its name ends with`, async () => {
+         const name = "orders__x0123456789abcdef__g1";
+         await duckdb.runSQL(`CREATE TABLE ${name} AS SELECT 1 AS x`);
+         const { runs } = await reclaim(recordedAs(name));
+         expect(await tables()).toEqual([name]);
+         expect(runs.has("r1")).toBe(false);
+      });
+   }
+
+   it("drops only the copies when another table takes the name after it was found gone", async () => {
+      await crashed();
+      afterProbe = async () => {
+         await duckdb.runSQL(`CREATE TABLE ${NAMED} AS SELECT 1 AS x`);
+      };
+      await reclaim(run(NAMED));
+      expect(await tables()).toEqual([NAMED]);
    });
 });

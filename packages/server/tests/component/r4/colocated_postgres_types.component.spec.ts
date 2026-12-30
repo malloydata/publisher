@@ -38,10 +38,9 @@
  *   every other query is served.
  *
  * - The database `#(materialize)` answered `select: *` (whose arrays the served
- *   copy leaves out) live with no reason in its path report, where the
- *   `#(materialize)` one reported `NOT_SERVED`: the served copy's decline
- *   named no table. It now names the table `NOT_SERVED`, with the columns
- *   the result would lack.
+ *   copy leaves out) live with no reason in its path report: the served
+ *   copy's decline named no table. It now names the table `SERVED_COPY`, with
+ *   the columns the result would lack.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create and
  * drop databases on, e.g. `postgresql://postgres:pw@127.0.0.1:5432/postgres`.
@@ -529,7 +528,7 @@ describe.skipIf(!POSTGRES_URL)(
          expect(rest.filter((r) => !r.endsWith(": materialized"))).toEqual([]);
       });
 
-      it("answers select: * on each #(materialize) live, naming its table NOT_SERVED and the columns its result would lack", () => {
+      it("answers select: * on each #(materialize) live, naming its table SERVED_COPY and the columns its result would lack", () => {
          for (const name of ["per", "per_jb"]) {
             const s = SOURCES.find((x) => x.source === name)!;
             const star = answers(
@@ -537,7 +536,7 @@ describe.skipIf(!POSTGRES_URL)(
                QUERIES.find((q) => q.name === "select: *")!,
             );
             expect(star.v.servedBy).toBe("live");
-            expect(star.v.declined).toEqual(["materialized:NOT_SERVED"]);
+            expect(star.v.declined).toEqual(["materialized:SERVED_COPY"]);
             expect(star.v.details.join(" ")).toContain("column `ia`");
             expect(star.v.details.join(" ")).toContain("column `ta`");
          }

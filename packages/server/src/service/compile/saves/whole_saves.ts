@@ -30,6 +30,7 @@ import { makeSaves, type MadeSave, type SavesJob } from "./make_saves";
 import type { MissingInput, ParsedTexts } from "./model_keys";
 import type { BoundExtracts } from "./package_files";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
+import type { BuildModels } from "../../materialization/plan/build_models";
 import type { AskedTable } from "../../materialization/plan/stored_tables";
 import {
    hashedOf,
@@ -77,6 +78,8 @@ export type WholeSaves = {
    diagnostics: PlanDiagnostic[];
    /** How long that plan took. Absent: none was made. */
    planMs?: number;
+   /** Of a job that asked for them. */
+   buildModels?: BuildModels;
 } & ReadInputs;
 
 /**
@@ -103,6 +106,7 @@ export async function makeWholeSaves(
             askedTables,
             diagnostics,
             planMs,
+            buildModels,
          } = answer;
          return {
             made,
@@ -117,6 +121,7 @@ export async function makeWholeSaves(
             askedTables,
             diagnostics,
             ...(planMs !== undefined && { planMs }),
+            ...(buildModels && { buildModels }),
             inputs,
             connections,
          };
@@ -180,6 +185,10 @@ export async function runSavesJob(
       ...(each(job.trial ?? [], ["path", "text"]) ? [] : ["trial"]),
       ...(typeof job.queriesLimited === "boolean" ? [] : ["queriesLimited"]),
       ...(holdsStoredTables(job.storedTables) ? [] : ["storedTables"]),
+      ...(job.buildModels === undefined ||
+      (job.buildModels === true && job.storedTables)
+         ? []
+         : ["buildModels"]),
    ];
    if (wrong.length > 0) {
       throw new Error(
@@ -213,7 +222,8 @@ export function savesAnswerOf(message: unknown): WholeSaves {
          "code",
          "message",
       ]) ||
-      !holdsPlanned((message as Partial<WholeSaves>).storedTables?.facts)
+      !holdsPlanned((message as Partial<WholeSaves>).storedTables?.facts) ||
+      !holdsBuilds((message as Partial<WholeSaves>).buildModels)
    ) {
       throw new Error("The job that makes saves gave no valid answer.");
    }
@@ -252,6 +262,17 @@ export async function* savedFiles(
 function holdsPlanned(facts: PlannedTables | undefined): boolean {
    if (facts === undefined || "failed" in facts) return true;
    return each(facts.strings, ["sourceID", "connection", "dialect"]);
+}
+
+function holdsBuilds(builds: BuildModels | undefined): boolean {
+   return (
+      builds === undefined ||
+      (Array.isArray(builds.models) &&
+         each(
+            Object.values(builds.tables ?? {}).map(({ source }) => source),
+            ["sourceID"],
+         ))
+   );
 }
 
 function holdsInputs(message: unknown): message is ReadInputs {
@@ -331,7 +352,7 @@ export async function writeVersionFile(
       dialects,
       storedTables,
       listing,
-   }: Omit<WholeSaves, "askedTables" | "diagnostics"> &
+   }: Omit<WholeSaves, "askedTables" | "diagnostics" | "buildModels"> &
       Pick<VersionFile, "contentHash" | "listing">,
 ): Promise<{ key: string; inputsHash: string } | undefined> {
    if (made.some(({ save }) => save)) {

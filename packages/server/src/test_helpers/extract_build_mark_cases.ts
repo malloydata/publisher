@@ -24,7 +24,7 @@ import { snapshotsChangingTables } from "../service/materialization/run/extract_
 import { buildExtracts } from "./extract_builds";
 import { FIRST_CATALOG, type MovableLake } from "./extract_lake";
 
-const ADDRESS = "orders__x0123456789abcdef";
+export const ADDRESS = "orders__x0123456789abcdef";
 
 const planned: PlannedExtract = {
    sourceEntityId: ADDRESS,
@@ -51,7 +51,7 @@ const planned: PlannedExtract = {
 };
 
 /** Build generation `generation`, one row of `id`; onto `base` when given. */
-async function buildIn(
+export async function buildIn(
    lake: MovableLake,
    generation: number,
    id: number,

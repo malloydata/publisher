@@ -151,7 +151,7 @@ the run may have been killed before its ownership check, so the name may hold a 
 Two more keeps apply to every interrupted run. An orchestrated run's tables are its host's, and are
 never dropped. A table whose name any loaded copy of any package in the environment is bound to is
 kept, whatever connection that copy's table is on: a name does not say where its table is, so the
-reclaim keeps by name alone. Such a table stays recorded on the run, and the reclaim of swept runs does not try it again. A `scope: version` version's archive or delete drops it once nothing binds the name. A table at an author's exact `name=` belongs to a `scope: package` version, and only the delete of the package, or of its last version, drops it. Until then it stays, unless a later build writes that name again or an operator drops it.
+reclaim keeps by name alone. Such a table stays recorded on the run, and the reclaim of swept runs does not try it again. A `scope: version` version's archive or delete drops it once nothing binds the name. A table at an author's exact `name=` belongs to a `scope: package` version, and only the delete of the package, or of its last version, can drop it: while the table carries this package's mark for the place it is in ([Whose table it is](materialization.md#whose-table-it-is)). Until that delete the package's table stays, unless a later build writes that name again or an operator drops it. A table there without that mark is kept and logged, whatever the run recorded.
 
 ### What a name serves after an interrupted run
 
@@ -192,7 +192,7 @@ step it guards, so a row never says less than the warehouse may hold:
 | `built`    | the swap                                                                             | A complete staging table whose contract was read                                                                      |
 | `swapping` | the swap's first statement                                                           | Either table under the served name; off Postgres and DuckDB, possibly none, with the previous one at `<name>_o`       |
 | `swapped`  | nothing more (written once the table is in place, with its manifest entry)           | This run's table under the served name                                                                                |
-| `failed`   | nothing (written once the build stopped)                                             | The previous table under the served name                                                                              |
+| `failed`   | nothing (written once the build stopped)                                             | The previous table under the served name; this run's, if the build failed after its swap                              |
 
 A phase that cannot be written stops the build before its step: the build fails, its staging table is
 dropped and the previous table keeps serving. A delta also records the range it applies
@@ -283,9 +283,9 @@ the run's id>`) while the backup is put back, then dropped.
 the same table as a build that already happened builds nothing: the entry a run on this server
 recorded for it (`swapped`) is committed again, while the table's stamp still names that build, or,
 on a server with no such record, the entry is read back from the table its stamp proves. Either
-carries `reused: "already_built"`. A table rebuilt or dropped since builds again, and an
-incremental table only its stamp proves is rebuilt in full, since its boundary cannot be proven
-from the table, with the time its stamp was written as its `builtAt`. Only a host-instructed
+carries `reused: "already_built"`. A table dropped since builds again, one a newer generation
+rebuilt is refused (`fence_stale`), and an incremental table only its stamp proves is rebuilt in
+full, since its boundary cannot be proven from the table, with the time its stamp was written as its `builtAt`. Only a host-instructed
 build proves a re-send: a standalone run mints generations from its own run store, which can meet a
 host's numbers, so neither its record nor a stamp without `:h` is ever taken for one; nor is a
 standalone run taken for a re-send. A source over a stored table this run built (rather than one it
@@ -626,26 +626,38 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
 
 ## Secrets at rest
 
-Encrypting the secrets the store holds (passwords, tokens, keys, service-account JSON, every value
-of a connection, storage destination or sync under a secret's name) ships in two steps, so that
-each release's store opens on the release before it:
-
-- **This release reads encrypted secrets, and writes none.** With `store.secretsKey` set (and, while
-  a key rotates, `store.secretsKeyPrevious`), a value a later release encrypted is decrypted when it
-  is read, and stays encrypted in the store. Every write stores plaintext: a new entry, and an entry
-  that is changed, all of its secrets included.
-- **0.32.0 encrypts** what it writes under `store.secretsKey`. Since the releases before it, from
-  this one on, read what it writes, rolling back from it needs only the key, still set.
+With `store.secretsKey` set, the store holds every secret encrypted: the passwords, tokens, keys,
+service-account JSON and every other value of a connection, storage destination or sync under a secret's
+name. A write encrypts what it stores, and each start encrypts what the store still holds as plaintext.
+Without a key secrets are stored as plaintext, and each start warns `store_secrets_plaintext`.
 
 `store.secretsKey` (`PUBLISHER_STORE_SECRETS_KEY`, or a whole `${VAR}` reference in
 `publisher.config.json`) is 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32`).
 It is a key, not a passphrase: nothing slows down a guess, and the key's id, which is in every
 encrypted value, lets one be checked. Startup refuses a key that is a repeated byte or short pattern,
 but it cannot recognize a passphrase, so generate the key.
-Setting it now, before upgrading to the release that encrypts, changes nothing this release stores.
-Keep the key outside the server root and its backups. If you may roll back past this release, set it
-as the environment variable rather than in `publisher.config.json`: a release before this one does not
-know the key and refuses to start on a config file that names it.
+Keep the key outside the server root and its backups.
+
+**If a secret cannot be encrypted**, the start fails: the server prints `PUBLISHER_INIT_FAILED` with
+`PUBLISHER_STORE_SECRETS_NOT_SEALED` and the code of the cause, and is not ready. The store is sound, so
+`store.onUnusable: recreate` does not set it aside. What was encrypted stays encrypted, and nothing is lost.
+Find the cause by its code, mend it, and start again: that start encrypts the rest. From Postgres the code is a
+SQLSTATE, such as `53100` for a full disk. From `publisher.db` it can be only `Error`: look first at the free
+space and the permissions of the server root. A Postgres store that cannot be reached is no such failure: the
+start waits for it.
+
+**Encrypting does not reach old copies.** The live store itself, `publisher.db` or the Postgres database, can
+still hold the old plaintext in space it has freed and not yet reused. So can backups, stores under
+`.unusable/`, and a Postgres store's write-ahead log, its archives and its replicas. After the first start
+with a key, make new credentials, send them, and revoke
+the old ones. Then delete those backups and `.unusable/`.
+
+**Rolling back** goes to 0.31.3 or later, with the same key set: that release reads what this one
+encrypted, and stores as plaintext what is written while it runs. The next start of this release encrypts
+it. An older release refuses the store ([migrations.md](migrations.md#rolling-back-a-release)) and leaves it
+unchanged: start 0.31.3 or this release on it. Do not use `--initialize-storage`, although the older release's
+message offers it: it discards what was created through the API. Only with the store in `publisher.db` and
+`store.onUnusable: recreate` do 0.30.x and 0.29.x set the store aside instead, and start with an empty one.
 
 Each encrypted value is a versioned envelope that names its key by an id derived from the key
 (`$pubsec$v1$<key id>$…`), so the key id appears in the store and in errors and the key never does.
@@ -656,22 +668,20 @@ own entry fails, until its secret is sent again. A rename keeps a row's id, so i
 
 - **Turning encryption off.** Set the key as `store.secretsKeyPrevious` and unset `store.secretsKey`.
   The next start writes every value that key opens back as plaintext, and logs how many; after it, no
-  key is needed. 0.30.0 to 0.31.2 write encrypted values back as plaintext at any start with a key set.
+  key is needed.
 - **Rotating the key.** Set the new key as `store.secretsKey` and the old one as
-  `store.secretsKeyPrevious`. This release reads with both and does not encrypt a value again, so what
-  the old key encrypted still needs it: each start warns how many entries do. Keep the old key set
-  until a release that encrypts has started once: it writes them again under the new key. A start with no
-  warning is not proof by itself: the check may have failed, which is logged as "Could not check the store's
-  secrets at rest". Keep a copy of the old key for as long as you keep a backup, or a store set aside under
-  `.unusable/`, from before that start.
+  `store.secretsKeyPrevious`. The next start encrypts every value again under the new key, and logs how
+  many. Once a start has logged no entry it could not decrypt, unset `store.secretsKeyPrevious`. Keep a copy
+  of the old key for as long as you keep a backup, or a store set aside under `.unusable/`, from before
+  that start.
 - **A wrong or missing key.** A value no configured key opens is never read as text. Only its
   connection or storage destination fails: each package that uses the connection reports a
   `loadErrors` entry naming the connection, the field and `store.secretsKey`, never the value, and
   the rest of its environment serves. A build, drop, listing or load on such a destination is refused
   the same way, before anything is sent to its catalog. A sync whose secret no key opens reads as
   having none; a write that sends it no new secret, for the same source, keeps the stored one. The
-  boot logs one error naming every entry it could not open, and leaves that entry encrypted, every
-  value in it, until its key is set. Set the key it was encrypted with, or write the secret again.
+  start warns `store_entry_not_settled` for each such connection and destination, logs one error naming
+  every secret it could not open, and leaves them encrypted until their key is set. Set the key it was encrypted with, or write the secret again.
   An update to an entry with secrets that cannot be read must send a new value for each of them, or
   `null` for one it no longer needs, such as the password when it changes to a connection string.
   One that leaves any out answers 400 naming the fields it must send, and changes nothing, so the
@@ -685,7 +695,40 @@ own entry fails, until its secret is sent again. A rename keeps a row's id, so i
   as this release treats it: if it is not a secret field here, it appears in plaintext where this
   release shows that field.
 
-**What is not a secret field.** Encryption covers the values the store keeps under a secret's name
+### One copy of each entry
+
+A connection's or storage destination's row has a `settings` column, which holds the entry without its
+secrets, and names its secret in the `secrets` table. It also has a `config` column, where releases before
+0.32.0 wrote the whole entry a second time. The two copies differ if 0.26.1 or earlier, which knows only
+`config`, changed the entry after a rollback. At each start, after the migrations, the server keeps one
+copy of each entry, whole, and sets `config` to `{}`. It never joins a setting of one copy with a secret of
+the other. The first row that fits applies:
+
+| What the row holds                                                                                 | Used                                                                       | Start warning                 |
+| -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ----------------------------- |
+| `settings` opens, and `config` is `{}` or the same entry                                           | `settings`                                                                 | none                          |
+| `settings` opens, and `config` differs and has every secret field that the entry in `settings` has | `config`                                                                   | `store_entry_copies_differed` |
+| `settings` opens, and `config` differs and lacks one of those fields, or does not open             | `settings`                                                                 | `store_entry_copies_differed` |
+| no entry in `settings`; `config` opens and is not `{}`                                             | `config`                                                                   | none                          |
+| the secret of `settings` is gone; `config` opens and has every secret field that `settings` names  | `config`                                                                   | `store_entry_copies_differed` |
+| the secret of `settings` is there, and no configured key opens it                                  | neither: the row stays as it is, and a start with the right key settles it | `store_entry_not_settled`     |
+| anything else, such as no entry in `settings` and a `config` of `{}`                               | neither: the row stays as it is, and no key mends it                       | `store_entry_not_settled`     |
+
+A field that is `null` or empty holds no secret. Both warnings name the environment and the entry, and never
+a value.
+
+- **`store_entry_copies_differed`** says which copy is used. Compare what the API answers with what you
+  expect. If it is wrong, send the entry again with its secrets. A password that 0.26.1 or earlier cleared is
+  still in `settings`, so it is kept: send the entry again to clear it.
+- **`store_entry_not_settled`** names an entry that fails alone: what uses it is refused with
+  `CONNECTION_SECRET_UNREADABLE`, and the rest of its environment serves. Its `config` can still hold a secret
+  as plaintext although a key is set, and the warning then says so. Set the key the entry was encrypted with
+  and start again, or send the entry again with every secret, which sets its `config` to `{}`. That removes
+  what the row still held, and the server logs a warning that names the entry.
+
+### What is not a secret field
+
+Encryption covers the values the store keeps under a secret's name
 (`password`, `token`, `privateKey`, `serviceAccountKeyJson`, `secretAccessKey`, `sasUrl`,
 `connectionString`, and the rest). A credential written into another field is stored as written: a
 `setupSQL` statement that carries one inline, or a URL with a user and password or a signed query

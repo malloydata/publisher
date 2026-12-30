@@ -12,9 +12,8 @@
  *
  * Each admission decline has its own code on each leg, before the gate and
  * past it alike: an access or row-scope decline reads `ROW_LEVEL_GATE`, a
- * filter or result-order decline `COMPARISON_SEMANTICS`, and every one on
- * the served copy `NOT_SERVED` with candidate code `served_copy`. Past an
- * entry-point gate, only a gate the answer does not keep is the router's
+ * filter or result-order decline `COMPARISON_SEMANTICS`. Past an entry-point
+ * gate, only a gate the answer does not keep is the router's
  * `row_level_gate`.
  */
 
@@ -221,12 +220,10 @@ const GATE_CODE: Record<LegKind, string> = {
    query: "query_row_level_gate",
 };
 /**
- * The public reason: the served copy's documented `NOT_SERVED`; elsewhere
- * `ROW_LEVEL_GATE` for an access or row-scope decline, and
+ * The public reason, the same on every leg: `ROW_LEVEL_GATE` for an access or row-scope decline, and
  * `COMPARISON_SEMANTICS` for a filter or result-order decline.
  */
-function reasonOf(leg: LegKind, decline: Decline): string {
-   if (leg === "served") return "NOT_SERVED";
+function reasonOf(decline: Decline): string {
    return decline === "query_filter_comparison" ||
       decline === "result_order_comparison"
       ? "COMPARISON_SEMANTICS"
@@ -257,20 +254,10 @@ describe("an admission decline before the gate", () => {
          callerDetail: CALLER_DETAIL[reason],
          detail: `detail: ${reason}`,
          tableIds: declinedTables(leg, reason),
-         public: reasonOf(leg, reason),
+         public: reasonOf(reason),
       });
-      expect(await metricReason(leg)).toBe(reasonOf(leg, reason));
+      expect(await metricReason(leg)).toBe(reasonOf(reason));
    });
-
-   it.each(DECLINES)(
-      "names the served leg's %s decline by the serve verdict's candidate code",
-      (reason) => {
-         expect(declineOfCode(CODE.served[reason])).toEqual({
-            reason: "NOT_SERVED",
-            code: "served_copy",
-         });
-      },
-   );
 
    // Fail closed: `admitRead` returns no gate verdict before the gate today,
    // but if it did, the answer is declined as the leg's gate, not used.
@@ -369,9 +356,9 @@ describe("an admission decline past an entry-point gate", () => {
             callerDetail: CALLER_DETAIL[reason],
             detail: `detail: ${reason}`,
             tableIds: declinedTables(leg, reason),
-            public: reasonOf(leg, reason),
+            public: reasonOf(reason),
          });
-         expect(await metricReason(leg)).toBe(reasonOf(leg, reason));
+         expect(await metricReason(leg)).toBe(reasonOf(reason));
       },
    );
 
@@ -437,9 +424,7 @@ describe("an admission decline past an entry-point gate", () => {
          stubDecision("row_scope_comparison", "admit");
          const { considered } = await route(leg, "entry_point");
          expect(considered.code).toBe(CODE[leg].row_scope_comparison);
-         expect(pathReason(considered)).toBe(
-            reasonOf(leg, "row_scope_comparison"),
-         );
+         expect(pathReason(considered)).toBe(reasonOf("row_scope_comparison"));
       },
    );
 });

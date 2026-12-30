@@ -64,6 +64,9 @@ export type { CopyReport } from "./serve/copy_report";
 export { unknownUpstreams } from "./plan/index_upstreams";
 export { reportAdoptedPlan, reportPlanMade } from "./run/run_telemetry";
 export type { StoredTables } from "./plan/stored_tables";
+export type { BuildModels } from "./plan/build_models";
+export type { BuildPlanInputs } from "./plan/build_plan_compile";
+export type { PackageToRun } from "./run/run_plan";
 export { loadVerdictOfPlan } from "./package_warnings";
 export {
    materializationSummary,

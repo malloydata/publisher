@@ -8,9 +8,9 @@
  * the spec controls.
  */
 
+import { Malloy } from "@malloydata/malloy";
 import { describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../../logger";
-import * as compile from "./plan/build_plan_compile";
 import { BuildPlanRefreshingError } from "../../errors";
 import type { LoadPackageOutcome } from "../package/load/package_load_pool";
 import {
@@ -496,24 +496,33 @@ describe("PlanLifecycle after a failed refresh", () => {
    });
 });
 
-describe("a plan derived on this thread that throws", () => {
-   it("still logs what it found before it threw, with the package's name", async () => {
-      const derive = spyOn(compile, "computeLoadPlan").mockImplementation(
-         async (_pkg, _signal, into = []) => {
-            into.push({
+describe("a plan that the load worker could not make", () => {
+   it("fails where the worker made none, and compiles nothing itself", async () => {
+      const compiles = spyOn(Malloy, "compile");
+      try {
+         const { plan } = lifecycle();
+         expect(await plan.load(undefined)).toBeUndefined();
+         expect(plan.failed).toBe(true);
+         expect(compiles).not.toHaveBeenCalled();
+      } finally {
+         compiles.mockRestore();
+      }
+   });
+
+   it("logs what the worker found before it threw, with the package's name", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const { plan } = lifecycle();
+         const failed = failedWorkerPlan("the derivation failed")!;
+         failed.diagnostics = [
+            {
                code: "connection_unresolved",
                level: "warn",
                message: "Failed to resolve connection gone",
                fields: { connectionName: "gone" },
-            });
-            throw new Error("the derivation failed");
-         },
-      );
-      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
-      try {
-         const { plan } = lifecycle();
-         // No worker plan: the load derives it on this thread.
-         expect(await plan.load(undefined)).toBeUndefined();
+            },
+         ];
+         expect(await plan.load(failed)).toBeUndefined();
          expect(warn.mock.calls as unknown[][]).toContainEqual([
             "Failed to resolve connection gone",
             { packageName: "pkg", connectionName: "gone" },
@@ -523,7 +532,6 @@ describe("a plan derived on this thread that throws", () => {
             expect.objectContaining({ packageName: "pkg" }),
          ]);
       } finally {
-         derive.mockRestore();
          warn.mockRestore();
       }
    });
@@ -535,7 +543,7 @@ describe("why a derivation failed", () => {
    const RAW =
       "FATAL Error: failed to read '/srv/private/orders.parquet' at value 'hunter2'";
 
-   it("is fixed words, not DuckDB's text, for a DuckDB INTERNAL or FATAL error, whichever thread derived it (#2379)", async () => {
+   it("is fixed words, not DuckDB's text, for a DuckDB INTERNAL or FATAL error (#2379)", async () => {
       const { plan } = lifecycle();
       await plan.load(okWorkerPlan());
       plan.markStale();
@@ -552,21 +560,6 @@ describe("why a derivation failed", () => {
       expect(plan.lastDerivationError()).toBe(
          FIXED.replace("FATAL", "INTERNAL"),
       );
-      // This thread's derivation threw it, wrapped.
-      const derive = spyOn(compile, "computeLoadPlan").mockImplementation(
-         async () => {
-            throw new Error("the derivation failed", {
-               cause: new Error(RAW),
-            });
-         },
-      );
-      try {
-         const { plan: fresh } = lifecycle();
-         expect(await fresh.load(undefined)).toBeUndefined();
-         expect(fresh.lastDerivationError()).toBe(FIXED);
-      } finally {
-         derive.mockRestore();
-      }
    });
 
    it("is fixed words when the worker's plan error wraps DuckDB's text after a model path", async () => {

@@ -9,11 +9,11 @@ import type { CatalogDriver } from "../catalog_driver";
 import type { ResourceRepository } from "../DatabaseInterface";
 import {
    joinSettings,
-   rebuildMissingSettings,
    splitSettings,
    sweepOrphanSecrets,
    writeSettings,
 } from "../secrets";
+import { unreadableSecretField } from "../sealed_values";
 import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import { createDuckDBRepository } from "./DuckDBRepository";
 import { initializeSchema } from "./schema";
@@ -355,23 +355,20 @@ describe("settings and secrets beside config", () => {
       expect((await repo.listStorageDestinations(envId))[0].id).toBe(dest.id);
    });
 
-   it("keeps writing config whole, so the release before reads every write after a rollback", async () => {
+   it("writes the entry once: config is {} whoever writes the row", async () => {
       const created = await repo.createConnection({
          environmentId: envId,
          name: "w",
          type: "postgres",
          config: warehouse("hunter2"),
       });
-      expect(await configOf("connections", created.id)).toEqual(
-         warehouse("hunter2"),
-      );
+      expect(await configOf("connections", created.id)).toEqual({});
       await repo.updateConnection(created.id, { config: warehouse("s3cret") });
-      expect(await configOf("connections", created.id)).toEqual(
-         warehouse("s3cret"),
-      );
+      expect(await configOf("connections", created.id)).toEqual({});
       await repo.applyEnvironmentChange(envId, {
          connections: [
             { name: "w", type: "postgres", config: warehouse("rotated") },
+            { name: "v", type: "postgres", config: warehouse("new") },
          ],
          storageDestinations: [
             {
@@ -381,13 +378,11 @@ describe("settings and secrets beside config", () => {
             },
          ],
       });
-      expect(await configOf("connections", created.id)).toEqual(
-         warehouse("rotated"),
-      );
+      for (const { id } of await repo.listConnections(envId)) {
+         expect(await configOf("connections", id)).toEqual({});
+      }
       const [dest] = await repo.listStorageDestinations(envId);
-      expect(await configOf("storage_destinations", dest.id)).toEqual({
-         ducklakeConnection: { catalog: { password: "p" } },
-      });
+      expect(await configOf("storage_destinations", dest.id)).toEqual({});
    });
 
    it("rebuilds, at open, the settings and secret of a row stored before the split", async () => {
@@ -419,12 +414,8 @@ describe("settings and secrets beside config", () => {
             now,
          ],
       );
-      await expect(repo.getConnectionById("c1")).rejects.toThrow(
-         "connections row c1 has no settings",
-      );
-      // The open's schema step runs the rebuild, after the migrations.
+      // The open's schema step settles the rows, after the migrations.
       await initializeSchema(db);
-      expect(await rebuildMissingSettings(db)).toBe(0);
       expect(
          (await repo.getConnectionById("c1"))!.config.postgresConnection,
       ).toMatchObject({ password: "hunter2" });
@@ -436,7 +427,7 @@ describe("settings and secrets beside config", () => {
       );
    });
 
-   it("refuses a row whose secret is gone, naming the row and no value, and a resend repairs it", async () => {
+   it("answers a row whose secret is gone with a mark at its field, and a resend repairs it", async () => {
       const created = await repo.createConnection({
          environmentId: envId,
          name: "w",
@@ -444,11 +435,11 @@ describe("settings and secrets beside config", () => {
          config: warehouse("hunter2"),
       });
       await db.run("DELETE FROM secrets");
-      const err = (await repo
-         .getConnectionById(created.id)
-         .catch((e: unknown) => e)) as Error;
-      expect(err.message).toContain(`connections row ${created.id}`);
-      expect(err.message).not.toContain("hunter2");
+      expect(
+         unreadableSecretField(
+            (await repo.getConnectionById(created.id))!.config,
+         ),
+      ).toBe("postgresConnection.password");
       await repo.applyEnvironmentChange(envId, {
          connections: [
             { name: "w", type: "postgres", config: warehouse("hunter2") },
@@ -553,9 +544,9 @@ describe("settings and secrets beside config", () => {
          (await repo.getConnectionById("good"))!.config.postgresConnection,
       ).toMatchObject({ password: "hunter2" });
       for (const id of ["bad-null", "bad-array"]) {
-         await expect(repo.getConnectionById(id)).rejects.toThrow(
-            `connections row ${id} has no settings`,
-         );
+         expect(
+            unreadableSecretField((await repo.getConnectionById(id))!.config),
+         ).toBe("postgresConnection.secrets");
       }
    });
 });
