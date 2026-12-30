@@ -112,19 +112,25 @@ describe("`syncs` is refused", () => {
       ...extra,
    });
 
-   const bodies: [string, Entry][] = [
-      ["at the environment", { syncs: [sync] }],
-      ["as an empty list", { syncs: [] }],
-      ["inside a connection", { connections: [{ ...lake(), syncs: [sync] }] }],
+   const bodies: [string, Entry, string][] = [
+      ["at the environment", { syncs: [sync] }, `environment "${ENV}"`],
+      ["as an empty list", { syncs: [] }, `environment "${ENV}"`],
+      ["as null", { syncs: null }, `environment "${ENV}"`],
+      [
+         "inside a connection",
+         { connections: [{ ...lake(), syncs: [sync] }] },
+         'connection "lake"',
+      ],
       [
          "inside a storage destination",
          { storageDestinations: [destination({ syncs: [] })] },
+         'storage destination "dest"',
       ],
    ];
 
    it.each(bodies)(
       "on a create and a push %s, naming what to remove and never a secret",
-      async (_where, body) => {
+      async (_where, body, named) => {
          const current = await openStore();
          const app = routes(current);
          const created = await request(app)
@@ -138,7 +144,7 @@ describe("`syncs` is refused", () => {
          for (const answered of [created, patched]) {
             expect(answered.status).toBe(400);
             expect(answered.body.message).toContain(
-               "`syncs` is no longer supported: remove it",
+               `\`syncs\` is no longer supported: remove it from ${named}.`,
             );
             expect(JSON.stringify(answered.body)).not.toContain("SEKRET-OLD");
          }
@@ -169,7 +175,7 @@ describe("`syncs` is refused", () => {
 
    it.each(bodies)(
       "in publisher.config.json %s, stopping the boot before the store is touched",
-      async (_where, body) => {
+      async (_where, body, named) => {
          await add(await openStore());
          await closeStore();
          const file = path.join(root, "server", "publisher.db");
@@ -181,7 +187,7 @@ describe("`syncs` is refused", () => {
             ...body,
          });
          const current = await openStore();
-         expect(current.getInitError()).toContain("`syncs`");
+         expect(current.getInitError()).toContain(`remove it from ${named}.`);
          expect(current.getInitError()).not.toContain("SEKRET-OLD");
          await closeStore();
          expect(fs.readFileSync(file).equals(before)).toBe(true);

@@ -1955,16 +1955,22 @@ export function refuseSyncs(carrier: {
    connections?: unknown;
    storageDestinations?: unknown;
 }): void {
-   const entries = [carrier.connections, carrier.storageDestinations].flatMap(
-      (list) => (Array.isArray(list) ? list : []),
+   const entriesOf = (kind: string, list: unknown): [string, unknown][] =>
+      Array.isArray(list) ? list.map((entry) => [kind, entry]) : [];
+   const found = [
+      ...entriesOf("environment", [carrier]),
+      ...entriesOf("connection", carrier.connections),
+      ...entriesOf("storage destination", carrier.storageDestinations),
+   ].find(
+      ([, entry]) => (entry as { syncs?: unknown } | null)?.syncs !== undefined,
    );
-   if (
-      [carrier, ...entries].some(
-         (entry) => (entry as { syncs?: unknown } | null)?.syncs !== undefined,
-      )
-   ) {
+   if (found) {
+      const [kind, entry] = found;
+      const { name } = entry as { name?: unknown };
+      const where =
+         typeof name === "string" ? `${kind} "${name}"` : `the ${kind}`;
       throw new BadRequestError(
-         "`syncs` is no longer supported: remove it. A secret to pull with is now an entry of the environment's `credentials` (docs/connections.md#credentials-credentials).",
+         `\`syncs\` is no longer supported: remove it from ${where}. No sync ever pulled a row.`,
       );
    }
 }
