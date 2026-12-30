@@ -521,6 +521,37 @@ describe("keptByResume", () => {
       ).toBeUndefined();
    });
 
+   it("builds a table that a host's build, or a later one, replaced at its generation", async () => {
+      const builtAt = "2026-12-18T00:00:10.900Z";
+      const second = Date.parse("2026-12-18T00:00:10Z") / 1000;
+      const keeps = async (stamp: { at?: number; host?: true }) =>
+         (await keptByResume({
+            resumed: [
+               target("swapped", {
+                  entry: { sourceEntityId: "addr-1", generation: 3, builtAt },
+               }),
+            ],
+            instruction: { physicalTableName: "t", generation: 3 },
+            address: "addr-1",
+            connection: connection(
+               `${OWNED_TABLE_MARK} owner=e%2Fpkg ${buildStampField({
+                  address: "addr-1",
+                  generation: 3,
+                  reseed: false,
+                  ...stamp,
+               })}`,
+            ) as never,
+            upstreamBuilt: false,
+         })) !== undefined;
+      // Its own: stamped in the second it was built in, or before, or by a
+      // release that stamped no time.
+      expect(await keeps({ at: second })).toBe(true);
+      expect(await keeps({ at: second - 60 })).toBe(true);
+      expect(await keeps({})).toBe(true);
+      expect(await keeps({ at: second + 1 })).toBe(false);
+      expect(await keeps({ at: second - 60, host: true })).toBe(false);
+   });
+
    it("builds a table it does not keep one past the generation it was recorded at", () => {
       expect(
          generationPastResumed(

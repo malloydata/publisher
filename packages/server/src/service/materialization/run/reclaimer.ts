@@ -4500,30 +4500,45 @@ export class Reclaimer {
       // Forget what was decided; keep what a drop still owes, what it left
       // in place, and what a passing guard may yet let a later run drop.
       // This run lists what it keeps.
-      for (const m of new Set([...recordedOn, run])) {
-         const metadata = { ...(m.metadata ?? {}) };
-         let changed = false;
-         const tables = renamedTablesIn(m.metadata ?? null);
-         const left = tables.filter(
-            (t) =>
-               !decided.has(renamedKey(t)) ||
-               owedKeys.has(renamedKey(t)) ||
-               skippedKeys.has(renamedKey(t)) ||
-               retried.has(renamedKey(t)),
-         );
-         if (left.length !== tables.length) {
-            if (left.length > 0) metadata[RENAMED_TABLES_KEY] = left;
-            else delete metadata[RENAMED_TABLES_KEY];
-            changed = true;
+      const record = async () => {
+         const recorded = new Set([...recordedOn, run].map((m) => m.id));
+         const current =
+            (await readRunHistory(
+               this.repository,
+               environmentId,
+               packageName,
+            )) ?? [];
+         for (const m of current.filter(({ id }) => recorded.has(id))) {
+            const metadata = { ...(m.metadata ?? {}) };
+            let changed = false;
+            const tables = renamedTablesIn(m.metadata ?? null);
+            const left = tables.filter(
+               (t) =>
+                  !decided.has(renamedKey(t)) ||
+                  owedKeys.has(renamedKey(t)) ||
+                  skippedKeys.has(renamedKey(t)) ||
+                  retried.has(renamedKey(t)),
+            );
+            if (left.length !== tables.length) {
+               if (left.length > 0) metadata[RENAMED_TABLES_KEY] = left;
+               else delete metadata[RENAMED_TABLES_KEY];
+               changed = true;
+            }
+            if (m.id === runId && write) {
+               metadata[KEPT_TABLES_KEY] = present;
+               changed = true;
+            }
+            if (changed) {
+               await this.repository.updateMaterialization(m.id, { metadata });
+            }
          }
-         if (m.id === runId && write) {
-            metadata[KEPT_TABLES_KEY] = present;
-            changed = true;
-         }
-         if (changed) {
-            await this.repository.updateMaterialization(m.id, { metadata });
-         }
-      }
+      };
+      // Each run as it is now, under the table lock, as the drops took their
+      // time and a version's run may have marked it since. A version's run
+      // lock holds that lock already.
+      await (reader.versionId === undefined
+         ? this.underTableLock(environmentId, packageName, record)
+         : record());
       return present;
    }
 

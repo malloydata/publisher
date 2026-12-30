@@ -337,7 +337,12 @@ function mixedChainRefusal(
 export function storedUpstreamsOf(
    p: Pick<
       PlannedExtract,
-      "reads" | "queryExpression" | "target" | "viewReads" | "argumentReads"
+      | "reads"
+      | "queryExpression"
+      | "target"
+      | "viewReads"
+      | "argumentReads"
+      | "sourceReads"
    >,
    buildPlan: Pick<BuildPlan, "sources" | "refusedSources"> | null | undefined,
    names: PlanNames = {},
@@ -478,6 +483,9 @@ export function storedUpstreamsOf(
          unresolved.push(name);
       }
    };
+   // Each upstream's source, and those whose table holds all of its rows.
+   const sourceOf = new Map<StoredUpstreamPlan, string>();
+   const whole = new Set<string>();
    for (const [sourceID, source] of Object.entries(buildPlan?.sources ?? {})) {
       const stored = storedOfPlanned(sourceID, source, names);
       if (stored === "unresolved") {
@@ -498,12 +506,30 @@ export function storedUpstreamsOf(
             ),
          );
       }
-      upstreams.push({
+      const upstream: StoredUpstreamPlan = {
          sourceEntityId: source.sourceEntityId,
          sourceID: source.sourceID,
          label: labelOf(stored),
          origin: stored.origin,
-      });
+      };
+      upstreams.push(upstream);
+      if (stored.origin === "persist" || stored.origin === "materialize") {
+         sourceOf.set(upstream, stored.source);
+         whole.add(stored.source);
+      } else if (stored.origin === "rollup") {
+         sourceOf.set(upstream, stored.base);
+      }
+   }
+   const answeredByQuery =
+      heldByStoredQuery.size > 0 && !JOINS.test(p.queryExpression ?? "");
+   const nested = sourcesReadInside(
+      p.sourceReads ?? [],
+      (name) =>
+         // Two files may each declare a source of the name.
+         whole.has(name) && reads.filter((r) => r.name === name).length === 1,
+   );
+   for (const [upstream, source] of sourceOf) {
+      if (answeredByQuery || nested.has(source)) upstream.nested = true;
    }
    upstreams.sort((a, b) =>
       a.sourceID < b.sourceID ? -1 : a.sourceID > b.sourceID ? 1 : 0,
@@ -556,8 +582,7 @@ export function storedUpstreamsOf(
    // answered from that one's table; a join a later stage adds is not in it.
    const otherwise = p.argumentReads?.find(
       (r) =>
-         (heldByStoredQuery.size === 0 ||
-            /\bjoin_(?:one|many|cross)\b/i.test(p.queryExpression ?? "")) &&
+         !answeredByQuery &&
          answering.has(keyOf(r.modelPath, r.source)) &&
          !r.within.some((w) => answering.has(keyOf(w.modelPath, w.source))),
    );
@@ -606,6 +631,43 @@ export function storedUpstreamsOf(
            }
          : {}),
    };
+}
+
+const JOINS = /\bjoin_(?:one|many|cross)\b/i;
+
+/**
+ * The sources that `queries`, an extract's (`PlannedExtract.sourceReads`),
+ * read only inside one that `isWhole` says a table answers whole: the table
+ * is read, and nothing it was built from. A source that any query reads
+ * itself, or may, is none of them.
+ */
+function sourcesReadInside(
+   queries: NonNullable<PlannedExtract["sourceReads"]>,
+   isWhole: (name: string) => boolean,
+): ReadonlySet<string> {
+   const run = new Set(queries.flatMap((q) => q.reads.map((r) => r.runs)));
+   // The extract's own query, and any that no read says it is the query of.
+   const open = queries.map((_, i) => i).filter((i) => i === 0 || !run.has(i));
+   const itself = new Set<string>();
+   for (const seen = new Set(open); open.length > 0; ) {
+      for (const read of queries[open.pop()!].reads) {
+         const answered = read.is.find(isWhole);
+         if (answered !== undefined) {
+            itself.add(answered);
+            continue;
+         }
+         for (const name of [...read.is, ...read.mayBe]) itself.add(name);
+         if (read.runs !== undefined && !seen.has(read.runs)) {
+            seen.add(read.runs);
+            open.push(read.runs);
+         }
+      }
+   }
+   return new Set(
+      queries
+         .flatMap((q) => q.reads.flatMap((r) => [...r.is, ...r.mayBe]))
+         .filter((name) => !itself.has(name)),
+   );
 }
 
 /** How a refusal names what was refused, by origin. */
