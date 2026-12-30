@@ -17,11 +17,7 @@ import { listingJob, toList } from "../compile/saves/version_to_list";
 import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { Package } from "./package";
 import { LLM_REQUIRED } from "./package_retrieval_settings";
-import type {
-   ListedVersion,
-   ListingJob,
-   VersionListing,
-} from "./version_listing";
+import type { ListedVersion, VersionListing } from "./version_listing";
 
 const EXAMPLES = path.resolve(import.meta.dir, "../../../../../examples");
 
@@ -72,18 +68,8 @@ function connectionsOf(duckdb: DuckDBConnection): MalloyConfig {
    return config;
 }
 
-/** What a publish listed before a load worker did: here, over its own connections. */
-const listedBefore = (job: ListingJob, duckdb: DuckDBConnection) =>
-   Package.listVersion({
-      ...toList(job),
-      asPublishedBefore: connectionsOf(duckdb),
-   });
-
 /** What is listed of the package in `folder` from its saves alone. */
-async function listed(
-   folder: string,
-   sameAsBefore = true,
-): Promise<ListedVersion> {
+async function listed(folder: string): Promise<ListedVersion> {
    const directory = fs.mkdtempSync(path.join(root, "saves-"));
    const duckdb = new DuckDBConnection("duckdb", ":memory:", folder);
    try {
@@ -115,13 +101,6 @@ async function listed(
          const worker = await Package.listOnWorker(job);
          expect(reads).not.toHaveBeenCalled();
          expect(canonicalJson(worker)).toBe(canonicalJson(shown(version)));
-         // And the same bytes as a publish listed before a load worker did:
-         // on this thread, over the package's own connection.
-         if (sameAsBefore) {
-            expect(canonicalJson(worker)).toBe(
-               canonicalJson(shown(await listedBefore(job, duckdb))),
-            );
-         }
       } finally {
          reads.mockRestore();
       }
@@ -219,14 +198,14 @@ const reportOf = (layout: string) =>
    `##| artifact { layout="${layout}"\n  tiles=[\n    "${DIRECT_TILE}"\n  ]\n}\n|##\n\nimport "m.malloy"\n`;
 
 describe("the listing of a version", () => {
-   // AWAITS THE MAINTAINER'S DECISION. A report tile whose query needs a schema
-   // that the saved model does not hold (a connection named in the tile itself,
-   // `.table(...)` or `.sql(...)`) does not compile on a load worker, which has
-   // each connection's name and dialect only. So a publish no longer holds such
-   // a tile of a linear report to its `#(carries)` ceiling, and no longer records
-   // the givens of such a tile of any report. A version listed again at a start
-   // was always listed so. This pins what the branch does now; change it with
-   // the decision.
+   // DECIDED by the maintainer, 2026-12-30: accepted, a security review having
+   // confirmed that no more data becomes reachable. A report tile whose query
+   // needs a schema that the saved model does not hold (a connection named in
+   // the tile itself, `.table(...)` or `.sql(...)`) does not compile on a load
+   // worker, which has each connection's name and dialect only. So a publish
+   // does not hold such a tile of a linear report to its `#(carries)` ceiling,
+   // and records the givens of no such tile of any report, as a start that
+   // lists a kept version never did. Running such a tile is refused as before.
    it("leaves out what only a tile's own read of a connection shows, as a start always did", async () => {
       for (const layout of ["linear", "grid"]) {
          const folder = written(`tile-${layout}`, {
@@ -243,14 +222,7 @@ describe("the listing of a version", () => {
                directory,
                saves: await wholeSavesOf(folder, directory, duckdb),
             });
-            const before = await listedBefore(job, duckdb);
             const now = await Package.listOnWorker(job);
-            const ceiling =
-               /source safe carries \[none\]; this query reads r\.brand/;
-            // Before: the linear report's tile was refused; a grid's never was.
-            expect(before.refusals.some((r) => ceiling.test(r))).toBe(
-               layout === "linear",
-            );
             expect(now.refusals).toEqual([]);
             const tileOf = ({ listing }: Pick<ListedVersion, "listing">) =>
                JSON.stringify(
@@ -258,7 +230,8 @@ describe("the listing of a version", () => {
                      ({ path: at }) => at === "report.malloy",
                   ),
                );
-            expect(tileOf(before)).toContain('"givenNames":[]');
+            // The tile is listed, with its query and no givens.
+            expect(tileOf(now)).toContain("group_by: r.brand");
             expect(tileOf(now)).not.toContain("givenNames");
          } finally {
             await duckdb.close();
