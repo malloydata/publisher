@@ -1,7 +1,7 @@
 {
   "release": "0.32.1",
   "previous": "0.32.0",
-  "plan": "this ledger (patch plan; plan review needed: a named exception adds an optional field to the admin API). Cut from main at d649005c81a09c4d25d53ad41e762188a75914bd, the commit 0.32.0 was released from plus one docs commit. Five slots. Three fixes: #3203, a package created with its environment or reloaded is flushed to disk before it is put in place (wrong data after a power loss, a serious problem under the patch rules); #3209, a table a run takes from the bound manifest keeps its contract; #3104, a model's other rollups are built when one measure aggregates a truncated time. One named exception: the admin API's table reads (get-table, list-tables, list-catalog-tables) answer a table's ownership mark as the optional field ownedBy; the maintainer's decision of 2026-12-29, in their words: \"a 0.32.x patch returns each table's owner mark on get-table/list-tables, then the refusal in 0.33.0\". It is recorded in namedExceptions when its PR passes review; that record still needs an issue number, the consumer row, and the two exact rewordings of SQL text that the patch gate reads as message texts, which the gate can allow only once the tool change of PR #3415 is on main. One slot is open: one more fix, to be added. People do: the maintainer answers the open question on fix-3203 (the patch gate fails it on one removed text); the maintainer says yes or no to merging PR #3415 into main, which fix-owned-by waits on; the maintainer's main session posts each PR's review marker; the maintainer approves the landing PR's head and says yes to publish; a repository admin lifts hold-release and dispatches the release. The agents wait on: the independent review of each fix PR, then those answers.",
+  "plan": "this ledger (patch plan; plan review needed: a named exception adds an optional field to the admin API). Cut from main at d649005c81a09c4d25d53ad41e762188a75914bd, the commit 0.32.0 was released from plus one docs commit. Five slots. Three fixes: #3203, a package created with its environment or reloaded is flushed to disk before it is put in place (wrong data after a power loss, a serious problem under the patch rules); #3209, a table a run takes from the bound manifest keeps its contract; #3104, a model's other rollups are built when one measure aggregates a truncated time. One named exception: the admin API's table reads (get-table, list-tables, list-catalog-tables) answer a table's ownership mark as the optional field ownedBy; the maintainer's decision of 2026-12-29, in their words: \"a 0.32.x patch returns each table's owner mark on get-table/list-tables, then the refusal in 0.33.0\". It is recorded in namedExceptions when its PR passes review; that record still needs an issue number, the consumer row, and the two exact rewordings of SQL text that the patch gate reads as message texts, which the gate can allow only once the tool change of PR #3415 is on main. One slot is open: one more fix, to be added. People do: the maintainer says yes or no to merging PR #3415 into main, which fix-owned-by waits on; the maintainer's main session posts each PR's review marker; the maintainer approves the landing PR's head and says yes to publish; a repository admin lifts hold-release and dispatches the release. The agents wait on: the independent review of each fix PR, then those answers.",
   "patchGates": "patch-gate.mjs v0.32.0 against each fix's head and the branch, with no finding beyond the named exception; API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean; plan level patch, no breaking title and no changeset above patch",
   "caps": {
     "fixes": 5
@@ -41,18 +41,22 @@
         "title": "A package created with its environment, or reloaded, is flushed to disk before it is put in place"
       },
       "doneCheck": "test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.1",
-      "status": "blocked",
+      "status": "pending",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {
         "pr": 3433,
-        "head": "c8d298fa234ca4e788f928172200a201a1434fd4"
+        "head": "a430101145a452260fd72159459deaed138003dd"
       },
       "evidence": [
         "draft PR #3433 into release/0.32.1; the fix reviewed once on a pre-release state of release/0.32, cherry-picked onto main with the same diff",
         "red first: store_rows_missing_crash_windows.spec.ts, 40 pass and 3 fail at the base (main's source with the PR's tests), 43 pass and 0 fail at the head; tsc, ESLint, Prettier and test:drift clean (the author's run, macOS)",
         "patch gate v0.32.0 at c8d298fa23: FAIL, one item. Message texts, removed: service/environment/environment.ts › Environment › writePackageManifest › temporary: .publisher.json.${…}.tmp. It is the name of a temporary file, which the fix now leaves to writeFileDurably; no caller or log reader sees it",
-        "blocked, question for the maintainer: the gate cannot allow a removal, with or without PR #3415. Options: (a) change the fix so that writePackageManifest keeps its own temporary file name and flushes it there, which passes the gate with no tool change and is reviewed with the PR; (b) let the gate's ledger allow an exact removal, a tool change into main; (c) route the fix to 0.33.0. Recommended: (a). Not decided by the agent"
+        "blocked, question for the maintainer: the gate cannot allow a removal, with or without PR #3415. Options: (a) change the fix so that writePackageManifest keeps its own temporary file name and flushes it there, which passes the gate with no tool change and is reviewed with the PR; (b) let the gate's ledger allow an exact removal, a tool change into main; (c) route the fix to 0.33.0. Recommended: (a). Not decided by the agent",
+        "unblocked 2026-12-29, decided by the coordinator as a fix detail inside the approved patch: option (a). A second commit keeps the temporary file name in writePackageManifest and flushes the file and the folder there, in writeFileDurably's steps; behavior and the regression test are the same. Folding the write into writeFileDurably is left to a minor",
+        "patch gate v0.32.0 at a430101145: PASS, every surface unchanged",
+        "at a430101145: store_rows_missing_crash_windows.spec.ts 40 pass and 3 fail at the base, 43 pass and 0 fail at the head; tsc, ESLint, Prettier and test:drift clean (the author's run, macOS)",
+        "next: the independent review at this head"
       ],
       "regressionTest": "store_rows_missing_crash_windows.spec.ts: the package's files are flushed before the create's record and before a reloaded package is put in place, and a flush that fails changes nothing",
       "rolloutCheck": "none beyond CI: a power loss is not staged downstream",
