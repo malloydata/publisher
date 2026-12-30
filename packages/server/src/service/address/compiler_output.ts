@@ -84,5 +84,25 @@ export const COMPILER_OUTPUT = outputs.compilerOutput;
 /** In the key of each version. */
 export const VERSION_OUTPUT = outputs.versionOutput;
 
+/**
+ * The `listings` of earlier releases, where nothing else in the file has changed since:
+ * 0.31's. A listing is in no model's key, so the models of those releases are still good.
+ */
+const EARLIER_LISTINGS = [
+   "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b",
+];
+
+/**
+ * What a binding's row can hold where its models over stored tables are still good: this
+ * release's {@link VERSION_OUTPUT}, and those that differ from it by `listings` alone. Made
+ * from what the file states now, so any other change of it takes the earlier ones out.
+ */
+export const outputsOfGoodModels = (now: typeof stated): ReadonlySet<string> =>
+   new Set(
+      [now.listings, ...EARLIER_LISTINGS].map(
+         (listings) => outputsOf({ ...now, listings }).versionOutput,
+      ),
+   );
+
 /** In the key of each model that Publisher writes over stored tables. */
 export const WRITTEN_OUTPUT = outputs.writtenOutput;

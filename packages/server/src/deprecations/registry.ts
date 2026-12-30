@@ -406,8 +406,8 @@ export const DEPRECATIONS = [
       replacement: "`index.malloy` curation",
       stage: "ignored",
       deprecatedIn: "0.23.0",
-      // Annotation decision D1: warns until 0.32.0 refuses a new publish.
-      removeIn: "0.32.0",
+      // Annotation decision D1: warns until 1.0.0 refuses a new publish.
+      removeIn: "1.0.0",
       waitsOn: {
          party: "publisher",
          note: "the refusal, which is not built: packages that still use the mark are rewritten first",
@@ -425,6 +425,14 @@ export const DEPRECATIONS = [
                date: "2026-12-25",
                reason:
                   "the refusal is not in 0.31.0: it ships with the other annotation refusals",
+               approvedBy: "Kyle Nesbit",
+            },
+            {
+               from: "0.32.0",
+               to: "1.0.0",
+               date: "2026-12-29",
+               reason:
+                  "the refusal is not in 0.32.0, and a third slip goes to 1.0.0",
                approvedBy: "Kyle Nesbit",
             },
          ],
@@ -489,7 +497,7 @@ export const DEPRECATIONS = [
          "`#(doc)`, the one description of what it sits on, a given's helper text included",
       stage: "warns",
       deprecatedIn: "0.30.0",
-      removeIn: "0.32.0",
+      removeIn: "0.33.0",
       waitsOn: {
          party: "publisher",
          note: "the refusal, which is not built: packages that still use the form are rewritten first",
@@ -500,6 +508,14 @@ export const DEPRECATIONS = [
                date: "2026-12-25",
                reason:
                   "the refusal is not in 0.31.0: it ships with the other annotation refusals",
+               approvedBy: "Kyle Nesbit",
+            },
+            {
+               from: "0.32.0",
+               to: "0.33.0",
+               date: "2026-12-29",
+               reason:
+                  "the refusal is not in 0.32.0: it ships with the other annotation refusals",
                approvedBy: "Kyle Nesbit",
             },
          ],
@@ -518,7 +534,7 @@ export const DEPRECATIONS = [
          "`#(doc)`, the one description of what it sits on; report prose is a model-level `##|(markdown) name` block",
       stage: "warns",
       deprecatedIn: "0.30.0",
-      removeIn: "0.32.0",
+      removeIn: "0.33.0",
       waitsOn: {
          party: "publisher",
          note: "the refusal, which is not built: packages that still use the form are rewritten first",
@@ -529,6 +545,14 @@ export const DEPRECATIONS = [
                date: "2026-12-25",
                reason:
                   "the refusal is not in 0.31.0: it ships with the other annotation refusals",
+               approvedBy: "Kyle Nesbit",
+            },
+            {
+               from: "0.32.0",
+               to: "0.33.0",
+               date: "2026-12-29",
+               reason:
+                  "the refusal is not in 0.32.0: it ships with the other annotation refusals",
                approvedBy: "Kyle Nesbit",
             },
          ],

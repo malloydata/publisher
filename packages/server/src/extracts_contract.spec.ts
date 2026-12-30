@@ -2078,7 +2078,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one",
          "DuckLake detects conflicts per table, not per row, so each address has its own table",
-         "The head table is created in its own commit; when two creates race, the loser carries on with the table the winner made. Garbage collection never drops it.",
+         "The head table is created in its own commit; when two creates race, the loser carries on with the table the winner made. Garbage collection never drops it; `drop-storage-materialized-table` does, from 0.32.0, once no generation of its address is left.",
          "In `auto` mode the run reports that failure and moves on: the next build is generation N+1, and it is a full generation.",
          "That reseed takes the same generation number N the incremental never committed; its entry is a full one, with no `base`, and the run logs a line saying the incremental build fell back to a full one, and why",
          "it refuses `TABLE_IN_USE` while a run of a loaded (not archived or deleted) version names the table, so the runs of archived versions in an incremental chain do not block a drop",
@@ -2550,10 +2550,10 @@ describe("the extracts contract", () => {
          "the fifth build failure (a timestamp with a digit past the microsecond, a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold, an integer outside the signed 64-bit range the copy's `BIGINT` holds, an infinite date or timestamp, or a Snowflake `TIMESTAMP_TZ` instant outside years 1 to 9999)",
       );
       expect(d).toContain(
-         "A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table.",
+         "A head table appears in the destination's table listing beside the generation tables, and a host drops a `*__head` table only with that route.",
       );
       expect(d).toContain(
-         "**Garbage collection.** A host never drops a `*__head` table, which its listing of the destination shows beside the generation tables.",
+         "**Garbage collection.** A host's listing of the destination shows each address's `*__head` table beside the generation tables. From 0.32.0 a host may drop it with `drop-storage-materialized-table`, after the last generation of its address:",
       );
       for (const schemas of [v0, v1]) {
          expect(
@@ -2564,7 +2564,7 @@ describe("the extracts contract", () => {
             'Postgres `COLLATE "C"`, only on a server whose `server_encoding` is UTF8, where its byte order matches DuckDB\'s code-point order',
          );
          expect(flat(schemas.ExtractInstruction.description)).toContain(
-            "A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table.",
+            "A head table appears in the destination's table listing beside the generation tables, and a host drops a `*__head` table only with `drop-storage-materialized-table`, once no generation of the address is left (from 0.32.0).",
          );
       }
       expect(flat(propertyOf(v0.SourceFailure, "code")?.description)).toContain(

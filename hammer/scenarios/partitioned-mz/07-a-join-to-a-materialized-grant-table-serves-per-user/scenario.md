@@ -31,6 +31,12 @@ caller at read. Each answers every caller as live does
 (`persist_join_given_scoped_target.component.spec.ts` checks every shape, row by
 row, per caller).
 
+A query reads its stored tables all together or not at all
+([A query over several stored tables](../../../../docs/materialization.md#a-query-over-several-stored-tables)).
+Once the grant table is past its bound, a query that joins it reads `opps` live
+too, and each caller still sees only what the live grants allow. A query that
+does not reach the grant table keeps its own table.
+
 ## Publisher
 
 ## Data orders_pg.pvj_opps
@@ -221,10 +227,20 @@ User 7's grant on opp 2 is revoked in the warehouse.
 DELETE FROM pvj_grants WHERE user_id = 7 AND opp_id = 2;
 ```
 
+## Mutate orders_pg.pvj_opps
+
+Opp 1's amount changes too, so that each answer says where both tables were read
+from. For user 7: 300 is both stored, 150 both live, 100 stored opps under live
+grants, 350 live opps under stored grants.
+
+```sql
+UPDATE pvj_opps SET amount = 150 WHERE opp_id = 1;
+```
+
 ## Query user 7 sees (again)
 
 Still 300: the grant table's artifact still holds the revoked grant, and a live
-recompute would answer 100. This is the property an author trades for the tier —
+recompute would answer 150. This is the property an author trades for the tier —
 a revocation is visible only once the grant table rebuilds, so the grant table's
 freshness window is the revocation latency.
 
@@ -243,43 +259,72 @@ Expect:
 
 ## Manifest pvj
 
-The host keeps `opps` and `accounts` bound and binds `grants` with data as of
-2020: past the bound its declared 1h window gives, so under its declared live
-fallback the grant table's binding is withheld.
+The host keeps all three bound, and gives `grants` data as of 2020: past the
+bound its declared 1h window gives, so the grant table has expired. Its declared
+fallback is live.
 
 - opps -> pvj_opps_t
 - grants -> pvj_grants_t (asof=2020-01-01T00:00:00Z)
 - accounts -> pvj_accounts_t
 
-## Query user 7 sees, with the grant table withheld
+## Query user 7 sees, with the grant table expired
 
-With `grants` left out of the query's pin, the served copy keeps `grants` as
-written, read live from `orders_pg`, the warehouse `opps`'s stored table is in,
-with its `where:` bound to the caller. So this query is still served from `opps`'s
-table, and `visible` is evaluated over the live grants, where the revocation above
-has landed: 100, and two opps hidden. 300 would mean `visible` was evaluated over
-the stored grants the host withheld; any other answer would mean it was evaluated
-against no grants at all.
+One choice is made for the whole query: with `grants` expired, `opps` is read live
+as well, although its own table is good. Both changes above have landed: 150, and
+two opps hidden. 300 or 350 would mean the expired grants were still honored; 100
+would mean stored opps were judged by live grants, a mix of two moments.
 
 ```malloy
 run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=1; USER_ID=7
-servedFrom: database
 
 Expect:
 
 | visible_amount:num | hidden:int |
 | ------------------ | ---------- |
-| 100                | 2          |
+| 150                | 2          |
 
-## Query accounts, with the grant table withheld
+## Query user 8 sees, with the grant table expired
 
-`accounts` joins nothing caller-scoped, so it keeps every refinement — including
-the model measure below — and serves from its own table. Leaving out only what
-reads the stale table is what keeps it here: the failure costs the definitions
-that need the withheld table, and no sibling.
+The same org, live: user 8 still holds both grants, so nothing is hidden. 150
+would mean the caller's user was lost on the way to the live grants.
+
+```malloy
+run: opps -> { aggregate: visible_amount, hidden }
+```
+
+givens: ORG_ID=1; USER_ID=8
+
+Expect:
+
+| visible_amount:num | hidden:int |
+| ------------------ | ---------- |
+| 750                | 0          |
+
+## Query a user asking outside their org, with the grant table expired
+
+User 7 holds no grant in org 2, live as from the tables. 800 would mean a grant
+from another caller reached this one; anything from org 1 would mean `opps` lost
+its org term.
+
+```malloy
+run: opps -> { aggregate: visible_amount, hidden }
+```
+
+givens: ORG_ID=2; USER_ID=7
+
+Expect:
+
+| visible_amount:num | hidden:int |
+| ------------------ | ---------- |
+| 0                  | 1          |
+
+## Query accounts, with the grant table expired
+
+`accounts` does not reach the grant table, and its own table is good, so that
+table answers. An expired table sends live only the queries that read it.
 
 ```malloy
 run: accounts -> { aggregate: account_count }

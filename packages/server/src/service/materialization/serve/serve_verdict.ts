@@ -18,6 +18,7 @@
  */
 
 import { refusesPastBound } from "../domain/freshness";
+import type { ServeVerdictReason } from "../domain/leg_decline";
 import { heldRefused } from "../domain/never_live";
 import type { components } from "../../../api";
 import { SQL_EMBED_FIX } from "../domain/source_decline";
@@ -129,63 +130,12 @@ const VERDICT_REASONS: Readonly<
    },
 };
 
-/** A verdict reason's {@link VerdictReasonFacts}, undefined for one it does not know. */
+/** A verdict reason's {@link VerdictReasonFacts}. */
 export function verdictReasonFacts(
-   reason: string,
-): VerdictReasonFacts | undefined {
-   return Object.hasOwn(VERDICT_REASONS, reason)
-      ? VERDICT_REASONS[reason as ServeVerdictReason]
-      : undefined;
+   reason: ServeVerdictReason,
+): VerdictReasonFacts {
+   return VERDICT_REASONS[reason];
 }
-
-/** Why a materialized source's table answers no query. Open: see the module doc. */
-type ServeVerdictReason =
-   /**
-    * The manifest that may name its table could not be read, so whether it is built
-    * is not known here (`awaiting_build`, until it is read).
-    */
-   | "manifest_unread"
-   /** The plan refused to build it (the eligibility gate). */
-   | "refused"
-   /** Nothing on the package's published surface reaches it. */
-   | "unreachable"
-   /** Every entry point over it carries a row-level gate its table cannot keep. */
-   | "row_level_gate"
-   /**
-    * Its table is past its freshness bound (`freshness.max`, or twice the
-    * window), so it has lost its binding. The code keeps its name; within
-    * the bound a table serves, marked stale on the path report.
-    */
-   | "stale"
-   /** Database, on a connection whose type creates no tables. */
-   | "connection_cannot_hold_table"
-   /**
-    * A `#(materialize)` source, which only the served copy reads, and no
-    * model file of the package has a served copy (every one is a notebook or
-    * a report): the same name `RefusedSource.reason` gives the case.
-    */
-   | "materialization_off"
-   /**
-    * A table whose manifest entry carries no column contract (built before
-    * contracts were recorded, or by a worker that predates them): never
-    * served from. Non-terminal: a rebuild fixes it, and its source counts as
-    * stale until then, so the next build rebuilds it in full.
-    */
-   | "contract_missing"
-   /**
-    * A table that no longer matches the column contract its build recorded
-    * (a column gone, retyped, or recollated since, or, for a source a build
-    * substitutes, its source now declaring another type): never served from
-    * until a rebuild. Non-terminal: a rebuild fixes it.
-    */
-   | "incompatible"
-   /**
-    * A source the served copy reads (a `#(materialize)` one, or a `#@ persist`
-    * one), bound, but no model's compiled served copy reads its table;
-    * `notServedIn` names each model and its `served-copy-not-served`
-    * reasons.
-    */
-   | "served_copy";
 
 /** What a persisted result's build source stores: a view of a source, or a named query. */
 export type PersistedResultOf =

@@ -95,7 +95,6 @@ export interface DocumentCell {
    type: "markdown" | "code";
    kind: "markdown" | "query" | "definition";
    text: string;
-   markdown?: string;
    proseLines?: [number, number][];
    codeLine?: number;
    caption?: string;
@@ -525,7 +524,6 @@ export async function compileDocument(input: {
             type: "code",
             kind: cell.kind,
             text: cell.text,
-            ...(cell.markdown !== undefined && { markdown: cell.markdown }),
             ...(cell.proseLines && { proseLines: cell.proseLines }),
             ...(cell.codeLine !== undefined && { codeLine: cell.codeLine }),
             ...(cell.caption !== undefined && { caption: cell.caption }),

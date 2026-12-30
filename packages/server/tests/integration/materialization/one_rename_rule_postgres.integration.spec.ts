@@ -26,7 +26,9 @@ import { pollFor, TERMINAL_STATUSES } from "./polling";
  * at an author's exact `name=` that changes is kept, listed on the run
  * (`author_name`) and warned about, never dropped, and the warning is read
  * again from the run record after a restart. Every table is checked against
- * the warehouse itself.
+ * the warehouse itself. Each change of the annotation is a new version: a
+ * published version's files are never edited, and a run builds what was
+ * published.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create
  * and drop databases on, e.g. `postgresql://postgres:pw@127.0.0.1:5432/postgres`.
@@ -64,19 +66,32 @@ describe.skipIf(!url)("the one rename rule, on Postgres", () => {
    let boot: () => Promise<SpawnedServer>;
    const api = () => `${server.baseUrl}/api/v0/environments/e1/packages/pa`;
 
-   /**
-    * Edit the served copy's model (the package dir, and its published
-    * version's), and reload the package.
-    */
-   async function edit(persist: string): Promise<void> {
-      const served = path.join(server.serverRoot, "publisher_data", "e1", "pa");
-      for (const dir of [served, path.join(served, "1.0.0")]) {
-         if (fs.existsSync(path.join(dir, "model.malloy"))) {
-            fs.writeFileSync(path.join(dir, "model.malloy"), model(persist));
-         }
-      }
-      const res = await fetch(`${api()}?reload=true`);
-      expect(res.status).toBe(200);
+   /** The package's own directory, which each version is published from. */
+   let source: string;
+   const write = (version: string, persist: string) => {
+      fs.writeFileSync(
+         path.join(source, "publisher.json"),
+         JSON.stringify({ name: "pa", version, description: "x" }),
+      );
+      fs.writeFileSync(path.join(source, "model.malloy"), model(persist));
+   };
+
+   /** Publish the package with this annotation as its next version, the latest. */
+   async function publish(version: string, persist: string): Promise<void> {
+      write(version, persist);
+      const res = await fetch(
+         `${server.baseUrl}/api/v0/environments/e1/packages`,
+         {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ name: "pa", location: source }),
+         },
+      );
+      expect(`${res.status} ${await res.text()}`).toStartWith("200 ");
+      const latest = (await (await fetch(api())).json()) as {
+         versionId?: string;
+      };
+      expect(latest.versionId).toBe(version);
    }
 
    async function build(): Promise<Run> {
@@ -161,14 +176,8 @@ describe.skipIf(!url)("the one rename rule, on Postgres", () => {
       });
       const pkg = tempDir("rr-pa-");
       dirs.push(pkg);
-      fs.writeFileSync(
-         path.join(pkg.dir, "publisher.json"),
-         JSON.stringify({ name: "pa", version: "1.0.0", description: "x" }),
-      );
-      fs.writeFileSync(
-         path.join(pkg.dir, "model.malloy"),
-         model("#(materialize)"),
-      );
+      source = pkg.dir;
+      write("1.0.0", "#(materialize)");
       const root = tempDir("rr-root-");
       dirs.push(root);
       boot = () =>
@@ -179,7 +188,7 @@ describe.skipIf(!url)("the one rename rule, on Postgres", () => {
                environments: [
                   {
                      name: "e1",
-                     packages: [{ name: "pa", location: pkg.dir }],
+                     packages: [{ name: "pa", location: source }],
                      connections: [
                         {
                            name: "pg",
@@ -210,10 +219,10 @@ describe.skipIf(!url)("the one rename rule, on Postgres", () => {
    });
 
    it("keeps an author's exact name= that changed, lists it, and warns", async () => {
-      await edit('#(materialize) name="summary_t"');
+      await publish("1.0.1", '#(materialize) name="summary_t"');
       await build();
       expect(await warehouseTables()).toContain("summary_t");
-      await edit('#(materialize) name="summary_v2"');
+      await publish("1.0.2", '#(materialize) name="summary_v2"');
       const renamed = await build();
       expect(tableOf(renamed)).toBe("summary_v2");
       expect(await warehouseTables()).toEqual(

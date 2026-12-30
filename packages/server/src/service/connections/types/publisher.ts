@@ -93,11 +93,12 @@ function buildPublisherEntry(connection: NamedConnection): CoreConnectionEntry {
    // proxied dataplane owns auth and read-only enforcement; PublisherConnection
    // itself does not reject writes. The dialect is the remote connection's,
    // resolved at runtime, so getStaticConnectionAttributes returns undefined.
-   const publisher = connection.publisherConnection!;
+   // Absent only for an entry the store could not read, which is never opened.
+   const publisher = connection.publisherConnection;
    return {
       is: "publisher",
-      connectionUri: publisher.connectionUri,
-      accessToken: publisher.accessToken,
+      connectionUri: publisher?.connectionUri,
+      accessToken: publisher?.accessToken,
    };
 }
 

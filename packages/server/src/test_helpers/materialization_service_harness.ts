@@ -282,6 +282,7 @@ export function setPackage(
    };
    (environmentStore.getEnvironment as sinon.SinonStub).resolves({
       ...UNVERSIONED_ENVIRONMENT,
+      getEnvironmentPath: () => "/environment",
       getPackage: sinon.stub().resolves(pkg),
       withPackageLock: async (_name: string, fn: () => Promise<unknown>) =>
          fn(),

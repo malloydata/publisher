@@ -5,7 +5,10 @@ import { describe, expect, it } from "bun:test";
 import { sqlString } from "./warehouse_sql";
 import { sqlOf } from "./sql";
 
-import { parseOwnedTableComment } from "./table_mark_sql";
+import {
+   parseOwnedTableComment,
+   startsAsOwnedTableMark,
+} from "./table_mark_sql";
 
 const relationProbeSql = (segments: string[], dialect: string) =>
    sqlOf(dialect).relationProbe(segments, dialect);
@@ -57,6 +60,22 @@ describe("the ownership mark", () => {
             "malloy-publisher:name-view owner=env%2Fpkg target=t",
          ),
       ).toBeUndefined();
+   });
+
+   it("is told by its prefix where the rest cannot be read", () => {
+      const mark = "malloy-publisher:table owner=env%2Fpkg";
+      for (const comment of [
+         mark,
+         `"${mark}"`,
+         `${mark} later=1`,
+         `${mark} build=v9.x`,
+         "malloy-publisher:table owner=%",
+      ]) {
+         expect(startsAsOwnedTableMark(comment)).toBe(true);
+      }
+      for (const comment of [null, "", "a note", `see ${mark}`]) {
+         expect(startsAsOwnedTableMark(comment)).toBe(false);
+      }
    });
 });
 

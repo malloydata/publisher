@@ -48,6 +48,7 @@ const COLUMNS = {
 const AT = {
    environmentName: "env",
    packageName: "pkg",
+   digestShared: {},
    connection: () => ({
       identity: "identity",
       type: "duckdb",

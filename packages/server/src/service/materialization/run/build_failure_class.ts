@@ -61,6 +61,7 @@ import {
 } from "./build_upstreams";
 import { MergeKeyNullError } from "./incremental_apply";
 import { InlinedJoinNotUniqueError } from "./inline_uniqueness";
+import { RunNotPlannedError } from "../domain/run_not_planned";
 import type { RefusedSource, SourceFailure } from "../domain/types";
 
 /**
@@ -214,6 +215,8 @@ export function classifyBuildError(err: unknown): BuildRetryable {
       return err.finding.code === "load-check-incomplete";
    }
    if (err instanceof InputCheckPendingError) return true;
+   // The load worker gave no plan of the run.
+   if (err instanceof RunNotPlannedError) return err.isForNow;
    // DuckDB stopped returning a stream's rows and the statement was interrupted.
    if (err instanceof DuckDBStreamStalledError) return true;
    // The plan was stale: the package derives it again, and a retry builds
