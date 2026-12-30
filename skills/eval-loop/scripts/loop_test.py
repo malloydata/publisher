@@ -1090,9 +1090,30 @@ class Host(unittest.TestCase):
             self.assertIs(host.rows("verdict")[0]["doubt"], True)
 
     def test_rows_made_from_another_schema_are_refused(self):
-        self.host.sql("alter table question drop column source;")
+        self.host.sql("alter table question drop column source; insert into question (question_id) values ('only-here');")
         with self.assertRaisesRegex(core.Stop, "question .*not as schema.sql"):
             loop_host_local.open_host(self.top, core.schema())
+
+    def test_a_store_of_an_earlier_version_is_made_again_from_the_saved_rows(self):
+        self.host.load("run", [{"run_id": "r", "kind": "measure_quality", "goal": "cost"}])
+        self.host.sql(f"alter table run drop column goal; alter table run add column gone varchar; update run set gone = 'x'; "
+                      f"copy run to '{self.host.where}/run.parquet' (format parquet);")
+        again = loop_host_local.open_host(self.top, core.schema())
+        [r] = again.rows("run")
+        self.assertEqual((list(r), r["run_id"], r["goal"]), (list(core.schema()["run"]["columns"]), "r", None))
+        again.load("run", [{**r, "goal": "faster"}])
+        self.assertEqual(loop_host_local.open_host(self.top, core.schema()).rows("run")[0]["goal"], "faster")
+
+    def test_a_saved_column_the_scripts_do_not_know_is_not_read_and_one_they_write_by_mistake_stops(self):
+        self.host.load("run", [{"run_id": "r"}])
+        read = self.host.rows
+        self.host.rows = lambda table, **where: [{**r, "added_later": 1} for r in read(table, **where)]
+        host = loop.reads_known(self.host)
+        [r] = host.rows("run", run_id="r")
+        host.load("run", [{**r, "kind": "measure_quality"}])
+        self.assertEqual(host.rows("run")[0]["kind"], "measure_quality")
+        with self.assertRaisesRegex(core.Stop, "run has no column knid"):
+            host.load("run", [{**r, "knid": "x"}])
 
 
 def a_model(top: pathlib.Path, files: dict[str, str]) -> pathlib.Path:

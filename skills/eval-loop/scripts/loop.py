@@ -1305,6 +1305,14 @@ def about_speed(host: Any, cmd: str, kind: str | None) -> bool:
     return bool(newest) and newest["kind"].endswith("_latency") and (cmd != "next" or newest["status"] != "ended")
 
 
+def reads_known(host: Any) -> Any:
+    """The host, reading only the columns schema.sql has. Saved rows can come from tables that a later version of these
+    scripts added a column to. What is written is still checked in full, by the host."""
+    read, tables = host.rows, schema()
+    host.rows = lambda table, **where: [{k: v for k, v in r.items() if k in tables[table]["columns"]} for r in read(table, **where)]
+    return host
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1317,7 +1325,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("file", type=pathlib.Path)
     a = ap.parse_args(argv)
     try:
-        host = importlib.import_module("loop_host_local").open_host(a.loop, schema())
+        host = reads_known(importlib.import_module("loop_host_local").open_host(a.loop, schema()))
         with host.one_at_a_time():
             do = importlib.import_module("loop_speed") if about_speed(host, a.cmd, getattr(a, "kind", None)) else sys.modules[__name__]
             print(do.cmd_next(host, a.kind) if a.cmd == "next" else do.cmd_submit(host, a.file) if a.cmd == "submit" else do.cmd_status(host))
