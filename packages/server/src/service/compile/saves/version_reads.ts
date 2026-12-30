@@ -7,7 +7,10 @@
  */
 
 import type { InfoConnection, TableSourceDef } from "@malloydata/malloy";
-import { recordConnectionType } from "../../connections/connection_type";
+import {
+   recordConnectionType,
+   underBigQueryProject,
+} from "../../connections/connection_type";
 import { extractAddressesOf } from "../../extracts/extract_binding";
 import { savedTargetPath } from "../../core/saved_target";
 import { extractTargetTableOf } from "../../extracts/extract_scan";
@@ -21,9 +24,37 @@ import type { Read, ReadInputs } from "./whole_saves";
 
 /** The version needs an input that its contract does not hold: a capture has to read it. */
 export class ContractLacksInputError extends Error {
-   constructor(readonly missing: readonly MissingInput[]) {
-      super("The version's contract does not hold every input it reads.");
+   /** `why`: said in place of the plain sentence, where more is known. */
+   constructor(
+      readonly missing: readonly MissingInput[],
+      why?: string,
+   ) {
+      super(
+         why ?? "The version's contract does not hold every input it reads.",
+      );
    }
+}
+
+/**
+ * Why `lacking` is not found, where a BigQuery connection is the cause: its
+ * configuration names no project, so no one can say under which project the
+ * contract holds a table written as a dataset and a table. Undefined: another cause.
+ */
+function projectUnsaid(
+   lacking: readonly MissingInput[],
+   connections: Connections,
+): string | undefined {
+   const tables = lacking.flatMap((input) => {
+      if (input.kind !== "table") return [];
+      const { type, bigQueryProject } = connections.get(input.connection) ?? {};
+      return type === "bigquery" &&
+         bigQueryProject === undefined &&
+         underBigQueryProject("p", input.name) !== undefined
+         ? [`${input.connection}.table('${input.name}')`]
+         : [];
+   });
+   if (tables.length === 0) return undefined;
+   return `The version's contract holds ${tables.join(", ")} under a BigQuery project, and the connection's configuration names none, so the table cannot be found there. Set defaultProjectId on the connection, or write the table as project.dataset.table.`;
 }
 
 /** What a job is given at once, and how it reads the rest. */
@@ -35,6 +66,8 @@ interface VersionReads extends ReadInputs {
 export interface UsableConnection {
    /** As configured, `postgres` say. */
    type?: string;
+   /** Of a BigQuery connection: `bigQueryDefaultProject` of its configuration. */
+   bigQueryProject?: string;
    /** What the package's compiles read through, where it answers an extract's target. */
    bound?: InfoConnection;
 }
@@ -73,9 +106,10 @@ export function readsOfContract(
       return { types: types ?? { unread: "not_read" as const } };
    };
    const heldOn = (name: string, dialect: string) => {
-      const { type, bound } = connections.get(name) ?? {};
+      const { type, bound, bigQueryProject } = connections.get(name) ?? {};
       return heldFor(
          bound ?? recordConnectionType(asNamed(name, dialect), type),
+         bigQueryProject,
       );
    };
    const answer = async (
@@ -129,7 +163,10 @@ export function readsOfContract(
             else lacking.push(input);
          }
          if (lacking.length > 0 && !isPart)
-            throw new ContractLacksInputError(lacking);
+            throw new ContractLacksInputError(
+               lacking,
+               projectUnsaid(lacking, connections),
+            );
          return read;
       },
    };

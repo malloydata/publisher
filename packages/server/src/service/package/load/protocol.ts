@@ -239,6 +239,13 @@ export interface ConnectionMetadata {
     * read under enforce.
     */
    movesTo?: { destination: string; schemas: string[] };
+   /**
+    * Of a BigQuery connection: the project its configuration names for a table
+    * written as a dataset and a table (`bigQueryDefaultProject`), so that the
+    * version's contract answers the read of one. Absent where only the
+    * credential says it.
+    */
+   bigQueryProject?: string;
    digest: string;
    /**
     * The connection's `storedIdentity/1`, read on the main thread from the
