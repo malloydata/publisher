@@ -38,11 +38,27 @@ export interface WrittenJob
    written: WrittenModel[];
 }
 
-/** `unsaved`: it was not made, and a later try may make it. */
+/**
+ * `unsaved`: it was not made. `modelPath`: the file it is written from.
+ * `keyMoved`: the file's key is not the one the version's file lists, which
+ * the same job gives again, so no later try of it makes the model. Without
+ * it, a later try may.
+ */
 export type WrittenSave = { key: string } & (
    | { state: "saved" }
-   | { state: "unsaved"; reason: string }
+   | { state: "unsaved"; reason: string; modelPath: string; keyMoved?: true }
 );
+
+/**
+ * The key of a model file, made now, is not the key its save was made under,
+ * which the version's file lists. Something a key holds differs between the job
+ * that made the version's saves and this one.
+ */
+class FileKeyMovedError extends Error {
+   constructor(modelPath: string) {
+      super(`${modelPath} is not the file its save was made of.`);
+   }
+}
 
 /**
  * `read` answers what the job's inputs lack of those that the files' saves were made
@@ -78,12 +94,18 @@ export async function makeWrittenSaves(
    }
    const made: WrittenSave[] = [];
    for (const written of job.written) {
-      const { key } = written;
+      const { key, modelPath } = written;
       try {
          await maker.make(written);
          made.push({ key, state: "saved" });
       } catch (error) {
-         made.push({ key, state: "unsaved", reason: errMessage(error) });
+         made.push({
+            key,
+            state: "unsaved",
+            reason: errMessage(error),
+            modelPath,
+            ...(error instanceof FileKeyMovedError && { keyMoved: true }),
+         });
       }
    }
    return made;
@@ -153,7 +175,7 @@ class WrittenMaker {
       if (await isSaved(this.store, written)) return;
       const paths = await this.keys.reachedBy(modelPath);
       if ((await this.keys.ofFile(modelPath)) !== baseKey) {
-         throw new Error(`${modelPath} is not the file its save was made of.`);
+         throw new FileKeyMovedError(modelPath);
       }
       for (const path of paths) await this.readModel(path);
       const model = this.models.get(modelPath);
