@@ -4,7 +4,11 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
-import { argumentReadsOf, viewReadsOf } from "./extract_view_reads";
+import {
+   argumentReadsOf,
+   sourceReadsOf,
+   viewReadsOf,
+} from "./extract_view_reads";
 import { readPreparedQuery } from "./prepared_query";
 
 const MODEL = `
@@ -219,5 +223,16 @@ for (const [over, raw] of [
 
       it("leaves out a join the query does not use", async () => {
          expect(await reads("join_unused")).toEqual([]);
+      });
+
+      it("says which query reads each source, and which one a source computes", async () => {
+         const modelDef = (await model.getModel())._modelDef;
+         const [own, ...inner] = sourceReadsOf(
+            await readPreparedQuery(model.loadQueryByName("inside_extension")),
+            modelDef,
+         );
+         expect(own.reads).toHaveLength(1);
+         expect(own.reads[0]).toMatchObject({ is: ["e", "d"], runs: 1 });
+         expect(inner[0].reads[0].is[0]).toBe("s");
       });
    });

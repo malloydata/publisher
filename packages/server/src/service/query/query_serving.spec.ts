@@ -303,6 +303,20 @@ describe("canDegradeToLive", () => {
       ).toBe(false);
    });
 
+   it("is decided by the bindings the answer stands for, not by the rest of the file's", () => {
+      const [live, refuse] = ["live", "refuse"].map((freshnessFallback) =>
+         binding(freshnessFallback, { freshnessFallback } as Partial<Binding>),
+      );
+      const answer = answerOf(servedRoute([live, refuse]));
+      const degrades = (stoodFor: Binding[]) =>
+         canDegradeToLive(answer, new Error("store down"), {
+            ...open,
+            stoodFor,
+         });
+      expect(degrades([live])).toBe(true);
+      expect(degrades([live, refuse])).toBe(false);
+   });
+
    it("lets an authored non-live binding veto the shape", () => {
       expect(canDegradeToLive(served("refuse"), new Error("x"), open)).toBe(
          false,
