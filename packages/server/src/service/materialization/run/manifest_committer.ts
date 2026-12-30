@@ -32,7 +32,10 @@ import {
    newestServingEntries,
    SUPERSEDED_TABLES_KEY,
 } from "../domain/serving_line";
-import { runStoreBindingResolverFor } from "./run_history";
+import {
+   runStoreBindingResolverFor,
+   withoutPassedKeyChecks,
+} from "./run_history";
 import type {
    MaterializationEnvironment,
    MaterializationHost,
@@ -49,6 +52,7 @@ import {
    entryDestination,
 } from "../domain/types";
 import { addressMoved } from "../domain/binding";
+import { contractWithoutPassedKeys } from "../domain/column_contract";
 import { entryGeneration, isGeneration, sameBuild } from "../domain/generation";
 import {
    fetchManifestEntries,
@@ -638,7 +642,7 @@ export class ManifestCommitter {
       },
    ): Promise<Record<string, ManifestEntry>> {
       const carried = referenceManifestToEntries(referenceManifest);
-      await this.seedFromBoundManifest(
+      const gaps = await this.seedFromBoundManifest(
          carried,
          pkg,
          snapshot,
@@ -653,6 +657,17 @@ export class ManifestCommitter {
             store.excludeId,
             store.reader,
          );
+      }
+      // Last, so that what the caller or this worker's store holds stays.
+      for (const [eid, { contract, builtFrom }] of Object.entries(gaps)) {
+         const entry = carried[eid];
+         carried[eid] = {
+            ...entry,
+            ...(entry.contract === undefined && contract ? { contract } : {}),
+            ...(entry.builtFrom === undefined && builtFrom
+               ? { builtFrom }
+               : {}),
+         };
       }
       return carried;
    }
@@ -672,6 +687,13 @@ export class ManifestCommitter {
     * (a reference the run declined, which the bound entry never stands in
     * for) and a bound entry whose `builtAddress` is not its key
     * (`address_moved`). Best-effort. Mutates `carried`.
+    *
+    * No key check that passed is seeded: the table may have been rebuilt in
+    * place since the bind, and the check says nothing of its rows now. Answers
+    * two facts of each database entry it seeded, which the caller fills in
+    * where nothing else gives them: its `contract` (without one, no bind serves
+    * the table) and its `builtFrom` (without it, a standalone run keeps the
+    * table when an upstream it read was rebuilt).
     */
    async seedFromBoundManifest(
       carried: Record<string, ManifestEntry>,
@@ -679,17 +701,16 @@ export class ManifestCommitter {
       snapshot: FetchedManifest | undefined,
       instructions: BuildInstruction[],
       declined: ReadonlySet<string> = new Set(),
-   ): Promise<void> {
+   ): Promise<Record<string, Pick<ManifestEntry, "contract" | "builtFrom">>> {
+      const gaps: Awaited<ReturnType<typeof this.seedFromBoundManifest>> = {};
       const manifestLocation = pkg.getReadableManifestLocation();
-      if (!manifestLocation) return;
+      if (!manifestLocation) return gaps;
       let fetched = snapshot?.credentialed ? snapshot : undefined;
       fetched ??= (await rereadBound(manifestLocation)) ?? snapshot;
-      if (!fetched) return;
+      if (!fetched) return gaps;
       // Storage entries carry their full shape; database ones are rebuilt from
       // the tableName manifest.
-      const bound: Record<string, ManifestEntry> = {
-         ...fetched.extractEntries,
-      };
+      const bound = withoutPassedKeyChecks(fetched.extractEntries);
       for (const [eid, e] of Object.entries(fetched.tableNameManifest)) {
          if (!bound[eid]) {
             bound[eid] = {
@@ -731,6 +752,15 @@ export class ManifestCommitter {
             logAddressMoved("bound manifest entry", eid);
             continue;
          }
+         const database = fetched.tableNameManifest[eid];
+         if (database) {
+            gaps[eid] = {
+               contract: contractWithoutPassedKeys(
+                  database.contract,
+               ) as ManifestEntry["contract"],
+               builtFrom: database.builtFrom,
+            };
+         }
          const existing = carried[eid];
          if (!existing) {
             carried[eid] = entry;
@@ -749,6 +779,7 @@ export class ManifestCommitter {
          }
          carried[eid] = merged;
       }
+      return gaps;
    }
 
    /**
