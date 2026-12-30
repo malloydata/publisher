@@ -709,7 +709,8 @@ class AnsweringAgent(unittest.TestCase):
             at = {"environment": "e", "package": "p", "mcp_url": "u"}
             asked, plain = loop_agents.answer("q", at, "m", (), west), loop_agents.answer("q", at, "m", ())
         self.assertEqual([[x.get("givens") for x, _ in loop_agents.calls_to(a["steps"], "execute_query")] for a in (asked, plain)], [[west], [None]])
-        self.assertIn(json.dumps(west), began[0][0])
+        self.assertEqual(began[0][0], began[1][0] + loop_agents.CALLER)      # no name, no value: a model may hide them from agents
+        self.assertNotRegex(began[0][0], "REGION|West")
         self.assertEqual(began[1], (loop_agents.PROMPT.format(question="q", environment="e", package="p"), ("e", "p")))
 
     def test_one_that_left_its_fence_is_not_counted(self):

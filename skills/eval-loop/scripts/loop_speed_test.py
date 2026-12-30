@@ -407,6 +407,19 @@ class Steps(unittest.TestCase):
     def run_row(self) -> dict[str, Any]:
         return loop_speed.State(self.host).run
 
+    def test_a_query_logged_with_given_names_only_is_timed_with_the_values_a_person_set(self):
+        (self.host.folder / "q.jsonl").write_text('{"query": "run: s -> a", "givenKeys": ["REPORT_ID"], "count": 9}\n'
+                                                  '{"query": "run: s -> b", "givenKeys": ["REPORT_ID", "DAY"], "givens": {"DAY": 3}}\n'
+                                                  '{"query": "run: s -> c", "givenKeys": ["AREA"]}\n')
+        with self.assertRaisesRegex(loop.Stop, r"3 queries are left out: .* AREA, REPORT_ID .* givens = \{ AREA = \.\.\., REPORT_ID = \.\.\. \}"):
+            loop_speed.cmd_next(self.host, "measure_latency")
+        self.host.settings["speed"]["givens"] = {"REPORT_ID": 7, "DAY": 5}
+        said = loop_speed.cmd_next(self.host, "measure_latency")
+        self.assertIn('timed with those of [speed]: {"REPORT_ID": 7}', said)
+        self.assertIn("1 queries are left out: the log names the givens AREA without a value", said)
+        self.assertEqual({q["query_text"]: q["givens"] for q in self.host.rows("query")},
+                         {"run: s -> a": '{"REPORT_ID": 7}', "run: s -> b": '{"DAY": 3, "REPORT_ID": 7}'})
+
     def test_a_table_goes_from_its_prediction_to_a_keep_and_every_step_asks_the_one_place(self):
         self.picked()
         self.assertIn("PUBLISH", self.next())           # still the old model: nothing is timed

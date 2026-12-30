@@ -14,6 +14,7 @@ On the case:
 |---|---|---|
 | `qid` | their id, prefixed with the set name | a slug of the question's first words plus a counter. Keep it stable: scores are keyed on it |
 | `question` | the text, byte for byte. Exception: a source hard-wrapped at a column width has each line break inside a question made one space, the seal is on the unwrapped text, and `sourceNote` says so | not a case. Never reconstruct a question from a criterion |
+| `givens` | a region, a role or a report id that came with the question | absent when the answer does not depend on who asks. `{"REGION": "West"}`: the caller's givens, sent with the golden's query and with every search and query of the answering agent. The same question from two callers is two cases, each with its own golden. Never guess a value |
 | `questionSha` | never | stamped by `import_cases.py --stamp` |
 | `split` | rarely | you choose and freeze it at import (the eval-loop skill's `reference/sizing-a-set.md`) |
 | `patterns` | almost never; their `category` or `tags` may suggest it | propose the pattern names the question exercises (`["rank", "season"]`) from the model's surface, and show them to the person. The set audit reads them |

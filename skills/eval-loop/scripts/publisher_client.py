@@ -97,9 +97,17 @@ class Package:
             got = self.post(f"/models/{_q(model)}/query", {"query": text, "compactJson": True, **({"givens": givens} if givens else {})})
         except CannotAsk as e:
             if e.status in (400, 403, 404, 422):       # the query's own fault. Any other failure says nothing about it
-                return [], {}, (e.payload or {}).get("message") or str(e)
+                return [], {}, ((e.payload or {}).get("message") or str(e)) + self.not_sent(model, givens or {})
             raise
         return json.loads(got["result"]), got["path"]["query"], None
+
+    def not_sent(self, model: str, givens: dict[str, Any]) -> str:
+        """The givens a model has no default for that a refused query did not carry. The server's refusal does not name them."""
+        try:
+            names = [g["name"] for g in self.get(f"/models/{_q(model)}").get("givens") or [] if g.get("required") and g["name"] not in givens]
+        except CannotAsk:
+            return ""
+        return f" The model has no default for the given {', '.join(names)}, and none was sent. Fix: add it to `givens`" if names else ""
 
     def model_files(self) -> dict[str, str]:
         """{path: text} of every model file the server shows, those an index.malloy hides too when it allows it."""

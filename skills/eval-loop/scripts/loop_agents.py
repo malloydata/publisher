@@ -50,8 +50,9 @@ to run a Malloy query against the model. Base the answer only on what the model 
 question, say so plainly and name the data that is missing rather than using something else in its place.
 
 Finish with the number or rows you found, and the final Malloy query you ran."""
-# Who is asking, when the answer depends on it. The hook puts the givens in each call, so an agent can neither forget nor change them.
-CALLER = "\n\nThe person who asks holds these givens: {givens}. They go with each of your searches and queries, so you need not set them."
+# For a question whose answer depends on who asks. The hook puts the givens in each call. The agent is told neither their names nor
+# their values: where people ask, they come with the request, and a model may hide them from agents.
+CALLER = "\n\nWhat the model has to know about the person who asks is added to each of your searches and queries, so you need not set any given."
 # Sent once, in the same conversation, to an agent that ran a query, ended its turn and printed none. It says nothing of right or wrong.
 FINISH = "Give your final answer now: the number or rows you found, and the final Malloy query you ran."
 
@@ -255,7 +256,7 @@ def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...
     """One try at one question by one fresh agent: the columns of an answer row, its steps, and `why` when it did
     not end well. One that did not is asked once more, and the second try stands. One that ran out of time is not:
     a step would take twice as long, and most likely say the same."""
-    prompt = PROMPT.format(question=question, environment=at["environment"], package=at["package"]) + (CALLER.format(givens=json.dumps(givens)) if givens else "")
+    prompt = PROMPT.format(question=question, environment=at["environment"], package=at["package"]) + (CALLER if givens else "")
     fence = (at["environment"], at["package"], *([json.dumps(givens)] if givens else []))
     paid, out = 0.0, {}
     for _ in range(2):

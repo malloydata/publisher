@@ -58,7 +58,9 @@ seconds would have avoided, a line (`reuse`) and in total (`reuse()` has the
 rule).
 
 A query that names givens without their values cannot be replayed as it ran:
-it is left out and counted, never guessed. A refused query (access denied, a
+it is counted apart, never guessed. Its line has `givenKeys`, the names it still
+needs, and the evaluation loop times it only with values a person set.
+`--given NAME=VALUE` gives one here. A refused query (access denied, a
 source not queryable: 403 or 404, or an `outcome` of `denied_*` or
 `refused_*`) and a failed one (any other status not 2xx) are left out and
 counted apart. Identical queries (same text, model and givens) are one line.
@@ -265,7 +267,10 @@ def from_store(base: str, package: str,
             continue
         ran = {"scanned": number(r.get("scanned_bytes")), "ran": 1}
         if r.get("given_names"):
-            yield {"skip": "names givens without their values", "at": at, "environment": env, **ran}
+            text = {} if r.get("ad_hoc") or not r.get("query_name") else {
+                "query": query_text({"queryName": r["query_name"], "sourceName": r.get("requested_source")}),
+                "modelPath": r.get("model_path"), "count": 1, "givenKeys": sorted(r["given_names"]), "ms": number(r.get("duration_ms"))}
+            yield {"skip": "names givens without their values", "at": at, "environment": env, **ran, **text}
             continue
         if r.get("ad_hoc") or not r.get("query_name"):
             yield {"skip": "ad-hoc query text is not in the logs store", "at": at,
@@ -307,7 +312,10 @@ def from_records(records: Iterable[dict[str, Any]], package: str, environment: s
         filled = {k: fill[k] for k in missing if k in fill} if fill else {}
         if len(filled) < len(set(missing)):
             yield {"skip": "names givens without their values", "at": at, "environment": env,
-                   "scanned": number(r.get("scannedBytes")), "ran": int(r.get("count") or 1)}
+                   "scanned": number(r.get("scannedBytes")), "ran": int(r.get("count") or 1),
+                   "query": query_text(r), "modelPath": r.get("modelPath"), "count": int(r.get("count") or 1), "surface": r.get("surface") or None,
+                   "givens": {**{k: v for k, v in (r.get("givens") or {}).items() if v is not None}, **filled} or None,
+                   "givenKeys": sorted(set(missing) - set(filled)), "ms": number(r.get("durationMs"))}
             continue
         yield {"query": query_text(r), "modelPath": r.get("modelPath"),
                "givens": {**(r.get("givens") or {}), **filled} or None, "count": int(r.get("count") or 1),
@@ -637,7 +645,7 @@ def workload(items: Iterable[dict[str, Any]], runs: list[list[dict[str, Any]]] |
         if not it.get("query") or not it.get("modelPath"):
             skipped["no query text or model path"] = skipped.get("no query text or model path", 0) + 1
             continue
-        key = (it["query"], it["modelPath"], json.dumps(it.get("givens"), sort_keys=True),
+        key = (it["query"], it["modelPath"], json.dumps([it.get("givens"), it.get("givenKeys")], sort_keys=True),
                it.get("surface") or "", it.get("environment") or "", it.get("group") or "", it.get("why_test") or "")
         if it.get("session"):
             sessions.setdefault(key, set()).add(str(it["session"]))
@@ -774,12 +782,15 @@ def main(argv: list[str] | None = None) -> int:
     windows = sorted({int(w) for w in windows})
     runs: list[list[dict[str, Any]]] = []
     lines, skipped = workload(with_reuse(items, windows) if windows else items, runs)
+    # What names givens without their values: the same lines, each with the names it still needs.
+    wait_runs: list[list[dict[str, Any]]] = []
+    waits, _ = workload([{k: v for k, v in it.items() if k not in ("skip", "ran")} for it in items if it.get("skip") and it.get("query")], wait_runs)
     given_to = sum(1 for w in lines if w.pop("given_here", False))
     # Every row's time, a left-out one's included: the window is how long the
     # logs cover, and a run of named views among mostly ad-hoc traffic is still
     # that many runs over the whole window.
     days = a.days or window_days(items)
-    if lines and days is None:
+    if (lines or waits) and days is None:
         print("Invalid input: no query carries a timestamp, so the window it covers is unknown and "
               "its counts cannot be made runs a day. Fix: pass --days <the window in days>",
               file=sys.stderr)
@@ -787,7 +798,7 @@ def main(argv: list[str] | None = None) -> int:
     lines = with_logged(lines, runs, items, days or 1.0, a.run_times)
     total = sum(w["count"] for w in lines)
     out = sorted((weighed(w, a.likely_tests) for w in lines), key=lambda w: -w["count"])
-    for w in per_day(out, days or 1.0):
+    for w in per_day(out + with_logged(waits, wait_runs, items, days or 1.0, a.run_times), days or 1.0):
         print(json.dumps(w))
     refused = sum(n for why, n in skipped.items() if why.startswith("refused"))
     # One query is on a line of its own for each surface and group its runs fall in: it is one query.
@@ -811,13 +822,17 @@ def main(argv: list[str] | None = None) -> int:
     if givens:
         print(f"--given {', '.join(givens)} was given to {given_to} of {len(lines)} lines, which had no givens or named "
               f"them without a value; their times are for that caller", file=sys.stderr)
+    if waits:
+        names = ", ".join(sorted({k for w in waits for k in w["givenKeys"]}))
+        print(f"{len(waits)} queries ({sum(w['count'] for w in waits)} runs) name givens whose values the log does not hold: {names}. Their lines "
+              f"say so in `givenKeys`. The evaluation loop times them once `givens` under [speed] holds a value for each", file=sys.stderr)
     if not lines and skipped.get("no request body (the log is not at debug level)"):
         print("Fix: restart Publisher with PUBLISHER_LOGGING_LEVEL=debug for the capture window",
               file=sys.stderr)
     if skipped.get("ad-hoc query text is not in the logs store"):
         print("To replay the ad-hoc queries too: run Publisher with PUBLISHER_LOGGING_LEVEL=debug "
               "for the capture window and read its log with --publisher-log", file=sys.stderr)
-    return 0 if lines else 1
+    return 0 if lines or waits else 1
 
 
 if __name__ == "__main__":

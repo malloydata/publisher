@@ -270,6 +270,11 @@ A copy of over a million rows gets no predicted time. A draft server with no man
 `scripts/workload_from_logs.py` writes, or one you write: a JSON object on each line,
 `{"query": "run: orders -> by_day", "count": 120}`, where `count` is how often it runs in a day.
 
+**Queries whose givens have no value in the log.** A log may keep the names of a query's givens and not their values. Such a line
+holds `givenKeys`, the names it still needs. A person sets the values to time with under `[speed]`, such as
+`givens = { REPORT_ID = 7 }`. `next` says which values were used, and the rows keep them. A query that still lacks one is left out and
+counted, and `next` names the given to add. Do not choose a value yourself.
+
 One Publisher can be both. Give its config file two environments that name the same folder, `draft` and `live`, and
 start it with `--watch-env draft`. Then `environment = "draft"` in `loop.toml`, and under `[speed]`
 `environment = "live"` and `queries = "queries.jsonl"`.
@@ -309,6 +314,11 @@ A golden is an approved value and one query on the model that gives it. The `eva
 `reference/case-format.md`. `import-set`, and every run when it starts, runs each query. They say which ones do not give
 the approved value, which do not run, and which work something out that the model does not define. None of that stops a
 run. `import-set` refuses a query that writes a join, extends a source, makes a source or reads a raw table.
+
+**When the answer depends on who asks**, such as a user's region, a case holds `givens`: `{"REGION": "West"}`. The same question from two
+callers is two cases, each with its own golden. The loop adds the givens to the golden's query, and to every search and query of the
+answering agent, which is not told what they are. The judge, `next` and the results page show them. A case with no givens on a model that needs one is
+named by `import-set`, with the given to add.
 
 The fields that search has to find are read from the query, so nobody writes them down. A golden with no query is left out
 of the search stage. When none has one the stage is skipped: `next` and `status` say so, and the run goes straight to

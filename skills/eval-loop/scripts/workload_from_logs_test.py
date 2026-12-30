@@ -163,7 +163,9 @@ class PerDay(unittest.TestCase):
                                       (["REGION", "YEAR"], {"YEAR": 2025}, "dashboard"), (["REGION", "PLAN"], None, "ai"))]
         code, got, err = self.run_main(rows, "--given", "REGION=EU")
         self.assertEqual((code, [w["givens"] for w in got]),
-                         (0, [{"REGION": "EU"}, {"YEAR": 2025, "REGION": "EU"}, {"YEAR": 2025, "REGION": "EU"}]))
+                         (0, [{"REGION": "EU"}, {"YEAR": 2025, "REGION": "EU"}, {"YEAR": 2025, "REGION": "EU"}, {"REGION": "EU"}]))
+        self.assertEqual([w.get("givenKeys") for w in got], [None, None, None, ["PLAN"]])     # never guessed: the line says what it needs
+        self.assertIn("1 queries (1 runs) name givens whose values the log does not hold: PLAN", err)
         self.assertIn("left out 1: names givens without their values", err)
         self.assertIn("2 distinct queries (3 runs", err)   # one query on two surfaces is one query
 
@@ -425,7 +427,7 @@ class Reuse(unittest.TestCase):
     def reused(self, rows, *flags):
         rc, out, err = PerDay.run_main(self, rows, "--days", "1", "--reuse-windows", "600", *flags)
         self.assertEqual(rc, 0)
-        got = [w["reuse"] for w in out]
+        got = [w["reuse"] for w in out if "givenKeys" not in w]
         return (sum(r["avoided"]["600"]["runs"] for r in got), sum(r["avoided"]["600"]["ms"] for r in got),
                 sum(r["counted_runs"] for r in got)), err
 
@@ -515,18 +517,19 @@ class LoggedCost(unittest.TestCase):
         self.assertEqual(got, {"runs": 7, "days": 0.00001, "bytes": 50, "bytes_runs": 5, "cached_runs": 0})
 
     def test_bytes_and_cached_runs_on_each_line_and_over_the_whole_log(self):
-        (x, y), said = self.lines(self.ROWS)
+        (x, y, z), said = self.lines(self.ROWS)
         # The run left out for its given counts in the log's total; the failed one does not.
         log = {"runs": 4, "days": 2.0, "bytes": 4_000_000_000, "bytes_runs": 3, "cached_runs": 1}
         self.assertEqual(x["logged"], {"runs": 2, "days": 2.0, "bytes": 3_000_000_000, "bytes_runs": 2,
                                        "cached_runs": 1, "log": log})
         # A run that reported nothing is not one that read 0 bytes.
         self.assertEqual(y["logged"], {"runs": 1, "days": 2.0, "log": log})
+        self.assertEqual((z["query"], z["givenKeys"], z["count"]), ("run: a -> z", ["REGION"], 0.5))
         self.assertIn("read 2 GB a day for 3 of the 4 runs that ended well, on lines or left out; 33% of them read 0 "
                       "bytes", said)
 
     def test_the_start_of_each_run_only_when_asked(self):
-        (x, _), _ = self.lines(self.ROWS, "--run-times")
+        (x, *_), _ = self.lines(self.ROWS, "--run-times")
         self.assertEqual(x["logged"]["at"], [3600.0, 3900.0])
         (x,), _ = self.lines([{**self.ROWS[0], "count": 5}], "--run-times")
         self.assertNotIn("at", x["logged"])
