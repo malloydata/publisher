@@ -263,12 +263,16 @@ export function remoteConnectionTypeOf(
 /**
  * The project a BigQuery connection puts before a table written as a dataset
  * and a table (`dataset.table`), as far as its configuration says it:
- * `defaultProjectId`, else the service account key's `project_id`, the same
- * choice `connections/types/bigquery.ts` hands Malloy as `projectId`.
+ * `defaultProjectId`, else the service account key's `project_id`, which
+ * `connections/types/bigquery.ts` hands Malloy as `projectId`; else
+ * `billingProjectId`, which Malloy's connection opens its client with and
+ * falls back to (`projectId = config.projectId || this.bigQuery.projectId`).
+ * An impersonated connection, which has no key, is of the last kind unless it
+ * sets `defaultProjectId`.
  *
  * Undefined for any other connection, and for a BigQuery connection that
- * names neither: there Malloy takes the project from the credential it finds
- * when it connects, which nothing knows without connecting.
+ * names none of the three: there Malloy takes the project from the credential
+ * it finds when it connects, which nothing knows without connecting.
  */
 export function bigQueryDefaultProject(
    config: object | null | undefined,
@@ -278,16 +282,20 @@ export function bigQueryDefaultProject(
       bigqueryConnection?: {
          defaultProjectId?: unknown;
          serviceAccountKeyJson?: unknown;
+         billingProjectId?: unknown;
       } | null;
    };
    if (type !== "bigquery" || !bigquery) return undefined;
    if (isName(bigquery.defaultProjectId)) return bigquery.defaultProjectId;
-   if (typeof bigquery.serviceAccountKeyJson !== "string") return undefined;
+   const billing = isName(bigquery.billingProjectId)
+      ? bigquery.billingProjectId
+      : undefined;
+   if (typeof bigquery.serviceAccountKeyJson !== "string") return billing;
    try {
       const key = JSON.parse(bigquery.serviceAccountKeyJson) as {
          project_id?: unknown;
       } | null;
-      return isName(key?.project_id) ? key.project_id : undefined;
+      return isName(key?.project_id) ? key.project_id : billing;
    } catch {
       // A key that does not parse opens no connection either.
       return undefined;
@@ -313,6 +321,8 @@ export function underBigQueryProject(
       dialectName: "BigQuery",
    });
    if (!decoded.ok || decoded.segments.length !== 2) return undefined;
+   // No project holds a backtick, and none can be quoted with one in it.
+   if (project.includes("`")) return undefined;
    const bare = dialect.tablePathBareIdentRegex.exec(project);
    const written =
       bare && bare[0] === project

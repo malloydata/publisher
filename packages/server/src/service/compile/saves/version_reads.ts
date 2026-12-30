@@ -37,8 +37,10 @@ export class ContractLacksInputError extends Error {
 
 /**
  * Why `lacking` is not found, where a BigQuery connection is the cause: its
- * configuration names no project, so no one can say under which project the
- * contract holds a table written as a dataset and a table. Undefined: another cause.
+ * configuration names no project (no `defaultProjectId`, no key, no
+ * `billingProjectId`), so no one can say under which project the contract
+ * holds a table written as a dataset and a table. Undefined: another cause.
+ * The names are told as JSON strings, not as Malloy.
  */
 function projectUnsaid(
    lacking: readonly MissingInput[],
@@ -50,11 +52,13 @@ function projectUnsaid(
       return type === "bigquery" &&
          bigQueryProject === undefined &&
          underBigQueryProject("p", input.name) !== undefined
-         ? [`${input.connection}.table('${input.name}')`]
+         ? [
+              `${JSON.stringify(input.name)} on connection ${JSON.stringify(input.connection)}`,
+           ]
          : [];
    });
    if (tables.length === 0) return undefined;
-   return `The version's contract holds ${tables.join(", ")} under a BigQuery project, and the connection's configuration names none, so the table cannot be found there. Set defaultProjectId on the connection, or write the table as project.dataset.table.`;
+   return `The version's contract holds ${tables.join(", ")} under a BigQuery project, and the connection's configuration names none (no defaultProjectId, no service account key, no billingProjectId), so the table cannot be found there. Set defaultProjectId on the connection, or write the table as project.dataset.table.`;
 }
 
 /** What a job is given at once, and how it reads the rest. */

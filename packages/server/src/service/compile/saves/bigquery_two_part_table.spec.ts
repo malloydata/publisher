@@ -236,7 +236,7 @@ describe("a BigQuery table written as a dataset and a table", () => {
       await expect(failed).rejects.toBeInstanceOf(ContractLacksInputError);
       // It says which tables, why, and the two ways out.
       await expect(failed).rejects.toThrow(
-         "The version's contract holds bq.table('d.users'), bq.table('e.users') under a BigQuery project, and the connection's configuration names none, so the table cannot be found there. Set defaultProjectId on the connection, or write the table as project.dataset.table.",
+         'The version\'s contract holds "d.users" on connection "bq", "e.users" on connection "bq" under a BigQuery project, and the connection\'s configuration names none (no defaultProjectId, no service account key, no billingProjectId), so the table cannot be found there. Set defaultProjectId on the connection, or write the table as project.dataset.table.',
       );
    });
 });
@@ -339,6 +339,68 @@ describe("the project a BigQuery connection reads a dataset under", () => {
             },
             "said",
          ],
+         // Last, the billing project, which Malloy's client is opened with.
+         [
+            {
+               type: "bigquery",
+               bigqueryConnection: { billingProjectId: "billed" },
+            },
+            "billed",
+         ],
+         // An impersonated connection has no key: its billing project, unless it says another.
+         [
+            {
+               type: "bigquery",
+               bigqueryConnection: {
+                  impersonateServiceAccount: "sa@p.iam.gserviceaccount.com",
+                  billingProjectId: "billed",
+               },
+            },
+            "billed",
+         ],
+         [
+            {
+               type: "bigquery",
+               bigqueryConnection: {
+                  impersonateServiceAccount: "sa@p.iam.gserviceaccount.com",
+                  billingProjectId: "billed",
+                  defaultProjectId: "said",
+               },
+            },
+            "said",
+         ],
+         [
+            {
+               type: "bigquery",
+               bigqueryConnection: {
+                  serviceAccountKeyJson: key("of-key"),
+                  billingProjectId: "billed",
+               },
+            },
+            "of-key",
+         ],
+         [
+            {
+               type: "bigquery",
+               bigqueryConnection: {
+                  defaultProjectId: "said",
+                  serviceAccountKeyJson: key("of-key"),
+                  billingProjectId: "billed",
+               },
+            },
+            "said",
+         ],
+         // A key that names no project leaves it to the billing project.
+         [
+            {
+               type: "bigquery",
+               bigqueryConnection: {
+                  serviceAccountKeyJson: "{}",
+                  billingProjectId: "billed",
+               },
+            },
+            "billed",
+         ],
          // The credential says it when the connection opens, and nothing before.
          [{ type: "bigquery", bigqueryConnection: {} }, undefined],
          [
@@ -371,6 +433,8 @@ describe("the project a BigQuery connection reads a dataset under", () => {
       for (const path of ["t", "p.d.t", "`p.d.t`", "d."]) {
          expect(underBigQueryProject("p", path)).toBeUndefined();
       }
+      // No project holds a backtick: such a configuration finds nothing, and throws nothing.
+      expect(underBigQueryProject("p`q", "d.t")).toBeUndefined();
    });
 });
 
@@ -467,7 +531,7 @@ describe("a version that a start makes from such a contract, with the warehouse 
       await expect(
          new VersionMaker(pool).buildModels({ packageName, job, read }),
       ).rejects.toThrow(
-         /bq\.table\('d\.users'\).* names none.* Set defaultProjectId on the connection, or write the table as project\.dataset\.table\./,
+         /"d\.users" on connection "bq".* names none.* Set defaultProjectId on the connection, or write the table as project\.dataset\.table\./,
       );
    }, 120_000);
 });
