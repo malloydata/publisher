@@ -46,7 +46,7 @@ import { VersionRef } from "../../core/identity";
 import type { RunStore } from "../host";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import { readRunHistory } from "./run_history";
-import { stampNames } from "./table_mark_sql";
+import { type BuildStamp, stampNames } from "./table_mark_sql";
 import { readBuildStamp } from "./table_ownership";
 import { databaseTableSite } from "./table_site";
 import { isOpenTarget } from "./target_repair";
@@ -423,9 +423,11 @@ function resumedTargetOf(
  * for `instruction`, to commit again rather than build: the same generation
  * of the same address into the same table, which the table's build stamp
  * still names (a dialect whose marks Publisher cannot read takes the record
- * alone), over no upstream this run built again. Undefined when it must be
- * built: no such record, a table rebuilt, dropped or unreadable since, or
- * an upstream built in this run (the table was built over its old copy).
+ * alone), over no upstream this run built again. The stamp must be of this
+ * record's build, as a host's may have the same address and generation.
+ * Undefined when it must be built: no such record, a table rebuilt, dropped
+ * or unreadable since, or an upstream built in this run (the table was built
+ * over its old copy).
  */
 export async function keptByResume(args: {
    resumed: ResumedTargets | undefined;
@@ -448,7 +450,10 @@ export async function keptByResume(args: {
       !(
          typeof stamp === "object" &&
          stampNames(stamp, address, target.generation!) &&
-         (stamp.run === undefined || stamp.run === target.materializationId)
+         (stamp.run === undefined || stamp.run === target.materializationId) &&
+         // A run a host instructed is not resumed, so its build is another's.
+         stamp.host !== true &&
+         !stampedAfter(stamp, target.entry?.builtAt)
       )
    ) {
       return undefined;
@@ -457,6 +462,15 @@ export async function keptByResume(args: {
       ...(target.entry as unknown as ManifestEntry),
       reused: RESUMED,
    };
+}
+
+/** Whether `stamp` was written after the build that finished at `builtAt`, whose own is not. */
+function stampedAfter(stamp: BuildStamp, builtAt: unknown): boolean {
+   return (
+      stamp.at !== undefined &&
+      typeof builtAt === "string" &&
+      stamp.at * 1000 > Date.parse(builtAt)
+   );
 }
 
 /**

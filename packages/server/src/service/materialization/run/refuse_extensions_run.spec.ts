@@ -337,6 +337,69 @@ describe("a source that extends or joins one declared refuse", () => {
       });
    }, 120_000);
 
+   it("holds a query whose table is gone to a refuse source only where its live rows are that source's", async () => {
+      const rows = (of: string, of2: string) =>
+         `${of} -> { group_by: k; aggregate: a is ${of2} }`;
+      await load("refuse", {
+         "base.malloy": `source: raw is warehouse.table('ev') extend { primary_key: id }
+#(materialize) name="t_plain"
+source: plain is ${rows("raw", "amount.sum()")}
+#(materialize) name="t_strict" freshness.fallback="refuse"
+source: strict is ${rows("raw", "amount.max()")}
+#(materialize) name="t_over"
+source: over is ${rows("strict", "a.sum()")}
+#(materialize) name="t_joined"
+source: joined is raw extend { join_one: s is strict on k = s.k } -> { group_by: k; aggregate: a is s.a.max() }
+source: plain_more is plain extend { dimension: twice is a * 2 }
+source: plain_join is plain extend { join_one: s is strict on k = s.k }
+`,
+      });
+      await build();
+      const connection = await env.getMalloyConnection("warehouse");
+      const ran = async (query: string) => {
+         try {
+            const served = await (await heldModel(
+               await pkg(),
+               "base.malloy",
+            ))!.runQuery(unrecordedAudit(), { query: `run: ${query}` });
+            return served.servedFrom ?? "live";
+         } catch {
+            return "not answered";
+         }
+      };
+      const all = async () => ({
+         plain: await ran("plain -> { select: a }"),
+         "an extension of it": await ran("plain_more -> { select: twice }"),
+         "its join to strict": await ran("plain_join -> { group_by: s.a }"),
+         "one built on strict": await ran("over -> { select: a }"),
+         "one that joins strict": await ran("joined -> { select: a }"),
+         strict: await ran("strict -> { select: a }"),
+      });
+      const served = {
+         plain: "database",
+         "an extension of it": "database",
+         "its join to strict": "database",
+         "one built on strict": "database",
+         "one that joins strict": "database",
+         strict: "database",
+      };
+      expect(await all()).toEqual(served);
+      for (const table of ["t_plain", "t_over", "t_joined"]) {
+         await connection.runSQL(`DROP TABLE "${table}"`);
+      }
+      const gone = {
+         ...served,
+         plain: "live_fallback",
+         "an extension of it": "live_fallback",
+         "its join to strict": "not answered",
+         "one built on strict": "not answered",
+         "one that joins strict": "not answered",
+      };
+      expect(await all()).toEqual(gone);
+      await connection.runSQL(`DROP TABLE "t_strict"`);
+      expect((await all()).strict).toBe("not answered");
+   }, 120_000);
+
    it("does not refuse a query that is built on neither, unless its own source names one", async () => {
       await load("refuse");
       const OWN = "source: mine is raw extend { dimension:";

@@ -311,6 +311,64 @@ export function viewReadsOf(
    return reads;
 }
 
+const nameOf = (id: unknown): string | undefined =>
+   typeof id === "string" ? (parseSourceID(id)?.name ?? id) : undefined;
+
+/** The sources `def` is, or extends or renames, itself first; never what its query reads. */
+function sourcesItIs(
+   def: Json | undefined,
+   modelDef: ModelDef,
+   out: string[] = [],
+): string[] {
+   const contents = modelDef.contents as Record<string, unknown>;
+   const { sourceID, extends: base, referenceID } = def ?? {};
+   for (const name of [sourceID, base, referenceID].map(nameOf)) {
+      if (name === undefined || out.includes(name)) continue;
+      out.push(name);
+      sourcesItIs(contents[name] as Json | undefined, modelDef, out);
+   }
+   return out;
+}
+
+/** One query of those an extract runs, by the sources its own stages read. */
+interface QuerySourceReads {
+   reads: {
+      /** The sources it is, or extends or renames. */
+      is: string[];
+      /** Those it may extend, with nothing to show it ({@link mayExtendTable}). */
+      mayBe: string[];
+      /** The query it computes, by its place in the list. */
+      runs?: number;
+   }[];
+}
+
+/**
+ * The queries the compiled query `view` runs, itself first, and the sources
+ * each reads: how a source is reached, by the query itself or only inside
+ * another source.
+ */
+export function sourceReadsOf(
+   view: PreparedQueryView,
+   modelDef: ModelDef,
+): QuerySourceReads[] {
+   const queries = queriesRun(view, modelDef, new Set());
+   const placeOf = new Map(queries.map((q, i) => [q.query, i]));
+   const declared = modelSources(modelDef);
+   return queries.map(({ reads }) => ({
+      reads: reads.map(({ source }) => {
+         const is = sourcesItIs(source, modelDef);
+         const mayBe = declared
+            .filter((def) => mayExtendTable(source, def))
+            .map((def) => nameOf(def.sourceID)!)
+            .filter((name) => !is.includes(name));
+         const runs = source.query
+            ? placeOf.get(source.query as object)
+            : undefined;
+         return { is, mayBe, ...(runs !== undefined && { runs }) };
+      }),
+   }));
+}
+
 /**
  * Each source the compiled query `view` reads with an argument other than
  * its default (`s(cat is 'B')`), itself, through an extension or in a join
@@ -328,19 +386,7 @@ export function argumentReadsOf(
    view: PreparedQueryView,
    modelDef: ModelDef,
 ): { source: string; arguments: string[]; within: string[] }[] {
-   const contents = modelDef.contents as Record<string, unknown>;
-   const nameOf = (id: unknown) =>
-      typeof id === "string" ? (parseSourceID(id)?.name ?? id) : undefined;
-   // The sources `def` is, or extends or renames; never what its query reads.
-   const isA = (def: Json | undefined, out: string[] = []): string[] => {
-      const { sourceID, extends: base, referenceID } = def ?? {};
-      for (const name of [sourceID, base, referenceID].map(nameOf)) {
-         if (name === undefined || out.includes(name)) continue;
-         out.push(name);
-         isA(contents[name] as Json | undefined, out);
-      }
-      return out;
-   };
+   const isA = (def: Json) => sourcesItIs(def, modelDef);
    const declared = modelSources(modelDef);
    return queriesRun(view, modelDef, new Set()).flatMap((query) =>
       query.reads.flatMap(({ source, arguments: calls }) => {

@@ -166,6 +166,15 @@ export interface PlannedExtract {
       within: { modelPath: string; source: string }[];
    }[];
    /**
+    * The queries its compiled query runs, itself first, and the sources each
+    * reads by name (model/ir/extract_view_reads.ts, `sourceReadsOf`): what
+    * decides which stored tables it reads only inside another one's. Absent
+    * when its model could not be read. Never on the wire.
+    */
+   sourceReads?: {
+      reads: { is: string[]; mayBe: string[]; runs?: number }[];
+   }[];
+   /**
     * The tables its compiled query reads, with the columns of each and, for one
     * read whole, all of its columns (`tableColumnsOf`): what decides whether a
     * database types them all. Never on the wire.
@@ -258,6 +267,12 @@ export interface StoredUpstreamPlan {
    /** How a message names it: the source, `s.v` for a view, the query. */
    label: string;
    origin: Exclude<TableKind, "pair">;
+   /**
+    * The query reads its rows only through other stored definitions here,
+    * whose own tables hold what they took from it: a build waits for its
+    * table, and need not read it.
+    */
+   nested?: true;
 }
 
 /**

@@ -136,8 +136,10 @@ import {
    withGeneratedNamesMapped,
 } from "../../extracts/extract_scan";
 import {
+   bigQueryDefaultProject,
    catalogConnection,
    connectionAsConfigured,
+   connectionConfigOf,
    extractBoundView,
    connectionTypeOf,
    managedSchemasOf,
@@ -2052,6 +2054,9 @@ export class PackageLoadPool {
          const remoteType = remoteConnectionTypeOf(conn);
          const extractAddresses = extractAddressesOf(conn);
          const moves = destinationMoveOf(conn);
+         const bigQueryProject = bigQueryDefaultProject(
+            connectionConfigOf(conn),
+         );
          const storedIdentity = this.storedIdentityOf(
             msg.connectionName,
             conn as unknown as Connection,
@@ -2077,6 +2082,7 @@ export class PackageLoadPool {
                        },
                     }
                   : {}),
+               ...(bigQueryProject !== undefined ? { bigQueryProject } : {}),
                digest:
                   typeof conn.getDigest === "function"
                      ? conn.getDigest()
