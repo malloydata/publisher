@@ -19,6 +19,7 @@ import { join } from "path";
 import request from "supertest";
 import { markStoreUnrecoverable } from "../../liveness";
 import { logger } from "../../logger";
+import { reopenChildRunsForTests } from "../ingest/child_transport";
 import { __setPackageLoadPoolForTests } from "../package/load/package_load_pool";
 import { PackageMemoryGovernor } from "../package/package_memory_governor";
 
@@ -106,6 +107,8 @@ beforeEach(() => {
 afterEach(() => {
    process.exit = originalExit;
    mock.restore();
+   // A real shutdown latches the process-wide child gate closed; later specs need it open.
+   reopenChildRunsForTests();
 });
 
 // Shutdown drains the package-load pool through getPackageLoadPool(), which
@@ -731,6 +734,20 @@ describe("performGracefulShutdownAfterDrain", () => {
       );
       const close = calls.indexOf("close");
       expect(calls.slice(close + 1)).toEqual(["exit:1"]);
+   });
+
+   it("kills the dlt children", async () => {
+      const health = await freshHealth();
+      const kill = spyOn(
+         await import("../ingest/child_transport"),
+         "killChildren",
+      );
+      try {
+         await health.performGracefulShutdownAfterDrain(idle(), idle(), 0);
+         expect(kill).toHaveBeenCalledTimes(1);
+      } finally {
+         kill.mockRestore();
+      }
    });
 
    it("logs the graceful-close wait, then closes the logger once, then exits", async () => {

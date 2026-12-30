@@ -143,7 +143,7 @@ export const MODULE_PUBLIC = {
    "service/start": ["server_versions"],
    "service/syncs": ["sync_service", "sync_schemas"],
    "service/pipelines": ["credential_auth"],
-   "service/ingest": ["work_dir"],
+   "service/ingest": ["child_transport", "work_dir"],
    "service/model": "open",
    "service/governance": "open",
    "service/reports": "open",

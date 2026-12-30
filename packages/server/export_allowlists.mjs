@@ -11,11 +11,8 @@
 /** The patch gate holds storage/migrations/ unchanged in a patch release. */
 const MIGRATIONS = "storage/migrations/ changes only in a minor release";
 
-/** Why the dlt child's code has exports no caller has yet, by the caller that takes each. */
-const NO_CHILD_YET = {
-   transport: "the dlt child's transport, a later change, imports it",
-   startup:
-      "the server's startup imports it once there is a dlt child to start",
+/** Why the dlt child's code has exports no caller has yet, by the caller that takes each and so removes its entry. */
+const NO_PULL_YET = {
    request: "the code that makes a pull's request, a later change, imports it",
    run: "the run that starts a dlt child, a later change, imports it",
 };
@@ -97,14 +94,9 @@ export const UNIMPORTED_EXPORTS = {
       "named in service/governance/README.md",
    "service/governance/query_governor.ts#GovernDecision":
       "named in service/governance/README.md",
-   "service/ingest/child_protocol.ts#ColumnType": NO_CHILD_YET.request,
-   "service/ingest/child_protocol.ts#CursorType": NO_CHILD_YET.request,
-   "service/ingest/child_protocol.ts#IngestFailure": NO_CHILD_YET.transport,
-   "service/ingest/child_protocol.ts#MAX_LINE_BYTES": NO_CHILD_YET.transport,
-   "service/ingest/child_protocol.ts#RunInput": NO_CHILD_YET.transport,
-   "service/ingest/child_protocol.ts#RunRequest": NO_CHILD_YET.transport,
-   "service/ingest/child_protocol.ts#failureText": NO_CHILD_YET.run,
-   "service/ingest/child_protocol.ts#secretValues": NO_CHILD_YET.transport,
+   "service/ingest/child_protocol.ts#ColumnType": NO_PULL_YET.request,
+   "service/ingest/child_protocol.ts#CursorType": NO_PULL_YET.request,
+   "service/ingest/child_protocol.ts#failureText": NO_PULL_YET.run,
    "service/locks/index.ts#LockKind": "named in service/locks/README.md",
    "service/logs/log_store_exporter.ts#MAX_HELD_ROWS":
       "named in service/logs/README.md",
@@ -256,14 +248,8 @@ export const SPEC_ONLY_EXPORTS = {
    "service/governance/filter_binding_guard.ts#ownCompileProofCount": SPEC_ONLY,
    "service/governance/gate_dimension.ts#containsNegatedMembership": SPEC_ONLY,
    "service/governance/given_type.ts#givenTypeIsList": SPEC_ONLY,
-   "service/ingest/child_protocol.ts#RunProgress": NO_CHILD_YET.transport,
-   "service/ingest/child_protocol.ts#parseRunEvent": NO_CHILD_YET.transport,
-   "service/ingest/child_protocol.ts#secretVariables": NO_CHILD_YET.transport,
-   "service/ingest/work_dir.ts#claimStagedObjects": NO_CHILD_YET.transport,
-   "service/ingest/work_dir.ts#createRunDirs": NO_CHILD_YET.run,
-   "service/ingest/work_dir.ts#emptyStaging": NO_CHILD_YET.transport,
-   "service/ingest/work_dir.ts#prepareWorkDir": NO_CHILD_YET.startup,
-   "service/ingest/work_dir.ts#removeRunDirs": NO_CHILD_YET.run,
+   "service/ingest/work_dir.ts#createRunDirs": NO_PULL_YET.run,
+   "service/ingest/work_dir.ts#removeRunDirs": NO_PULL_YET.run,
    "service/inputs/refusal.ts#BindingReason": SPEC_ONLY,
    "service/locks/index.ts#checkLockOrder": SPEC_ONLY,
    "service/locks/index.ts#heldLocks": SPEC_ONLY,
