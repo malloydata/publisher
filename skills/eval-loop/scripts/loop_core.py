@@ -401,12 +401,12 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
 
 
 def decide_search(split: dict[str, str], base: dict[str, Tally], cand: dict[str, Tally]) -> dict[str, Any]:
-    """Kept when every needed field comes back on more tries for more questions than it does on fewer."""
+    """Kept when more of the needed fields that were asked for come back for more questions than fewer do."""
     moves = {q: moved(base[q], cand[q]) for q in split if base.get(q, NONE)[2] and cand.get(q, NONE)[2]}
     up, down = ([q for q in moves if moves[q] == way] for way in ("gained", "lost"))
     hidden = {q for q, s in split.items() if s != "working"}
     return {"gained": len(up), "lost": len(down), "result": "kept" if len(up) > len(down) else "dropped", "reason": (
-        f"every needed field came back on more tries for {names_of(up, hidden) or 'no question'} and on "
+        f"more of the needed fields that a search asked for came back for {names_of(up, hidden) or 'no question'} and "
         f"fewer for {names_of(down, hidden) or 'none'}, of {len(moves)} questions searched again")}
 
 

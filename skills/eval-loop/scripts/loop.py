@@ -418,13 +418,22 @@ class State:
         return {q: loop_golden.gives(c) for q, c in loop_golden.audit_all(self.host, asked).items()}
 
     def search_tallies(self, version: str) -> dict[str, Tally]:
-        out: dict[str, Tally] = {}
-        for (q, _), rows in self.searches(version).items():
-            if any(r["returned"] is None for r in rows):
+        """The search stage's score: of the needed fields the searches asked for, counted on each saved try, how many came back. A
+        field no search asked for is in no count, before an edit or with it: the same searches cannot find it."""
+        out, unasked = dict[str, Tally](), self.never_asked()
+        for (q, n), rows in self.searches(version).items():
+            left = lacked(rows, None)
+            if left is None:
                 continue   # what one of its searches returned is not known: not a try
-            p, f, n = out.get(q, NONE)
-            out[q] = (p, f + 1, n + 1) if last_search(rows)["missing"] else (p + 1, f, n + 1)
+            never = unasked.get((q, n), set())
+            of, f = len(set(listed(self.needs(q, version))) - never), len(set(left) - never)
+            p, was, all_ = out.get(q, NONE)
+            out[q] = (p + of - f, was + f, all_ + of)
         return out
+
+    def never_asked(self) -> dict[tuple[str, int], set[str]]:
+        """The needed fields that no search of a saved try asked for."""
+        return {k: {x for x, why in got.items() if why == "NEVER-ASKED"} for k, got in self.missed(self.last["base_model_version"]).items()}
 
     def sent(self, version: str, qid: str, try_n: int) -> Rows:
         """The searches one try's own agent sent."""
@@ -435,25 +444,21 @@ class State:
         return {(v["question_id"], v["try_n"]): got for v in self.verdicts
                 if v["model_version"] == version and v["question_id"] in self.questions and v["try_n"] <= TRIES and (got := misses(v))}
 
-    def not_returned(self) -> dict[str, set[str]]:
-        """For each question, the fields search did not return on the best model so far although every search was asked: those of
-        the tries that lack no other. Sending a search again cannot find what it never asked for, so a try that also
-        lacks such a field cannot be mended by an edit of the search stage."""
-        never, out = {k: {x for x, why in got.items() if why == "NEVER-ASKED"} for k, got in self.missed(self.last["base_model_version"]).items()}, {}
+    def not_returned(self) -> dict[str, dict[str, int]]:
+        """For each question, the fields that a search asked for and that did not come back on the best model so far, with on how many saved tries."""
+        out, unasked = dict[str, dict[str, int]](), self.never_asked()
         for k, rows in self.searches(self.best()).items():
-            left = lacked(rows, None)
-            if left and not never.get(k, set()) & set(left):
-                out.setdefault(k[0], set()).update(left)
+            for x in set(lacked(rows, None) or []) - unasked.get(k, set()):
+                on = out.setdefault(k[0], {})
+                on[x] = on.get(x, 0) + 1
         return out
 
     def not_found(self) -> list[str]:
-        """Working questions with a field that was asked for and that search did not return, on the best model so far, and which no search
-        edit has aimed at: those answered wrong, then those answered right without the golden's measure, which search did not return."""
+        """Working questions with a field that was asked for and did not come back, on the best model so far, and which no search
+        edit has aimed at, whatever else their tries lacked: those answered wrong, then the others, the most misses first."""
         aimed = {q for c in self.candidates if c["stage"] == "search" for q in listed(c["aims"])}
-        found, base = self.not_returned(), self.last["base_model_version"]
-        wrong, again = self.not_right(base), self.without_measure(base, ": not returned")
-        return [q for q in [*wrong, *(q for q in self.working if q not in wrong and again.get(q, 0) >= MOVED_BY)]
-                if q not in aimed and q in found]
+        found, wrong = self.not_returned(), self.not_right(self.last["base_model_version"])
+        return sorted((q for q in self.working if q in found and q not in aimed), key=lambda q: (q not in wrong, -sum(found[q].values())))
 
 
 def step(s: State, served: str | None = None) -> tuple[str, dict[str, Any]]:
@@ -967,11 +972,12 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
             if stage == "search" else "make the answers right. Every question is answered again three times")
     out = [f"PROPOSE, {stage} stage (it ends after {s.edits_left(stage)} more edits in a row that are not kept). Make one small edit to the model that will {what}.",
            f"The model is in {s.host.settings['repo']}. Write in what a thing means. Never write in an answer.", "", "What is wrong:"]
+    rebuilt = s.without_measure(version, ": not returned")
     for q in questions:
         f, sure = s.finding(q, version) or {}, q not in s.not_right(version)
         now_ = tally(s.on_model(version)[q])
         out += [f"- {q}: {s.asked(q)}", f"  right on {now_[0]} of {now_[2]} tries now" + (
-                    "" if q in s.can_gain(version) else ". The answers did not use the measure of the golden's query, and search did not return it" if sure else f". Only sometimes wrong, and still to be mended: aim an edit at it alone, or with others like it. "
+                    "" if q in s.can_gain(version) else ". The answers did not use the measure of the golden's query, and search did not return it" if q in rebuilt else "" if sure else f". Only sometimes wrong, and still to be mended: aim an edit at it alone, or with others like it. "
                     f"It is kept when all of {PROOF} tries are right" + ("" if now_[1] >= SOMETIMES else ", if a person agrees: it was wrong too seldom for tries to show it")),
                 *([] if sure else [f"  finding: {f.get('cause')}. {f.get('evidence')}"]), f"  what counts as right: {meaning(s.goldens[q])}",
                 f"  the query that gives it: {clip(s.query_of(q, version), 900) or 'none'}"]
@@ -979,7 +985,7 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
             out += [f"  {loop_golden.NOT_DEFINED}: {own}"]
         if stage == "search":
             tries = [rows for (x, _), rows in s.searches(s.best()).items() if x == q]
-            lacks = sorted(s.not_returned().get(q, ()))
+            lacks = [f"{x} (on {n} of {len(tries)} tries)" for x, n in sorted(s.not_returned().get(q, {}).items())]
             asked = list(dict.fromkeys(t for rows in tries for r in rows for t in searched(r)))
             out += [f"  asked for, and not returned: {', '.join(lacks)}", f"  agents searched for: {'; '.join(asked[:12])}"]
     tried = [c for c in s.candidates if c["candidate_n"] in s.decided]
@@ -990,7 +996,8 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
         out += ["An edit the search stage dropped may be handed in once more here, as it was: a better description can change an answer "
                 "without changing a search. Save it and submit it, without a `next` between: `next` puts it back."]
     if stage == "search":
-        out += ["", "Fields that no search asked for (NEVER-ASKED) are not in this list: the same searches cannot find them.", "This stage sees only the fields the goldens name. A new field cannot show a gain here: keep it for the answer stage."]
+        out += ["", "Fields that no search asked for (NEVER-ASKED) are not in this list and count for nothing here: the same searches cannot find them. "
+                "An edit is kept when more of the fields that were asked for come back, for more questions than fewer do.", "This stage sees only the fields the goldens name. A new field cannot show a gain here: keep it for the answer stage."]
     out += ["", "What kind of edit. A description is enough when the model has a field that gives the answer, and the agents did not find it or read it "
             "wrongly. It is not enough when no field holds the rule, so that each agent has to write the filter, the ratio or the grain by itself "
             "from a sentence, or when agents that were sent the sentence still answered wrongly. Then add a new field or measure that "

@@ -270,8 +270,23 @@ class SlippedQuestions(unittest.TestCase):
         self.assertEqual(loop.about_misses(now, "v0"), [
             "Needed fields missing from a try, NOT-RETURNED (asked for, and search did not return it): 1, with a right answer: 1 held out.",
             "Needed fields missing from a try, NEVER-ASKED (no search asked for it): 3, with a right answer: b and 1 held out."])
-        self.assertEqual(now.not_returned(), {"held-c": {"s.g"}})       # no edit can mend b by sending its searches again
-        self.assertEqual(said(why | {("b", 3): "s.g: NOT-RETURNED"}).not_returned(), {"b": {"s.g"}, "held-c": {"s.g"}})
+        self.assertEqual(now.not_returned(), {"held-c": {"s.g": 1}})       # no edit can mend b by sending its searches again
+        self.assertEqual(said(why | {("b", 3): "s.g: NOT-RETURNED"}).not_returned(), {"b": {"s.g": 1}, "held-c": {"s.g": 1}})
+
+    def test_the_search_stage_scores_the_fields_that_were_asked_for(self):
+        """b's every try lacks f, which it asked for, and g, which it did not. Its h came back."""
+        s = self.with_searches({"v0": "yyy"})
+        s.host.load("verdict", [{**v, "missed": "s.f: NOT-RETURNED, s.g: NEVER-ASKED" if v["question_id"] == "b" else None} for v in s.host.rows("verdict") if v["model_version"] == "v0"])
+        def sent(version, by, found, missing):
+            s.host.load("search_result", [{"run_id": "r", "model_version": version, "question_id": "b", "try_n": n, "search_n": 1, "sent_by": by, "targets": "{}",
+                                           "returned": "[]", "found": found, "missing": missing} for n in (1, 2, 3)])
+            return loop.State(s.host)
+        now = sent("v0", "agent", "s.h", "s.f, s.g")
+        self.assertEqual((now.not_returned()["b"], now.search_tallies("v0")["b"]), ({"s.f": 3}, (3, 3, 6)))
+        self.assertIn("b", now.not_found())
+        for found, missing, move in (("s.f, s.h", "s.g", "gained"), ("s.g, s.h", "s.f", "same"), ("s.f, s.g", "s.h", "same"), ("s.g", "s.f, s.h", "lost")):
+            after = sent("v1", "loop", found, missing)
+            self.assertEqual(core.moved(after.search_tallies("v0")["b"], after.search_tallies("v1")["b"]), move, found)
 
     def test_small_losses_do_not_add_up_over_edits(self):
         """Its best on any kept model is the measure, not the model just before."""

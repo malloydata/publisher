@@ -609,7 +609,7 @@ async function change(page, { target, runs }, runId, n) {
   const tally = (right, of) => (of ? `${right} of ${of}` : '')
   const noEdit = !stored && c.result === 'waits' && c.base_model_version === (c.model_version ?? c.base_model_version)
   page.append(h('h1', {}, cap(c.title)), h('p', { cls: 'lead' }, word(c.result, RESULT), stored ? ' A stored table.' : noEdit ? ' No edit was made.' : ' An edit to the model. ',
-    !stored && !noEdit && (c.stage === 'search' ? 'It was tested on search alone: did every needed field come back. No agent answered.' : 'It was tested on answers: did the agent get them right.')),
+    !stored && !noEdit && (c.stage === 'search' ? 'It was tested on search alone: do more of the needed fields come back. No agent answered.' : 'It was tested on answers: did the agent get them right.')),
   // A table's reason names queries by id. The rows that hold their text are asked for below in any case.
   section('Why', null, () => ask(stored ? queryChangesOf(c) : questionChangesOf(where)).catch(() => []), (rows) => [
     h('div', {}, c.reason ? reasonOf(stored ? c.reason : plainFor(c.reason, rows), rows) : c.result === 'proposed' ? 'It is only proposed: nobody has picked it, and nothing was built. To act on it, start a run that improves latency. That run asks a person to pick a table.' : c.result === 'undecided' ? 'It has not been decided yet.' : 'No reason was recorded.'),
@@ -627,7 +627,7 @@ async function change(page, { target, runs }, runId, n) {
   } else {
     const shorter = Object.entries(json(c.table_spec) ?? {})
     if (shorter.length) page.append(section('Shorter queries for goldens', 'The model with this change holds logic that these queries wrote themselves. Each gives the approved value. A person puts it in the set, or not.', async () => shorter, (all) => all.map(([q, query]) => labelled(q, malloy(query)))))
-    page.append(section('What it gained and lost', `The tries ${c.stage === 'search' ? 'where search returned every needed field' : 'answered right'}, before the change and with it.`,
+    page.append(section('What it gained and lost', c.stage === 'search' ? 'The needed fields that came back, counted on each saved try, before the change and with it. A field no search asked for is not counted.' : 'The tries answered right, before the change and with it.',
       () => ask(questionChangesOf(where)), (rows) => {
         if (!rows.length) return none('It has not been compared yet.')
         // A question that moved, or that says something about the change, has a line. The others are counted.

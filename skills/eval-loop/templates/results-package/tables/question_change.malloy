@@ -12,7 +12,7 @@ source: question_change is duckdb.table('data/question_change.parquet') include 
     #(doc) The id of the question.
     question_id
 
-    #(doc) How many tries were right before the change. For a change of the search stage, right means search returned every needed field.
+    #(doc) How many tries were right before the change. For a change of the search stage this counts needed fields that a search asked for, on each saved try, and right means the field came back.
     base_right
 
     #(doc) How many tries were asked before the change.

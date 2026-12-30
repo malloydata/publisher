@@ -169,7 +169,7 @@ create table candidate (           -- [run_id, candidate_n]  one proposed change
 );
 -- ---------------------------------------------------------------- Compare
 create table question_change (     -- [run_id, candidate_n, question_id]  one question, before and with the change. 10 columns.
-                                   -- For a candidate of stage search, "right" below means the try's searches returned every needed field.
+                                   -- For a candidate of stage search, a "try" below is one needed field on one try that a search asked for, and "right" means it came back.
   run_id           varchar,
   candidate_n      integer,
   question_id      varchar,
