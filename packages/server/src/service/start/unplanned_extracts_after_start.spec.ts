@@ -124,7 +124,7 @@ it("refuse the plan's read, to retry, one planning at a time, until the destinat
    const warn = spyOn(logger, "warn");
    restores.push(() => warn.mockRestore());
    const plannings = () =>
-      warn.mock.calls.filter(([message]) => message === NOT_PLANNED).length;
+      warn.mock.calls.filter((call) => String(call[0]) === NOT_PLANNED).length;
    const pkg = await startedWhileDown();
    expect(plannings()).toBe(1);
 

@@ -20,8 +20,8 @@ const SRC = path.resolve(__dirname, "../..");
 /** The one-plan reads, by file, each with why it reads extracts too. */
 const ONE_PLAN_READERS: Record<string, { count: number; why: string }> = {
    "controller/package.controller.ts": {
-      count: 2,
-      why: "GET …/build-plan and a dry run's buildPlan serve the one plan",
+      count: 1,
+      why: "a dry run's buildPlan serves the one plan; GET …/build-plan reads it through the package's getBuildPlanWithExtracts",
    },
    "controller/model.controller.ts": {
       count: 1,
@@ -32,8 +32,8 @@ const ONE_PLAN_READERS: Record<string, { count: number; why: string }> = {
       why: "the compile check runs when the package plans any table, an extract included",
    },
    "service/package/package.ts": {
-      count: 1,
-      why: "the package's own overload forwards to the facade's",
+      count: 2,
+      why: "the package's own overload forwards to the facade's, and getBuildPlanWithExtracts, for GET …/build-plan, reads it where the extracts were planned",
    },
    "service/materialization/package_materialization.ts": {
       count: 1,

@@ -3786,18 +3786,21 @@ export class Package implements LoadGatedPackage {
     * reads {@link getBuildPlan}, and plans its own extracts.
     */
    public getBuildPlanWithExtracts(): BuildPlan {
-      if (this.mz.plan.extractPlanFailed) {
+      const notPlanned = this.extractsNotPlanned();
+      if (notPlanned) {
          this.replanUndecided();
-         throw this.extractsNotPlanned();
+         throw notPlanned;
       }
-      return this.mz.getBuildPlan();
+      return this.getBuildPlan();
    }
 
-   /** What a reader is told where the package's extracts could not be planned. */
-   private extractsNotPlanned(): BuildPlanRefreshingError {
-      return new BuildPlanRefreshingError(
-         `The extracts of package ${this.packageName} could not be planned. It is tried again. Retry shortly.`,
-      );
+   /** What a reader is told where the package's extracts could not be planned; undefined where they were. */
+   private extractsNotPlanned(): BuildPlanRefreshingError | undefined {
+      return this.mz.plan.extractPlanFailed
+         ? new BuildPlanRefreshingError(
+              `The extracts of package ${this.packageName} could not be planned. It is tried again. Retry shortly.`,
+           )
+         : undefined;
    }
 
    /**
@@ -3808,7 +3811,8 @@ export class Package implements LoadGatedPackage {
    public getExtractPlan(): readonly PlannedExtract[] {
       this.replanUndecided();
       // No plan is not a package without extracts.
-      if (this.mz.plan.extractPlanFailed) throw this.extractsNotPlanned();
+      const notPlanned = this.extractsNotPlanned();
+      if (notPlanned) throw notPlanned;
       return this.mz.plan.extractPlan;
    }
 
