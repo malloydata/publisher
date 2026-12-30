@@ -252,7 +252,7 @@ export class MaterializationRepository {
                   holdsLease ? ownerOf(this.lease) : null,
                   holdsLease ? this.leaseExpiry() : null,
                   // The run's control fields as columns, which are what is read;
-                  // the metadata keeps them for the release before.
+                  // the metadata keeps them for 0.32.x, whose API answers from it.
                   controlField(metadata, "trigger"),
                   controlField(metadata, "mode"),
                   controlField(metadata, "scope"),
