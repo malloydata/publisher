@@ -122,6 +122,7 @@ describe("SECURITY_PATHS", () => {
       "packages/server/src/listener_auth.ts",
       "packages/server/src/otel_span_redaction.ts",
       "packages/server/src/service/server_root/health.ts",
+      "packages/server/src/service/ingest/work_dir.ts",
       "docs/security-posture.md",
     ]) {
       expect([file, covered(file)]).toEqual([file, true]);
@@ -137,12 +138,12 @@ describe("PENDING_SECURITY_PATHS", () => {
     expect(new Set(ALL_SECURITY_PATHS).size).toBe(ALL_SECURITY_PATHS.length);
   });
 
-  it("covers the ingest directories before their files have landed", () => {
+  it("covers the paths of ingest whose files have not landed yet", () => {
     for (const file of [
-      "packages/server/src/service/ingest/work_dir.ts",
       "packages/server/dlt/dlt_child.py",
       "docker/dlt/supervisor.py",
       "packages/server/src/service/credentials/credential_service.ts",
+      "packages/server/src/service/pipelines/credential_auth.ts",
     ])
       expect([
         file,
