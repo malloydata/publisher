@@ -9,8 +9,8 @@ Patch gates: patch-gate.mjs v0.32.2 against each fix's head and the branch's tip
 | Step | Depends on | Status | Done when |
 |---|---|---|---|
 | cut | 0.32.2/release | done | release/0.32.3 is on origin at the main commit named here |
-| fix-3450 | cut | pending | test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.3 |
-| fix-3451 | cut | pending | test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.3 |
+| fix-3450 | cut | done | test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.3 |
+| fix-3451 | cut | done | test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.3 |
 | branch-green | fix-3450, fix-3451 | pending | Linux CI, Windows, the security scans and the release gates pass on the branch's tip; no Mac holds it |
 | landing | branch-green | pending | patch-gate.mjs v0.32.2 passes on the branch's tip with the ledger as its allow file; landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit |
 | gates-on-main | landing | pending | the three release gate marks pass on the landing commit |
