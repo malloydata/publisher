@@ -504,6 +504,15 @@ source: never_live is v -> { select: * }
             const { made, storedTables: got } = await planned(FILES);
             expect(made.map(({ state }) => state)).toContain("unsaved");
             expect(got?.facts).toBeUndefined();
+            const job = jobOf(folderOf(FILES), unknown);
+            const builds = await makeWholeSaves(
+               { ...job, buildModels: true },
+               read,
+            ).then(
+               () => "made",
+               (failed: Error) => failed.message,
+            );
+            expect(builds).toContain("has no save: does not read back");
          } finally {
             refusing.mockRestore();
          }

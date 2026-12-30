@@ -9,35 +9,29 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { randomBytes } from "node:crypto";
 import type { CatalogDriver } from "../catalog_driver";
 import type { ResourceRepository } from "../DatabaseInterface";
-import {
-   nameSecretFields,
-   readSecrets,
-   rebuildMissingSettings,
-   resealSecrets,
-   secretRef,
-   splitSettings,
-} from "../secrets";
+import { readSecrets, secretRef, splitSettings } from "../secrets";
+import { resealSecrets, settleSecrets } from "../settle_secrets";
 import {
    envelopeKeyId,
    keyId,
    makeKeyring,
    open,
    openConfig,
-   openConfigLeniently,
    openSecretRow,
    seal,
-   SEAL_ON_WRITE,
-   sealConfig,
    sealSecretRow,
    SecretKeyError,
 } from "../secret_cipher";
-import { UNREADABLE_SECRET, unreadableSecretField } from "../sealed_values";
+import {
+   mapSecretValues,
+   UNREADABLE_SECRET,
+   unreadableSecretField,
+} from "../sealed_values";
 import { BadRequestError, internalErrorToHttpError } from "../../errors";
 import { logger } from "../../logger";
 import { settings } from "../../settings";
 import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import { installSettings } from "../../test_helpers/settings_env";
-import { storedJson } from "./rows";
 import { createDuckDBRepository } from "./DuckDBRepository";
 
 const KEY_A = randomBytes(32).toString("hex");
@@ -48,9 +42,15 @@ const SA_JSON = '{"type":"service_account","private_key":"-----BEGIN"}';
 
 const idOf = (raw: string) => makeKeyring(raw, undefined).current!.id;
 
-/** The ring of the release that seals, under these keys. */
-const sealing = (current?: string, previous?: string) =>
-   makeKeyring(current, previous, true);
+/** `config` with each secret-named value sealed at its place in the row. */
+const sealConfig = (
+   config: object,
+   ring: ReturnType<typeof makeKeyring>,
+   rowId = "row-1",
+) =>
+   mapSecretValues(config, (secret, field) =>
+      seal(JSON.stringify(secret), ring.current!, { ...ROW, rowId, field }),
+   ) as Record<string, unknown>;
 
 const AT = { table: "connections", rowId: "row-1", field: ["password"] };
 const ROW = { table: "connections", rowId: "row-1" };
@@ -107,8 +107,8 @@ describe("secret_cipher", () => {
    });
 
    it("tells a key that holds a dot from the nested field it reads like", () => {
-      const ring = sealing(KEY_A);
-      const nested = sealConfig(warehouse(PASSWORD), ROW, ring)
+      const ring = makeKeyring(KEY_A, undefined);
+      const nested = sealConfig(warehouse(PASSWORD), ring)
          .postgresConnection as { password: string };
       const field = "postgresConnection.password";
       const moved = { name: "w", [field]: nested.password };
@@ -116,7 +116,7 @@ describe("secret_cipher", () => {
          /could not be decrypted/,
       );
       // An index is not a key spelled like one, either.
-      const listed = sealConfig({ a: [{ password: "p" }] }, ROW, ring) as {
+      const listed = sealConfig({ a: [{ password: "p" }] }, ring) as {
          a: { password: string }[];
       };
       for (const elsewhere of [
@@ -172,23 +172,8 @@ describe("secret_cipher", () => {
       ).toBe('{"postgresConnection":{"password":"made-up"}}');
    });
 
-   it("writes plaintext in this release, even with a key, and seals once sealing is on", () => {
-      expect(SEAL_ON_WRITE).toBe(false);
+   it("opens every sealed value of a config, at any depth and of any type", () => {
       const ring = makeKeyring(KEY_A, undefined);
-      expect(sealConfig(warehouse(PASSWORD), ROW, ring)).toEqual(
-         warehouse(PASSWORD),
-      );
-      expect(sealSecretRow("{}", "connections/x", ring)).toEqual({
-         ciphertext: "{}",
-         keyId: null,
-      });
-      expect(
-         JSON.stringify(sealConfig(warehouse(PASSWORD), ROW, sealing(KEY_A))),
-      ).not.toContain(PASSWORD);
-   });
-
-   it("seals every secret-named value of a config, at any depth and of any type, and opens it back", () => {
-      const ring = sealing(KEY_A);
       const config = {
          bigqueryConnection: { projectId: "p", serviceAccountKeyJson: SA_JSON },
          duckdbConnection: {
@@ -205,7 +190,7 @@ describe("secret_cipher", () => {
          secrets: { apiKey: "api-key-value", n: 3 },
          sshProxy: { privateKey: "PEM-VALUE", privateKeyPass: null },
       };
-      const sealed = sealConfig(config, ROW, ring);
+      const sealed = sealConfig(config, ring);
       const text = JSON.stringify(sealed);
       for (const secret of [
          "service_account",
@@ -218,10 +203,6 @@ describe("secret_cipher", () => {
       expect(text).toContain('"accessKeyId":"AK"');
       expect(text).toContain('"projectId":"p"');
       expect(openConfig(sealed, ROW, "c", ring)).toEqual(config);
-      // Sealing an envelope again opens it first: never sealed twice.
-      expect(openConfig(sealConfig(sealed, ROW, ring), ROW, "c", ring)).toEqual(
-         config,
-      );
       // Two values of one row are bound to their own fields: swapped, neither opens.
       const db = sealed.duckdbConnection as {
          attachedDatabases: { s3Connection?: { secretAccessKey: string } }[];
@@ -236,22 +217,6 @@ describe("secret_cipher", () => {
       expect(() => openConfig(swapped, ROW, "c", ring)).toThrow(
          /could not be decrypted/,
       );
-   });
-
-   it("re-seals a value sealed under another key, never twice", () => {
-      const old = sealing(KEY_B);
-      const both = sealing(KEY_A, KEY_B);
-      const resealed = sealConfig(
-         sealConfig(warehouse(PASSWORD), ROW, old),
-         ROW,
-         both,
-      );
-      const password = (resealed.postgresConnection as { password: string })
-         .password;
-      expect(envelopeKeyId(password)).toBe(idOf(KEY_A));
-      expect(
-         openConfig(resealed, ROW, "c", makeKeyring(KEY_A, undefined)),
-      ).toEqual(warehouse(PASSWORD));
    });
 
    it("refuses a wrong key with an error naming the setting and the key id, never the value", () => {
@@ -284,33 +249,6 @@ describe("secret_cipher", () => {
       );
    });
 
-   it("reads leniently: a value no key opens stays its envelope, named by field", () => {
-      const sealed = seal(
-         JSON.stringify(PASSWORD),
-         makeKeyring(KEY_A, undefined).current!,
-         { ...ROW, field: ["postgresConnection", "password"] },
-      );
-      const config = warehouse(sealed);
-      const read = openConfigLeniently(
-         config,
-         ROW,
-         "connection w",
-         makeKeyring(KEY_B, undefined),
-      );
-      expect(read.config).toEqual(config);
-      expect(read.unreadable.map((u) => u.field)).toEqual([
-         "postgresConnection.password",
-      ]);
-      expect(unreadableSecretField(read.config)).toBe(
-         "postgresConnection.password",
-      );
-      expect(unreadableSecretField(warehouse(PASSWORD))).toBeUndefined();
-      expect(
-         openConfigLeniently(config, ROW, "w", makeKeyring(KEY_A, undefined))
-            .config,
-      ).toEqual(warehouse(PASSWORD));
-   });
-
    it("opens a sealed value under any field name, so a later release may seal more fields", () => {
       const ring = makeKeyring(KEY_A, undefined);
       const field = "postgresConnection.userName";
@@ -330,54 +268,15 @@ describe("secret_cipher", () => {
          password: PASSWORD,
          userName: "u",
       });
-      const wrong = makeKeyring(KEY_B, undefined);
-      const read = openConfigLeniently(config, ROW, "w", wrong);
-      expect(read.unreadable.map((u) => u.field)).toEqual([field]);
-      expect(unreadableSecretField(read.config)).toBe(field);
-      // A damaged envelope in a config is unreadable too, never plaintext.
-      const damaged = openConfigLeniently(
-         warehouse("$pubsec$v1$damaged"),
-         ROW,
-         "w",
-         ring,
-      );
-      expect(damaged.unreadable.map((u) => u.field)).toEqual([
-         "postgresConnection.password",
-      ]);
-      expect(unreadableSecretField(damaged.config)).toBe(
-         "postgresConnection.password",
-      );
-   });
-
-   it("writes a sealed value under a name it does not seal opened, sealing on or off", () => {
-      const ring = makeKeyring(KEY_A, undefined);
-      const field = "postgresConnection.userName";
-      const config = {
-         ...warehouse(PASSWORD),
-         postgresConnection: {
-            host: "db.internal",
-            password: PASSWORD,
-            userName: seal(JSON.stringify("u"), ring.current!, {
-               ...ROW,
-               field: field.split("."),
-            }),
-         },
-      };
-      expect(sealConfig(config, ROW, ring)).toEqual({
-         ...config,
-         postgresConnection: {
-            host: "db.internal",
-            password: PASSWORD,
-            userName: "u",
-         },
-      });
-      const sealed = sealConfig(config, ROW, sealing(KEY_A)) as ReturnType<
-         typeof warehouse
-      >;
-      expect(sealed.postgresConnection.userName).toBe("u");
-      expect(envelopeKeyId(sealed.postgresConnection.password)).toBe(
-         ring.current!.id,
-      );
+      for (const [other, ring_] of [
+         [config, makeKeyring(KEY_B, undefined)],
+         // A damaged envelope is unreadable too, never plaintext.
+         [warehouse("$pubsec$v1$damaged"), ring],
+      ] as const) {
+         expect(() => openConfig(other, ROW, "w", ring_)).toThrow(
+            SecretKeyError,
+         );
+      }
    });
 
    it("never quotes a decrypted value that is not JSON", () => {
@@ -387,13 +286,15 @@ describe("secret_cipher", () => {
          ...ROW,
          field: ["postgresConnection", "password"],
       });
-      const read = openConfigLeniently(warehouse(sealed), ROW, "w", ring);
-      expect(read.unreadable).toHaveLength(1);
-      expect(read.unreadable[0].message).toMatch(/not valid JSON/);
-      expect(JSON.stringify(read)).not.toContain("hunter2");
-      expect(() => openConfig(warehouse(sealed), ROW, "w", ring)).toThrow(
-         SecretKeyError,
-      );
+      let message = "";
+      try {
+         openConfig(warehouse(sealed), ROW, "w", ring);
+      } catch (error) {
+         expect(error).toBeInstanceOf(SecretKeyError);
+         message = (error as Error).message;
+      }
+      expect(message).toMatch(/not valid JSON/);
+      expect(message).not.toContain("hunter2");
    });
 });
 
@@ -428,20 +329,16 @@ describe("store.secretsKey settings", () => {
    });
 });
 
-describe("secrets at rest in the store, once a release seals (step 2)", () => {
+describe("secrets at rest in the store", () => {
    let close: () => Promise<void>;
    let db: CatalogDriver;
    let repo: ResourceRepository;
    let envId: string;
    let restoreSettings: (() => void) | undefined;
 
-   // The release that seals, under the keys last set: its boot pass, and, run
-   // after each write of `repo`, the store as its own writes would leave it.
-   let nextRing = sealing();
-   const reseal = () => resealSecrets(db, nextRing);
+   const reseal = () => resealSecrets(db);
 
    const withKeys = (current?: string, previous?: string) => {
-      nextRing = sealing(current, previous);
       restoreSettings?.();
       restoreSettings = installSettings({
          env: {
@@ -458,21 +355,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       const catalog = await openSpecCatalog();
       close = catalog.close;
       db = catalog.db;
-      repo = new Proxy(createDuckDBRepository(db), {
-         get(target, name) {
-            const method = Reflect.get(target, name) as (
-               ...args: unknown[]
-            ) => Promise<unknown>;
-            if (!/^(create|update|upsert|apply)/.test(String(name))) {
-               return method.bind(target);
-            }
-            return async (...args: unknown[]) => {
-               const answer = await method.apply(target, args);
-               await reseal();
-               return answer;
-            };
-         },
-      });
+      repo = createDuckDBRepository(db);
       envId = (await repo.createEnvironment({ name: "env", path: "/tmp/env" }))
          .id;
    });
@@ -505,7 +388,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       expect(await storedText()).toContain(PASSWORD);
       expect(await reseal()).toEqual({
          resealed: 0,
-         plaintext: 2,
+         plaintext: 1,
          unreadable: [],
       });
    });
@@ -560,7 +443,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       expect(await storedText()).toContain("other-password");
       const outcome = await reseal();
       expect(outcome.unreadable).toEqual([]);
-      expect(outcome.resealed).toBe(4); // each config and its secrets row
+      expect(outcome.resealed).toBe(2);
       expect(await storedText()).not.toContain(PASSWORD);
       expect(await storedText()).not.toContain("other-password");
       expect((await repo.getConnectionById(other.id))!.config).toMatchObject({
@@ -574,7 +457,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       withKeys(KEY_A);
       const created = await create();
       withKeys(KEY_B, KEY_A);
-      expect((await reseal()).resealed).toBe(2);
+      expect((await reseal()).resealed).toBe(1);
       const text = await storedText();
       expect(text).not.toContain(idOf(KEY_A));
       expect(text).toContain(idOf(KEY_B));
@@ -588,7 +471,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       withKeys(KEY_A);
       await create();
       withKeys(undefined, KEY_A);
-      expect((await reseal()).resealed).toBe(2);
+      expect((await reseal()).resealed).toBe(1);
       const text = await storedText();
       expect(text).toContain(PASSWORD);
       expect(text).not.toContain("$pubsec$");
@@ -613,10 +496,9 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       const before = await storedText();
       const outcome = await reseal();
       expect(outcome.resealed).toBe(0);
-      expect(outcome.unreadable).toHaveLength(2);
-      expect(outcome.unreadable[0]).toBe(
-         "connections/w (postgresConnection.password)",
-      );
+      expect(outcome.unreadable).toEqual([
+         secretRef("connections", created.id),
+      ]);
       expect(await storedText()).toBe(before);
       withKeys(KEY_A);
       expect((await repo.getConnectionById(created.id))!.config).toMatchObject(
@@ -631,17 +513,11 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
          "UPDATE secrets SET ciphertext = '$pubsec$v1$cut', key_id = NULL",
       );
       const ref = secretRef("connections", created.id);
-      for (const seals of [true, false]) {
-         // No key first: with one, a release that does not seal opens the
-         // row's config, which is then plaintext to count.
-         for (const keys of [[], [KEY_A]] as string[][]) {
-            const outcome = await resealSecrets(
-               db,
-               makeKeyring(keys[0], undefined, seals),
-            );
-            expect(outcome.unreadable).toContain(ref);
-            expect(outcome.plaintext).toBe(0);
-         }
+      for (const keys of [[], [KEY_A]] as string[][]) {
+         withKeys(...keys);
+         const outcome = await reseal();
+         expect(outcome.unreadable).toContain(ref);
+         expect(outcome.plaintext).toBe(0);
       }
    });
 
@@ -703,7 +579,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
          config: { ducklakeConnection: { catalog: { password: "p" } } },
       });
       await aim("storage_destinations", lake.id);
-      await nameSecretFields(db);
+      await settleSecrets(db);
 
       const read = (await repo.getConnectionById(aimed.id))!.config;
       expect(JSON.stringify(read)).not.toContain(PASSWORD);
@@ -959,8 +835,18 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
 
       it("keeps those of a row not yet split, whose environment is sent again", async () => {
          await seedThenLoseKey(tunneled(PASSWORD, TUNNEL_KEY));
+         const [{ id }] = await repo.listConnections(envId);
          await db.run(
-            "UPDATE connections SET settings = NULL, secret_ref = NULL",
+            "UPDATE connections SET settings = NULL, secret_ref = NULL, config = ?",
+            [
+               JSON.stringify(
+                  sealConfig(
+                     tunneled(PASSWORD, TUNNEL_KEY),
+                     makeKeyring(KEY_A, undefined),
+                     id,
+                  ),
+               ),
+            ],
          );
          const before = await storedText();
          const send = (config: Config) =>
@@ -984,7 +870,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
                   JSON.stringify(splitSettings(tunneled("", "")).settings),
                ]);
                const { revision } = (await repo.listConnections(envId))[0]!;
-               await nameSecretFields(db);
+               await settleSecrets(db);
                expect((await repo.listConnections(envId))[0]).toMatchObject({
                   revision,
                   config: tunneled(PASSWORD, TUNNEL_KEY),
@@ -1019,7 +905,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
                secretFields: { postgresConnection: { token: true } },
             }),
          ]);
-         await nameSecretFields(db);
+         await settleSecrets(db);
          withKeys(KEY_B);
          const [row] = await repo.listConnections(envId);
          expect(row!.config).toEqual(
@@ -1034,7 +920,7 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
          await db.run("UPDATE connections SET settings = ?, config = '{}'", [
             JSON.stringify(splitSettings(warehouse("")).settings),
          ]);
-         await nameSecretFields(db);
+         await settleSecrets(db);
          const [row] = await repo.listConnections(envId);
          expect(row!.config).toMatchObject({
             postgresConnection: { host: "db.internal", userName: "u" },
@@ -1168,158 +1054,5 @@ describe("secrets at rest in the store, once a release seals (step 2)", () => {
       expect(() =>
          openSecretRow({ ref, ciphertext: "$pubsec$v1$damaged", key_id: null }),
       ).toThrow(SecretKeyError);
-   });
-});
-
-describe("secrets at rest in the store, in this release (step 1: read, never write)", () => {
-   let close: () => Promise<void>;
-   let db: CatalogDriver;
-   let repo: ResourceRepository;
-   let envId: string;
-   let restoreSettings: (() => void) | undefined;
-
-   const withKeys = (current?: string, previous?: string) => {
-      restoreSettings?.();
-      restoreSettings = installSettings({
-         env: {
-            ...(current ? { PUBLISHER_STORE_SECRETS_KEY: current } : {}),
-            ...(previous
-               ? { PUBLISHER_STORE_SECRETS_KEY_PREVIOUS: previous }
-               : {}),
-         },
-      }).restore;
-   };
-
-   beforeEach(async () => {
-      withKeys();
-      const catalog = await openSpecCatalog();
-      close = catalog.close;
-      db = catalog.db;
-      repo = createDuckDBRepository(db);
-      envId = (await repo.createEnvironment({ name: "env", path: "/tmp/env" }))
-         .id;
-   });
-
-   afterEach(async () => {
-      await close().catch(() => undefined);
-      restoreSettings?.();
-      restoreSettings = undefined;
-   });
-
-   const create = () =>
-      repo.createConnection({
-         environmentId: envId,
-         name: "w",
-         type: "postgres",
-         config: warehouse(PASSWORD),
-      });
-
-   it("writes plaintext with a key set, and the boot changes nothing", async () => {
-      withKeys(KEY_A);
-      await create();
-      const text = JSON.stringify([
-         await db.all("SELECT config FROM connections"),
-         await db.all("SELECT ciphertext, key_id FROM secrets"),
-      ]);
-      expect(text).toContain(PASSWORD);
-      expect(text).not.toContain("$pubsec$");
-      expect((await resealSecrets(db)).resealed).toBe(0);
-   });
-
-   it("rolled back from a release that sealed: reads its values, and the boot writes them back as plaintext", async () => {
-      withKeys(KEY_A);
-      const created = await create();
-      await resealSecrets(db, sealing(KEY_A));
-      // This release reads what the sealing release wrote.
-      expect((await repo.getConnectionById(created.id))!.config).toMatchObject(
-         warehouse(PASSWORD),
-      );
-      expect(
-         (await readSecrets(db, ["connections/" + created.id])).found.size,
-      ).toBe(1);
-      // Its boot opens every sealed value, so the store opens on the release
-      // before this one too.
-      expect((await resealSecrets(db)).resealed).toBe(2);
-      const text = JSON.stringify([
-         await db.all("SELECT config FROM connections"),
-         await db.all("SELECT ciphertext, key_id FROM secrets"),
-      ]);
-      expect(text).not.toContain("$pubsec$");
-      expect(text).toContain(PASSWORD);
-   });
-
-   it("the boot opens a sealed value under any name and names a damaged one, then settles", async () => {
-      withKeys(KEY_A);
-      const a = await create();
-      const b = await repo.createConnection({
-         environmentId: envId,
-         name: "v",
-         type: "postgres",
-         config: warehouse(PASSWORD),
-      });
-      const ring = makeKeyring(KEY_A, undefined);
-      const field = "postgresConnection.userName";
-      const withUser = {
-         ...warehouse(PASSWORD),
-         postgresConnection: {
-            host: "db.internal",
-            password: PASSWORD,
-            userName: seal(JSON.stringify("u"), ring.current!, {
-               table: "connections",
-               rowId: a.id,
-               field: field.split("."),
-            }),
-         },
-      };
-      await db.run("UPDATE connections SET config = ? WHERE id = ?", [
-         JSON.stringify(withUser),
-         a.id,
-      ]);
-      await db.run("UPDATE connections SET config = ? WHERE id = ?", [
-         JSON.stringify(warehouse("$pubsec$v1$damaged")),
-         b.id,
-      ]);
-      const first = await resealSecrets(db);
-      expect(first.resealed).toBe(1);
-      expect(first.unreadable).toEqual([
-         "connections/v (postgresConnection.password)",
-      ]);
-      // For the release before, which reads `config`.
-      const stored = await db.get<{ config: unknown }>(
-         "SELECT config FROM connections WHERE id = ?",
-         [a.id],
-      );
-      expect(storedJson(stored!.config)).toMatchObject({
-         postgresConnection: { userName: "u", password: PASSWORD },
-      });
-      const second = await resealSecrets(db);
-      expect(second.resealed).toBe(0);
-      expect(second.unreadable).toEqual(first.unreadable);
-   });
-
-   it("splits a row that has no settings and holds a sealed secret once a key opens it, and opens without it", async () => {
-      withKeys(KEY_A);
-      const created = await create();
-      await resealSecrets(db, sealing(KEY_A));
-      await db.run("UPDATE connections SET settings = NULL, secret_ref = NULL");
-      await db.run("DELETE FROM secrets");
-      withKeys(KEY_B);
-      expect(await rebuildMissingSettings(db)).toBe(0);
-      expect(await db.all("SELECT ref FROM secrets")).toEqual([]);
-      withKeys(KEY_A);
-      expect(await rebuildMissingSettings(db)).toBe(1);
-      expect((await repo.getConnectionById(created.id))!.config).toMatchObject(
-         warehouse(PASSWORD),
-      );
-   });
-
-   it("reads under store.secretsKeyPrevious while a key rotates", async () => {
-      withKeys(KEY_A);
-      const created = await create();
-      await resealSecrets(db, sealing(KEY_A));
-      withKeys(KEY_B, KEY_A);
-      expect((await repo.getConnectionById(created.id))!.config).toMatchObject(
-         warehouse(PASSWORD),
-      );
    });
 });

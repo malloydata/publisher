@@ -28,6 +28,7 @@ import { VersionMaker } from "../compile/saves/version_maker";
 import { PackageLoadPool } from "../package/load/package_load_pool";
 import { REFUSED_FILES } from "../../test_helpers/refused_files";
 import { writePackageFiles } from "../../test_helpers/temp_package";
+import { modelsOfRow } from "../extracts/extract_places";
 import { bindAtStart } from "./bind_at_start";
 import { HeldVersions } from "./held_versions";
 import { startVersions } from "./start_versions";
@@ -51,6 +52,8 @@ const maker = {
    },
    write: (...given: Parameters<VersionMaker["write"]>) =>
       new VersionMaker(pool).write(...given),
+   buildModels: (...given: Parameters<VersionMaker["buildModels"]>) =>
+      new VersionMaker(pool).buildModels(...given),
 };
 
 beforeAll(() => {
@@ -357,6 +360,35 @@ describe("the versions that a start finds", () => {
          inStore: { versions: [], saves: new Set() },
       });
       expect(await saves()).toEqual([]);
+   });
+
+   it("have the room of the models of another compiler on a full disk, though a row names them", async () => {
+      const store = new SaveStore(directory);
+      const old = "a".repeat(64);
+      await store.put(old, {});
+      const { versionOutput } = outputsOf({ ...stated, changes: ["Another."] });
+      const binding = JSON.stringify({
+         format: 1,
+         models: { compilerOutput: versionOutput, keys: [old] },
+      });
+      const { started, diskFull } = await start({
+         inStore: {
+            versions: await rows(),
+            saves: new Set(modelsOfRow({ binding })),
+         },
+         maker: {
+            ...maker,
+            make: async (version) => {
+               if (!(await store.list()).has(old)) return maker.make(version);
+               throw Object.assign(new Error("ENOSPC: no space left"), {
+                  code: "ENOSPC",
+                  syscall: "write",
+               });
+            },
+         },
+      });
+      expect(diskFull).toBe(false);
+      expect(started).toMatchObject([{ state: "loaded" }]);
    });
 
    it("fail alone, with a reason and no path of the server", async () => {

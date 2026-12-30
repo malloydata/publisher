@@ -92,24 +92,33 @@ def by_surface(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
 # `where:` (or the query's filter) makes cannot be proven to compare the same
 # on the stored table as on the warehouse (a collation). Not a grain problem:
 # no table on that source serves under that filter, whatever its grain.
-# Publisher 0.18.8 says ROW_LEVEL_GATE for it; later releases split the
-# query-filter case out as COMPARISON_SEMANTICS.
-STRING_GATE_REASONS = ("ROW_LEVEL_GATE", "COMPARISON_SEMANTICS")
+# The reason is COMPARISON_SEMANTICS for the query's filter, and
+# ROW_LEVEL_GATE for the source's `where:` (and for both in 0.18.8), which
+# also covers skips that compare no string: is_string_gate tells them apart.
 STRING_GATE_SAYS = "blocked: a string comparison the stored table can't prove (collation)"
 STRING_GATE_FIX = ("the fix is in Publisher, not the model: the router has to be able to prove the stored "
                    "table compares this string as the warehouse does. Until it can, no table on this "
                    "source serves under this filter, so propose no other table for it")
 
 
+def is_string_gate(skip: dict[str, Any]) -> bool:
+    """Whether a skip is a string comparison the table cannot prove. A
+    ROW_LEVEL_GATE counts only when it says so: a gate the table cannot keep,
+    or a column it holds inexactly, is no collation."""
+    return skip.get("reason") == "COMPARISON_SEMANTICS" or (
+        skip.get("reason") == "ROW_LEVEL_GATE"
+        and (compares_strings_differently(skip) or "collation" in str(skip.get("detail") or "")))
+
+
 def string_gate_blocks(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Per source, the queries whose path report passed over a table for a
-    string comparison it cannot prove (STRING_GATE_REASONS), with the
+    string comparison it cannot prove (is_string_gate), with the
     router's own words. Read from a replay row's `skipped` (the path
     report's `considered[]`: `outcome`, `reason`, `detail`)."""
     out: dict[str, dict[str, Any]] = {}
     for r in rows:
         for k in r.get("skipped") or []:
-            if k.get("reason") not in STRING_GATE_REASONS:
+            if not is_string_gate(k):
                 continue
             src = (r.get("shape") or {}).get("sourceName") or r.get("source") or "(other)"
             b = out.setdefault(str(src), {"qids": [], "reason": k["reason"], "detail": k.get("detail")})
@@ -120,19 +129,21 @@ def string_gate_blocks(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 # A path report's sentence for a table declined over a string comparison,
-# from a server that sends no declineCode (read_admission.ts).
+# from a server that sends neither the reason nor the leg's code
+# (read_admission.ts).
 _COMPARES_TEXT = "does not compare as its source does"
 
 
 def compares_strings_differently(skip: dict[str, Any]) -> bool:
     """Whether a path report's skip (a replay row's `skipped` item) passed a
     table over because it may not compare a string as the warehouse does (a
-    collation): the leg's `declineCode` ends in `_comparison`, it carries a
-    `comparison`, its reason is COMPARISON_SEMANTICS, or, from a server
-    that sends none of those, its sentence says so."""
-    return (str(skip.get("declineCode") or "").endswith("_comparison")
+    collation): its reason is COMPARISON_SEMANTICS, it carries a
+    `comparison`, its `declineCode` (a server before 0.32) ends in
+    `_comparison`, or, from a server that sends none of those, its
+    sentence says so."""
+    return (skip.get("reason") == "COMPARISON_SEMANTICS"
             or isinstance(skip.get("comparison"), dict)
-            or skip.get("reason") == "COMPARISON_SEMANTICS"
+            or str(skip.get("declineCode") or "").endswith("_comparison")
             or _COMPARES_TEXT in str(skip.get("detail") or ""))
 
 

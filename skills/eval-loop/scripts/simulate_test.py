@@ -184,6 +184,22 @@ class Options(unittest.TestCase):
         grain = {**ROWS[0], "skipped": [{"reason": "GRAIN_TOO_COARSE"}]}
         self.assertEqual(sim.rules.string_gate_blocks([grain]), {})
 
+    def test_only_a_string_comparison_among_the_row_level_gate_skips_blocks_a_source(self):
+        def blocked(detail, kind="materialized"):
+            skip = {"kind": kind, "outcome": "skipped", "reason": "ROW_LEVEL_GATE"}
+            return list(sim.rules.string_gate_blocks([{**ROWS[0], "skipped": [
+                {**skip, "detail": detail} if detail else skip]}]))
+        # The gate verdict, an access decision over a table as of its build, and a column held inexactly.
+        for detail in ("Every published entry point over this table carries a row-level gate it cannot keep "
+                       "yet, so its queries are answered live.",
+                       "the query carries a gate or reads a given, and reads a table stored as of its build",
+                       "the query's source scopes its rows by a column a stored table does not hold exactly"):
+            self.assertEqual(blocked(detail), [], detail)
+        # A rollup that cannot keep the source's gate: no detail.
+        self.assertEqual(blocked(None, "rollup"), [])
+        self.assertEqual(blocked("the query's source scopes its rows by a column a stored table does not "
+                                 "compare as its source does"), ["order_items"])
+
     def test_p95_counts_each_query_as_often_as_it_ran(self):
         self.assertEqual(sim.rules.weighted_percentile([(10, 99), (1000, 1)], 0.95), 10)
         self.assertEqual(sim.rules.weighted_percentile([(10, 90), (1000, 10)], 0.95), 1000)
@@ -2490,8 +2506,7 @@ class Collation(unittest.TestCase):
     says collation unknown."""
 
     # A served-copy decline as the path report gives it (query_replay.skipped).
-    DECLINED = {"kind": "materialized", "outcome": "skipped", "reason": "NOT_SERVED", "code": "served_copy",
-                "declineCode": "served_copy_filter_comparison",
+    DECLINED = {"kind": "materialized", "outcome": "skipped", "reason": "COMPARISON_SEMANTICS",
                 "detail": "the query filters on `status`, which a stored table does not compare as its "
                           "source does: its source compares the string under a collation the stored "
                           "table does not keep",
@@ -2530,8 +2545,11 @@ class Collation(unittest.TestCase):
         self.assertEqual((preds[0]["covered"], preds[0]["collation"]), (True, "served"))
 
     def test_an_older_server_s_sentence_alone_is_read_as_a_collation_decline(self):
-        old = {k: v for k, v in self.DECLINED.items() if k not in ("declineCode", "comparison")}
+        old = {k: v for k, v in self.DECLINED.items() if k != "comparison"} | {"reason": "NOT_SERVED"}
         self.assertTrue(sim.rules.compares_strings_differently(old))
+        # A server before 0.32 sent the leg's own code.
+        coded = {"reason": "NOT_SERVED", "declineCode": "served_copy_filter_comparison"}
+        self.assertTrue(sim.rules.compares_strings_differently(coded))
         self.assertFalse(sim.rules.compares_strings_differently({"reason": "GRAIN_TOO_COARSE"}))
 
     def test_a_stored_read_no_replay_checked_says_collation_unknown(self):

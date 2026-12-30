@@ -35,7 +35,8 @@
  * A measure that cannot be merged is refused (`not_mergeable`): `avg`, a
  * distinct count of an expression, an ungrouped aggregate (`all`,
  * `exclude`), or any other aggregate of a row-level field. Text outside this grammar
- * (`pick`, a cast, a date literal, a `?` or `|` condition) is `unreadable`: it
+ * (`pick`, a cast, a date literal, a truncated time such as `ts.day`, a `?` or
+ * `|` condition) is `unreadable`: it
  * may well be mergeable, but nothing here can prove it, so it is not stored.
  *
  * Every piece of generated text is re-emitted from the parse through
@@ -57,6 +58,7 @@
  */
 
 import { lexAll, type Token as LexToken } from "../../core/malloy_lexer_core";
+import { MALLOY_BARE_KEYWORDS } from "../../core/malloy_text";
 import type {
    AggregateLeaf,
    MeasureExpr,
@@ -84,7 +86,7 @@ export type MeasureRefusal =
    | { kind: "unreadable"; detail: string };
 
 type Token =
-   | { t: "ident"; v: string }
+   | { t: "ident"; v: string; quoted?: true }
    | { t: "number"; v: string }
    | { t: "string"; v: string }
    | { t: "op"; v: string };
@@ -140,7 +142,9 @@ function tokenize(text: string): Token[] {
          }
          const value = unquote(t.text);
          out.push(
-            c === "`" ? { t: "ident", v: value } : { t: "string", v: value },
+            c === "`"
+               ? { t: "ident", v: value, quoted: true }
+               : { t: "string", v: value },
          );
          k++;
          continue;
@@ -394,6 +398,13 @@ class Parser {
             };
          }
          path.push(next.v);
+         // A field named by a keyword is quoted, so a bare one here is a
+         // timeframe: `ts.day` written back as a path would name a field.
+         if (!next.quoted && MALLOY_BARE_KEYWORDS.has(next.v.toLowerCase())) {
+            throw new Unreadable(
+               `\`${path.join(".")}\`, a truncated time: declare it as a dimension and aggregate that`,
+            );
+         }
       }
       return { kind: "path", path };
    }

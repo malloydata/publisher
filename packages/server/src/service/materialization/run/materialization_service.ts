@@ -86,7 +86,7 @@ import type {
    MaterializationPackage,
    RunStore,
 } from "../host";
-import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
+import { planForRun, type RunPlan, runPlanGateText } from "./run_plan";
 import {
    type InputRefusals,
    inputRefusalsOf,
@@ -148,7 +148,6 @@ import {
 } from "./inline_uniqueness";
 import { InstructedBuild, tableSiteContext } from "./instructed_build";
 import { mintPastStamps } from "./stamped_generations";
-import { statementRunOptions } from "./build_query_tag";
 import {
    ManifestCommitter,
    rebindsOwnVersionAfter,
@@ -457,7 +456,8 @@ async function storedReadFor(
  * stored read its query routed to, or undefined: it runs on another
  * connection than its origin, answers other columns than it holds, or
  * leaves one of its stored upstreams unread (for rollups, every one of a
- * base), so it would read the origin's raw rows in that table's place.
+ * base), so it would read the origin's raw rows in that table's place. One
+ * whose rows it takes only from another's table (`nested`) may be unread.
  */
 export function storedAnswerProblem(
    p: Pick<PlannedExtract, "storedUpstreams" | "originConnection" | "columns">,
@@ -480,7 +480,7 @@ export function storedAnswerProblem(
    ) {
       return `its query over the stored tables answers the columns ${answered.columns.join(", ")}, where it holds ${planned.join(", ")}`;
    }
-   const upstreams = p.storedUpstreams ?? [];
+   const upstreams = (p.storedUpstreams ?? []).filter((u) => !u.nested);
    const rollups = upstreams.filter((u) => u.origin === "rollup");
    const unread = upstreams.find(
       (u) => u.origin !== "rollup" && !answered.reads.has(u.sourceEntityId),
@@ -2206,7 +2206,7 @@ export class MaterializationService {
       // no lock; an unversioned package's can be replaced under it.
       const compilePlan = () =>
          withCompileReason("build_plan", () =>
-            compileRunPlan(pkg, signal, packageName),
+            planForRun(pkg, signal, packageName),
          ).catch(async (error: unknown) => {
             throw await planFailureOf(
                error,
@@ -2426,6 +2426,16 @@ export class MaterializationService {
             hold,
             packageName,
          ));
+         const siteContext = () =>
+            tableSiteContext({
+               compiled,
+               environment,
+               buildMetadata: {
+                  packageMaterialization: pkg.getMaterializationConfig(),
+                  context: runQueryContext(run),
+                  publisherRunId: run.id,
+               },
+            });
          skipped = await recheckCarried({
             recheck,
             confirmExists,
@@ -2434,23 +2444,14 @@ export class MaterializationService {
             skipped,
             resettleSkips,
             owner: packageOwner(environmentName, packageName),
-            siteContext: () =>
-               tableSiteContext({
-                  compiled,
-                  environment,
-                  buildMetadata: {
-                     packageMaterialization: pkg.getMaterializationConfig(),
-                     context: runQueryContext(run),
-                     publisherRunId: run.id,
-                  },
-               }),
+            siteContext,
          });
          // Last, so a table moved back to the build has its stamp read too.
          await mintPastStamps(
             instructions,
             compiled,
             resumedGenerations,
-            (at) => statementRunOptions(environment, at, runQueryContext(run)),
+            siteContext(),
          );
       }
       const stood = skipsThatStood(skipped, carried, run);
@@ -3068,7 +3069,15 @@ export class MaterializationService {
          );
       }
       const { carried, renamed } = derived;
-      let derivedRefused = derived.refused;
+      // A declaration the plan refused holds no table in it, so deriving a
+      // standalone run's instructions never met it: named here, with its
+      // reason. A host reads it off the plan it instructs from.
+      let derivedRefused = {
+         ...(orchestrated
+            ? {}
+            : planRefusalsOf(target.planRefusals, opts.sourceNames)),
+         ...derived.refused,
+      };
       const {
          entries: builtEntries,
          failures: builtFailures,
@@ -3890,6 +3899,18 @@ function authorNameOfBuildSource(name: string): string | undefined {
       return `${result.sourceName} -> ${result.viewName}`;
    }
    return result?.queryName;
+}
+
+/** Of the plan's refusals, those a run of `sourceNames` (absent: every source) is of. */
+function planRefusalsOf(
+   refusals: Readonly<Record<string, RefusedSource>>,
+   sourceNames: readonly string[] | undefined,
+): Record<string, RefusedSource> {
+   return Object.fromEntries(
+      Object.entries(refusals).filter(
+         ([, { name }]) => !sourceNames || sourceNames.includes(name),
+      ),
+   );
 }
 
 /**

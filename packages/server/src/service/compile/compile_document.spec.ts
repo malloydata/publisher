@@ -129,6 +129,33 @@ Hello
          expect(result.document?.cells).toEqual([]);
       });
 
+      it("answers a cell's prose in its `text` alone, and a text tile's in its `markdown`", async () => {
+         const cell = `#(markdown) Why it is here.
+source: d is open_src extend {}`;
+         const result = await compile(
+            `## artifact { layout="linear" tiles=["intro" { kind="text" }, "d -> { aggregate: c }"] }
+##|(markdown) intro
+Hello
+|##
+${cell}
+`,
+         );
+         expect(
+            result.document?.cells.map(({ codeLine: _, ...rest }) => rest),
+         ).toEqual([
+            {
+               type: "code",
+               kind: "definition",
+               text: cell,
+               proseLines: [[0, 0]],
+            },
+         ]);
+         expect(manifestOf(result).tiles?.[0]).toMatchObject({
+            kind: "text",
+            markdown: "Hello",
+         });
+      });
+
       it("answers a linear tag with no tiles, the retired cell format, with its finding and no document", async () => {
          for (const tag of [
             '## artifact { layout="linear" }',

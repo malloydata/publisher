@@ -40,7 +40,12 @@ import type { ConsideredVariant } from "../../query/query_router";
 import type { FreshnessManifest } from "../domain/types";
 import type { TableOrigin } from "../domain/table_plans";
 import { forEachFieldPath } from "../../model/ir/array_query";
-import { declineOfCode, LOST_DETAIL } from "../domain/leg_decline";
+import {
+   declineOfCode,
+   LOST_DETAIL,
+   type ServeVerdictReason,
+   VERDICT_SKIP_REASONS,
+} from "../domain/leg_decline";
 import {
    rollupQueryKind,
    type RollupQueryFacts,
@@ -93,8 +98,8 @@ export interface PlannedTable {
  * freshness window it reads now).
  */
 export interface LiveTableVerdict {
-   /** The verdict's reason: `unreachable`, `row_level_gate`, `refused`. Open. */
-   reason: string;
+   /** The verdict's reason: `unreachable`, `row_level_gate`, `refused`, … */
+   reason: ServeVerdictReason;
    /** The source a query names to reach it: a rollup's base, else its own. */
    sourceName: string;
 }
@@ -341,7 +346,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
       rollupMemberDeclines(input.considered),
       storageAnswered,
    );
-   const { considered, skipped, markUsed, skip } = tally;
+   const { considered, skipped, markUsed, skip, decline } = tally;
    // A table the served copy read (its decision names the table) is built,
    // whatever the catalog this report reads says: it is never NOT_BUILT.
    const servedCopyRead = (t: TableState) =>
@@ -380,7 +385,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
             storageDecision !== undefined &&
             (storageDecision.code === "served_copy_column_left_out" ||
                storageDecision.code === "served_copy_other_arguments" ||
-               declineOfCode(storageDecision.code)?.code === "served_copy") &&
+               declineOfCode(storageDecision.code)?.yieldsToVerdict) &&
             storageDecision.outcome !== "used" &&
             t.tableId !== undefined &&
             storageDecision.tableIds?.includes(t.tableId)
@@ -390,13 +395,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
             // table's, or a read admission
             // declined: a scope, a filter or the result the table does not
             // compare as its source does): that is why it was not read.
-            skip(
-               t,
-               skipReasonOf(storageDecision),
-               storageDecision.callerDetail,
-               undefined,
-               declinedOf(storageDecision),
-            );
+            decline(t, storageDecision);
          } else if (
             !gateNamed &&
             storageDecision?.code === "served_copy_not_served" &&
@@ -407,13 +406,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
             // cannot graft, or no table it re-roots on the query's chain):
             // the nearest table on the chain is the one it did not read,
             // named as the served copy names its own.
-            skip(
-               t,
-               skipReasonOf(storageDecision),
-               storageDecision.callerDetail,
-               declineOfCode(storageDecision.code)?.code,
-               declinedOf(storageDecision),
-            );
+            decline(t, storageDecision);
             gateNamed = true;
          }
       }
@@ -440,9 +433,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
    // A gate's skip never names what the gate reads, and a grain dimension may
    // be one: the grain is left off it, whichever decided the skip.
    for (const c of considered) {
-      if (c.reason === "ROW_LEVEL_GATE" || c.code === "row_level_gate") {
-         delete c.grain;
-      }
+      if (c.reason === "ROW_LEVEL_GATE") delete c.grain;
    }
    return {
       query: input.shape,
@@ -466,7 +457,8 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
  */
 interface PathTally {
    considered: ApiCandidate[];
-   skipped: Set<ApiCandidate>;
+   /** The skips a serve verdict may explain, each with the leg's own decline, if one gave it. */
+   skipped: Map<ApiCandidate, SkipDecision | undefined>;
    readonly servedBy: ApiServer;
    markUsed(t: TableState): void;
    /**
@@ -474,13 +466,9 @@ interface PathTally {
     * a second `%{}` embed): past its window, it marks the answer stale.
     */
    noteRead(tableId: string | undefined): void;
-   skip(
-      t: TableState,
-      reason: SkipReason,
-      detail?: string,
-      code?: string,
-      declined?: Declined,
-   ): void;
+   skip(t: TableState, reason: SkipReason): void;
+   /** A table a leg declined: its reason and `detail`, else the `detail` given. */
+   decline(t: TableState, decision: SkipDecision, detail?: string): void;
    /** A table the plan refused to build and gave no address: named without a `tableId`. */
    refuse(t: TableState): void;
 }
@@ -492,23 +480,11 @@ interface PathTally {
 const REFUSED_DETAIL =
    "This table is not built: the package's warnings say why.";
 
-/** A candidate's `declineCode` and `comparison`, from the leg that declined it. */
-type Declined = Pick<ApiCandidate, "declineCode" | "comparison">;
-
-/**
- * The leg's own decline code, when `decision` carries one the decline table
- * lists, and the comparison it declined on, for the wire.
- */
-function declinedOf(
-   decision: Pick<ConsideredVariant, "code" | "comparison">,
-): Declined {
-   return {
-      ...(decision.code !== undefined && declineOfCode(decision.code)
-         ? { declineCode: decision.code }
-         : {}),
-      ...(decision.comparison ? { comparison: decision.comparison } : {}),
-   };
-}
+/** What a leg said of a table it declined. */
+type SkipDecision = Pick<
+   ConsideredVariant,
+   "code" | "callerDetail" | "comparison"
+>;
 
 /** A table's `origin` on the wire, when its mechanism is known. */
 function originField(t: Pick<TableState, "origin">): {
@@ -553,8 +529,7 @@ function pathTally({
          ? { queryKind, viewCount: rollupQuery.viewCount }
          : {};
    const considered: ApiCandidate[] = [];
-   // The candidates skip() recorded, whose table's serve verdict is read.
-   const skipped = new Set<ApiCandidate>();
+   const skipped: PathTally["skipped"] = new Map();
    let servedBy: ApiServer = { kind: "live" };
    let answeredStale = false;
    const markUsed = (t: TableState) => {
@@ -584,12 +559,11 @@ function pathTally({
       answeredStale = true;
       if (servedBy.kind !== "live") servedBy = { ...servedBy, stale: true };
    };
-   const skip = (
+   const addSkip = (
       t: TableState,
       reason: SkipReason,
+      decision?: SkipDecision,
       detail?: string,
-      code?: string,
-      declined?: Declined,
    ) => {
       if (!t.tableId) return;
       // It counts as past its bound, whatever its age.
@@ -602,11 +576,10 @@ function pathTally({
          ...metBy(t),
          outcome: "skipped",
          reason,
-         ...(code ? { code } : {}),
          ...(detail ? { detail } : {}),
-         ...declined,
+         ...(decision?.comparison ? { comparison: decision.comparison } : {}),
       };
-      skipped.add(candidate);
+      skipped.set(candidate, decision);
       considered.push(candidate);
    };
    // Not in `skipped`: no serve verdict is keyed on a table with no address.
@@ -617,8 +590,7 @@ function pathTally({
          ...nameFields(t, isVisibleSource),
          ...metBy(t),
          outcome: "skipped",
-         reason: "NOT_SERVED",
-         code: "refused",
+         reason: "REFUSED",
          detail: REFUSED_DETAIL,
       });
    };
@@ -630,7 +602,14 @@ function pathTally({
       },
       markUsed,
       noteRead,
-      skip,
+      skip: (t, reason) => addSkip(t, reason),
+      decline: (t, decision, detail) =>
+         addSkip(
+            t,
+            skipReasonOf(decision),
+            decision,
+            decision.callerDetail ?? detail,
+         ),
       refuse,
    };
 }
@@ -645,7 +624,7 @@ function viewTableDecision(
    decided: ReadonlyMap<ConsideredVariant["kind"], ConsideredVariant>,
    onChain: ReadonlySet<string>,
 ): ApiQueryPath | undefined {
-   const { considered, markUsed, skip, refuse } = tally;
+   const { considered, markUsed, skip, decline, refuse } = tally;
    const viewDecision = decided.get(
       input.view?.kind === "query" ? "query" : "view",
    );
@@ -685,13 +664,7 @@ function viewTableDecision(
       } else if (viewDecision?.reason === "row_level_gate") {
          skip(t, "ROW_LEVEL_GATE");
       } else if (viewDecision && viewDecision.reason !== "not_applicable") {
-         skip(
-            t,
-            skipReasonOf(viewDecision),
-            viewDecision.callerDetail,
-            undefined,
-            declinedOf(viewDecision),
-         );
+         decline(t, viewDecision);
       }
    }
    return undefined;
@@ -709,7 +682,7 @@ function storageTableDecisions(
    storageDecision: ConsideredVariant | undefined,
    freshStorage: ReadonlySet<string>,
 ): boolean {
-   const { considered, markUsed, skip } = tally;
+   const { considered, markUsed, skip, decline } = tally;
    const storageTables = tables.filter((t) => t.binding && !t.variant);
    let storageAnswered = false;
    if (storageDecision) {
@@ -737,15 +710,12 @@ function storageTableDecisions(
                t.binding?.tablePath ?? "",
             );
             const decision = served && servedOnly ? served : storageDecision;
-            skip(
+            decline(
                t,
-               skipReasonOf(decision),
-               decision.callerDetail ??
-                  (servedOnly && decision.code === "served_copy_not_served"
-                     ? input.servedCopyDetails?.get(t.binding?.tablePath ?? "")
-                     : undefined),
-               declineOfCode(decision.code)?.code,
-               declinedOf(decision),
+               decision,
+               servedOnly && decision.code === "served_copy_not_served"
+                  ? input.servedCopyDetails?.get(t.binding?.tablePath ?? "")
+                  : undefined,
             );
          }
       }
@@ -807,10 +777,7 @@ function storageTableDecisions(
 }
 
 /** One rollup's own decline, as the rollup leg explained it. */
-type MemberDecline = Pick<
-   ConsideredVariant,
-   "code" | "callerDetail" | "comparison"
-> & { code: string };
+type MemberDecline = SkipDecision & { code: string };
 
 /**
  * Each rollup's own decline, by synthesized source name, from every rollup
@@ -841,7 +808,7 @@ function databaseRollupDecisions(
    memberDeclines: ReadonlyMap<string, MemberDecline>,
    storageAnswered: boolean,
 ): boolean {
-   const { markUsed, skip } = tally;
+   const { markUsed, skip, decline } = tally;
    const databaseRollups = tables.filter(
       (t) => t.kind === "rollup" && !t.unbuilt,
    );
@@ -879,21 +846,9 @@ function databaseRollupDecisions(
                   ? memberDeclines.get(t.rollupName)
                   : undefined;
             if (own) {
-               skip(
-                  t,
-                  skipReasonOf(own),
-                  own.callerDetail,
-                  undefined,
-                  declinedOf(own),
-               );
+               decline(t, own);
             } else {
-               skip(
-                  t,
-                  skipReasonOf(rollupDecision),
-                  rollupDecision.callerDetail,
-                  undefined,
-                  declinedOf(rollupDecision),
-               );
+               decline(t, rollupDecision);
             }
          }
       }
@@ -903,16 +858,20 @@ function databaseRollupDecisions(
 
 /**
  * Whether a serve verdict explains a skip better than the query did. Only
- * skips where the router never tried the table: `NOT_BUILT` and `NOT_SERVED`
- * (nothing to try), and `ROW_LEVEL_GATE` when the verdict is the same gate or a
- * refusal (a gated extension the eligibility gate refused at build). A skip
- * the router reached by trying the table (`MISSING_FIELD`, `GRAIN_TOO_COARSE`,
- * `COUNT_SEMANTICS`, …) is this query's own reason, and a caller who can reach
- * a table no published entry point reaches is seeing exactly that; `STALE` and
- * `READ_FAILED` are facts only the query knows.
+ * skips where there was nothing to try: `NOT_BUILT`, a decline that yields to
+ * the verdict (`yieldsToVerdict`), and `ROW_LEVEL_GATE` when the verdict is the
+ * same gate or a refusal (a gated extension the eligibility gate refused at
+ * build). A skip the router reached by trying the table (`MISSING_FIELD`,
+ * `GRAIN_TOO_COARSE`, `COUNT_SEMANTICS`, …) is this query's own reason, and a
+ * caller who can reach a table no published entry point reaches is seeing
+ * exactly that; `STALE` and a failed read are facts only the query knows.
  */
-function verdictExplains(reason: SkipReason | undefined, verdict: string) {
-   if (reason === "NOT_BUILT" || reason === "NOT_SERVED") return true;
+function verdictExplains(
+   reason: SkipReason | undefined,
+   verdict: ServeVerdictReason,
+   yields: boolean,
+) {
+   if (yields || reason === "NOT_BUILT") return true;
    return (
       reason === "ROW_LEVEL_GATE" &&
       (verdict === "row_level_gate" || verdict === "refused")
@@ -921,70 +880,64 @@ function verdictExplains(reason: SkipReason | undefined, verdict: string) {
 
 /**
  * Re-read each skipped table against its serve verdict: a table no query can
- * be answered from is reported `NOT_SERVED`, with the verdict's reason as `code`,
- * in place of what this query alone showed when the verdict explains it
- * ({@link verdictExplains}): `NOT_BUILT` for a source the bind refuses,
- * `ROW_LEVEL_GATE` for a rollup every entry point gates or a gated source the build
- * refused. A table that answered stays
+ * be answered from is reported with the verdict's reason
+ * ({@link VERDICT_SKIP_REASONS}) and sentence, in place of what this query
+ * alone showed when the verdict explains it ({@link verdictExplains}): `REFUSED`
+ * for a source the bind refuses, not `NOT_BUILT`. A table that answered stays
  * `used`. Returns one warning per such table whose source the caller may see.
  */
 function applyServeVerdicts(
    considered: ApiCandidate[],
-   skipped: ReadonlySet<ApiCandidate>,
+   skipped: PathTally["skipped"],
    input: Pick<QueryPathInput, "catalog" | "isVisibleSource" | "chain">,
 ): ApiWarning[] {
-   const verdicts = input.catalog?.liveVerdicts ?? new Map();
+   const verdicts = input.catalog?.liveVerdicts;
    const warnings: ApiWarning[] = [];
    const own = ownSourceVerdict(input);
-   if (verdicts.size === 0 && !own) return warnings;
+   if (!verdicts?.size && !own) return warnings;
    // A table that answered is no table that "answers no query": a skipped
-   // candidate of it keeps the code, and no warning says otherwise.
+   // candidate of it keeps the reason, and no sentence or warning says so.
    const used = new Set(
       considered.filter((c) => c.outcome === "used").map((c) => c.tableId),
    );
    const warned = new Set<string>();
-   for (const candidate of considered) {
-      if (candidate.outcome !== "skipped") continue;
+   for (const [candidate, decision] of skipped) {
       const { tableId } = candidate;
-      if (tableId === undefined || !skipped.has(candidate)) continue;
-      const verdict: LiveTableVerdict | undefined = verdicts.get(
-         liveVerdictKey(tableId),
-      );
-      if (!verdict || !verdictExplains(candidate.reason, verdict.reason)) {
-         // The table serves another source; the queried source's own verdict
-         // may still explain why this query could not use it.
-         if (own && ownVerdictExplains(candidate, own)) {
-            candidate.reason = "NOT_SERVED";
-            candidate.code = own.verdict.reason;
-            delete candidate.detail;
-            // As below: a table that answered gets no warning.
-            if (!used.has(tableId) && !warned.has(tableId)) {
-               warned.add(tableId);
-               // The caller queried this source, so naming it reveals nothing.
-               warnings.push({
-                  code: own.verdict.reason,
-                  tableId,
-                  sourceName: own.verdict.sourceName,
-                  message: verdictWarningMessage(own.verdict.reason),
-               });
-            }
-         }
-         continue;
-      }
-      candidate.reason = "NOT_SERVED";
-      candidate.code = verdict.reason;
+      if (tableId === undefined) continue;
+      const yields = !!declineOfCode(decision?.code)?.yieldsToVerdict;
+      const ofTable = verdicts?.get(liveVerdictKey(tableId));
+      const byTable =
+         ofTable !== undefined &&
+         verdictExplains(candidate.reason, ofTable.reason, yields);
+      // The table serves another source; the queried source's own verdict
+      // may still explain why this query could not use it.
+      const verdict = byTable
+         ? ofTable
+         : own && !yields && ownVerdictExplains(candidate, own)
+           ? own.verdict
+           : undefined;
+      if (!verdict) continue;
+      candidate.reason = VERDICT_SKIP_REASONS[verdict.reason];
       delete candidate.detail;
-      if (used.has(tableId) || warned.has(tableId)) continue;
+      if (used.has(tableId)) continue;
+      const message = verdictReasonFacts(verdict.reason).callerMessage;
+      candidate.detail = message;
+      if (warned.has(tableId)) continue;
       warned.add(tableId);
-      // Named like `notConsidered`: never a source the caller cannot list.
-      if (input.isVisibleSource && !input.isVisibleSource(verdict.sourceName)) {
+      // Named like `notConsidered`: never a source the caller cannot list,
+      // unless the caller queried it, when naming it reveals nothing.
+      if (
+         byTable &&
+         input.isVisibleSource &&
+         !input.isVisibleSource(verdict.sourceName)
+      ) {
          continue;
       }
       warnings.push({
          code: verdict.reason,
          tableId,
          sourceName: verdict.sourceName,
-         message: verdictWarningMessage(verdict.reason),
+         message,
       });
    }
    return warnings;
@@ -1020,14 +973,6 @@ function ownVerdictExplains(
       candidate.reason === "NOT_BUILT" &&
       own.ownTableId !== undefined &&
       candidate.tableId === own.ownTableId
-   );
-}
-
-/** A caller-safe sentence for a verdict reason ({@link verdictReasonFacts}). */
-function verdictWarningMessage(reason: string): string {
-   return (
-      verdictReasonFacts(reason)?.callerMessage ??
-      "This table carries a publish warning and serves live; the package's warnings say why."
    );
 }
 

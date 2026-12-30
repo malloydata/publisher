@@ -229,10 +229,10 @@ export const storage = [
    setting({
       key: "ducklake.newCatalogFormat",
       type: oneOf(["1.0", "1.1"]),
-      default: "1.0",
+      default: "1.1",
       description:
          "The DuckLake format of a catalog Publisher creates: 1.0 or 1.1. An existing catalog keeps its own.",
-      notes: "The format of a DuckLake catalog that Publisher **creates**: at a storage destination's or a read-write `ducklake` connection's first attach, and at the admin API's `POST /catalogs`. A server on 0.29.x or older cannot attach a `1.1` catalog, so choose `1.1` only once you will not roll back past 0.30.0. A `1.0` catalog takes fewer column types: see [ducklake.md](ducklake.md#what-a-10-catalog-does-not-hold). An existing catalog keeps its format whatever this says, and an `ATTACH` in SQL of your own is not affected. Any other value fails startup.",
+      notes: "The format of a DuckLake catalog that Publisher **creates**: at a storage destination's or a read-write `ducklake` connection's first attach, and at the admin API's `POST /catalogs`. `1.1` by default from 0.32.0, `1.0` before. A server on 0.29.x or older, or another tool on DuckDB 1.5, cannot attach a `1.1` catalog: set `1.0` if one must. A `1.0` catalog takes fewer column types: see [ducklake.md](ducklake.md#what-a-10-catalog-does-not-hold). An existing catalog keeps its format whatever this says, and an `ATTACH` in SQL of your own is not affected. Any other value fails startup.",
    }),
    setting({
       key: "store.onUnusable",
@@ -255,16 +255,16 @@ export const storage = [
       type: storeSecretsKey,
       secret: true,
       description:
-         "Key that reads connection and destination secrets a later release encrypts in the store (AES-256-GCM); this release stores them as plaintext.",
-      notes: "Reads the secrets a connection, storage destination or sync holds (passwords, tokens, keys, service-account JSON, every value the store keeps under a secret's name) where 0.32.0 encrypts them at rest in the store. This release writes every secret as plaintext, and a boot with a key set writes any encrypted value it finds back as plaintext, so its store opens on the release before it too. Setting the key before upgrading to the release that encrypts lets a rollback from that release read what it encrypted. AES-256-GCM, in a versioned envelope that names the key by an id derived from it, bound to the table, row and field it was written for. A value no configured key opens, or one moved to another row or field, fails only its connection or storage destination, with an error naming the field and this setting, never the value; the rest of its environment serves. Must be 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32` makes one), or startup fails; so does a key that is a repeated byte or short pattern. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
+         "Key that encrypts the secrets of connections, storage destinations and syncs in the store (AES-256-GCM). Unset, they are stored as plaintext.",
+      notes: "Secrets are encrypted on write: those a connection, storage destination or sync holds (passwords, tokens, keys, service-account JSON, every value the store keeps under a secret's name). Each start also encrypts what the store still holds as plaintext, and fails with `PUBLISHER_STORE_SECRETS_NOT_SEALED` if it cannot. Unset (the default), secrets are stored as plaintext, and each start warns `store_secrets_plaintext`. A rollback to 0.31.3 or later keeps the key when going back, since that release reads what this one encrypted with it. AES-256-GCM, in a versioned envelope that names the key by an id derived from it, bound to the table, row and field it was written for. A value no configured key opens, or one moved to another row or field, fails only its connection or storage destination, with an error naming the field and this setting, never the value; the rest of its environment serves. Must be 32 random bytes, as 64 hex digits or base64 (`openssl rand -base64 32` makes one), or startup fails; so does a key that is a repeated byte or short pattern. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
    }),
    setting({
       key: "store.secretsKeyPrevious",
       type: storeSecretsKey,
       secret: true,
       description:
-         "A previous store secrets key, also read: secrets encrypted under it are read while store.secretsKey rotates.",
-      notes: "A second key that encrypted values are read with, for while `store.secretsKey` rotates. This release writes secrets as plaintext, so a boot with either key set writes every value it opens back as plaintext. Same format as `store.secretsKey`. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
+         "A previous store secrets key, also read: a start encrypts what it opens again under store.secretsKey.",
+      notes: "A second key that encrypted values are read with, for while `store.secretsKey` rotates. The next start encrypts them again under the new key; unset this one after it, and keep a copy for your backups. Set alone, with no `store.secretsKey`, it turns encryption off: the boot writes every value it opens back as plaintext. Same format as `store.secretsKey`. A secret, so it has no flag. See [local-state.md](local-state.md#secrets-at-rest).",
    }),
    setting({
       key: "store.postgresUrl",

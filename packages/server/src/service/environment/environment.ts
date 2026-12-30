@@ -307,6 +307,7 @@ import {
 } from "./status_projection";
 import { recordedInliningLimit } from "../connections/types/ducklake_inlining";
 import {
+   flushPackageTree,
    PENDING_PLACEMENTS_DIR,
    placeableTree,
    readManifestVersion,
@@ -8115,12 +8116,12 @@ export class Environment {
 
    /**
     * The one writer of a version's owner (§1.4.3, SD-I10): the slot's
-    * `owner`, the loaded copy's mark, and the row's `owner` (with
-    * `host_owned` beside it). The caller holds the version's lock, which is
-    * its slot's. On /api/v0 the only transition is the implicit adopt, to
-    * `host:legacy`, by a bind that bound or a host's instructed run; v1's
-    * release and transfer are not reachable here. A copy already marked,
-    * whose mark reached the row, writes nothing again.
+    * `owner`, the loaded copy's mark, and the row's `owner`. The caller
+    * holds the version's lock, which is its slot's. On /api/v0 the only
+    * transition is the implicit adopt, to `host:legacy`, by a bind that
+    * bound or a host's instructed run; v1's release and transfer are not
+    * reachable here. A copy already marked, whose mark reached the row,
+    * writes nothing again.
     *
     * `strict` throws a row write that fails; otherwise it is logged and kept
     * for the next bind to write again (recordHostOwned).
@@ -9096,6 +9097,7 @@ export class Environment {
       // tree; a wait for the lock that a cancel ends removes it here.
       let locked = false;
       try {
+         await flushPackageTree(stagingPath);
          return await this.withPackageLock(packageName, async () => {
             locked = true;
             return this._installStagedLocked(packageName, stagingPath, options);
@@ -9230,6 +9232,7 @@ export class Environment {
       let newPackage: Package;
       try {
          await fs.promises.rename(stagingPath, canonicalPath);
+         await syncDirectory(this.environmentPath);
 
          this.transition(packageName, { type: "beginLoad" });
          // A refusal is thrown inside the try so the swap rolls back.
@@ -10117,22 +10120,29 @@ export class Environment {
                });
             // A temporary file beside it, renamed over it: the rename
             // replaces whatever is at the path, a link included, rather than
-            // writing through it.
+            // writing through it. Flushed before the rename, and the folder
+            // after, as writeFileDurably does.
             const temporary = path.join(
                packagePath,
                `.publisher.json.${crypto.randomUUID()}.tmp`,
             );
             try {
-               await fs.promises.writeFile(
-                  temporary,
-                  JSON.stringify(updatedManifest, null, 2),
-                  { encoding: "utf-8", flag: "wx" },
-               );
+               const handle = await fs.promises.open(temporary, "wx");
+               try {
+                  await handle.writeFile(
+                     JSON.stringify(updatedManifest, null, 2),
+                     { encoding: "utf-8" },
+                  );
+                  await handle.sync();
+               } finally {
+                  await handle.close();
+               }
                await fs.promises.rename(temporary, manifestPath);
             } catch (error) {
                await fs.promises.rm(temporary, { force: true }).catch(() => {});
                throw error;
             }
+            await syncDirectory(packagePath);
          }
          logger.info(`Updated publisher.json for ${packageName}`);
       } catch (error) {

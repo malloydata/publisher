@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { randomBytes } from "crypto";
 import {
    Client,
    type ClientBase,
@@ -83,29 +84,55 @@ export function isReadQuery(query: string): boolean {
 const STORE_LOCK_KEY =
    "hashtext('malloy-publisher:' || current_schema())::bigint";
 
-/**
- * A session, named by its pid and start time: pids are reused. The epoch, as
- * text, so a session's time zone does not change the name. Postgres hides the
- * start from a role without the login role's privileges (a login that sets
- * another role), which leaves the pid and a bare `@`.
- */
-const SESSION_NAME =
-   "a.pid || '@' || coalesce(extract(epoch FROM a.backend_start)::text, '')";
+/** A bigint advisory key held: Postgres splits it over classid and objid, with objsubid 1. */
+const heldKey = (l: string) => `
+   ${l}.locktype = 'advisory' AND ${l}.granted AND ${l}.objsubid = 1
+     AND ${l}.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+     AND ((${l}.classid::bigint << 32) | ${l}.objid::bigint)`;
 
 /**
- * The session holding the store's lock; `name` is null once that session has
- * exited. Postgres splits a bigint advisory key over classid and objid, with
- * objsubid 1.
+ * Whether the session `l` also holds one of the marks in $1: advisory locks
+ * on random keys, which this driver takes with the store's lock to know its
+ * own sessions by. A pid and a start time do not tell them apart: a pooler
+ * gives one database session to one server after another, and its reset
+ * (`DISCARD ALL`) lets go of the mark as of the lock.
  */
+const HOLDS_A_MARK = `EXISTS (
+   SELECT 1 FROM pg_locks m WHERE m.pid = l.pid AND ${heldKey("m")} = ANY($1::bigint[]))`;
+
+/** The session holding the store's lock; `exited` once that session is gone. */
 const STORE_LOCK_HOLDER = `
-   SELECT l.pid, a.pid IS NULL AS exited, ${SESSION_NAME} AS name
+   SELECT a.pid IS NULL AS exited, ${HOLDS_A_MARK} AS ours
    FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid
-   WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
-     AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-     AND ((l.classid::bigint << 32) | l.objid::bigint) = ${STORE_LOCK_KEY}`;
+   WHERE ${heldKey("l")} = ${STORE_LOCK_KEY}`;
+
+/**
+ * End the session holding the store's lock if it is still this driver's own:
+ * found and ended in one statement, as it may be another's a moment later.
+ * Postgres hides a session's start from a role without the login role's
+ * privileges (a login that sets another role), which may not end it either:
+ * such a session is waited for.
+ */
+const END_OWN_HOLDER = `
+   SELECT pg_terminate_backend(l.pid)
+   FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+   WHERE ${heldKey("l")} = ${STORE_LOCK_KEY}
+     AND a.backend_start IS NOT NULL AND ${HOLDS_A_MARK}`;
 
 /** A write refused because this server does not hold the store's lock. The boot waits on it. */
 export class StoreLockUnavailableError extends ServiceUnavailableError {}
+
+/**
+ * Whether a start that failed with `error` waits and tries again: the server
+ * could not be reached, or the store's lock was lost part way, to another
+ * process or to this one's own old session. Code that wraps an error while the
+ * store opens must pass these on as they are.
+ */
+export function startWaitsOut(error: unknown): boolean {
+   return (
+      isConnectionFailure(error) || error instanceof StoreLockUnavailableError
+   );
+}
 
 /** How long a close waits for the statement in progress. */
 const CLOSE_DRAIN_MS = 5_000;
@@ -160,10 +187,10 @@ export class PostgresCatalogDriver implements CatalogDriver {
    private takenOver = false;
    private closed = false;
    /**
-    * This driver's sessions that hold the lock or may ({@link SESSION_NAME}),
-    * to tell its own old one from another process's.
+    * The marks of this driver's sessions that hold the lock or may
+    * ({@link HOLDS_A_MARK}), to tell its own old one from another process's.
     */
-   private readonly lockSessions = new Set<string>();
+   private readonly lockMarks = new Set<string>();
    /** Told once, when another process turns out to hold the store. */
    onTakenOver: (() => void) | null = null;
    /** The store's own connection (`storeConn`, rank 95): one query at a time. */
@@ -433,14 +460,11 @@ export class PostgresCatalogDriver implements CatalogDriver {
          await session.connect();
          // Kept before the try, so a lock whose answer never arrives is
          // still known as this driver's own.
-         const self = (
-            await session.query(
-               `SELECT ${SESSION_NAME} AS name FROM pg_stat_activity a WHERE a.pid = pg_backend_pid()`,
-            )
-         ).rows[0]?.name as string;
-         this.lockSessions.add(self);
+         const mark = randomBytes(8).readBigInt64BE().toString();
+         this.lockMarks.add(mark);
          const { rows } = await session.query(
-            `SELECT pg_try_advisory_lock(${STORE_LOCK_KEY}) AS held`,
+            `SELECT pg_try_advisory_lock($1::bigint) AS marked, pg_try_advisory_lock(${STORE_LOCK_KEY}) AS held`,
+            [mark],
          );
          if (rows[0]?.held === true) {
             // It dropped, or the store closed, before the lock could be kept.
@@ -448,24 +472,17 @@ export class PostgresCatalogDriver implements CatalogDriver {
             if (this.closed) throw new Error("The Postgres store is closed");
             this.storeLock = session;
             this.lockRequired = true;
-            this.lockSessions.clear();
-            this.lockSessions.add(self);
+            this.lockMarks.clear();
+            this.lockMarks.add(mark);
             return "held";
          }
-         this.lockSessions.delete(self);
-         const holder = (await session.query(STORE_LOCK_HOLDER)).rows[0] as
-            | { pid: number; exited: boolean; name: string | null }
-            | undefined;
+         this.lockMarks.delete(mark);
+         const marks = [...this.lockMarks];
+         const holder = (await session.query(STORE_LOCK_HOLDER, [marks]))
+            .rows[0] as { exited: boolean; ours: boolean } | undefined;
          if (!holder || holder.exited) result = "gone";
-         else if (holder.name && this.lockSessions.has(holder.name))
-            result = "ours";
-         else result = "other";
-         // Known by its pid alone, it might be another's by now: wait for it.
-         if (result === "ours" && !holder!.name!.endsWith("@")) {
-            await session.query("SELECT pg_terminate_backend($1)", [
-               holder!.pid,
-            ]);
-         }
+         else result = holder.ours ? "ours" : "other";
+         if (result === "ours") await session.query(END_OWN_HOLDER, [marks]);
       } catch (error) {
          endQuietly(session);
          throw error;

@@ -1,15 +1,18 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// A stored connection whose config is not an object (#2842, step 2) fails
-// only its own environment's load, with a loadErrors entry naming the row
-// and no value; the server and every other environment load.
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+// A stored connection with no settings, whose config is not an object, fails
+// alone: the start names it and no value, what uses it is refused, and its
+// environment loads and serves its other connections.
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { ConnectionSecretUnreadableError } from "../../errors";
+import { logger } from "../../logger";
 import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
+import { parseEnvironmentName } from "../core/identity";
 import { EnvironmentStore } from "./environment_store";
 
 type WithStorage = {
@@ -67,7 +70,7 @@ describe("a stored connection whose config is not an object", () => {
       fs.rmSync(root, { recursive: true, force: true });
    });
 
-   it("fails only its environment's load, naming the row and no value", async () => {
+   it("fails alone, named by the start with no value", async () => {
       const first = await open();
       for (const [env, password] of [
          ["broken", "pw-broken"],
@@ -76,7 +79,7 @@ describe("a stored connection whose config is not an object", () => {
          await first.addEnvironment({
             name: env,
             packages: [],
-            connections: [connection("w", password)],
+            connections: [connection("w", password), connection("x", password)],
          } as never);
       }
       // As a store from before the split holds a damaged row: config alone.
@@ -84,7 +87,7 @@ describe("a stored connection whose config is not an object", () => {
          first as unknown as WithStorage
       ).storageManager.getDuckDbConnection();
       const row = await db.get<{ id: string }>(
-         "SELECT c.id FROM connections c JOIN environments e ON e.id = c.environment_id WHERE e.name = 'broken'",
+         "SELECT c.id FROM connections c JOIN environments e ON e.id = c.environment_id WHERE e.name = 'broken' AND c.name = 'w'",
       );
       await db.run(
          // Valid JSON that is a string, not an object, and still holds a
@@ -98,15 +101,39 @@ describe("a stored connection whose config is not an object", () => {
       await close(first);
       opened.splice(0);
 
-      const second = await open();
-      const loaded = second
-         .getLoadedEnvironments()
-         .map((e) => e.metadata?.name);
-      expect(loaded).toContain("healthy");
-      expect(loaded).not.toContain("broken");
-      const problems = second.getLoadProblems();
-      const entry = problems.find((p) => p.environment === "broken");
-      expect(entry?.message).toContain(`connections row ${row!.id}`);
-      expect(JSON.stringify(problems)).not.toContain("pw-");
+      const warn = spyOn(logger, "warn");
+      let warned: unknown[][];
+      let second: EnvironmentStore;
+      try {
+         second = await open();
+         warned = [...warn.mock.calls] as unknown[][];
+      } finally {
+         warn.mockRestore();
+      }
+      const named = warned.filter(
+         ([, meta]) =>
+            (meta as { code?: string } | undefined)?.code ===
+            "store_entry_not_settled",
+      );
+      expect(named).toHaveLength(1);
+      expect(named[0][0]).toContain('Connection "w" in environment "broken"');
+      expect(JSON.stringify(warned)).not.toContain("pw-");
+      expect(JSON.stringify(second.getLoadProblems())).not.toContain("pw-");
+
+      expect(
+         second
+            .getLoadedEnvironments()
+            .map((e) => e.metadata?.name)
+            .sort(),
+      ).toEqual(["broken", "healthy"]);
+      const broken = await second.getEnvironment(
+         parseEnvironmentName("broken"),
+      );
+      const refused = await broken.getMalloyConnection("w").catch((e) => e);
+      expect(refused).toBeInstanceOf(ConnectionSecretUnreadableError);
+      expect(String(refused)).not.toContain("pw-");
+      expect(broken.getApiConnection("x").postgresConnection?.host).toBe(
+         "127.0.0.1",
+      );
    });
 });

@@ -167,6 +167,8 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   - `CONNECTION_AUTH_FAILED`: the database rejected the connection's user, password, key or token.
   - `CONNECTION_SECRET_UNREADABLE`: the server could not decrypt the connection's stored secret with
     its store secrets keys. The operator sets the key it was encrypted with, or writes the secret again.
+    Where the store no longer holds the entry's settings or secret, no key helps: send the entry again
+    with every secret.
   - `CONNECTION_NOT_FOUND`: the model names a connection the environment does not have, usually
     one deleted after the package was loaded.
 - **403 with `reason: STORAGE_ACCESS_DENIED` or `PATH_ACCESS_DENIED`:** the database ran the query, and the storage holding

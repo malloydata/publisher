@@ -15,6 +15,7 @@ import {
    referenceManifestToEntries,
 } from "./manifest_committer";
 import * as manifestLoader from "./manifest_loader";
+import { applyObservedColumns } from "../serve/bind";
 
 describe("referenceManifestToEntries", () => {
    it("seeds a reference as a table on its warehouse connection", () => {
@@ -369,6 +370,184 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
       );
       expect(carried.up?.builtAt).toBe("2026-11-20T00:00:00.000Z");
       expect(carried.up?.mergeKeyNotUnique).toBeUndefined();
+   });
+});
+
+describe("a bound table's column contract on an entry a run carries", () => {
+   const contract = {
+      v: 1,
+      dialect: "duckdb",
+      columns: [
+         {
+            name: "id",
+            nativeType: "BIGINT",
+            collation: null,
+            compare: "exact" as const,
+            gateExact: true,
+         },
+      ],
+      keys: {
+         "leaf:items.item_id": { unique: true, level: "leaf" as const },
+         "leaf:notes.note_id": { unique: false, level: "leaf" as const },
+      },
+   };
+   /** The contract with no key check that passed. */
+   const unproven = {
+      ...contract,
+      keys: { "leaf:notes.note_id": contract.keys["leaf:notes.note_id"] },
+   };
+   const up: ManifestEntry = {
+      sourceEntityId: "up",
+      physicalTableName: "up_t",
+      connectionName: "warehouse",
+      builtAddress: "up",
+      generation: 4,
+      contract,
+   };
+
+   /** `carried` after an orchestrated run seeds from a manifest binding `up`. */
+   async function seeded(
+      references: Parameters<typeof referenceManifestToEntries>[0] = [],
+      local: Record<string, ManifestEntry> = {},
+      bound: Record<string, ManifestEntry> = { up },
+   ): Promise<Record<string, ManifestEntry>> {
+      const committer = new ManifestCommitter({} as never);
+      committer.mostRecentEntries = async () => local;
+      return committer.seedFromReferences(
+         references,
+         signedHttps,
+         {
+            ...manifestLoader.splitManifestEntries(bound, "bound"),
+            credentialed: true,
+         },
+         [],
+         { environmentId: "e", packageName: "p", excludeId: "r" },
+      );
+   }
+
+   /** What a later bind makes of `carried`, `up` holding `id` as `nativeType`. */
+   const boundAgain = (
+      carried: Record<string, ManifestEntry>,
+      nativeType: string,
+   ) =>
+      applyObservedColumns({
+         entries: manifestLoader.splitManifestEntries(carried, "next")
+            .tableNameManifest,
+         bindings: [],
+         observed: new Map([
+            [
+               "up",
+               {
+                  columns: [{ name: "id", type: "bigint", nativeType }],
+                  dialect: "duckdb",
+               },
+            ],
+         ]),
+      });
+
+   it("is carried without the key checks that passed, so a later bind keeps the table", async () => {
+      const carried = await seeded();
+      expect(carried.up.contract).toEqual(unproven);
+      const bind = boundAgain(carried, "BIGINT");
+      expect(bind.contractMissing).toEqual([]);
+      expect(Object.keys(bind.entries)).toEqual(["up"]);
+   });
+
+   it("leaves the table out of a later bind as incompatible once the table no longer matches it", async () => {
+      const bind = boundAgain(await seeded(), "VARCHAR");
+      expect(bind.contractMissing).toEqual([]);
+      expect(bind.incompatible.map((t) => t.code)).toEqual(["column_retyped"]);
+      expect(bind.entries).toEqual({});
+   });
+
+   it("is seeded for an extract's entry without the key checks that passed", async () => {
+      const extract = {
+         ...up,
+         destination: "lake",
+         extract: { destination: "lake", target: "up_t", address: "up" },
+      } as unknown as ManifestEntry;
+      const carried = await seeded([], {}, { up: extract });
+      expect(carried.up.extract).toBeDefined();
+      expect(carried.up.contract).toEqual(unproven);
+   });
+
+   const ref = {
+      sourceEntityId: "up",
+      physicalTableName: "up_t",
+      connectionName: "warehouse",
+   };
+
+   it.each([
+      ["names no build", {}],
+      ["names the bound build", { builtAddress: "up", generation: 4 }],
+      ["names another build", { builtAddress: "up", generation: 5 }],
+      ["names another table", { physicalTableName: "up_t2" }],
+   ])(
+      "fills a reference that %s without the key checks that passed",
+      async (_label, named) => {
+         const carried = await seeded([{ ...ref, ...named }]);
+         expect(carried.up.contract).toEqual(unproven);
+      },
+   );
+
+   /** What this worker's own build of `up` recorded. */
+   const own = (generation: number, unique: boolean): ManifestEntry => ({
+      ...up,
+      generation,
+      contract: {
+         ...contract,
+         keys: { "leaf:items.item_id": { unique, level: "leaf" as const } },
+      },
+   });
+
+   it.each([
+      ["no reference", undefined, 5, false],
+      ["no reference", undefined, 5, true],
+      ["a reference that names no build", {}, 5, false],
+      ["a reference that names no build", {}, 5, true],
+      [
+         "a reference that names its build",
+         { builtAddress: "up", generation: 5 },
+         5,
+         false,
+      ],
+      [
+         "a reference that names its build",
+         { builtAddress: "up", generation: 5 },
+         5,
+         true,
+      ],
+   ])(
+      "never replaces the one this worker's store holds, under %s (%#)",
+      async (_label, named, generation, unique) => {
+         const local = own(generation, unique);
+         const carried = await seeded(named ? [{ ...ref, ...named }] : [], {
+            up: local,
+         });
+         expect(carried.up.contract).toEqual(local.contract);
+      },
+   );
+
+   it("comes with the builds the table was built from, never in place of those this worker's store holds", async () => {
+      const from = (generation: number) => [
+         { sourceEntityId: "base", physicalTableName: "base_t", generation },
+      ];
+      const reader = { up: { ...up, builtFrom: from(1) } };
+      expect((await seeded([], {}, reader)).up.builtFrom).toEqual(from(1));
+      expect((await seeded([ref], {}, reader)).up.builtFrom).toEqual(from(1));
+      const local = { up: { ...own(5, true), builtFrom: from(2) } };
+      expect((await seeded([], local, reader)).up.builtFrom).toEqual(from(2));
+      expect((await seeded([ref], local, reader)).up.builtFrom).toEqual(
+         from(2),
+      );
+   });
+
+   it("never replaces the one the caller's reference gives", async () => {
+      const given = own(5, true).contract;
+      const carried = await seeded([
+         { ...ref, builtAddress: "up", generation: 5, contract: given },
+      ]);
+      expect(carried.up.contract).toEqual(given);
    });
 });
 

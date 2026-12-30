@@ -767,6 +767,8 @@ export interface QueryStages {
    reads: { source: Record<string, unknown>; arguments: unknown[] }[];
    /** The query-shaped sources this query is the one of, outermost first; none for the caller's. */
    within: Record<string, unknown>[];
+   /** The query itself, the one of each query-shaped source that reads it; absent for the caller's. */
+   query?: object;
 }
 
 /**
@@ -791,10 +793,11 @@ export function queriesRun(
       v: PreparedQueryView,
       gates: ReadonlySet<string> | undefined,
       within: Obj[],
+      query?: object,
    ): void => {
       const relations: Obj[] = [];
       const reads: QueryStages["reads"] = [];
-      out.push({ view: v, relations, reads, within });
+      out.push({ view: v, relations, reads, within, ...(query && { query }) });
       const active = activeJoinPaths(v.pipeline);
       const reached = (path: readonly string[], name: string) =>
          active === undefined ||
@@ -817,6 +820,7 @@ export function queriesRun(
             },
             gates,
             of ? [...within, of] : within,
+            query,
          );
       };
       const relation = (struct: Obj, call?: unknown): void => {

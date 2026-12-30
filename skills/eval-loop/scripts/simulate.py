@@ -5142,7 +5142,7 @@ def main(argv: list[str] | None = None) -> int:
                          "(exact) instead of the grain rule")
     ap.add_argument("--blocked-by", action="append", default=[],
                     help="a replay whose path reports passed over a table for a string comparison it "
-                         "cannot prove (ROW_LEVEL_GATE): no table is proposed on that source again "
+                         "cannot prove (a collation): no table is proposed on that source again "
                          "(repeatable; the --from and --served replays are always read)")
     ap.add_argument("--server-log", action="append", default=[], type=pathlib.Path,
                     help="the log of the Publisher the replay ran on: a source whose collation probe it "

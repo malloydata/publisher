@@ -104,10 +104,12 @@ async function capture(
    pg: Connection = origin,
    file?: VersionContract,
    paths = Object.keys(FILES),
+   /** Of a version that is there: its run takes the copies of its extracts. */
+   ofVersion?: { isRun: boolean },
 ) {
    const lookup = async (name?: string): Promise<Connection> =>
       bound.lookupConnection(name);
-   const captured = new Capture(lookup, file);
+   const captured = new Capture(lookup, file, undefined, ofVersion?.isRun);
    const binder = new ExtractBinder(
       { packageName: "sales", packagePath: tmp },
       {
@@ -148,7 +150,7 @@ async function capture(
       },
       extracts: binder,
       types: nativeTypes(lookup, describeOutputTypes),
-      published: file === undefined ? "now" : "since",
+      published: ofVersion ? "before" : file === undefined ? "now" : "since",
    });
    if ("refused" in result) throw new Error(JSON.stringify(result.refused));
    return result;
@@ -257,4 +259,83 @@ query: text_extract is pg.sql("SELECT 1 AS id, 'a' AS name") -> { select: * }
    } finally {
       fs.rmSync(file);
    }
+});
+
+/** A run's capture, or a load's, where the bound copy of the extract has `id` and `copied`. */
+async function overCopy(pg: Connection, isRun: boolean) {
+   const copied = spyOn(
+      ExtractBoundConnection.prototype,
+      "copiedSchema",
+   ).mockImplementation(async (path) => ({
+      schema: {
+         type: "table",
+         name: path,
+         dialect: "duckdb",
+         connection: "credible",
+         tablePath: path,
+         fields: ["id", "copied"].map((name) => ({
+            type: "number",
+            numberType: "integer",
+            name,
+         })),
+      } as TableSourceDef,
+   }));
+   try {
+      const files = ["reader.malloy"];
+      const result = await capture(pg, undefined, files, { isRun });
+      return {
+         columns: given(result).find(({ asked }) => asked === "orders")
+            ?.columns,
+         asked: copied.mock.calls.length,
+      };
+   } finally {
+      copied.mockRestore();
+   }
+}
+
+it.each<[string, () => Promise<never> | Promise<object>]>([
+   ["throws", () => Promise.reject(new Error("connection refused"))],
+   [
+      "has no such table",
+      async () => ({ schemas: {}, errors: { "pg:main.src_orders": "gone" } }),
+   ],
+])(
+   "gives a run the columns of the copy where the origin %s, and a load none",
+   async (_, tables) => {
+      const away = withSchemaReads<Connection>(origin, {
+         tables: tables as never,
+         sql: () => Promise.reject(new Error("read a text")),
+      });
+      expect(await overCopy(away, true)).toMatchObject({
+         columns: ["id", "copied"],
+      });
+      expect(await overCopy(away, false)).toEqual({
+         columns: undefined,
+         asked: 0,
+      });
+   },
+);
+
+it("gives a run what the origin answers, whatever its copy has", async () => {
+   expect(await overCopy(origin, true)).toEqual({
+      columns: ["id", "amount"],
+      asked: 0,
+   });
+   // It answers, and what the extract's query reads is no longer there.
+   const changed = withSchemaReads<Connection>(origin, {
+      tables: async (tables, options) => {
+         const read = await origin.fetchSchemaForTables(tables, options);
+         for (const schema of Object.values(read.schemas)) {
+            schema.fields = schema.fields.filter(
+               (field) => field.name !== "amount",
+            );
+         }
+         return read;
+      },
+      sql: () => Promise.reject(new Error("read a text")),
+   });
+   expect(await overCopy(changed, true)).toEqual({
+      columns: undefined,
+      asked: 0,
+   });
 });

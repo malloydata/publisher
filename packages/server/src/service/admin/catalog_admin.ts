@@ -161,11 +161,11 @@ export const tableOwnedElsewhere = (
    const packageRoute = `/api/v0/environments/${environment}/packages/${pkg}`;
    const checks =
       "which checks whether the package still serves the table; the admin API's table DELETE does not";
-   // An extract's tables sit in a destination, and its head table is dropped by no route.
+   // An extract's tables sit in a destination.
    const drop = !plainOwner
       ? ""
       : /__head$/.test(table)
-        ? " It is an extract's head table, which no route drops: leave it alone."
+        ? ` It is an extract's head table: that package's drop route on the serving API (DELETE ${packageRoute}/storageDestinations/{destinationName}/materializedTables/{tableName}) drops it once no generation of the extract is left.`
         : ` To drop it, use that package's drop route on the serving API (DELETE ${packageRoute}/${
              /__g\d+$/.test(table)
                 ? "storageDestinations/{destinationName}"

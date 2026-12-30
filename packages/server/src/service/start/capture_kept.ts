@@ -8,14 +8,18 @@
  * read again, and no address of a table stored for it moves.
  */
 
+import { logger } from "../../logger";
 import type { Version } from "../../storage/DatabaseInterface";
+import { compiledVersionKey } from "../address/compiled_model_key";
+import { VERSION_OUTPUT } from "../address/compiler_output";
 import { NotMadeError } from "../compile/saves/kept_versions";
 import type { VersionCapture } from "../compile/saves/version_capture";
+import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
 import type { StartingEnvironment } from "../environment/environment";
 import type { MissingInput } from "../inputs/capture";
 import { asPublished, withPart } from "../inputs/capture_requests";
-import { keepsUntyped } from "../inputs/contract";
-import { inputRefused } from "../inputs/missing_inputs";
+import { keepsUntyped, type VersionContract } from "../inputs/contract";
+import { inputRefused, shownInput } from "../inputs/missing_inputs";
 import { captureByManifest } from "./capture_by_manifest";
 import { captureSaves, type CaptureWith } from "./capture_saves";
 import {
@@ -74,11 +78,7 @@ export async function captureKept(
    const file = held?.contract();
    const hostsHash = held?.hostsHash;
    const requested = await contracts?.getCaptureRequests?.(...key);
-   // A contract says it itself, as where a publish names it.
-   const since031 = !keepsUntyped(
-      row.versionId,
-      asPublished({ contract: file }, requested ?? null),
-   );
+   const since031 = isSince031(row, file, requested);
    const folder = await environment.folderOf(row).catch(filesGone);
    const refusedBefore = await refusalsBefore(contracts, row);
    const of = { ...given, folder, namedFile: hostsHash, background: true };
@@ -159,6 +159,62 @@ export async function captureKept(
       laterFormat,
       saved,
    };
+}
+
+/** A contract says it itself, as where a publish names it. */
+const isSince031 = (
+   { versionId }: Version,
+   contract: VersionContract | undefined,
+   requested: string | null | undefined,
+): boolean =>
+   !keepsUntyped(versionId, asPublished({ contract }, requested ?? null));
+
+/**
+ * Captures, for one run, a version whose contract is not whole: as at its load, only
+ * what `contract` lacks is read. It keeps nothing, and the version goes on as it is.
+ */
+export async function captureForRun(
+   environment: StartingEnvironment,
+   row: Version,
+   contract: VersionContract,
+   given: CaptureWith & Required<Pick<CaptureWith, "copies">>,
+): Promise<{ captured: VersionCapture; file: VersionFile }> {
+   const { environmentId, packageName, versionId } = row;
+   const requested = await environment.contracts?.getCaptureRequests?.(
+      environmentId,
+      packageName,
+      versionId,
+   );
+   const folder = await environment.folderOf(row).catch(filesGone);
+   const made = await captureSaves(environment, row, {
+      ...given,
+      folder,
+      file: contract,
+      namedFile: undefined,
+      published: isSince031(row, contract, requested) ? "since" : "before",
+      background: true,
+      isDryRun: true,
+   }).catch(asNotMade(folder));
+   if ("refused" in made) {
+      throw new Error("Only a new publish is refused for what it reads.");
+   }
+   const { captured, inputsHash } = made;
+   logger.info("A run read what the contract of its version lacks", {
+      environmentName: environment.environmentName,
+      packageName,
+      versionId,
+      inputs: captured.readings.map(({ input }) => shownInput(input)),
+      stillMissing: captured.missing.map(shownInput),
+   });
+   const read = await new VersionFiles(given.directory).get(
+      compiledVersionKey({
+         contentHash: row.contentHash,
+         inputsHash,
+         compilerOutput: VERSION_OUTPUT,
+      }),
+   );
+   if (!read.found) throw new Error(read.reason);
+   return { captured, file: read.version };
 }
 
 /** The model files that answer. */

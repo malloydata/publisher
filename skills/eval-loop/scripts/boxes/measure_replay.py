@@ -271,10 +271,10 @@ def table_time(sb: dict[str, Any]) -> bool | None:
 def skipped(path: Any) -> list[dict[str, Any]]:
     """Each table the router passed over for this query, and why: the path
     report's `considered[]`, with its `outcome`, `reason` (GRAIN_TOO_COARSE,
-    MISSING_FIELD, ROW_LEVEL_GATE, ...), `code` for NOT_SERVED, the
-    server's sentence in `detail`, the leg's own `declineCode`
-    (`served_copy_filter_comparison`, ...) and, for a string comparison it
-    declined, its `comparison` (`field`, `compare`, `why`). Every field is optional: a live answer
+    MISSING_FIELD, ROW_LEVEL_GATE, ...), the server's sentence in `detail`
+    and, for a string comparison it declined, its `comparison` (`field`,
+    `compare`, `why`); a server before 0.32 also sends `code` and
+    `declineCode`. Every field is optional: a live answer
     has `servedFrom` null, and `measuredOn`, `mode` and `tableSql` appear
     only when a table is routed."""
     out, seen = [], set()

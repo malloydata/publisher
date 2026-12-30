@@ -149,6 +149,7 @@ import { environmentResource } from "../core/api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "../core/identity";
 import { refuseUnderSimulation } from "../core/simulation";
 import {
+   flushPackageTree,
    PENDING_PLACEMENTS_DIR,
    VersionStore,
 } from "../versions/version_store";
@@ -599,6 +600,8 @@ async function moveStagedPackages(
       await fs.promises.rename(safeJoinUnderRoot(staged, entry), target);
       moved.push(entry);
    }
+   // On disk before the caller removes the stage and its record.
+   if (moved.length > 0) await syncDirectory(environmentPath);
    return { moved, blocked };
 }
 
@@ -2203,7 +2206,7 @@ export class EnvironmentStore
             typeof code === "string" &&
             code.startsWith("PUBLISHER_STORE_")
          ) {
-            logger.error("publisher.db refused at startup", {
+            logger.error("Startup failed at the store", {
                code,
                reason: this.initError,
             });
@@ -4075,6 +4078,8 @@ export class EnvironmentStore
             );
             mountErrors = loaded.mountErrors;
             liveRoots = loaded.liveRoots;
+            // Whole on disk before the record that says to move them in.
+            await flushPackageTree(staged);
          } catch (error) {
             await removeSetAside(staged);
             throw error;
@@ -5544,8 +5549,9 @@ async function refuseCaseVariantStorePackages(
 /**
  * Warn, code `store_environment_name_case_variant`, for each pair of
  * environments the store holds whose names differ only in letter case (rows
- * an earlier release wrote from a config pair). Both still restore and serve
- * until 0.31.0 refuses the boot. A remedy ships before that.
+ * an earlier release wrote from a config pair). The boot goes on. Where the
+ * file system does not tell the two apart, it can then fail with
+ * `store_rows_missing`, since they share one folder.
  */
 async function warnOnCaseVariantStoreEnvironments(
    repository: ResourceRepository,
@@ -5555,7 +5561,7 @@ async function warnOnCaseVariantStoreEnvironments(
       const variant = caseVariantOf(row.name, seen);
       if (variant !== undefined) {
          logger.warn(
-            `The store holds two environments whose names differ only in letter case, ${variant} and ${row.name}. Both are served, but on a case-insensitive file system they share one directory. Remove or rename one in publisher.config.json and start once with --init, which resets the store, to clear the pair; 0.31.0 refuses to start with it.`,
+            `The store holds two environments whose names differ only in letter case, ${variant} and ${row.name}. Where the file system tells the names apart, both are served: to clear the pair, delete the one that publisher.config.json does not name (DELETE /api/v0/environments/<name>). Where it does not, as by default on macOS and Windows, they share one directory, and the start can fail with store_rows_missing: to clear the pair, start once with --init, which resets the store and everything created through the API.`,
             {
                code: "store_environment_name_case_variant",
                environments: [variant, row.name],

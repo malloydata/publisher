@@ -165,7 +165,7 @@ export class DatabaseTier {
       };
       let dropErr: unknown;
       try {
-         await dropTable(table.physicalTableName);
+         if (!table.leftoversOnly) await dropTable(table.physicalTableName);
       } catch (err) {
          dropErr = err;
       }
@@ -177,9 +177,11 @@ export class DatabaseTier {
          )) {
             await dropTable(staging);
          }
-         await dropTable(
-            backupNameOf(table.physicalTableName, table.leftoversOf),
-         );
+         if (table.leftoversOnly !== "staging") {
+            await dropTable(
+               backupNameOf(table.physicalTableName, table.leftoversOf),
+            );
+         }
       }
       if (dropErr !== undefined) throw dropErr;
    }
@@ -460,21 +462,18 @@ async function stampStaging(
 }
 
 /**
- * Under a host fence, refuse an instruction whose generation is older than
- * the build the table's stamp names at the same address
+ * Refuse an instruction whose generation is older than the build the
+ * table's stamp names at the same address, with or without a host fence
  * (docs/design/stored-generations.md, "A non-newer generation may be
- * refused"): a newer owner's build is there. The same generation is a
- * re-send, which already_built.ts answers. A stamp that cannot be read
- * refuses nothing; an unfenced run reads none.
+ * refused"): a newer build is there. The same generation is a re-send,
+ * which already_built.ts answers. A stamp that cannot be read refuses
+ * nothing.
  */
 async function refuseGenerationNotNewer(
    request: DatabaseBuildRequest,
 ): Promise<void> {
-   const fence = runFence();
    const generation = generationOf(request.instruction);
-   if (fence === undefined || generation === undefined || !request.stampAs) {
-      return;
-   }
+   if (generation === undefined || !request.stampAs) return;
    const { physicalTableName } = request.instruction;
    const stamp = await readBuildStamp(
       databaseTableSite(request.connection, request.runOptions),
@@ -487,7 +486,7 @@ async function refuseGenerationNotNewer(
    ) {
       throw new FenceStaleError(
          `${physicalTableName} was not written: generation ${generation} is older than generation ${stamp.generation}, which its table already holds`,
-         fence,
+         runFence(),
       );
    }
 }
