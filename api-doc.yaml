@@ -10031,6 +10031,13 @@ components:
             version loaded; a later load reads them again, and a stored
             table built from one before then may be rebuilt once (one per
             package, no `subject`; `warn`; see docs/inputs.md).
+            `load-input-type-changed`: a column that the version reads has
+            another type than in the version published last before it (one
+            per table or `.sql()` text, `subject` the table's path as the
+            model writes it, or `sql:`; `warn`). On the answer to a publish
+            alone: no reload, read or dry run of the version has it. None
+            for a package's first version, or while one of the two versions
+            has no whole input contract (see docs/inputs.md).
             `load-extract-unchecked`: an extract's own query reads a
             table the version's input contract does not hold, because an
             earlier release published the version, before 0.30.1 or while

@@ -103,6 +103,7 @@ export const MODULE_PUBLIC = {
       "schema_reader",
       "schema_source",
       "uncached_schema_read",
+      "input_type_changes",
       "untyped_reads",
       "live_checks",
       "version_permits",

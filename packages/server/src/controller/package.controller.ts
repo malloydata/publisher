@@ -253,6 +253,18 @@ export function loadFindingsAnswer(pkg: Package): {
       : {};
 }
 
+/** `described`, a publish's answer, with what `environment` warns of the types of its inputs. */
+export async function withInputTypeChanges(
+   environment: Environment,
+   pkg: Package,
+   described: ApiPackage,
+): Promise<ApiPackage> {
+   const changes = await environment.inputTypeChanges(pkg);
+   return changes.length > 0
+      ? { ...described, warnings: [...(described.warnings ?? []), ...changes] }
+      : described;
+}
+
 export class PackageController {
    private environmentStore: PackageAdmin;
    private retrieval: RetrievalService;

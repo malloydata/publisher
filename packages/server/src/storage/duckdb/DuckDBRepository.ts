@@ -154,6 +154,8 @@ export function createDuckDBRepository(
          versions.listByEnvironment(environmentId),
       getVersion: (environmentId, packageName, versionId) =>
          versions.get(environmentId, packageName, versionId),
+      getVersionBefore: (environmentId, packageName, versionId) =>
+         versions.getBefore(environmentId, packageName, versionId),
       commitPublish: (version, promote, options) =>
          writing(() => versions.commitPublish(version, promote, options)),
       hasRunRecordsClearedByPublish: (environmentId, packageName, versionId) =>

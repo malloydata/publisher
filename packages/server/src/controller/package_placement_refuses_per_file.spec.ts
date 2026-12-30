@@ -242,6 +242,7 @@ describe("a publish's answer", () => {
                      versionId: "1.0.0",
                   }),
                   contentHashOf: () => undefined,
+                  inputTypeChanges: async () => [],
                }),
          },
       });

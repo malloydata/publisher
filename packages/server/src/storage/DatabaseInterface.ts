@@ -173,6 +173,15 @@ export interface VersionContractStore {
       versionId: string,
    ): Promise<KeptVersionContract | null>;
    /**
+    * The id of the version with the highest `seq` below that of `versionId`, archived
+    * or not; null for a first version.
+    */
+   getVersionBefore?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<string | null>;
+   /**
     * Which contract the version has, whole or not, and where. The same text as
     * long as that stays, also where a capture's requests change.
     */
