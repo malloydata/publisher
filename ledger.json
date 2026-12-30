@@ -1,0 +1,1951 @@
+{
+  "release": "0.33.0",
+  "plan": "docs/plans/0.33.0-plan.md",
+  "steps": [
+    {
+      "id": "pr-m0",
+      "dependsOn": [],
+      "inputs": {
+        "row": "M0",
+        "feature": "the newest Malloy and its fixes",
+        "pr": null,
+        "issue": 3465,
+        "base": "release/0.33",
+        "domains": [
+          "service/compile/"
+        ],
+        "size": "20 files, 500 lines",
+        "design": "[release process](../release-process.md): every minor's first row",
+        "reservations": "none",
+        "consumers": "pending",
+        "rollout": "stage 0",
+        "monitoring": "M5"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i0",
+      "dependsOn": [],
+      "inputs": {
+        "row": "I0",
+        "feature": "the ingest design brought to the text the code follows",
+        "pr": null,
+        "issue": 3466,
+        "base": "release/0.33",
+        "domains": [],
+        "size": "1 file, 570 lines",
+        "design": "2.1",
+        "reservations": "pending: added by its author on return",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "none",
+        "blockedBy": [
+          "Reservations"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i1",
+      "dependsOn": [],
+      "inputs": {
+        "row": "I1",
+        "feature": "the work directory of a dlt child, and its settings",
+        "pr": 3392,
+        "issue": 3467,
+        "base": "release/0.33",
+        "domains": [
+          "service/ingest/"
+        ],
+        "size": "37 files, 3,600 lines",
+        "design": "D-I1",
+        "reservations": "three settings; pending: its author's return",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "M2",
+        "blockedBy": [
+          "Reservations"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i2",
+      "dependsOn": [
+        "pr-i1"
+      ],
+      "inputs": {
+        "row": "I2",
+        "feature": "the child protocol: what is sent and what is read back",
+        "pr": 3443,
+        "issue": 3468,
+        "base": "release/0.33",
+        "domains": [
+          "service/ingest/"
+        ],
+        "size": "18 files, 2,000 lines",
+        "design": "D-I1",
+        "reservations": "the protocol file",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i3",
+      "dependsOn": [
+        "pr-i2"
+      ],
+      "inputs": {
+        "row": "I3",
+        "feature": "run a child, read its events, stop it",
+        "pr": 3394,
+        "issue": 3469,
+        "base": "release/0.33",
+        "domains": [
+          "service/ingest/"
+        ],
+        "size": "38 files, 3,700 lines",
+        "design": "D-I1",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i4",
+      "dependsOn": [
+        "pr-i2"
+      ],
+      "inputs": {
+        "row": "I4",
+        "feature": "the `dlt-sync` skill loses its loader",
+        "pr": null,
+        "issue": 3470,
+        "base": "release/0.33",
+        "domains": [],
+        "size": "11 files, 3,800 lines",
+        "design": "D-I1",
+        "reservations": "none",
+        "consumers": "C5",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i5",
+      "dependsOn": [
+        "pr-i4"
+      ],
+      "inputs": {
+        "row": "I5",
+        "feature": "the child's program and its tests move to `packages/server/dlt/`",
+        "pr": null,
+        "issue": 3471,
+        "base": "release/0.33",
+        "domains": [],
+        "size": "35 files, 4,800 lines",
+        "design": "D-I1",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i6",
+      "dependsOn": [
+        "pr-i3",
+        "pr-i5"
+      ],
+      "inputs": {
+        "row": "I6",
+        "feature": "the relay, the supervisor, the `-dlt` image and its smoke test; the spec that runs the real child through the transport",
+        "pr": null,
+        "issue": 3472,
+        "base": "release/0.33",
+        "domains": [
+          "service/ingest/"
+        ],
+        "size": "22 files, 4,000 lines",
+        "design": "D-I1",
+        "reservations": "the image target `dlt`",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i7",
+      "dependsOn": [],
+      "inputs": {
+        "row": "I7",
+        "feature": "the store of schema owners",
+        "pr": 3444,
+        "issue": 3473,
+        "base": "release/0.33",
+        "domains": [
+          "storage/"
+        ],
+        "size": "29 files, 1,300 lines",
+        "design": "D-I2",
+        "reservations": "migration 0047; pending: its author's return",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "M2",
+        "blockedBy": [
+          "Reservations"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i8",
+      "dependsOn": [
+        "pr-i7"
+      ],
+      "inputs": {
+        "row": "I8",
+        "feature": "the store of credentials; no storage destination on a schema that a pipeline owns",
+        "pr": 3445,
+        "issue": 3474,
+        "base": "release/0.33",
+        "domains": [
+          "storage/"
+        ],
+        "size": "26 files, 1,500 lines",
+        "design": "D-I2",
+        "reservations": "migration 0048",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "M2"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i9",
+      "dependsOn": [
+        "pr-i8"
+      ],
+      "inputs": {
+        "row": "I9",
+        "feature": "`syncs` removed, in one piece",
+        "pr": 3449,
+        "issue": 3475,
+        "base": "release/0.33",
+        "domains": [
+          "service/syncs/",
+          "service/environment/",
+          "storage/"
+        ],
+        "size": "82 files, 6,400 lines",
+        "design": "D-I2",
+        "reservations": "migration 0049",
+        "consumers": "C1",
+        "rollout": "stage 0",
+        "monitoring": "M2"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i10",
+      "dependsOn": [
+        "pr-i5",
+        "pr-i8"
+      ],
+      "inputs": {
+        "row": "I10",
+        "feature": "`#(pipeline)` read and checked, reachable from the specs only",
+        "pr": null,
+        "issue": 3476,
+        "base": "release/0.33",
+        "domains": [
+          "service/pipelines/"
+        ],
+        "size": "11 files, 4,300 lines",
+        "design": "D-I3",
+        "reservations": "the `pipeline-*` codes",
+        "consumers": "C4",
+        "rollout": "stage 0",
+        "monitoring": "M4"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i11",
+      "dependsOn": [
+        "pr-i7",
+        "pr-i8",
+        "pr-i10"
+      ],
+      "inputs": {
+        "row": "I11",
+        "feature": "the address, the schema's owner and the table's owner",
+        "pr": null,
+        "issue": 3477,
+        "base": "release/0.33",
+        "domains": [
+          "service/pipelines/",
+          "service/address/",
+          "service/materialization/",
+          "service/admin/"
+        ],
+        "size": "28 files, 3,300 lines",
+        "design": "D-I3",
+        "reservations": "`pipeline-owned-elsewhere`",
+        "consumers": "C4",
+        "rollout": "stage 0",
+        "monitoring": "M4"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i12",
+      "dependsOn": [
+        "pr-i8",
+        "pr-i9",
+        "pr-i10",
+        "pr-i11"
+      ],
+      "inputs": {
+        "row": "I12",
+        "feature": "an environment takes `credentials`",
+        "pr": null,
+        "issue": 3478,
+        "base": "release/0.33",
+        "domains": [
+          "service/credentials/"
+        ],
+        "size": "23 files, 4,700 lines",
+        "design": "D-I2",
+        "reservations": "the field `credentials`",
+        "consumers": "C2",
+        "rollout": "stage 0",
+        "monitoring": "M2"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i13",
+      "dependsOn": [
+        "pr-i10",
+        "pr-i11"
+      ],
+      "inputs": {
+        "row": "I13",
+        "feature": "a load finds each pipeline in the saves",
+        "pr": null,
+        "issue": 3479,
+        "base": "release/0.33",
+        "domains": [
+          "service/extracts/",
+          "service/compile/",
+          "service/package/",
+          "service/model/"
+        ],
+        "size": "39 files, 3,100 lines",
+        "design": "D-I4",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "M4"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i14",
+      "dependsOn": [
+        "pr-i13"
+      ],
+      "inputs": {
+        "row": "I14",
+        "feature": "readers pinned to the committed snapshot; the publish warning `pipeline-column-added`",
+        "pr": null,
+        "issue": 3480,
+        "base": "release/0.33",
+        "domains": [
+          "service/extracts/",
+          "service/materialization/",
+          "service/pipelines/"
+        ],
+        "size": "44 files, 4,900 lines",
+        "design": "D-I4",
+        "reservations": "`pipeline-column-added`; the reason `provider`",
+        "consumers": "C4",
+        "rollout": "stage 0",
+        "monitoring": "M3"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i15",
+      "dependsOn": [
+        "pr-i14"
+      ],
+      "inputs": {
+        "row": "I15",
+        "feature": "a pipeline's build plan entry",
+        "pr": null,
+        "issue": 3481,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/",
+          "service/entities/",
+          "service/inputs/",
+          "service/governance/"
+        ],
+        "size": "67 files, 2,000 lines",
+        "design": "D-I4",
+        "reservations": "the fields of 2.3",
+        "consumers": "C3",
+        "rollout": "stage 0",
+        "monitoring": "M3"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i16",
+      "dependsOn": [
+        "pr-r14a"
+      ],
+      "inputs": {
+        "row": "I16",
+        "feature": "the table lock in a file of its own: a move, no behavior changes",
+        "pr": null,
+        "issue": 3482,
+        "base": "release/0.33",
+        "domains": [
+          "service/admin/"
+        ],
+        "size": "4 files, 2,200 lines",
+        "design": "D-I4",
+        "reservations": "pending: added by its author on return",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "none",
+        "blockedBy": [
+          "Reservations"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i17",
+      "dependsOn": [
+        "pr-i11",
+        "pr-i15",
+        "pr-i16"
+      ],
+      "inputs": {
+        "row": "I17",
+        "feature": "a build loads through the table lock and owns its table",
+        "pr": null,
+        "issue": 3483,
+        "base": "release/0.33",
+        "domains": [
+          "service/admin/"
+        ],
+        "size": "15 files, 3,600 lines",
+        "design": "D-I4",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "M1"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i18",
+      "dependsOn": [
+        "pr-i3",
+        "pr-i10",
+        "pr-i17",
+        "pr-r6b"
+      ],
+      "inputs": {
+        "row": "I18",
+        "feature": "a run pulls a pipeline into its table",
+        "pr": null,
+        "issue": 3484,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/"
+        ],
+        "size": "15 files, 5,000 lines",
+        "design": "D-I4, option (b) of part 10. The setting's name is not signed",
+        "reservations": "the `ingest-*` codes",
+        "consumers": "C6",
+        "rollout": "stage 0",
+        "monitoring": "M1"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i19",
+      "dependsOn": [
+        "pr-i12",
+        "pr-i15",
+        "pr-i18"
+      ],
+      "inputs": {
+        "row": "I19",
+        "feature": "the run, the schedule, the package and the CLI carry a pull",
+        "pr": null,
+        "issue": 3485,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/",
+          "controller/",
+          "service/package/",
+          "service/environment/",
+          "service/inputs/"
+        ],
+        "size": "81 files, 3,300 lines",
+        "design": "D-I4",
+        "reservations": "the fields of 2.3",
+        "consumers": "C6",
+        "rollout": "stage 0",
+        "monitoring": "M1"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i20",
+      "dependsOn": [
+        "pr-i19"
+      ],
+      "inputs": {
+        "row": "I20",
+        "feature": "the landing's specs through the API",
+        "pr": null,
+        "issue": 3486,
+        "base": "release/0.33",
+        "domains": [
+          "controller/"
+        ],
+        "size": "2 files, 3,900 lines",
+        "design": "D-I3",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i21",
+      "dependsOn": [
+        "pr-i17",
+        "pr-i19"
+      ],
+      "inputs": {
+        "row": "I21",
+        "feature": "the binding's specs, and the integration tier",
+        "pr": null,
+        "issue": 3487,
+        "base": "release/0.33",
+        "domains": [
+          "controller/"
+        ],
+        "size": "4 files, 4,100 lines",
+        "design": "D-I4",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i22",
+      "dependsOn": [
+        "pr-i19",
+        "pr-r14a"
+      ],
+      "inputs": {
+        "row": "I22",
+        "feature": "after a run that commits, the reclaimer expires the pipeline snapshots that nothing reads; both cut-off paths spare a pipeline snapshot while its table exists. Not written yet",
+        "pr": null,
+        "issue": 3488,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/"
+        ],
+        "size": "20 files, 1,500 lines",
+        "design": "D-I5",
+        "reservations": "one `kept[].reason` value",
+        "consumers": "C11",
+        "rollout": "stage 0",
+        "monitoring": "M1"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i23",
+      "dependsOn": [
+        "pr-i3",
+        "pr-i5",
+        "pr-i10"
+      ],
+      "inputs": {
+        "row": "I23",
+        "feature": "`dlt preview`, `dlt sources` and the skill",
+        "pr": null,
+        "issue": 3489,
+        "base": "release/0.33",
+        "domains": [
+          "boot/"
+        ],
+        "size": "19 files, 2,800 lines",
+        "design": "ingest design §6",
+        "reservations": "two commands",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-i24",
+      "dependsOn": [
+        "pr-i6",
+        "pr-i20",
+        "pr-i21",
+        "pr-i22",
+        "pr-i23"
+      ],
+      "inputs": {
+        "row": "I24",
+        "feature": "the switch: `#(pipeline)` is read",
+        "pr": null,
+        "issue": 3490,
+        "base": "release/0.33",
+        "domains": [
+          "service/core/"
+        ],
+        "size": "46 files, 1,400 lines",
+        "design": "D-I6",
+        "reservations": "the route `pipeline`",
+        "consumers": "C4",
+        "rollout": "pending",
+        "monitoring": "M1, M4"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r14a",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R14a",
+        "feature": "a host expires the snapshots it lists",
+        "pr": 3046,
+        "issue": 3491,
+        "base": "release/0.33",
+        "domains": [
+          "service/admin/"
+        ],
+        "size": "47 files, 3,100 lines",
+        "design": "part 2, R14a",
+        "reservations": "the route and its fields; pending: its author",
+        "consumers": "C11",
+        "rollout": "stage 0",
+        "monitoring": "none",
+        "blockedBy": [
+          "Reservations"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r15",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R15",
+        "feature": "`dryRun=true` on the two environment writes",
+        "pr": 3174,
+        "issue": 3492,
+        "base": "release/0.33",
+        "domains": [
+          "service/environment/"
+        ],
+        "size": "38 files, 2,500 lines",
+        "design": "part 2, R15",
+        "reservations": "the parameter `dryRun`; pending: its author",
+        "consumers": "C9",
+        "rollout": "stage 0",
+        "monitoring": "none",
+        "blockedBy": [
+          "Reservations"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r16a",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R16a",
+        "feature": "`refuse` holds when a table can never be built",
+        "pr": null,
+        "issue": 3493,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/"
+        ],
+        "size": "30 files, 1,500 lines",
+        "design": "part 2, D-16",
+        "reservations": "none",
+        "consumers": "C8",
+        "rollout": "stage 0",
+        "monitoring": "M3"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r16b",
+      "dependsOn": [
+        "pr-r16a"
+      ],
+      "inputs": {
+        "row": "R16b",
+        "feature": "the same for a refinement and a refused rollup",
+        "pr": null,
+        "issue": 3494,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/"
+        ],
+        "size": "15 files, 700 lines",
+        "design": "part 2, D-16",
+        "reservations": "none",
+        "consumers": "C8",
+        "rollout": "stage 0",
+        "monitoring": "M3"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r10",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R10",
+        "feature": "an unproven filter gives way to the next table, then to live",
+        "pr": 3045,
+        "issue": 3495,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/"
+        ],
+        "size": "35 files, 1,700 lines",
+        "design": "part 2, D-3; pending: its author's return",
+        "reservations": "`ACCESS_UNPROVEN`; one warning; one metric",
+        "consumers": "C10",
+        "rollout": "stage 0",
+        "monitoring": "M3",
+        "blockedBy": [
+          "Design"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r9a",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R9a",
+        "feature": "a classification mistake stops a load",
+        "pr": null,
+        "issue": 3496,
+        "base": "release/0.33",
+        "domains": [
+          "service/core/"
+        ],
+        "size": "20 files, 800 lines",
+        "design": "part 2, R9a",
+        "reservations": "none",
+        "consumers": "pending",
+        "rollout": "stage 0",
+        "monitoring": "M4"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r9b",
+      "dependsOn": [
+        "pr-r9a"
+      ],
+      "inputs": {
+        "row": "R9b",
+        "feature": "the other announced mistakes refuse a new publish",
+        "pr": null,
+        "issue": 3497,
+        "base": "release/0.33",
+        "domains": [
+          "service/core/"
+        ],
+        "size": "25 files, 900 lines",
+        "design": "part 2, R9b",
+        "reservations": "none",
+        "consumers": "C7",
+        "rollout": "stage 0",
+        "monitoring": "M4"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r13c",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R13c",
+        "feature": "a marked table is dropped by hand only with `ownedBy`",
+        "pr": 3403,
+        "issue": 3498,
+        "base": "release/0.33",
+        "domains": [
+          "service/admin/"
+        ],
+        "size": "118 files, 6,200 lines",
+        "design": "part 2, D-13",
+        "reservations": "`TABLE_OWNED_ELSEWHERE`, `ownedBy`",
+        "consumers": "pending",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r5d",
+      "dependsOn": [
+        "pr-m0"
+      ],
+      "inputs": {
+        "row": "R5d",
+        "feature": "the old build plan deleted",
+        "pr": null,
+        "issue": 3499,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/"
+        ],
+        "size": "60 files, 4,000 lines",
+        "design": "part 2, D-5",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "pending",
+        "monitoring": "M5"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r6t",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R6t",
+        "feature": "two tests: `revision` is never empty, and times have a zone",
+        "pr": null,
+        "issue": 3500,
+        "base": "release/0.33",
+        "domains": [
+          "storage/"
+        ],
+        "size": "10 files, 400 lines",
+        "design": "part 2, D-6",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "M2"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r11a",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R11a",
+        "feature": "a build says which database it was made in",
+        "pr": null,
+        "issue": 3501,
+        "base": "release/0.33",
+        "domains": [
+          "service/connections/"
+        ],
+        "size": "35 files, 1,200 lines",
+        "design": "part 2, D-11",
+        "reservations": "`builtTargetTag`",
+        "consumers": "C13",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r11b",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R11b",
+        "feature": "a publish says when a column's type changed",
+        "pr": null,
+        "issue": 3502,
+        "base": "release/0.33",
+        "domains": [
+          "service/inputs/"
+        ],
+        "size": "10 files, 500 lines",
+        "design": "part 2, D-11",
+        "reservations": "`load-input-type-changed`",
+        "consumers": "C13",
+        "rollout": "stage 0",
+        "monitoring": "M4"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r12",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R12",
+        "feature": "an extract's readers compile from the contract",
+        "pr": null,
+        "issue": 3503,
+        "base": "release/0.33",
+        "domains": [
+          "service/compile/"
+        ],
+        "size": "25 files, 1,500 lines",
+        "design": "part 2, D-12",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "M5"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-n0",
+      "dependsOn": [],
+      "inputs": {
+        "row": "N0",
+        "feature": "tests of today's crash behavior and the load figures of 0.32.x, then the tests of the new records, marked expected to fail",
+        "pr": null,
+        "issue": 3504,
+        "base": "release/0.33",
+        "domains": [
+          "storage/"
+        ],
+        "size": "15 files, 3,000 lines",
+        "design": "D-N",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-n1",
+      "dependsOn": [
+        "pr-i9",
+        "pr-n0"
+      ],
+      "inputs": {
+        "row": "N1",
+        "feature": "the four tables, in one migration that only adds; nothing writes them",
+        "pr": null,
+        "issue": 3505,
+        "base": "release/0.33",
+        "domains": [
+          "storage/"
+        ],
+        "size": "25 files, 2,500 lines",
+        "design": "D-N; pending: the step `records-design-doc`",
+        "reservations": "migration 0050",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "M2",
+        "blockedBy": [
+          "Design"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-n2",
+      "dependsOn": [
+        "pr-n1"
+      ],
+      "inputs": {
+        "row": "N2",
+        "feature": "the place for what a v1 bind sends; a v0 bind empties it. No route",
+        "pr": null,
+        "issue": 3506,
+        "base": "release/0.33",
+        "domains": [
+          "storage/"
+        ],
+        "size": "12 files, 1,200 lines",
+        "design": "D-N",
+        "reservations": "none",
+        "consumers": "C15",
+        "rollout": "stage 0",
+        "monitoring": "M6"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-n3",
+      "dependsOn": [
+        "pr-i19",
+        "pr-n1",
+        "pr-r6b"
+      ],
+      "inputs": {
+        "row": "N3",
+        "feature": "what a run recorded, bound, superseded and dropped",
+        "pr": null,
+        "issue": 3507,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/"
+        ],
+        "size": "25 files, 3,000 lines",
+        "design": "D-N",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "M6"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-n4",
+      "dependsOn": [
+        "pr-n2",
+        "pr-n3"
+      ],
+      "inputs": {
+        "row": "N4",
+        "feature": "the import, and the comparisons of what is served and of the boundaries",
+        "pr": null,
+        "issue": 3508,
+        "base": "release/0.33",
+        "domains": [
+          "storage/"
+        ],
+        "size": "20 files, 3,000 lines",
+        "design": "D-N",
+        "reservations": "the counters",
+        "consumers": "C14",
+        "rollout": "stage 0",
+        "monitoring": "M6"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-n5",
+      "dependsOn": [
+        "pr-n4"
+      ],
+      "inputs": {
+        "row": "N5",
+        "feature": "the clean-up works out its drop list from the new records too, and compares",
+        "pr": null,
+        "issue": 3509,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/"
+        ],
+        "size": "12 files, 1,500 lines",
+        "design": "D-N",
+        "reservations": "the counters",
+        "consumers": "C14",
+        "rollout": "stage 0",
+        "monitoring": "M6"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-n6",
+      "dependsOn": [
+        "pr-n5"
+      ],
+      "inputs": {
+        "row": "N6",
+        "feature": "the proof: rollback, return and load, and the fixes they call for",
+        "pr": null,
+        "issue": 3510,
+        "base": "release/0.33",
+        "domains": [
+          "storage/"
+        ],
+        "size": "10 files, 1,500 lines",
+        "design": "D-N",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "M6"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r6c",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R6c",
+        "feature": "the old contract column is no longer used",
+        "pr": null,
+        "issue": 3511,
+        "base": "release/0.33",
+        "domains": [
+          "storage/"
+        ],
+        "size": "15 files, 900 lines",
+        "design": "D-6c",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "M2"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r21",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R21",
+        "feature": "a publish does less on the main thread",
+        "pr": 3457,
+        "issue": 3512,
+        "base": "release/0.33",
+        "domains": [
+          "service/compile/",
+          "service/start/",
+          "service/package/",
+          "service/inputs/",
+          "service/model/"
+        ],
+        "size": "24 files, 540 lines",
+        "design": "D-21",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "pending",
+        "monitoring": "M5"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r25",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R25",
+        "feature": "the build plan answers its stored tables' part and marks the extracts as unplanned",
+        "pr": 3458,
+        "issue": 3513,
+        "base": "release/0.33",
+        "domains": [
+          "service/package/"
+        ],
+        "size": "14 files, 350 lines",
+        "design": "D-25",
+        "reservations": "the field `extractsUnplanned`",
+        "consumers": "C16",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r26",
+      "dependsOn": [
+        "pr-r12",
+        "pr-r6c"
+      ],
+      "inputs": {
+        "row": "R26",
+        "feature": "keys are a function of the contract and the compiler; the bind checks satisfaction",
+        "pr": null,
+        "issue": 3514,
+        "base": "release/0.33",
+        "domains": [
+          "service/compile/"
+        ],
+        "size": "not measured",
+        "design": "pending",
+        "reservations": "the forms and reasons of 2.3; no name yet",
+        "consumers": "C17",
+        "rollout": "stage 0",
+        "monitoring": "M4, M5",
+        "blockedBy": [
+          "Design"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r27",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R27",
+        "feature": "a setting for how many package loads run at once after ready",
+        "pr": null,
+        "issue": 3515,
+        "base": "release/0.33",
+        "domains": [
+          "service/package/"
+        ],
+        "size": "17 files, 119 lines",
+        "design": "D-27",
+        "reservations": "`packageLoad.jobsAfterReady`",
+        "consumers": "C18",
+        "rollout": "pending",
+        "monitoring": "M5"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r28",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R28",
+        "feature": "a native Amazon Bedrock embedding provider",
+        "pr": null,
+        "issue": 3516,
+        "base": "release/0.33",
+        "domains": [
+          "retrieval/"
+        ],
+        "size": "not measured",
+        "design": "D-28; pending: the gateway evaluation's report",
+        "reservations": "`bedrock`; two settings",
+        "consumers": "C19",
+        "rollout": "stage 0",
+        "monitoring": "none",
+        "blockedBy": [
+          "Design"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r6b",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R6b",
+        "feature": "the API answers a run's fields from their own columns",
+        "pr": null,
+        "issue": 3517,
+        "base": "release/0.33",
+        "domains": [
+          "storage/"
+        ],
+        "size": "8 files, 300 lines",
+        "design": "D-6b",
+        "reservations": "none",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "M2"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r20",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R20",
+        "feature": "a run builds what it can and lists each source it left out",
+        "pr": null,
+        "issue": 3518,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/"
+        ],
+        "size": "15 files, 800 lines",
+        "design": "D-20",
+        "reservations": "none",
+        "consumers": "pending",
+        "rollout": "stage 0",
+        "monitoring": "M1"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r16c",
+      "dependsOn": [
+        "pr-r16a"
+      ],
+      "inputs": {
+        "row": "R16c",
+        "feature": "`refuse` holds for a source that the queried file does not import",
+        "pr": null,
+        "issue": 3519,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/"
+        ],
+        "size": "15 files, 700 lines",
+        "design": "D-16c",
+        "reservations": "none",
+        "consumers": "C8",
+        "rollout": "stage 0",
+        "monitoring": "M3"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r23",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R23",
+        "feature": "a publish lists the inputs it could not read",
+        "pr": null,
+        "issue": 3520,
+        "base": "release/0.33",
+        "domains": [
+          "service/inputs/"
+        ],
+        "size": "10 files, 400 lines",
+        "design": "D-23",
+        "reservations": "`missingInputs` in a publish's answer",
+        "consumers": "C21",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r24",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R24",
+        "feature": "a join names its target source in `get_context`",
+        "pr": null,
+        "issue": 3521,
+        "base": "release/0.33",
+        "domains": [
+          "retrieval/"
+        ],
+        "size": "10 files, 400 lines",
+        "design": "D-24",
+        "reservations": "`target_source`, `target_model_path`",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "none"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r29",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R29",
+        "feature": "the setting `store.directory`, and the safe cleaning of a store that cannot be used",
+        "pr": null,
+        "issue": 3522,
+        "base": "release/0.33",
+        "domains": [
+          "storage/"
+        ],
+        "size": "not measured",
+        "design": "D-29; pending: its three open choices",
+        "reservations": "`store.directory`; the lines of 2.3",
+        "consumers": "C22",
+        "rollout": "stage 0",
+        "monitoring": "M2",
+        "blockedBy": [
+          "Design"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r30",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R30",
+        "feature": "an input reads `refused` when the only model file that reads it is refused",
+        "pr": null,
+        "issue": 3523,
+        "base": "release/0.33",
+        "domains": [
+          "service/inputs/"
+        ],
+        "size": "not measured",
+        "design": "D-30",
+        "reservations": "pending: added by its author on return",
+        "consumers": "none",
+        "rollout": "stage 0",
+        "monitoring": "none",
+        "blockedBy": [
+          "Reservations"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "pr-r31",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R31",
+        "feature": "a bind does not use a table built before the connection's `setupSQL` changed",
+        "pr": null,
+        "issue": 3524,
+        "base": "release/0.33",
+        "domains": [
+          "service/materialization/"
+        ],
+        "size": "not measured",
+        "design": "D-31; pending: its open points are settled",
+        "reservations": "one bind reason, proposed; a salt in the store",
+        "consumers": "C24",
+        "rollout": "pending",
+        "monitoring": "M3",
+        "blockedBy": [
+          "Design"
+        ]
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "kickoff",
+      "dependsOn": [],
+      "inputs": {
+        "text": "this plan, merged. It has no target date: the closing rule of part 12 stands in its place"
+      },
+      "doneCheck": "the plan PR merged; the branch cut; `docs/upgrading/0.33/GUIDE.md` added",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "commit": "87914fc42fbfb136453f78a715952cc4599bda5f"
+      },
+      "evidence": [
+        "Plan #3440 merged as 87914fc42f; release/0.33 cut at the same commit; 60 row issues opened"
+      ]
+    },
+    {
+      "id": "baseline-032",
+      "dependsOn": [],
+      "inputs": {
+        "text": "the image of the newest 0.32.x that the release branch holds; taken again after `sync-after-0324`"
+      },
+      "doneCheck": "the report in the ledger, with the time limits",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "early-speed-check",
+      "dependsOn": [
+        "pr-m0"
+      ],
+      "inputs": {
+        "text": "M0 on the release branch"
+      },
+      "doneCheck": "the main-thread check and a short load test pass, before the review of I24. R5d waits too",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "classification-count",
+      "dependsOn": [
+        "kickoff"
+      ],
+      "inputs": {
+        "text": "the packages of this repository; the downstream consumer's count"
+      },
+      "doneCheck": "the count is in the ledger, and each owner is told, before R9a merges",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "load-test-halfway",
+      "dependsOn": [
+        "baseline-032",
+        "pr-i15"
+      ],
+      "inputs": {
+        "text": "the tip of the release branch, with I15 in"
+      },
+      "doneCheck": "within the spread of the baseline, with packages that declare no pipeline",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "sync-release-branch",
+      "dependsOn": [
+        "pr-i19"
+      ],
+      "inputs": {
+        "text": "`main`. I22 and I24 land after it, on the synced branch: that is intended, so that this sync is not held up by the last two rows"
+      },
+      "doneCheck": "the late sync merged, checks green",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "security-review",
+      "dependsOn": [
+        "pr-i6",
+        "pr-i12",
+        "pr-i19",
+        "pr-i23"
+      ],
+      "inputs": {
+        "text": "the code of I3, I5, I6, I8, I12, I18 and I23; the answer of part 10"
+      },
+      "doneCheck": "the review is in the ledger and the maintainer has read it. I24 does not merge before this",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "real-sources",
+      "dependsOn": [
+        "security-review",
+        "pr-i24"
+      ],
+      "inputs": {
+        "text": "the release image; two public HTTP APIs and a file"
+      },
+      "doneCheck": "every case of part 13's first line passes",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "checkpoint-final",
+      "dependsOn": [
+        "sync-release-branch",
+        "load-test-halfway",
+        "security-review",
+        "real-sources",
+        "pr-i22",
+        "records-at-scale",
+        "pr-m0",
+        "pr-i0"
+      ],
+      "inputs": {
+        "text": "the release image, with every row that stays"
+      },
+      "doneCheck": "the final load test and the upgrade and downgrade tests green",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "landing",
+      "dependsOn": [
+        "checkpoint-final"
+      ],
+      "inputs": {
+        "text": "the landing PR; the release review; the maintainer's yes"
+      },
+      "doneCheck": "the release branch is on `main`",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "release",
+      "dependsOn": [
+        "landing"
+      ],
+      "inputs": {
+        "text": "part 13"
+      },
+      "doneCheck": "tag `v0.33.0`",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "close-out",
+      "dependsOn": [
+        "release"
+      ],
+      "inputs": {
+        "text": "the ledger"
+      },
+      "doneCheck": "the milestone closed, the retrospective filed",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "records-at-scale",
+      "dependsOn": [
+        "pr-n5"
+      ],
+      "inputs": {
+        "text": "the release branch with N0 to N5; the job \"the records at scale\" of part 8"
+      },
+      "doneCheck": "within its limit, with no difference counted. It leaves if N0 to N6 leave",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "sync-after-0324",
+      "dependsOn": [
+        "kickoff"
+      ],
+      "inputs": {
+        "text": "`main`, once the 0.32.4 patch has landed there, with #3142 and #3183 if they are merged by then"
+      },
+      "doneCheck": "an early sync merged, checks green. R21 and R27 merge after it",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "records-design-doc",
+      "dependsOn": [
+        "kickoff"
+      ],
+      "inputs": {
+        "text": "D-N, and B1 of [publisher-v1.md](../publisher-v1.md). It leaves if N0 to N6 leave"
+      },
+      "doneCheck": "the docs change names each table of migration 0050 with its columns, key, owner and states, and an architecture and a domain-model review of it pass. N1 starts after it; N0 does not wait",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    }
+  ]
+}
