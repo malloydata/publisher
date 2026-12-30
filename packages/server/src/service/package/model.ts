@@ -4812,7 +4812,6 @@ export class Model {
             type: cell.type,
             kind: cell.kind,
             text: cell.text,
-            markdown: cell.markdown,
             proseLines: cell.proseLines,
             codeLine: cell.codeLine,
             caption: cell.caption,

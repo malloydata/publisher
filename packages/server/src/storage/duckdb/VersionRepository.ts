@@ -19,7 +19,6 @@ import {
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { revisionOf } from "../revision";
 import { newId } from "./rows";
-import { retiredManifestPath } from "./PackageRepository";
 import {
    compileColumns,
    forgetFailedFirstPublish,
@@ -160,10 +159,9 @@ export class VersionRepository {
          if (options.createPackage) {
             // A package's first version: its row is written with it, never
             // before it, so no crash leaves a package with no version.
-            const retired = await retiredManifestPath(tx);
             const inserted = await tx.all<{ id: string }>(
-               `INSERT INTO packages (id, environment_id, name, description${retired.column}, created_at, updated_at)
-                SELECT ?, ?, ?, NULL${retired.value}, ?, ?
+               `INSERT INTO packages (id, environment_id, name, description, created_at, updated_at)
+                SELECT ?, ?, ?, NULL, ?, ?
                 WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)
                 RETURNING id`,
                [
@@ -802,11 +800,8 @@ function mapRow(row: Row): Version {
       contentHash: row.content_hash as string,
       sourceLocation: text(row.source_location),
       manifestPath: text(row.manifest_path),
-      // Read from the owner alone (#2852): `host_owned` is retired
-      // (RETIRED_COLUMNS). Migration owner_and_run_columns settled
-      // every row a release before 0.27.0 left without an owner, or with a
-      // mark its owner did not say. Any code but `standalone` (or none) is a
-      // host's, as decodeOwner in service/versions/version_owner reads it.
+      // Any code but `standalone` (or none) is a host's, as decodeOwner in
+      // service/versions/version_owner reads it.
       hostOwned: isHostOwnerCode(text(row.owner)),
       owner: text(row.owner),
       fileManifest: text(row.files),

@@ -15,7 +15,9 @@
 # same; then this build reopens it, applies no migration and serves the same
 # (hammer/store/downgrade.ts). This is what makes "rollback is running the
 # previous release" true, and what a migration marked compatibleWithPrior
-# promises. No Docker and no warehouse.
+# promises. Each release below the rollback floor must refuse the store. Both
+# run with the store in publisher.db and in Postgres, with a secrets key set.
+# Needs Docker for a throwaway Postgres; no warehouse.
 #
 # hammer: the store-migrations scenarios (hammer/scenarios/store-migrations):
 # a real server through what an operator does to a store, step by step, with
@@ -176,7 +178,12 @@ jobs:
             fi
             args+=(--to "$RELEASE")
           fi
-          bun hammer/store/downgrade.ts "${args[@]}" 2>&1 | tee "$HAMMER_LOG_DIR/downgrade.log"
+          failed=0
+          for store in duckdb postgres; do
+            bun hammer/store/downgrade.ts --store "$store" "${args[@]}" 2>&1 | tee "$HAMMER_LOG_DIR/downgrade-$store.log" || failed=1
+            bun hammer/store/downgrade.ts --store "$store" --built --must-refuse 2>&1 | tee "$HAMMER_LOG_DIR/must-refuse-$store.log" || failed=1
+          done
+          exit "$failed"
       - name: Upload the report and logs
         if: failure()
         uses: actions/upload-artifact@v4

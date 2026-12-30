@@ -147,7 +147,7 @@ JSON: Credible's shape plus _columns, servedFrom and path:
 - _query_id: warehouse query-history id, if enabled.
 - servedFrom: "database" (stored table), "extract" (partly or all) or "live_fallback"; null if live.
 - inputsCheckedAt: last schema check, if old
-- path.servedBy: kind, tier, tableId, via, mode (e.g. local, simulated). Live adds path.firstSkip (reason, code, message): why the source's own table, else the first, was skipped.
+- path.servedBy: kind, tier, tableId, via, mode (e.g. local, simulated). Live adds path.firstSkip (reason, message): why the source's own table, else the first, was skipped.
 - warning, renderLogErrors: when set.`;
 
 /**

@@ -13,8 +13,8 @@ SPDX-License-Identifier: MIT
 Every connection write also writes its storage-owned `settings` without its
 secrets, and puts each secret in the `secrets` table, named by `secret_ref`
 (migration 0028). The settings name the secret's fields and never a value, so
-the checks look for the password itself, not the word. `config` is still
-written whole, for the release before.
+the checks look for the password itself, not the word. `config`, where releases
+before 0.32.0 wrote the whole entry again, is `{}`.
 
 ## Publisher
 
@@ -36,12 +36,12 @@ SELECT c.name,
        (SELECT count(*) FROM secrets s
         WHERE s.ref = c.secret_ref
           AND s.ciphertext LIKE '%${pg.password}%') AS secrets_with_password,
-       CAST(c.config AS VARCHAR) LIKE '%${pg.password}%' AS password_in_config
+       CAST(c.config AS VARCHAR) AS config
 FROM connections c WHERE c.name = 'orders_pg'
 ```
 
 Expect:
 
-| name      | has_secret | password_in_settings | host_in_settings | secrets_with_password | password_in_config |
-| --------- | ---------- | -------------------- | ---------------- | --------------------- | ------------------ |
-| orders_pg | true       | false                | true             | 1                     | true               |
+| name      | has_secret | password_in_settings | host_in_settings | secrets_with_password | config |
+| --------- | ---------- | -------------------- | ---------------- | --------------------- | ------ |
+| orders_pg | true       | false                | true             | 1                     | {}     |

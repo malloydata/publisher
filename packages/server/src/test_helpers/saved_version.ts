@@ -62,6 +62,7 @@ export type Database = DuckDBConnection | PostgresConnection;
 const settingsOf = ({ database }: Pick<MadeVersion, "database">) => ({
    environmentName: "env",
    packageName: "pkg",
+   digestShared: {},
    connection: () => ({
       identity: "identity",
       type: database.dialectName,

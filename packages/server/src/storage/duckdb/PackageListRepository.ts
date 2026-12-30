@@ -7,7 +7,6 @@ import type {
    PackageListRecord,
    ReadOutcome,
 } from "../records/last_compile";
-import { retiredManifestPath } from "./PackageRepository";
 import { newId, type Row } from "./rows";
 
 /**
@@ -131,10 +130,9 @@ export class PackageListRepository {
             [environmentId, packageName],
          );
          const description = facts.description || null;
-         const retired = await retiredManifestPath(tx);
          const inserted = await tx.all<{ id: string }>(
-            `INSERT INTO packages (id, environment_id, name, description${retired.column}, created_at, updated_at, location, last_compile_result, last_compile_at)
-             SELECT ?, ?, ?, CAST(? AS VARCHAR)${retired.value}, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP), CAST(? AS VARCHAR), ?, CAST(? AS TIMESTAMP)
+            `INSERT INTO packages (id, environment_id, name, description, created_at, updated_at, location, last_compile_result, last_compile_at)
+             SELECT ?, ?, ?, CAST(? AS VARCHAR), CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP), CAST(? AS VARCHAR), ?, CAST(? AS TIMESTAMP)
               WHERE NOT EXISTS (SELECT 1 FROM packages WHERE environment_id = ? AND name = ?)
              RETURNING id`,
             [

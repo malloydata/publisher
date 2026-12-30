@@ -4,7 +4,7 @@
 /**
  * Simulated materialization's build: a package's run taken up to execution,
  * every artifact a build emits made except the data. The package's plan is
- * compiled as a run compiles it, its instructions derived as an auto-run
+ * made as a run's is, its instructions derived as an auto-run
  * derives them (the real addresses and physical names), and each table's
  * build SQL rendered over the database tables the run would build before it.
  * Its columns are predicted from the build's stored-type rules over the
@@ -64,7 +64,12 @@ import { PUBLISHER } from "../connections/types/publisher";
 import { BigQueryCatalog, columnKey } from "./serve/collation/bigquery";
 import { catalogIO } from "./serve/collation/catalog_io";
 import { readsDescribedNativeTypes } from "./run/warehouse_sql";
-import { buildSQLOf, compileRunPlan, type RunPlan } from "./run/run_plan";
+import {
+   buildSQLOf,
+   type PackageToRun,
+   planForRun,
+   type RunPlan,
+} from "./run/run_plan";
 import { strictMissSourceId } from "./run/build_upstreams";
 import { overStoredSource } from "./run/rollup_key_checks";
 import { deriveSelfInstructions } from "./run/run_instructions";
@@ -222,7 +227,7 @@ export class SimulationCache {
 /** What {@link simulateBuild} reads. */
 interface SimulateBuildRequest {
    /** The package as loaded: its plan is compiled from it, as a run compiles it. */
-   pkg: Parameters<typeof compileRunPlan>[0];
+   pkg: PackageToRun;
    environmentName: string;
    packageName: string;
    packagePath: string;
@@ -838,10 +843,11 @@ async function simulateBuildUnmetered(
    request: SimulateBuildRequest,
 ): Promise<SimulatedBuild> {
    const builtAt = (request.now ?? new Date()).toISOString();
-   const { runPlan, packagePlan } = await compileRunPlan(
+   const { runPlan, packagePlan } = await planForRun(
       request.pkg,
       undefined,
       request.packageName,
+      { asLoaded: true },
    );
    const planned = plannedInstructions(runPlan, request);
    const tables = new Map<string, SimulatedTable>();

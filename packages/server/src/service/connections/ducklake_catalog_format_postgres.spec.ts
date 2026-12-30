@@ -134,17 +134,17 @@ describe.skipIf(!PG_URL)("the format of a DuckLake catalog", () => {
 
    for (const own of ["schema", "database"] as const) {
       describe(`in a ${own} of its own`, () => {
-         it("is 1.0 by default, on a first build's attach and on the admin create", async () => {
+         it("is 1.1 by default, on a first build's attach and on the admin create", async () => {
             setting();
             const built = await place(own);
             await writeThrough(built, "t");
-            expect(await formatOf(built)).toBe("1.0");
+            expect(await formatOf(built)).toBe("1.1");
 
             const created = await place(own);
             await attachDuckLakeForCreate(session(), "lake", created, {
                encrypted: false,
             });
-            expect(await formatOf(created)).toBe("1.0");
+            expect(await formatOf(created)).toBe("1.1");
          }, 120_000);
 
          for (const [made, now] of [
@@ -158,6 +158,15 @@ describe.skipIf(!PG_URL)("the format of a DuckLake catalog", () => {
                expect(await formatOf(cfg)).toBe(made);
 
                setting(now);
+               await writeThrough(cfg, "after");
+               expect(await formatOf(cfg)).toBe(made);
+            }, 120_000);
+
+            it(`stays ${made} with the setting absent`, async () => {
+               setting(made);
+               const cfg = await place(own);
+               await writeThrough(cfg, "before");
+               setting();
                await writeThrough(cfg, "after");
                expect(await formatOf(cfg)).toBe(made);
             }, 120_000);
@@ -193,7 +202,7 @@ describe.skipIf(!PG_URL)("the format of a DuckLake catalog", () => {
    }
 
    it("leaves an ATTACH in a person's own SQL on the same session to DuckLake's default", async () => {
-      setting();
+      setting("1.0");
       const s = session();
       await attachDuckLakeReadWrite(s, "lake", await place("schema"));
       const own = join(dataRoot, "own.ducklake");

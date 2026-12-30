@@ -18,16 +18,11 @@ import { MaterializationRepository } from "./duckdb/MaterializationRepository";
 import { initializeSchema } from "./duckdb/schema";
 import { createRunLeasePolicy, RunLeasePolicy } from "./duckdb/run_lease";
 import type { CatalogDriver } from "./catalog_driver";
-import { warnOfDifferingEntries } from "./entry_copies";
-import {
-   isConnectionFailure,
-   recordStoreBackend,
-} from "./postgres/catalog_health";
-import { resealSecrets, sweepOrphanSecrets } from "./secrets";
-import { KEY_SETTING, keyring, PREVIOUS_KEY_SETTING } from "./secret_cipher";
+import { recordStoreBackend } from "./postgres/catalog_health";
+import { sweepOrphanSecrets } from "./secrets";
 import {
    PostgresCatalogDriver,
-   StoreLockUnavailableError,
+   startWaitsOut,
 } from "./postgres/PostgresCatalogDriver";
 
 export interface StorageConfig {
@@ -238,12 +233,7 @@ export class StorageManager {
                );
             }
          } catch (error) {
-            // The lock lost part way, to another process or to this one's own
-            // old session: wait for it as above.
-            const waits =
-               isConnectionFailure(error) ||
-               error instanceof StoreLockUnavailableError;
-            if (!waits || this.closing) throw error;
+            if (!startWaitsOut(error) || this.closing) throw error;
          }
          // A close ends the wait at once: the shutdown has seconds, the
          // wait up to 30.
@@ -397,13 +387,6 @@ export class StorageManager {
       // Not fatal: the store works with one left over.
       await sweepOrphanSecrets(catalog).catch((error: unknown) =>
          logger.warn("Could not remove the secrets of deleted rows", {
-            code: errorCodeOf(error),
-         }),
-      );
-      await reportSecretsAtRest(catalog);
-      // Not fatal: it only warns.
-      await warnOfDifferingEntries(catalog).catch((error: unknown) =>
-         logger.warn("Could not compare the stored copies of each entry", {
             code: errorCodeOf(error),
          }),
       );
@@ -636,46 +619,5 @@ export class StorageManager {
 
    isInitialized(): boolean {
       return this.connection !== null && this.repository !== null;
-   }
-}
-
-/**
- * Bring the stored secrets to the form the keys set ask for (resealSecrets),
- * and say what the store holds: how many were rewritten, a warning while
- * plaintext secrets remain with no key set (once this release seals), one
- * while some still need the previous key, and
- * one error naming each entry no key opens, whose connection or destination
- * alone then fails. Counts and names only, never a value. Not fatal.
- */
-async function reportSecretsAtRest(catalog: CatalogDriver): Promise<void> {
-   try {
-      const ring = keyring();
-      const outcome = await resealSecrets(catalog, ring);
-      if (outcome.resealed > 0) {
-         logger.info(
-            ring.seals && ring.current
-               ? `Encrypted ${outcome.resealed} stored secret entries under store.secretsKey (key id ${ring.current.id})`
-               : `Decrypted ${outcome.resealed} stored secret entries to plaintext: store.secretsKey is unset and store.secretsKeyPrevious is set`,
-         );
-      }
-      if (outcome.underPrevious > 0) {
-         logger.warn(
-            `${outcome.underPrevious} stored secret entries are encrypted under ${PREVIOUS_KEY_SETTING}, and this release does not encrypt them again: keep that key set`,
-         );
-      }
-      if (ring.seals && outcome.plaintext > 0) {
-         logger.warn(
-            `The store holds ${outcome.plaintext} secret entries as plaintext: set ${KEY_SETTING} to encrypt them at rest`,
-         );
-      }
-      if (outcome.unreadable.length > 0) {
-         logger.error(
-            `${outcome.unreadable.length} stored secret entries cannot be decrypted with ${KEY_SETTING} or ${PREVIOUS_KEY_SETTING}; each connection or storage destination named fails until its key is set, and the rest of its environment serves: ${outcome.unreadable.slice(0, 20).join(", ")}${outcome.unreadable.length > 20 ? ", …" : ""}`,
-         );
-      }
-   } catch (error) {
-      logger.warn("Could not check the store's secrets at rest", {
-         code: errorCodeOf(error),
-      });
    }
 }

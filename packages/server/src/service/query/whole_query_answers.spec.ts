@@ -587,7 +587,7 @@ source: texts is duckdb.sql("""SELECT * FROM %{ plain -> { select: v is loud } }
          expect(answer).toBe('live [{"n":3}]');
          expect(skipped).toMatchObject([
             {
-               reason: "NOT_SERVED",
+               reason: "SERVED_COPY",
                detail: `no source of the file reads its table: ${EMBEDS_ALIKE}`,
             },
          ]);

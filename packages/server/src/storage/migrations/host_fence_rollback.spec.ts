@@ -4,7 +4,7 @@
 /**
  * Migration 0034 (`materializations.host_fence`, the host's fence) is safe to
  * roll back from: the release before, which knows migrations only through
- * 0033, opens a store this release migrated, and its run writes, which never
+ * 0033, opens a store this migration changed, and its run writes, which never
  * name the column, still land.
  */
 
@@ -39,7 +39,10 @@ describe("migration 0034_materialization_host_fence", () => {
    });
 
    it("leaves a store the release before opens, and writes runs to, without the column", async () => {
-      await migrate(db);
+      await migrate(
+         db,
+         MIGRATIONS.filter((m) => m.id <= materializationHostFence.id),
+      );
       // The release before: its migrations end at 0033.
       const before = MIGRATIONS.filter(
          (m) => m.id < materializationHostFence.id,

@@ -28,6 +28,7 @@ import { VersionRef } from "../../../src/service/core/identity";
 import { runStoreBindingResolverFor } from "../../../src/service/materialization";
 import { PackageLoadPool } from "../../../src/service/package/load/package_load_pool";
 import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
+import { nextRefreshTimestamp } from "../../../src/service/inputs/schema_reader";
 import { withModel } from "../../../src/service/package/load_package";
 import { DescribeTimeoutError } from "../../../src/service/extracts/describe_timeout";
 import {
@@ -795,7 +796,7 @@ source: kept is pg.table('public.others') -> { aggregate: n is count() }`,
       ).mockImplementation(function (this: BaseConnection, text, options) {
          return read.call(this, text, {
             ...options,
-            refreshTimestamp: Date.now(),
+            refreshTimestamp: nextRefreshTimestamp(),
          });
       });
       // Away before the version is first loaded, which would add what it lacks.

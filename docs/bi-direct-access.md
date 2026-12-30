@@ -514,7 +514,7 @@ the retention rule; other sections link here.
   that catalog's reader role and its own scoped read secret; the path scope and the `inlining_on`
   check apply per catalog.
 - **One DuckDB pin.** The sidecar runs Publisher's own DuckDB, 2.0.1 since 0.30.0, which reads
-  DuckLake formats 1.0 and 1.1 (Publisher creates a catalog in 1.0 unless
+  DuckLake formats 1.0 and 1.1 (Publisher creates a catalog in 1.1 unless
   `ducklake.newCatalogFormat` says otherwise). There is one pin, shared, and the governed SQL is
   compiled for the same engine and attach alias it runs on. A CI check over `ENGINE_MAX_FORMAT`
   keeps the sidecar from lagging a format Publisher writes. Extensions are baked into the image (no

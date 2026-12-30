@@ -10,8 +10,8 @@
  * - a re-sent instruction for the same generation of the same address
  *   builds nothing and commits the build's entry, marked
  *   `reused: "already_built"`: from this server's record, or, on a runner
- *   with no record, from the table's stamp; a table rebuilt since builds
- *   again;
+ *   with no record, from the table's stamp; one whose table a newer
+ *   generation rebuilt since is refused;
  * - an incremental table only its stamp proves is rebuilt in full.
  */
 
@@ -412,13 +412,14 @@ describe("a re-sent instruction", () => {
       expect(await drawn()).not.toBe(before);
    });
 
-   it("builds again when the table was rebuilt since by another generation", async () => {
+   it("refuses a re-send whose table a newer generation rebuilt since", async () => {
       await instruct("drawn", 3);
       await instruct("drawn", 4);
       const after4 = await drawn();
-      const entry = entryOf(await instruct("drawn", 3), "drawn");
-      expect(entry.reused).toBeUndefined();
-      expect(await drawn()).not.toBe(after4);
+      await expect(instruct("drawn", 3)).rejects.toThrow(
+         "generation 3 is older than generation 4",
+      );
+      expect(await drawn()).toBe(after4);
    });
 
    it("rebuilds an incremental table in full when only its stamp proves the build", async () => {
