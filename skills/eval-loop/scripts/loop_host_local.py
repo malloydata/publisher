@@ -22,7 +22,8 @@ DIR/loop.toml:
   answerer    = "sonnet"
   judge       = "sonnet"
   parallel    = 4                          # answering agents at a time
-  usd_per_tib = 6.25                       # or usd_per_compute_hour: what the warehouse bills. Neither for a local file
+  usd_per_tib = 6.25                       # or usd_per_compute_hour: what the warehouse bills. Neither for a local file. BigQuery's list price when not set.
+                                           # The prices of a store, for a run about speed, are in loop_speed.py
 
 A run about speed also reads a [speed] part, for where its queries go and which they are: loop_speed.py says what it holds.
 

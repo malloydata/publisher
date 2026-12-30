@@ -718,6 +718,73 @@ def pays(reads: float | None, need: tuple[float | None, float | None]) -> str | 
     return "about even" if reads < need[1] else "yes"
 
 
+def day_cost(prices: dict[str, Any], queries: dict[str, dict[str, Any]], tables: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
+    """What a day of `queries` costs with `tables` stored, and with none what it costs now.
+
+    `prices` is a run's row, with `managed`: whether the tables are copies in managed storage, which then answers and stores
+    them. `queries`: {id: runs a day, and the ms and bytes of one live run}. A table: `reads` ({id: ms and bytes of one run
+    it answers}), `build_ms`, `build_bytes`, `stored_bytes`, `refreshes_per_day`. A query that several tables answer counts at the
+    cheapest of them. It is counted first in what the warehouse bills (`unit`: bytes read, or ms it works), and dollars are that
+    times the price. `parts` holds the dollars of each part as (low, high), None when a price or a number is missing; `usd` adds
+    the known ones up, and `unknown` names the others. `amount` is the one number two sets of tables are compared by. A query
+    whose bytes (or time) nobody knows is left out on every side, and counted in `left_out`."""
+    tables, managed = list(tables), bool(prices.get("managed"))
+    store, hourly = prices.get("store_usd_per_gb_month"), prices.get("store_usd_per_compute_hour")
+    obj = {"usd_per_tib_scanned": prices.get("usd_per_tib"), "usd_per_compute_hour": prices.get("usd_per_compute_hour"),
+           "usd_per_gb_month": store, "lake_usd_per_gb_month": store, "lake_usd_per_compute_hour": hourly}
+    timed = [q for q in queries.values() if q["ms"] is not None]
+    unit = measured_in(obj, timed)
+    known = {i: q for i, q in queries.items() if q[unit] is not None}
+    live, reads, by = [], [], "ms" if managed else unit
+    for i, q in known.items():
+        its = [t["reads"][i] for t in tables if i in t["reads"] and t["reads"][i][by] is not None]
+        (reads if its else live).append({**(min(its, key=lambda r: r[by]) if its else q), "count": q["runs"], "cache": 0.0})
+    builds = [{"ms": t["build_ms"], "bytes": t["build_bytes"], "per_day": t["refreshes_per_day"]} for t in tables]
+    built = [b for b in builds if b[unit] is not None]
+    here = live + ([] if managed else reads)        # what the warehouse answers
+
+    def usd(qs: list[dict[str, Any]], bs: list[dict[str, Any]]) -> tuple[float, float] | None:
+        low, high = warehouse_bounds(obj, qs, bs, 0)
+        return None if low is None or high is None else (low, high)
+
+    def lake(ms: float | None) -> float | None:
+        return lake_usd(obj, 0.0, ms, 0)[0]
+    read_ms = sum(r["ms"] * r["count"] for r in reads) if managed else 0.0
+    write_ms = (None if any(b["ms"] is None for b in builds) else sum(b["ms"] * b["per_day"] for b in builds)) if managed else 0.0
+    stored = None if any(t["stored_bytes"] is None for t in tables) else sum(t["stored_bytes"] for t in tables)
+    kept = storage_usd(obj, stored, "usd_per_gb_month")
+    building = usd([], builds)
+    parts = {"still live": usd(live, []), "from the table": ((lake(read_ms),) * 2 if lake(read_ms) is not None else None) if managed else usd(reads, []),
+             "builds": None if building is None or lake(write_ms) is None else tuple(x + lake(write_ms) for x in building),
+             "storage": None if kept is None else (kept, kept)}
+    whole = usd(here, built)        # one sum, so that a warehouse billed while it runs is never up for more than a day
+    rest = [parts["storage"], *([parts["from the table"], (lake(write_ms),) * 2 if lake(write_ms) is not None else None] if managed else [])]
+    total = None if whole is None else tuple(x + sum(r[n] for r in rest if r) for n, x in enumerate(whole))
+    used = {"bytes": day_bytes(obj, here, built, 0) if unit == "bytes" else None, "ms": day_ms(here, built, 0)}
+    return {"unit": unit, "billing": billing(obj), "parts": parts, "usd": total, "unknown": [k for k, v in parts.items() if v is None],
+            "builds_known": len(built) == len(builds),
+            "bytes": used["bytes"], "work_ms": used["ms"], "left_out": len(queries) - len(known),
+            "query_ms": sum(q["ms"] * q["count"] for q in live + reads if q["ms"] is not None),
+            "amount": total[0] if total is not None else used[unit]}
+
+
+def build_pays(prices: dict[str, Any], queries: dict[str, dict[str, Any]], table: dict[str, Any]) -> tuple[str | None, float, float | None]:
+    """Whether a table's reads pay for its builds (pays), the reads between two builds, and how many it needs. In what the
+    warehouse bills, over the queries it answers and whose cost is known both ways."""
+    managed, unit = bool(prices.get("managed")), day_cost(prices, queries)["unit"]
+    obj = {"usd_per_tib_scanned": prices.get("usd_per_tib"), "usd_per_compute_hour": prices.get("usd_per_compute_hour")}
+    both = [(queries[i], r) for i, r in table["reads"].items() if None not in (queries[i][unit], r[unit])]
+    runs = sum(q["runs"] for q, _ in both)
+    one = (lambda n: billed_bytes(n, obj)) if unit == "bytes" else (lambda n: n)
+    build = table["build_bytes" if unit == "bytes" else "build_ms"]
+    if not runs or build is None or not table["refreshes_per_day"]:
+        return None, 0.0, None
+    was = sum(one(q[unit]) * q["runs"] for q, _ in both) / runs
+    read = 0.0 if managed else sum(one(r[unit]) * q["runs"] for q, r in both) / runs
+    need = break_even((one(build),) * 2, was, (read, read))
+    return pays(runs / table["refreshes_per_day"], need), runs / table["refreshes_per_day"], need[0]
+
+
 # Publisher names a source it refused `<name>@file://<its file>`: a path on the machine that ran the dry run.
 FILE_MARK = "@file://"
 # The keys of a table, and of what is told of one, that hold its name and nothing else.

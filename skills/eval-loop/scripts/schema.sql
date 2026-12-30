@@ -44,7 +44,7 @@ create table query (               -- [query_id]  a logged query the latency loo
   source_name  varchar,            -- the source it reads. Latency page groups by it. Propose (which table would serve it).
   runs_per_day double              -- how often the logs show it. Q14 (time a day), Pin picks the costliest.
 );
-create table run (                 -- [run_id]  one run of a loop, with everything it pinned. 19 columns.
+create table run (                 -- [run_id]  one run of a loop, with everything it pinned. 22 columns.
                                    -- Written at Pin, and written again under the same key when the run ends.
   run_id             varchar,      -- key.
   kind               varchar,      -- measure_quality | improve_quality | measure_latency | improve_latency. loop, every page.
@@ -60,10 +60,13 @@ create table run (                 -- [run_id]  one run of a loop, with everythi
   search_mode        varchar,      -- how the server searched (semantic | lexical). Run page. Same reason.
   server_version     varchar,      -- the release of the server that answered. Run page. Same reason.
   loop_version       varchar,      -- the version of these scripts and guides. Run page.
-  usd_per_tib        double,       -- the warehouse's price for data read, pinned at the start. Null when it does not bill by bytes read:
-                                   -- never guessed from seconds. The model works out every dollar of a query from it and the bytes.
+  goal               varchar,      -- latency only: faster | cost. What a person wants from the tables. Propose orders and recommends by it, Decide keeps by it.
+  usd_per_tib        double,       -- the warehouse's price for data read. BigQuery's list price when nobody set a price and the queries ran there.
+                                   -- Null when it does not bill by bytes read. The model works out every dollar of a query from it and the bytes.
   usd_per_compute_hour double,     -- the warehouse's price for running time, pinned at the start. Null when it does not bill by time. A run
-                                   -- has this or usd_per_tib, not both. The scripts never turn seconds into dollars; the model does, as a rough figure.
+                                   -- has this or usd_per_tib, not both. A query has no bill of its own there, so its dollars are a rough figure.
+  store_usd_per_gb_month double,   -- latency only: the price of keeping stored tables, where they are kept. BigQuery's list price as above. Null: not known.
+  store_usd_per_compute_hour double, -- latency only, managed storage only: the price of reading and building there. Null: not known, or not that store.
   status             varchar,      -- running | ended | waiting_for_person | failed. loop (is a run open), Q15, Overview.
   stop_reason        varchar,      -- why it ended or what it waits for. Q15, Overview.
   started_at         timestamp,    -- Q1 Q3 (which run is the last), every history chart.
@@ -149,7 +152,7 @@ create table finding (             -- [run_id, model_version, question_id]  why 
   evidence      varchar            -- Q2, Change page.
 );
 -- ---------------------------------------------------------------- Propose
-create table candidate (           -- [run_id, candidate_n]  one proposed change: a model edit or a stored table. 14 columns.
+create table candidate (           -- [run_id, candidate_n]  one proposed change: a model edit or a stored table. 15 columns.
   run_id             varchar,
   candidate_n        integer,
   kind               varchar,      -- edit | table.
@@ -164,6 +167,7 @@ create table candidate (           -- [run_id, candidate_n]  one proposed change
                                    -- queries it makes possible, {question: query}, for a person to put in the set or not. Change page, loop.
   stored_bytes       bigint,       -- table only: predicted size. Latency page.
   build_bytes        bigint,       -- table only: bytes one build reads, the cost to build. Latency page.
+  build_ms           double,       -- table only: how long one build is predicted to take. What it costs on a warehouse that bills by time. Change page.
   refreshes_per_day  double        -- table only: how often it is built again. What a build costs and what the table saves a day are worked
                                    -- out in the model from this, build_bytes, query_change and the run's price: not stored.
 );
@@ -197,7 +201,7 @@ create table query_change (        -- [run_id, candidate_n, query_id]  one query
   move         varchar             -- faster | slower | same | noisy | not_measured. Q5, Decide.
 );
 -- ---------------------------------------------------------------- Decide
-create table decision (            -- [run_id, candidate_n]  kept, dropped, or waits for a person. 10 columns.
+create table decision (            -- [run_id, candidate_n]  kept, dropped, or waits for a person. 12 columns.
   run_id         varchar,
   candidate_n    integer,
   result         varchar,          -- kept | dropped | waits. Q3 Q8 Q15, loop.
@@ -207,5 +211,7 @@ create table decision (            -- [run_id, candidate_n]  kept, dropped, or w
   written_reason varchar,          -- why the agent handed in no edit, or what a person has to state. A person's own words when one decides. Q8.
   decided_at     timestamp,        -- Overview history.
   decided_by     varchar,          -- script | agent | person. Change page.
-  decided_in_run varchar           -- the run that measured it. For a table this is the run after the publish. Run page, Q3.
+  decided_in_run varchar,          -- the run that measured it. For a table this is the run after the publish. Run page, Q3.
+  build_bytes    bigint,           -- table only: bytes the build read, beside candidate.build_bytes. Null when the server does not say. Change page.
+  build_ms       double            -- table only: how long the build took, beside candidate.build_ms. Null when the server does not say. Change page.
 );

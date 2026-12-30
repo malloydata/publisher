@@ -54,11 +54,20 @@ source: `run` is duckdb.table('data/run.parquet') include {
     #(doc) The version of the loop's scripts and guides.
     loop_version
 
-    #(doc) The warehouse's price for data read, in US dollars per TiB, as set when the run started. Empty when the warehouse does not bill by bytes read.
+    #(doc) What a person wants from stored tables: faster (faster queries) or cost (a day of queries that costs less, builds counted). A latency run only.
+    goal
+
+    #(doc) The warehouse's price for data read, in US dollars per TiB, as a person set it, or BigQuery's list price when nobody set one and the queries ran there. Empty when the warehouse does not bill by bytes read, or its price is not known.
     usd_per_tib
 
     #(doc) The warehouse's price for running time, in US dollars per hour, as set when the run started. Empty when the warehouse does not bill by running time.
     usd_per_compute_hour
+
+    #(doc) The price of keeping stored tables, in US dollars per GB a month, in the place they are kept. Empty when it is not known.
+    store_usd_per_gb_month
+
+    #(doc) For copies in managed storage: the price of reading and building them there, in US dollars per hour. Empty when it is not known, or the tables are in the warehouse.
+    store_usd_per_compute_hour
 }
 extend {
   primary_key: run_id

@@ -157,6 +157,18 @@ The rules of each annotation are the `malloy-materialization` skill's: its `SKIL
 `#(rollup)`, and its `reference/extract.md` for `#(extract)`. Read the one for the place that was chosen before you
 write a line. This page repeats none of them.
 
+**What the tables are for is a person's choice too.** `goal` under `[speed]` is `"faster"`, which is what a run does when
+nothing is set, or `"cost"`: the tables that together make a day of these queries cost least, their builds and storage counted.
+With `"cost"` the list is ordered by what each table saves, the set `next` recommends is the cheapest one, and a table is kept when a
+day costs less with it, measured. It may make a query slower: `next` names each such query, so say so to the person. Other
+rows or a query that fails still send it back. The second run keeps the goal the tables were picked for.
+
+`next` shows a day's cost now and with each table, in its parts, and whether the table's reads pay for its builds. The prices are
+at the top of `loop.toml`, and `scripts/loop_speed.py` lists them. On BigQuery the list price is used when none is set, and
+`next` says so. On any other warehouse with no price it shows the data read or the time worked, and no dollars. A warehouse billed
+by the time it runs gives a range: low when it already runs for others, high when it runs these queries only. No figure is
+a bill. Pass on what `next` says is not counted. Do not choose a goal or a price yourself.
+
 1. **Pick.** `next` lists a few tables: the queries each would answer, the time now and predicted, its size, what a
    build reads, and how often it is built. The same queries give the same list. A table that is not predicted to help
    is listed too, and says so. A query is predicted, and counted, only when the table is sure to answer it. One that
@@ -207,7 +219,7 @@ write a line. This page repeats none of them.
    and on the new one, in turns, so a busy hour slows both. Every query is timed once for all the picked tables, and
    `next` says for each table: keep it or go back. The old version has to stay published until this is done.
 
-A table is kept when a query it answers got faster by more than the query's own times spread, no query got slower,
+With the goal `"faster"`, a table is kept when a query it answers got faster by more than the query's own times spread, no query got slower,
 and every row is the same. The last digits of a decimal number may differ, by up to a billionth of its value: a table
 adds the same numbers in another order. The reason then says so, with the largest difference. Whole numbers, text,
 dates and the number of rows have to be equal, and so does the order when the query sets one. A query
@@ -227,7 +239,7 @@ others whose rows could not be compared. When rows differed and could not be rea
 waits for a person. A query can go on without the table: `status` names each one that was predicted to use it
 and did not, with the server's reason. When no timing can settle it, such as a query whose rows change from one call to
 the next, a person may settle it: submit `{"keep": "what they said", "picked_by": "who"}`, or the same with
-`"reject"`. A table that made a query it answered slower, or changed rows, cannot be kept. If the data was loaded after the
+`"reject"`. A table that changed rows cannot be kept, nor, with the goal `"faster"`, one that made a query it answered slower. If the data was loaded after the
 table was built, its rows can differ for that reason alone: have it built again, then offer it in a new run.
 
 If it says keep, two things are a person's. The old version is no longer needed for measuring and can be retired. The

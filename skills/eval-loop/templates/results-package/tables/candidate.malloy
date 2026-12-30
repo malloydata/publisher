@@ -39,6 +39,9 @@ source: candidate is duckdb.table('data/candidate.parquet') include {
     #(doc) For a stored table: the bytes one build is predicted to read.
     build_bytes
 
+    #(doc) For a stored table: how long one build is predicted to take, in milliseconds.
+    build_ms
+
     #(doc) For a stored table: what it holds, as JSON: its grain, measures and filters. Queries it only might answer are listed by id under may: they have no prediction and no saving is counted for them. Queries that ran over the time limit are under at_least_ms, with how long each ran. A stored view or query is named under view. The name the table is stored under is stored_as, when the run was told where to store tables. For an edit: the shorter queries it makes possible for goldens, by question, for a person to put in the set or not.
     table_spec
 

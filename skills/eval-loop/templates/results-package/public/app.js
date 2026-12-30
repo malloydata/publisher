@@ -16,13 +16,13 @@ import { ask, bytes, code, compares, count, day, facts, failed, h, json, layOut,
 
 const RUNS = `run: runs -> {
   select: run_id, kind, loop, target, status, stop_reason, started_at, run_minutes, base_model_version, final_model_version,
-    set_version, answerer, judge, search_mode, server_version, loop_version, query_ids, served_version, usd_per_tib, usd_per_compute_hour, is_newest_finished, goldens_to_approve
+    set_version, answerer, judge, search_mode, server_version, loop_version, query_ids, served_version, usd_per_tib, usd_per_compute_hour, goal, is_newest_finished, goldens_to_approve
   order_by: started_at desc, run_id }`
 const SCORES = 'run: question_results -> score_by_run'
 const SEARCHES = 'run: searches -> search_positions_by_run'
 const CHANGES = `run: changes -> {
   select: is_proposal, run_id, candidate_n, target, run_started_at, kind, stage, title, result, gained, lost, up_one_try_count, down_one_try_count, holdout_lost, aims, base_model_version, model_version, table_source,
-    stored_bytes, build_bytes, est_build_usd, refreshes_per_day, est_usd_per_day_saved, predicted_query_count, predicted_faster_count, is_best_proposed, measured_query_count, timed_query_count, measured_faster_count, answered_query_count, predicted_ms_saved_per_day, decided_in_run, decided_by, decided_at,
+    stored_bytes, build_bytes, build_ms, measured_build_bytes, measured_build_ms, est_build_usd, est_storage_usd_per_day, refreshes_per_day, est_usd_per_day_saved, predicted_query_count, predicted_faster_count, is_best_proposed, measured_query_count, timed_query_count, measured_faster_count, answered_query_count, predicted_ms_saved_per_day, decided_in_run, decided_by, decided_at,
     reason, written_reason, table_spec
   order_by: run_started_at desc, run_id, candidate_n desc }`
 const rowsOf = (source, where, fields, order) => `run: ${source} -> { where: ${where}; select: ${fields}; order_by: ${order} }`
@@ -147,10 +147,13 @@ function whyNot(r, run) {
   return r.cause && `${r.cause.toLowerCase().replaceAll('-', ' ')}${r.fix_owner ? ` (${FIX[r.fix_owner] ?? r.fix_owner})` : ''}`
 }
 /** What a run's warehouse bills by, and so which of the two costs is shown, with how far to trust it. */
-const DATA_READ = 'A cost is an estimate: the data read times the price of reading it. Free tiers and minimum charges are not counted.'
+const DATA_READ = 'A cost is an estimate, not a bill: the data read, at least 10 MiB a query, times the price of reading it. Free tiers and discounts are not counted.'
 const RUNNING_TIME = 'A cost is rough: the query\'s time times the price of an hour. It takes the query to have had the warehouse to itself, and leaves out idle time, minimum charges and sharing. Use it to compare before with after, not as a bill.'
-const costNote = (r) => (r?.usd_per_tib != null ? DATA_READ : r?.usd_per_compute_hour != null ? RUNNING_TIME : 'The run had no price to work from, so no cost is known.')
-const buildNote = (r) => (r?.usd_per_tib == null && r?.usd_per_compute_hour != null ? ' This warehouse bills by running time, and how long a build runs is not predicted, so what a build costs and what the table saves are not known.' : '')
+/** BigQuery's list price, which a run there takes when nobody set a price. */
+const LIST = 6.25
+const priceOf = (r) => (r?.usd_per_tib != null ? `${usd(r.usd_per_tib)} per TiB read${r.usd_per_tib === LIST ? ', BigQuery\'s list price' : ''}` : r?.usd_per_compute_hour != null ? `${usd(r.usd_per_compute_hour)} an hour of running` : 'no price is set')
+const costNote = (r) => (r?.usd_per_tib != null ? `${DATA_READ} The price: ${priceOf(r)}.` : r?.usd_per_compute_hour != null ? `${RUNNING_TIME} The price: ${priceOf(r)}.` : 'No price is set for this warehouse, so no cost is shown.')
+const GOAL = { faster: 'faster queries', cost: 'a lower cost' }
 const none = (words) => h('p', { cls: 'muted' }, words)
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 const byModel = (a, b) => (a.candidate_n ?? 0) - (b.candidate_n ?? 0) || cmp(a.model_version, b.model_version)
@@ -422,7 +425,7 @@ async function run(page, { target, runs }, id) {
   say([], r.kind === 'improve_quality' && ' ')   // its count of edits comes with the changes
   page.append(h('h1', {}, runName(r)), why,
     ...(r.status === 'running' ? [h('p', { cls: 'note' }, 'This run is still going. What it has saved so far is below, and may be part of a measurement.')] : []),
-    facts([['Started', when(r.started_at)], ['Took', r.run_minutes == null ? null : `${Math.round(r.run_minutes)} min`], ['Answered by', r.answerer], ['Judged by', r.judge], ['Search', r.search_mode], ['Price', r.loop !== 'latency' ? null : r.usd_per_tib != null ? `${usd(r.usd_per_tib)} per TiB read` : r.usd_per_compute_hour != null ? `${usd(r.usd_per_compute_hour)} an hour of running` : 'not known']]),
+    facts([['Started', when(r.started_at)], ['Took', r.run_minutes == null ? null : `${Math.round(r.run_minutes)} min`], ['Answered by', r.answerer], ['Judged by', r.judge], ['Search', r.search_mode], ['Price', r.loop === 'latency' ? priceOf(r) : null], ['Goal', r.loop === 'latency' ? GOAL[r.goal] : null]]),
     h('details', { cls: 'small' }, h('summary', {}, 'The versions it ran on'), facts([['Model at the start', version(r.base_model_version)], ['Model at the end', version(r.final_model_version)], ['Published version timed', r.served_version], ['Server', r.server_version], ['Loop', version(r.loop_version)]])))
   if (r.loop === 'latency') {
     page.append(section('Queries', ['Queries that failed come first, then any a stored table answers, then the slowest. A time is the middle of 3 tries. ', costNote(r)], () => ask(timingsOf(`run_id = ${lit(r.run_id)}`)), (rows) => { say(rows); return [timings(rows, r), notTimed(r, rows)] }))
@@ -621,8 +624,8 @@ async function change(page, { target, runs }, runId, n) {
   if (noEdit) return page.append(section('What changed', null, async () => null, () => none('No edit was made, so there is nothing to compare.')))
   if (c.result !== 'proposed') page.append(section('What changed', null, () => ask(diffOf(c)), ([{ diff: all }]) => (all ? long(all, diff, 6000) : none('No text of the change was saved.'))))
   if (stored) {
-    page.append(section('What it stores and costs', `Predicted. Costs are estimates.${buildNote(from)}`, async () => c, () => facts([['Stores', c.table_source], ...holds(c.table_spec), ['Size', bytes(c.stored_bytes)], ['One build reads', bytes(c.build_bytes)],
-      ['One build costs', usd(c.est_build_usd)], ['Predicted to save', c.predicted_ms_saved_per_day == null ? 'not known' : `${saved(c.predicted_ms_saved_per_day)} of query time a day`], ['Built again', c.refreshes_per_day == null ? 'not known' : `${plural(c.refreshes_per_day, 'time')} a day`], ['Saves a day, after builds', usd(c.est_usd_per_day_saved)]])),
+    page.append(section('What it stores and costs', 'Predicted, with what a build took once the server has built it. Costs are estimates.', async () => c, () => facts([['Stores', c.table_source], ...holds(c.table_spec), ['Size', bytes(c.stored_bytes)], ['One build reads', beside(bytes, c.build_bytes, c.measured_build_bytes)], ['One build takes', beside(ms, c.build_ms, c.measured_build_ms)],
+      ['One build costs', usd(c.est_build_usd)], ['Keeping it costs', c.est_storage_usd_per_day == null ? null : `${usd(c.est_storage_usd_per_day)} a day`], ['Predicted to save', c.predicted_ms_saved_per_day == null ? 'not known' : `${saved(c.predicted_ms_saved_per_day)} of query time a day`], ['Built again', c.refreshes_per_day == null ? 'not known' : `${plural(c.refreshes_per_day, 'time')} a day`], ['Saves a day, after builds and storage', usd(c.est_usd_per_day_saved)]])),
     section(c.measured_query_count > 0 ? 'What it did to each query' : 'What it is predicted to do to each query', null, () => ask(queryChangesOf(c)), (rows) => [compared(rows), h('p', { cls: 'small muted' }, costNote(from))]))
   } else {
     const shorter = Object.entries(json(c.table_spec) ?? {})
@@ -645,6 +648,9 @@ async function change(page, { target, runs }, runId, n) {
       return (c.stage === 'search' && of.find((r) => r.sent_by === 'loop')) || of.find((r) => r.sent_by === 'agent') || of[0] }).filter(Boolean)), positions((r) => (r.model_version === c.model_version ? 'With it' : 'Before'))))
   }
 }
+
+/** A number of a build: as the server measured it once the table was built, beside the prediction. */
+const beside = (show, predicted, measured) => (measured != null ? `${show(measured)}, ${show(predicted) ?? 'nothing'} predicted` : show(predicted))
 
 /** What a stored table holds, a line for each part of its plan. */
 /** Parts not listed under what the table holds: the page says the first two elsewhere, and the others are for the loop. */
@@ -683,8 +689,9 @@ async function latency(page, { target, runs }) {
       return [why, h('p', {}, c.result === 'proposed' ? 'The best table proposed: ' : null, changeLink(c), c.result === 'proposed' ? '.' : [' ', word(c.result, RESULT)], ` It ${timed.length ? 'was' : 'is'} predicted to answer ${c.predicted_query_count} of ${plural(rows.length, 'query', 'queries')}${c.answered_query_count != null ? `, and answered ${c.answered_query_count}` : ''}.${changed ? ` ${plural(changed, 'query', 'queries')} gave a different answer with it.` : ''}`), numbers(totals(timed.length ? timed : rows, timed.length > 0)),
         h('p', { cls: 'small muted' }, 'Each time is the middle of 3 tries. ', timed.some((r) => !r.is_answered_by_table) && 'A query the table did not answer counts with its time before. ', untimed > 0 && `These numbers leave out ${plural(untimed, 'query', 'queries')} that did not finish, failed or were not timed. `, costNote(runs.find((r) => r.run_id === c.run_id))), compared(rows)]
     }),
-    section('Stored tables', `What each would take to build, and save. Predicted. Costs are estimates.${buildNote(newest)}`, tables, (list) => [homeless && !list.length ? none('A table is listed here once it has a place to be stored.') : storedTables(list),
+    section('Stored tables', 'What each would take to build, and save. Predicted. Costs are estimates. What a table saves a day is after its builds and storage.', tables, (list) => [homeless && !list.length ? none('A table is listed here once it has a place to be stored.') : storedTables(list),
       // The loop ends its reason with the queries that only a change to the model could help. So it is here in full.
+      (newest.stop_reason ?? '').match(/(?:Recommended|No set is recommended).*/s) && h('p', {}, link(runName(newest), 'run', newest.run_id), ': ', newest.stop_reason.match(/(?:Recommended|No set is recommended).*/s)[0]),
       newest.stop_reason && later('What the last run said, in full', () => ask(timingsOf(`run_id = ${lit(newest.run_id)}`)), (rows) => h('p', {}, namedIn(newest.stop_reason, rows)))]))
 }
 
@@ -695,7 +702,7 @@ function storedTables(list) {
     { h: 'Table', get: changeLink }, { h: 'Result', get: (c) => word(c.result, RESULT) },
     { h: 'Queries it serves', n: true, get: (c) => c.predicted_query_count ?? '' }, { h: 'Time saved a day', n: true, get: (c) => saved(c.predicted_ms_saved_per_day) }, { h: 'Size', n: true, get: (c) => bytes(c.stored_bytes) ?? 'not known' }, { h: 'Builds a day', n: true, get: (c) => rate(c.refreshes_per_day) },
     list.some((c) => c.build_bytes != null) && { h: 'One build reads', n: true, get: (c) => bytes(c.build_bytes) ?? 'not known' },
-    ...(list.some((c) => c.est_build_usd != null) ? [{ h: 'One build costs', n: true, get: (c) => usd(c.est_build_usd) }, { h: 'Saves a day, after builds', n: true, get: (c) => usd(c.est_usd_per_day_saved) }] : [])].filter(Boolean)
+    ...(list.some((c) => c.est_build_usd != null) ? [{ h: 'One build costs', n: true, get: (c) => usd(c.est_build_usd) }, { h: 'Saves a day', n: true, get: (c) => usd(c.est_usd_per_day_saved) }] : [])].filter(Boolean)
   const settled = (c) => c.measured_query_count > 0 || c.result !== 'dropped', order = [...list].sort((a, b) => settled(b) - settled(a) || (b.predicted_ms_saved_per_day ?? 0) - (a.predicted_ms_saved_per_day ?? 0) || cmp(b.run_started_at, a.run_started_at) || a.candidate_n - b.candidate_n)
   return [table(cols, order.slice(0, 5)), order.length > 5 && h('details', {}, h('summary', {}, `${plural(order.length - 5, 'more table')}`), table(cols, order.slice(5)))]
 }

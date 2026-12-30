@@ -15,6 +15,7 @@ from typing import Any
 from unittest import mock
 
 import loop
+import costmodel
 import loop_speed
 import publisher_client
 import simulate
@@ -33,6 +34,48 @@ def times(*ms: float, h: str | None = "h", table: dict | None = None, error: str
 
 
 SLOW, FAST = times(900, 910, 920), times(90, 95, 99, table=T)
+
+
+class DayCost(unittest.TestCase):
+    """costmodel.day_cost and build_pays: one query run ten times a day, with a table that answers it, for each way of billing."""
+    TIB = 2 ** 40
+    Q = {"a": {"runs": 10, "ms": 3600.0, "bytes": TIB / 100}, "b": {"runs": 1, "ms": 3600.0, "bytes": TIB / 100}}
+    TABLE = {"stored_bytes": 3e9, "build_bytes": TIB / 50, "build_ms": 7200.0, "refreshes_per_day": 2, "reads": {"a": {"ms": 360.0, "bytes": 1000}}}
+
+    def cost(self, prices, *tables, queries=None):
+        return costmodel.day_cost(prices, queries or self.Q, tables)
+
+    def test_billed_by_data_read_each_part_is_priced_and_a_small_read_costs_the_least_that_is_billed(self):
+        prices = {"usd_per_tib": 5.0, "store_usd_per_gb_month": 0.1}
+        self.assertAlmostEqual(self.cost(prices)["usd"][0], 11 * 0.05)
+        got, small = self.cost(prices, self.TABLE), costmodel.MIN_BYTES / self.TIB * 5.0
+        for part, usd in (("still live", 0.05), ("from the table", 10 * small), ("builds", 2 * 0.1), ("storage", 0.01)):
+            self.assertAlmostEqual(got["parts"][part][0], usd, msg=part)
+        self.assertAlmostEqual(got["amount"], 0.26 + 10 * small)
+        self.assertEqual(costmodel.build_pays(prices, self.Q, self.TABLE)[:2], ("yes", 5.0))
+        self.assertEqual(costmodel.build_pays(prices, self.Q, {**self.TABLE, "refreshes_per_day": 10})[0], "no")
+
+    def test_billed_by_running_time_is_a_range_and_never_more_than_a_day(self):
+        got = self.cost({"usd_per_compute_hour": 1.0}, self.TABLE)
+        self.assertAlmostEqual(got["usd"][0], (3.6 + 3.6 + 14.4) / 3600)        # the warehouse runs for others too
+        self.assertAlmostEqual(got["usd"][1], (13 * 600 + 21.6) / 3600)         # it wakes for each run, and stays up ten minutes
+        self.assertEqual(got["unknown"], ["storage"])
+        busy = {"a": {"runs": 9999, "ms": 3600.0, "bytes": None}}
+        self.assertAlmostEqual(self.cost({"usd_per_compute_hour": 1.0}, self.TABLE, queries=busy)["usd"][1], 24.0)
+
+    def test_with_no_price_there_are_no_dollars_and_an_unknown_number_is_never_nothing(self):
+        plain = {q: {**x, "bytes": None} for q, x in self.Q.items()}
+        got = self.cost({}, self.TABLE, queries=plain)
+        self.assertEqual((got["usd"], got["unit"], got["amount"]), (None, "ms", 3600.0 + 3600.0 + 14400.0))
+        self.assertFalse(self.cost({}, {**self.TABLE, "build_ms": None}, queries=plain)["builds_known"])
+        half = self.cost({"usd_per_tib": 5.0}, queries={**self.Q, "c": {"runs": 1, "ms": None, "bytes": None}})
+        self.assertEqual((half["left_out"], round(half["usd"][0], 6)), (1, 0.55))
+
+    def test_a_copy_in_managed_storage_reads_nothing_from_the_warehouse_and_has_its_own_price(self):
+        got = self.cost({"usd_per_tib": 5.0, "managed": True, "store_usd_per_compute_hour": 100.0}, self.TABLE)
+        self.assertAlmostEqual(got["parts"]["from the table"][0], 0.1)
+        self.assertAlmostEqual(got["parts"]["builds"][0], 0.2 + 0.4)            # read from the warehouse, and written there
+        self.assertEqual(self.cost({"usd_per_tib": 5.0, "managed": True}, self.TABLE)["unknown"], ["from the table", "builds", "storage"])
 
 
 class Decide(unittest.TestCase):
@@ -62,6 +105,17 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.decide(a=(SLOW, FAST), b=(times(100, 101, 102), times(400, 401, 402)))[0], "waits")
         self.assertEqual(self.decide(a=(SLOW, times(90, 95, 99, h="other", table=T)))[0], "dropped")
         self.assertEqual(self.decide(a=(SLOW, times(90, 95, 99, h=None, table=T)))[0], "waits")
+
+    def test_with_the_goal_cost_a_slower_query_drops_nothing_and_a_dearer_day_does(self):
+        def said(before, after, a=(SLOW, times(1500, 1510, 1520, table=T)), known=True):
+            got = {"a": loop_speed.query_result(*a, loop_speed.answers_from(PICK, a[0]))}
+            return loop_speed.decide(got, ({"amount": before, "unit": "bytes"}, {"amount": after, "unit": "bytes", "builds_known": known}))
+        kept = said(100, 60)
+        self.assertEqual((kept["result"], kept["lost"]), ("kept", 1))
+        self.assertIn("a day costs less with it, and every row that can be compared is the same. a got slower", kept["reason"])
+        self.assertEqual(said(100, 100)["result"], "dropped")
+        self.assertEqual(said(100, 60, known=False)["result"], "waits")
+        self.assertEqual(said(100, 60, a=(SLOW, times(90, 95, 99, table=T, h="x")))["result"], "dropped")     # other rows
 
     def test_only_the_picked_table_gets_the_credit(self):
         older = {**T, "tableId": "old"}
@@ -447,6 +501,67 @@ class Steps(unittest.TestCase):
         self.assertEqual((self.host.rows("decision")[0]["result"], self.run_row()["status"]), ("kept", "ended"))
         self.assertEqual({r["status"] for r in self.host.rows("run")}, {"ended"})
         self.assertEqual({(r["predicted_ms"], r["candidate_ms"], r["move"]) for r in self.host.rows("query_change")}, {(60, 50, "faster")})
+
+    def test_the_goal_sets_what_is_recommended_and_a_query_the_cheap_table_makes_slower_is_named(self):
+        """The first table is fast and dear to build. The second is slow and cheap."""
+        self.bytes = 10 ** 10
+        (self.host.repo / "m.malloy").write_text("source: s is t extend {\n  measure: n is count()\n  measure: m is count()\n}\n")
+        self.host.settings.update(usd_per_tib=5.0, store_usd_per_gb_month=0.0)
+        self.host.settings["speed"]["store_in"] = "marts"
+        option = {"feasible": True, "changes_shape": False, "saved_ms_per_day": 5, "stored_bytes": 1, "build_ms": 900, "refreshes_per_day": 1}
+        self.options = [{**option, "option": "fast", "build_bytes": 10 ** 12, "tables": [PICK]},
+                        {**option, "option": "cheap", "build_bytes": 10 ** 10, "tables": [{**PICK, "measures": ["n", "m"]}]}]
+        plain = simulate.predict
+        with mock.patch.object(simulate, "predict", lambda *a, **k: (lambda got: {**got, "predictions": [
+                {**p, "predicted_ms": 60 if p["option"] == "fast" else 2000} for p in got["predictions"]]})(plain(*a, **k))):
+            said = {}
+            for goal in loop_speed.GOALS:
+                self.host.tables.clear()
+                self.host.settings["speed"]["goal"] = goal
+                said[goal] = self.next(3)
+        by_title = {c["title"]: c["candidate_n"] for c in self.host.rows("candidate")}
+        cheap = next(n for title, n in by_title.items() if "n, m" in title)
+        self.assertEqual(cheap, 1)                                                      # listed first, by what it saves
+        self.assertIn(f"Recommended for cost: table {cheap}. A day costs $0.", said["cost"])
+        self.assertIn(f'{{"pick": [{cheap}]', said["cost"])
+        self.assertRegex(said["cost"], r"It makes slower: q\w+ \(900 ms now, 2,000 ms predicted\)")
+        self.assertIn("The fastest set: table 2.", said["cost"])
+        self.assertIn("pays for its builds: no.", said["cost"])
+        self.assertIn("The set that costs least: table", said["faster"])
+        self.assertIn("Recommended for cost", self.run_row()["stop_reason"])           # the results page shows it from there
+        self.host.tables.clear()
+        self.host.settings["speed"]["goal"] = "cheap"
+        with self.assertRaisesRegex(loop.Stop, '"faster" or "cost"'):
+            self.next()
+
+    def test_a_run_on_bigquery_with_no_price_set_gets_its_list_price_and_no_other_run_does(self):
+        self.next(2)
+        self.assertIsNone(self.run_row()["usd_per_tib"])        # it read no bytes that the server told of
+        self.host.tables.clear()
+        self.bytes = 10 ** 9
+        self.next(2)
+        r = self.run_row()
+        self.assertEqual((r["usd_per_tib"], round(r["store_usd_per_gb_month"], 4)), (6.25, 0.0186))
+        self.host.tables.clear()
+        self.host.settings.update(usd_per_compute_hour=3.0, store_usd_per_gb_month=0.5)
+        self.next(2)
+        r = self.run_row()
+        self.assertEqual((r["usd_per_tib"], r["usd_per_compute_hour"], r["store_usd_per_gb_month"]), (None, 3.0, 0.5))
+
+    def test_the_second_run_decides_by_the_goal_and_saves_what_the_build_read_and_took(self):
+        self.bytes = 10 ** 10
+        self.host.settings["speed"].update(goal="cost", store_in="marts")
+        self.picked()
+        self.model, self.host.settings["speed"]["goal"] = "m2", "faster"        # the goal it was picked for stands
+        self.answer = {"v-m2": {"queryCostBytes": 1000}}
+        plain = publisher_client.Package.get
+        ran = [{"completedAt": "2026-01-01", "manifest": {"entries": {"new": {"buildDurationMs": 1200, "queryCostBytes": 10 ** 9}}}}]
+        with mock.patch.object(publisher_client.Package, "get", lambda p, path="", timeout=60: ran if path.startswith("/materializations") else plain(p, path)):
+            said = self.next(3)
+        self.assertIn("a day costs less with it", said)
+        self.assertIn("measured, its builds counted (when it was picked: $", said)
+        [d] = self.host.rows("decision")
+        self.assertEqual((d["result"], d["build_bytes"], d["build_ms"], self.run_row()["goal"]), ("kept", 10 ** 9, 1200, "cost"))
 
     def test_a_sign_in_header_is_never_sent_in_the_clear_or_on_a_redirect(self):
         with mock.patch.dict(os.environ, {"A_HEADER": "Bearer hush"}), mock.patch.object(loop_speed.measure_replay.urllib.request, "urlopen") as sent:

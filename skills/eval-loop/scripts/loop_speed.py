@@ -30,7 +30,18 @@ What it reads from loop.toml:
   fresh_for = "7d"                   # for "managed": how old a copy may get before it is due again. A number and s, m, h, d or w
   store_is_set = "in ..."            # where a person sets these three, in a few words with no full stop, when it is not in this file
   givens = { REPORT_ID = 7 }         # values for the givens a log names without one. A person picks them, and the times are that caller's
+  goal = "faster"                    # or "cost": what a person wants from the tables. Not set: faster
   top = 20                           # how many queries to time: those run most and, where the log holds times, the slowest, in turns
+
+Prices are at the top of loop.toml, before [speed], and a person sets what they pay:
+
+  usd_per_tib = 6.25                 # a warehouse billed by data read. On BigQuery its list price is used when no price is set
+  usd_per_compute_hour = 3.0         # or one billed by the time it runs
+  store_usd_per_gb_month = 0.02      # keeping stored tables, in the store that was chosen. BigQuery's list price as above
+  store_usd_per_compute_hour = 0.5   # for "managed": reading and building the copies there
+
+A cost is counted first in what the warehouse bills, bytes read or time it works, and dollars are that times the price
+(costmodel.day_cost). With no price there are no dollars. It is never a bill: a free tier, a discount or a reservation is not known here.
 
 RULES THIS FILE KEEPS
 - A person chooses where stored tables are kept. The two places are equals here: no default, and no recommendation.
@@ -40,7 +51,8 @@ RULES THIS FILE KEEPS
 - Slower, or different rows, is never a keep. Rounding is not a difference (boxes/same_rows.py). A difference inside the spread of a query's own times is not one.
 - A picked table gets the credit for the queries it answered, and for no other: none when the server did not say which
   table answered, unless the query calls its view or named query by name. A query that got slower, failed or changed rows
-  counts against the table that answered it. A query that looks slower is timed again before it counts. One that is still
+  counts against the table that answered it. With the goal cost a slower query is named and drops nothing: the table is kept when a
+  day costs less with it, its builds counted. A query that looks slower is timed again before it counts. One that is still
   slower, and that no picked table answered, drops no table: they wait for a person.
 - A run that cannot measure ends or waits, with its reason saved.
 """
@@ -50,6 +62,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import itertools
 import json
 import pathlib
 import re
@@ -61,6 +74,7 @@ import urllib.parse
 from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
+import costmodel
 import loop
 import loop_agents
 import loop_tables
@@ -82,6 +96,8 @@ SAVE_S = 20         # timed calls are saved when a query is done, and before tha
 TOO_BIG = "QUERY_RESOURCES_EXHAUSTED"     # an HTTP 503 about this query, and not about the server
 SPEC = ("kind", "form", "name", "view", "source", "grain", "measures", "filters", "stored_as")     # what a candidate keeps of its table
 KINDS = ("improve_latency", "measure_latency")
+GOALS = ("faster", "cost")
+PRICES = ("usd_per_tib", "usd_per_compute_hour", "store_usd_per_gb_month", "store_usd_per_compute_hour")
 NOT_LOCAL = "the draft's server is not on this machine, so whether it would build the table was not checked"
 # What differs between the two places a table can be kept in. Neither is the default.
 STORES = {
@@ -265,14 +281,16 @@ def query_result(before: Rows, after: Rows, mine: Any) -> dict[str, Any]:
     return {**out, "move": way if way != "within" else "same" if quiet == "within" else "noisy"}
 
 
-def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def decide(results: dict[str, dict[str, Any]], cost: tuple[Row, Row] | None = None) -> dict[str, Any]:
     """Keep one table or go back, from query_result of every query. The two versions were timed in turns, so what
     differs between them is the publish, and not the day or the warehouse. A query marked `other` was answered by another
     table of the same publish: it counts for and against that one. A query is called slower only beyond the band, the floor
     and the spread of its own times, after it was timed again (State.untimed). When no picked table answered it, nothing in the
     publish changed how it runs: it keeps a table from being kept, and the table waits for a person. So does a table whose only
     gain is still inside the spread of the times after it was timed again: that is not shown, and it is no reason to go back.
-    A query marked `unclear` was answered by a new table the server did not name, maybe this one: slower, it counts against it."""
+    A query marked `unclear` was answered by a new table the server did not name, maybe this one: slower, it counts against it.
+    `cost`: what a day costs without the table and with it, given when the goal is cost. That decides then, and a slower query is
+    named and drops nothing. Other rows, or a query that fails, still do. `costed` counts no unclear difference in time as a saving."""
     def those(test) -> list[str]:
         return [q for q, r in results.items() if not r.get("other") and test(r)]
     by_table, broke, refused = those(lambda r: r["table"]), those(lambda r: r["broke"]), those(lambda r: r.get("refused"))
@@ -296,12 +314,21 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
         result, why = "dropped", (f"{said(changed)} returns different rows on the new version"
                                   + "".join(f". {q}: {results[q]['differ']}" for q in changed if results[q].get("differ"))
                                   + ". If the data was loaded after the table was built, build it again before you try it again")
-    elif own:
+    elif own and not cost:
         result, why = "dropped", f"{said(own)} got slower"
     elif unsure:
         result, why = "waits", (f"{said(unsure)} cannot be compared: its rows differ from one run of the query to the next, or were cut off, or could not be read again, "
                                 f"or the warehouse's cache answered every call. A cache is empty again after a day"
                                 + "".join(f". {q} did differ once: {results[q]['differ']}" for q in unsure if results[q].get("differ")))
+    elif cost and not cost[1]["builds_known"]:
+        result, why = "waits", "nothing says what a build of the table takes, so whether a day costs less with it cannot be told"
+    elif cost:
+        less = cost[1]["amount"] < cost[0]["amount"]
+        result, why = ("kept", "a day costs less with it, and every row that can be compared is the same") if less else ("dropped", "a day does not cost less with it")
+        if late and not less:
+            result, why = "waits", (f"a day does not cost less with it, and what {said(late)} cost without it is not known: it timed out then, "
+                                    f"and is answered now. A person decides")
+        why += f". {said(slower)} got slower" if slower else ""
     elif not faster and not late and hidden:
         result, why = "waits", ("a query the table answers looks faster, and its times spread too widely to show it, also when timed again: "
                                 + "; ".join(f"{q} took {results[q]['times']}" for q in hidden) + ". That is no reason to go back: a person decides")
@@ -313,6 +340,7 @@ def decide(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
     else:
         result, why = "kept", (f"{said(faster)} got faster, and every row that can be compared is the same" if faster else
                                "no query got slower, and every row that can be compared is the same")
+    if result == "kept":
         why += (f". {said(late)} timed out without the table and is answered with it, so what it saves was not measured, and its rows "
                 "were not compared") if late else ""
         near = {q: r["rounding"] for q, r in results.items() if r.get("rounding")}
@@ -564,9 +592,11 @@ def pin(s: State, kind: str) -> str:
         raise Stop(f"run {s.newest['run_id']} ({s.newest['kind']}) is still going. Finish it first")
     st, kind = s.host.settings, "improve_latency" if s.picked else kind
     run = {"run_id": f"{datetime.datetime.now(datetime.timezone.utc):%Y%m%d%H%M%S}_{secrets.token_hex(3)}", "kind": kind, "target": st["target"],
-           "loop_version": loop.loop_version(), "usd_per_tib": st.get("usd_per_tib"), "usd_per_compute_hour": st.get("usd_per_compute_hour"),
-           "status": "running", "started_at": now()}
+           "loop_version": loop.loop_version(), **{k: st.get(k) for k in PRICES}, "status": "running", "started_at": now(),
+           "goal": (s.first or {}).get("goal") or (st.get("speed") or {}).get("goal") or GOALS[0]}      # a table is decided by the goal it was picked for
     try:
+        if run["goal"] not in GOALS:
+            raise Stop(f'`goal` under [speed] is {run["goal"]!r}. It is "faster" or "cost", and "faster" when it is not set')
         if s.place.version and kind == "improve_latency":
             raise Stop(f"[speed] in loop.toml names version {s.place.version}. A table is measured on the version a person publishes next, so "
                        f"improve_latency needs the latest one: take `version` out. measure_latency can time one version")
@@ -651,7 +681,20 @@ def time_queries(s: State) -> str:
     said = [f"  {q}  {next((x['error'] for x in times[q] if x['error']), None) or ms_said(middle(times[q], 'ms'))}" for q in done]
     if not late and not any(middle(x, "ms") or at_least(x) for x in s.times(r["run_id"]).values()):
         return end(s, "no query ran:\n" + "\n".join(said), "failed")
+    if not late:
+        list_prices(s)
     return f"Timed {len(done)} queries." + (f" {len(left) - len(done)} still to time." if late else "") + "\n" + "\n".join(said)
+
+
+def list_prices(s: State) -> None:
+    """On BigQuery, a price that nobody set is its list price, once the queries have run and show where they ran. A set price
+    stays, and no other database has a price that is the same for everybody."""
+    r, tib = s.run, costmodel.LIST_PRICES["usd_per_tib_scanned"]
+    lacks = {**({} if r["usd_per_tib"] or r["usd_per_compute_hour"] else {"usd_per_tib": tib}),
+             **({"store_usd_per_gb_month": costmodel.LIST_PRICES["usd_per_gb_month"]} if r["store_usd_per_gb_month"] is None
+                and (s.host.settings.get("speed") or {}).get("store") == "warehouse" else {})}
+    if lacks and on_bigquery(s, s.times(r["run_id"])):
+        s.host.load("run", [{**r, **lacks}])
 
 
 def time_call(s: State, q: Row, version: str | None, n: int, warm: dict[str, Row] | None) -> tuple[Rows, str | None]:
@@ -900,7 +943,7 @@ def propose(s: State) -> str:
     same list. A table the draft's server says it would not build is not listed. Only a query the table is sure to answer has a
     prediction: one that waits on what the build finds is named under `may` and counts for nothing. One that is not predicted to help is listed
     after those that are, with the reason. The set to take together is put from these tables' own predictions
-    (recommended). The simulator's own best set is left out: it is searched for by time, and one slow moment gives another set."""
+    (suggested). With the goal cost a table helps when a day costs less with it, and the list is ordered by that. The simulator's own best set is left out: it is searched for by time, and one slow moment gives another set."""
     r, times, found, planned, unnamed = s.run, s.times(s.run["run_id"]), [], [], []
     least, changed = limits(times), "the model served there changed while the tables were worked out"
     if s.place.model() != r["base_model_version"]:      # the replies kept so far are the old model's
@@ -910,6 +953,12 @@ def propose(s: State) -> str:
                       f"stored tables are kept. {choice_said(s)[1]}")
     keep, sim = kept(s), simulated(s, times)
     managed, dataset = keep["store"] == "managed", keep["store_in"]
+    cost = r["goal"] == "cost"
+
+    def gains(q: str, p: Row) -> bool:
+        """Whether a table that answers this query so is worth a person's time, by the goal of the run."""
+        now_, read = middle(times[q], "ms") or least[q], middle(times[q], "bytes")
+        return speed_rules.speed(now_, p["predicted_ms"]) == "faster" or cost and None not in (read, p["bytes"]) and p["bytes"] < read
     given, needs = loop_tables.given_views(s.host.repo), {}     # needs: the queries by what keeps them from a rollup
     for o in sim["options"]:
         if len(o.get("tables") or []) != 1 or not o["feasible"] or o["changes_shape"]:
@@ -924,7 +973,7 @@ def propose(s: State) -> str:
                 if not theirs and view not in given:
                     continue
                 del served[q]
-                if speed_rules.speed(middle(times[q], "ms") or least[q], p["predicted_ms"]) == "faster":
+                if gains(q, p):
                     for kind, name, what in (("view", view, given.get(view)), *(("source" if sure else "unsure", t["source"], [m for m in theirs if theirs[m] == sure]) for sure in (True, False))):
                         if what:
                             ids, all_of = needs.setdefault((kind, name), (set(), set()))
@@ -946,7 +995,7 @@ def propose(s: State) -> str:
         title = table_said(o["tables"][0])
         if table is None and loop_tables.NO_DATASET.search(why_none.get(n, "")):
             now_ = {q: middle(times[q], "ms") or least[q] for q in served}
-            faster = {q: p["predicted_ms"] for q, p in served.items() if speed_rules.speed(now_[q], p["predicted_ms"]) == "faster"}
+            faster = {q: p["predicted_ms"] for q, p in served.items() if gains(q, p)}
             if not faster:
                 no_gain += 1
             else:
@@ -968,8 +1017,12 @@ def propose(s: State) -> str:
                     "predicted_ms": served[q]["predicted_ms"] if q in served else None,
                     "predicted_bytes": served[q]["bytes"] if q in served else None} for q, x in times.items()]
         if served or may or unsure:       # first what is sure to help, then what may, then the rest
-            maybe = any(speed_rules.speed(middle(times[q], "ms") or least[q], hoped[q]["predicted_ms"]) == "faster" for q in may)
-            found.append((0 if any(helps(x, least) for x in changes) else 1 if maybe else 2, -sum(s.queries[q]["runs_per_day"] or 1 for q in served), title, o, changes, may or unsure))
+            maybe = any(gains(q, hoped[q]) for q in may)
+            o = {**{k: o.get(k) for k in ("stored_bytes", "build_bytes", "build_ms", "tables")},
+                 "refreshes_per_day": due_per_day(keep["fresh_for"]) if managed else o["refreshes_per_day"]}
+            saves = day(s, changes)["amount"] - day(s, changes, [(o, changes)], managed)["amount"] if cost else 0
+            sure = saves > 0 if cost else any(helps(x, least) for x in changes)
+            found.append((0 if sure else 1 if maybe else 2, -saves if cost else -sum(s.queries[q]["runs_per_day"] or 1 for q in served), title, o, changes, may or unsure))
     if s.place.model() != r["base_model_version"]:
         return end(s, changed, "failed")
     found.sort(key=lambda x: x[:3])
@@ -989,8 +1042,9 @@ def propose(s: State) -> str:
         return end(s, ". ".join([no_place, *waits]))
     if all(x[0] == 2 for x in found):
         why = sorted({p["why_not"] for p in sim["predictions"] if p["why_not"] and p["option"] != "baseline"}) + ([] if managed else sim["result_skips"])
-        return end(s, f"nothing to do: no table is predicted to make any of these {len(times)} queries clearly faster. "
-                   + (f"Would answer some, and not clearly faster: {'; '.join(x[2] for x in found)}. " if found else "")
+        return end(s, (f"nothing to do: no table is predicted to lower what a day of these {len(times)} queries costs. " if cost else
+                       f"nothing to do: no table is predicted to make any of these {len(times)} queries clearly faster. ")
+                   + (f"Would answer some, and not {'at a lower cost' if cost else 'clearly faster'}: {'; '.join(x[2] for x in found)}. " if found else "")
                    + (f"{no_gain} that would need a dataset would not be clearly faster either. " if no_gain else "")
                    + (f"Left out, because the server would not build them, or could not be asked: {'; '.join(refused[:5])}. " if refused else "")
                    + "; ".join([*waits, *why[:3]]))
@@ -1001,7 +1055,7 @@ def propose(s: State) -> str:
         offers.append({**key, "kind": "table", "base_model_version": r["base_model_version"], "title": title, "table_source": t["source"],
                        "table_spec": json.dumps({**{k: t[k] for k in SPEC if t.get(k)}, **({"may": may} if may else {}),
                                               **({"at_least_ms": slow} if slow else {})}), "stored_bytes": o["stored_bytes"],
-                       "build_bytes": o["build_bytes"], "refreshes_per_day": due_per_day(keep["fresh_for"]) if managed else o["refreshes_per_day"]})
+                       **{k: o[k] for k in ("build_bytes", "build_ms", "refreshes_per_day")}})
         rows += [{**key, **c} for c in changes]
     out = ([f"{no_place}."] if no_place else []) + ([f"Not listed, because the server would not build them, or could not be asked: {'; '.join(refused)}."] if refused else []) \
         + ([f"For the person to know, and nothing to pick: {'; '.join(waits)}."] if waits else []) + ([f"Tell them: {said}."] if said else [])
@@ -1011,9 +1065,11 @@ def propose(s: State) -> str:
         mine = [c for c in s.options if c["run_id"] == r["run_id"]]
         told = end(s, f"{len(offers)} tables are proposed, and nothing was built. {set_said(s, mine).rstrip('.')}"
                    + "".join(f". {x}" for x in [*([no_place] if no_place else []), *waits]))
-        return "\n".join([told, "", *(x for c in recommended(s, mine)[0] or mine[:1] for x in option_said(s, c)), read_said(s, times), *out])
+        return "\n".join([told, "", *(x for c in suggested(s, mine) or mine[:1] for x in option_said(s, c)), read_said(s, times), *out])
     s.host.load_all({"query_change": rows, "candidate": offers,
                      "run": [ended(r, "waiting_for_person", f"a person picks from {len(offers)} tables, or none")]})
+    s = State(s.host)       # the sets are worked out from the saved rows, and the results page shows them from the run's reason
+    save_run(s, "waiting_for_person", f"a person picks from {len(offers)} tables, or none. {set_said(s).rstrip('.')}")
     left = [x[2] for x in found[OPTIONS:]]
     return (ask_pick(State(s.host)) + (f"\nNot listed, for room: {'; '.join(left)}." if left else "")
             + "".join(f"\n{x}" for x in out))
@@ -1044,6 +1100,18 @@ def model_said(kind: str, name: str, ids: set[str], what: set[str]) -> str:
         return f"this script could not tell where {', '.join(what)} is declared, so it offers no rollup for the queries on {name} {ids}"
     return (f"queries on {name} {ids} cannot use a rollup while {', '.join(what)} {'are' if len(what) > 1 else 'is'} not declared on {name} itself: "
             f"a rollup answers only the source it is written on")
+
+
+def built(s: State, c: Row, ids: set[str]) -> Row:
+    """What the last build of a table read and how long it took, as the server that built it says. Null when it does not."""
+    out, at = {"build_bytes": None, "build_ms": None}, json.loads(c["table_spec"]).get("stored_as")
+    with contextlib.suppress(publisher_client.CannotAsk, AttributeError, TypeError):
+        runs = s.place.served.get("/materializations?" + urllib.parse.urlencode({"versionId": s.run["served_version"]}))
+        for r in sorted(runs, key=lambda r: r.get("completedAt") or ""):
+            for key, x in ((r.get("manifest") or {}).get("entries") or {}).items():
+                if (key in ids or at and x.get("physicalTableName") == at) and x.get("buildDurationMs") is not None:
+                    out = {"build_bytes": x.get("queryCostBytes"), "build_ms": x["buildDurationMs"]}
+    return out
 
 
 NOT_ITS = {"candidate_ms": None, "candidate_bytes": None, "same_rows": None, "move": "not_measured"}
@@ -1084,7 +1152,18 @@ def confirm(s: State) -> str:
         n = c["candidate_n"]
         theirs = {q: {**x, "table": n in by[q], "refused": x["broke"] and n in no[q], "other": bool((by[q] | no[q]) - {n}) and n not in by[q] | no[q],
                       "unclear": n in unclear.get(q, ())} for q, x in results.items()}
-        verdict = decide(theirs)
+        paid = built(s, c, {json.loads(x["answered_by"])["tableId"] for q in new for x in new[q] if mine[n](x["answered_by"])})
+        its = [{**was[n][q], "base_ms": x["base_ms"], "base_bytes": x["base_bytes"]} for q, x in theirs.items() if not x["other"]]
+        first = [was[n][x["query_id"]] for x in its]
+        with_it = [{**x, "predicted_ms": theirs[x["query_id"]]["candidate_ms"] if theirs[x["query_id"]]["table"] else None,
+                    "predicted_bytes": theirs[x["query_id"]]["candidate_bytes"]} for x in its]
+        table = {**c, **{k: v for k, v in paid.items() if v is not None}}
+        cost = day(s, its), day(s, with_it, [(table, with_it)], is_managed(c))
+        verdict = decide(theirs, cost if r["goal"] == "cost" else None)
+        if r["goal"] == "cost" or cost[0]["usd"]:
+            verdict["reason"] += (f". A day of the queries it was timed on costs {cost_said(cost[0])} without it and {cost_said(cost[1])} with it, measured, its builds counted"
+                                  + ("" if any(v is not None for v in paid.values()) else " as predicted, since the server does not say what they took")
+                                  + f" (when it was picked: {cost_said(day(s, first))}, and {cost_said(day(s, first, [(c, first)], is_managed(c)))} predicted)")
         missed: dict[str, list[str]] = {}       # the queries by the server's reason
         for q in [q for q, x in was[n].items() if x["predicted_ms"] is not None and not theirs[q]["table"] and not theirs[q]["broke"] and not theirs[q]["other"]]:
             missed.setdefault(why_missed(q), []).append(q)
@@ -1096,7 +1175,7 @@ def confirm(s: State) -> str:
                                   f"Tables this server cannot tell apart cannot be measured in one publish: publish them one at a time")
         # A query that another picked table answered says nothing of this one: its row keeps the times before, and no measurement.
         rows += [{**was[n][q], **{k: v for k, v in {**x, **(NOT_ITS if x["other"] else {})}.items() if k in columns}} for q, x in theirs.items()]
-        decisions.append({**s.of(c), **verdict, "decided_at": now(), "decided_by": "script", "decided_in_run": r["run_id"]})
+        decisions.append({**s.of(c), **verdict, **paid, "decided_at": now(), "decided_by": "script", "decided_in_run": r["run_id"]})
     s.host.load_all({"query_change": rows, "candidate": [{**c, "model_version": r["base_model_version"]} for c in s.picked], "decision": decisions})
     return end(State(s.host))
 
@@ -1179,7 +1258,7 @@ def option_said(s: State, c: Row) -> list[str]:
         out.append(f"   kept as {json.loads(c['table_spec'])['stored_as']}" + (copy_said(json.loads(c["table_spec"])) if c["model_version"] is None else ""))
     least = limits(s.before(c))
     served = [r for r in s.changes(c).values() if r["predicted_ms"] is not None or r["move"] == "faster" or r["candidate_ms"] is not None and r["query_id"] in least]
-    if not any(helps(r, least) for r in served):
+    if s.run["goal"] != "cost" and not any(helps(r, least) for r in served):
         out.append(f"   Not predicted to help: no query gets faster by over {speed_rules.LATENCY_BAND:.0%} and {speed_rules.MIN_DELTA_MS:g} ms")
     # Before it is measured, only the queries that would clearly change; when none would, the three with the largest gain.
     served.sort(key=lambda r: (r["predicted_ms"] or 0) - (base_of(r, least) or 0))
@@ -1247,8 +1326,114 @@ def recommended(s: State, offered: Rows | None = None) -> tuple[Rows, dict[str, 
     return taken, best, risky
 
 
+def day(s: State, changes: Any, tables: Any = (), managed: bool = False) -> Row:
+    """costmodel.day_cost of this run's queries: at their times before (`changes`, query_change rows), with `tables` stored, each
+    a (row with its size and builds, its query_change rows)."""
+    return costmodel.day_cost({**s.run, "managed": managed}, queries_of(s, changes), [costed(t, its) for t, its in tables])
+
+
+def queries_of(s: State, changes: Any) -> dict[str, Row]:
+    return {x["query_id"]: {"runs": s.queries[x["query_id"]]["runs_per_day"] or 1, "ms": x["base_ms"], "bytes": x["base_bytes"]} for x in changes}
+
+
+def costed(table: Row, changes: Any) -> Row:
+    """A stored table as costmodel.day_cost reads it, at what each query is predicted to take and read. A time that is not
+    clearly another one counts as the same, so that no saving is made of a query's own spread."""
+    def takes(x: Row) -> float:
+        return x["base_ms"] if x["base_ms"] is not None and speed_rules.speed(x["base_ms"], x["predicted_ms"]) == "within" else x["predicted_ms"]
+    return {**{k: table[k] for k in ("stored_bytes", "build_bytes", "build_ms", "refreshes_per_day")},
+            "reads": {x["query_id"]: {"ms": takes(x), "bytes": x["predicted_bytes"]} for x in changes if x["predicted_ms"] is not None}}
+
+
+def is_managed(c: Row) -> bool:
+    return json.loads(c["table_spec"])["kind"] == "extract"
+
+
+def price_said(r: Row) -> str:
+    """What the warehouse bills by, and at what price."""
+    tib, hour = r["usd_per_tib"], r["usd_per_compute_hour"]
+    if tib:
+        return f"billed by data read, ${tib:g} per TiB" + (", BigQuery's list price" if tib == costmodel.LIST_PRICES["usd_per_tib_scanned"] else "")
+    return f"billed by the time the warehouse runs, ${hour:g} an hour" if hour else "no price is set, so no dollars"
+
+
+def cost_said(d: Row) -> str:
+    """A day's cost: dollars when there is a price, else what the warehouse would bill by."""
+    if d["usd"]:
+        return costmodel.usd_text(*d["usd"])
+    return f"{bytes_said(d['bytes'])} read" if d["unit"] == "bytes" else f"{ms_said(d['work_ms'])} of warehouse time"
+
+
+def cost_of(s: State, c: Row) -> list[str]:
+    """What a day costs now and with this one table, in its parts, and whether its reads pay for its builds."""
+    mine, managed = list(s.changes(c).values()), is_managed(c)
+    now_, then = day(s, mine), day(s, mine, [(c, mine)], managed)
+    how, reads, need = costmodel.build_pays({**s.run, "managed": managed}, queries_of(s, mine), costed(c, mine))
+    parts = ", ".join(f"{k} {costmodel.usd_text(*v) if v else 'not known'}" for k, v in then["parts"].items()) if then["usd"] else "builds counted"
+    return [f"   a day: {cost_said(now_)} now, {cost_said(then)} predicted ({parts if then['builds_known'] else parts + ', and what a build takes is not known'})",
+            *([f"   pays for its builds: {how}. {reads:.3g} reads between builds" + (f"; it needs {need:.3g}" if need != float("inf") else
+               "; a read of it costs no less than one of the live query, so no number pays")] if how else [])]
+
+
+def cheapest(s: State, offered: Rows) -> tuple[Rows, Row, Row]:
+    """The tables that together make a day cost least, what it costs now, and what it costs with them. Every combination of the
+    tables listed is worked out: they are few. The smaller of two that cost the same is taken, and none when none costs less."""
+    able = [c for c in sorted(offered, key=lambda c: c["candidate_n"]) if not (is_managed(c) and json.loads(c["table_spec"]).get("may"))]
+    changes = {c["candidate_n"]: list(s.changes(c).values()) for c in offered}
+    prices, base = {**s.run, "managed": is_managed(offered[0])}, queries_of(s, changes[offered[0]["candidate_n"]])
+    tables = {c["candidate_n"]: costed(c, changes[c["candidate_n"]]) for c in able}
+    taken, now_ = [], costmodel.day_cost(prices, base)
+    best = now_
+    for n in range(1, len(able) + 1):
+        for some in itertools.combinations(able, n):
+            got = costmodel.day_cost(prices, base, [tables[c["candidate_n"]] for c in some])
+            if got["builds_known"] and got["amount"] < best["amount"] * (1 - 1e-9):
+                taken, best = list(some), got
+    return taken, now_, best
+
+
+def suggested(s: State, offered: Rows | None = None) -> Rows:
+    """The set to take, by the run's goal."""
+    offered = s.offered if offered is None else offered
+    return cheapest(s, offered)[0] if s.run["goal"] == "cost" else recommended(s, offered)[0]
+
+
+def cheapest_said(s: State, offered: Rows, lead: str) -> str:
+    """The set that costs least, and each query it makes slower."""
+    taken, now_, then = cheapest(s, offered)
+    if not taken:
+        return f"{lead}: none. No table makes a day cost less than {cost_said(now_)}."
+    of = {q: x for c in taken for q, x in s.changes(c).items() if x["predicted_ms"] is not None}
+    fastest = {q: min(s.changes(c)[q]["predicted_ms"] for c in taken if s.changes(c)[q]["predicted_ms"] is not None) for q in of}
+    slower = [f"{q} ({ms_said(of[q]['base_ms'])} now, {ms_said(ms)} predicted)" for q, ms in sorted(fastest.items())
+              if of[q]["base_ms"] is not None and speed_rules.speed(of[q]["base_ms"], ms) == "slower"]
+    parts = ", ".join(f"{k} {costmodel.usd_text(*v)}" for k, v in then["parts"].items() if v) if then["usd"] else ""
+    return (f"{lead}: {tables_said(taken)}" + (", together" if len(taken) > 1 else "") + f". A day costs {cost_said(now_)} now and {cost_said(then)} predicted"
+            + (f": {parts}" if parts else "") + f". Its queries take {ms_said(now_['query_ms'])} a day now and {ms_said(then['query_ms'])} predicted."
+            + (f" It makes slower: {', '.join(slower)}." if slower else ""))
+
+
+def not_counted(s: State, d: Row) -> str:
+    """What these costs leave out."""
+    r, part = s.run, [k for k in d["unknown"] if d["usd"]]
+    return ("Not a bill: a free tier, a discount and a reservation are not known here."
+            + (" The low figure is for a warehouse that already runs for others, the high one for a warehouse that runs these queries only. It is up for a day at most, so the high parts can add up to more than the whole." if r["usd_per_compute_hour"] and not r["usd_per_tib"] else "")
+            + (f" No price is set for {' and '.join(part)}, so {'they are' if len(part) > 1 else 'it is'} left out." if part else "")
+            + (f" {d['left_out']} queries have no {'bytes' if d['unit'] == 'bytes' else 'time'} measured and are left out." if d["left_out"] else ""))
+
+
 def set_said(s: State, offered: Rows | None = None) -> str:
-    """The recommended set, with what it is predicted to do as a whole."""
+    """The recommended set, with what it is predicted to do as a whole. With the goal cost that is the cheapest set, and the
+    fastest one is named after it. With the goal faster the cheapest is named after it when there is a price."""
+    offered = s.offered if offered is None else offered
+    priced = s.run["usd_per_tib"] or s.run["usd_per_compute_hour"]
+    if s.run["goal"] == "cost":
+        return f"{cheapest_said(s, offered, 'Recommended for cost')} The fastest set: {fastest_said(s, offered).removeprefix('Recommended: ')}"
+    return fastest_said(s, offered) + (f" {cheapest_said(s, offered, 'The set that costs least')}" if priced else "")
+
+
+def fastest_said(s: State, offered: Rows) -> str:
+    """The set that makes the most queries clearly faster."""
     taken, best, risky = recommended(s, offered)
     out = "".join(f" Table {c['candidate_n']} is not in the set: whether {', '.join(json.loads(c['table_spec'])['may'])} would still run under it "
                   f"cannot be told. See its entry." for c in risky)
@@ -1262,11 +1447,13 @@ def set_said(s: State, offered: Rows | None = None) -> str:
 
 
 def ask_pick(s: State) -> str:
+    changes = list(s.changes(s.offered[0]).values())
     return "\n".join([
         "PICK. This choice is a person's, not yours. Show them this list and ask which: the recommended set, some of the numbers, or none. "
         "Nothing has been built, and every number after `now` is a prediction. " + read_said(s, s.times(s.offered[0]["run_id"])), "",
-        *(x for c in s.offered for x in option_said(s, c)), *not_helped(s), "", set_said(s), "",
-        "When they have answered, submit a file holding", json.dumps({"pick": [c["candidate_n"] for c in recommended(s)[0]] or [1], "picked_by": "who picked", "reason": "what they said"}),
+        f"Cost ({price_said(s.run)}). Goal: {s.run['goal']}. {not_counted(s, day(s, changes, [(s.offered[0], changes)], is_managed(s.offered[0])))}", "",
+        *(x for c in s.offered for x in [*option_said(s, c), *cost_of(s, c)]), *not_helped(s), "", set_said(s), "",
+        "When they have answered, submit a file holding", json.dumps({"pick": [c["candidate_n"] for c in suggested(s)] or [1], "picked_by": "who picked", "reason": "what they said"}),
         "with the numbers they picked, or, for none, the same with", json.dumps({"pick": []}), "If no person is here to ask, stop now. The run waits."])
 
 
@@ -1423,7 +1610,7 @@ def settle(s: State, result: str, why: str, who: str, by: str) -> str:
         raise Stop("only a person settles a table that waits. Say who in picked_by" if s.picked else "no table waits")
     for c in s.picked if result == "kept" else []:
         bad = [q for q, r in s.changes(c).items() if r["same_rows"] is False]
-        if bad or s.of(c)["lost"] or not c["model_version"]:
+        if bad or s.of(c)["lost"] and s.run["goal"] != "cost" or not c["model_version"]:
             raise Stop(f"table {c['candidate_n']} cannot be kept: " + (f"{', '.join(bad)} changed rows" if bad else "a query it answered got slower"
                                                                      if s.of(c)["lost"] else "it was never measured"))
     named = tables_said(s.picked)
