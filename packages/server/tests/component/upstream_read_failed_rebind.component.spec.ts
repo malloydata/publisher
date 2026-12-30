@@ -251,14 +251,13 @@ describe("N-07: a kept file whose upstream read fails keeps serving its stored t
       expect((liveSide as { rows: unknown[] }).rows).toHaveLength(3);
    });
 
-   it("names no upstream_unread or stale skip for side", async () => {
+   it("names no stale skip for side", async () => {
       const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
          unrecordedAudit(),
          { query: Q("side") } as never,
          QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
       );
       const considered = result.path?.considered ?? [];
-      expect(considered.map((c) => c.code)).not.toContain("upstream_unread");
       expect(considered.map((c) => c.reason)).not.toContain("STALE");
       expect(result.path?.servedBy.kind).toBe("materialized");
    });

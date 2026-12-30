@@ -104,9 +104,11 @@ there is no order; materialization's own R5–R12 still apply inside it. Entry: 
 | `retrieval/` (`index/ llm/ model/ search/`) | Discovery: indexing packages and ranking what `get_context` returns. | 3 | L4–L12 (never adapters, R1) | `service.ts`, `registry.ts`, `config.ts` |
 | `service/server_root/` | The Server root: the environment registry, boot, config, publish, health, theme row. | 4 | L5–L12 | `environment_store.ts`, `environment_ports.ts` |
 | `service/admin/` | The admin API's domain: DuckLake catalogs and table loads in one Postgres database. | 4 | L5–L12 | `catalog_admin.ts` |
+| `service/start/` | A start's work before the server is ready, and what the server answers from after it: each version's record, its binding, and what a run of it is planned from. | 4 | L5–L12 | `server_versions.ts` |
 | `service/environment/` (`binding/`) | The Environment aggregate, `PackageNode`, `VersionSlot`, and the §4.1 coordinators. | 5 | L6–L12 | `environment.ts`, `package_node.ts`, `version_slot.ts` (R18) |
 | `service/package/` (`load/`) | The Copy: `Package`, its `Model`s, its lifecycle, gates, PATCH, memory governor, and the load worker. | 6 | L7–L12 | `package.ts`, `model.ts`, `load/package_load_pool.ts` |
 | `service/compile/` | `/compile`: caller-submitted text and documents compiled against a package. | 6 | L7–L12 | `compile_source.ts` |
+| `service/compile/saves/` | Compiled models on disk by key, the files of a version, and the load worker's jobs that make them. | 6 | L6–L12 (`package/load/`) | each file in its README |
 | `service/query/` | The query path once a model resolves: pipeline, routing over legs, execution, limits, timeouts, admission. | 7 | L8–L12 | `model_serving.ts`, `query_concurrency.ts`, `query_request_timeout.ts` |
 | `service/materialization/` (`domain/ plan/ run/ run/sql/ run/passthrough/ serve/ serve/collation/ reads/ text/`) | Stored tables: plan, build, serve; its own README is the model of record. | 8 | L9–L12; inside, R5–R12 | `index.ts`, `domain/` (R10) |
 | `service/extracts/` | Describing and binding extracts. | 8 | L9–L12 | `extract_types.ts`, `extract_binding.ts`, `extract_scan.ts` |
@@ -130,6 +132,7 @@ there is no order; materialization's own R5–R12 still apply inside it. Entry: 
 | `settings/` (`registry/`) | The settings registry: every variable, flag and config key. | 12 | L12 | `index.ts`, `external.ts` |
 | `deprecations/` | The deprecation register and its notes and counters. | 12 | L12 | `registry.ts`, `deprecation_notes.ts` |
 | `service/locks/` | Lock type, ranks, the test-only held set; a leaf the store's drivers also use. | 12 | — | `index.ts` |
+| `service/address/` | The hash primitives, and the stable names and addresses made with them; a leaf that every layer may use. | 12 | — | open library |
 | `src/` root (28 files) | Infrastructure leaves every layer reads: logger, errors, error codes, config, constants, redaction, telemetry, metrics, driver-error classifiers, `http_retry`. | 12 | L12 | each file |
 | `test_helpers/`, `testdata/` | Test support and data (excluded from the cycle measure). | — | any | — |
 

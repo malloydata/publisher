@@ -8115,12 +8115,12 @@ export class Environment {
 
    /**
     * The one writer of a version's owner (§1.4.3, SD-I10): the slot's
-    * `owner`, the loaded copy's mark, and the row's `owner` (with
-    * `host_owned` beside it). The caller holds the version's lock, which is
-    * its slot's. On /api/v0 the only transition is the implicit adopt, to
-    * `host:legacy`, by a bind that bound or a host's instructed run; v1's
-    * release and transfer are not reachable here. A copy already marked,
-    * whose mark reached the row, writes nothing again.
+    * `owner`, the loaded copy's mark, and the row's `owner`. The caller
+    * holds the version's lock, which is its slot's. On /api/v0 the only
+    * transition is the implicit adopt, to `host:legacy`, by a bind that
+    * bound or a host's instructed run; v1's release and transfer are not
+    * reachable here. A copy already marked, whose mark reached the row,
+    * writes nothing again.
     *
     * `strict` throws a row write that fails; otherwise it is logged and kept
     * for the next bind to write again (recordHostOwned).

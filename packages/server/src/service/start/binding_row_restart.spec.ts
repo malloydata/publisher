@@ -20,6 +20,8 @@ import { runToSettled } from "../../test_helpers/materialization_service_harness
 import { pollUntil } from "../../test_helpers/poll";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";
+import { outputsOf } from "../address/compiler_output";
+import stated from "../address/compiler_output.json";
 import { parseEnvironmentName, VersionRef } from "../core/identity";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { MaterializationService } from "../materialization/run/materialization_service";
@@ -27,6 +29,11 @@ import { PackageLoadPool } from "../package/load/package_load_pool";
 import { EnvironmentStore } from "../server_root/environment_store";
 import { holdVersions } from "./server_versions";
 
+/** What 0.31 writes in the row, by its own listings. */
+const OF_0_31 = outputsOf({
+   ...stated,
+   listings: "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b",
+}).versionOutput;
 const NAME = { environmentName: "Shop", packageName: "sales" };
 const VERSION = "1.0.0";
 const MODEL = `source: orders is warehouse.table('orders') extend {
@@ -247,6 +254,55 @@ it("keeps its saves while neither the manifest nor the warehouse can be read, th
       expect(compiled()).toBe(0);
       expect(saved()).toEqual(files);
    });
+}, 120_000);
+
+it("keeps the saves of a row that 0.31 wrote, and lists only those in use after the next bind", async () => {
+   const key = async (repository: ResourceRepository) =>
+      [await environmentId(repository), "sales", VERSION] as const;
+   const rowOf = async (repository: ResourceRepository) =>
+      (await repository.getVersionBinding!(...(await key(repository))))!;
+   let keys: string[] = [];
+   // One that no bind uses any more.
+   const other = "0".repeat(64);
+   await served(async ({ repository }) => {
+      const row = await rowOf(repository);
+      const { models, ...rest } = JSON.parse(row.binding);
+      keys = models.keys;
+      const binding = JSON.stringify({
+         ...rest,
+         models: { compilerOutput: OF_0_31, keys: [...keys, other] },
+      });
+      expect(
+         await repository.putVersionBinding!(...(await key(repository)), {
+            ...row,
+            binding,
+         }),
+      ).toBe(true);
+   });
+   const file = files.find((each) => each.includes(keys[0]!))!;
+   const ofOther = file.replaceAll(keys[0]!, other);
+   const directory = at("server", "publisher_data", ".compiled");
+   fs.mkdirSync(path.dirname(path.join(directory, ofOther)), {
+      recursive: true,
+   });
+   fs.copyFileSync(path.join(directory, file), path.join(directory, ofOther));
+   const both = [...files, ofOther].sort();
+   const warehouseBack = warehouseAway();
+   try {
+      await served(async ({ bound }) => {
+         expect(bound()).toEqual([]);
+         expect(saved()).toEqual(both);
+      });
+   } finally {
+      warehouseBack();
+   }
+   await served(async ({ repository, bound, compiled }) => {
+      expect(bound()).toEqual(addresses);
+      expect(compiled()).toBe(0);
+      const { models } = JSON.parse((await rowOf(repository)).binding);
+      expect(models.keys).toEqual(keys);
+   });
+   await served(async () => expect(saved()).toEqual(files));
 }, 120_000);
 
 it("deletes the saves that no row names", async () => {

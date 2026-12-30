@@ -9,6 +9,7 @@ import * as path from "path";
 import {
    BadRequestError,
    ConnectionSaveError,
+   ConnectionSecretUnreadableError,
    internalErrorToHttpError,
 } from "../../errors";
 import { resetInstrumentsForTesting } from "../../telemetry";
@@ -16,9 +17,6 @@ import {
    type MetricsHarness,
    startMetricsHarness,
 } from "../../test_helpers/metrics_harness";
-import type { CatalogDriver } from "../../storage/catalog_driver";
-import { makeKeyring } from "../../storage/secret_cipher";
-import { resealSecrets } from "../../storage/secrets";
 import { ConnectionService } from "../../usecases/connections";
 import { Environment } from "./environment";
 import { EnvironmentStore } from "../server_root/environment_store";
@@ -139,6 +137,133 @@ async function repositoryCalls(
    return calls;
 }
 
+describe("an entry the store cannot read whole", () => {
+   const TYPES = [
+      "bigquery",
+      "databricks",
+      "duckdb",
+      "ducklake",
+      "motherduck",
+      "mysql",
+      "postgres",
+      "publisher",
+      "snowflake",
+      "sqlserver",
+      "trino",
+   ];
+   const NAMES = TYPES.map((type) => `my_${type}`);
+   const login = (host: string, password?: string) =>
+      ({
+         name: "my_postgres",
+         type: "postgres",
+         postgresConnection: {
+            host,
+            port: 5432,
+            userName: "u",
+            databaseName: "d",
+            ...(password ? { password } : {}),
+         },
+      }) as never;
+
+   /** An environment with one readable entry, and one of each type of which nothing is left. */
+   async function withNothingLeft(): Promise<EnvironmentStore> {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("good")],
+      } as never);
+      const db = first.storageManager.getCatalogDriver();
+      const { id } = (await db.get<{ id: string }>(
+         "SELECT id FROM environments",
+      ))!;
+      const now = new Date().toISOString();
+      for (const type of TYPES) {
+         await db.run(
+            "INSERT INTO connections (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, '{}', ?, ?)",
+            [type, id, `my_${type}`, type, now, now],
+         );
+      }
+      return restart();
+   }
+   const environmentOf = (from: EnvironmentStore) =>
+      from.getEnvironment(parseEnvironmentName(ENV));
+   const refusal = async (from: EnvironmentStore, name: string) => {
+      const env = await environmentOf(from);
+      return env.getMalloyConnection(name).then(
+         () => undefined,
+         (error: unknown) => error,
+      );
+   };
+
+   it("fails alone, for each type: its environment loads, and its other entries are written as before", async () => {
+      const second = await withNothingLeft();
+      expect(await connectionNames(second)).toEqual(["good", ...NAMES].sort());
+      for (const type of TYPES) {
+         expect(await refusal(second, `my_${type}`)).toBeInstanceOf(
+            ConnectionSecretUnreadableError,
+         );
+      }
+      await new ConnectionService(second).updateConnection(
+         ENV,
+         "good",
+         pg("good", 6543),
+      );
+      await second.updateEnvironment(ENV, {
+         name: ENV,
+         connections: [
+            pg("good", 7654),
+            ...TYPES.map((type) => ({ name: `my_${type}`, type })),
+         ],
+      } as never);
+      const third = await restart();
+      expect(await connectionNames(third)).toEqual(["good", ...NAMES].sort());
+      const env = await environmentOf(third);
+      expect(env.getApiConnection("good").postgresConnection?.port).toBe(7654);
+   });
+
+   for (const [route, send] of [
+      [
+         "an environment PATCH",
+         (to: EnvironmentStore, connection: never) =>
+            to.updateEnvironment(ENV, {
+               name: ENV,
+               connections: [connection],
+            } as never),
+      ],
+      [
+         "the connection route",
+         (to: EnvironmentStore, connection: never) =>
+            new ConnectionService(to).updateConnection(
+               ENV,
+               "my_postgres",
+               connection,
+            ),
+      ],
+   ] as const) {
+      it(`is written when ${route} sends it again, and refused when nothing of it is sent`, async () => {
+         const second = await withNothingLeft();
+         const error = await send(second, {
+            name: "my_postgres",
+            type: "postgres",
+            proxy: { type: "ssh", ssh: { host: "bastion.invalid" } },
+         } as never).then(
+            () => undefined,
+            (e: unknown) => e as Error,
+         );
+         expect(internalErrorToHttpError(error!).status).toBe(400);
+
+         await send(second, login("again.invalid", "made-up-pw"));
+         for (const current of [async () => second, restart]) {
+            expect(
+               (await environmentOf(await current())).getApiConnection(
+                  "my_postgres",
+               ),
+            ).toMatchObject(login("again.invalid", "made-up-pw"));
+         }
+      });
+   }
+});
+
 describe("an environment PATCH writes what it carried, and nothing else", () => {
    it("a readme alone writes the environment's change and no connection, destination or package row", async () => {
       const first = await openStore();
@@ -240,14 +365,6 @@ describe("an environment PATCH writes what it carried, and nothing else", () => 
             tunneled({ password: "made-up-pw", privateKey: "made-up-key" }),
          ],
       } as never);
-      // As the release that seals leaves the store at its boot.
-      const { storageManager } = first as unknown as {
-         storageManager: { getCatalogDriver(): CatalogDriver };
-      };
-      await resealSecrets(
-         storageManager.getCatalogDriver(),
-         makeKeyring(kept.PUBLISHER_STORE_SECRETS_KEY, undefined, true),
-      );
       await closeStore();
 
       const second = await openStore(key());

@@ -37,13 +37,14 @@ serves a source: [`docs/design/bindings.md`](../../../../docs/design/bindings.md
 ## Domain model
 
 A **record** ([`records/`](./records)) is the store's own shape of a row, not the API's (R14).
-Rows that carry a secret keep it in the `secrets` table ([`secrets.ts`](./secrets.ts)) as plain
-JSON, in a column named `ciphertext` with a null `key_id`. This release opens a value a later one
-sealed ([`secret_cipher.ts`](./secret_cipher.ts)) but writes only plaintext, so protect the catalog
-as you would the credentials it holds. A connection or
+Rows that carry a secret keep it in the `secrets` table ([`secrets.ts`](./secrets.ts)) as JSON
+text, sealed under `store.secretsKey` ([`secret_cipher.ts`](./secret_cipher.ts)), whose id is then in
+`key_id`. With no key set it is plaintext with a null `key_id`, so protect the catalog as you would the
+credentials it holds. A connection or
 storage destination is read from its `settings` and that secret; `settings` also names the secret's
-fields (`secretFields`, never a value), so an entry whose key is lost can still say what it needs. Its `config` is written for the
-release before and never read. Rows that change concurrently carry a `revision` ([`revision.ts`](./revision.ts)).
+fields (`secretFields`, never a value), so an entry whose key is lost can still say what it needs. Its `config`, where
+releases before 0.32.0 wrote the whole entry again, is `{}`: each start settles a row that still holds one
+([`settle_secrets.ts`](./settle_secrets.ts)). Rows that change concurrently carry a `revision` ([`revision.ts`](./revision.ts)).
 
 ## Architecture
 

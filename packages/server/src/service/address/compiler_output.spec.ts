@@ -23,7 +23,12 @@ import {
    savedModelOf,
 } from "../compile/saves/saved_model";
 import { acceptBundledExperimentalDialects } from "../model/experimental_dialects";
-import { COMPILER_OUTPUT, outputsOf } from "./compiler_output";
+import {
+   COMPILER_OUTPUT,
+   outputsOf,
+   outputsOfGoodModels,
+   VERSION_OUTPUT,
+} from "./compiler_output";
 import stated from "./compiler_output.json";
 import { digest, sha256Hex } from "./digest";
 
@@ -329,5 +334,30 @@ it("lists versions again after a change of what judges an author's SQL, and comp
          compilerOutput: now.compilerOutput,
          writtenOutput: now.writtenOutput,
       });
+   }
+});
+
+it("counts a row's models as good where only the listings have changed since", () => {
+   const listings =
+      "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b";
+   const of031 = outputsOf({ ...stated, listings }).versionOutput;
+   // What 0.31.0 to 0.31.3 write there. Once more than the listings differ, take this
+   // out, and their `listings` out of the list.
+   if (path.sep === "/") {
+      expect(of031).toBe(
+         "cd3ebfec9bc788e882061ea95e38fe5d69d3103ee49b60df6c7b8ae1ba3ce005",
+      );
+   }
+   expect([...outputsOfGoodModels(stated)].sort()).toEqual(
+      [VERSION_OUTPUT, of031].sort(),
+   );
+   for (const change of [
+      { changes: [...stated.changes, "Another."] },
+      { versions: { ...stated.versions, "@malloydata/malloy": "9.9.9" } },
+      { storedTables: "other" },
+   ]) {
+      const good = outputsOfGoodModels({ ...stated, ...change });
+      expect(good.has(of031)).toBe(false);
+      expect(good.has(VERSION_OUTPUT)).toBe(false);
    }
 });

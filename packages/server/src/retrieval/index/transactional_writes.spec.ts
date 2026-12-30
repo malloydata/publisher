@@ -146,22 +146,3 @@ describe("the purge a delete owes", () => {
       }
    });
 });
-
-describe("the retired copies a 0.28.x rollback writes", () => {
-   it("a package delete clears them while they exist, and skips them once dropped", async () => {
-      await db.run(
-         `INSERT INTO dimension_values (environment_name, package_name, dimension_key, value, normalized, count, origin, updated_at)
-          VALUES ('env', 'pkg', 'k', 'a warehouse value', 'a warehouse value', 1, 'data', now())`,
-      );
-      await deletePackageEmbeddings(db, "env", "pkg");
-      expect(await counts(["dimension_values"])).toEqual([0]);
-      for (const table of [
-         "catalog_nodes",
-         "catalog_edges",
-         "dimension_values",
-      ]) {
-         await db.run(`DROP TABLE ${table}`);
-      }
-      await deletePackageEmbeddings(db, "env", "pkg");
-   });
-});

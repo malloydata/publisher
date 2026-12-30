@@ -92,7 +92,7 @@ no schema methods, and can only be made with a permit. So no compile can run a q
 the judge.
 
 **Only two places build a Malloy runtime,** and a lint rule holds that, with two named exceptions in 0.31.0: the plan of
-a build run, until 0.32.0, and the old job that loads a whole package, which only checks use, until 0.31.1. The maker
+a build run, which only specs compile from 0.32.0, and the old job that loads a whole package, which only checks use, until 0.31.1. The maker
 compiles model files. The query compiler compiles a caller's own query text over the saved models; its `SchemaSource` is the contract, so it reads no database either.
 
 ## 4. The contract
@@ -453,7 +453,7 @@ The change to `publisher.db` only adds, so 0.30.x can still open it.
 9. the measurement of each database;
 10. checks around builds;
 11. what a host needs;
-12. a warning at a publish when an input column's type differs from the version before it. Moved to 0.32.0, to hold the date.
+12. a warning at a publish when an input column's type differs from the version before it. Planned for 0.33.0.
 
 Items 3, 5 and 9 can be built side by side after 2, and items 7 and 8 after 5. Item 6 also needs the maker of the storage
 design. Hashes are made only in `packages/server/src/service/address/`, by the rules of [hashing](hashing.md).

@@ -10,11 +10,22 @@ import { canonicalJson } from "../service/address/digest";
  */
 export function withSteadyNames(value: unknown): unknown {
    const drawn = new Map<string, string>();
+   return renamed(value, (id) => {
+      if (!drawn.has(id)) drawn.set(id, `#${drawn.size}`);
+      return drawn.get(id)!;
+   });
+}
+
+/**
+ * `value` with one name for all that Malloy draws at random. Where one compiles a file
+ * again that the other reads from its save, the two draw different numbers of names.
+ */
+export const withOneDrawnName = (value: unknown): unknown =>
+   renamed(value, () => "#");
+
+function renamed(value: unknown, nameOf: (id: string) => string): unknown {
    const steady = (text: string) =>
-      text.replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, (id) => {
-         if (!drawn.has(id)) drawn.set(id, `#${drawn.size}`);
-         return drawn.get(id)!;
-      });
+      text.replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, nameOf);
    const copies = new Map<object, object>();
    const copy = (value: unknown): unknown => {
       if (typeof value === "string") return steady(value);

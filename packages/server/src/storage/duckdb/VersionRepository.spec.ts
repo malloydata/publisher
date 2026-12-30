@@ -986,11 +986,9 @@ describe("versions schema upgrade", () => {
          "promoted_at",
          "demoted_at",
          "description",
-         "git_commit_sha",
          "git_ref",
          "created_at",
          "updated_at",
-         "host_owned",
          "restore_status",
          "revision",
          "seq",
@@ -1031,8 +1029,8 @@ describe("versions schema upgrade", () => {
       // and with no ledger, so the next boot runs migration 0016's backfill
       // (and 0029's after it, a store that predates `host_owned` having no
       // `owner` either).
-      await db.run("UPDATE versions SET host_owned = NULL, owner = NULL");
       await forgetMigrationLedger(db);
+      await db.run("UPDATE versions SET owner = NULL");
       // 3.0.0 a host built (and cleared, so it names no manifest); 4.0.0
       // only this server did.
       for (const [id, version, mode] of [
@@ -1060,10 +1058,6 @@ describe("versions schema upgrade", () => {
          "3.0.0": true,
          "4.0.0": false,
       });
-      // Filled once: every row has a value, so a later boot changes nothing.
-      expect(
-         await db.all("SELECT 1 FROM versions WHERE host_owned IS NULL"),
-      ).toEqual([]);
    });
 
    // The embedded driver's own statement queue, or a DuckDB-only store.

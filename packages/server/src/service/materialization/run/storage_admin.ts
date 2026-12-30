@@ -47,6 +47,7 @@ import {
    withIsolatedSession,
 } from "./materialization_build_session";
 import { runSQLBounded } from "../../core/bounded_sql";
+import { errMessage } from "../../../utils";
 import { lostCreateRace } from "./materialization_build_session";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -82,6 +83,14 @@ export async function dropStorageTable(params: {
     * found not to be one): a table's own backup name (reclaimer.ts).
     */
    alsoDrop?: string[];
+   /**
+    * Read in the drop's own transaction, before it: a throw drops nothing.
+    * A drop that loses to another writer of the table (a build's swap,
+    * another drop) runs again from the check, on what that writer left.
+    * DuckLake sees no conflict with rows added to the table, or a comment
+    * put on it, by a commit that lands between the check and the drop's own.
+    */
+   check?: (session: DuckDBConnection) => Promise<void>;
 }): Promise<void> {
    // The seam the destination routes and the admin catalog API share.
    refuseUnderSimulation("dropping a storage destination table");
@@ -96,11 +105,18 @@ export async function dropStorageTable(params: {
       { purpose: "gc" },
       async (session) => {
          const schema = destinationSchemaOf(destinationConnection);
+         const drop = dropStorageTableSql(
+            destinationName,
+            physicalTableName,
+            schema,
+         );
          let dropErr: unknown;
          try {
-            await session.runSQL(
-               dropStorageTableSql(destinationName, physicalTableName, schema),
-            );
+            if (params.check) {
+               await dropChecked(session, drop, params.check);
+            } else {
+               await session.runSQL(drop);
+            }
          } catch (err) {
             dropErr = err;
          }
@@ -112,6 +128,34 @@ export async function dropStorageTable(params: {
          if (dropErr !== undefined) throw dropErr;
       },
    );
+}
+
+/** How often a checked drop runs before another writer's conflict is its answer. */
+const CHECKED_DROP_ATTEMPTS = 3;
+
+/** `check`, then `drop`, in one transaction; see {@link dropStorageTable}. */
+async function dropChecked(
+   session: DuckDBConnection,
+   drop: string,
+   check: (session: DuckDBConnection) => Promise<void>,
+): Promise<void> {
+   for (let attempt = 1; ; attempt++) {
+      await session.runSQL("BEGIN TRANSACTION");
+      try {
+         await check(session);
+         await session.runSQL(drop);
+         await session.runSQL("COMMIT");
+         return;
+      } catch (err) {
+         await session.runSQL("ROLLBACK").catch(() => undefined);
+         if (
+            attempt === CHECKED_DROP_ATTEMPTS ||
+            !/Transaction conflict/i.test(errMessage(err))
+         ) {
+            throw err;
+         }
+      }
+   }
 }
 
 /** Whether `catalog` holds `schema`. */

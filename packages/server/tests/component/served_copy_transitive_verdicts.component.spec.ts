@@ -92,14 +92,10 @@ interface Shape {
    /** How `top.malloy` answers: from the table, or live. */
    top: "materialized" | "live";
    /** A `top.malloy` answered live: its path report's skipped candidate. */
-   skipped?: { reason: string; code?: string; declineCode: string };
+   skipped?: { reason: string };
 }
 
-const GATE_SKIP = {
-   reason: "NOT_SERVED",
-   code: "served_copy",
-   declineCode: "served_copy_not_served",
-};
+const GATE_SKIP = { reason: "SERVED_COPY" };
 
 const SHAPES: Record<string, Shape> = {
    "a stored source with its own gate, database": {

@@ -187,6 +187,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       laneSettingsSQL("metadata", "probe", undefined),
    "snowflake.applicationName": () => getSnowflakeApplicationName(),
    "dlt.command": () => settings.get("dlt.command") ?? null,
+   "dlt.stagingMaxBytes": () => settings.get("dlt.stagingMaxBytes"),
    // The default resolves against the process's cwd, so it is shown relative to it.
    "dlt.workDir": () =>
       settings.isSet("dlt.workDir")

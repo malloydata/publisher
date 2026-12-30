@@ -3,7 +3,8 @@
 
 /**
  * The host's fence (`buildInstructions.fence`), through a real Environment
- * and MaterializationService on DuckDB:
+ * and MaterializationService, on DuckDB and, when PUBLISHER_TEST_POSTGRES_URL
+ * names a server the spec may create databases on, on Postgres:
  *
  * - no fence: the run is as before, nothing recorded, nothing echoed;
  * - a fenced run echoes its epoch in `metadata.fence`, records it on the
@@ -13,8 +14,10 @@
  * - another worker's stale epoch (a runner with no record of the newer run)
  *   is refused at the in-place write, the swap of a full refresh and a delta
  *   alike: the source fails `fence_stale`, nothing written;
- * - under a fence, an instruction older than the table's build is refused;
- * - an unfenced run after a fenced one is not checked.
+ * - with a fence or without, an instruction older than the table's build is
+ *   refused; a repeat of the build, and a table whose stamp does not name
+ *   one, are not;
+ * - an unfenced run after a fenced one has no epoch check.
  */
 
 import {
@@ -27,6 +30,7 @@ import {
 } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { Client } from "pg";
 import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/core/identity";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
@@ -50,20 +54,38 @@ setDefaultTimeout(120_000);
 const ENV = "e1";
 const PKG = "pkg";
 
-const MODEL = `##! experimental.persistence
-#(materialize)
-source: drawn is duckdb.sql("""SELECT random() AS r""")
+const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
-source: ev is duckdb.table('ev')
+const model = (wh: string) => `##! experimental.persistence
+#(materialize)
+source: drawn is ${wh}.sql("""SELECT random() AS r""")
+
+source: ev is ${wh}.table('${wh === "pg" ? "public.ev" : "ev"}')
 
 #(materialize) refresh="incremental" watermark="loaded_at" merge_key="id"
 source: events is ev -> { select: id, loaded_at, amt }
 `;
 
+/** Run one statement on the Postgres server the spec was given. */
+async function onServer(statement: string): Promise<void> {
+   const client = new Client({ connectionString: POSTGRES_URL });
+   await client.connect();
+   try {
+      await client.query(statement);
+   } finally {
+      await client.end();
+   }
+}
+
 type Row = Record<string, unknown>;
 type Failure = { code?: string; retryable?: boolean; reason?: string };
 
-describe("a host's fence", () => {
+/** The connection each run of the spec stores its tables on. */
+const WAREHOUSES = ["duckdb", ...(POSTGRES_URL ? ["pg"] : [])];
+
+describe.each(WAREHOUSES)("a host's fence on %s", (wh) => {
+   const onPostgres = wh === "pg";
+   let database: string | undefined;
    let root: string;
    let envPath: string;
    let db: DuckDBConnection;
@@ -74,8 +96,14 @@ describe("a host's fence", () => {
 
    async function sql(text: string): Promise<Row[]> {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const connection = await pkg.getMalloyConnection("duckdb");
-      return (await connection.runSQL(text, { rowLimit: 1000 })).rows as Row[];
+      const connection = await pkg.getMalloyConnection(wh);
+      // Malloy's Postgres runSQL returns each row's one `row` column.
+      const wrapped =
+         onPostgres && text.startsWith("SELECT")
+            ? `SELECT row_to_json(q) AS "row" FROM (${text}) q`
+            : text;
+      return (await connection.runSQL(wrapped, { rowLimit: 1000 }))
+         .rows as Row[];
    }
 
    beforeEach(async () => {
@@ -87,16 +115,28 @@ describe("a host's fence", () => {
       }));
       writePackageFiles(
          path.join(envPath, PKG),
-         { "m.malloy": `source: none is duckdb.sql("SELECT 1 AS a")\n` },
+         { "m.malloy": `source: none is ${wh}.sql("SELECT 1 AS a")\n` },
          { manifest: { name: PKG, description: "fixture" } },
       );
-      env = await Environment.create(ENV, envPath, []);
+      const connections: unknown[] = [];
+      if (onPostgres) {
+         database = `fence_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+         await onServer(`CREATE DATABASE ${database}`);
+         const url = new URL(POSTGRES_URL!);
+         url.pathname = `/${database}`;
+         connections.push({
+            name: wh,
+            type: "postgres",
+            postgresConnection: { connectionString: url.toString() },
+         });
+      }
+      env = await Environment.create(ENV, envPath, connections as never);
       await env.addPackage(PKG);
       await sql(`CREATE TABLE ev AS SELECT * FROM (VALUES
-        (1, date_trunc('second', LOCALTIMESTAMP - INTERVAL 3 HOUR)::TIMESTAMP, 10.0::DOUBLE),
-        (2, date_trunc('second', LOCALTIMESTAMP - INTERVAL 2 HOUR)::TIMESTAMP, 20.0)
+        (1, date_trunc('second', LOCALTIMESTAMP - INTERVAL '3' HOUR)::TIMESTAMP, 10.0::DOUBLE PRECISION),
+        (2, date_trunc('second', LOCALTIMESTAMP - INTERVAL '2' HOUR)::TIMESTAMP, 20.0)
       ) AS t(id, loaded_at, amt)`);
-      fs.writeFileSync(path.join(envPath, PKG, "m.malloy"), MODEL);
+      fs.writeFileSync(path.join(envPath, PKG, "m.malloy"), model(wh));
       await env.getPackage(parsePackageName(PKG), true);
       service = serviceOverEnvironment(
          () => repo,
@@ -107,6 +147,10 @@ describe("a host's fence", () => {
    afterEach(async () => {
       await env?.closeAllConnections().catch(() => undefined);
       await disposeTempStorage({ db, root });
+      if (database) {
+         await onServer(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+         database = undefined;
+      }
       restore?.();
       await __setPackageLoadPoolForTests(null);
    });
@@ -187,7 +231,7 @@ describe("a host's fence", () => {
    const fenceTableExists = async () =>
       (
          await sql(
-            "SELECT 1 FROM duckdb_tables() WHERE table_name = 'publisher_fences'",
+            "SELECT 1 AS n FROM information_schema.tables WHERE table_name = 'publisher_fences'",
          )
       ).length > 0;
 
@@ -256,7 +300,7 @@ describe("a host's fence", () => {
       const seeded = ok(await instruct("events", 1, 5));
       ok(await instruct("events", 2, 5, [ledgerOf(seeded, "events")]));
       await sql(
-         "INSERT INTO ev VALUES (3, date_trunc('second', LOCALTIMESTAMP - INTERVAL 1 HOUR)::TIMESTAMP, 30.0)",
+         "INSERT INTO ev VALUES (3, date_trunc('second', LOCALTIMESTAMP - INTERVAL '1' HOUR)::TIMESTAMP, 30.0)",
       );
       await anotherWorker();
       const stale = await instruct("events", 3, 4, [
@@ -270,17 +314,68 @@ describe("a host's fence", () => {
       ).toEqual([1, 2]);
    });
 
-   it("refuses, under a fence, an instruction older than the build its table holds", async () => {
-      ok(await instruct("drawn", 3, 5));
-      await anotherWorker();
-      const older = await instruct("drawn", 2, 6);
-      expect(failureOf(older, "drawn")).toMatchObject({ code: "fence_stale" });
-      expect(failureOf(older, "drawn").reason).toContain(
-         "generation 2 is older than generation 3",
+   it.each([
+      ["a newer fence", 5, 6],
+      ["no fence", undefined, undefined],
+      ["no fence, over a fenced build", 5, undefined],
+   ])(
+      "refuses an instruction older than the build its table holds: %s",
+      async (_, first, second) => {
+         ok(await instruct("drawn", 3, first));
+         const before = await drawn();
+         await anotherWorker();
+         const older = await instruct("drawn", 2, second);
+         expect(older.status).toBe("FAILED");
+         const failure = failureOf(older, "drawn");
+         expect(failure).toMatchObject({
+            code: "fence_stale",
+            retryable: false,
+         });
+         expect(failure.reason).toContain(
+            "generation 2 is older than generation 3",
+         );
+         expect(failure).not.toHaveProperty("fence");
+         expect(await drawn()).toBe(before);
+      },
+   );
+
+   it("refuses an older delta with no fence, writing no row", async () => {
+      const seeded = ok(await instruct("events", 3));
+      await sql(
+         "INSERT INTO ev VALUES (3, date_trunc('second', LOCALTIMESTAMP - INTERVAL '1' HOUR)::TIMESTAMP, 30.0)",
       );
+      await anotherWorker();
+      const older = await instruct("events", 2, undefined, [
+         ledgerOf(seeded, "events"),
+      ]);
+      expect(failureOf(older, "events")).toMatchObject({
+         code: "fence_stale",
+      });
+      expect(
+         (await sql("SELECT id FROM host_events ORDER BY id")).map((r) => r.id),
+      ).toEqual([1, 2]);
    });
 
-   it("does not check an unfenced run after a fenced one", async () => {
+   it("with no fence, takes the same generation as a repeat, and a newer one as a build", async () => {
+      ok(await instruct("drawn", 3));
+      const before = await drawn();
+      await anotherWorker();
+      ok(await instruct("drawn", 3));
+      expect(await drawn()).toBe(before);
+      ok(await instruct("drawn", 4));
+      expect(await drawn()).not.toBe(before);
+   });
+
+   it("refuses nothing over a table whose stamp does not say which build wrote it", async () => {
+      ok(await instruct("drawn", 3));
+      const before = await drawn();
+      await sql("COMMENT ON TABLE host_drawn IS 'not a stamp'");
+      await anotherWorker();
+      ok(await instruct("drawn", 2));
+      expect(await drawn()).not.toBe(before);
+   });
+
+   it("does not check the epoch of an unfenced run after a fenced one", async () => {
       ok(await instruct("drawn", 1, 5));
       ok(await instruct("drawn", 2));
       expect(await fenceRows()).toEqual([["host_drawn", 5]]);

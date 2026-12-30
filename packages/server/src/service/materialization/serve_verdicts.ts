@@ -526,7 +526,9 @@ export class ServeVerdicts {
          // A `#@ persist` source the served copy leaves is reported per
          // query by the leg's own decline code, which says more than
          // `served_copy`; only a `#(materialize)` one is re-read here.
-         const liveFor = (v: ServeVerdict) =>
+         const liveFor = (
+            v: ServeVerdict,
+         ): v is ServeVerdict & Required<Pick<ServeVerdict, "reason">> =>
             v.verdict === "live" &&
             !!v.reason &&
             v.reason !== "stale" &&
@@ -534,7 +536,7 @@ export class ServeVerdicts {
          for (const verdict of this.verdicts()) {
             if (liveFor(verdict) && !bySource.has(verdict.sourceID)) {
                bySource.set(verdict.sourceID, {
-                  reason: verdict.reason as string,
+                  reason: verdict.reason,
                   sourceName: verdict.sourceName,
                });
             }
@@ -550,7 +552,7 @@ export class ServeVerdicts {
             if (!tableVerdicts.every(liveFor)) continue;
             const first = tableVerdicts[0];
             byTable.set(tableKey, {
-               reason: first.reason as string,
+               reason: first.reason,
                sourceName:
                   sources[first.sourceID]?.preaggregate?.baseSourceName ??
                   first.sourceName,

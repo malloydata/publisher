@@ -91,7 +91,7 @@ function encodeOwner(owner: VersionOwner): VersionOwnerCode {
 
 /**
  * The owner a stored code names, read from `versions.owner` alone (#2852):
- * `host_owned`, still written for the release before, is no longer read.
+ * `host_owned`, the mark before it, is neither read nor written.
  * Migration owner_and_run_columns gave every row an owner; one with none reads standalone.
  */
 export function decodeOwner(code: string | null | undefined): VersionOwner {

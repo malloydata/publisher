@@ -68,6 +68,10 @@ follow, since the removal of files waits for it. Both are under the version's lo
 - `connectionsChanged` takes the tables on an edited connection out of use at once, and
   binds again. It also covers what is held while a bind runs, and what was prepared
   before the edit.
+- `served` gives what a package answers from, and with `runInputs` what a run of it is
+  planned from ([`run_inputs.ts`](./run_inputs.ts)): the version's file, the settings
+  of the moment and the build models that the load worker makes for that run. Where the
+  contract is not whole, the run first captures what it lacks, for itself alone.
 - `serveAll` makes each held version answer before a request names it.
 
 **A package with no version** is held by a row that no store has, with
@@ -75,7 +79,8 @@ follow, since the removal of files waits for it. Both are under the version's lo
 the `known` of the next one, so a save reads only new tables. It has no contract, so
 no check holds it and no query tries it again: the environment loads it again when the
 database did not answer. Where one answers already, a load that lacks more than that
-one did is refused, and that one stays.
+one did is refused, and that one stays. A run captures it anew for itself, and what
+answers stays as it is.
 
 What a caller must know:
 

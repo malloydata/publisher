@@ -333,7 +333,7 @@ describe("the package lists' rows", () => {
       await repo.recordFailedFirstPublish(envId, "p", failed(1), null);
       // What 0.29 writes: it does not know the failure table.
       await db.run(
-         "INSERT INTO packages (id, environment_id, name, manifest_path, created_at, updated_at) VALUES ('x', ?, 'P', '', now(), now())",
+         "INSERT INTO packages (id, environment_id, name, created_at, updated_at) VALUES ('x', ?, 'P', now(), now())",
          [envId],
       );
       expect(await only()).toMatchObject({ name: "P", neverPublished: false });

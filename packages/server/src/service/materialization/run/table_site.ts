@@ -18,7 +18,7 @@ import {
    destinationSchemaOf,
    storageTablePath,
 } from "../domain/storage_table_path";
-import { onWritableConnection } from "./managed_build";
+import { managedConfigFor, onWritableConnection } from "./managed_build";
 import { withDestinationSession } from "./materialization_build_session";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { resultRows } from "./build_read_cost";
@@ -93,16 +93,22 @@ export interface TableSiteContext {
  * Run `fn` at the site of the table `target` names: on its connection, or on
  * a session attached to its destination for the call. Undefined when the
  * site cannot be reached (an unloaded connection, a destination no longer
- * configured).
+ * configured). On a managed connection, refused for a table outside the
+ * schemas a build may write (managed_build.ts, managedConfigFor).
  */
 export async function atTableSite<T>(
-   target: { connectionName: string; storageDestinationName?: string },
+   target: {
+      physicalTableName: string;
+      connectionName: string;
+      storageDestinationName?: string;
+   },
    context: TableSiteContext,
    fn: (site: TableSite) => Promise<T>,
    options: {
       /**
-       * `fn` writes (an ownership mark): on a managed DuckLake connection,
-       * whose serve attach is read-only, it runs on a read-write session.
+       * `fn` writes (an ownership mark), or reads a stamp as the build does:
+       * on a managed DuckLake connection, whose serve attach is read-only
+       * and may refuse a catalog probe, it runs on a read-write session.
        */
       write?: boolean;
    } = {},
@@ -133,6 +139,13 @@ export async function atTableSite<T>(
    const runOptions = context.runOptions?.(target.connectionName);
    const apiConnectionFor = context.apiConnectionFor;
    if (!options.write || !apiConnectionFor) {
+      if (apiConnectionFor) {
+         managedConfigFor(
+            { getApiConnection: (name) => apiConnectionFor(name) },
+            target.connectionName,
+            target.physicalTableName,
+         );
+      }
       return fn(databaseTableSite(connection, runOptions));
    }
    return onWritableConnection(
@@ -142,6 +155,7 @@ export async function atTableSite<T>(
          listStorageDestinations: () => context.storageDestinations?.() ?? [],
       },
       target.connectionName,
+      target.physicalTableName,
       connection,
       (writable) => fn(databaseTableSite(writable, runOptions)),
    );

@@ -27,6 +27,35 @@ export const UNREADABLE_SECRET = "$pubsec$unreadable";
 export const UNREADABLE_UNNAMED = "$pubsec$unreadable-unnamed";
 
 /**
+ * {@link UNREADABLE_UNNAMED} for an entry whose settings or secret the store
+ * no longer holds: there is nothing to lose, so an update that sends its part
+ * of the entry again is written ({@link withoutMissingMarks}).
+ */
+export const UNREADABLE_MISSING = "$pubsec$unreadable-missing";
+
+/** Whether `value` marks a part of an entry whose secret fields are not known. */
+export function marksUnnamed(value: unknown): boolean {
+   return value === UNREADABLE_UNNAMED || value === UNREADABLE_MISSING;
+}
+
+/**
+ * `stored` without the {@link UNREADABLE_MISSING} mark of each part `next`
+ * sends, which an update would otherwise carry over what it sends.
+ */
+export function withoutMissingMarks<T extends Record<string, unknown>>(
+   stored: T,
+   next: Record<string, unknown>,
+): T {
+   return Object.fromEntries(
+      Object.entries(stored).filter(
+         ([key, value]) =>
+            fieldOf(value, "secrets") !== UNREADABLE_MISSING ||
+            fieldOf(next, key) === undefined,
+      ),
+   ) as T;
+}
+
+/**
  * Whether a stored value is sealed, or claims to be: an envelope, a damaged
  * one, or a later version's. Never read as plaintext.
  */
@@ -200,15 +229,19 @@ function fieldOf(value: unknown, key: string): unknown {
 }
 
 /**
- * `config` with every value that {@link looksSealed} left out. For building
+ * `config` with every value that {@link looksSealed} left out, and each of its
+ * parts of which nothing else is left. For building
  * what only describes an entry whose secret could not be opened (its type and
  * name), where parsing an envelope as the credential it stands for would
  * throw. Never for opening the entry: it has lost the secret.
  */
 export function withoutSealedValues<T extends object>(config: T): T {
-   return mapSecretValues(
+   const open = mapSecretValues(
       config,
       (secret) => (looksSealed(secret) ? undefined : secret),
       true,
+   ) as T;
+   return Object.fromEntries(
+      Object.entries(open).filter(([, part]) => JSON.stringify(part) !== "{}"),
    ) as T;
 }
