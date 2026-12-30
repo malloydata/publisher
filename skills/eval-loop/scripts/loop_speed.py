@@ -1468,7 +1468,7 @@ def not_counted(s: State, d: Row) -> str:
     return ("Not a bill: a free tier, a discount and a reservation are not known here."
             + (" Repeats that BigQuery answers from its cache are free, so a day may cost less than this." if d["unit"] == "bytes" else "")
             + (" The low figure is for a warehouse that already runs for others, the high one for a warehouse that runs these queries only. It is up for a day at most, so the high parts can add up to more than the whole." if d["unit"] == "ms" and d["usd"] else "")
-            + uncounted(s, d))
+            + uncounted(s, d).removeprefix("."))
 
 
 def uncounted(s: State, d: Row) -> str:
