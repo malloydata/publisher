@@ -64,6 +64,7 @@ export const DIFF_CLASSES = [
    "F1_address_scheme_changed",
    "F2_parent_edge_added",
    "F3_shared_address_split",
+   "F4_build_reads_parent",
    "unexpected",
 ] as const;
 
@@ -168,9 +169,14 @@ function compared(fact: keyof SnapshotSource, value: unknown): unknown {
  * shared its base address with a source of another text, and now has an
  * address of its own (the design's "shared addresses that split"), is F3:
  * the source keeps its own readable name, and the one that named the shared
- * table keeps it. Every other fact (the compiler key, the build SQL, the
- * table name, the incremental declaration and fold, a lost edge) must be
- * byte-identical.
+ * table keeps it. The same release builds a stored query over the stored
+ * source it reads (docs/upgrading-to-0.28.md, "A query-shaped
+ * `#(materialize)` source over a stored `#(materialize)` source"), so the SQL
+ * of a source that gains its F2 edge also gains a stage that selects every
+ * column of the parent: that, and the compiler key hashed from that SQL, is
+ * F4, and only when the SQL is exactly that ({@link sqlOverParent}).
+ * Every other fact (the compiler key, the build SQL, the table name, the
+ * incremental declaration and fold, a lost edge) must be byte-identical.
  */
 interface DiffOptions {
    flip?: boolean;
@@ -221,6 +227,7 @@ export function diffPlans(
             row.class === "F1_address_scheme_changed" ||
             row.class === "F2_parent_edge_added" ||
             row.class === "F3_shared_address_split" ||
+            row.class === "F4_build_reads_parent" ||
             row.class === "E13_unbound_parameter_refused" ||
             row.class === "E14_unkeyable_refused_by_name" ||
             row.class === "E15_storage_over_pair_table_planned"
@@ -626,10 +633,30 @@ function diffSource(
          });
       }
    }
+   // A new edge, among the sources both plans hold.
+   const held = (s: string) => s in base.sources && s in candidate.sources;
+   const isNew = (edge: string) => !b.dependsOn.includes(edge) && held(edge);
+   // Across the flip, an edge to the named input its query reads (F2).
+   const toParent = (edge: string) =>
+      options.flip === true &&
+      edge !== id &&
+      c.inputName !== undefined &&
+      candidate.sources[edge]?.name === c.inputName;
+   const readsParent = c.dependsOn.some(
+      (edge) =>
+         isNew(edge) &&
+         toParent(edge) &&
+         c.sql ===
+            sqlOverParent(b.sql, {
+               base: base.sources[edge].sql,
+               candidate: candidate.sources[edge].sql,
+            }),
+   );
    // A source another file imports: under the native planner it takes its
    // declaring file's layers, not the last importer's.
    for (const fact of SOURCE_FACTS) {
       if (options.flip && fact === "sourceEntityId") continue;
+      if (fact === "tableName" && nameNotRecorded(b)) continue;
       if (!same(compared(fact, b[fact]), compared(fact, c[fact]))) {
          rows.push({
             sourceID: id,
@@ -655,7 +682,11 @@ function diffSource(
                             options.flip &&
                             splitFromSharedAddress(id, base, candidate)
                           ? "F3_shared_address_split"
-                          : "unexpected",
+                          : readsParent &&
+                              !same(b.sql, c.sql) &&
+                              (fact === "sql" || fact === "compilerKey")
+                            ? "F4_build_reads_parent"
+                            : "unexpected",
             detail: `${fact} moved: ${short(b[fact])} -> ${short(c[fact])}`,
             full: `${fact} moved: ${whole(b[fact])} -> ${whole(c[fact])}`,
          });
@@ -686,20 +717,10 @@ function diffSource(
                : `lost its edge to ${edge}, which left the plan`,
       });
    }
-   // A new edge, among the sources both plans hold.
-   const held = (s: string) => s in base.sources && s in candidate.sources;
    for (const edge of c.dependsOn) {
-      if (b.dependsOn.includes(edge) || !held(edge) || explained.has(edge)) {
-         continue;
-      }
+      if (!isNew(edge) || explained.has(edge)) continue;
       const upstream = candidate.sources[edge];
-      // Across the flip, an edge to the named input its query reads.
-      if (
-         options.flip &&
-         edge !== id &&
-         c.inputName !== undefined &&
-         upstream?.name === c.inputName
-      ) {
+      if (toParent(edge)) {
          rows.push({
             sourceID: id,
             class: "F2_parent_edge_added",
@@ -769,6 +790,77 @@ function splitFromSharedAddress(
          c.tableName,
       );
    return apart && keeps && ownName;
+}
+
+/**
+ * Whether `b` lacks its table's name only because its release could not look
+ * it up. Until 0.32.3 a snapshot recorded the sandbox as another type, so the
+ * plan it compiled again, which the names come from, gave another address than
+ * the one on the wire. Nothing is known of the name then, so none is compared.
+ */
+function nameNotRecorded(b: SnapshotSource): boolean {
+   return (
+      b.tableName === undefined &&
+      b.addressScheme !== undefined &&
+      b.textAddress !== undefined &&
+      b.textAddress !== b.sourceEntityId
+   );
+}
+
+/** A stage of a DuckDB build's SQL, and its body. */
+const STAGE = /(?:WITH|,) __stage\d+ AS \(\n([\s\S]*?)\n\)\n/y;
+
+/** The bodies of a build's stages, and the select after them. */
+function stagesOf(sql: string): { bodies: string[]; last: string } {
+   const bodies: string[] = [];
+   let end = 0;
+   STAGE.lastIndex = 0;
+   for (let m = STAGE.exec(sql); m; m = STAGE.exec(sql)) {
+      bodies.push(m[1]);
+      end = STAGE.lastIndex;
+   }
+   return { bodies, last: sql.slice(end) };
+}
+
+/**
+ * The SQL that a build whose base SQL is `sql` has over its parent's table:
+ * the parent's stages as the candidate has them, one stage more that is the
+ * parent's own last select (so every column it stores, from its last stage),
+ * and then the stages of `sql`, which read that one in place of the parent's
+ * last. Undefined when `sql` does not begin with the parent's stages, or
+ * reads one of them that is not the last.
+ */
+function sqlOverParent(
+   sql: string,
+   parent: { base: string; candidate: string },
+): string | undefined {
+   const own = stagesOf(sql);
+   const before = stagesOf(parent.base).bodies;
+   const after = stagesOf(parent.candidate);
+   const parentLast = before.length - 1;
+   if (parentLast < 0 || before.some((body, i) => body !== own.bodies[i])) {
+      return undefined;
+   }
+   const copy = after.last.trimEnd().replace(/^/gm, "  ");
+   let readsInside = false;
+   const moved = (text: string) =>
+      text.replace(/\b__stage(\d+)\b/g, (_, n: string) => {
+         if (Number(n) < parentLast) readsInside = true;
+         return `__stage${Number(n) - parentLast + after.bodies.length}`;
+      });
+   const bodies = [
+      ...after.bodies,
+      copy,
+      ...own.bodies.slice(before.length).map(moved),
+   ];
+   const text =
+      bodies
+         .map(
+            (body, i) =>
+               `${i === 0 ? "WITH" : ","} __stage${i} AS (\n${body}\n)\n`,
+         )
+         .join("") + moved(own.last);
+   return readsInside ? undefined : text;
 }
 
 function escapeRe(text: string): string {
