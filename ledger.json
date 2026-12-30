@@ -1,0 +1,250 @@
+{
+  "release": "0.32.1",
+  "previous": "0.32.0",
+  "plan": "this ledger (patch plan; plan review needed: a named exception adds an optional field to the admin API). Cut from main at d649005c81a09c4d25d53ad41e762188a75914bd, the commit 0.32.0 was released from plus one docs commit. Five slots. Three fixes: #3203, a package created with its environment or reloaded is flushed to disk before it is put in place (wrong data after a power loss, a serious problem under the patch rules); #3209, a table a run takes from the bound manifest keeps its contract; #3104, a model's other rollups are built when one measure aggregates a truncated time. One named exception: the admin API's table reads (get-table, list-tables, list-catalog-tables) answer a table's ownership mark as the optional field ownedBy; the maintainer's decision of 2026-12-29, in their words: \"a 0.32.x patch returns each table's owner mark on get-table/list-tables, then the refusal in 0.33.0\". It is recorded in namedExceptions when its PR passes review; that record still needs an issue number, the consumer row, and the two exact rewordings of SQL text that the patch gate reads as message texts, which the gate can allow only once the tool change of PR #3415 is on main. One slot is open: one more fix, to be added. People do: the maintainer answers the open question on fix-3203 (the patch gate fails it on one removed text); the maintainer says yes or no to merging PR #3415 into main, which fix-owned-by waits on; the maintainer's main session posts each PR's review marker; the maintainer approves the landing PR's head and says yes to publish; a repository admin lifts hold-release and dispatches the release. The agents wait on: the independent review of each fix PR, then those answers.",
+  "patchGates": "patch-gate.mjs v0.32.0 against each fix's head and the branch, with no finding beyond the named exception; API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean; plan level patch, no breaking title and no changeset above patch",
+  "caps": {
+    "fixes": 5
+  },
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "steps": [
+    {
+      "id": "cut",
+      "dependsOn": [],
+      "inputs": {
+        "branch": "release/0.32.1",
+        "from": "d649005c81a09c4d25d53ad41e762188a75914bd"
+      },
+      "doneCheck": "release/0.32.1 is on origin at the main commit named here",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "commit": "d649005c81a09c4d25d53ad41e762188a75914bd"
+      },
+      "evidence": [
+        "pushed 2026-12-29 with an explicit refspec, at main's tip: v0.32.0 (27f3ef886b) plus one docs commit"
+      ]
+    },
+    {
+      "id": "fix-3203",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "issue": 3203,
+        "pr": 3433,
+        "title": "A package created with its environment, or reloaded, is flushed to disk before it is put in place"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.1",
+      "status": "blocked",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3433,
+        "head": "c8d298fa234ca4e788f928172200a201a1434fd4"
+      },
+      "evidence": [
+        "draft PR #3433 into release/0.32.1; the fix reviewed once on a pre-release state of release/0.32, cherry-picked onto main with the same diff",
+        "red first: store_rows_missing_crash_windows.spec.ts, 40 pass and 3 fail at the base (main's source with the PR's tests), 43 pass and 0 fail at the head; tsc, ESLint, Prettier and test:drift clean (the author's run, macOS)",
+        "patch gate v0.32.0 at c8d298fa23: FAIL, one item. Message texts, removed: service/environment/environment.ts › Environment › writePackageManifest › temporary: .publisher.json.${…}.tmp. It is the name of a temporary file, which the fix now leaves to writeFileDurably; no caller or log reader sees it",
+        "blocked, question for the maintainer: the gate cannot allow a removal, with or without PR #3415. Options: (a) change the fix so that writePackageManifest keeps its own temporary file name and flushes it there, which passes the gate with no tool change and is reviewed with the PR; (b) let the gate's ledger allow an exact removal, a tool change into main; (c) route the fix to 0.33.0. Recommended: (a). Not decided by the agent"
+      ],
+      "regressionTest": "store_rows_missing_crash_windows.spec.ts: the package's files are flushed before the create's record and before a reloaded package is put in place, and a flush that fails changes nothing",
+      "rolloutCheck": "none beyond CI: a power loss is not staged downstream",
+      "crossPlatform": true
+    },
+    {
+      "id": "fix-3209",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "issue": 3209,
+        "pr": 3432,
+        "title": "A table a run takes from the bound manifest keeps its contract"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.1",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3432,
+        "head": "e0527dd623b6b1d2ce59a703cf169a705edde106"
+      },
+      "evidence": [
+        "draft PR #3432 into release/0.32.1; the fix reviewed once on a pre-release state of release/0.32, cherry-picked onto main with the same diff",
+        "red first: reference_manifest_entries.spec.ts and carried_table_contract.component.spec.ts, 53 pass and 10 fail at the base (main's source with the PR's tests), 63 pass and 0 fail at the head; tsc, ESLint, Prettier and test:drift clean (the author's run, macOS)",
+        "patch gate v0.32.0 at e0527dd623: PASS, every surface unchanged",
+        "next: the independent review at this head"
+      ],
+      "regressionTest": "carried_table_contract.component.spec.ts and reference_manifest_entries.spec.ts: the entry a run carries from the bound manifest has its contract, without the key checks that passed, and the next bind keeps the table",
+      "rolloutCheck": "after a build in several runs, the manifest entry of a table taken from the bound manifest has its contract, and the next bind does not leave that table out as contract_missing"
+    },
+    {
+      "id": "fix-3104",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "issue": 3104,
+        "pr": 3434,
+        "title": "A model's other rollups are built when one measure aggregates a truncated time"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.1",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3434,
+        "head": "f63b1ad94fcd416bc48868ad48685cb7acf95746"
+      },
+      "evidence": [
+        "draft PR #3434 into release/0.32.1; the fix reviewed once on a pre-release state of release/0.32, cherry-picked onto main with the same diff",
+        "red first: rollup_measure_grammar.spec.ts and truncated_rollup_measure_run.spec.ts, 12 pass and 2 fail at the base (main's source with the PR's tests), 14 pass and 0 fail at the head; tsc, ESLint, Prettier and test:drift clean (the author's run, macOS)",
+        "patch gate v0.32.0 at f63b1ad94f: PASS, with one notice that does not fail: a new message text, the detail of the refusal of a truncated time",
+        "next: the independent review at this head"
+      ],
+      "regressionTest": "truncated_rollup_measure_run.spec.ts and rollup_measure_grammar.spec.ts: a run of a model with a rollup measure of a truncated time builds the other rollups and names the one it left out",
+      "rolloutCheck": "a package with a #(rollup) measure of a truncated time builds its other rollups, and warns rollup-not-built (unreadable_measure) for that measure only"
+    },
+    {
+      "id": "fix-owned-by",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "pr": 3435,
+        "title": "The admin API's table reads answer a table's ownership mark (the named exception)"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.1; the named exception recorded with its adds, its consumer row and its rewordings",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3435,
+        "head": "704b53a0c592bbf0877edaf4fe60d547b32dc982"
+      },
+      "evidence": [
+        "draft PR #3435 into release/0.32.1; two commits reviewed once on a pre-release state of release/0.32, cherry-picked onto main with the same diffs",
+        "catalog_admin.spec.ts and facade_surface.spec.ts: 4 fail at the base (main's source with the PR's tests), 248 pass and 0 fail at the head; admin_catalogs.integration.spec.ts against a local Postgres 16: 46 pass, 0 fail; tsc, ESLint, Prettier and test:drift clean (the author's run, macOS)",
+        "patch gate v0.32.0 at 704b53a0c5: FAIL, two items, both changed message texts in service/admin/catalog_admin.ts (CatalogAdmin › listTables › tables, and requireTable › found): two SQL statements gain the comment column. Every other surface is unchanged. The gate does not read admin-api-doc.yaml, where the field is",
+        "waits on PR #3415 (a patch's ledger can allow one exact change of a message text) merging into main, which needs the maintainer's yes; then the two rewordings go into namedExceptions, written by hand",
+        "the named exception adds: ownedBy on the admin API's CatalogTableSummary and CatalogTable, and the schema OwnedBy. Open: its consumer row, and an issue number for ledger.mjs except",
+        "next: the independent review at this head"
+      ],
+      "regressionTest": "catalog_admin.spec.ts: the table reads answer a build's mark whole, leave out any other comment, and a list runs no statement more",
+      "rolloutCheck": "get-table and list-tables answer ownedBy for a table a build marked, and leave it out for a table with no mark"
+    },
+    {
+      "id": "fix-5",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "title": "one more fix, to be added"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.1",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [
+        "open slot: one more fix, to be added"
+      ],
+      "regressionTest": "to be added",
+      "rolloutCheck": "to be added"
+    },
+    {
+      "id": "branch-green",
+      "dependsOn": [
+        "fix-3209",
+        "fix-3203",
+        "fix-3104",
+        "fix-owned-by",
+        "fix-5"
+      ],
+      "inputs": {},
+      "doneCheck": "Linux CI, Windows, the security scans and the release gates pass on the branch's tip; no Mac holds it",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "landing",
+      "dependsOn": [
+        "branch-green"
+      ],
+      "inputs": {},
+      "doneCheck": "patch-gate.mjs v0.32.0 passes on the branch's tip with the ledger as its allow file; landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "gates-on-main",
+      "dependsOn": [
+        "landing"
+      ],
+      "inputs": {},
+      "doneCheck": "the three release gate marks pass on the landing commit",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "announce",
+      "dependsOn": [
+        "gates-on-main"
+      ],
+      "inputs": {
+        "issue": 2227
+      },
+      "doneCheck": "comment on #2227 names the commit",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "release",
+      "dependsOn": [
+        "announce"
+      ],
+      "inputs": {},
+      "doneCheck": "the maintainer's yes to publish; 0.32.1 on npm and Docker; hold-release set again",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "confirm",
+      "dependsOn": [
+        "release"
+      ],
+      "inputs": {},
+      "doneCheck": "each fix's rollout check passed downstream; the Mac tests of the release passed or have their fix open; each issue is handed to the rollout agent",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    }
+  ],
+  "routedOut": [],
+  "namedExceptions": [],
+  "waivers": []
+}
