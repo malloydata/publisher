@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { movedConnectionNames } from "./environment";
+import { changedConnectionNames, movedConnectionNames } from "./environment";
 
 type Connection = Parameters<typeof movedConnectionNames>[0][number];
 
@@ -92,6 +92,20 @@ describe("movedConnectionNames", () => {
       expect(
          moved(base, motherduck({ accessToken: "t1", database: "d2" })),
       ).toEqual(["w"]);
+   });
+
+   it("names none for a targetTag alone, nor does a changed connection", () => {
+      for (const config of [
+         postgres({}),
+         motherduck({ accessToken: "t1", database: "d1" }),
+         duckdb({ setupSQL: "SET x=1" }),
+      ]) {
+         const tagged = { ...config, targetTag: "db-b" };
+         expect(moved(config, tagged)).toEqual([]);
+         expect(changedConnectionNames(named(config), named(tagged)).size).toBe(
+            0,
+         );
+      }
    });
 
    it("names one added, one removed, and one whose type changed", () => {

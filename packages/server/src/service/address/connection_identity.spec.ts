@@ -279,6 +279,20 @@ describe("connectionIdentity", () => {
       }
    });
 
+   it("is moved by no targetTag, where it is stored and where it is not", () => {
+      const digested: ApiConnection = {
+         name: "md",
+         type: "motherduck",
+         motherduckConnection: { accessToken: "t", database: "d" },
+      };
+      expect(connectionIdentity(digested).lasting).toBe(false);
+      for (const config of [PG, digested]) {
+         expect(connectionIdentity({ ...config, targetTag: "db-b" })).toEqual(
+            connectionIdentity(config),
+         );
+      }
+   });
+
    it("tells an edit of such a connection in this process, and is not stored", () => {
       const keyed = (key: string): ApiConnection => ({
          name: "bq",

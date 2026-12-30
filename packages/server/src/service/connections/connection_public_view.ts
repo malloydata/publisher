@@ -215,6 +215,7 @@ const PUBLIC_CONNECTION: PublicShape = {
    // reported tag against the one it would send, so a dropped tag reads as
    // divergence on every poll.
    configEtag: "scalar",
+   targetTag: "scalar",
    sessionLimit: "scalar",
    queryPoolSize: "scalar",
    buildPoolSize: "scalar",

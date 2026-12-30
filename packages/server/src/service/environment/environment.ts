@@ -720,7 +720,8 @@ export type PackageListingOptions = {
  * connection.ts), so when both sides carry one only the fingerprints are
  * compared: rotating a secret behind a stable fingerprint moves no address and
  * re-derives nothing. Without a fingerprint the stored config is compared
- * whole (secrets included), since a connector's own digest may read any of it.
+ * whole (secrets included), since a connector's own digest may read any of it,
+ * but for its `targetTag`, which nothing derived reads.
  *
  * This assumes the host changes a connection's fingerprint whenever a setting
  * changes what its builds compile to (its project, database or default
@@ -732,7 +733,7 @@ export function changedConnectionNames(
    before: readonly ApiConnection[],
    after: readonly ApiConnection[],
 ): Set<string> {
-   const digestInput = (c: ApiConnection): string =>
+   const digestInput = ({ targetTag: _t, ...c }: ApiConnection): string =>
       c.fingerprint ? `fingerprint:${c.fingerprint}` : JSON.stringify(c);
    const byName = (list: readonly ApiConnection[]) =>
       new Map(list.map((c) => [c.name ?? "", c]));
@@ -760,7 +761,8 @@ export function changedConnectionNames(
  * The connections an edit changed so that a stored table's address on them
  * moves: added, removed, or with another stored identity (its host, database,
  * project or an attached database's name, say). A rotated credential, a
- * changed user, timeout or `fingerprint`, and an edit to `setupSQL` alone
+ * changed user, timeout, `fingerprint` or `targetTag`, and an edit to
+ * `setupSQL` alone
  * move nothing.
  */
 export function movedConnectionNames(
@@ -789,7 +791,11 @@ const quietUnknownKeys = new UnknownConnectionKeys(() => undefined);
  * API shows of it and the connection string no target could be read from.
  */
 function comparedIdentity(config: ApiConnection): string {
-   const { fingerprint: _f, ...shown } = toPublicConnection(config);
+   const {
+      fingerprint: _f,
+      targetTag: _t,
+      ...shown
+   } = toPublicConnection(config);
    const withoutSetup = {
       ...config,
       ...(config.duckdbConnection

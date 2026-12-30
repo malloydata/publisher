@@ -79,10 +79,10 @@ export interface ConnectionIdentity {
 
 /**
  * `config`'s identity; `destinations` are the storage destinations it reads
- * through.
+ * through. Its `targetTag` is no part of either form.
  */
 export function connectionIdentity(
-   config: ApiConnection,
+   { targetTag: _t, ...config }: ApiConnection,
    destinations: readonly ApiConnection[] = [],
 ): ConnectionIdentity {
    const lasting = lastingIdentity(config, destinations);
