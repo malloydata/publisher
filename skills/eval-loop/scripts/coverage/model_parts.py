@@ -70,13 +70,6 @@ def declared(found: list[Piece]) -> set[str]:
     return {n for p in found for n in p.names}
 
 
-def named_in(found: list[Piece], text: str) -> list[str]:
-    """The declared names a text mentions as a whole word, the first mentioned first."""
-    at = {n: m.start() for n in declared(found)
-          if (m := re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text, re.I))}
-    return sorted(at, key=lambda n: (at[n], n))
-
-
 def declaring(found: list[Piece], names: Iterable[str]) -> list[Piece]:
     """Every piece that declares one of `names`, in the order of the names."""
     return [p for n in dict.fromkeys(names) for p in found if n in p.names]

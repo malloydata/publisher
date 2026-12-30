@@ -68,12 +68,10 @@ import pathlib
 import re
 import secrets
 import statistics
-import sys
 import time
 import urllib.parse
 from typing import Any
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
 import costmodel
 import loop
 import loop_agents
@@ -708,12 +706,16 @@ def list_prices(s: State) -> None:
         s.host.load("run", [{**r, **lacks}])
 
 
+# What reconcile_jobs.py reads of a timed call.
+CALL_KEYS = ("query", "modelPath", "givens", "error", "correlation_ids", "warmup_correlation_id", "cost_bytes_calls")
+
+
 def time_call(s: State, q: Row, version: str | None, n: int, warm: dict[str, Row] | None) -> tuple[Rows, str | None]:
     """One timed call of a query after one that is not counted, as query_time rows, and the source it reads. When
     one version is timed, `warm` keeps the uncounted call for the calls after it, and it is not sent again. The first pair of a turn always gives a time: when
     no second call fits in the turn, the first one is taken, a failed one too. A later pair that does not fit is left to the next turn."""
     calls: Rows = []
-    first = not s.clock.sent
+    first, resent = not s.clock.sent, not warm
 
     def send(*a: Any, **k: Any) -> Row:
         if warm and not calls:
@@ -736,9 +738,21 @@ def time_call(s: State, q: Row, version: str | None, n: int, warm: dict[str, Row
                                        "modelPath": q["model_path"]}, at, version, timed_query=send, compiled_sql=lambda *a, **k: (None, None))
     except SystemExit as e:
         raise Stop(f"{s.place.said} could not be asked: {e}") from e
+    keep_calls(s, {**{k: got.get(k) for k in CALL_KEYS}, "qid": f"{got['qid']} {(version or '')[:12]}".strip(),
+                   "call_log": got["call_log"] if resent else got["call_log"][1:]})     # the uncounted call was sent, and kept, before
     if warm is not None and not warm and not calls[0]["error"]:
         warm["call"] = calls[0]
     return [{k: v for k, v in x.items() if k != "cached"} for x in time_rows(got, calls[-1]["took_s"])], got.get("source")
+
+
+def calls_file(host: Any, run_id: str) -> pathlib.Path:
+    """Where a run's timed calls are kept, beside loop.toml: what reconcile_jobs.py compares with BigQuery's own job log."""
+    return host.folder / f"calls-{run_id}.jsonl"
+
+
+def keep_calls(s: State, row: Row) -> None:
+    with calls_file(s.host, s.run["run_id"]).open("a") as f:
+        f.write(json.dumps(row) + "\n")
 
 
 def time_rows(row: Row, took_s: float = 0) -> Rows:

@@ -44,14 +44,13 @@ class ResultsModel(unittest.TestCase):
                                           "predicted_ms": helped.get(q, (None, None))[0], "predicted_bytes": helped.get(q, (None, None))[1]} for q, (ms, size) in NOW.items()]
         host.load_all({"run": [*cls.runs.values()], "candidate": cls.candidates, "query_change": [x for rows in cls.changes.values() for x in rows],
                        "query": [{"query_id": f"{r}-{q}", "target": r, "query_text": f"run: s -> {q}", "runs_per_day": n} for r in cls.runs for q, n in QUERIES.items()]})
-        package = cls.tmp / "history"        # the name Served asks for
+        package = cls.tmp / "results"
         shutil.copytree(pathlib.Path(__file__).resolve().parent.parent / "templates" / "results-package", package)
         shutil.copytree(host.where, package / "data")
-        cls.server = history_server.Served(cls.tmp / "server", {}, package=package)
+        cls.server = history_server.Served(cls.tmp / "server", package)
         cls.addClassCleanup(cls.server.stop)
-        with mock.patch.object(cls.server, "use"):
-            cls.page = {(x["run_id"], x["candidate_n"]): x for x in cls.server.rows(
-                "", "run: changes -> { select: run_id, candidate_n, is_best_proposed, est_usd_per_day_saved; limit: 100 }", "index.malloy")}
+        cls.page = {(x["run_id"], x["candidate_n"]): x for x in cls.server.rows(
+            "run: changes -> { select: run_id, candidate_n, is_best_proposed, est_usd_per_day_saved; limit: 100 }")}
 
     def saved(self, r: str, n: int) -> float:
         """What a table saves a day, as the loop counts it: the low figure of the range."""

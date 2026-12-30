@@ -7,6 +7,7 @@ and hands back what it said, or raises CannotAsk with the reason.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 import urllib.error
@@ -22,6 +23,16 @@ class CannotAsk(Exception):
     def __init__(self, why: str, payload: Any = None, status: int | None = None):
         super().__init__(why)
         self.payload, self.status = payload, status
+
+
+def token_headers(url: str) -> dict[str, str]:
+    """The bearer token of a server that wants one, from EVAL_PUBLISHER_TOKEN. Unset for a local server, which takes none. It is
+    never printed, and never sent over plain http to another machine, where anyone on the way can read it."""
+    token = os.environ.get("EVAL_PUBLISHER_TOKEN")
+    at = urllib.parse.urlsplit(url)
+    if token and at.scheme != "https" and at.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise CannotAsk(f"EVAL_PUBLISHER_TOKEN is not sent to {at.hostname} over plain http. Fix: name the server with https://")
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 
 def send(url: str, body: Any = None, timeout: int = 60, headers: dict[str, str] | None = None) -> str:

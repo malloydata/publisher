@@ -5,34 +5,16 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
-import config  # eval-answer/scripts, on the path through boxes/__init__.py
+import config
 
 # ------------------------------------------------------------------ whether a query's time moved
 
 # The latency band: a query moved only when its time changed by more than
-# this share. The default lives in the set's config (eval.toml [performance]
-# latency_band) and is read from there.
+# this share. The default is config.BUILTIN's.
 LATENCY_BAND: float = config.BUILTIN[("performance", "latency_band")]
 
-# The latency floor: and by more than this many ms ([performance]
-# min_delta_ms). Below it a fast query's timed runs differ by noise alone.
+# The latency floor: and by more than this many ms. Below it a fast query's timed runs differ by noise alone.
 MIN_DELTA_MS: float = config.BUILTIN[("performance", "min_delta_ms")]
-
-
-def band_of(cfg: Any = None) -> float:
-    """The latency band a set uses: its eval.toml [performance] latency_band,
-    else LATENCY_BAND."""
-    value = cfg.get("performance", "latency_band") if cfg is not None else None
-    return float(LATENCY_BAND if value is None else value)
-
-
-def min_delta_of(cfg: Any = None) -> float:
-    """The latency floor a set uses: [performance] min_delta_ms, else MIN_DELTA_MS."""
-    value = cfg.get("performance", "min_delta_ms") if cfg is not None else None
-    return float(MIN_DELTA_MS if value is None else value)
-
-# How a query's typical time moved (speed).
-MOVES = ("faster", "slower", "within")
 
 
 def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
@@ -115,30 +97,6 @@ def answered_from(row: dict[str, Any]) -> str | None:
 
 # ------------------------------------------------------------------ why a table does not answer a query
 
-# Each reason a table does not answer a query has one code. They are tested
-# in this order (TABLE_MISS_ORDER), and the first that applies is the reason:
-#   ANSWERS_LISTED    (not a miss) a table that answers named queries answers this one
-#   NOT_LISTED        a table that answers named queries does not name this one
-#   NO_PATH_REPORT    the query has no path report, so its source and shape are unknown
-#   OTHER_SOURCE      the table is on another source. Tested before any reason
-#                     about the table's contents, so a query's reason never comes
-#                     from a table on another source.
-#   REFUSED           the router refused this query on this table in a replay under simulation
-#   NOT_MERGEABLE     a measure of the query cannot be added up from a rollup
-#   DISTINCT_NOT_IN_GRAIN  a distinct count whose field is not in the rollup's grain
-#   JOINED_FIELD      a named view returns a joined field under its own path
-#   REFUSED_FIELD     a built rollup of this source refused a field the query uses
-#   GRAIN_TOO_COARSE  the rollup's grain lacks a field the query groups or filters by
-#   MISSING_FIELD     the rollup does not store a measure the query reads
-#   JOIN_NOT_STORED   a stored copy answers, but a source the query joins is not stored too
-#   COLLATION_PROBE   Publisher's collation probe of the source failed and the query compares strings
-#   COLLATION         a replay ran this query live, passing over a table of this kind
-# An option can also make a query fail before any table is tried
-# (extracts.fails: EXTRACT_JOIN_LIVE, EXTRACT_MISSING_COLUMN), and an option
-# none of whose tables serve says so for every query (NO_TABLE_SERVES).
-TABLE_MISS_ORDER = ("NOT_LISTED", "NO_PATH_REPORT", "OTHER_SOURCE", "REFUSED", "NOT_MERGEABLE",
-                    "DISTINCT_NOT_IN_GRAIN", "JOINED_FIELD", "REFUSED_FIELD", "GRAIN_TOO_COARSE",
-                    "MISSING_FIELD", "JOIN_NOT_STORED", "COLLATION_PROBE", "COLLATION")
 
 # Reasons that say only that a table is not for this query, not why it fell short.
 NOT_FOR_THIS_QUERY = ("NOT_LISTED", "OTHER_SOURCE")
@@ -232,43 +190,3 @@ def table_miss(table: dict[str, Any], row: dict[str, Any], *, stored_kinds: Iter
 
 
 # ------------------------------------------------------------------ which options help
-
-# How the name of a simulation of tables an agent wrote by hand ends (`simulate --tables`, simulate.sim_label). Its
-# options are not the run's to choose from. templates/history-package/latency.malloy reads the same ending (hand_written).
-HAND_TABLES = "-hand-tables"
-
-
-def hand_written(simulation: str | None) -> bool:
-    """Whether a simulation scored tables an agent wrote by hand, by its name."""
-    return str(simulation or "").endswith(HAND_TABLES)
-
-
-def option_help(options: Iterable[dict[str, Any]]) -> dict[str, list[str]]:
-    """Which of these options help, by name: `faster`, the ones within every limit whose tables are forecast to make a
-    query faster by more than the noise band; `unknown`, the ones within every limit whose tables answer a query and
-    have no forecast that says so. `options` are simulate.py's or the stored rows. Read before any sentence says that
-    no table helps: an option can help and not be the simulation's pick."""
-    out: dict[str, list[str]] = {"faster": [], "unknown": []}
-    for o in options:
-        if not has_tables(o) or str(o.get("feasible")).lower() in ("false", "no") or str(o.get("covered")) in ("0", "0.0"):
-            continue
-        n = o.get("faster_queries")
-        if n in (None, ""):
-            out["unknown"].append(str(o["option"]))
-        elif float(n) > 0:
-            out["faster"].append(str(o["option"]))
-    return out
-
-
-def has_tables(option: dict[str, Any] | None) -> bool:
-    """Whether an option builds any table: false for the model as it is, and for a search that picked none."""
-    return bool(option) and (option.get("kind") or "none") != "none"
-
-
-def option_help_words(found: dict[str, list[str]]) -> str:
-    """option_help in words, the first few options named. Empty when none helps."""
-    def named(xs: list[str]) -> str:
-        return ", ".join(xs[:3]) + (f" and {len(xs) - 3} more" if len(xs) > 3 else "")
-    return "; ".join(filter(None, (
-        found["faster"] and f"forecast to make a query faster within the limits: {named(found['faster'])}",
-        found["unknown"] and f"answers a query, how fast is not known: {named(found['unknown'])}")))

@@ -179,10 +179,6 @@ class Objective(unittest.TestCase):
         self.assertEqual([t["name"] for t in near["tables"]], ["orders_by_category"])
         self.assertIn("domain orders: tile t0 of report sales.malloy takes 40 ms at its slowest, over "
                       "tail_ms 10 ms", near["why_not"])
-        sim_ = {"objective": obj, "options": opts}
-        self.assertIs(sim.pick(sim_), near)
-        rows_out = sim.domain_rows(sim_)
-        self.assertEqual({(r["option"], r["chosen"]) for r in rows_out if r["chosen"]}, {("closest", True)})
 
     def test_a_stricter_freshness_refreshes_more_often_and_costs_more_build_time(self):
         rows = [tile(f"t{i}", 1500) for i in range(6)]

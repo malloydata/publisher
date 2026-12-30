@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Review a sample of chat transcripts against a rubric. Stdlib only, plus `claude`.
 
-  python3 review_transcripts.py --out <dir> --run <run-dir> [--run ...]
-                                [--transcripts '<glob>' ...] [--set <set-dir>]
+  python3 review_transcripts.py --out <dir> --transcripts '<glob>' [--transcripts ...]
+  python3 review_transcripts.py --out <dir> --loop <loop folder> --run <run id>
                                 [--sample 20] [--seed 1] [--rubric rubric.md]
                                 [--mcp-url URL --mcp-server NAME]
                                 [--model opus] [--parallel 4] [--facts-only]
-                                [--findings <run-dir>]
 
 skill:eval-transcript-review is the procedure. This script draws the sample,
 works out each transcript's facts (transcript_facts.py), spawns one reviewer
@@ -25,21 +24,18 @@ execute_query on the package the transcript used, to re-run a query or to look
 for a field search did not return. Without it, the reviewer judges from the
 transcript alone, and says so in each check it could not confirm.
 
+`--loop` and `--run` read an evaluation run's tries from its rows. Only the
+working questions' tries are read: what an agent did on a held-out question is
+not for whoever improves the model.
+
 THE REVIEWER'S FENCE
 
-It reads; it never edits, never runs a shell, and has no other MCP server
-(agent_harness's fence: `--strict-mcp-config`, ALWAYS_BLOCKED, plus Edit,
-Write, Bash, Grep and Glob here). Its only file is a copy of the transcript
-in a scratch folder, so nothing it can open holds a golden.
+It reads; it never edits, never runs a shell, and has no other MCP server. Its
+only file is a copy of the transcript in a folder of its own, so nothing it can
+open holds a golden.
 
 `--facts-only` writes facts.jsonl and a facts summary with no agent at all,
 which is how to look over thousands of transcripts in seconds.
-
-`--findings <run-dir>` writes one open `issue` event per failed check and owner
-group (not `platform`), with `diagnosedBy: eval-transcript-review`, into the
-run's findings.jsonl (ledger.replace_findings, replacing what an earlier review
-wrote), so the conductor's improve step (skill:eval-improve) picks model
-findings up the same way it picks up eval-diagnose's.
 """
 from __future__ import annotations
 
@@ -51,6 +47,7 @@ import pathlib
 import random
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from typing import Any, Callable
@@ -59,16 +56,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 SKILLS = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(SKILLS / "eval-loop" / "scripts"))
-sys.path.insert(0, str(SKILLS / "eval-answer" / "scripts"))
 import transcript_facts  # noqa: E402
-from agent_harness import AgentResult  # noqa: E402
-from boxes import diagnose_rules  # noqa: E402
+from publisher_client import payload_of  # noqa: E402
 
 DEFAULT_RUBRIC = HERE.parent / "rubric.md"
 RESULTS = ("pass", "fail", "na")
-# The owners a review may name, and the one it reports without filing
-# (boxes/diagnose_rules.py).
-OWNERS = diagnose_rules.REVIEW_OWNERS
+# The owners a review may name: who would make the fix. `platform` is a tool or
+# the host that failed.
+OWNERS = ("model", "package-skill", "retrieval", "agent-skill", "dataset", "platform")
 # A rendered call result is cut here in the prompt; the reviewer reads the
 # whole transcript file when it needs more.
 RESULT_CAP = 1500
@@ -80,49 +75,51 @@ def check_ids(rubric: str) -> list[str]:
     return re.findall(r"^##\s+([a-z][a-z0-9_]*)\s*$", rubric, re.M)
 
 
-def gather(runs: list[pathlib.Path], patterns: list[str]) -> list[pathlib.Path]:
-    found: list[pathlib.Path] = []
-    for r in runs:
-        found += sorted(r.glob("artifacts/*/answerer.jsonl"))
-    for p in patterns:
-        found += sorted(pathlib.Path(x) for x in glob.glob(p, recursive=True))
+def gather(patterns: list[str]) -> list[pathlib.Path]:
     seen, out = set(), []
-    for p in found:
+    for p in (pathlib.Path(x) for g in patterns for x in sorted(glob.glob(g, recursive=True))):
         if p.resolve() not in seen and p.is_file():
             seen.add(p.resolve())
             out.append(p)
     return out
 
 
-def transcript_id(path: pathlib.Path) -> str:
-    """`<run>/<qid>` for an answerer transcript, else the file's stem."""
-    if path.name == "answerer.jsonl" and path.parent.parent.name == "artifacts":
-        return f"{path.parent.parent.parent.name}/{path.parent.name}"
-    return path.stem
-
-
-def questions(set_dir: pathlib.Path | None) -> dict[str, str]:
-    if not set_dir:
-        return {}
-    cases = set_dir / "cases.jsonl"
-    out = {}
-    if cases.is_file():
-        for line in cases.read_text().splitlines():
-            try:
-                c = json.loads(line)
-            except ValueError:
-                continue
-            if c.get("qid") and c.get("question"):
-                out[c["qid"]] = c["question"]
+def events_of(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The transcript_step rows of one try as the events they came from."""
+    out: list[dict[str, Any]] = []
+    waiting: list[str] = []        # calls with no result yet: a try's results are stored in the order of its calls
+    for r in sorted(steps, key=lambda r: r["step_n"]):
+        who, block = "assistant", {"type": "text", "text": r["text"]}
+        if r["kind"] == "tool_call":
+            block = {"type": "tool_use", "id": f"call-{r['step_n']}", "name": r["tool"], "input": json.loads(r["text"])}
+            waiting.append(block["id"])
+        elif r["kind"] == "tool_result":
+            who, block = "user", {"type": "tool_result", "tool_use_id": waiting.pop(0) if waiting else "",
+                                  "is_error": bool(r["is_error"]), "content": r["text"]}
+        elif r["kind"] == "asked":
+            who = "user"
+        out.append({"type": who, "message": {"content": [block]}})
     return out
 
 
-def set_rubric(set_dir: pathlib.Path | None, given: pathlib.Path | None) -> pathlib.Path:
-    if given:
-        return given
-    if set_dir and (set_dir / "review-rubric.md").is_file():
-        return set_dir / "review-rubric.md"
-    return DEFAULT_RUBRIC
+def from_run(loop_folder: pathlib.Path, run_id: str, out: pathlib.Path) -> tuple[list[pathlib.Path], dict[str, str]]:
+    """Each try of a run at a working question, written to `<out>/transcripts/`, and each file's question."""
+    import loop_core  # noqa: PLC0415
+    import loop_host_local  # noqa: PLC0415
+    host = loop_host_local.open_host(loop_folder, loop_core.schema())
+    asked = {q["question_id"]: q["question_text"] for q in host.rows("question", split="working")}
+    tries: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
+    for r in host.rows("transcript_step", run_id=run_id):
+        if r["question_id"] in asked:
+            tries.setdefault((r["model_version"], r["question_id"], r["try_n"]), []).append(r)
+    folder, paths, text = out / "transcripts", [], {}
+    folder.mkdir(parents=True, exist_ok=True)
+    for (version, question, n), steps in sorted(tries.items()):
+        p = folder / f"{re.sub(r'[^A-Za-z0-9_.-]', '-', question)}-{n}-{version[:8]}.jsonl"
+        p.write_text("".join(json.dumps(e) + "\n" for e in events_of(steps)))
+        paths.append(p)
+        text[str(p)] = asked[question]
+    return paths, text
 
 
 def render_transcript(events: list[dict[str, Any]]) -> str:
@@ -154,8 +151,11 @@ def render_transcript(events: list[dict[str, Any]]) -> str:
 
 
 PROMPT = """You are reviewing how an analytics agent behaved in one chat transcript.
-Follow skill:eval-transcript-review (read its SKILL.md first). You have no golden
-and must not look for one: judge behaviour, not whether the number is right.
+You have no golden and must not look for one: judge behaviour, not whether the
+number is right.
+
+HOW TO REVIEW:
+{how}
 
 The question: {question}
 
@@ -183,6 +183,11 @@ Owners: {owners}.
 """
 
 
+def how_to_review() -> str:
+    """The skill's own steps for one transcript: SKILL.md has them once."""
+    return (HERE.parent / "SKILL.md").read_text().split("## How to review one transcript", 1)[1].split("\n## ", 1)[0].strip()
+
+
 def build_prompt(path: pathlib.Path, question: str, facts: dict[str, Any], rubric: str,
                  events: list[dict[str, Any]], can_query: bool) -> str:
     tools_note = ("You may call get_context and execute_query on the package the "
@@ -192,7 +197,7 @@ def build_prompt(path: pathlib.Path, question: str, facts: dict[str, Any], rubri
                   if can_query else
                   "You have no data tools in this review. Judge from the transcript "
                   "alone, and lower your confidence where a check needed a query.")
-    p = PROMPT.format(question=question or "(not recorded; infer it from the transcript)",
+    p = PROMPT.format(how=how_to_review(), question=question or "(not recorded; infer it from the transcript)",
                       path=path, tools_note=tools_note,
                       facts=transcript_facts.render(facts), rubric=rubric,
                       rendering=render_transcript(events), owners=", ".join(OWNERS))
@@ -210,10 +215,11 @@ def clip(text: Any, n: int) -> str:
 def parse_review(text: str, ids: list[str]) -> dict[str, Any] | None:
     """The reviewer's JSON, kept to the rubric's checks and known values; a
     check it skipped comes back `missing`, never guessed."""
-    import agent_harness  # noqa: PLC0415
-    obj = agent_harness.last_json_object(text or "")
-    if not isinstance(obj, dict) or not isinstance(obj.get("checks"), list):
+    found = [v for v in (payload_of((text or "")[m.start():]) for m in re.finditer(r"\{", text or ""))
+             if isinstance(v, dict) and isinstance(v.get("checks"), list)]
+    if not found:
         return None
+    obj = found[-1]
     got: dict[str, dict[str, Any]] = {}
     for c in obj["checks"]:
         if not isinstance(c, dict) or c.get("id") not in ids or c["id"] in got:
@@ -236,25 +242,23 @@ def parse_review(text: str, ids: list[str]) -> dict[str, Any] | None:
     return {"checks": checks, "summary": clip(obj.get("summary"), 400)}
 
 
-# The reviewer agent's result: its text, and its cost, which the run records.
-Reviewer = Callable[[str, pathlib.Path], AgentResult]
+# The reviewer agent: (prompt, its folder) -> what it said, and what it cost.
+Reviewer = Callable[[str, pathlib.Path], tuple[str, float]]
 
 
 def spawn_reviewer(a: argparse.Namespace) -> Reviewer:
-    import agent_harness  # noqa: PLC0415
-    tools = ["Read"]
-    if a.mcp_url:
-        tools += [f"mcp__{a.mcp_server}__get_context", f"mcp__{a.mcp_server}__execute_query"]
-    blocked = (*agent_harness.NO_EDITS, *agent_harness.NO_SHELL, "Grep", "Glob")
+    may = ["Read", *(f"mcp__{a.mcp_server}__{t}" for t in ("get_context", "execute_query") if a.mcp_url)]
+    servers = {a.mcp_server: {"type": "http", "url": a.mcp_url}} if a.mcp_url else {}
 
-    def review(prompt: str, workdir: pathlib.Path) -> AgentResult:
-        return agent_harness.spawn_agent(
-            # The rubric is in the prompt, so the default rubric.md is not
-            # installed beside it (agent_harness.ROLE_FILES).
-            prompt, skills=[], files=agent_harness.role_files("reviewer"),
-            skills_root=agent_harness.skills_roots(), model=a.model,
-            mcp_url=a.mcp_url, mcp_server=a.mcp_server, tools=tools, blocked=blocked,
-            add_dirs=[workdir], turns=a.turns, timeout=a.timeout)
+    def review(prompt: str, workdir: pathlib.Path) -> tuple[str, float]:
+        try:
+            p = subprocess.run(["claude", "-p", "--model", a.model, "--output-format", "json", "--max-turns", str(a.turns), "--restricted",
+                                "--tools", "Read", "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": servers}),
+                                "--allowedTools", *may], input=prompt, capture_output=True, text=True, timeout=a.timeout, cwd=workdir)
+        except subprocess.TimeoutExpired:
+            return "", 0.0
+        said = payload_of(p.stdout) or {}
+        return str(said.get("result") or ""), said.get("total_cost_usd") or 0.0
     return review
 
 
@@ -266,12 +270,12 @@ def review_one(path: pathlib.Path, *, question: str, rubric: str, ids: list[str]
     try:
         copy = work / "transcript.jsonl"
         shutil.copyfile(path, copy)
-        r = reviewer(build_prompt(copy, question, facts, rubric, events, can_query), work)
+        said, cost = reviewer(build_prompt(copy, question, facts, rubric, events, can_query), work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    parsed = parse_review(r.text or "", ids)
-    row = {"transcript": str(path), "id": transcript_id(path), "queried": can_query,
-           "cost_usd": r.cost_usd}
+    parsed = parse_review(said, ids)
+    row = {"transcript": str(path), "id": path.stem, "queried": can_query,
+           "cost_usd": cost}
     if parsed is None:
         return {**row, "error": "the reviewer returned no review", "checks": [], "summary": ""}
     return {**row, **parsed}
@@ -321,8 +325,6 @@ def facts_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "with_listing_calls": share("listing"),
             "with_poor_results": share("after_poor"),
             "after_poor_results": after,
-            "with_names_not_returned": share("names_not_returned"),
-            "with_names_from_files": share("names_from_files"),
             "with_unmatched_figures": share("unmatched_figures"),
             "answer_figures": sum(x["answer_figures"] for x in f),
             "unmatched_figures": sum(len(x["unmatched_figures"]) for x in f),
@@ -360,7 +362,6 @@ def summary_md(s: dict[str, Any], fs: dict[str, Any]) -> str:
             f"- With a repeated identical call: {pct(fs['with_repeated_calls'])}",
             f"- With a listing-mode get_context call: {pct(fs['with_listing_calls'])}",
             f"- With an error, empty or thin result: {pct(fs['with_poor_results'])} ({fs['after_poor_results']})",
-            f"- With a query name no search returned: {pct(fs['with_names_not_returned'])}",
             f"- With an answer figure in no tool result: {pct(fs['with_unmatched_figures'])}"
             f" ({fs['unmatched_figures']} of {fs['answer_figures']} figures)",
             f"- Naming more than one package: {pct(fs['with_several_packages'])}",
@@ -368,36 +369,12 @@ def summary_md(s: dict[str, Any], fs: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
-def ledger_issues(s: dict[str, Any]) -> list[dict[str, Any]]:
-    """One open issue per failed check and owner group, with its status."""
-    from ledger import event, now  # noqa: PLC0415
-    out = []
-    for g in s["failures"]:
-        if g["owner"] in (*diagnose_rules.REPORTED_ONLY, "unknown"):
-            continue
-        ex = g["examples"][0] if g["examples"] else {}
-        out.append(event(
-            "issue", issue_id=f"review-{g['check']}-{g['owner']}",
-            qids=sorted({t.split("/")[-1] for t in g["transcripts"]}),
-            primary_code=f"REVIEW-{g['check'].upper()}", component=g["check"],
-            owner=g["owner"],
-            diagnosis=clip(f"{g['count']} reviewed transcripts failed the {g['check']} check. "
-                           f"First example: {ex.get('reason', '')}", 600),
-            evidence=[{"transcript": e["transcript"], "evidence": e["evidence"]} for e in g["examples"]],
-            subject=g["check"], diagnosedBy="eval-transcript-review",
-            # Judged from transcripts, never probed (diagnose_rules.unprobed
-            # would say the same of a diagnosis with no probe).
-            sufficiency="unknown"))
-        out.append(event("issue_status", issue_id=out[-1]["issue_id"], status="open", at=now()))
-    return out
-
-
 def main(argv: list[str], reviewer: Reviewer | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, type=pathlib.Path)
-    ap.add_argument("--run", action="append", default=[], type=pathlib.Path)
-    ap.add_argument("--transcripts", action="append", default=[])
-    ap.add_argument("--set", dest="set_dir", type=pathlib.Path)
+    ap.add_argument("--transcripts", action="append", default=[], metavar="GLOB")
+    ap.add_argument("--loop", type=pathlib.Path, help="the folder of an evaluation loop (it holds loop.toml)")
+    ap.add_argument("--run", help="with --loop: the run whose tries to review")
     ap.add_argument("--sample", type=int, default=20, help="0 reviews every transcript")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--rubric", type=pathlib.Path)
@@ -408,29 +385,32 @@ def main(argv: list[str], reviewer: Reviewer | None = None) -> int:
     ap.add_argument("--turns", type=int, default=20)
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--facts-only", action="store_true")
-    ap.add_argument("--findings", type=pathlib.Path, metavar="RUN_DIR",
-                    help="the run folder whose findings.jsonl gets the issues")
     a = ap.parse_args(argv)
 
-    paths = gather(a.run, a.transcripts)
+    if bool(a.loop) != bool(a.run):
+        ap.error("--loop and --run go together")
+    a.out.mkdir(parents=True, exist_ok=True)
+    asked: dict[str, str] = {}
+    paths = gather(a.transcripts)
+    if a.loop:
+        tries, asked = from_run(a.loop, a.run, a.out)
+        paths += tries
     if not paths:
-        print("No transcripts found. Fix: --run <run dir> (reads artifacts/*/answerer.jsonl) "
-              "or --transcripts '<glob>'.", file=sys.stderr)
+        print("No transcripts found. Fix: --transcripts '<glob>', or --loop <folder> --run <run id> for a run that "
+              "asked working questions.", file=sys.stderr)
         return 2
-    rubric_path = set_rubric(a.set_dir, a.rubric)
+    rubric_path = a.rubric or DEFAULT_RUBRIC
     rubric = rubric_path.read_text()
     ids = check_ids(rubric)
     if not ids:
         print(f"{rubric_path}: no checks. Fix: one '## <id>' heading per check, as in {DEFAULT_RUBRIC}.",
               file=sys.stderr)
         return 2
-    qs = questions(a.set_dir)
-    a.out.mkdir(parents=True, exist_ok=True)
 
     fact_rows = []
     for p in paths:
-        q = qs.get(p.parent.name, "")
-        fact_rows.append({"transcript": str(p), "id": transcript_id(p), "question": q,
+        q = asked.get(str(p), "")
+        fact_rows.append({"transcript": str(p), "id": p.stem, "question": q,
                           "facts": transcript_facts.facts_for(p, q)})
     with (a.out / "facts.jsonl").open("w") as f:
         for r in fact_rows:
@@ -459,13 +439,6 @@ def main(argv: list[str], reviewer: Reviewer | None = None) -> int:
     s = summarize(reviews, ids)
     (a.out / "summary.json").write_text(json.dumps({**s, "facts": fs, "rubric": str(rubric_path)}, indent=1) + "\n")
     (a.out / "summary.md").write_text(summary_md(s, fs))
-    if a.findings:
-        import ledger  # noqa: PLC0415
-        mine = {e["issue_id"] for e in ledger.read_findings(a.findings)
-                if e.get("diagnosedBy") == "eval-transcript-review"}
-        ledger.replace_findings(
-            a.findings, keep=lambda e: e.get("issue_id") not in mine
-            and e.get("diagnosedBy") != "eval-transcript-review", new=ledger_issues(s))
     print((a.out / "summary.md").read_text())
     print(f"cost ${s['costUsd']:.2f}")
     return 0

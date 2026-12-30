@@ -15,30 +15,8 @@ import urllib.error
 import urllib.parse
 from unittest import mock
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "coverage"))
 import check_coverage as cc  # noqa: E402
-
-
-class Vocabulary(unittest.TestCase):
-    """The verdicts are eval-diagnose's codes, not a second vocabulary."""
-
-    def test_every_failing_verdict_is_a_real_cause_code(self):
-        codes = cc.diagnose_codes()
-        for v in cc.FAIL_VERDICTS:
-            self.assertIn(v, codes, v)
-
-    def test_modelled_is_not_a_cause_code(self):
-        # `ok` means there is nothing to diagnose, so it is deliberately not in
-        # that table and must not be looked for there.
-        self.assertNotIn(cc.OK, cc.diagnose_codes())
-
-    def test_a_missing_table_fails_loudly(self):
-        tmp = pathlib.Path(tempfile.mkdtemp())
-        try:
-            with self.assertRaises(SystemExit):
-                cc.diagnose_codes(tmp)
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class ParseReply(unittest.TestCase):
@@ -425,7 +403,7 @@ class ModelIdentity(unittest.TestCase):
     and named no path, so two runs reading 38% and 62% could not afterwards be
     told apart -- the numbers became unciteable."""
 
-    SRC = (pathlib.Path(__file__).resolve().parent / "check_coverage.py").read_text()
+    SRC = (pathlib.Path(__file__).resolve().parent / "coverage" / "check_coverage.py").read_text()
 
     def test_the_report_carries_the_model_source_and_sha(self):
         self.assertIn('"modelSource": model_source', self.SRC)
@@ -455,8 +433,8 @@ class ServedModelText(unittest.TestCase):
             (root / "models").mkdir()
             (root / "index.malloy").write_text(self.INDEX)
             (root / "models" / "orders.malloy").write_text(self.ORDERS)
-            with mock.patch("publisher_rest.served_package_dir", return_value=root), \
-                 mock.patch("publisher_rest.package_version", return_value={"id": "1.0.0"}):
+            with mock.patch("served_model.served_package_dir", return_value=root), \
+                 mock.patch("served_model.package_version", return_value={"id": "1.0.0"}):
                 text, partial = cc.served_model_text("http://p", "e", "p")
             # Unversioned: the folder may be a copy an earlier start left, so the server is asked.
             served = {"index.malloy": self.INDEX, "models/orders.malloy": "source: orders is served"}
@@ -475,9 +453,9 @@ class ServedModelText(unittest.TestCase):
             if not name:
                 return [{"path": p} for p in shown]
             return {"sourceText": shown[urllib.parse.unquote(name)]}
-        with mock.patch("publisher_rest.served_package_dir", return_value=folder), \
-             mock.patch("publisher_rest.package_version", return_value={"id": None}), \
-             mock.patch("publisher_rest.get_json", side_effect=fake):
+        with mock.patch("served_model.served_package_dir", return_value=folder), \
+             mock.patch("served_model.package_version", return_value={"id": None}), \
+             mock.patch("served_model.get_json", side_effect=fake):
             return cc.served_model_text("http://p", "e", "p")
 
     def test_over_rest_the_hidden_files_are_asked_for(self):
@@ -549,22 +527,6 @@ class ConventionsInThePrompt(unittest.TestCase):
         for retired in ("`ok`", "COVERAGE", "NO-DISAMBIG", "CONVENTION"):
             self.assertNotIn(retired, cc.PROMPT, f"{retired} is retired")
 
-    def test_no_skill_teaches_a_retired_code(self):
-        """The same, for every SKILL.md served to an agent.
-
-        The rename once stopped at the prompt, and four skill files went on
-        defining `COVERAGE`, `NO-DISAMBIG` and `CONVENTION` as the codes to
-        use. The mapping from old to new lives in eval-answer's
-        reference/ledger-schema.md, which is not a SKILL.md.
-        """
-        found = []
-        for f in sorted(cc.SKILLS_ROOT.glob("*/SKILL.md")):
-            for n, line in enumerate(f.read_text().splitlines(), 1):
-                for retired in ("`COVERAGE`", "`NO-DISAMBIG`", "`CONVENTION`"):
-                    if retired in line:
-                        found.append(f"{f.parent.name}/SKILL.md:{n} {retired}")
-        self.assertEqual(found, [])
-
     def test_the_prompt_says_undocumented_is_not_absent(self):
         self.assertIn("undocumented, not absent", cc.PROMPT)
 
@@ -598,25 +560,25 @@ class MainWiring(unittest.TestCase):
         prompts = {}
 
         def fake_cli(cmd, **kw):
-            prompt = cmd[2]
+            prompt = kw["input"]
             qid = next(q for q in replies if f"question {q}?" in prompt)
             prompts[qid] = prompt
             if isinstance(replies[qid], str):       # the CLI's own report of a failed call
-                return [{"type": "result", "is_error": True, "result": replies[qid]}], replies[qid], "", 1, 0.1
-            return [{"type": "assistant"}], json.dumps(replies[qid]), "", 1, 0.1
+                return mock.Mock(stdout=json.dumps({"type": "result", "is_error": True, "result": replies[qid]}), stderr="")
+            return mock.Mock(stdout=json.dumps({"type": "result", "result": json.dumps(replies[qid])}), stderr="")
 
         entities = mock.Mock(side_effect=surface_raises, return_value=(surface, None))
         err = []
         with mock.patch.object(cc, "served_model_text",
                                return_value=("source: products is t", partial)), \
              mock.patch.object(cc, "current_entities", entities), \
-             mock.patch.object(cc, "run_cli", side_effect=fake_cli), \
+             mock.patch.object(cc.subprocess, "run", side_effect=fake_cli), \
              mock.patch("builtins.print",
                         lambda *a, **k: err.append(" ".join(map(str, a)))
                         if k.get("file") is sys.stderr else None):
             cc.main(["--set", str(d), "--publisher", "http://p",
                      "--environment", "env", "--package", "pkg",
-                     "--parallel", "1",
+                     "--parallel", "1", "--retries", "0",
                      "--out", str(d / "out.json"), *extra])
         return prompts, json.loads((d / "out.json").read_text()), "\n".join(err)
 
@@ -705,15 +667,15 @@ class AModelTooLongForOnePrompt(unittest.TestCase):
         prompts = []
 
         def fake(cmd, **kw):
-            prompts.append(cmd[2])
-            got = reply(cmd[2])
-            return [{"type": "assistant"}], got if isinstance(got, str) else json.dumps(got), "", 1, 0.1
+            prompts.append(kw["input"])
+            got = reply(kw["input"])
+            return mock.Mock(stdout=json.dumps({"type": "result", "result": got if isinstance(got, str) else json.dumps(got)}), stderr="")
         a = argparse.Namespace(agent_model="m", set_dir=".", timeout=1, retries=0, partial=partial, mcp_url="http://m",
                                environment="e", package="p", surface="", pieces=cc.model_parts.pieces(self.FILES))
         self.search = mock.Mock(return_value={})
         with mock.patch.object(cc, "MAX_PROMPT", len(cc.PROMPT) + 900), mock.patch.object(cc, "PART_CHARS", 700), \
-             mock.patch.object(cc, "run_cli", side_effect=fake), \
-             mock.patch.object(cc.check_findable, "get_context", self.search), \
+             mock.patch.object(cc.subprocess, "run", side_effect=fake), \
+             mock.patch.object(cc.served_model, "get_context", self.search), \
              mock.patch.object(cc, "entity_hits", return_value=[{"source": s} for s in sources]):
             row = cc.judge_case(self.CASE, "x" * (len(cc.PROMPT) + 901), a, cc.verdicts())
         return row, prompts

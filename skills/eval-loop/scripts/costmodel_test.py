@@ -34,13 +34,6 @@ class Warehouses(unittest.TestCase):
             cm.per_byte({"usd_per_tib_scanned": 6.25, "usd_per_tb_scanned": 6.25})
         self.assertIn("expected one", str(e.exception))
 
-    def test_one_query_costs_where_it_ran(self):
-        obj = {"usd_per_tib_scanned": 6.25, "lake_usd_per_compute_hour": 3.6}
-        self.assertAlmostEqual(cm.query_usd("warehouse", 900, 2 ** 40, obj), 6.25)
-        self.assertAlmostEqual(cm.query_usd("lake", 1000, None, obj), 0.001)
-        self.assertEqual(cm.query_usd("warehouse", 5, 1, {"warehouse_billing": "fixed"}), 0.0)
-        self.assertIsNone(cm.query_usd("warehouse", 5, 1, {"warehouse_billing": "uptime",
-                                                           "usd_per_compute_hour": 2.0}))
 
     def test_uptime_bills_the_hours_the_warehouse_runs_not_the_queries(self):
         obj = {"warehouse_billing": "uptime", "usd_per_compute_hour": 6.0,
@@ -90,8 +83,6 @@ class Lake(unittest.TestCase):
         self.assertEqual(compute, 0.0)
         # No lake work costs nothing whatever the rate.
         self.assertEqual(cm.lake_usd({}, read_ms=0, write_ms=0, stored_bytes=0)[0], 0.0)
-        self.assertIsNone(cm.query_usd("lake", 1000, None, {}))
-        self.assertEqual(cm.query_usd("lake", 1000, None, {"lake_usd_per_compute_hour": 0}), 0.0)
 
 
 class CostOrder(unittest.TestCase):
@@ -130,14 +121,6 @@ class CostOrder(unittest.TestCase):
             at = cm.cost_order([a, b, x])
             self.assertLess(at[1], at[0], ms)
 
-    def test_none_goes_before_one_that_costs_no_more_than_its_known_part(self):
-        for os_, _ in self.sets():
-            at = cm.cost_order(os_)
-            for i, x in enumerate(os_):
-                for j, p in enumerate(os_):
-                    if x["usd_per_day"] is None and p["usd_per_day"] is not None and p["usd_per_day"] <= x["usd_known_per_day"]:
-                        self.assertGreater(at[i], at[j], (x, p))
-                        self.assertEqual(cm.compared_in(x, p), "usd")
 
     def test_it_is_the_rule_as_written(self):
         """Against the rule done the slow way, one option at a time."""
@@ -208,7 +191,6 @@ class CostOrder(unittest.TestCase):
         blank = {"usd_per_day": None, "cost_unit": "bytes", "warehouse_bytes_per_day": None, "warehouse_ms_per_day": None}
         known = {**blank, "warehouse_ms_per_day": 9.0}
         self.assertEqual(cm.cost_order([blank, known, blank]), [1, 0, 1])
-        self.assertIsNone(cm.compared_in(blank, known))
 
 
 class Ranges(unittest.TestCase):
@@ -274,12 +256,6 @@ class NullIsUnknown(unittest.TestCase):
     """A time, a size or a price nobody gave is unknown, never 0
     (reference/latency-data.md)."""
 
-    def test_an_unknown_time_or_an_unset_rate_prices_a_query_unknown(self):
-        self.assertIsNone(cm.query_usd("lake", None, None, {"lake_usd_per_compute_hour": 2.0}))
-        timed = {"warehouse_billing": "time", "usd_per_compute_hour": 3.6}
-        self.assertIsNone(cm.query_usd("warehouse", None, None, timed))
-        # Slots or compute units do not follow from seconds, so a rate does not price a query.
-        self.assertIsNone(cm.query_usd("warehouse", 1000, None, timed))
 
     def test_bytes_with_no_per_byte_price_are_unknown_and_a_cache_hit_is_free(self):
         self.assertIsNone(cm.scan_usd(1e9, {}))
@@ -303,10 +279,6 @@ class NullIsUnknown(unittest.TestCase):
         self.assertEqual(cm.storage_usd({}, 0, "usd_per_gb_month"), 0.0)
         self.assertAlmostEqual(cm.storage_usd({"usd_per_gb_month": 0.03}, 3e9, "usd_per_gb_month"), 0.003)
         self.assertIsNone(cm.lake_usd({}, 0, 0, 3e9)[1])
-
-    def test_the_history_models_rule_keeps_an_unknown_time_unknown(self):
-        sql = cm.query_usd_sql("ran_on", "ms", "b")
-        self.assertNotIn("coalesce(ms", sql)
 
 
 class Forecast(unittest.TestCase):
@@ -511,8 +483,6 @@ class Measurements(unittest.TestCase):
         got = cm.read_forecast({"kind": "materialized", "source": "obs"},
                                {"qid": "q", "median_ms": 900, "query": "run: obs -> b"}, obj)
         self.assertTrue(got["method"].startswith("unmeasured"), got["method"])
-
-
 
 
 class ListPriceDialects(unittest.TestCase):

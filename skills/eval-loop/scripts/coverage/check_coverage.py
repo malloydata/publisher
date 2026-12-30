@@ -8,8 +8,8 @@ warehouse. That is what makes it cheap enough to run across every published
 version and read as a trend, which is the point of it.
 
   python check_coverage.py --set <set-dir> --model <package-dir-or-file>
-  python check_coverage.py --set <set-dir> --publisher http://localhost:4811 \
-      --version 0.0.58   # environment and package from the set's eval.toml
+  python check_coverage.py --set <set-dir> --publisher http://localhost:4000 --environment <env> \
+      --version 0.0.58
 
 It answers a different question from retrieval recall, and the difference is the
 reason it exists. Recall asks whether `get_context` surfaced the entities a case
@@ -24,9 +24,7 @@ against ONE version of ONE model, and the two disagree exactly where a version
 regressed. Nothing here writes that field, or a golden, or a rubric, or a
 verdict, or any run directory: this reads a set.
 
-The verdicts are `eval-diagnose`'s cause codes, verbatim and validated against
-its own table at startup, so a renamed code fails loudly here instead of
-quietly meaning nothing:
+The verdicts:
 
   MODELLED        one entity expresses the concept, unambiguously
   MISSING         no query over this model could produce it
@@ -48,75 +46,29 @@ import hashlib
 import json
 import pathlib
 import re
+import subprocess
 import sys
+import time
 import urllib.error
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
-SKILLS_ROOT = HERE.parent.parent
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parent)]
 
-import check_findable  # noqa: E402
 import config  # noqa: E402
 import model_parts  # noqa: E402
-from json_scan import json_objects  # noqa: E402
-from verify_goldens import model_text as local_model_text  # noqa: E402
-from check_findable import current_entities  # noqa: E402
-from mcp_payload import entity_hits  # noqa: E402
-from publisher_rest import auth_headers, package_models, served_model_files  # noqa: E402
+import served_model  # noqa: E402
+from served_model import (current_entities, entity_hits, json_objects, model_text as local_model_text,  # noqa: E402
+                          package_models, served_model_files)
 
-# The `claude -p` invocation lives once, in the harness, rather than being
-# rewritten here. It costs this script a reach into a sibling skill, which the
-# other direction of the dependency does not have; the five eval skills ship as
-# one group, so the file is always there, and a second copy of the retry and
-# stream-json parsing would drift from the one the runs use.
-sys.path.insert(0, str(SKILLS_ROOT / "eval-loop" / "scripts"))
-try:
-    from agent_harness import no_text, run_cli  # noqa: E402
-    from agent_harness import BLOCKED_TOOLS       # noqa: E402
-except ImportError as exc:                        # pragma: no cover
-    raise SystemExit(
-        f"cannot import the agent harness ({exc}). It lives in "
-        f"skills/eval-loop/scripts/agent_harness.py and the eval skills run in "
-        f"place from a checkout holding all of them.")
-
-# This judge reads the model text it was handed and nothing else, so it holds no
-# tools at all: not the file tools, not Skill, not Task. `--restricted` does not
-# do this on its own. It was found the hard way -- the agent reached for
-# `ReportFindings` to deliver its verdict, spent its only turn on the call, and
-# came back as `error_max_turns` with no text, which read as "no reply from the
-# model" and was indistinguishable from a rate limit.
-JUDGE_BLOCKED = BLOCKED_TOOLS + ("Read", "Glob", "Grep", "Skill")
-
-# Parsed from the table rather than typed here, the same way diagnose.py does
-# it, so this cannot drift from the vocabulary it claims to reuse.
-CODE_IN_TABLE = re.compile(r"^\|\s*`([A-Z][A-Z_-]+)`\s*\|", re.M)
 FAIL_VERDICTS = ("MISSING", "AMBIGUOUS", "RULE_UNWRITTEN", "UNDERSPECIFIED")
 OK = "MODELLED"
 
-# A prompt cap, not a limit anyone should hit. The model text goes in argv, and
-# an over-long argv fails as an opaque OSError from the exec rather than as
-# anything a reader can act on.
+# A prompt cap, not a limit anyone should hit.
 MAX_PROMPT = 400_000
-# A model over that is read in parts of this many characters: under Linux's cap on one argument, and under
+# A model over that is read in parts of this many characters: under
 # the size from which a verdict stops depending on the text (reference/coverage-limits.md).
 PART_CHARS = 100_000
-
-
-def diagnose_codes(skills_root: pathlib.Path | None = None) -> set[str]:
-    """The cause codes `eval-diagnose` defines."""
-    f = (skills_root or SKILLS_ROOT) / "eval-diagnose" / "SKILL.md"
-    codes = set(CODE_IN_TABLE.findall(f.read_text())) if f.exists() else set()
-    if not codes:
-        raise SystemExit(f"parsed zero cause codes from {f}; the table format "
-                         f"changed and this checker would accept anything")
-    missing = [c for c in FAIL_VERDICTS if c not in codes]
-    if missing:
-        raise SystemExit(
-            f"eval-diagnose no longer defines {', '.join(missing)}. This "
-            f"checker reuses that vocabulary verbatim rather than inventing "
-            f"one, so a rename has to be made here too, not worked around.")
-    return codes
 
 
 def verdicts() -> tuple[str, ...]:
@@ -127,7 +79,7 @@ def verdicts() -> tuple[str, ...]:
 
 def served_model_text(base: str, environment: str, package: str,
                       model_path: str | None = None) -> tuple[str, str | None]:
-    """The served package's model text, and what of it is missing or None (publisher_rest.served_model_files)."""
+    """The served package's model text, and what of it is missing or None (served_model.served_model_files)."""
     if model_path:
         text = package_models(base, environment, package, [model_path])[model_path]
         # One file on request: a gap found in it is a gap in that file only.
@@ -167,8 +119,7 @@ def compiled_surface(base: str, environment: str, package: str) -> str:
 def set_conventions(set_dir: pathlib.Path) -> list[dict[str, Any]]:
     """`set.json`'s `conventions`: what the questions' words mean to the
     business, each an object with its `means`, who attested it (`source`) and
-    the questions whose goldens rest on it (`questions`, which
-    import_cases.py --stamp writes). A convention that is not an
+    the questions whose goldens rest on it (`questions`). A convention that is not an
     object is left out, as is an unreadable file."""
     f = set_dir / "set.json"
     try:
@@ -461,7 +412,7 @@ def searched_sources(case: dict[str, Any], a: argparse.Namespace) -> list[str]:
         {"target_type": kind, "search_text": text}
         for text in (case.get("requiresConcepts") or said) for kind in ("measure", "dimension")]
     try:
-        payload = check_findable.get_context(a.mcp_url, targets, a.environment, a.package, givens=case.get("givens"))
+        payload = served_model.get_context(a.mcp_url, targets, a.environment, a.package, givens=case.get("givens"))
         return list(dict.fromkeys(h["source"] for h in entity_hits(payload) if h.get("source")))
     except Exception as exc:            # noqa: BLE001 -- the search only orders the reading
         print(f"! {case.get('qid')}: get_context could not be asked ({exc}); its sources are chosen by the words "
@@ -572,36 +523,29 @@ def ask_verdict(case: dict[str, Any], model: str, surface: str, a: argparse.Name
 
 
 def ask(prompt: str, a: argparse.Namespace) -> tuple[str, str | None]:
-    """The reply to one prompt, and what went wrong with the call or None."""
-    cmd = ["claude", "-p", prompt, "--model", a.agent_model,
-           "--output-format", "stream-json", "--verbose",
-           # Two turns, not one: with no tools granted a single turn is enough,
-           # and the second exists so that one stray tool attempt costs a turn
-           # rather than the whole verdict.
-           "--max-turns", "2", "--restricted",
-           # This judge names no MCP server, and without the flag that is read
-           # as "do not restrict MCP" rather than "grant none": measured
-           # 2026-09-08, it was handed 72 of the operator's account connectors,
-           # among them a live `execute_query`. The prompt above promises the
-           # agent has no data access, so the flag is what makes that true.
-           "--strict-mcp-config",
-           "--disallowedTools", *JUDGE_BLOCKED]
-    # `no_text`, not `no_events`: this judge is instrumentation, not the subject
-    # of the measurement, so a call that emitted events but no usable text has
-    # nothing to salvage and is worth re-running. `no_events` is the answerer's
-    # predicate -- see the docstrings in agent_harness.py -- and it would leave
-    # the `error_max_turns`-with-no-text case above unretried.
-    events, text, stderr, _, _ = run_cli(cmd, cwd=str(a.set_dir), timeout=a.timeout,
-                                    retry_when=no_text, retries=a.retries)
-    # The CLI's own report that the call failed. Its text (an API error) is
-    # not a reply, so nothing in it is read as a verdict.
-    broke = next((e for e in events if e.get("type") == "result" and e.get("is_error")), None)
-    if not (broke or not text.strip()):
-        return text, None
-    said = next((str(x).strip() for x in ((stderr or ""), text, (broke or {}).get("result"),
-                                          (broke or {}).get("subtype")) if x and str(x).strip()),
-                "it returned nothing")
-    return text, said[:200]
+    """The reply to one prompt, and what went wrong with the call or None. The judge reads the text it is given and
+    nothing else, so it holds no tool and no MCP server."""
+    cmd = ["claude", "-p", "--model", a.agent_model, "--output-format", "json", "--max-turns", "2", "--restricted",
+           "--strict-mcp-config", "--tools", ""]
+    text, failed = "", None
+    for attempt in range(a.retries + 1):
+        try:
+            p = subprocess.run(cmd, input=prompt, cwd=str(a.set_dir), timeout=a.timeout, capture_output=True, text=True)
+        except subprocess.TimeoutExpired:
+            failed = f"timeout after {a.timeout}s"
+        except OSError as exc:                      # claude not on PATH
+            failed = str(exc)
+        else:
+            said = next((v for v in reversed(json_objects(p.stdout)) if v.get("type") == "result"), {})
+            text = str(said.get("result") or "")
+            if text.strip() and not said.get("is_error"):
+                return text, None
+            # An API error's text is not a reply, so nothing in it is read as a verdict.
+            failed = next((str(x).strip()[:200] for x in (p.stderr, text, said.get("subtype")) if x and str(x).strip()),
+                          "it returned nothing")
+        if attempt < a.retries:
+            time.sleep(20 * (attempt + 1))
+    return text, failed
 
 
 def judge_case_repeated(case: dict[str, Any], model: str,
@@ -856,18 +800,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="read the model over REST instead, from a running "
                          "Publisher serving the version to measure")
     ap.add_argument("--environment", default=None,
-                    help="with --publisher: the environment serving --package. "
-                         "Default: [model] environment in the set's eval.toml")
+                    help="with --publisher: the environment serving --package")
     ap.add_argument("--package", default=None,
                     help="with --publisher: the package to measure. Default: "
-                         "[model] package in the set's eval.toml, then "
                          "set.json's targetPackage")
     ap.add_argument("--model-path", dest="one_model", default=None,
                     help="with --publisher: measure one model file rather than "
                          "every model in the package")
     ap.add_argument("--mcp-url", default=None,
                     help="with --publisher: where get_context answers, asked which sources a question could use "
-                         "when the model is too long for one prompt. Default: [model] in the set's eval.toml")
+                         "when the model is too long for one prompt. Without it, the words of the question choose")
     ap.add_argument("--version", default=None,
                     help="the version label to stamp the report with, for a "
                          "trend across published versions")
@@ -902,15 +844,12 @@ def main(argv: list[str] | None = None) -> int:
                          "--repeat defaults to 3 here")
     a = ap.parse_args(argv)
     # Refused at the CLI, not just clamped downstream by `max(1, repeat)`. Zero
-    # samples is not a cheaper measurement, it is no measurement, and the same
-    # flag on check_judge.py used to report every fixture green without calling
-    # the judge once.
+    # samples is not a cheaper measurement, it is no measurement.
     if a.repeat is not None and a.repeat < 1:
         ap.error(f"--repeat must be at least 1, got {a.repeat}. It is how many "
                  f"times each case is sampled; 0 would measure nothing. "
                  f"Fix: --repeat 3")
 
-    diagnose_codes()
     allowed = verdicts()
 
     if a.self_check:
@@ -928,10 +867,9 @@ def main(argv: list[str] | None = None) -> int:
         if not model:
             raise SystemExit(f"no .malloy text under {a.model_path}")
     elif a.publisher:
-        cfg = config.load(a.set_dir)
-        a.environment = cfg.need(a.environment, "model", "environment",
-                                 "--environment")
-        a.package = cfg.need(a.package, "model", "package", "--package")
+        a.package = a.package or json.loads((a.set_dir / "set.json").read_text()).get("targetPackage")
+        if not (a.environment and a.package):
+            raise SystemExit("--publisher needs --environment, and --package when set.json names no targetPackage")
         try:
             model, a.partial = served_model_text(a.publisher, a.environment,
                                                  a.package, a.one_model)
@@ -941,8 +879,6 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"{a.publisher} served no model text for "
                              f"{a.environment}/{a.package}")
         files = files_in(model)
-        a.mcp_url = a.mcp_url or cfg.model_mcp_url()
-        check_findable.TRANSPORT.headers = auth_headers(a.mcp_url)
     else:
         raise SystemExit("pass --model <path>, or --publisher <url>")
 
@@ -980,8 +916,7 @@ def main(argv: list[str] | None = None) -> int:
     a.conventions = conventions
     if conventions and not any(c.get("questions") for c in conventions):
         print("! no convention in set.json lists the questions it governs, so the judge is shown every "
-              "one for every question. Fix: name each golden's definitions, then import_cases.py --stamp "
-              "writes the lists", file=sys.stderr)
+              "one for every question. Fix: give each its `questions`", file=sys.stderr)
 
     # What was measured, pinned by content. Coverage is sold as a per-version
     # trend, and a trend needs each point tied to the bytes behind it: a

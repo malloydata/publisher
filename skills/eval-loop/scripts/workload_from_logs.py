@@ -96,6 +96,9 @@ import urllib.parse
 import statistics
 from typing import Any, Iterable
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import publisher_client  # noqa: E402
+
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 QUERY_LINE = re.compile(
     r"POST /api/v0/environments/(?P<env>[^/\s]+)/packages/(?P<pkg>[^/\s]+)"
@@ -237,27 +240,92 @@ def from_publisher_log(lines: Iterable[str], package: str,
                "version": payload.get("versionId") or (rec.get("query") or {}).get("versionId")}
 
 
-def logs_client():
-    """publisher_rest, which reads the logs store. Imported only for
-    --publisher, so the other two inputs need nothing beside this file."""
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
-                           / "eval-answer" / "scripts"))
-    import publisher_rest
-    return publisher_rest
+# A Publisher with the logs store writes each query, tool call and table
+# build it handles to publisher_data/logs/logs.duckdb and serves them as the
+# `logs` package in the `logs` environment. These read it through the
+# ordinary query route. Every row carries the store's own `event_id` and
+# `recorded_at`, so a reader keys its rows on `event_id`, and pulling the
+# same window twice adds nothing twice.
+LOGS_ENVIRONMENT = "logs"
+LOGS_PACKAGE = "logs"
+LOGS_MODEL = "logs.malloy"
+LOGS_PAGE = 1000
+
+
+class LogsStoreMissing(RuntimeError):
+    """The server answered 404 for the logs environment or package."""
+
+
+def logs_missing_said(base: str, fallback: str) -> str:
+    """The one-line fix for a server with no logs package to read."""
+    return (f"{base} has no logs package to read (404 for environment `{LOGS_ENVIRONMENT}`, "
+            f"package `{LOGS_PACKAGE}`): the logs store is off there (PUBLISHER_LOGS_ENABLED or "
+            f"PUBLISHER_LOGS_PACKAGE_ENABLED is false), or the release is older than the store. Fix: read its log "
+            f"instead, with {fallback}")
+
+
+def malloy_literal(text: str) -> str:
+    """A Malloy string literal, quotes included.
+
+    Single quotes and backslashes are escaped rather than stripped: an id is an
+    opaque token from a host, and silently rewriting one produces a query for a
+    DIFFERENT row that returns data and looks like a success.
+    """
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def logs_page_query(source: str, fields: list[str], where: str | None,
+                    after: str | None, page: int) -> str:
+    """One page of a logs `source`: rows after `after` in `event_id` order."""
+    conds = ([f"({where})"] if where else []) + (
+        [f"event_id > {malloy_literal(after)}"] if after is not None else [])
+    return ("run: " + source + " -> {\n"
+            + (f"  where: {' and '.join(conds)}\n" if conds else "")
+            + f"  select: {', '.join(fields)}\n"
+            + "  order_by: event_id\n"
+            + f"  limit: {page}\n}}")
+
+
+def logs_rows(base: str, source: str, fields: list[str], where: str | None = None,
+              fallback: str = "--log", page: int | None = None) -> list[dict[str, Any]]:
+    """Every row of `source` in the server's logs package, in `event_id` order.
+
+    Pages on `event_id` with an explicit `limit:` a page, so a long history is
+    never cut at the server's default row limit. `fields` must include
+    `event_id`. Raises LogsStoreMissing, whose message is the fix and names
+    `fallback`, when the server answers 404."""
+    if "event_id" not in fields:
+        raise ValueError("fields must include event_id: the pages are keyed on it")
+    page = page or LOGS_PAGE
+    url = f"{base.rstrip('/')}/api/v0/environments/{LOGS_ENVIRONMENT}/packages/{LOGS_PACKAGE}/models/{LOGS_MODEL}/query"
+    out: list[dict[str, Any]] = []
+    after = None
+    while True:
+        try:
+            got = json.loads(publisher_client.send(url, {"query": logs_page_query(source, fields, where, after, page), "compactJson": True},
+                                                   180, publisher_client.token_headers(url)))
+        except publisher_client.CannotAsk as exc:
+            if exc.status == 404:
+                raise LogsStoreMissing(logs_missing_said(base, fallback)) from None
+            raise
+        batch = json.loads(got["result"])
+        out.extend(batch)
+        if len(batch) < page:
+            return out
+        after = batch[-1]["event_id"]
 
 
 def from_store(base: str, package: str,
                environment: str | None = None) -> Iterable[dict[str, Any]]:
     """The package's queries from the server's logs store, as
     `from_publisher_log` reads the same requests."""
-    publisher_rest = logs_client()
-    where = f"`package` = {publisher_rest.malloy_literal(package)}"
+    where = f"`package` = {malloy_literal(package)}"
     if environment is not None:
-        where += f" and environment = {publisher_rest.malloy_literal(environment)}"
+        where += f" and environment = {malloy_literal(environment)}"
     fields = ["event_id", "recorded_at", "environment", "model_path", "query_name",
               "requested_source", "ad_hoc", "outcome", "status", "given_names", "version", "duration_ms", "decision",
               "scanned_bytes"]
-    for r in publisher_rest.logs_rows(base, "queries", fields, where=where,
+    for r in logs_rows(base, "queries", fields, where=where,
                                       fallback="--publisher-log <its log at debug level>"):
         at = stamp(r.get("recorded_at"))
         # A left-out row keeps its environment: two environments are two
@@ -763,7 +831,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.publisher:
         try:
             items = list(from_store(a.publisher, a.package, a.environment))
-        except logs_client().LogsStoreMissing as exc:
+        except LogsStoreMissing as exc:
             print(exc, file=sys.stderr)
             return 2
     else:

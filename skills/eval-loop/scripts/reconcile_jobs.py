@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""Compare the bytes a replay's queries reported with what BigQuery's own
-job log says they scanned and billed. Read-only and optional: used by
-`simulate --check ... --reconcile-jobs`. Stdlib only.
+"""Compare the bytes a run's timed queries reported with what BigQuery's own
+job log says they scanned and billed. Read-only and optional. Stdlib only.
+
+  python3 reconcile_jobs.py --loop DIR --run ID [--region us] [--project P]
+
+DIR is the folder that holds loop.toml. The loop keeps each timed call of a
+run about speed there, in `calls-<run>.jsonl`; "replay" below means those calls.
+`--project` names the project to read the log from. It is needed when the
+package reaches BigQuery through a proxy: `bq` then asks that project directly.
 
 It reads `region-<region>.INFORMATION_SCHEMA.JOBS` and ties each job to the
 replayed call that ran it, in one of two ways. Each match says which
@@ -25,20 +31,25 @@ Each query's matched jobs are added up and set beside the bytes the calls
 reported (`cost_bytes_calls`). A call no job matched is counted, never read
 as 0 bytes.
 
-It needs direct BigQuery access, as a dry run does
-(dry_run_bytes.bigquery_access). Without it, it skips and says why.
+It needs direct BigQuery access (bigquery_access). Without it, it skips and
+says why.
 Reading the job log is a real query: BigQuery bills it at its minimum.
 """
 from __future__ import annotations
 
+import argparse
 import datetime
 import fnmatch
 import json
+import pathlib
 import re
+import shutil
 import subprocess
+import sys
+import urllib.parse
 from typing import Any, Callable
 
-import dry_run_bytes
+import publisher_client
 
 # An id is written into the SQL as a string, so only these characters pass.
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
@@ -54,6 +65,65 @@ TABLES_AND_TIME = "tables_and_time"
 SLACK_S = 1.0
 # The read of the job log reaches this far either side of the replay.
 FETCH_MARGIN = datetime.timedelta(minutes=10)
+
+
+def bigquery_access(base: str, environment: str, package: str,
+                    project: str | None = None) -> tuple[str | None, str | None]:
+    """(the project whose job log to read, None) when this machine can reach
+    the package's BigQuery, else (None, why not). Read from the
+    connections the server lists for the environment, then the package.
+    Through a proxy, `project` (--project) says this machine can reach
+    BigQuery itself, so the log is asked for directly with `bq`."""
+    if not shutil.which("bq"):
+        return None, "the bq command is not installed, so BigQuery cannot be asked"
+    conns: list[dict[str, Any]] = []
+    env = f"api/v0/environments/{urllib.parse.quote(environment)}"
+    for path in (f"{env}/connections", f"{env}/packages/{urllib.parse.quote(package)}/connections"):
+        try:
+            url = f"{base.rstrip('/')}/{path}"
+            got = json.loads(publisher_client.send(url, timeout=30, headers=publisher_client.token_headers(url)))
+        except Exception:                                   # noqa: BLE001 - a route a server lacks
+            continue
+        conns += [c for c in (got if isinstance(got, list) else []) if isinstance(c, dict)]
+    types = sorted({str(c.get("type")) for c in conns})
+    bq = [c for c in conns if c.get("type") == "bigquery"]
+    if not bq:
+        if "publisher" in types:
+            if project:
+                return project, None
+            return None, ("the package reaches its warehouse through a proxy (a publisher connection), "
+                          "so this machine does not know its project. "
+                          "Fix: pass --project <project> to ask BigQuery directly with bq")
+        return None, (f"no BigQuery connection (the server lists {', '.join(types) or 'none'}), "
+                      "so there is no job log")
+    if project:
+        return project, None
+    for c in bq:
+        cfg = c.get("bigqueryConnection") or {}
+        p = cfg.get("billingProjectId") or cfg.get("defaultProjectId")
+        if p:
+            return p, None
+    return None, ("the BigQuery connection names no project. "
+                  "Fix: pass --project <project>")
+
+
+def compile_sql(base: str, environment: str, package: str, model: str, malloy: str,
+                givens: dict[str, Any] | None = None) -> tuple[str | None, str | None]:
+    """(the SQL Publisher would run for `malloy`, None), or (None, why not).
+    Compiles only; nothing runs."""
+    url = (f"{base.rstrip('/')}/api/v0/environments/{urllib.parse.quote(environment)}"
+           f"/packages/{urllib.parse.quote(package)}/models/{urllib.parse.quote(model, safe='')}/compile")
+    body: dict[str, Any] = {"source": malloy, "includeSql": True}
+    if givens:
+        body["givens"] = givens
+    try:
+        d = json.loads(publisher_client.send(url, body, 120, publisher_client.token_headers(url)))
+    except publisher_client.CannotAsk as e:
+        return None, f"compile failed: {str(e)[:300]}"
+    if d.get("sql"):
+        return d["sql"], None
+    probs = "; ".join(p.get("message", "") for p in d.get("problems") or [] if p.get("severity") == "error")
+    return None, f"compile returned no SQL{': ' + probs[:200] if probs else ''}"
 
 
 def correlation_ids(rows: list[dict[str, Any]]) -> dict[str, str]:
@@ -506,7 +576,7 @@ def reconcile(rows: list[dict[str, Any]], jobs: list[dict[str, Any]], tables: di
 
 def resolve_tables(base: str, environment: str, package: str, rows: list[dict[str, Any]],
                    counts: dict[str, Any] | None,
-                   compile_: Callable[..., tuple[str | None, str | None]] = dry_run_bytes.compile_sql,
+                   compile_: Callable[..., tuple[str | None, str | None]] = compile_sql,
                    ) -> dict[str, Any]:
     """Each replayed query's tables, and each source count's, from the SQL
     Publisher compiles for it (nothing runs). A row that already names its
@@ -538,7 +608,7 @@ def run(base: str, environment: str, package: str, rows: list[dict[str, Any]], r
         project: str | None = None, since: str | None = None,
         runner: Callable[..., Any] = subprocess.run, counts: dict[str, Any] | None = None,
         ended: str | None = None,
-        compile_: Callable[..., tuple[str | None, str | None]] = dry_run_bytes.compile_sql) -> dict[str, Any]:
+        compile_: Callable[..., tuple[str | None, str | None]] = compile_sql) -> dict[str, Any]:
     """Reconcile a replay against the job log, or `{"skipped": why}`.
     `counts` is the replay summary's `source_rows_calls`; `since` and
     `ended` are when the replay started and ended, for one that kept no
@@ -548,7 +618,7 @@ def run(base: str, environment: str, package: str, rows: list[dict[str, Any]], r
     if not ids and not lo:
         return {"skipped": "the replay recorded no correlation ids and no times (a replay from before "
                            "either was kept), so no job can be tied to it"}
-    proj, why = dry_run_bytes.bigquery_access(base, environment, package, project)
+    proj, why = bigquery_access(base, environment, package, project)
     if proj is None:
         return {"skipped": why}
     tables = resolve_tables(base, environment, package, rows, counts, compile_)
@@ -600,3 +670,29 @@ def lines(got: dict[str, Any] | None) -> list[str]:
         for j in left[:10]:
             out.append(f"    {j['job_id']} at {j['creation_time']} ({j['processed_bytes']} bytes): {j['reason']}")
     return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--loop", type=pathlib.Path, required=True, help="the folder that holds loop.toml")
+    ap.add_argument("--run", required=True, help="the id of a run about speed")
+    ap.add_argument("--region", default="us", help="the region of the job log (default us)")
+    ap.add_argument("--project", help="the project to read the job log from, when the connection names none")
+    a = ap.parse_args(argv)
+    import loop_core  # noqa: PLC0415
+    import loop_host_local  # noqa: PLC0415
+    import loop_speed  # noqa: PLC0415
+    host = loop_host_local.open_host(a.loop, loop_core.schema())
+    kept = loop_speed.calls_file(host, a.run)
+    if not kept.is_file():
+        print(f"{kept} does not exist. The loop writes it on the computer that timed the run", file=sys.stderr)
+        return 2
+    place = loop_speed.Place(host.settings)
+    got = run(place.publisher, place.environment, place.package,
+              [json.loads(x) for x in kept.read_text().splitlines()], a.region, a.project)
+    print("\n".join(lines(got)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

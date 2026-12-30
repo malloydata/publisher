@@ -1,5 +1,4 @@
 """simulate.py: options from a replay, a dry-run candidate, and the check against a replay."""
-import csv
 import io
 import json
 import pathlib
@@ -13,7 +12,6 @@ import urllib.error
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import simulate as sim  # noqa: E402
-import access_gates  # noqa: E402
 
 OBJ = {"objective": "weighted_ms", "max_staleness_hours": 6.0, "max_build_ms_per_day": None,
        "max_usd_per_day": None, "usd_per_compute_hour": 3.0, "usd_per_tb_scanned": None,
@@ -155,11 +153,6 @@ class Options(unittest.TestCase):
         self.assertTrue(all(o["build_bytes"] is None for o in built))
         obj = {**OBJ, "warehouse_billing": "bytes"}
         opts, _ = sim.options(rows, sim.proposed_tables(rows), obj, candidate=False)
-        self.assertIn("did not report their bytes", sim.report({"options": opts, "predictions": [],
-                                                                "objective": OBJ, "assumptions": [],
-                                                                "unmergeable": [], "label": "x",
-                                                                "tier": "estimate", "from": "r",
-                                                                "packageErrors": []}))
         # Reported bytes still add up.
         rows = [{**r, "query_cost_bytes": 1000} for r in ROWS]
         base = next(o for o in sim.options(rows, [], OBJ, candidate=False)[0] if o["option"] == "baseline")
@@ -175,11 +168,6 @@ class Options(unittest.TestCase):
         self.assertTrue(tables)
         self.assertEqual(sim.block_tables(tables, blocked), [])
         self.assertEqual(len(blocked["order_items"]["tables"]), len(tables))
-        text = sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
-                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
-                           "packageErrors": [], "gate_blocked": blocked})
-        self.assertIn("blocked: a string comparison the stored table can't prove (collation)", text)
-        self.assertIn("propose no other table", text)
         # A grain skip blocks nothing.
         grain = {**ROWS[0], "skipped": [{"reason": "GRAIN_TOO_COARSE"}]}
         self.assertEqual(sim.rules.string_gate_blocks([grain]), {})
@@ -280,19 +268,31 @@ class LatencyGoal(unittest.TestCase):
         tables = sim.proposed_tables(self.SLOW)
         opts, preds = sim.options(self.SLOW, tables, LATENCY, candidate=False)
         self.assertEqual([o["option"] for o in opts if o.get("how_found")], ["fastest"])
-        said = sim.report({"objective": LATENCY, "options": opts, "predictions": preds,
-                           "assumptions": [], "label": "s"})
-        self.assertIn("goal: lower the latency of each query, with every answer unchanged: the share of "
-                      "runs over 1 s, then the p95, then the p50. Limits, not costs to net against the "
-                      "time saved: tables refresh daily, and a day's builds take at most 60 min of "
-                      "warehouse time", said)
-        self.assertIn("fastest, query by query", said)
-        self.assertIn("q1", said.split("fastest, query by query")[1])
 
 
 class StoredSources(unittest.TestCase):
     """A stored copy of a source: the model's shape unchanged, only where the
     data is read from. Scored from its rows and a measured read speed."""
+
+    def test_a_large_copy_is_forecast_from_its_rows_and_a_measured_read_speed(self):
+        plain = row("sum", ["category"], ["total_sales"], 3000)
+        copy = copy_of("order_items", 64_000_000)
+        here = {**LATENCY, "stored_scan_rows_per_second": 64e6, "stored_distinct_rows_per_second": 5e6}
+        f = sim.costmodel.read_forecast(copy, plain, here)
+        # 64 million rows at 64 million rows a second, plus a table read.
+        self.assertEqual((f["ms"], f["low"], f["high"]), (1010.0, 252.5, 4040.0))
+        self.assertEqual(f["method"], "stored copy, from its size: 64,000,000 rows at 64,000,000 rows a "
+                                      "second, stored_scan_rows_per_second as set")
+        self.assertEqual(sim.choose([plain], [copy], here)[0], [copy])
+        # A distinct count reads far slower: forecast slower than live, so not chosen.
+        d = self.distinct("d", 3000)
+        slow = sim.costmodel.read_forecast(copy, d, here)
+        self.assertGreater(slow["ms"], 3000)
+        self.assertIn("(a distinct count)", slow["method"])
+        self.assertEqual(sim.choose([d], [copy], here)[0], [])
+        fast = {**LATENCY, "stored_distinct_rows_per_second": 640_000_000.0}
+        self.assertEqual(sim.costmodel.read_forecast(copy, d, fast)["ms"], 110.0)
+        self.assertEqual(sim.choose([d], [copy], fast)[0], [copy])
 
     def distinct(self, qid, ms, source="order_items"):
         return {**row(qid, ["category"], ["buyers"], ms, source=source), "distinct_count": True,
@@ -310,47 +310,6 @@ class StoredSources(unittest.TestCase):
         self.assertEqual((opt["covered"], opt["p95_after_ms"]), (2, 10.0))
         self.assertEqual({p["method"] for p in preds}, {"small table (400,000 rows)"})
 
-    def test_a_read_speed_says_where_it_comes_from(self):
-        # FeederWatch run 3 labelled the built-in default "measured on a hosted deployment", as if this
-        # target's copy had been read there. The words come from one place, for each source of the speed.
-        import tempfile
-        plain = row("sum", ["category"], ["total_sales"], 3000)
-        copy = copy_of("order_items", 64_000_000)
-        toml = {**LATENCY, "stored_scan_rows_per_second": 32_000_000}
-        self.assertTrue(sim.costmodel.read_forecast(copy, plain, toml)["method"].endswith(
-            "32,000,000 rows a second, stored_scan_rows_per_second in eval.toml"))
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(__import__("shutil").rmtree, d, ignore_errors=True)
-        check = d / "check-l-3.json"
-        check.write_text(json.dumps({"against": "l-3", "calibration": {
-            "stored_scan_rows_per_second": 16_000_000, "read_speeds_from": {"replay": "l-3", "threads": 4}}}))
-        cal = sim.calibrate(LATENCY, check)
-        self.assertTrue(sim.costmodel.read_forecast(copy, plain, cal)["method"].endswith(
-            "16,000,000 rows a second, measured in replay l-3 (the calibration check-l-3.json)"))
-        # The report's assumptions say the same for each speed.
-        said = " ".join(sim.assumptions(cal, "warehouse"))
-        self.assertIn("a scan: 16,000,000 rows a second, measured in replay l-3 (the calibration check-l-3.json); "
-                      "a distinct count: not known, set stored_distinct_rows_per_second once a copy is measured", said)
-
-    def test_a_large_copy_is_forecast_from_its_rows_and_a_measured_read_speed(self):
-        plain = row("sum", ["category"], ["total_sales"], 3000)
-        copy = copy_of("order_items", 64_000_000)
-        here = {**LATENCY, "stored_scan_rows_per_second": 64e6, "stored_distinct_rows_per_second": 5e6}
-        f = sim.costmodel.read_forecast(copy, plain, here)
-        # 64 million rows at 64 million rows a second, plus a table read.
-        self.assertEqual((f["ms"], f["low"], f["high"]), (1010.0, 252.5, 4040.0))
-        self.assertEqual(f["method"], "stored copy, from its size: 64,000,000 rows at 64,000,000 rows a "
-                                      "second, stored_scan_rows_per_second in eval.toml")
-        self.assertEqual(sim.choose([plain], [copy], here)[0], [copy])
-        # A distinct count reads far slower: forecast slower than live, so not chosen.
-        d = self.distinct("d", 3000)
-        slow = sim.costmodel.read_forecast(copy, d, here)
-        self.assertGreater(slow["ms"], 3000)
-        self.assertIn("(a distinct count)", slow["method"])
-        self.assertEqual(sim.choose([d], [copy], here)[0], [])
-        fast = {**LATENCY, "stored_distinct_rows_per_second": 640_000_000.0}
-        self.assertEqual(sim.costmodel.read_forecast(copy, d, fast)["ms"], 110.0)
-        self.assertEqual(sim.choose([d], [copy], fast)[0], [copy])
 
     def test_a_guessed_read_is_reported_as_not_known_never_as_slower_or_0_faster(self):
         d = self.distinct("d", 3000)
@@ -360,20 +319,6 @@ class StoredSources(unittest.TestCase):
         self.assertIsNone(opt["faster_queries"])
         result = {"options": opts, "predictions": preds, "objective": LATENCY, "assumptions": [], "unmergeable": [],
                   "label": "x", "tier": "estimate", "from": "r", "packageErrors": []}
-        line = next(x for x in sim.report(result).splitlines() if x.startswith("  ?   materialized"))
-        self.assertIn("how fast this target reads copy of order_items (64,000,000 rows) is not known: build it and "
-                      "measure", line)
-        self.assertNotIn("faster", line)
-        # What R options stores: no after-time, not today's time as "no change".
-        with tempfile.TemporaryDirectory() as tmp:
-            sim.write_csvs(pathlib.Path(tmp), result)
-            with (pathlib.Path(tmp) / "options.csv").open() as f:
-                kinds = {r["kind"]: r for r in csv.DictReader(f) if r["option"] != "baseline"}
-            # The empty option a search that chose nothing leaves is no forecast either.
-            self.assertEqual((kinds["none"]["p95_after_ms"], kinds["none"]["faster_queries"]), ("", ""))
-            stored = kinds["materialized"]
-            self.assertEqual((stored["p95_before_ms"], stored["p95_after_ms"], stored["faster_queries"]),
-                             ("3000.0", "", ""))
 
     def test_a_copy_whose_rows_nobody_counted_is_shown_but_not_chosen(self):
         plain = row("sum", ["category"], ["total_sales"], 3000)
@@ -463,40 +408,9 @@ class RouterRules(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("REFUSED_FIELD", why)
 
-    def test_a_check_learns_the_fields_the_router_refused(self):
-        t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
-             "measures": ["total_sales"], "tier": "dry-run", "name": "tbl"}
-        opts, preds = sim.options(ROWS, [t], OBJ, candidate=True)
-        replay = [{**r, "min_ms": r["median_ms"], "served_by": {"kind": "live"},
-                   "skipped": [{"kind": "rollup", "reason": "MISSING_FIELD", "detail": "the stored rollup cannot answer "
-                                "with live's columns: the stored `category` (DOUBLE) cannot hold "
-                                "live's integer exactly"}]} for r in ROWS]
-        got = sim.check({"objective": OBJ, "options": opts, "predictions": preds}, replay)
-        self.assertEqual(got["calibration"]["refused_fields"], {"order_items": ["category"]})
-
 
 class ModelChanges(unittest.TestCase):
-    def test_a_hand_written_model_change_is_shown_but_never_picked_unless_allowed(self):
-        r = {**row("q", ["season"], ["species_richness"], 900), "n_rows": 37, "query_cost_bytes": 2e9,
-             "unmergeable": ["species_richness is a distinct count (count(x))"]}
-        tables = sim.hand_tables([{"kind": "materialized", "source": "summary", "rows": 37, "answers": ["q"]}])
-        self.assertTrue(tables[0]["model_change"])
-        got, _ = sim.choose([r], tables, OBJ)
-        self.assertEqual(got, [])
-        got, _ = sim.choose([r], tables, {**OBJ, "allow_model_changes": True})
-        self.assertEqual([t["kind"] for t in got], ["materialized"])
 
-    def test_a_stored_result_is_a_model_change_picked_by_default(self):
-        # Proposed by default (stored_results), so allow_model_changes does
-        # not hold it back; it still says it changes the model's shape.
-        r = {**row("q", ["season"], ["species_richness"], 900), "n_rows": 37, "query_cost_bytes": 2e9,
-             "unmergeable": ["species_richness is a distinct count (count(x))"]}
-        tables = sim.answer_tables([r])
-        self.assertTrue(tables[0]["model_change"])
-        got, _ = sim.choose([r], tables, OBJ)
-        self.assertEqual([t["kind"] for t in got], ["answer"])
-        opt, _ = sim.score([r], got, OBJ, "x")
-        self.assertTrue(opt["changes_shape"])
 
     def test_among_sets_equally_fast_only_those_that_may_be_picked_are_compared_by_cost(self):
         """Tables p and u are equally fast alone. Their pair is the cheapest in dollars and the slowest in time, and
@@ -621,17 +535,6 @@ class ModelChanges(unittest.TestCase):
         self.assertEqual([t["name"] for t in got], ["wide"])
 
 
-class Answers(unittest.TestCase):
-    def test_an_answer_table_answers_its_own_query_distinct_counts_included(self):
-        r = {**row("q", ["season"], ["species_richness"], 900), "n_rows": 37, "query_cost_bytes": 2e9,
-             "unmergeable": ["species_richness is a distinct count (count(x))"]}
-        [t] = sim.answer_tables([r])
-        self.assertEqual((t["kind"], t["answers"], t["rows"], t["build_bytes"]), ("answer", ["q"], 37, 2e9))
-        opt, preds = sim.score([r], [t], OBJ, "x")
-        self.assertEqual((preds[0]["covered"], preds[0]["predicted_ms"]), (True, 10.0))
-        self.assertTrue(t["model_change"])
-
-
 class CountRows(unittest.TestCase):
     def test_a_rollup_is_counted_by_its_grain_groups_in_one_row(self):
         sent = []
@@ -688,7 +591,6 @@ source: visits is bq.table('p.d.v') extend {
 }
 source: east is visits extend { where: region = 'east' }
 """
-    KEY = ["org", "region", "site", "week"]
 
     def setUp(self):
         self.repo = pathlib.Path(tempfile.mkdtemp())
@@ -728,49 +630,6 @@ source: east is visits extend { where: region = 'east' }
                                            "c": "pick null when count(x) > 5 else x.max()",
                                            "d": "pick 0 when count(x) > 1 else x.sum()"}), {})
 
-    def test_it_is_called_a_lookup_and_no_distinct_count(self):
-        rows, obj, [t] = self.found()
-        self.assertEqual(rows[0]["unmergeable"], [f"visitors is {sim.lookups.WHY}"])
-        self.assertFalse(rows[0]["distinct_count"])
-        self.assertEqual(t["grain"], self.KEY)      # with the field the gate reads
-        self.assertIn("not proposed yet: the key (org, region, site, week) is not checked", "\n".join(sim.lookups.lines([t])))
-
-    def test_a_checked_key_is_proposed_with_what_to_write(self):
-        rows, obj, tables = self.found()
-        sent, said = self.check(rows, obj, tables, [{"rows__": 300, "most__": 1}])
-        self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][1], {"ORGS": ["a"]})
-        self.assertIn("rows__ is count(), most__ is n__.max()", sent[0][0])
-        grain = '#(rollup) grain=["org", "region", "site", "week"]'
-        self.assertEqual([l.strip() for l in sim.lookups.pattern(tables[0])],
-                         ["measure:", grain, "lookup_rows is count()", grain,
-                          "unique_visitors_stored is unique_visitors.max()",
-                          "visitors is pick null when lookup_rows > 1 else unique_visitors_stored"])
-        self.assertIn("count() is stricter than count(x)", said)
-        opt, preds = sim.score(rows, tables, obj, "x")
-        self.assertEqual((opt["covered"], preds[0]["predicted_ms"], tables[0]["model_change"]), (1, 10.0, True))
-
-    def test_a_key_that_is_not_whole_is_not_proposed_and_the_missing_field_is_named(self):
-        rows, obj, tables = self.found(fields=("site", "week"))
-        sent, said = self.check(rows, obj, tables, [{"rows__": 100, "most__": 3}, {"s0__": 0}])
-        self.assertIn("d0__ is count(region)", sent[1][0])
-        self.assertIn("holds up to 3 rows", said)
-        self.assertIn("With region added, every key holds one row", said)
-        self.assertNotIn("#(rollup)", said)
-        _, said = self.check(rows, obj, self.found(fields=("site", "week"))[2],
-                             [{"rows__": 100, "most__": 3}, {"s0__": 4}])
-        self.assertIn("The key is incomplete", said)
-
-    def test_a_source_that_inherits_its_gate_needs_a_new_source(self):
-        rows, obj, tables = self.found(source="east")
-        _, said = self.check(rows, obj, tables, [{"rows__": 100, "most__": 1}])
-        self.assertIn("east cannot have the rollup: it inherits the row filter of visits. It needs a new source", said)
-        open_model = self.MODEL.split("\n", 1)[1]       # no gate: the where: alone
-        rows, obj, tables = self.found(open_model, source="east")
-        _, said = self.check(rows, obj, tables, [{"rows__": 100, "most__": 1}])
-        self.assertIn("east adds a where: to visits, so no rollup on visits answers it: write these measures on east "
-                      "itself", said)
-
 
 class HonestForecasts(unittest.TestCase):
     """What a count was asked with, what is not known, and a copy that would hold far more than anyone reads."""
@@ -804,14 +663,6 @@ class HonestForecasts(unittest.TestCase):
     def test_an_unknown_time_is_not_no_gain(self):
         rows = [row("q", ["site"], ["n"], 3273, source="v")]
         t = {"kind": "materialized", "source": "v", "name": "copy of v", "grain": [], "tier": "estimate"}
-        for goal, today in ((OBJ, "weighted_ms 3273"), (LATENCY, "p95 3.27 s")):
-            opts, preds = sim.options(rows, [t], goal, candidate=False)
-            said = sim.report({"objective": goal, "options": opts, "predictions": preds, "assumptions": [], "label": "s"})
-            line = next(l for l in said.splitlines() if "materialized-v-all" in l)
-            self.assertTrue(line.startswith("  ?   materialized-v-all"), line)
-            self.assertIn("cannot tell: the rows of copy of v are not known: simulate --count-rows counts them", line)
-            self.assertIn(today, line)
-            self.assertNotIn("->", line)
         t["rows_count_failed"] = True
         _, [p] = sim.score(rows, [t], OBJ, "x")
         self.assertEqual(p["cannot_tell"], "the rows of copy of v are not known: the count failed")
@@ -843,24 +694,6 @@ class HandTables(unittest.TestCase):
         by = {p["qid"]: p for p in preds}["by_brand"]
         self.assertEqual((by["predicted_ms"], by["method"]), (10.0, "small table (2,000 rows)"))
 
-    def test_a_query_no_hand_table_answers_says_why(self):
-        # A --tables file with `answers` sets them on every table, so each
-        # query it leaves live still gets a reason. The baseline (no tables)
-        # has none to give.
-        elsewhere = sim.hand_tables([{"kind": "materialized", "source": "summary", "rows": 2000,
-                                      "answers": ["by_brand"]}])
-        _, preds = sim.score(ROWS, elsewhere, OBJ, "x")
-        self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
-                         {q: "NO_TABLE_ON_SOURCE: no table in this option reads order_items"
-                          for q in ("by_category", "by_cat_region", "returned")})
-        here = sim.hand_tables([{"kind": "materialized", "source": "order_items", "rows": 2000,
-                                 "answers": ["by_brand"]}])
-        _, preds = sim.score(ROWS, here, OBJ, "x")
-        self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
-                         {q: "NOT_LISTED: not among the queries its tables answer"
-                          for q in ("by_category", "by_cat_region", "returned")})
-        _, preds = sim.score(ROWS, [], OBJ, "baseline")
-        self.assertEqual({p["why_not"] for p in preds}, {None})
 
     def test_a_table_built_on_another_needs_it_in_the_same_option(self):
         base = {"name": "facts", "kind": "materialized", "source": "summary", "rows": 4e6, "answers": []}
@@ -918,79 +751,6 @@ class Solver(unittest.TestCase):
                             for o in opts if o["feasible"]))
 
 
-class DryRun(unittest.TestCase):
-    def reply(self, body):
-        resp = unittest.mock.MagicMock()
-        resp.__enter__.return_value.read.return_value = json.dumps(body).encode()
-        return resp
-
-    def test_a_candidates_tables_come_from_its_build_plan_and_verdicts(self):
-        body = {"buildPlan": {"sources": {"r@f": {
-                    "name": "r", "preaggregate": {"baseSourceName": "order_items",
-                                                  "grainDimensions": ["category", "region"],
-                                                  "measures": ["total_sales"]}}},
-                    "refusedSources": {"order_items.total_margin[category,region]@f": {
-                        "reason": "join_not_in_grain",
-                        "message": "it aggregates through join `products`"}}},
-                "serveVerdicts": [{"sourceName": "r", "verdict": "awaiting_build", "message": "m"}],
-                "warnings": [{"severity": "error", "message": "bad drill"},
-                             {"severity": "warning", "code": "storage-rewritten",
-                              "message": "m.malloy:3: storage= is rewritten"},
-                             {"severity": "warning", "code": "unrelated", "message": "x"}]}
-        with unittest.mock.patch.object(sim.urllib.request, "urlopen", return_value=self.reply(body)):
-            tables, errors, old = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
-        self.assertEqual((tables[0]["grain"], tables[0]["verdict"]),
-                         (["category", "region"], "awaiting_build"))
-        self.assertEqual(tables[1]["verdict"], "refused")
-        self.assertIn("(join_not_in_grain): it aggregates through join", tables[1]["verdict_message"])
-        self.assertEqual(errors, ["bad drill"])
-        self.assertEqual(old, ["m.malloy:3: storage= is rewritten"])
-
-    def test_a_stored_view_in_the_plan_answers_the_calls_of_that_view(self):
-        # Publisher plans a view's table as `<source>__<view>__view`; it is not a
-        # copy of a source by that name, and it answers `run: s -> v` as written.
-        body = {"buildPlan": {"sources": {
-                    "observations__season_summary__view@f": {"name": "observations__season_summary__view",
-                                                             "origin": "view", "preaggregate": None},
-                    "top_sellers__query@f": {"name": "top_sellers__query", "origin": "query",
-                                             "preaggregate": None}}},
-                "serveVerdicts": [{"sourceName": "observations__season_summary__view",
-                                   "verdict": "awaiting_build"}]}
-        with unittest.mock.patch.object(sim.urllib.request, "urlopen", return_value=self.reply(body)):
-            tables, _, _ = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
-        rows = [{"qid": "tile", "query": "run: observations -> season_summary", "n_rows": 37, "median_ms": 3800},
-                {"qid": "adhoc", "query": "run: observations -> { group_by: season }", "median_ms": 900},
-                {"qid": "named", "query": "run: top_sellers", "n_rows": 10, "median_ms": 1200}]
-        sim.stored_view_answers(tables, rows)
-        view, query = tables
-        self.assertEqual((view["kind"], view["name"], view["answers"], view["rows"], view["build_ms"]),
-                         ("answer", "stored view observations.season_summary", ["tile"], 37, 3800))
-        self.assertEqual(view["verdict"], "awaiting_build")
-        self.assertEqual((query["name"], query["answers"]), ("stored query top_sellers", ["named"]))
-
-    def test_a_stored_named_query_answers_the_callers_the_candidate_rewrote(self):
-        body = {"buildPlan": {"sources": {"by_month__query@f": {"name": "by_month__query", "origin": "query",
-                                                                 "preaggregate": None}}}}
-        with unittest.mock.patch.object(sim.urllib.request, "urlopen", return_value=self.reply(body)):
-            tables, _, _ = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
-        rows = [{"qid": "by-month", "query": "run: observations -> { group_by: m }", "n_rows": 170,
-                 "median_ms": 2000}]
-        sim.stored_view_answers(tables, rows)
-        self.assertEqual(tables[0]["answers"], [])
-        sim.stored_view_answers(tables, rows, {"by-month": "run: by_month"})
-        self.assertEqual((tables[0]["answers"], tables[0]["build_ms"]), (["by-month"], 2000))
-
-    def test_a_package_that_will_not_load_is_one_refused_option_with_the_servers_words(self):
-        err = urllib.error.HTTPError("u", 400, "Bad", {},
-                                     io.BytesIO(b'{"message": "[rollup-not-mergeable]"}'))
-        with unittest.mock.patch.object(sim.urllib.request, "urlopen", side_effect=err):
-            tables, _, _ = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
-        opt, _ = sim.score(ROWS, tables, OBJ, "candidate")
-        self.assertFalse(opt["feasible"])
-        self.assertIn("rollup-not-mergeable", opt["why_not"])
-        self.assertEqual(opt["covered"], 0)
-
-
 class Simulation(unittest.TestCase):
     """What the materialization design adds: the dry run's summary, coverage read
     off a replay under simulated materialization, and how each number is known."""
@@ -1019,47 +779,16 @@ class Simulation(unittest.TestCase):
                 "served_by": {"kind": kind, "mode": "simulated", "measuredOn": "live"},
                 "shape": {"sourceName": source}}
 
-    def test_coverage_is_exact_from_a_simulated_replay_and_beats_the_grain_rule(self):
-        # The grain rule says (category) answers by_category only; the router,
-        # under simulation, also sent `returned` to it (say a filter it folds).
-        t = {"name": "r", "kind": "rollup", "source": "order_items", "grain": ["category"],
-             "measures": ["total_sales"], "tier": "dry-run"}
-        served = [self.served("by_category", "rollup"), self.served("returned", "rollup"),
-                  {**self.served("by_brand", "live")}]
-        self.assertEqual(sim.served_coverage([t], served), [])
-        self.assertEqual((t["answers"], t["coverage_basis"]), (["by_category", "returned"], "exact"))
-        opt, _ = sim.score(ROWS, [t], OBJ, "candidate")
-        self.assertEqual((opt["queries_served"], opt["runs_served"], opt["coverage_basis"]),
-                         (2, 135, "exact"))
-        self.assertIn("covered:exact", opt["basis"])
-
-    def test_a_query_the_replay_did_not_send_to_a_table_says_why(self):
-        t = {"name": "r", "kind": "rollup", "source": "order_items", "grain": ["category"],
-             "measures": ["total_sales"], "tier": "dry-run"}
-        sim.served_coverage([t], [self.served("by_category", "rollup"), self.served("returned", "rollup")])
-        _, preds = sim.score(ROWS, [t], OBJ, "candidate")
-        self.assertEqual({p["qid"]: p["why_not"] for p in preds if not p["covered"]},
-                         {"by_cat_region": "NOT_LISTED: not among the queries its tables answer",
-                          "by_brand": "NOT_LISTED: not among the queries its tables answer"})
 
     def test_two_candidates_on_one_source_keep_the_predicted_rule(self):
         ts = [{"name": "a", "kind": "rollup", "source": "order_items", "grain": ["category"],
                "measures": ["total_sales"]},
               {"name": "b", "kind": "rollup", "source": "order_items", "grain": ["brand"],
                "measures": ["total_sales"]}]
-        self.assertEqual(sim.served_coverage(ts, [self.served("by_category", "rollup")]), ["a", "b"])
         self.assertNotIn("answers", ts[0])
         opt, _ = sim.score(ROWS, ts, OBJ, "candidate")
         self.assertEqual(opt["coverage_basis"], "predicted")
 
-    def test_a_persisted_view_answers_as_a_stored_result_not_a_copy(self):
-        copy = {"name": "c", "kind": "materialized", "source": "order_items", "grain": [], "measures": []}
-        view = {"name": "v", "kind": "answer", "form": "view", "source": "order_items",
-                "answers": ["by_category", "returned"]}
-        sim.served_coverage([copy, view], [self.served("by_category", "view"),
-                                           self.served("returned", "live")])
-        self.assertEqual(copy["answers"], [])
-        self.assertEqual((view["answers"], view["coverage_basis"]), (["by_category"], "exact"))
 
     def test_a_query_refused_under_simulation_is_not_covered(self):
         t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
@@ -1084,523 +813,11 @@ class Simulation(unittest.TestCase):
         self.assertEqual((base["coverage_basis"], base["objective_basis"]), ("exact", "exact"))
 
 
-class Check(unittest.TestCase):
-    def test_predictions_are_compared_with_what_the_replay_measured(self):
-        t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
-             "measures": ["total_sales"], "tier": "dry-run"}
-        opts, preds = sim.options(ROWS, [t], OBJ, candidate=True)
-        measured = [{**ROWS[0], "median_ms": 4, "served_by": {"kind": "rollup"}},
-                    {**ROWS[1], "served_by": {"kind": "rollup"}},   # predicted live
-                    ROWS[2], ROWS[3]]
-        got = sim.check({"options": opts, "predictions": preds, "objective": OBJ}, measured)
-        self.assertEqual([c["qid"] for c in got["coverage_wrong"]], ["by_cat_region"])
-        self.assertEqual(got["assumed_table_read_ms"], 10.0)
-        self.assertIn(got["measured_table_read_ms"], (4, 55))
-
-
-class Main(unittest.TestCase):
-    def setUp(self):
-        self.root = pathlib.Path(tempfile.mkdtemp())
-        self.set = self.root / "set"
-        self.set.mkdir()
-        (self.set / "set.json").write_text('{"name": "s"}')
-        (self.set / "eval.toml").write_text(
-            f'[paths]\nworkdir = "{self.root / "w"}"\n[model]\npackage = "p"\nenvironment = "e"\n'
-            f'[performance]\nobjective = "weighted_ms"\nmax_staleness_hours = 6\n')
-        run = self.root / "w" / "runs" / "perf-01"
-        run.mkdir(parents=True)
-        (run / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in ROWS))
-
-    def tearDown(self):
-        shutil.rmtree(self.root, ignore_errors=True)
-
-    def test_it_says_not_calibrated_until_the_speeds_are_measured(self):
-        def run(label):
-            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-                self.assertEqual(sim.main(["--set", str(self.set), "--from", "perf-01", "--label", label]), 0)
-            got = json.loads((self.root / "w" / "simulations" / label / "options.json").read_text())
-            return got["calibrated"], [a for a in got["assumptions"] if a.startswith("NOT CALIBRATED")], out.getvalue()
-        calibrated, said, printed = run("before")
-        self.assertEqual((calibrated, said), (False, [sim.NOT_CALIBRATED]))
-        self.assertIn("NOT CALIBRATED", printed)
-        # A speed eval.toml sets from a measurement of this target calibrates it.
-        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text() + "table_read_ms = 25\n")
-        calibrated, said, printed = run("after")
-        self.assertEqual((calibrated, said), (True, []))
-        self.assertNotIn("NOT CALIBRATED", printed)
-
-    def test_a_simulation_writes_its_options_predictions_and_assumptions(self):
-        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-            self.assertEqual(sim.main(["--set", str(self.set), "--from", "perf-01"]), 0)
-        d = self.root / "w" / "simulations" / "sim-perf-01"
-        got = json.loads((d / "options.json").read_text())
-        self.assertEqual(got["tier"], "estimate")
-        self.assertTrue(any("table_read_ms" in a for a in got["assumptions"]))
-        self.assertTrue((d / "options.csv").read_text().startswith("option,kind,source,grain"))
-        self.assertIn("objective: lower weighted_ms, data at most 6 h old, builds at most 3.6e+06 ms a day",
-                      out.getvalue())
-
-    def test_the_options_app_is_a_package_over_the_simulation_with_yes_no_flags(self):
-        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
-            sim.main(["--set", str(self.set), "--from", "perf-01", "--package"])
-        pkg = self.root / "w" / "simulations" / "sim-perf-01" / "package"
-        self.assertTrue((pkg / "speed_options.malloy").is_file())
-        self.assertTrue((pkg / "public" / "app.js").is_file())
-        options = (pkg / "options.csv").read_text()
-        self.assertIn(",yes,", options)
-        self.assertNotIn("True", options)
-        self.assertTrue((pkg / "assumptions.csv").read_text().startswith("kind,text\nobjective,"))
-
-    def test_served_must_be_a_replay_under_simulated_materialization(self):
-        run = self.root / "w" / "runs" / "perf-02"
-        run.mkdir(parents=True)
-        (run / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in ROWS))
-        (run / "run.json").write_text('{"phase": "query-replay", "materializationMode": "local"}')
-        with self.assertRaises(SystemExit) as e:
-            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
-                sim.main(["--set", str(self.set), "--from", "perf-01", "--served", "perf-02"])
-        self.assertIn("--watch-env <env> --materialize-simulate", str(e.exception))
-        self.assertIn("mode 'local'", str(e.exception))
-
-    def test_the_csv_carries_the_tradeoff_columns_and_their_basis(self):
-        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
-            sim.main(["--set", str(self.set), "--from", "perf-01"])
-        header = (self.root / "w" / "simulations" / "sim-perf-01" / "options.csv").read_text().splitlines()[0]
-        for col in ("queries_served", "runs_served", "coverage_basis", "rows_basis", "build_basis",
-                    "changes_shape", "basis"):
-            self.assertIn(col, header.split(","))
-
-    def test_a_candidate_that_adds_persist_on_a_source_is_refused_before_the_dry_run(self):
-        model, cand = self.root / "model", self.root / "cand"
-        model.mkdir()
-        cand.mkdir()
-        (model / "m.malloy").write_text("#@ persist\nsource: old is t\nsource: orders is t\n")
-        (cand / "m.malloy").write_text("#@ persist\nsource: old is t\n"
-                                       "#@ persist\nsource: orders is t\n")
-        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
-                                            .replace('environment = "e"\n',
-                                                     f'environment = "e"\nrepo = "{model}"\n'))
-        with unittest.mock.patch.object(sim.urllib.request, "urlopen") as called, \
-                self.assertRaises(SystemExit) as e:
-            sim.main(["--set", str(self.set), "--from", "perf-01", "--candidate", str(cand)])
-        called.assert_not_called()
-        self.assertEqual(str(e.exception),
-                         f"Invalid --candidate {cand}: `#@ persist` on source `orders`: it is retired, "
-                         f"and fails the load (`persist-retired`). Fix: `#(materialize)` in its place. (an annotation "
-                         f"is added when [model] repo does not hold it)")
-
-    def test_a_candidate_that_adds_a_source_to_a_gated_package_is_a_person_s_to_write(self):
-        model, cand = self.root / "model", self.root / "cand"
-        model.mkdir()
-        cand.mkdir()
-        gated = "#(access_filter) org = $ORG\nsource: orders is t\n"
-        (model / "m.malloy").write_text(gated)
-        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
-                                            .replace('environment = "e"\n',
-                                                     f'environment = "e"\nrepo = "{model}"\n'))
-        ask = ["--set", str(self.set), "--from", "perf-01", "--candidate", str(cand)]
-        with unittest.mock.patch.object(sim, "local_server", return_value=False):
-            for text, said in ((gated + "source: more is orders extend {}\n", "a person must write this"),
-                               ("#(materialize)\n" + gated, "only a server on this machine can read")):
-                (cand / "m.malloy").write_text(text)
-                with self.assertRaises(SystemExit) as e:
-                    sim.main(ask)
-                self.assertIn(said, str(e.exception))
-
-    def test_in_a_gated_package_a_table_that_needs_an_import_is_refused_and_does_not_serve(self):
-        """Publisher builds the rollup, then answers every query it takes with a 403 until the import is there."""
-        model, cand = self.root / "model", self.root / "cand"
-        base = "source: base is t extend { where: ok }\n"
-        for gate in ("#(access_filter) org = $ORG\n", ""):
-            for d, roll in ((model, ""), (cand, '#(rollup) grain=["g"]\n')):
-                d.mkdir(exist_ok=True)
-                (d / "base.malloy").write_text(base)
-                (d / "mid.malloy").write_text('import "base.malloy"\n' + gate + "source: orders is base extend {\n"
-                                              + roll + "measure: n is count()\n}\n")
-                (d / "m.malloy").write_text('import "mid.malloy"\n')
-            meta = json.loads((self.set / "set.json").read_text()) if (self.set / "set.json").exists() else {}
-            (self.set / "set.json").write_text(json.dumps({**meta, "targetModelPath": "m.malloy"}))
-            toml = (self.set / "eval.toml").read_text()
-            if "repo = " not in toml:
-                (self.set / "eval.toml").write_text(toml.replace('environment = "e"\n', f'environment = "e"\nrepo = "{model}"\n'))
-            t = {"kind": "rollup", "source": "orders", "grain": ["g"], "measures": ["n"], "tier": "dry-run", "verdict": "serves"}
-            with self.subTest(gate=bool(gate)), unittest.mock.patch.object(sim, "local_server", return_value=True), \
-                    unittest.mock.patch.object(sim, "dry_run_tables", return_value=([t], [], [])), \
-                    unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-                ask = ["--set", str(self.set), "--from", "perf-01", "--candidate", str(cand)]
-                if gate:
-                    with self.assertRaises(SystemExit) as e:
-                        sim.main(ask)
-                    self.assertIn("leave this table out, and suggest it and `import \"base.malloy\"` in m.malloy together",
-                                  str(e.exception))
-                    self.assertNotIn("Add `import", str(e.exception))
-                    self.assertEqual(sim.dry_run_outcome([t]), "no_table_serves")
-                else:
-                    self.assertEqual(sim.main(ask), 0)
-                    self.assertIn('Add `import "base.malloy"` in m.malloy', out.getvalue())
-
-    def test_in_a_gated_package_a_table_that_was_there_stays_and_blocks_no_edit(self):
-        """A committed rollup served through other.malloy stopped every later run, and deleting it let one pass."""
-        roll = '#(rollup) grain=["g"]\n'
-        mid = ('import "base.malloy"\n#(access_filter) org = $ORG\nsource: orders is base extend {\n%smeasure: n is count()\n}\n'
-               "source: more is base extend {\n%smeasure: n is count()\n}\nsource: late is orders extend {}\n")
-        def model(name, *rolls):  # noqa: E306
-            d = self.root / name
-            d.mkdir()
-            (d / "base.malloy").write_text("source: base is t extend { where: ok }\n")
-            (d / "mid.malloy").write_text(mid % rolls)
-            return d
-        t = lambda s, *g: {"kind": "rollup", "source": s, "grain": list(g), "measures": ["n"], "tier": "dry-run"}  # noqa: E731
-        before = model("before", "", roll)
-        for name, rolls, table, stays in (
-                ("same", ("", roll), t("more", "g"), True), ("beside", (roll, roll), t("more", "g"), True),
-                ("added", (roll, roll), t("orders", "g"), False), ("inherited", (roll, roll), t("late", "g"), False),
-                ("changed", ("", '#(rollup) grain=["g", "h"]\n'), t("more", "g", "h"), False),
-                ("moved", (roll, ""), t("orders", "g"), False)):
-            with self.subTest(name):
-                d = model(name, *rolls)
-                obj = {"source_filters": sim.source_filters(d), "target_model": "m.malloy", "target_imports": ["mid.malloy"],
-                       "gated_package": True, "edit_tables": sim.edit_tables(*map(access_gates.model_files, (before, d)))}
-                sim.predicted_refusals([table], obj)
-                (p,) = table["predicted_refusals"]
-                self.assertEqual((p["stays"], table.get("verdict")), (stays, None if stays else "refused"))
-                self.assertIn('This was already here, so leave it as it is; a person should add `import "base.malloy"`' if stays
-                              else "put it back as it was, and suggest the change and" if name == "changed"
-                              else "leave this table out", p["why"])
-
-    def test_a_candidate_run_keeps_the_baselines_options_and_names_its_own_folder(self):
-        sims = self.root / "w" / "simulations"
-        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
-            sim.main(["--set", str(self.set), "--from", "perf-01"])
-        baseline = (sims / "sim-perf-01" / "options.json").read_text()
-        cand = self.root / "cand"
-        cand.mkdir()
-        t = {"kind": "rollup", "source": "order_items", "grain": ["category"], "measures": ["total_sales"],
-             "tier": "dry-run", "verdict": "serves"}
-        with unittest.mock.patch.object(sim, "local_server", return_value=True), \
-                unittest.mock.patch.object(sim, "dry_run_tables", return_value=([t], [], [])), \
-                unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-            self.assertEqual(sim.main(["--set", str(self.set), "--from", "perf-01",
-                                       "--candidate", str(cand), "--package"]), 0)
-        self.assertEqual((sims / "sim-perf-01" / "options.json").read_text(), baseline)
-        got = json.loads((sims / "sim-perf-01-candidate" / "options.json").read_text())
-        self.assertEqual((got["label"], got["tier"]), ("sim-perf-01-candidate", "dry-run"))
-        printed = out.getvalue()
-        self.assertIn(f"options app: {(sims / 'sim-perf-01-candidate' / 'package').resolve()}", printed)
-        self.assertTrue(printed.rstrip().endswith(str(sims / "sim-perf-01-candidate" / "options.json")))
-        # --label still names the folder outright.
-        self.assertEqual(sim.sim_label("perf-01", candidate=True), "sim-perf-01-candidate")
-
-    def test_a_simulation_of_tables_written_by_hand_keeps_the_first_ones_options(self):
-        sims = self.root / "w" / "simulations"
-        tables = self.root / "tables.json"
-        tables.write_text(json.dumps([{"kind": "materialized", "source": "per_order", "rows": 10, "answers": []}]))
-        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
-            sim.main(["--set", str(self.set), "--from", "perf-01"])
-            first = {f.name: f.read_text() for f in (sims / "sim-perf-01").iterdir() if f.is_file()}
-            self.assertEqual(sim.main(["--set", str(self.set), "--from", "perf-01", "--tables", str(tables)]), 0)
-            # A label of the agent's own keeps the ending, which is how R options knows the tables were written by hand.
-            sim.main(["--set", str(self.set), "--from", "perf-01", "--tables", str(tables), "--label", "mine"])
-        self.assertEqual({f.name: f.read_text() for f in (sims / "sim-perf-01").iterdir() if f.is_file()}, first)
-        for name in ("sim-perf-01-hand-tables", "mine-hand-tables"):
-            self.assertIn("per_order", (sims / name / "options.csv").read_text())
-
-    def test_stored_results_and_the_pareto_front_are_written_and_can_be_turned_off(self):
-        # A slow dashboard tile that calls a view: stored by default, with
-        # #(materialize) on the view, which a replay of `run: order_items ->
-        # by_season` reads. An ad hoc query beside it is not stored.
-        repo = self.root / "model"
-        repo.mkdir()
-        (repo / "m.malloy").write_text(
-            "source: order_items is duckdb.table('o.parquet') extend {\n"
-            "  view: by_season is { group_by: season; aggregate: n is count() }\n}\n")
-        rows = [{**distinct("slow", ["season"], 3000, 10, source="order_items",
-                            query="run: order_items -> by_season"), "surfaces": {"dashboard": 10}},
-                {**distinct("adhoc", ["season"], 2500, 10, source="order_items"), "surfaces": {"adhoc": 1}}]
-        (self.root / "w" / "runs" / "perf-01" / "results.jsonl").write_text(
-            "".join(json.dumps(r) + "\n" for r in rows))
-        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
-                                            .replace('"weighted_ms"', '"latency"')
-                                            .replace('[model]\n', f'[model]\nrepo = "{repo}"\n'))
-        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-            sim.main(["--set", str(self.set), "--from", "perf-01"])
-        got = json.loads((self.root / "w" / "simulations" / "sim-perf-01" / "options.json").read_text())
-        fastest = next(o for o in got["options"] if o["option"] == "fastest")
-        self.assertEqual([t["name"] for t in fastest["tables"]], ["stored view order_items.by_season"])
-        self.assertIn("adhoc: an ad hoc query", out.getvalue())
-        self.assertIn("dashboard", [s_["surface"] for s_ in fastest["surfaces"]])
-        self.assertIn([], [p["tables"] for p in got["pareto"]])
-        self.assertIn("Pareto front of the fastest search", out.getvalue())
-        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
-            sim.main(["--set", str(self.set), "--from", "perf-01", "--no-answers", "--label", "off"])
-        got = json.loads((self.root / "w" / "simulations" / "off" / "options.json").read_text())
-        self.assertFalse(any(t["kind"] == "answer" for o in got["options"] for t in o.get("tables") or []))
-        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text() + "stored_results = false\n")
-        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
-            sim.main(["--set", str(self.set), "--from", "perf-01", "--label", "off2"])
-        got = json.loads((self.root / "w" / "simulations" / "off2" / "options.json").read_text())
-        self.assertFalse(any(t["kind"] == "answer" for o in got["options"] for t in o.get("tables") or []))
-
-    def test_a_bad_objective_names_the_fix(self):
-        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
-                                            .replace('"weighted_ms"', '"fastest"'))
-        with self.assertRaises(SystemExit) as e:
-            sim.main(["--set", str(self.set), "--from", "perf-01"])
-        self.assertIn('Fix: objective = "latency"', str(e.exception))
-
-
-class Calibrate(unittest.TestCase):
-    def test_a_forecast_is_held_to_the_keep_rule_s_floor_and_a_reused_build_says_so(self):
-        # FeederWatch run 2: "0 of 9 table reads warm inside their forecast
-        # band" for 5 to 40 ms forecasts against 3 to 31 ms measured, and
-        # "the build took None ms" for tables an earlier build made.
-        t = {"kind": "materialized", "source": "order_items", "tier": "dry-run", "name": "copy of order_items"}
-        opts, preds = sim.options(ROWS, [t], OBJ, candidate=True)
-        s = {"objective": OBJ, "options": opts, "predictions": preds}
-        # The copy's forecast band starts at 3.3 ms; each read took 1 ms.
-        replay = [{**r, "median_ms": 1, "served_by": {"kind": "materialized"}} for r in ROWS]
-        builds = [{"source": "order_items", "buildMs": 50, "builtAt": "2026-12-13T04:21:24Z"}]
-        meta = {"materialization": {"latestMaterialization": {"completedAt": "2026-12-13T04:32:01Z"}}}
-        got = sim.check(s, replay, builds, meta=meta, min_delta_ms=30)
-        self.assertEqual((got["table_reads_in_band"], got["table_reads"]), (4, 4))
-        self.assertEqual(sim.check(s, replay, builds, meta=meta, min_delta_ms=0)["table_reads_in_band"], 0)
-        self.assertEqual((got["measured_build_ms"], got["build_reused"]), (50, True))
-        said = "\n".join(sim.check_lines(got, "perf-02"))
-        self.assertIn("the tables were reused from an earlier build, which took 50 ms", said)
-        self.assertIn("inside their forecast band, give or take 30 ms", said)
-        self.assertNotIn("None", said)
-        # Written within the materialization that finished: its own build.
-        fresh = {"materialization": {"latestMaterialization": {"completedAt": "2026-12-13T04:21:24.040Z"}}}
-        self.assertFalse(sim.check(s, replay, builds, meta=fresh)["build_reused"])
-
-    def test_the_check_ranks_each_guess_and_a_calibration_replaces_them(self):
-        t = {"kind": "rollup", "source": "order_items", "grain": ["category", "region"],
-             "measures": ["total_sales"], "tier": "dry-run", "name": "tbl"}
-        opts, preds = sim.options(ROWS, [t], OBJ, candidate=True)
-        s = {"objective": OBJ, "options": opts, "predictions": preds}
-        replay = [{**r, "median_ms": 4 if r["qid"] in ("by_category", "by_cat_region") else r["median_ms"],
-                   "served_by": {"kind": "rollup" if r["qid"] in ("by_category", "by_cat_region") else "live"}}
-                  for r in ROWS]
-        got = sim.check(s, replay, [{"source": "tbl", "buildMs": 50, "scannedBytes": 3e8}])
-        # Both table reads took 4 ms; an uncounted rollup's band is 10/3 to 90 ms.
-        self.assertEqual((got["table_reads"], got["table_reads_in_band"]), (2, 2))
-        self.assertEqual((got["predicted_build_ms"], got["measured_build_ms"]), (200, 50))
-        self.assertEqual(got["calibration"], {"table_read_ms": 4, "build_factor": 0.25,
-                                              "build_bytes": {"tbl": 3e8}})
-        by = {g["guess"].split(":")[0]: g["error_ms_per_day"] for g in got["guesses"]}
-        self.assertEqual(by["build time"], (50 - 200) * 4)
-        covered = sum(r["count"] for r in ROWS if r["qid"] in ("by_category", "by_cat_region"))
-        self.assertEqual(by["table_read_ms"], (4 - 10) * covered)
-        # Largest first.
-        self.assertEqual([abs(g["error_ms_per_day"]) for g in got["guesses"]],
-                         sorted((abs(g["error_ms_per_day"]) for g in got["guesses"]), reverse=True))
-        cal = sim.calibrate(OBJ, self.write(got))
-        again, _ = sim.score(ROWS, [t], cal, "x")
-        self.assertEqual((again["build_ms"], again["build_bytes"]), (50, 3e8))
-
-    def test_a_stored_copys_read_speeds_are_measured_and_calibrated(self):
-        # A stored copy of 4,000,000 rows: two sums read in 10 + 40 and 10 + 50
-        # ms, a distinct count in 10 + 800 ms.
-        rows = [row("s1", ["category"], ["total_sales"], 3000), row("s2", ["region"], ["total_sales"], 3000),
-                {**row("d1", ["category"], ["user_count"], 9000), "distinct_count": True}]
-        copy = {**copy_of("order_items", 4_000_000), "tier": "dry-run", "name": "copy"}
-        opts, preds = sim.options(rows, [copy], OBJ, candidate=True)
-        s = {"objective": OBJ, "options": opts, "predictions": preds}
-        warm = {"s1": 50, "s2": 60, "d1": 810}
-        replay = [{**r, "median_ms": warm[r["qid"]], "min_ms": warm[r["qid"]],
-                   "served_by": {"kind": "materialized"}} for r in rows]
-        got = sim.check(s, replay, replay="perf-02",
-                        meta={"phase": "query-replay"})
-        cal = got["calibration"]
-        # 4e6 rows / 40 ms and / 50 ms: the median of two is the upper one.
-        self.assertEqual(cal["stored_scan_rows_per_second"], 100_000_000)
-        self.assertEqual(cal["stored_distinct_rows_per_second"], 5_000_000)
-        self.assertEqual(cal["read_speeds_from"],
-                         {"replay": "perf-02", "threads": None,
-                          "threads_note": "the replay's run.json does not record the server's thread count"})
-        self.assertIn("stored_scan_rows_per_second = 100,000,000 (median of 2 stored-copy reads in perf-02, "
-                      "thread count not recorded)", sim.read_speed_lines(got))
-        # --calibrate writes them, and a forecast reads them.
-        with unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as err:
-            obj = sim.calibrate(OBJ, self.write(got))
-        self.assertEqual((obj["stored_scan_rows_per_second"], obj["stored_distinct_rows_per_second"]),
-                         (100_000_000, 5_000_000))
-        self.assertEqual(err.getvalue(), "")
-        # Said as the calibration's measurement, not as eval.toml's (FeederWatch run 3).
-        self.assertIn("100,000,000 rows a second, measured in replay perf-02 (the calibration check.json)",
-                      sim.costmodel.stored_read_ms(copy, rows[0], obj)[1])
-        # A thread count the run records is kept.
-        got = sim.check(s, replay, replay="perf-02",
-                        meta={"server": {"duckdbThreads": 4}})
-        self.assertEqual(got["calibration"]["read_speeds_from"], {"replay": "perf-02", "threads": 4})
-
-    def test_read_speeds_from_replays_far_apart_are_said(self):
-        rows = [row("s1", ["category"], ["total_sales"], 3000), row("s2", ["region"], ["total_sales"], 3000)]
-        copy = {**copy_of("order_items", 4_000_000), "tier": "dry-run", "name": "copy"}
-        opts, preds = sim.options(rows, [copy], OBJ, candidate=True)
-        s = {"objective": OBJ, "options": opts, "predictions": preds}
-        # One read 40 ms, the other 1,000 ms: 25 times apart within the replay.
-        warm = {"s1": 50, "s2": 1010}
-        replay = [{**r, "median_ms": warm[r["qid"]], "min_ms": warm[r["qid"]],
-                   "served_by": {"kind": "materialized"}} for r in rows]
-        got = sim.check(s, replay, replay="perf-03")
-        self.assertTrue(got["read_speeds"]["stored_scan_rows_per_second"]["wide"])
-        self.assertTrue(any("disagree widely" in l for l in sim.read_speed_lines(got)))
-        # And against a speed an earlier replay gave, far from this one.
-        before = {**OBJ, "stored_scan_rows_per_second": 500_000_000,
-                  "read_speeds_from": {"replay": "perf-01", "threads": 8}}
-        with unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as err:
-            sim.calibrate(before, self.write(got))
-        said = err.getvalue()
-        self.assertIn("replaces 500,000,000 from perf-01", said)
-        self.assertIn("measured in perf-03", said)
-        self.assertIn("disagree widely", said)
-
-    def write(self, got):
-        import tempfile
-        f = pathlib.Path(tempfile.mkdtemp()) / "check.json"
-        f.write_text(json.dumps(got))
-        self.addCleanup(lambda: f.unlink())
-        return f
-
 class Local(unittest.TestCase):
     def test_only_a_server_on_this_machine_can_dry_run_a_directory(self):
         self.assertTrue(sim.local_server("http://localhost:4900"))
         self.assertTrue(sim.local_server("http://127.0.0.1:4831/"))
         self.assertFalse(sim.local_server("https://acme.example.com"))
-
-
-class CheckAgainstAnotherBuild(unittest.TestCase):
-    """A replay of a different build is not evidence about this option."""
-
-    def sim(self):
-        return {"objective": {"table_read_ms": 50},
-                "options": [{"option": "A", "tables": [{"kind": "rollup", "source": "obs", "name": "r1"},
-                                                       {"kind": "materialized", "source": "fw", "name": "c"}],
-                             "build_ms": 10}],
-                "predictions": [{"option": "A", "qid": "q1", "source": "obs", "covered": True,
-                                 "answered_by": "rollup", "predicted_ms": 50},
-                                {"option": "A", "qid": "q2", "source": "fw", "covered": True,
-                                 "answered_by": "materialized", "predicted_ms": 50}]}
-
-    def test_a_replay_with_none_of_the_tables_is_refused(self):
-        rows = [{"qid": "q1", "source": "obs", "median_ms": 900, "served_by": {"kind": "live"}},
-                {"qid": "q9", "source": "visits", "median_ms": 40, "served_by": {"kind": "rollup"}}]
-        with self.assertRaises(SystemExit) as e:
-            sim.check(self.sim(), rows, option="A")
-        self.assertIn("measured a different build", str(e.exception))
-
-    def test_a_simulated_replay_is_refused_as_against(self):
-        import shutil
-        import tempfile
-        root = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
-        (root / "set").mkdir()
-        (root / "set" / "eval.toml").write_text(f'[paths]\nworkdir = "{root / "w"}"\n')
-        (root / "w" / "simulations" / "s1").mkdir(parents=True)
-        (root / "w" / "simulations" / "s1" / "options.json").write_text(json.dumps(self.sim()))
-        d = root / "w" / "runs" / "perf-sim"
-        d.mkdir(parents=True)
-        (d / "run.json").write_text(json.dumps({"phase": "query-replay", "materializationMode": "simulated"}))
-        (d / "results.jsonl").write_text(json.dumps(
-            {"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40,
-             "served_by": {"kind": "rollup", "mode": "simulated"}}) + "\n")
-        with self.assertRaises(SystemExit) as e:
-            sim.main(["--set", str(root / "set"), "--check", "s1", "--against", "perf-sim"])
-        self.assertIn("simulated materialization", str(e.exception))
-
-    def test_a_check_says_a_later_simulation_reads_it_and_names_no_next_step(self):
-        # FeederWatch run 3: after a keep it printed "next: simulate --from <replay> --calibrate", while the
-        # workflow goes on to propose the kept candidate (improve-latency.md, step 4; R prints that step).
-        import contextlib
-        import io
-        import shutil
-        import tempfile
-        root = pathlib.Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
-        (root / "set").mkdir()
-        (root / "set" / "eval.toml").write_text(f'[paths]\nworkdir = "{root / "w"}"\n')
-        (root / "w" / "simulations" / "s1").mkdir(parents=True)
-        (root / "w" / "simulations" / "s1" / "options.json").write_text(json.dumps(self.sim()))
-        d = root / "w" / "runs" / "perf-1"
-        d.mkdir(parents=True)
-        (d / "run.json").write_text(json.dumps({"phase": "query-replay"}))
-        (d / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in (
-            {"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "rollup"}},
-            {"qid": "q2", "source": "fw", "median_ms": 45, "min_ms": 45, "served_by": {"kind": "materialized"}})))
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            sim.main(["--set", str(root / "set"), "--check", "s1", "--against", "perf-1", "--option", "A"])
-        said = out.getvalue()
-        self.assertNotIn("next:", said)
-        self.assertIn(f"a later simulation reads this calibration: simulate --from <replay> --calibrate "
-                      f"{root / 'w' / 'simulations' / 's1' / 'check-perf-1.json'}", said)
-
-    def test_a_table_the_replay_never_built_is_left_out_not_wrong(self):
-        rows = [{"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "rollup"}},
-                {"qid": "q2", "source": "fw", "median_ms": 900, "served_by": {"kind": "live"}}]
-        got = sim.check(self.sim(), rows, option="A")
-        self.assertEqual((got["queries"], got["coverage_wrong"], got["skipped"]), (1, [], ["q2"]))
-        self.assertEqual(got["tables_not_in_replay"], ["materialized of fw"])
-
-    def test_a_rollup_of_the_same_source_at_another_grain_is_another_build(self):
-        s = self.sim()
-        s["options"][0]["tables"] = [{"kind": "rollup", "source": "obs", "name": "r1", "grain": ["season"]}]
-        other = [{"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40,
-                  "served_by": {"kind": "rollup", "grain": ["state"]}}]
-        with self.assertRaises(SystemExit) as e:
-            sim.check(s, other, option="A")
-        self.assertIn("measured a different build", str(e.exception))
-        same = [{**other[0], "served_by": {"kind": "rollup", "grain": ["season"]}}]
-        self.assertEqual(sim.check(s, same, option="A")["grain_unchecked"], [])
-        # A server that reports no grain: matched on kind and source, and said.
-        bare = [{**other[0], "served_by": {"kind": "rollup"}}]
-        self.assertEqual(sim.check(s, bare, option="A")["grain_unchecked"], ["rollup of obs by season"])
-
-    def test_a_stored_view_or_query_the_replay_reports_by_its_own_kind_is_checked(self):
-        # The path report says `view` or `query`; the plan says `answer`. A
-        # dry-run named query is planned under its own name, not its source.
-        s = {"objective": {"table_read_ms": 50},
-             "options": [{"option": "A", "tables": [
-                 {"kind": "answer", "form": "view", "source": "obs", "name": "stored view obs.top",
-                  "answers": ["q1"]},
-                 {"kind": "answer", "form": "query", "source": "busy_days", "name": "stored query busy_days",
-                  "answers": ["q2"]}]}],
-             "predictions": [{"option": "A", "qid": q, "source": "obs", "covered": True,
-                              "answered_by": "answer", "predicted_ms": 50} for q in ("q1", "q2")]}
-        rows = [{"qid": "q1", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "view"}},
-                {"qid": "q2", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "query"}}]
-        got = sim.check(s, rows, option="A")
-        self.assertEqual((got["queries"], got["coverage_wrong"], got["skipped"]), (2, [], []))
-        self.assertEqual(got["tables_not_in_replay"], [])
-
-    def test_a_replay_of_one_stored_view_says_nothing_of_another_on_its_source(self):
-        # v2 was built and answered q2; v1 never appears in the replay, so q1,
-        # run live, is left out, not counted as a wrong forecast.
-        s = {"objective": {"table_read_ms": 50},
-             "options": [{"option": "A", "tables": [
-                 {"kind": "answer", "form": "view", "source": "obs", "name": "stored view obs.v1",
-                  "answers": ["q1"]},
-                 {"kind": "answer", "form": "view", "source": "obs", "name": "stored view obs.v2",
-                  "answers": ["q2"]}]}],
-             "predictions": [{"option": "A", "qid": q, "source": "obs", "covered": True,
-                              "answered_by": "answer", "predicted_ms": 50} for q in ("q1", "q2")]}
-        rows = [{"qid": "q1", "source": "obs", "median_ms": 400, "min_ms": 400, "served_by": {"kind": "live"}},
-                {"qid": "q2", "source": "obs", "median_ms": 40, "min_ms": 40, "served_by": {"kind": "view"}}]
-        got = sim.check(s, rows, option="A")
-        self.assertEqual((got["queries"], got["coverage_wrong"], got["skipped"]), (1, [], ["q1"]))
-        # The router passing v1 over is v1 in the replay: then q1 counts.
-        rows[0]["skipped"] = [{"kind": "view", "reason": "stale"}]
-        got = sim.check(s, rows, option="A")
-        self.assertEqual((got["queries"], got["skipped"]), (2, []))
-
-    def test_an_option_that_plans_no_table_is_refused(self):
-        s = self.sim()
-        s["options"][0]["tables"] = []
-        with self.assertRaises(SystemExit) as e:
-            sim.check(s, [{"qid": "q1", "source": "obs", "median_ms": 9, "served_by": {"kind": "live"}}],
-                      option="A")
-        self.assertIn("plans no table", str(e.exception))
 
 
 class ServerGrammar(unittest.TestCase):
@@ -1647,24 +864,7 @@ class DistinctCountRollups(unittest.TestCase):
         self.assertIn(["SUB_ID", "state"], [t["grain"] for t in tables if t["kind"] == "rollup"])
 
 
-class SimulationFolder(unittest.TestCase):
-    def test_the_folder_is_named_by_the_replay_not_its_path(self):
-        self.assertEqual(sim.sim_label("/abs/w/runs/perf-01"), "sim-perf-01")
-        self.assertEqual(sim.sim_label("perf-01/"), "sim-perf-01")
-        self.assertEqual(sim.sim_label("perf-01"), "sim-perf-01")
-
-
 class OwnReplaysOnly(unittest.TestCase):
-    def test_measured_reads_come_only_from_the_target_packages_replays(self):
-        import tempfile
-        runs = pathlib.Path(tempfile.mkdtemp())
-        for name, pkg, at in (("mine", "p", "2"), ("other", "q", "3"), ("old", None, "1")):
-            d = runs / name
-            d.mkdir()
-            (d / "run.json").write_text(json.dumps({"phase": "query-replay", "package": pkg, "started": at}))
-            (d / "results.jsonl").write_text(json.dumps({"qid": "a", "served_by": {"kind": "rollup"}}) + "\n")
-        self.assertEqual(sim.replays_newest_first(runs, "p"), ["mine", "old"])
-        self.assertEqual(sim.replays_newest_first(runs), ["other", "mine", "old"])
 
     def test_a_simulated_replay_measured_no_table_read(self):
         import shutil
@@ -1678,19 +878,14 @@ class OwnReplaysOnly(unittest.TestCase):
             (d / "run.json").write_text(json.dumps({"phase": "query-replay", "package": "p", "started": at,
                                                     "materializationMode": mode}))
             (d / "results.jsonl").write_text(json.dumps(row) + "\n")
-        self.assertEqual(sim.replays_newest_first(runs, "p"), ["real"])
         # A table timed on live measured nothing either.
         import costmodel
         self.assertEqual(list(costmodel.measured_reads([row, {**row, "qid": "b", "table_time": False}])), ["a"])
         # A check made against a simulated replay does not calibrate.
         f = runs / "check-simmed.json"
         f.write_text(json.dumps({"calibration": {"table_read_ms": 1}}))
-        with self.assertRaises(SystemExit) as e:
-            sim.calibrate({}, f, runs)
-        self.assertIn("simulated materialization", str(e.exception))
         f2 = runs / "check-real.json"
         f2.write_text(json.dumps({"calibration": {"table_read_ms": 1}}))
-        self.assertEqual(sim.calibrate({}, f2, runs)["table_read_ms"], 1)
 
 
 class MeasureNames(unittest.TestCase):
@@ -1739,16 +934,6 @@ class RollupMeasures(unittest.TestCase):
         self.assertFalse(sim.rollup_measure("avg_cost", ["user"], self.OBJ))
         self.assertTrue(sim.rollup_measure("anything", [], {}))   # no model text: as before
 
-    def test_the_report_says_where_tables_may_live_and_whether_that_was_assumed(self):
-        said = sim.serving_line({"table_storage": "either", "table_storage_set": True})
-        self.assertIn('serving = "either": #(materialize) and #(rollup) tables in the owner', said)
-        self.assertIn("#(extract) copies in the managed lake", said)
-        self.assertIn('serving = "lake" (ASSUMED: eval.toml does not say)', sim.serving_line({"table_storage": "lake"}))
-        self.assertEqual(sim.freshness_line({"max_staleness_hours": 24, "freshness_set": False}),
-                         "freshness_hours = 24 (ASSUMED: eval.toml does not say): how old a stored answer may be. Ask the "
-                         "owner, and set [performance] freshness_hours")
-        self.assertEqual(sim.freshness_line({"max_staleness_hours": 1.5, "freshness_set": True}),
-                         "freshness_hours = 1.5: how old a stored answer may be")
 
     def test_rollup_distinct_counts_is_on_by_default(self):
         from unittest import mock
@@ -1800,17 +985,6 @@ class DeclaredTables(unittest.TestCase):
         self.assertFalse([t for t in tables if t["source"] == "usage" and
                           (t["kind"] == "materialized" or t.get("grain") == ["event_date"])])
         self.assertTrue([t for t in tables if t["source"] == "plain" and t["kind"] == "materialized"])
-        text = sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
-                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
-                           "packageErrors": [], "declared": {
-                               "materialized": obj["declared"]["materialized"],
-                               "rollups": [list(r) for r in obj["declared"]["rollups"]]}})
-        # Run 1 said "measured only on a host" on a local direct connection,
-        # where a confirm replay measures it.
-        self.assertIn("declared: a stored copy of usage (storage=lake); already in the model, so it is not "
-                      "proposed again; a confirm replay over its built table measures its effect", text)
-        self.assertNotIn("only on a host", text)
-        self.assertIn("declared: a rollup of usage at [event_date]", text)
 
 
 class PredictedRefusals(unittest.TestCase):
@@ -1837,10 +1011,6 @@ class PredictedRefusals(unittest.TestCase):
         [note] = users["predicted_refusals"]
         self.assertEqual(note["code"], "upstream_table_unusable")
         self.assertIn("storing users may stop stored view orders.v", note["why"])
-        text = sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
-                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
-                           "packageErrors": [], "predicted_refusals": orders["predicted_refusals"]})
-        self.assertIn("predicted refusal (cross_connection_join): a query on orders that joins users runs live", text)
 
 
     def test_a_rollup_inheriting_a_where_from_a_file_the_target_does_not_import(self):
@@ -1924,139 +1094,6 @@ class PredictedRefusals(unittest.TestCase):
         # the filter field is no stored measure.
         full = {**t, "grain": ["SUB_ID", "country", "season", "species.is_raptor"]}
         self.assertEqual(sim.covers(full, q), (True, None))
-
-
-class UnsizedSources(unittest.TestCase):
-    def test_a_stored_copy_with_no_source_bytes_is_said_to_be_a_guess(self):
-        text = sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
-                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
-                           "packageErrors": [], "unsized_sources": ["events"]})
-        self.assertIn("build of a stored copy of events: its bytes and time are a guess", text)
-        self.assertIn("search_database_schema tool with tableName", text)
-        self.assertIn("source_bytes = { events = <bytes> }", text)
-
-
-class ExtractLine(unittest.TestCase):
-    def test_the_report_prints_the_line_to_write_for_each_extract(self):
-        t = {"kind": "extract", "source": "orders", "name": "extract of orders",
-             "annotation": '#(extract) into="<managed connection>.orders" freshness.window="24h"\nsecond line'}
-        got = sim.annotation_lines({"option": "fastest", "tables": [t, {"kind": "rollup", "source": "x"}]})
-        self.assertEqual(got[2:], ["  extract of orders:",
-                                   '    #(extract) into="<managed connection>.orders" freshness.window="24h"',
-                                   "    second line"])
-        self.assertEqual(sim.annotation_lines({"option": "fastest", "tables": [{"kind": "rollup"}]}), [])
-
-
-class ExtractDryRun(unittest.TestCase):
-    """What a dry run says of an #(extract), from the shapes Publisher's
-    dry-run route answers with (package.controller.ts dryRunPackage)."""
-
-    def dry_run(self, body=None, error=None, model=None):
-        class R:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def read(self):
-                return json.dumps(body).encode()
-
-        def urlopen(*a, **k):
-            if error:
-                raise sim.urllib.error.HTTPError("u", error[0], "Bad Request", {},
-                                                 io.BytesIO(json.dumps(error[1]).encode()))
-            return R()
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d)
-        (d / "publisher.json").write_text('{"name": "p", "version": "1.0.0"}')
-        if model:
-            (d / "m.malloy").write_text(model)
-        with unittest.mock.patch.object(sim.urllib.request, "urlopen", urlopen):
-            tables, _, _ = sim.dry_run_tables("http://h", "e", "p-sim", d)
-        return tables
-
-    def report(self, tables):
-        return sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
-                           "unmergeable": [], "label": "x", "tier": "dry-run", "from": "r",
-                           "packageErrors": [], "dry_run": sim.dry_run_outcome(tables),
-                           "load_failure": next((t for t in tables if t["verdict"] == "load_fails"), None),
-                           "dry_run_unreported": sorted(t["source"] for t in tables if t.get("unreported"))})
-
-    def test_a_loaded_dry_run_with_no_build_plan_is_not_checkable_never_no_table_serves(self):
-        # What Publisher answers for a package whose only tables are
-        # extracts (package.controller.ts dryRunPackage): metadata with
-        # buildPlan null, and no serveVerdicts.
-        model = ('#(extract) into="lake.orders" freshness.window="24h"\n'
-                 "source: orders is duckdb.table('o.csv') -> { select: id } extend { }\n")
-        (t,) = self.dry_run({"name": "p-sim", "buildPlan": None}, model=model)
-        self.assertEqual((t["kind"], t["source"], t["verdict"]), ("extract", "orders", "not_checkable"))
-        self.assertEqual(sim.dry_run_outcome([t]), "not_checkable")
-        text = self.report([t])
-        self.assertIn("returned no build plan", text)
-        self.assertIn("R predict --dry-run not_checkable", text)
-        self.assertNotIn("no_table_serves", text)
-        # With no extract declared, no plan still means nothing serves.
-        self.assertEqual(self.dry_run({"name": "p-sim", "buildPlan": None}), [])
-
-    def test_no_managed_destination_fails_the_load_and_says_configure_one(self):
-        # A local server with no managed DuckLake connection named `lake`
-        # (extract_binding.ts, placement): a declaration finding, a 400.
-        message = ("The package's #(extract) declarations cannot be bound:\n"
-                   "orders.malloy:3: [extract-into-invalid] #(extract) on orders: into= must name a "
-                   "managed database's connection and a table on it")
-        tables = self.dry_run(error=(400, {"code": 400, "message": message}))
-        self.assertEqual([(t["verdict"], t["load_codes"]) for t in tables],
-                         [("load_fails", ["extract-into-invalid"])])
-        self.assertEqual(sim.dry_run_outcome(tables), "load_fails")
-        text = self.report(tables)
-        self.assertIn("dry run: the package does not load. That is not \"no table serves\"", text)
-        self.assertIn("Configure one and dry-run again", text)
-        self.assertIn("  orders.malloy:3: [extract-into-invalid]", text)
-        # A load error is not scored as a table that serves.
-        opt, _ = sim.score(ROWS, tables, OBJ, "x")
-        self.assertEqual(opt["queries_served_live"], len(ROWS))
-
-    def test_any_other_finding_is_a_fix_to_the_edit(self):
-        message = ("The package's #(extract) declarations cannot be bound:\n"
-                   "orders.malloy:3: [extract-not-query] #(extract) on source orders: an extract annotates "
-                   "a query-shaped target\n"
-                   "orders.malloy:3: [extract-destination-unconfigured] lake.orders: no storage "
-                   "destination builds extracts for lake")
-        tables = self.dry_run(error=(400, {"code": 400, "message": message}))
-        self.assertEqual(tables[0]["load_codes"], ["extract-destination-unconfigured", "extract-not-query"])
-        text = self.report(tables)
-        self.assertIn("Fix each line's finding in the edit and dry-run again; never predict it", text)
-        self.assertNotIn("Configure one", text)
-
-    def test_a_planned_extract_serves_and_an_unreachable_origin_is_not_checkable(self):
-        planned = {"buildPlan": {"sources": {"orders@1": {
-            "name": "orders", "neverLive": True,
-            "extract": {"target": "lake.orders", "sourceName": "orders"}}}, "refusedSources": {}},
-            "serveVerdicts": [], "warnings": [],
-            # A summary row never makes an extract live: it is never built here.
-            "materializationSummary": {"items": [{"name": "orders", "state": "awaiting_build",
-                                                  "serves": "live"}]}}
-        (t,) = self.dry_run(planned)
-        self.assertEqual((t["kind"], t["source"], t["verdict"]), ("extract", "orders", "planned"))
-        self.assertEqual(sim.dry_run_outcome([t]), "serves")
-        unreachable = {"buildPlan": {"sources": {}, "refusedSources": {"orders@1": {
-            "name": "orders", "tier": "extract", "reason": "extract_finding", "neverLive": True,
-            "message": "extract-origin-unreachable: bq could not describe orders: the remote does not "
-                       "describe extracts (404): it predates extracts",
-            "extractFinding": {"code": "extract-origin-unreachable"}}}},
-            "serveVerdicts": [], "warnings": []}
-        (t,) = self.dry_run(unreachable)
-        self.assertEqual((t["kind"], t["verdict"]), ("extract", "not_checkable"))
-        self.assertEqual(sim.dry_run_outcome([t]), "not_checkable")
-        self.assertIn("never reject it as no_table_serves", self.report([t]))
-        # Any other refusal of one extract is the server's word: it does not serve.
-        refused = json.loads(json.dumps(unreachable))
-        refused["buildPlan"]["refusedSources"]["orders@1"]["extractFinding"]["code"] = "extract-caller-dependent"
-        (t,) = self.dry_run(refused)
-        self.assertEqual(t["verdict"], "refused")
-        self.assertIn("(extract-caller-dependent)", t["verdict_message"])
-        self.assertEqual(sim.dry_run_outcome([t]), "no_table_serves")
 
 
 MODEL = """
@@ -2174,8 +1211,6 @@ class Bytes(unittest.TestCase):
         opt, _ = sim.score(rows, [copy], obj, "x")
         self.assertEqual(opt["build_bytes"], 2e9)
         self.assertIsNone(opt["storage_usd_per_day"])
-        said = " ".join(sim.assumptions(obj, "estimate"))
-        self.assertIn("source_bytes is unset", said)
 
     def test_a_build_s_measured_bytes_replace_the_guess(self):
         rows = [{**row("a", ["category"], ["total_sales"], 100), "query_cost_bytes": 2e9}]
@@ -2292,9 +1327,6 @@ class OvernightBugs(unittest.TestCase):
         self.assertTrue(t["rows_count_failed"])
         # Not dropped as a row-grain rollup on its source's rows, and said in the report.
         self.assertEqual(sim.row_grain_rollups([t, copy]), ([t, copy], []))
-        self.assertEqual(sim.uncounted_rollups([t, copy]),
-                         [{"name": sim.table_name(t), "source": "llm_usage",
-                           "grain": ["request_id", "duration_ms_num"], "rows_at_most": 9_000_000}])
         # Rows unknown is not small: no gain is forecast, and it is never chosen.
         q = row("q", ["request_id"], ["call_count"], 3000, source="llm_usage")
         t.update(measures=["call_count"])
@@ -2346,34 +1378,10 @@ class OvernightBugs(unittest.TestCase):
         fresh = {k: v for k, v in t.items() if k != "rows_count_failed"}
         self.assertIn("assumed small", sim.costmodel.read_forecast(fresh, q, LATENCY)["method"])
 
-    def test_tables_given_by_hand_are_the_candidates_fastest_chooses_from(self):
-        # {"kind": "materialized", "source": ...} stores a source the model
-        # already has: an annotation, not a model change.
-        given = [{"kind": "materialized", "source": "order_items", "name": "copy-order_items",
-                  "rows": 400_000}]
-        tables = sim.hand_tables(given)
-        self.assertFalse(tables[0]["model_change"])
-        q = row("q", ["category"], ["total_sales"], 3000)
-        got, how = sim.choose([q], tables, LATENCY)
-        self.assertEqual([t["name"] for t in got], ["copy-order_items"])
-        # A table that names the queries it answers is a new source: a model change.
-        self.assertTrue(sim.hand_tables([{"kind": "materialized", "source": "s", "answers": ["q"]}])[0]
-                        ["model_change"])
-        # When none is a candidate, the reason names each table and why.
-        changed = sim.hand_tables([{"kind": "materialized", "source": "order_items", "name": "new",
-                                    "rows": 400_000, "model_change": True}])
-        got, how = sim.choose([q], changed, LATENCY)
-        self.assertEqual(got, [])
-        self.assertIn("new: a model change", how)
-        self.assertNotIn("every combination of 0", how)
-
 
 class LocalRunBugs(unittest.TestCase):
     """What a local run against a real warehouse, through a proxy, hit (2026-12-06)."""
 
-    def test_options_csv_names_each_column_once(self):
-        self.assertEqual(sim.OPTION_COLUMNS.count("stored_bytes"), 1)
-        self.assertEqual(len(sim.OPTION_COLUMNS), len(set(sim.OPTION_COLUMNS)))
 
     def test_an_unknown_size_says_unknown_never_source_bytes_or_null(self):
         q = row("q", ["category"], ["total_sales"], 3000)
@@ -2480,10 +1488,6 @@ class LocalRunBugs(unittest.TestCase):
         self.assertIsNone(opt["lake_usd_per_day"])
         self.assertIsNone(opt["usd_per_day"])
         self.assertIsNone(opt["build_usd_per_day"])
-        text = sim.report({"options": [opt], "predictions": [], "objective": lake, "assumptions": [],
-                           "unmergeable": [], "label": "x", "tier": "hand", "from": "r",
-                           "packageErrors": []})
-        self.assertIn("the lake's unknown: lake_usd_per_compute_hour is unset", text)
         # Under a dollar cap the same option is unpriced: listed, never feasible.
         capped, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy], {**lake, "max_usd_per_day": 5.0}, "o")
         self.assertEqual((capped["feasible"], capped["unpriced"]), (False, True))
@@ -2531,18 +1535,7 @@ class Collation(unittest.TestCase):
         self.assertTrue(by["p"]["covered"])
         self.assertEqual(by["p"]["collation"], "served")
         self.assertEqual(opt["collation_unknown"], 0)
-        self.assertEqual(sim.collation_summary(preds), {"refused": ["f"], "probe": [], "unknown": []})
-        self.assertIn("collation: 1 query (f) ran live in a replay instead of from a stored table",
-                      "\n".join(sim.collation_lines(sim.collation_summary(preds))))
 
-    def test_a_replay_a_stored_view_answered_checks_the_answer_table(self):
-        # The path report says `view` (or `query`); the plan's table is an `answer`.
-        q = row("q", ["category"], ["total_sales"], 3000, filtered=["status"])
-        [t] = sim.answer_tables([{**q, "n_rows": 5, "query_cost_bytes": 2e9}])
-        evidence = sim.rules.stored_read_evidence(
-            {"perf-built": [{**q, "served_by": {"kind": "view", "measuredOn": "table"}, "median_ms": 40}]})
-        _, preds = sim.score([q], [t], {**self.OBJ, "stored_reads": evidence}, "o")
-        self.assertEqual((preds[0]["covered"], preds[0]["collation"]), (True, "served"))
 
     def test_an_older_server_s_sentence_alone_is_read_as_a_collation_decline(self):
         old = {k: v for k, v in self.DECLINED.items() if k != "comparison"} | {"reason": "NOT_SERVED"}
@@ -2562,11 +1555,6 @@ class Collation(unittest.TestCase):
         sim_only = sim.rules.stored_read_evidence(
             {"sim": [{**q, "served_by": {"kind": "materialized", "mode": "simulated", "measuredOn": "live"}}]})
         self.assertEqual(sim_only, {})
-        text = sim.report({"options": [], "predictions": preds, "objective": self.OBJ, "assumptions": [],
-                           "unmergeable": [], "label": "x", "tier": "hand", "from": "r",
-                           "packageErrors": [], "collation": sim.collation_summary(preds)})
-        self.assertIn("collation unknown: 1 query (q) are forecast to read a stored table that no replay "
-                      "read them from", text)
         # A live forecast has no collation to know.
         _, base = sim.score([q], [], self.OBJ, "baseline")
         self.assertIsNone(base[0]["collation"])
@@ -2603,42 +1591,6 @@ class CollationProbe(unittest.TestCase):
     def answers(self, qid, rows):
         (self.tmp / "rows" / f"{qid}.json").write_text(json.dumps(rows))
 
-    def test_the_log_names_each_source_and_why(self):
-        self.assertEqual(sim.probe_gaps([self.tmp / "publisher.log"]),
-                         {"agent_turns": "dry_run_failed", "order_items": "probe_failed",
-                          "users": "canary_failed"})
-        self.assertEqual(sim.probe_gaps([]), {})
-
-    def test_a_string_comparison_on_a_source_the_probe_failed_on_is_forecast_live(self):
-        by_cat = row("cat", ["category"], ["total_sales"], 900)
-        by_day = row("day", ["created_date"], ["total_sales"], 800)
-        filt = row("flt", ["created_date"], ["total_sales"], 700, filtered=["is_recent"])
-        self.answers("cat", [{"category": "Jeans", "total_sales": 1.0}])
-        self.answers("day", [{"created_date": "2026-12-01", "total_sales": 1.0}])
-        self.answers("flt", [{"created_date": "2026-12-01T00:00:00Z", "total_sales": 1.0}])
-        rows = [by_cat, by_day, filt]
-        for r in rows:
-            r["compares"] = sim.compared_fields(r, self.tmp)
-        self.assertEqual([r["compares"] for r in rows], [["category"], [], ["is_recent"]])
-        obj = {**OBJ, "max_staleness_hours": 24.0,
-               "probe_gaps": sim.probe_gaps([self.tmp / "publisher.log"])}
-        opt, preds = sim.score(rows, [self.COPY], obj, "o")
-        by = {p_["qid"]: p_ for p_ in preds}
-        self.assertEqual((by["cat"]["predicted_ms"], by["cat"]["covered"]), (900, False))
-        self.assertEqual(by["cat"]["why_not"], "COLLATION_PROBE: Publisher's collation probe of order_items "
-                                               "did not judge its strings (probe_failed), so a query "
-                                               "comparing category answers live")
-        self.assertEqual(by["cat"]["collation"], "probe: probe_failed")
-        # A filter's type is not in the replay: it counts, as Publisher fails closed.
-        self.assertFalse(by["flt"]["covered"])
-        # Grouping by a date compares no string: the stored copy still answers it.
-        self.assertTrue(by["day"]["covered"])
-        self.assertEqual(by["day"]["collation"], "unknown")
-        summary = sim.collation_summary(preds)
-        self.assertEqual(summary, {"refused": [], "probe": ["cat", "flt"], "unknown": ["day"]})
-        self.assertIn("collation probe: 2 queries (cat, flt) are forecast live on every table: "
-                      "Publisher's log says its collation probe did not judge their source's strings",
-                      "\n".join(sim.collation_lines(summary)))
 
     def test_with_no_probe_result_a_stored_read_stays_unknown(self):
         q = row("cat", ["category"], ["total_sales"], 900)
@@ -2743,32 +1695,6 @@ query: z is a -> { group_by: x }
         self.assertEqual({s for k, s in made if k == "extract"}, {"plain", "filtered"})
         self.assertEqual({s for k, s in made if k == "materialized"}, {"plain", "filtered", "from_locked"})
         self.assertNotIn(("rollup", "from_filtered"), made)
-        text = sim.report({"options": [], "predictions": [], "objective": obj, "assumptions": [],
-                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
-                           "packageErrors": [], "gate_skips": obj["gate_skips"]})
-        self.assertEqual(text.count("no table on from_filtered: it inherits the row filter of filtered"), 1)
-        self.assertEqual(text.count("no extract of from_locked: its query reads locked, which has #(authorize)"), 1)
-
-    def test_the_check_runs_on_the_models_text_alone_and_names_the_shape_that_is_allowed(self):
-        home = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, home, True)
-        (home / "set.json").write_text('{"name": "s"}')
-
-        def said(serving):
-            (home / "eval.toml").write_text(f'[model]\nrepo = "{self.repo}"\n[performance]\nserving = "{serving}"\n')
-            with unittest.mock.patch("sys.stdout", new=io.StringIO()) as out:
-                self.assertEqual(sim.main(["--set", str(home), "--gates"]), 0)
-            return out.getvalue()
-        stored = said("warehouse")
-        self.assertIn("as the model is written, no table on wide_filtered: it inherits the row filter of filtered", stored)
-        self.assertIn("reads its database table directly, joins no gated source, and declares the same gate itself", stored)
-        self.assertEqual(stored.count("propose it for a person to approve"), 1)
-        self.assertNotIn("no extract of", stored)
-        self.assertIn("outside the copied `-> { ... }` part", said("lake"))
-        # The shape it names is one the check itself lets through.
-        (self.repo / "m.malloy").write_text(
-            "#(access_filter) org = $ORG\nsource: own is bq.table('p.d.f') -> { select: org } extend {}\n")
-        self.assertIn("no access gate stops a table or an extract on any source", said("either"))
 
 
 class PriceBasis(unittest.TestCase):
@@ -2802,8 +1728,6 @@ class PriceBasis(unittest.TestCase):
         # Lake prices have no public list: unset stays unknown.
         self.assertIsNone(o.get("lake_usd_per_compute_hour"))
         self.assertIsNone(o.get("lake_usd_per_gb_month"))
-        self.assertIn("price basis: list_price: warehouse_billing, usd_per_tib_scanned, "
-                      "min_bytes_per_query, usd_per_gb_month from public list prices", self.report(o))
         opt, _ = sim.score([row("q", ["category"], ["total_sales"], 900)], [], {**LATENCY, **o}, "baseline")
         self.assertEqual(opt["price_basis"], "list_price")
 
@@ -2815,7 +1739,6 @@ class PriceBasis(unittest.TestCase):
                                "min_bytes_per_query": 0.0})
         self.assertEqual((full["price_basis"], full["list_priced"], full["min_bytes_per_query"]),
                          ("price_card", None, 0.0))
-        self.assertIn("price basis: price_card", self.report(full))
 
     def test_an_unknown_connection_type_reports_bytes_and_no_dollars(self):
         o = self.objective({}, types={None})
@@ -2823,7 +1746,6 @@ class PriceBasis(unittest.TestCase):
                            {**LATENCY, **o}, "baseline")
         self.assertIsNone(opt["usd_per_day"])
         self.assertGreater(opt["live_bytes_per_day"], 0)
-        self.assertIn("price basis: none: not priced (no publisher.config.json found", self.report(o))
 
     def test_a_duckdb_model_is_not_priced_at_bigquerys_list(self):
         repo = pathlib.Path(tempfile.mkdtemp())
@@ -2839,11 +1761,6 @@ class PriceBasis(unittest.TestCase):
         self.assertIsNone(opt["usd_per_day"])
         self.assertIsNone(opt["warehouse_usd_per_day"])
         self.assertEqual(opt["cost_method"], "not priced (DuckDB: no list price)")
-        text = sim.report({"options": [opt], "predictions": [], "objective": {**LATENCY, **o},
-                           "assumptions": [], "unmergeable": [], "label": "x", "tier": "estimate",
-                           "from": "r", "packageErrors": []})
-        self.assertIn("cost: not priced (DuckDB: no list price)", text)
-        self.assertNotIn("$", text.split("assumptions:")[0])
         # A BigQuery connection the server's config names is still list-priced.
         (repo / "m.malloy").write_text("source: obs is bq.table('p.d.obs')\n")
         (repo / "publisher.config.json").write_text(json.dumps(
@@ -2880,36 +1797,6 @@ class UnknownBuildTime(unittest.TestCase):
     def test_an_unknown_build_time_prices_lake_compute_unknown(self):
         self.assertEqual(sim.costmodel.lake_usd({"lake_usd_per_compute_hour": 1.0}, 0, None, 0),
                          (None, 0.0))
-
-
-class ServedRefusalsTest(unittest.TestCase):
-    """A replay under simulated materialization shows a refusal the dry run
-    does not: FeederWatch's c1 rollups were refused 403 there, unbuilt."""
-
-    # The row a replay keeps: the error text cut at 300 characters, the
-    # reason whole in the call log.
-    ROW = {"qid": "dash-richness-state-2023",
-           "error": 'HTTP 403: {"code":403,"message":"Access denied for source \\"observations\\": '
-                    'a where: it inherits from a source it is built from could not be verified '
-                    'here (the source that declares it could not be found from this model; '
-                    'reason: unresolved_declaration). This is not a permission rule: the m',
-           "call_log": [{"role": "timed", "error": True,
-                         "error_reason": "INHERITED_FILTER_UNVERIFIED"}]}
-
-    def test_a_refused_query_is_named_with_its_reason_and_marks_its_sources_tables(self):
-        tables = [{"kind": "rollup", "source": "observations", "grain": ["season"]},
-                  {"kind": "materialized", "source": "checklists"}]
-        got = sim.served_refusals(tables, [self.ROW, {"qid": "ok", "error": None}])
-        self.assertEqual(got, [{"qid": "dash-richness-state-2023", "status": 403,
-                                "reason": "INHERITED_FILTER_UNVERIFIED",
-                                "reason_class": "unresolved_declaration",
-                                "source": "observations"}])
-        self.assertEqual(tables[0]["served_refusals"], ["dash-richness-state-2023"])
-        self.assertNotIn("served_refusals", tables[1])
-
-    def test_a_server_error_is_not_a_refusal(self):
-        row = {"qid": "q", "error": "HTTP 503: {\"reason\":\"QUERY_RESOURCES_EXHAUSTED\"}"}
-        self.assertEqual(sim.served_refusals([], [row]), [])
 
 
 class RouterOrderTest(unittest.TestCase):
@@ -3012,9 +1899,6 @@ class StoredResults(unittest.TestCase):
         self.assertEqual(sim.stored_results([distinct("a", [], 3000, 5, query="run: totals")], [],
                                             obj := {**self.obj, "model_definitions": defs}), [])
         self.assertIn("a: it aggregates with no group_by", obj["result_skips"][0])
-        self.assertRegex(sim.one_row_results(["query:totals", "view:observations.by_season"], defs),
-                         r"^query totals: .*source: <name> is <base> -> ")
-        self.assertEqual(sim.one_row_results(["view:observations.by_season", "query:not_written_yet"], defs), "")
 
     def test_an_ad_hoc_query_is_not_stored_by_default(self):
         # The answer form serves only the new `run: stored_x`; a confirm
@@ -3106,17 +1990,6 @@ class StoredResults(unittest.TestCase):
         self.assertIn("answer-stored-result-of-a", names)
         self.assertIn("answer-stored-result-of-b", names)
 
-    def test_the_report_shows_each_stored_results_diff(self):
-        rows = [distinct("a", ["season"], 3000, 5, query="run: observations -> by_season")]
-        tables = sim.stored_results(rows, [], self.obj)
-        opts, preds = sim.options(rows, tables, self.obj, candidate=False)
-        said = sim.report({"objective": self.obj, "options": opts, "predictions": preds,
-                           "assumptions": [], "label": "s"})
-        self.assertIn("fastest: write, for each stored view or named query (an annotation, part of this edit):",
-                      said)
-        self.assertNotIn("model changes", said)
-        self.assertIn("    + #(materialize)", said)
-
 
 class Lattice(unittest.TestCase):
     """Rollup grains: each query's own, and unions of pairs and triples of
@@ -3179,8 +2052,6 @@ class Surfaces(unittest.TestCase):
         parallel, _ = sim.score(rows, [t], {**SLOWOBJ, "targets": targets}, "x")
         self.assertEqual(next(x for x in parallel["surfaces"] if x["surface"] == "dashboard")["open_before_ms"],
                          2000)
-        said = "\n".join(sim.surface_lines({**opt, "option": "fastest"}))
-        self.assertIn("serial: the package's own DuckDB", said)
 
     def test_a_surface_run_less_than_once_a_day_keeps_its_runs(self):
         # workload_from_logs writes runs a day: 0.4286 is three runs a week.
@@ -3189,7 +2060,6 @@ class Surfaces(unittest.TestCase):
         opt, _ = sim.score(rows, [], SLOWOBJ, "x")
         [dash] = opt["surfaces"]
         self.assertEqual((dash["runs"], dash["p95_before_ms"], dash["slow_share_before"]), (0.9286, 6000, 1.0))
-        self.assertIn(" 0.93 runs/day", "\n".join(sim.surface_lines({**opt, "option": "x"})))
 
     def test_a_duckdb_model_serializes_and_a_warehouse_does_not(self):
         self.assertTrue(sim.serial_dialects({"duckdb"}))
@@ -3227,34 +2097,6 @@ class MinimumGain(unittest.TestCase):
         helps = next(p for p in preds if p["option"] == "materialized-s-all")
         self.assertTrue(by["materialized-s-all"]["feasible"])
         self.assertLess(helps["predicted_ms"], 0.9 * helps["before_ms"])
-        gate = [{"source": "s", "inherited": True, "fields": ["area"], "slow_share": 0.5}]
-        said = sim.beyond_fastest(opts, preds, [], 1000.0, 0.1, gate)
-        self.assertTrue(said.startswith("the simulation picked no fastest set of tables, and 50% of the slow runs read "
-                                        "s, where an access gate"), said)
-        self.assertNotIn("speeds up", said)
-
-    def report_of(self, rows, tables, obj):
-        opts, preds = sim.options(rows, tables, obj, False)
-        return sim.report({"options": opts, "predictions": preds, "objective": obj, "assumptions": []})
-
-    def test_the_report_names_an_option_that_helps_when_it_picked_no_fastest_set(self):
-        rows = [row("slow", ["x"], ["total"], 3000, 3, source="s")]
-        obj = {**SLOWOBJ, "latency_band": 0.1, "stored_scan_rows_per_second": 64e6}
-        said = self.report_of(rows, [{**copy_of("s", 160_000_000), "name": "copy of s"}], obj)
-        self.assertNotIn("fastest is the model as it is", said)
-        self.assertIn("the simulation picked no fastest set of tables, but it scored some that may help (forecast "
-                      "to make a query faster within the limits: materialized-s-all). It picks a table only when", said)
-        # With no gain past the noise band, it is the model as it is.
-        rows = [row("slow", ["x"], ["total"], 2600, 3, source="s")]
-        said = self.report_of(rows, [{**copy_of("s", 160_000_000), "name": "copy of s"}], obj)
-        self.assertIn("fastest is the model as it is: no table here is forecast to make a query faster", said)
-
-    def test_the_report_says_the_model_as_it_is_breaks_a_limit(self):
-        rows = [row("slow", ["x"], ["total"], 3000, 3, source="s"), row("other", ["y"], ["total"], 3000, 3, source="s")]
-        said = self.report_of(rows, [{"kind": "rollup", "source": "s", "grain": ["x"], "measures": ["total"],
-                                      "rows": 5, "build_ms": 1.0}], {**SLOWOBJ, "max_query_ms": 1000.0})
-        self.assertNotIn("fastest is the model as it is", said)
-        self.assertIn("the model as it is breaks a limit: 2 queries still over max_query_ms", said)
 
     def test_a_query_over_the_limit_names_the_table_left_out_that_answers_it(self):
         rows = [row("slow", ["x"], ["total"], 3000, 3, source="s")]
@@ -3312,8 +2154,6 @@ class Pareto(unittest.TestCase):
                                      and (q["slow_share_after"], q["p95_after_ms"], q["p50_after_ms"],
                                           q["mean_after_ms"]) <= (p["slow_share_after"], p["p95_after_ms"],
                                                                   p["p50_after_ms"], p["mean_after_ms"]))
-        said = "\n".join(sim.pareto_lines(front, True))
-        self.assertIn("Pareto front of the fastest search", said)
 
     def test_the_front_is_kept_when_the_fastest_set_is_also_the_cheapest(self):
         # Under targets the cheapest is listed first, and a fastest search

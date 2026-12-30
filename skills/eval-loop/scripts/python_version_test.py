@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The skills' scripts run on every Python 3.11, 3.11.0 included (reference/optimizing-locally.md, "What you need").
+"""The skills' scripts run on every Python 3.11, 3.11.0 included.
 
 A machine that runs a loop may hold an older 3.11 than the one the tests run on: `tarfile`'s `filter` argument
 arrived in 3.11.4, and stopped a run on 3.11.2 that every test had passed. This reads the source, so it finds the
@@ -15,7 +15,6 @@ looked up with getattr, a changed behavior under an old name, and what a third-p
 import ast
 import io
 import pathlib
-import sys
 import tokenize
 import unittest
 
@@ -88,7 +87,7 @@ def newer(text: str) -> list[tuple[int, str]]:
 class EveryScriptRunsOnPython311(unittest.TestCase):
     def test_no_script_uses_what_arrived_after_3_11_0(self):
         files = [p for p in sorted(SKILLS.rglob("*.py")) if "node_modules" not in p.parts]
-        self.assertGreater(len(files), 100)
+        self.assertGreater(len(files), 40)
         bad = [f"{p.relative_to(SKILLS)}:{at}: {what}" for p in files for at, what in newer(p.read_text(encoding="utf-8"))]
         self.assertEqual(bad, [], "these need a newer Python than 3.11.0, which a machine that runs a loop may have")
 

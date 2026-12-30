@@ -1,4 +1,4 @@
-"""The two results apps' own scripts parse as ES modules: a page that fails to parse draws nothing, and only the page
+"""The results app's own scripts parse as ES modules: a page that fails to parse draws nothing, and only the page
 tests (a server and a browser) would see it. A second `const` of one name in app.js did that once. Also the two rules
 that keep a bad sign in sight on the results app's speed pages. Needs Node."""
 import json
@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 TEMPLATES = pathlib.Path(__file__).resolve().parent.parent / "templates"
-APPS = {"history-package": ("app.js", "guide.js", "words.js"), "results-package": ("app.js", "lib.js")}
+APPS = {"results-package": ("app.js", "lib.js")}
 
 
 class AppParses(unittest.TestCase):

@@ -747,7 +747,7 @@ class Steps(unittest.TestCase):
         def send(*a, **k):
             sent.append((a[3], a[4]))
             return {"error": None, "rows": [{"rows__": 7}]}
-        cfg = simulate.config.Config(self.host.repo, None, {"model": {"environment": "e", "package": "p", "publisher": "http://x"}}, {})
+        cfg = simulate.config.Config({"model": {"environment": "e", "package": "p", "publisher": "http://x"}})
         cfg.send, cfg.file_of = send, asked.file_of
         tables = [{"kind": "materialized", "source": x, "grain": []} for x in ("sites", "hidden")]
         simulate.count_rows(cfg, [{"qid": "q", "modelPath": "board.malloy", "shape": {"sourceName": "s"}}], tables)
