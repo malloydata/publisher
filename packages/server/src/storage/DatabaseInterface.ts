@@ -874,7 +874,7 @@ export interface NamedSettings {
    config: Record<string, unknown>;
 }
 
-/** A storage destination that builds into a schema some package's pipelines own. */
+/** A storage destination that may build into a schema some package's pipelines own. */
 export interface OwnedDestination {
    name: string;
    /** The rest of a sentence its name opens: the schema, never whose it is. */
