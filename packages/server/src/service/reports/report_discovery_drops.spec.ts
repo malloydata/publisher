@@ -7,6 +7,10 @@
  * produced no facts and no error, a grid report that does not compile (listed
  * anyway, carrying its error), and a lint that stops early. Each is a way a
  * report could vanish with nothing said, which is what these lock out.
+ *
+ * A package-load worker lists the package, so each fault is put inside the
+ * real worker (`listing_faults.ts`), and the line it logs is the entry the
+ * pool writes on this thread for it.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { expectRefused } from "../../test_helpers/expect_refused";
@@ -15,27 +19,38 @@ import os from "os";
 import path from "path";
 import { logger } from "../../logger";
 import type { components } from "../../api";
-import * as reportManifest from "./report_manifest";
+import {
+   restoreListingPool,
+   setListingFaults,
+   useFaultedListingPool,
+} from "../../test_helpers/listing_faults";
 import { Environment } from "../environment/environment";
-import { Model } from "../package/model";
 import { Package } from "../package/package";
 import { parsePackageName } from "../core/identity";
+import * as reportManifest from "./report_manifest";
 
 type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]
 >[number];
 
-/** Whether `logger.warn` logged `message` for `modelPath`. */
+/** Whether a worker's job logged `message` for `modelPath`, as a warning written here. */
 const logged = (
-   warn: { mock: { calls: unknown[][] } },
+   entries: { mock: { calls: unknown[][] } },
    message: string,
    modelPath: string,
 ) =>
-   warn.mock.calls.some(
-      ([text, meta]) =>
-         text === message &&
-         (meta as { model?: string } | undefined)?.model === modelPath,
-   );
+   entries.mock.calls.some(([entry]) => {
+      const line = entry as {
+         level?: string;
+         message?: string;
+         model?: string;
+      } | null;
+      return (
+         line?.level === "warn" &&
+         line.message === message &&
+         line.model === modelPath
+      );
+   });
 
 const BASE = `source: s is duckdb.sql("select 1 as x") extend {
    view: v is { group_by: x }
@@ -65,10 +80,12 @@ describe("report discovery: what it does with a report it cannot read", () => {
       const envPath = path.join(rootDir, "env");
       await fs.mkdir(envPath, { recursive: true });
       env = await Environment.create("testEnv", envPath, []);
+      await useFaultedListingPool();
    });
 
    afterEach(async () => {
       for (const spy of spies.splice(0)) spy.mockRestore();
+      await restoreListingPool();
       await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
    });
 
@@ -88,7 +105,12 @@ describe("report discovery: what it does with a report it cannot read", () => {
       pkg.listReports().map((report) => [report.path, report.layout]);
 
    it("serves every readable report, so the cases below are drops, not absences", async () => {
+      // The manifests are built where the package is listed, on a load
+      // worker: this thread builds none, so a spy here would inject nothing.
+      const builtHere = spyOn(reportManifest, "buildReportManifest");
+      spies.push(builtHere);
       const pkg = await install();
+      expect(builtHere).not.toHaveBeenCalled();
       expect(listed(pkg)).toEqual([
          ["grid.malloy", "grid"],
          ["story.malloy", "linear"],
@@ -118,17 +140,8 @@ describe("report discovery: what it does with a report it cannot read", () => {
    });
 
    it("drops a grid report whose manifest cannot be built, and says so", async () => {
-      const real = reportManifest.buildReportManifest;
-      spies.push(
-         spyOn(reportManifest, "buildReportManifest").mockImplementation(
-            (facts, options) => {
-               if (facts.modelPath === "grid.malloy")
-                  throw new Error("simulated manifest failure");
-               return real(facts, options);
-            },
-         ),
-      );
-      const warn = spyOn(logger, "warn");
+      setListingFaults({ manifestThrowsFor: "grid.malloy" });
+      const warn = spyOn(logger, "log");
       spies.push(warn);
       const pkg = await install();
 
@@ -145,18 +158,8 @@ describe("report discovery: what it does with a report it cannot read", () => {
 
    for (const modelPath of ["grid.malloy", "story.malloy"]) {
       it(`drops ${modelPath} when it produced no facts and no compile error, and says so`, async () => {
-         const real = Model.prototype.getCompiledReportModelFacts;
-         spies.push(
-            spyOn(
-               Model.prototype,
-               "getCompiledReportModelFacts",
-            ).mockImplementation(function (this: Model) {
-               if (this.getPath() === modelPath)
-                  return Promise.resolve(undefined);
-               return real.call(this);
-            }),
-         );
-         const warn = spyOn(logger, "warn");
+         setListingFaults({ noFactsFor: modelPath });
+         const warn = spyOn(logger, "log");
          spies.push(warn);
          const pkg = await install();
 
@@ -179,21 +182,7 @@ describe("report discovery: what it does with a report it cannot read", () => {
    }
 
    it("says the lint stopped early when a check throws, keeping the drops", async () => {
-      const real = reportManifest.buildReportManifest;
-      spies.push(
-         spyOn(reportManifest, "buildReportManifest").mockImplementation(
-            (facts, options) => {
-               if (facts.modelPath === "grid.malloy")
-                  throw new Error("simulated manifest failure");
-               return real(facts, options);
-            },
-         ),
-      );
-      spies.push(
-         spyOn(reportManifest, "lintGivenTags").mockImplementation(() => {
-            throw new Error("simulated lint failure");
-         }),
-      );
+      setListingFaults({ manifestThrowsFor: "grid.malloy", lintThrows: true });
       const pkg = await install();
       const warnings = warningsOf(pkg);
 

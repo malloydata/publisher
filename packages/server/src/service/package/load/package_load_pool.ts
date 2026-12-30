@@ -321,6 +321,9 @@ interface JobContext {
  */
 export const BACKGROUND_JOB_MAX_WAIT_MS = 30_000;
 
+/** A job that takes this long, waiting and running, is logged as it ends. */
+const SLOW_JOB_LOG_MS = 30_000;
+
 /**
  * Which queued job a free worker takes: the oldest background job once it has
  * waited {@link BACKGROUND_JOB_MAX_WAIT_MS}, otherwise the oldest foreground
@@ -525,6 +528,8 @@ export interface MakeSavesJob {
    background?: boolean;
    /** Cancels the job, as {@link LoadPackageJob.signal} does a load. */
    signal?: AbortSignal;
+   /** The load's phase while a worker has the job; `compiling` when omitted. */
+   phase?: string;
 }
 
 /**
@@ -664,6 +669,13 @@ export function noteJobReadings(
 
 /** The worker exited while it ran the job: out of memory, or a crash. */
 export class PackageLoadWorkerExitedError extends Error {}
+
+const THROWN_IN_WORKER = Symbol("thrown in a package-load worker");
+
+/** Whether a job rejected with `error` because its own code threw it in the worker: no failure of the pool. */
+export function wasThrownInWorker(error: unknown): boolean {
+   return error instanceof Error && THROWN_IN_WORKER in error;
+}
 
 export class PackageLoadPool {
    private readonly workers: PoolWorker[] = [];
@@ -877,6 +889,31 @@ export class PackageLoadPool {
       }) as Promise<WalkedWorkflows>;
    }
 
+   /**
+    * Lists a version on a worker, from its saves that are on disk: `listing` is a
+    * `ListingJob`, and the answer a `ListedVersion` (package/version_listing.ts).
+    */
+   listVersion(
+      {
+         packageName,
+         signal,
+         background,
+      }: Pick<MakeSavesJob, "packageName" | "signal" | "background">,
+      listing: { folder: string },
+   ): Promise<unknown> {
+      return this.queueSaves({
+         packagePath: listing.folder,
+         packageName,
+         background,
+         job: { listing },
+         read: async () => {
+            throw new Error("A listing reads no inputs.");
+         },
+         signal,
+         phase: "describing the compiled package",
+      });
+   }
+
    private queueSaves(request: MakeSavesJob): Promise<unknown> {
       if (this.shuttingDown) {
          return Promise.reject(new Error("PackageLoadPool is shutting down"));
@@ -894,7 +931,7 @@ export class PackageLoadPool {
             resolve,
             reject,
             signal,
-            onDispatched: loadDispatchHandle(),
+            onDispatched: loadDispatchHandle(request.phase),
          };
          onAbort = () => this.cancelJob(queued, signal!.reason);
          signal?.addEventListener("abort", onAbort, { once: true });
@@ -1055,6 +1092,51 @@ export class PackageLoadPool {
       }
    }
 
+   /**
+    * Logs a job that ends {@link SLOW_JOB_LOG_MS} or more after it was queued:
+    * what it was, and how long it waited for a worker and ran on one. Called as a
+    * worker takes the job.
+    */
+   private tellWhenSlow(qj: QueuedJob): void {
+      const takenAt = Date.now();
+      const waitedMs = takenAt - (qj.enqueuedAt ?? takenAt);
+      const { job } = qj.request as { job?: object };
+      const kind =
+         qj.kind === "load"
+            ? "load"
+            : job && "workflows" in job
+              ? "workflows"
+              : job && "listing" in job
+                ? "listing"
+                : "saves";
+      const told = (outcome: "done" | "failed") => {
+         const ranMs = Date.now() - takenAt;
+         if (waitedMs + ranMs < SLOW_JOB_LOG_MS) return;
+         logger.info("A package-load job was slow", {
+            kind,
+            packageName: qj.request.packageName,
+            outcome,
+            waitedMs,
+            ranMs,
+            queued: this.queue.length,
+            jobsAtOnce: this.maxWorkers,
+         });
+      };
+      const settles = qj as {
+         resolve: (result: unknown) => void;
+         reject: (err: Error) => void;
+      };
+      const { resolve, reject } = settles;
+      settles.resolve = (result) => {
+         told("done");
+         resolve(result);
+      };
+      settles.reject = (err) => {
+         told("failed");
+         reject(err);
+      };
+   }
+
    /** An idle worker, a newly spawned one below `maxWorkers`, or null when saturated. */
    private findIdleOrSpawnable(): PoolWorker | null {
       const alive = this.workers.filter((w) => !w.exited);
@@ -1097,6 +1179,7 @@ export class PackageLoadPool {
          this.tryDispatch();
          return;
       }
+      this.tellWhenSlow(qj);
       const deadlineAt = qj.onDispatched?.();
       if (qj.signal?.aborted) {
          // Its load's deadline passed while it waited for this worker: it
@@ -1307,7 +1390,7 @@ export class PackageLoadPool {
       }
       return new PackageLoadTimeoutError(
          qj.request.packageName,
-         "compiling",
+         (qj.kind === "saves" && qj.request.phase) || "compiling",
          setting,
          setting === "packageLoad.timeoutMs"
             ? settings.get("packageLoad.timeoutMs")
@@ -1676,7 +1759,9 @@ export class PackageLoadPool {
       pw.inFlight.delete(msg.requestId);
       handOnPlanFindings(ctx);
       // A compile the busy answers broke is still the 503.
-      ctx.reject(ctx.refusal ?? deserializeError(msg.error));
+      const thrown = deserializeError(msg.error);
+      Object.defineProperty(thrown, THROWN_IN_WORKER, { value: true });
+      ctx.reject(ctx.refusal ?? thrown);
       this.tryDispatch();
    }
 

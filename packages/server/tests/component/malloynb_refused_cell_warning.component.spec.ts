@@ -12,7 +12,7 @@
  * does. Drives the `malloynb-parity` fixture through `Package.create` on the
  * worker path, behind its `index.malloy` surface and with that file removed.
  */
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -29,6 +29,13 @@ import {
    type LoadedTempPackage,
 } from "../../src/test_helpers/temp_package";
 import { heldModel } from "../../src/test_helpers/spec_environment";
+import {
+   clearListingFaults,
+   restoreListingPool,
+   setListingFaults,
+   useFaultedListingPool,
+} from "../../src/test_helpers/listing_faults";
+import { toList } from "../../src/service/compile/saves/version_to_list";
 
 const FIXTURE = path.resolve(__dirname, "../fixtures/malloynb-parity");
 const CODE = "malloynb-cell-refused";
@@ -307,7 +314,13 @@ describe("a .malloynb cell the query route refuses warns at load", () => {
 
 // DEPRECATED FEATURE COVERAGE: delete with `.malloynb` notebooks.
 describe("the .malloynb cell check, as a neighbor of the other lints", () => {
-   usePackageLoadPool();
+   // A load lists the package on a load worker, so a fault in a lint is
+   // injected there (`listing_faults.ts`): a patch of this thread's prototypes
+   // would not reach it.
+   beforeAll(async () => {
+      await useFaultedListingPool();
+   });
+   afterAll(restoreListingPool);
 
    const ORDERS = `source: orders is duckdb.sql("select 1 as id, 'US' as region") extend {
    # drill
@@ -322,15 +335,12 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
          "notebooks/n.malloynb":
             '>>>malloy\nimport "../orders.malloy"\n>>>malloy\nrun: orders -> { aggregate: order_count }',
       };
-      const original = Model.prototype.malloynbCellRefusals;
       let loaded: Awaited<ReturnType<typeof loadTempPackage>> | undefined;
       try {
          const drill = (w: { message?: string }) =>
             (w.message ?? "").includes("names no destination");
          const warnings = () => loaded!.pkg.getPackageMetadata().warnings ?? [];
-         Model.prototype.malloynbCellRefusals = async () => {
-            throw new Error("cell check failed");
-         };
+         setListingFaults({ cellCheckThrows: true });
          loaded = await loadTempPackage(files);
          expect(warnings().filter(drill)).toHaveLength(1);
          expect(
@@ -348,7 +358,7 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
             ["notebooks/n.malloynb", "malloynb-cell-check-failed", "warn"],
          ]);
       } finally {
-         Model.prototype.malloynbCellRefusals = original;
+         clearListingFaults();
          await loaded?.cleanup();
       }
    });
@@ -398,6 +408,12 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
          }
          files[`notebooks/n${n}.malloynb`] = cells.join("\n");
       }
+      // The listing a load gives its worker, run here on this thread, where
+      // the events can be read: the same code, over the same saves.
+      const asked = spyOn(Package, "listOnWorker");
+      const loaded = await loadTempPackage(files);
+      const job = asked.mock.calls[0]![0];
+      asked.mockRestore();
       const events: ("cell" | "turn")[] = [];
       const check = Model.prototype.consoleCellRefusal;
       const realSetImmediate = globalThis.setImmediate;
@@ -416,11 +432,12 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
             events.push("turn");
             return realSetImmediate(...args);
          }) as typeof setImmediate;
-         await (await loadTempPackage(files)).cleanup();
+         await Package.listVersion(toList(job));
       } finally {
          globalThis.setImmediate = realSetImmediate;
          Model.prototype.consoleCellRefusal = check;
          setEventLoopYieldBudgetMsForTesting(budget);
+         await loaded.cleanup();
       }
       expect(events.filter((e) => e === "cell")).toHaveLength(12);
       // Each cell's check starts right after a turn of the event loop.
@@ -490,8 +507,6 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
          });
       await (await load()).cleanup();
       let loaded: Awaited<ReturnType<typeof load>> | undefined;
-      const proto = Package.prototype as unknown as Record<string, unknown>;
-      const curation = proto.curationWarnings;
       try {
          const counted = () =>
             harness.collectCounter("publisher_report_lint_findings_total", {
@@ -500,9 +515,7 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
             });
          expect(await counted()).toBe(12);
          // The lint throws before the cell check; the next load counts its pass.
-         proto.curationWarnings = () => {
-            throw new Error("curation failed");
-         };
+         setListingFaults({ curationThrows: true });
          loaded = await load();
          expect(await counted()).toBe(12);
          const stopped = (loaded.pkg.getPackageMetadata().warnings ?? []).find(
@@ -510,7 +523,7 @@ describe("the .malloynb cell check, as a neighbor of the other lints", () => {
          );
          expect(stopped?.message).toContain(".malloynb cell");
       } finally {
-         proto.curationWarnings = curation;
+         clearListingFaults();
          await loaded?.cleanup();
          resetReportMetricsForTest();
          await harness.shutdown();

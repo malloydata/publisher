@@ -241,7 +241,7 @@ export function writtenAnswerOf(message: unknown): WrittenSave[] {
 /** What the save of each file of `made` holds, one in memory at a time. Undefined: it has none. */
 export async function* savedFiles(
    directory: string,
-   made: readonly MadeSave[],
+   made: readonly { path: string; key: string | null; state: string }[],
 ): AsyncGenerator<{ path: string; save?: SavedModel | SavedFailure }> {
    const store = new SaveStore(directory);
    for (const { path, key, state } of made) {

@@ -16,7 +16,7 @@ import {
    type VersionCapture,
 } from "../compile/saves/version_capture";
 import { VersionFiles } from "../compile/saves/version_file";
-import { toList } from "../compile/saves/version_to_list";
+import { listingJob } from "../compile/saves/version_to_list";
 import { writeVersionFile } from "../compile/saves/whole_saves";
 import type { StartingEnvironment } from "../environment/environment";
 import { describeOutputTypes } from "../extracts/describe_extract";
@@ -191,20 +191,25 @@ export async function captureSaves(
             "refused" in captured ||
             captured.saves.made.some(({ state }) => state === "unsaved")
                ? undefined
-               : await Package.listVersion({
-                    environmentName: environment.environmentName,
-                    packageName,
-                    folder,
-                    dryRun: isDryRun,
-                    ...toList(directory, captured.saves),
-                    ...(extracts && {
-                       extractTargets: () => extracts.queryTargets(),
+               : await Package.listOnWorker(
+                    listingJob({
+                       environmentName: environment.environmentName,
+                       packageName,
+                       folder,
+                       dryRun: isDryRun,
+                       directory,
+                       saves: captured.saves,
+                       targets: extracts?.queryTargets(),
                     }),
-                    ...(isJudged && {
-                       connections:
-                          isJudged === "whole" ? config : openable(config),
-                    }),
-                 });
+                    {
+                       signal,
+                       background,
+                       ...(isJudged && {
+                          connections:
+                             isJudged === "whole" ? config : openable(config),
+                       }),
+                    },
+                 );
          return { captured, listed };
       },
    );

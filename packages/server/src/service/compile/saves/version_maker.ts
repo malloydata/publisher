@@ -48,7 +48,10 @@ export interface VersionToMake
    /** Reads the inputs that the job lacks. Absent: they are refused. */
    read?: Read<ReadInputs>;
    /** Works out `VersionFile.listing` from its saves. One that throws fails this version alone. */
-   list?(saves: WholeSaves): Promise<object>;
+   list?(
+      saves: WholeSaves,
+      at: Pick<MakeSavesJob, "background" | "signal">,
+   ): Promise<object>;
 }
 
 /** What came of a version. */
@@ -182,7 +185,7 @@ export class VersionMaker {
          // One with an `unsaved` file is not kept: no version file is written.
          const listing = saves.made.some(({ state }) => state === "unsaved")
             ? undefined
-            : await list?.(saves);
+            : await list?.(saves, { background, signal });
          const written = await writeVersionFile(
             new VersionFiles(job.directory),
             {
