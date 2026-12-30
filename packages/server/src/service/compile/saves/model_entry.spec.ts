@@ -50,13 +50,7 @@ describe("a saved model in memory", () => {
       model = frozen(structuredClone(modelDefOfModel(compiled)));
    });
    beforeEach(() => {
-      const saved = {
-         model,
-         cells: [
-            { type: "markdown", text: "" },
-            { type: "code", model },
-         ],
-      } as unknown as SavedModel;
+      const saved = { model } as unknown as SavedModel;
       entry = new ModelEntry(saved, 100, (more) => (bytes += more));
       bytes = entry.bytes;
    });
@@ -90,9 +84,6 @@ describe("a saved model in memory", () => {
             .run();
          expect(data.toObject()).toEqual([{ state: "CA", n: 1 }]);
       }
-      // A notebook's cell that declares nothing has the model of its file.
-      expect(entry.model(1)).toBe(entry.model());
-      expect(() => entry.model(0)).toThrow("Cell 0");
    });
 
    it("makes a copy once for each key, and leaves the model as it is", async () => {

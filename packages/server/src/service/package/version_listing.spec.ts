@@ -136,12 +136,13 @@ describe("the listing of a version", () => {
       const folder = written("warned", WARNED);
       const { listing } = await listed(folder);
       expect(kept(listing)).toEqual(kept(await held(folder)));
-      expect(listing.reports.map(({ path }) => path)).toEqual([
-         "board.malloy",
-         "notes.malloynb",
-      ]);
+      expect(listing.reports.map(({ path }) => path)).toEqual(["board.malloy"]);
       expect(listing.warnings.reports.length).toBeGreaterThan(0);
-      expect(listing.warnings.models.length).toBeGreaterThan(0);
+      expect(
+         listing.warnings.models
+            .filter(({ code }) => code === "malloynb-ignored")
+            .map(({ subject }) => subject),
+      ).toEqual(["notes.malloynb"]);
       expect(listing.warnings.authorSql).toEqual([
          {
             code: "raw-sql-minus-before-argument",

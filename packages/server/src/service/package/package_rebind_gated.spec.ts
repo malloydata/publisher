@@ -40,9 +40,9 @@ source: summary is base -> {
   aggregate: n is count()
 }
 `;
-const notebook = (query: string) =>
-   `>>>malloy\nimport "m.malloy"\n>>>malloy\nrun: ${query}\n`;
-const PAST = notebook("car extend { dimension: z is social } -> { select: z }");
+const report = (query: string) =>
+   `## artifact { layout="linear" tiles=["${query}"] }\nimport "m.malloy"\n`;
+const PAST = report("car extend { dimension: z is social } -> { select: z }");
 
 /** Each save that the load refuses: a field outside its source's `#(carries)`. */
 const REFUSED: Record<string, [file: string, text: string]> = {
@@ -56,8 +56,8 @@ source: leaky is base extend {
 }
 `,
    ],
-   "a notebook's cell": ["nb.malloynb", PAST],
-   "a notebook that was added": ["added.malloynb", PAST],
+   "a report": ["nb.malloy", PAST],
+   "a report that was added": ["added.malloy", PAST],
 };
 const PKG = "pkg";
 
@@ -128,7 +128,7 @@ describe("a bind after the package's files changed", () => {
          path.join(envPath, PKG),
          {
             "m.malloy": MODEL,
-            "nb.malloynb": notebook("car -> { select: pid }"),
+            "nb.malloy": report("car -> { select: pid }"),
          },
          { manifest: { name: PKG } },
       );
@@ -140,7 +140,7 @@ describe("a bind after the package's files changed", () => {
       async (_, [file, text]) => {
          const answers = (n: number) => (file === "m.malloy" ? 1 : n);
          const before = shown();
-         expect(before.reports).toEqual(["nb.malloynb"]);
+         expect(before.reports).toEqual(["nb.malloy"]);
          await write(file, text);
          await bindTo(now(), 7);
          expect(await total(now())).toBe(answers(7));
@@ -161,13 +161,14 @@ describe("a bind after the package's files changed", () => {
    it("serves a save that the load passes once the package reloads, not before", async () => {
       const before = shown();
       await write("m.malloy", `${MODEL}\nsource: added is base\n`);
-      await fs.rm(path.join(envPath, PKG, "nb.malloynb"));
+      await fs.rm(path.join(envPath, PKG, "nb.malloy"));
       await bindTo(now(), 7);
       expect(shown()).toEqual(before);
 
       await env.getPackage(parsePackageName(PKG), true);
+      // The report's own entities go with it.
       expect(shown().sources.sort()).toEqual(
-         [...before.sources, "added"].sort(),
+         [...new Set(before.sources), "added"].sort(),
       );
       expect(shown().reports).toEqual([]);
    });

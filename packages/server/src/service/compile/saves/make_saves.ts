@@ -23,7 +23,7 @@ import {
    type ModelDef,
 } from "@malloydata/malloy";
 import { fileURLToPath } from "url";
-import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../../constants";
+import { MODEL_FILE_SUFFIX } from "../../../constants";
 import { placeholderGivens } from "../../governance/givens";
 import "../../core/annotations/tag_copies";
 import "../../core/native_type_names";
@@ -70,7 +70,6 @@ import {
    type StoredTablesJob,
 } from "./stored_tables_job";
 import {
-   notebookOf,
    savedFailureOf,
    savedModelOf,
    type SavedFailure,
@@ -274,10 +273,7 @@ class Maker {
    private async readsOf(path: string): Promise<ModelReads | undefined> {
       const saved = this.models.get(path);
       if (!saved || this.job.trial || this.job.plansOnly) return undefined;
-      const cells = (saved.cells ?? []).flatMap((cell) =>
-         cell.type === "code" ? [cell.model] : [],
-      );
-      return modelReadsOf(path, [saved.model, ...cells]);
+      return modelReadsOf(path, [saved.model]);
    }
 
    /** The report that a file with no model is listed as, with its error. */
@@ -325,35 +321,18 @@ class Maker {
             const text = texts.get(compileFile(path))!;
             const importBaseURL = new URL(".", url);
             try {
-               // A kept parse and a notebook's cells are not asked of the reader.
+               // A kept parse is not asked of the reader.
                await this.files.refuseUnbound(path);
-               const { materializer, cells, problems } = path.endsWith(
-                  NOTEBOOK_FILE_SUFFIX,
-               )
-                  ? {
-                       ...(await notebookOf(
-                          runtime,
-                          importBaseURL,
-                          path,
-                          text,
-                       )),
-                       problems: undefined,
-                    }
-                  : await modelOf(runtime, {
-                       ...over,
-                       importBaseURL,
-                       ...(parse ? { parse } : { url }),
-                    });
-               const models = [
-                  modelDefOfModel(await materializer.getModel()),
-                  ...(cells ?? []).flatMap((cell) =>
-                     cell.type === "code" ? cell.modelDef : [],
-                  ),
-               ];
+               const { materializer, problems } = await modelOf(runtime, {
+                  ...over,
+                  importBaseURL,
+                  ...(parse ? { parse } : { url }),
+               });
                const reached = [
                   ...new Set(
-                     models.flatMap(({ dependencies }) =>
-                        importReadOrder(dependencies),
+                     importReadOrder(
+                        modelDefOfModel(await materializer.getModel())
+                           .dependencies,
                      ),
                   ),
                ];
@@ -362,28 +341,24 @@ class Maker {
                   const text = await this.files.textAtURL(url);
                   if (text !== undefined) texts.set(fileURLToPath(url), text);
                }
-               const saved = await savedModelOf(
-                  materializer,
-                  {
-                     path,
-                     compiledAt: {
-                        file: compileFile(path),
-                        folder: COMPILE_ROOT,
-                     },
-                     text,
-                     styles: await this.files.mergedStyles([
-                        path,
-                        ...reached.flatMap(
-                           (url) => this.files.pathOf(new URL(url)) ?? [],
-                        ),
-                     ]),
-                     texts,
-                     connections,
-                     queriesLimited: this.job.queriesLimited,
-                     problems,
+               const saved = await savedModelOf(materializer, {
+                  path,
+                  compiledAt: {
+                     file: compileFile(path),
+                     folder: COMPILE_ROOT,
                   },
-                  cells,
-               );
+                  text,
+                  styles: await this.files.mergedStyles([
+                     path,
+                     ...reached.flatMap(
+                        (url) => this.files.pathOf(new URL(url)) ?? [],
+                     ),
+                  ]),
+                  texts,
+                  connections,
+                  queriesLimited: this.job.queriesLimited,
+                  problems,
+               });
                return {
                   ...saved,
                   problems: this.toldAsWritten(saved.problems),
@@ -723,7 +698,6 @@ async function modelOf(
    const model = await Malloy.compile(request);
    return {
       materializer: runtime._loadModelFromModelDef(modelDefOfModel(model)),
-      cells: undefined,
       problems: model.problems,
    };
 }

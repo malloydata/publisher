@@ -16,8 +16,8 @@
 //
 // Usage, from a Publisher checkout (0.19.1 or later) with `bun install` run:
 //   bun statement-notes.ts <publisher-checkout> <packages-dir> [--json] [--all]
-// Every .malloy file under <packages-dir> is read, and a .malloynb notebook's code cells, each at
-// its line in the file. A package is the directory holding the nearest publisher.json.
+// Every .malloy file under <packages-dir> is read. A package is the directory holding the nearest
+// publisher.json.
 // Without --all only the rows that fail are printed; the summary always counts both.
 // Exit code: 0 when nothing would fail, 1 when something would, 2 on a usage
 // error or a crash.
@@ -58,9 +58,6 @@ const reader = await serverModule(
 const placement = await serverModule(
   "service/core/annotations/annotation_placement.ts",
   "service/annotation_placement.ts",
-);
-const notebook = await import(
-  path.join(server, "src/service/deprecated/malloynb.ts")
 );
 
 if (typeof placement.checksStatementNotes !== "function") {
@@ -111,8 +108,7 @@ function* malloyFiles(dir: string): Generator<string> {
     if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) yield* malloyFiles(full);
-    else if (entry.name.endsWith(".malloy") || entry.name.endsWith(".malloynb"))
-      yield full;
+    else if (entry.name.endsWith(".malloy")) yield full;
   }
 }
 
@@ -216,32 +212,17 @@ function statementNotes(url: string, text: string) {
   return out;
 }
 
-/** A file's statement notes: a `.malloy` whole, a `.malloynb` code cell by cell at its line. */
+/** A `.malloy` file's statement notes. */
 function fileNotes(file: string, text: string) {
-  if (!file.endsWith(".malloynb"))
-    return statementNotes(`file://${file}`, text);
-  const out: NonNullable<ReturnType<typeof statementNotes>> = [];
-  for (const statement of notebook.parseMalloynb(text, file).statements) {
-    if (statement.type !== "malloy") continue;
-    const notes = statementNotes(
-      `file://${file}#${statement.index}`,
-      statement.text,
-    );
-    if (!notes) return undefined;
-    for (const note of notes)
-      out.push({ ...note, line: note.line + statement.range.start.line });
-  }
-  return out;
+  return statementNotes(`file://${file}`, text);
 }
 
 const rows: Row[] = [];
 let files = 0;
-let notebooks = 0;
 let unreadable = 0;
 
 for (const file of malloyFiles(path.resolve(root))) {
-  if (file.endsWith(".malloynb")) notebooks++;
-  else files++;
+  files++;
   const notes = fileNotes(file, fs.readFileSync(file, "utf8"));
   if (!notes) {
     unreadable++;
@@ -287,7 +268,7 @@ const perRoute = Object.fromEntries([...byRoute].sort());
 if (json) {
   console.log(
     JSON.stringify(
-      { files, notebooks, unreadableFiles: unreadable, perRoute, rows },
+      { files, unreadableFiles: unreadable, perRoute, rows },
       null,
       2,
     ),
@@ -306,7 +287,7 @@ if (json) {
   }
   const packages = new Set(failing.map((r) => r.package));
   console.log(
-    `\n${files} .malloy files and ${notebooks} notebooks read (${unreadable} that do not parse skipped). ` +
+    `\n${files} .malloy files read (${unreadable} that do not parse skipped). ` +
       `${failing.length} notes in ${packages.size} packages would fail the load; ` +
       `${rows.length - failing.length} before a one-field statement still load.`,
   );

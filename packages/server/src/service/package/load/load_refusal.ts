@@ -31,10 +31,7 @@ import {
    nearMissGateLines,
 } from "../../materialization/plan/load_gate_text";
 import { persistNameProblems } from "../../materialization/plan/persist_annotation_validation";
-import {
-   atFileLine,
-   modelAnnotationFindings,
-} from "../../model/model_annotation_findings";
+import { modelAnnotationFindings } from "../../model/model_annotation_findings";
 import type {
    LoadPackageRequest,
    LoadRefusal,
@@ -113,13 +110,7 @@ export function workerLoadRefusal(
       authorSql: models.map((model) => [
          model.modelPath,
          (model.authorSql as AuthorSqlInventory | undefined) ??
-            authorSqlInventory(
-               model.modelDef ?? {},
-               model.notebookCells?.map((cell) => [
-                  (cell.cellModelDef as ModelDef | undefined)?.queryList,
-                  cell.cellQueryDef,
-               ]),
-            ),
+            authorSqlInventory(model.modelDef ?? {}),
       ]),
    };
 }
@@ -130,15 +121,6 @@ function nearMissLines(model: SerializedModel): string[] {
    if (!modelDef) return [];
    const findings =
       (model.annotationFindings as AnnotationFinding[] | undefined) ??
-      modelAnnotationFindings(modelDef, {
-         notebook: model.modelType === "notebook",
-      });
-   const cells = model.notebookCells?.map((cell) => ({
-      line: cell.line,
-      modelDef: cell.cellModelDef as ModelDef | undefined,
-   }));
-   return nearMissGateLines(
-      model.modelPath,
-      findings.map((finding) => atFileLine(finding, cells)),
-   );
+      modelAnnotationFindings(modelDef);
+   return nearMissGateLines(model.modelPath, findings);
 }

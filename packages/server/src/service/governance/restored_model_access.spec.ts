@@ -141,7 +141,7 @@ query: locked_query is scalar_lock -> { aggregate: n }
       },
    },
    {
-      name: "a curated package with a report and a notebook",
+      name: "a curated package with a report",
       files: {
          "rules.malloy": `${GIVENS_FLAG}
 #(secure)
@@ -160,14 +160,6 @@ export { scoped, ORGS }
 `,
          "board.malloy": `## artifact { layout="grid" tiles=["scoped -> { aggregate: n }"] }
 import { scoped, ORGS } from "rules.malloy"
-`,
-         "book.malloynb": `>>>malloy
-import { scoped, ORGS } from "rules.malloy"
->>>malloy
-#(access_filter) region in $ORGS
-source: in_cell is ${ACCOUNTS}
->>>malloy
-run: scoped -> { aggregate: n }
 `,
       },
    },

@@ -20,8 +20,8 @@
 /**
  * A closed list of what a package's `public/` directory serves; any other
  * extension is treated as an app route, so unusual package names keep working.
- * `.malloy` and `.malloynb` are absent because they are app routes (the
- * viewers). `yaml`, `xml`, `md` and the like fall through to the app, which
+ * `.malloy` is absent because it is an app route (the viewer). `yaml`,
+ * `xml`, `md` and the like fall through to the app, which
  * links to the static URL; `package-asset-urls.spec.ts` relies on `yaml` being
  * absent.
  */

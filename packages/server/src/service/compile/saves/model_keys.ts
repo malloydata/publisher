@@ -17,15 +17,12 @@
  */
 
 import { Malloy, type Parse } from "@malloydata/malloy";
-import { MalloySQLStatementType } from "@malloydata/malloy-sql";
-import { NOTEBOOK_FILE_SUFFIX } from "../../../constants";
 import {
    compiledModelKey,
    type AuthorModelInput,
    type CompileInput,
 } from "../../address/compiled_model_key";
 import { sha256Hex } from "../../address/digest";
-import { parseMalloynb } from "../../deprecated/malloynb";
 import { sqlTextsOf, type SqlTexts } from "./sql_texts";
 
 /** What every text of one version is compiled with. */
@@ -284,15 +281,17 @@ export class ModelKeys {
       const text = await this.given.textOf(path);
       if (text === undefined) return undefined;
       const missing: MissingInput[] = [];
-      const named = notebookTexts(path, text).map((cell) =>
-         this.named(path, cell, missing),
+      const { imports, tables, hidesSQL, dialects } = this.named(
+         path,
+         text,
+         missing,
       );
       if (missing.length > 0) throw new InputsNotWholeError(missing);
       return {
-         imports: [...new Set(named.flatMap(({ imports }) => imports))],
-         tables: named.flatMap(({ tables }) => tables),
-         hidesSQL: named.some(({ hidesSQL }) => hidesSQL),
-         dialects: named.flatMap(({ dialects }) => dialects),
+         imports: [...new Set(imports)],
+         tables,
+         hidesSQL,
+         dialects,
          path,
          textHash: sha256Hex(text),
          styles: await this.given.stylesOf(path),
@@ -361,8 +360,7 @@ export class ModelKeys {
          sql: sqlTextsOf(parse),
          parse,
       };
-      // Each cell of a notebook is a text of its own.
-      if (!path.endsWith(NOTEBOOK_FILE_SUFFIX)) this.parsed.set(path, parsed);
+      this.parsed.set(path, parsed);
       return parsed;
    }
 }
@@ -389,21 +387,6 @@ function tablesOf(
    const parse = parsed.parse!;
    parse._translator.update({ connectionDialects });
    return Object.values(askedBy(parse).tables ?? {});
-}
-
-/** The Malloy texts of the file: a notebook's cells, or its one text. */
-export function notebookTexts(path: string, text: string): string[] {
-   if (!path.endsWith(NOTEBOOK_FILE_SUFFIX)) return [text];
-   try {
-      return parseMalloynb(text, path).statements.flatMap((statement) =>
-         statement.type === MalloySQLStatementType.MALLOY ? statement.text : [],
-      );
-   } catch (error) {
-      // Out of stack, it tells nothing about the text.
-      if (error instanceof RangeError) throw error;
-      // The compile fails on it in the same way, by this text alone.
-      return [];
-   }
 }
 
 /** Whether some of `files` import each other, or one imports itself. */

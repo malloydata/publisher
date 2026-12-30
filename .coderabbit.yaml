@@ -262,7 +262,7 @@ knowledge_base:
         (packages/malloy, SQL generation per dialect in packages/malloy/src/dialect), the
         database connections (packages/malloy-db-bigquery, -snowflake, -postgres, -duckdb,
         -mysql, -trino, -databricks, -sqlserver, -publisher), the renderer
-        (packages/malloy-render) and the tag, filter and malloy-sql libraries. Publisher
+        (packages/malloy-render) and the tag and filter libraries. Publisher
         depends on these as the @malloydata/* npm packages, pinned together at one version
         in packages/server/package.json. When a Publisher change calls into them, check the
         upstream signature and behavior at that version; when a problem is in them, it is

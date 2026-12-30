@@ -5,7 +5,7 @@
 
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../constants";
+import { MODEL_FILE_SUFFIX } from "../../constants";
 import { listPackageTree, readPackageURL } from "../../utils";
 import type { VersionToMake } from "../compile/saves/version_maker";
 import {
@@ -22,7 +22,7 @@ import { importedIn, mayDeclareExtract } from "../extracts/extract_scan";
 import { PackageManifestError } from "../../errors";
 
 interface VersionFolder {
-   /** Its model files, notebooks included, by their paths in the package. */
+   /** Its model files, by their paths in the package. A `.malloynb` is not one. */
    paths: string[];
    /** Whether the package limits what can be queried. */
    queriesLimited: boolean;
@@ -41,11 +41,7 @@ interface VersionFolder {
 export async function versionFolder(folder: string): Promise<VersionFolder> {
    const paths = (await listPackageTree(folder))
       .map((file) => path.relative(folder, file).replace(/\\/g, "/"))
-      .filter(
-         (file) =>
-            file.endsWith(MODEL_FILE_SUFFIX) ||
-            file.endsWith(NOTEBOOK_FILE_SUFFIX),
-      )
+      .filter((file) => file.endsWith(MODEL_FILE_SUFFIX))
       // By code point: a locale's order varies by server.
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
    const read = await readPackageManifest(folder);

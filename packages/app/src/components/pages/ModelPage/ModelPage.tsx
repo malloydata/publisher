@@ -25,7 +25,6 @@ import { isEditSearch } from "../../common/documentRoutes";
 import { usePackageRoute } from "../../common/usePackageRoute";
 import { useHiddenFilesAccepted } from "../../common/useHiddenFilesAccepted";
 import { useWatchedEnvironment } from "../../common/useWatchedEnvironment";
-import ReportPage from "../ReportPage/ReportPage";
 import RoutedDocument from "./RoutedDocument";
 import ModelFileView from "./ModelFileView";
 import { PAGE_FRAME_SX } from "../pageFrame";
@@ -89,8 +88,7 @@ function ModelPage() {
    if (
       modelPath !== undefined &&
       modelPath !== "" &&
-      !modelPath.endsWith(".malloy") &&
-      !modelPath.endsWith(".malloynb")
+      !modelPath.endsWith(".malloy")
    ) {
       const routePath = modelPath.replace(/\/$/, "");
       const dataApp = routePath.startsWith("data-apps/");
@@ -185,18 +183,6 @@ function ModelPage() {
          />
       );
    }
-   if (modelPath?.endsWith(".malloynb")) {
-      // A legacy `.malloynb` is a linear report, opened by its own path.
-      return (
-         <ReportPage
-            environmentName={params.environmentName}
-            packageName={params.packageName}
-            {...(versionId !== undefined ? { versionId } : {})}
-            path={modelPath}
-            editable={false}
-         />
-      );
-   }
    return (
       <NothingToOpen
          environmentName={params.environmentName}
@@ -230,6 +216,7 @@ function NothingToOpen({
    staticUrl: string;
 }) {
    const looksLikeFile = /\.[^./]+$/.test(modelPath);
+   const notebook = /\.malloynb$/i.test(modelPath);
    const mono = { fontFamily: MONO_FONT_FAMILY };
    return (
       <Box sx={PAGE_FRAME_SX}>
@@ -240,13 +227,9 @@ function NothingToOpen({
             <Box component="span" sx={mono}>
                {modelPath}
             </Box>{" "}
-            does not name a report, a{" "}
+            does not name a report or a{" "}
             <Box component="span" sx={mono}>
                .malloy
-            </Box>{" "}
-            or a{" "}
-            <Box component="span" sx={mono}>
-               .malloynb
             </Box>{" "}
             file in package{" "}
             <Box component="span" sx={mono}>
@@ -260,13 +243,23 @@ function NothingToOpen({
             <Box component="span" sx={mono}>
                .malloy
             </Box>{" "}
-            and{" "}
-            <Box component="span" sx={mono}>
-               .malloynb
-            </Box>{" "}
             files.
          </Typography>
-         {looksLikeFile && (
+         {notebook && (
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+               A{" "}
+               <Box component="span" sx={mono}>
+                  .malloynb
+               </Box>{" "}
+               notebook is a format Publisher no longer reads. Its author can
+               rewrite it as a linear{" "}
+               <Box component="span" sx={mono}>
+                  .malloy
+               </Box>{" "}
+               report.
+            </Typography>
+         )}
+         {looksLikeFile && !notebook && (
             <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
                A file from the package&apos;s{" "}
                <Box component="span" sx={mono}>

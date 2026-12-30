@@ -2513,9 +2513,9 @@ describe("package workflows", () => {
             write("nb.malloynb", NOTEBOOK);
          });
 
-         it("hashes into the source pin", async () => {
+         it("is left out of the source pin, so an edit to it moves nothing", async () => {
             const pkg = await load();
-            // Over the model and the notebook, which declare nothing else.
+            // Over the model alone: a notebook is not read.
             expect(pkg.getSourceContentSha()).toBe(
                computeSourceContentSha(
                   new Map([
@@ -2528,13 +2528,12 @@ describe("package workflows", () => {
                            ),
                         ),
                      ],
-                     ["nb.malloynb", sha(NOTEBOOK)],
                   ]),
                ),
             );
             const before = pkg.getSourceContentSha();
             write("nb.malloynb", `${NOTEBOOK}\n`);
-            expect((await load()).getSourceContentSha()).not.toBe(before);
+            expect((await load()).getSourceContentSha()).toBe(before);
          });
       });
 

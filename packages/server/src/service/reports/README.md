@@ -7,7 +7,7 @@ file whose model-level `## artifact` tag parses, laid out as `grid` or
 `linear` ([`docs/reports.md`](../../../../../docs/reports.md),
 [`docs/reports-design.md`](../../../../../docs/reports-design.md)). This
 directory holds the one rule for that, the manifest the REST surface serves,
-the lints, and the reader for legacy `.malloynb` notebooks. Discovery, the
+and the lints. Discovery, the
 lint, the compile check and the write path all read the rule from here, so
 none of them can disagree about a file.
 

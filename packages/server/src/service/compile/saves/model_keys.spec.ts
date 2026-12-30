@@ -185,42 +185,6 @@ describe("the key of a model's text", () => {
       }
    });
 
-   it("of a notebook holds what each of its cells imports and names", async () => {
-      const files: Record<string, string> = {
-         ...FILES,
-         "book.malloynb": `>>>markdown
-# Title
->>>malloy
-import "other.malloy"
->>>malloy
-import "base.malloy"
-`,
-      };
-      const before = await keysOf(files);
-      for (const file of ["other.malloy", "base.malloy"]) {
-         const after = await keysOf({ ...files, [file]: `${files[file]} ` });
-         expect(after["book.malloynb"]).not.toBe(before["book.malloynb"]);
-      }
-      const lacking = new ModelKeys(
-         given(
-            {
-               "book.malloynb": `>>>malloy
-source: a is wh.table('s.first')
->>>malloy
-source: b is wh.table('s.orders')
->>>malloy
-source: c is wh.table('s.second')
-`,
-            },
-            { inputs: [table("s.orders")] },
-         ),
-      ).ofFile("book.malloynb");
-      // All of them at once, so that one read of the database gives them.
-      await expect(lacking).rejects.toThrow(
-         'table "s.first" on "wh", table "s.second" on "wh"',
-      );
-   });
-
    it("is refused while the version's inputs lack a table or a connection", async () => {
       const lacking = (inputs: CompileInput[], file: string) =>
          new ModelKeys(given(FILES, { inputs })).ofFile(file);

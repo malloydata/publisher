@@ -12,16 +12,11 @@ import { expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import { NOTEBOOK_FILE_SUFFIX } from "../../constants";
 import {
    withoutFolder,
    withSteadyNames,
 } from "../../test_helpers/steady_names";
-import {
-   notebookOf,
-   savedFailureOf,
-   savedModelOf,
-} from "../compile/saves/saved_model";
+import { savedFailureOf, savedModelOf } from "../compile/saves/saved_model";
 import { acceptBundledExperimentalDialects } from "../model/experimental_dialects";
 import { COMPILER_OUTPUT, outputsOf } from "./compiler_output";
 import stated from "./compiler_output.json";
@@ -186,14 +181,6 @@ source: team_joined is team_orders extend { join_one: same is states on state = 
 query: by_state is joined -> { group_by: same.state; aggregate: share } -> { select: * }
 `;
 
-const NOTEBOOK = `>>>markdown
-# Orders
->>>malloy
-import "orders.malloy"
->>>malloy
-run: orders -> by_month
-`;
-
 /** Texts that each load check refuses: a check made looser changes one of them. */
 const REFUSED = [
    "source: a is missing",
@@ -249,7 +236,6 @@ async function fixedSaves(): Promise<string> {
       const texts = new Map([
          [path.join(FOLDER, "orders.malloy"), ORDERS(dialect)],
          [path.join(FOLDER, "reports.malloy"), REPORTS(dialect)],
-         [path.join(FOLDER, "notebook.malloynb"), NOTEBOOK],
       ]);
       if (dialect === "duckdb") {
          REFUSED.forEach((text, i) =>
@@ -273,22 +259,16 @@ async function fixedSaves(): Promise<string> {
       const runtime = new Runtime({ urlReader, connections });
       for (const [file, text] of texts) {
          const url = pathToFileURL(file);
-         const { materializer, cells } = file.endsWith(NOTEBOOK_FILE_SUFFIX)
-            ? await notebookOf(runtime, new URL(".", url), file, text)
-            : { materializer: runtime.loadModel(url) };
-         const saved = await savedModelOf(
-            materializer,
-            {
-               path: path.basename(file),
-               compiledAt: { file, folder: FOLDER },
-               text,
-               styles: {},
-               texts,
-               connections,
-               queriesLimited: false,
-            },
-            cells,
-         ).catch((error: unknown) =>
+         const materializer = runtime.loadModel(url);
+         const saved = await savedModelOf(materializer, {
+            path: path.basename(file),
+            compiledAt: { file, folder: FOLDER },
+            text,
+            styles: {},
+            texts,
+            connections,
+            queriesLimited: false,
+         }).catch((error: unknown) =>
             savedFailureOf(error, { texts, textOf, connections }),
          );
          const refused = path.basename(file).startsWith("refused");

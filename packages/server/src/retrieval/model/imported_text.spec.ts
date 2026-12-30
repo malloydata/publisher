@@ -201,7 +201,6 @@ describe("the index of a version whose files import each other", () => {
          "dashboards-curated",
          "index-convention-test",
          "inherited-where-import",
-         "malloynb-parity",
          "notebooks-malloyyo-surface",
          "reports-anywhere",
       ].map((name) => path.join(FIXTURES, name)),

@@ -35,7 +35,7 @@ means: gates are `service/governance/`, materialization is
   file here: `service/materialization/`, `governance/`, `model/`, `reports/`,
   `package/`, `extracts/`, `entities/`, `compile/` and `retrieval/model/`.
 - [`annotations.ts`](./annotations.ts): helpers over Malloy's raw annotation
-  bundle (`AnnotationsDef`, `AnnotationNote`): `ownModelNotes`,
+  bundle (`AnnotationsDef`, `AnnotationNote`): `ownModelNoteObjects`,
   `modelNoteTexts`, `annotationTexts`, `ownLevelNotes`, `NotePosition`.
   Used by `materialization/`, `governance/`, `reports/`, `model/`.
 - [`tag_copies.ts`](./tag_copies.ts): the bound on what a tag's `:=` copies
@@ -52,7 +52,7 @@ means: gates are `service/governance/`, materialization is
   [`annotation_placement.ts`](./annotation_placement.ts) (placement, parse
   and statement checks for every route),
   [`index_note.ts`](./index_note.ts), [`column_note.ts`](./column_note.ts),
-  [`dbmeta_note.ts`](./dbmeta_note.ts), [`rollup_note.ts`](./rollup_note.ts),
+  [`dbmeta_note.ts`](./dbmeta_note.ts),
   [`old_key_forms.ts`](./old_key_forms.ts) and
   [`retired_preaggregate.ts`](./retired_preaggregate.ts).
   `index_note.ts` also gives `indexPolicyOf` to `service/entities/` and

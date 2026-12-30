@@ -84,7 +84,6 @@ import {
    Environment,
    Package,
    Model,
-   Report,
    encodeResourceUri,
    useRouterClickHandler,
 } from "@malloy-publisher/sdk";
@@ -141,13 +140,6 @@ function ModelPage() {
 
    if (modelPath?.endsWith(".malloy")) {
       return <Model resourceUri={resourceUri} />;
-   }
-   if (modelPath?.endsWith(".malloynb")) {
-      const packageUri = encodeResourceUri({
-         environmentName: params.environmentName,
-         packageName: params.packageName,
-      });
-      return <Report resourceUri={packageUri} path={modelPath} />;
    }
    return <div>Unknown file type</div>;
 }
@@ -340,7 +332,7 @@ const resourceUri = encodeResourceUri({
 **Features:**
 
 - Models list (`.malloy` files)
-- Notebooks list (`.malloynb` files)
+- Reports list (`.malloy` files with an `## artifact` tag)
 - Embedded databases (`.parquet`, `.csv`, and `.xlsx` files)
 - Connection configuration
 - Package README
@@ -505,8 +497,8 @@ const { data } = useModelData(resourceUri);
 ### Report
 
 Renders one report by its path: a grid report as a dashboard, a linear report
-top to bottom, and a legacy `.malloynb` cell by cell. Every query, a tile's or a
-cell's, runs through `POST …/models/{path}/query` with the report's givens.
+top to bottom. Every tile's query runs through `POST …/models/{path}/query` with
+the report's givens.
 
 ```tsx
 import { Report, encodeResourceUri } from "@malloy-publisher/sdk";
@@ -519,7 +511,7 @@ const resourceUri = encodeResourceUri({
 
 <Report
    resourceUri={resourceUri}
-   path="notebooks/sales-dashboard.malloynb"
+   path="dashboards/sales.malloy"
    maxResultSize={1024 * 1024}
 />;
 ```

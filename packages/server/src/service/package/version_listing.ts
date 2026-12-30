@@ -39,7 +39,7 @@ export interface VersionListing {
    entities: Schemas["ModelEntities"][];
    /** Absent: nothing that is published is classified. */
    classification?: Schemas["ClassificationSummary"];
-   /** Each file with an artifact tag and each `.malloynb`, in the order of their paths. */
+   /** Each file with an artifact tag, in the order of their paths. */
    reports: {
       path: string;
       status: ReportFileStatus;
@@ -122,7 +122,6 @@ export interface VersionListing {
 /** What is served of a report. Its text is in its save. */
 export interface ListedReport {
    layout: ReportLayout;
-   /** Absent on a `.malloynb`. */
    manifest?: ServedReportManifest & { error?: string };
    title?: string;
    description?: string;

@@ -67,9 +67,8 @@ query: asked is orders -> { group_by: customer_id; aggregate: total }
 
 const FILES = {
    "m.malloy": MODEL,
-   "book.malloynb": `>>>malloy
+   "book.malloy": `## artifact { layout="linear" }
 import { orders } from "m.malloy"
->>>malloy
 run: orders -> { aggregate: n }
 `,
 };
@@ -91,7 +90,7 @@ const every = (times: number) => ({
 const ASKED_AFTER_CAPTURE: Record<string, Record<string, number>> = {
    "a load from the contract": {},
    "a query, live": {},
-   "a query of a notebook": {},
+   "a query of a report": {},
    "compile_model, append": {},
    "compile_model, file": every(OFTEN),
    "compile_model, package": every(OFTEN),
@@ -143,8 +142,8 @@ describe("the schemas a version's compiles ask for", () => {
       "a load from the contract": () => server.reload(),
       "a query, live": () =>
          ask("m.malloy", "run: customers -> { aggregate: n is count() }"),
-      "a query of a notebook": () =>
-         ask("book.malloynb", "run: orders -> { aggregate: n }"),
+      "a query of a report": () =>
+         ask("book.malloy", "run: orders -> { aggregate: n }"),
       "compile_model, append": () =>
          server.compile("m.malloy", "run: orders -> { aggregate: n }"),
       "compile_model, file": () => server.compile("m.malloy", MODEL, "file"),

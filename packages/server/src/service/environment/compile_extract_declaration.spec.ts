@@ -72,9 +72,10 @@ describe("compile scope package reads a load failure as the load does", () => {
    it("an unbindable extract declaration answers its 400 findings, not a 503", async () => {
       const declaration = new ExtractDeclarationError([
          {
-            code: "extract-in-notebook",
-            modelPath: "n.malloynb",
-            message: "#(extract) is declared in a notebook",
+            code: "extract-into-invalid",
+            modelPath: "m.malloy",
+            message:
+               "#(extract) on q: into= must name a managed database's connection",
          },
       ] as ConstructorParameters<typeof ExtractDeclarationError>[0]);
       const refused = await statusWhenLoadRejects(declaration);

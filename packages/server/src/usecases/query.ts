@@ -123,12 +123,11 @@ export interface QueryTransportOptions {
    /** The surface a cancelled query is counted under (publisher_query_cancelled_total); `model` when absent. */
    surface?: "model" | "mcp";
    /**
-    * Refuse a notebook as no queryable model, and refuse a missing model
-    * while resolving, before the answering version is recorded (MCP).
-    * Without it a notebook is queried as resolved and a missing model is
-    * refused after the version is recorded (REST).
+    * Refuse a missing model while resolving, before the answering version
+    * is recorded (MCP). Without it a missing model is refused after the
+    * version is recorded (REST).
     */
-   refuseNotebook?: boolean;
+   refuseMissingModel?: boolean;
    /**
     * Compile the model while resolving, so a compile error is a setup
     * refusal rather than a failure partway through the query (MCP).
@@ -155,7 +154,7 @@ export interface QueryTransportOptions {
 export type QueryResolutionOptions = Pick<
    QueryTransportOptions,
    | "modelNotFound"
-   | "refuseNotebook"
+   | "refuseMissingModel"
    | "eagerCompile"
    | "onSetupError"
    | "onPackage"
@@ -181,10 +180,7 @@ async function withQueryTarget<R>(
       );
       options.onPackage?.(pkg);
       const over = async (model: Model | undefined): Promise<R> => {
-         if (
-            options.refuseNotebook &&
-            (!model || model.getType() === "notebook")
-         ) {
+         if (options.refuseMissingModel && !model) {
             settingUp = false;
             throw options.modelNotFound(command);
          }
@@ -217,10 +213,6 @@ async function withQueryTarget<R>(
  * returns on success (a whole-modelDef walk per query).
  */
 async function assertCompiles(model: Model): Promise<void> {
-   if (model.getType() !== "model") {
-      await model.getModel();
-      return;
-   }
    const compilationError = model.getCompilationError();
    if (compilationError) throw compilationError;
 }

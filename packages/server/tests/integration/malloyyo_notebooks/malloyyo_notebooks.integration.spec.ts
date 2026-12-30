@@ -8,7 +8,7 @@
  * cells, the retired format, is no report and says why; a report written as
  * tiles serves its manifest and runs each tile through
  * `POST …/models/{path}/query`; and, on a package with a surface, each tile
- * takes the same governed path a `.malloynb` cell runs through.
+ * takes the governed query path.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -34,14 +34,6 @@ const CELLS = "notebooks/cells.malloy";
 
 const CELLS_REMOVED =
    "a linear report written as `run:` cells is no longer read, so this file is not a report. Fix: list its tiles in `tiles=[…]` (a text tile per prose block, a query tile per view), or remove the `## artifact` tag.";
-
-interface Cell {
-   type?: string;
-   kind?: string;
-   text?: string;
-   queryInfo?: string;
-   result?: string;
-}
 
 interface Problem {
    code?: string;
@@ -82,13 +74,6 @@ describe("Linear .malloy reports through the real server (E2E)", () => {
    ): Promise<{ status: number; body: T }> => {
       const res = await fetch(url);
       return { status: res.status, body: (await res.json()) as T };
-   };
-   /** A `.malloynb`'s cells, off `GET …/reports/{path}`. */
-   const getCells = async (pkg: string, report: string) => {
-      const { status, body } = await getJson<{
-         notebook?: { modelInfo?: string; notebookCells?: Cell[] };
-      }>(pkgUrl(pkg, `/reports/${report}`));
-      return { status, body: body.notebook ?? {} };
    };
    /** A report's tiles, off `GET …/reports/{path}`. */
    const tilesOf = async (pkg: string, report: string) =>
@@ -269,42 +254,13 @@ describe("Linear .malloy reports through the real server (E2E)", () => {
    });
 
    describe("a package with a surface", () => {
-      // DEPRECATED FEATURE COVERAGE — delete together with
-      // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
-      describe("deprecated: .malloynb notebooks", () => {
-         it("applies the cells' surface filter to a .malloynb's model info on the report GET", async () => {
-            const columns = async (notebook: string) => {
-               const { status, body } = await getCells(SURFACE, notebook);
-               expect(status).toBe(200);
-               const info = JSON.parse(body.modelInfo ?? "{}") as {
-                  anonymous_queries?: {
-                     schema?: { fields?: { name: string }[] };
-                  }[];
-               };
-               return {
-                  modelInfo: body.modelInfo ?? "",
-                  columns: (info.anonymous_queries ?? []).flatMap((q) =>
-                     (q.schema?.fields ?? []).map((f) => f.name),
-                  ),
-               };
-            };
-            expect(
-               (await columns("notebooks/legacy.malloynb")).modelInfo,
-            ).not.toContain("secret_total");
-            // Positive control: a last cell over a curated source is still described.
-            const open = await columns("notebooks/legacy_open.malloynb");
-            expect(open.columns).toEqual(["order_count"]);
-            expect(open.modelInfo).not.toContain("secret_total");
-         });
-      });
-
       it("runs a tile over a curated source", async () => {
          const { status, body } = await runTile(SURFACE, CELLS, 0);
          expect(status).toBe(200);
          expect(rowsOf(body.result)).toEqual([{ order_count: 6 }]);
       });
 
-      it("refuses a tile over an imported source the surface hides, as a .malloynb cell is", async () => {
+      it("refuses a tile over an imported source the surface hides", async () => {
          expect((await runTile(SURFACE, CELLS, 1)).status).toBe(404);
       });
 

@@ -177,7 +177,7 @@ source: people is warehouse.table('customers') extend { except: secret }
       unwatched: { orders: [], customers: ["secret"] },
    },
    {
-      name: "imports, a curated surface, a notebook and a report",
+      name: "imports, a curated surface and a report",
       files: {
          "parts/base.malloy": `source: base_orders is warehouse.table('orders') extend { except: ssn, note }
 source: unused is warehouse.table('customers') extend { except: secret }
@@ -195,19 +195,10 @@ export { orders }
          "board.malloy": `## artifact { layout="grid" tiles=["orders -> by_region"] }
 import { orders } from "shop.malloy"
 `,
-         "book.malloynb": `>>>markdown
-# Orders
->>>malloy
-import { orders } from "shop.malloy"
->>>malloy
-run: orders -> by_region
->>>malloy
-run: warehouse.table('customers') extend { accept: id, name, region, org_id, phone } -> { group_by: name; order_by: name }
-`,
       },
       unwatched: { orders: ["ssn", "note"], customers: ["secret"] },
-      // The file off the surface, and the notebook's query of a table.
-      refused: { OffSurfaceError: 61, NotQueryableError: 1 },
+      // The file off the surface.
+      refused: { OffSurfaceError: 61 },
    },
    {
       name: "a composite source",

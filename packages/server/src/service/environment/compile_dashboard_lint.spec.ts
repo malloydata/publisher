@@ -529,7 +529,6 @@ describe("compile_model, package scope: telemetry", () => {
 describe("Model.fromSerialized: authorize warning log", () => {
    const serialized = {
       modelPath: "m.malloy",
-      modelType: "model",
       gateWarnings: [
          {
             sourceName: "x",

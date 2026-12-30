@@ -7,7 +7,7 @@ import {
    annotationTexts,
    isReservedRoute,
    modelAnnotations,
-   ownModelNotes,
+   ownModelNoteObjects,
 } from "./annotations";
 import { containsAuthorizeAnnotationTag } from "../../governance/authorize";
 
@@ -127,7 +127,7 @@ describe("modelAnnotations", () => {
    });
 });
 
-describe("ownModelNotes", () => {
+describe("ownModelNoteObjects", () => {
    it("returns the model's own `##`, block notes first", () => {
       const def = makeModelDef("local", {
          local: {
@@ -135,7 +135,10 @@ describe("ownModelNotes", () => {
             inheritsFrom: [],
          },
       });
-      expect(ownModelNotes(def)).toEqual(["##! x", '## title="Sales"']);
+      expect(ownModelNoteObjects(def).map((n) => n.text)).toEqual([
+         "##! x",
+         '## title="Sales"',
+      ]);
    });
 
    it("does not inherit an imported model's `##`", () => {
@@ -157,7 +160,7 @@ describe("ownModelNotes", () => {
             inheritsFrom: [],
          },
       });
-      expect(ownModelNotes(def)).toEqual([]);
+      expect(ownModelNoteObjects(def).map((n) => n.text)).toEqual([]);
       // The inheriting reader still sees it, which is what authorize needs.
       expect(noteTexts(def)).toEqual([
          '## artifact { title="Shared" }',
@@ -182,7 +185,7 @@ describe("ownModelNotes", () => {
             inheritsFrom: [],
          },
       });
-      expect(ownModelNotes(def)).toEqual(["## local"]);
+      expect(ownModelNoteObjects(def).map((n) => n.text)).toEqual(["## local"]);
       // Still inherited by the folded reader, which is what authorize needs.
       expect(annotationTexts(modelAnnotations(def))).toEqual([
          '## title="Remote"',
@@ -201,41 +204,12 @@ describe("ownModelNotes", () => {
             inheritsFrom: [],
          },
       });
-      expect(ownModelNotes(def)).toEqual(["## local"]);
-   });
-
-   // DEPRECATED FEATURE COVERAGE — delete together with
-   // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
-   describe("deprecated: .malloynb notebooks", () => {
-      it("collects a notebook's cells, which are internal nodes rather than files", () => {
-         // A `.malloynb` compiles a cell at a time: its `##` lands on an
-         // `internal://loadModel` node, and the `internal://extendModel` node that
-         // `modelID` names inherits it with no notes of its own. Reading only
-         // `modelID` would find nothing on every notebook.
-         const def = makeModelDef("internal://extendModel/2", {
-            "internal://extendModel/2": {
-               ownNotes: {},
-               inheritsFrom: ["internal://loadModel/1"],
-            },
-            "internal://loadModel/1": {
-               ownNotes: { notes: ["## autorun=@false", '## title="Orders"'] },
-               inheritsFrom: ["file:///pkg/orders.malloy"],
-            },
-            "file:///pkg/orders.malloy": {
-               ownNotes: { notes: ['## title="Not this one"'] },
-               inheritsFrom: [],
-            },
-         });
-         expect(ownModelNotes(def)).toEqual([
-            "## autorun=@false",
-            '## title="Orders"',
-         ]);
-      });
+      expect(ownModelNoteObjects(def).map((n) => n.text)).toEqual(["## local"]);
    });
 
    it("returns an empty list for a model with no annotation registry", () => {
-      expect(ownModelNotes({ modelID: "x" } as unknown as ModelDef)).toEqual(
-         [],
-      );
+      expect(
+         ownModelNoteObjects({ modelID: "x" } as unknown as ModelDef),
+      ).toEqual([]);
    });
 });

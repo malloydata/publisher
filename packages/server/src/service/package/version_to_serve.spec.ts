@@ -74,11 +74,9 @@ async function shown(pkg: Package): Promise<Record<string, unknown>> {
    for (const modelPath of pkg.getModelPaths()) {
       models[modelPath] = await withModel(pkg, modelPath, async (model) => ({
          onSurface: model!.isFileOnSurface(),
-         read: await (
-            modelPath.endsWith(".malloynb")
-               ? model!.getNotebook()
-               : model!.getModel()
-         ).catch((error: Error) => `${error.name}: ${error.message}`),
+         read: await model!
+            .getModel()
+            .catch((error: Error) => `${error.name}: ${error.message}`),
          text: await pkg.getModelFileText(modelPath),
       }));
    }

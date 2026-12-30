@@ -32,10 +32,8 @@ FAILS org/env/near-miss
   org/env/near-miss/model.malloy:11 materialization-near-miss
   org/env/near-miss/model.malloy:13 annotation-gate-near-miss
   org/env/near-miss/model.malloy:15 test-invalid
-FAILS org/env/notebook
-  org/env/notebook/nb.malloynb:19 rollup-unknown-key
-  org/env/notebook/nb.malloynb:21 rollup-retired-key
-  org/env/notebook/nb.malloynb:23 preaggregate-retired
+WARNS org/env/notebook
+  org/env/notebook/nb.malloynb:1 malloynb-ignored
 FAILS org/env/persist-keys
   org/env/persist-keys/positions.malloy:1 persist-retired
   org/env/persist-keys/positions.malloy:5 persist-retired

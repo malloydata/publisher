@@ -67,7 +67,6 @@ tests/playwright/
 ├── environments.spec.ts         # Home + env CRUD + mutability parity
 ├── packages.spec.ts             # package list + full create-from-git → open → delete lifecycle
 ├── package-models.spec.ts       # .malloy list, open, source combobox, run query → assert rows
-├── package-notebooks.spec.ts    # .malloynb list, open → notebook route, content rendered
 ├── package-served-notebook.spec.ts # storefront's linear reports at the package root: open by path, caption + result, control re-runs
 └── package-databases.spec.ts    # embedded DBs + schema dialog + connection CRUD
 ```
@@ -104,7 +103,6 @@ and adds the `html` reporter on top of `list`.
 
 - **Package tiles** are `<div>`, not `<a>`. Use `page.getByText(pkg, { exact: true })` to click.
 - **Source combobox** is an MUI Autocomplete, so assert with `toHaveValue('customers')`, not `toContainText`.
-- `storefront.malloy` is a substring of `storefront.malloynb`; always pass `{ exact: true }` on treeitems.
 - Action buttons carry stable aria-labels: `"Environment actions for <name>"`,
   `"Package actions for <name>"`, `"Edit connection <name>"`, `"Delete connection <name>"`.
 - The sticky `Publisher API` header link can intercept pointer events on the env-card overflow

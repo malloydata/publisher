@@ -30,20 +30,6 @@
          }
       },
       {
-         "name": "a .malloynb by its full path",
-         "to": "notes/story.malloynb",
-         "reports": [
-            {
-               "path": "notes/story.malloynb",
-               "layout": "linear"
-            }
-         ],
-         "server": {
-            "kind": "path",
-            "path": "notes/story.malloynb"
-         }
-      },
-      {
          "name": "a bare name is a root path first, ahead of a grid report elsewhere",
          "to": "overview",
          "reports": [
@@ -84,19 +70,6 @@
          "reports": [
             {
                "path": "notebooks/story.malloy",
-               "layout": "linear"
-            }
-         ],
-         "server": {
-            "kind": "unresolved"
-         }
-      },
-      {
-         "name": "a bare name adds .malloy, never .malloynb",
-         "to": "story",
-         "reports": [
-            {
-               "path": "story.malloynb",
                "layout": "linear"
             }
          ],

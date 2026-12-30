@@ -107,17 +107,17 @@ interface QueryModelIds {
 
 /**
  * How MCP sets up a query's model: a
- * notebook or a missing model is refused while resolving, and the model is
+ * missing model is refused while resolving, and the model is
  * compiled eagerly. execute_query and value search both run with it.
  */
 export const MCP_MODEL_RESOLUTION = {
-   refuseNotebook: true,
+   refuseMissingModel: true,
    eagerCompile: true,
    modelNotFound: ({ modelPath }: QueryModelIds) =>
       modelNotQueryable(modelPath),
 } satisfies QueryResolutionOptions;
 
-/** MCP's refusal of a model the package does not serve as queryable (a notebook, or no such file). */
+/** MCP's refusal of a model the package does not serve as queryable (no such file). */
 export function modelNotFoundDetails({
    environmentName,
    packageName,

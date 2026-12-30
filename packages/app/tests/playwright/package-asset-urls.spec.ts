@@ -166,12 +166,13 @@ test.describe("package asset URLs", () => {
       expect((await response.json()).code).toBe(404);
    });
 
-   test("model and notebook URLs still serve the app", async ({ request }) => {
+   test("model, package and environment URLs still serve the app", async ({
+      request,
+   }) => {
       // The guard decides by extension, so these are the routes it must not
-      // divert: they are how every model and notebook in the product is opened.
+      // divert: they are how every model in the product is opened.
       for (const path of [
          `/${DEFAULT_ENV}/${PACKAGES.storefront}/storefront.malloy`,
-         `/${DEFAULT_ENV}/${PACKAGES.storefront}/storefront.malloynb`,
          `/${DEFAULT_ENV}/${PACKAGES.storefront}`,
          `/${DEFAULT_ENV}`,
       ]) {

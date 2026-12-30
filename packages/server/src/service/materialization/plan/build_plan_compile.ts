@@ -207,9 +207,7 @@ async function collectPackageParts(
    const crossFileCompanions = newCrossFileCompanions();
    const refused = pkg.refusedModelPaths?.();
    for (const modelPath of pkg.getModelPaths()) {
-      // Only `.malloy` models declare persist sources. A `.malloynb` notebook
-      // parses as a flat model and throws on its `>>>` cell delimiter, which
-      // would abort the whole plan.
+      // Only `.malloy` models declare persist sources.
       if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
       if (refused?.has(modelPath)) {
          parts.omittedSources.push(

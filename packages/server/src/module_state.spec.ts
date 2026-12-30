@@ -150,7 +150,7 @@ function listTs(dir: string): string[] {
  * pin makes that a deliberate, reviewed change. Lower it when an entry goes;
  * never raise it.
  */
-const ALLOWLIST_SIZE = 183;
+const ALLOWLIST_SIZE = 182;
 
 describe("the module-state allowlist", () => {
    it("only shrinks", () => {

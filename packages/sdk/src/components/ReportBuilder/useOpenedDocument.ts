@@ -14,9 +14,6 @@ import {
    type ReportEventHandler,
 } from "../Report/telemetry";
 
-export const LEGACY_REFUSAL =
-   "a .malloynb notebook is read, not edited. Fix: rewrite it as a `.malloy` report to edit it here.";
-
 const WITHHELD_REFUSAL =
    "the server did not send this notebook's text, so there is nothing here to edit. Fix: edit the file in the package.";
 
@@ -50,7 +47,6 @@ export function useOpenedDocument({
    layout,
    notebook,
    noun,
-   legacyFormat,
    textHeld,
    startedAt,
    onEventRef,
@@ -72,7 +68,6 @@ export function useOpenedDocument({
    layout: ReportLayout;
    notebook: boolean;
    noun: string;
-   legacyFormat: boolean;
    /** The document is held as text by the host: there is no package file to fall back on. */
    textHeld: boolean;
    /** When the open was asked for, so "opened" can say how long it took. */
@@ -109,9 +104,7 @@ export function useOpenedDocument({
       ? draft !== undefined
       : resume === true && draft !== undefined;
    const [opened, setOpened] = useState<OpenedDocument | undefined>(undefined);
-   const [openError, setOpenError] = useState<string | undefined>(
-      legacyFormat ? LEGACY_REFUSAL : undefined,
-   );
+   const [openError, setOpenError] = useState<string | undefined>(undefined);
    // The package's hash after this editor's last write, as the server computed
    // it: the base the next save is spliced against.
    const savedHashRef = useRef<string | undefined>(undefined);
@@ -259,15 +252,6 @@ export function useOpenedDocument({
       // Refs, stable: read when the open lands, never a reason to open again.
       startedAt,
    ]);
-
-   useEffect(() => {
-      if (legacyFormat)
-         emitRef.current({
-            type: "report.load_failed",
-            surface: "edit",
-            category: "unsupported",
-         });
-   }, [legacyFormat]);
 
    // The record is the only document a text source has, so it must exist and be one the host calls authoritative.
    useEffect(() => {

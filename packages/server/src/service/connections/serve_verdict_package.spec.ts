@@ -30,9 +30,10 @@ import {
 import { MATERIALIZATION_UNREACHABLE_CODE } from "../materialization/serve/serve_verdict";
 import { recordConnectionsAsForTests } from "./connection_type";
 import { boundTo } from "../../test_helpers/spec_environment";
-import type { Model } from "../package/model";
 import type { Package } from "../package/package";
 import { contractFor } from "../../test_helpers/contract_fixture";
+import { Model } from "../package/model";
+import { ModelPolicy } from "../model/model_policy";
 
 // The package sandbox stands in for a warehouse in these fixtures.
 let restoreConnectionTypes: () => void;
@@ -131,60 +132,27 @@ describe("a package's serve verdicts", () => {
       ).toBe(false);
    });
 
-   it("reads which entry points reach a source past an empty or markdown-only notebook", async () => {
-      loaded = await loadTempPackage({
-         "orders.malloy": ORDERS,
-         "empty.malloynb": "",
-         "notes.malloynb": ">>>markdown\n# Notes\nProse only.\n",
-      });
-      const { verdicts, models } = entryPointsOf(loaded.pkg, [
-         "orders.malloy",
-         "empty.malloynb",
-         "notes.malloynb",
-      ]);
-      // Neither notebook has a model definition. Neither may leave the whole
-      // index unknown, which silences `unreachable` and the gate check: not
-      // when it is read from the version's file, nor from the models that a
-      // dry run has.
-      expect(verdicts.ofModels().index).toBeDefined();
-      expect(verdicts.buildEntryPointIndex(models)).toBeDefined();
-      expect(
-         loaded.pkg
-            .materialization()
-            .serveVerdicts()
-            .map((v) => [v.sourceName, v.verdict]),
-      ).toEqual([
-         ["orders", "awaiting_build"],
-         ["staging", "awaiting_build"],
-      ]);
-   });
-
    it("leaves which entry points reach a source unknown past a model that failed to compile", async () => {
-      loaded = await loadTempPackage({
-         "orders.malloy": ORDERS,
-         "empty.malloynb": "",
-      });
-      const { verdicts, models } = entryPointsOf(loaded.pkg, [
-         "orders.malloy",
-         "empty.malloynb",
-      ]);
-      // A load refuses a model that does not compile, so stand one in: a
+      loaded = await loadTempPackage({ "orders.malloy": ORDERS });
+      const { verdicts, models } = entryPointsOf(loaded.pkg, ["orders.malloy"]);
+      // A load refuses a model that does not compile, so stand one in: the
       // placeholder a failed reload leaves has no definition and names
-      // nothing, as an empty notebook does, but carries its error.
-      const placeholder = loaded.pkg.getModel("empty.malloynb")!;
-      const failed = spyOn(placeholder, "getCompilationError").mockReturnValue(
-         new Error("did not compile"),
-      );
-      const undefinedYet = spyOn(placeholder, "getModelDef").mockReturnValue(
-         undefined,
+      // nothing, but carries its error.
+      models.set(
+         "broken.malloy",
+         Model.fromCompilationError(
+            "pkg",
+            "broken.malloy",
+            new Error("did not compile"),
+            { policy: ModelPolicy.standalone() },
+         ),
       );
       try {
          // Unknown, not empty: a source it might reach is never called
          // unreachable on its account.
          expect(verdicts.buildEntryPointIndex(models)).toBeUndefined();
       } finally {
-         failed.mockRestore();
-         undefinedYet.mockRestore();
+         models.delete("broken.malloy");
       }
       expect(verdicts.buildEntryPointIndex(models)).toBeDefined();
       // The same of a version whose file has no model of a file of it.

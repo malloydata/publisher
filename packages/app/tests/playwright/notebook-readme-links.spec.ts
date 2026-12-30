@@ -11,7 +11,7 @@ import {
 
 /**
  * Regression test for F07. Links inside a rendered README/notebook are
- * authored relative to the package (e.g. `linked_tour.malloynb`). A plain
+ * authored relative to the package (e.g. `linked_tour`). A plain
  * browser anchor resolved them against the current URL, dropped the package
  * segment, and 404'd with a misleading "Package manifest ... does not exist".
  * They must route within the package instead.

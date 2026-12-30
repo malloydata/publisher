@@ -19,13 +19,15 @@ import { packageLoadProblems } from "../server_root/environment_store";
 import { ExtractDeclarationError } from "./extract_binding";
 
 const FILES = {
-   "m.malloy": `source: t is duckdb.sql("SELECT 1 AS a")\n`,
-   "n.malloynb": `>>>malloy\n#(extract) into="duckdb.x"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`,
+   "m.malloy": `#(extract) into="lake.orders"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`,
 };
+
+const UNCONFIGURED =
+   "lake.orders: lake is not a connection this environment configures (it may still be being created): configure the managed database lake, or name one this environment has in into=";
 
 const MESSAGE =
    "The package's #(extract) declarations cannot be bound:\n" +
-   "n.malloynb: [extract-in-notebook] #(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file";
+   `m.malloy:2: [extract-destination-unconfigured] ${UNCONFIGURED}`;
 
 describe("a package whose extract declarations cannot be bound", () => {
    let rootDir: string;
@@ -65,12 +67,11 @@ describe("a package whose extract declarations cannot be bound", () => {
             retry: "none",
             scope: "all",
             extractFindings: [
-               {
-                  code: "extract-in-notebook",
-                  modelPath: "n.malloynb",
-                  message:
-                     "#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file",
-               },
+               expect.objectContaining({
+                  code: "extract-destination-unconfigured",
+                  modelPath: "m.malloy",
+                  message: UNCONFIGURED,
+               }),
             ],
          },
       });
