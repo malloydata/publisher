@@ -53,10 +53,12 @@ describe("parseRouteTag", () => {
          "#@ storage=lake",
          `#@ queryMetadata { owner=@env.${SECRET_VAR} }`,
       ]);
-      // The unguarded parse is the leak this closes.
+      // Up to Malloy 0.0.442 the unguarded parse held the value: the leak
+      // this closed. Since 0.0.443 a tag never reads the environment
+      // (malloydata/malloy#3319), and the drop stays as a second guard.
       expect(
          JSON.stringify(annotations.parseAsTag("@").tag.toJSON()),
-      ).toContain(SECRET);
+      ).not.toContain(SECRET);
 
       const { tag, log } = parseRouteTag(annotations, "@");
       expect(JSON.stringify(tag.toJSON())).not.toContain(SECRET);

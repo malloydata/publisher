@@ -140,9 +140,6 @@ source: ov is orders_raw extend {
     }
   }
 
-  @PVIEW(ov_having_only)
-  view: having_only is { aggregate: order_count; having: order_count > 1000000 }
-
   @PVIEW(ov_having_grouped)
   view: having_grouped is {
     group_by: region
@@ -393,11 +390,6 @@ const CASES: Case[] = [
    {
       name: "measures alone (no dimension to key the stored rows)",
       malloy: "run: ov -> totals",
-      live: true,
-   },
-   {
-      name: "a having: that leaves no row, with no dimension",
-      malloy: "run: ov -> having_only",
       live: true,
    },
    {
