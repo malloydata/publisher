@@ -91,8 +91,9 @@ export class SchemaClaimRepository {
     * means it is gone, and two claimers that both free a row still meet on the
     * insert's key.
     *
-    * A first claim reads the stored destinations in the transaction it writes
-    * in, and takes no schema one builds into.
+    * A first claim reads the stored destinations in the transaction it writes in,
+    * as a request's destinations read the claims (environment_change.ts): of two
+    * at once, the later one sees the other and is refused.
     */
    async claim(claim: SchemaClaim): Promise<SchemaClaimHolder | null> {
       const key = keyParams(claim);

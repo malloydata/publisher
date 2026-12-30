@@ -261,11 +261,12 @@ function claimsBehave(
       });
    });
 
-   it("goes to no package while any environment's destination builds into it", async () => {
+   it("goes to no package while any environment's destination builds into it, and to no destination once owned", async () => {
       const repo = await open();
       const key = await schemaIn(repo);
       const { environmentId: builder } = await schemaIn(repo);
-      await repo.applyEnvironmentChange(builder, buildingInto(key));
+      const list = buildingInto(key);
+      await repo.applyEnvironmentChange(builder, list);
       expect(await repo.isDestinationSchema(key)).toBe(true);
       expect(await claimed(repo, claimOf(key, "a"))).toBeNull();
       expect(await ownerOf(repo, key)).toBeNull();
@@ -273,17 +274,90 @@ function claimsBehave(
       await repo.applyEnvironmentChange(builder, { storageDestinations: [] });
       expect(await repo.isDestinationSchema(key)).toBe(false);
       expect(await claimed(repo, claimOf(key, "a"))).toBe("a");
+      for (const id of [builder, key.environmentId, ""]) {
+         await expect(repo.applyEnvironmentChange(id, list)).rejects.toThrow(
+            /^Storage destination "dest" builds into "raw_shop", a schema a #\(pipeline\) owns/,
+         );
+      }
+      expect(await repo.listStorageDestinations(builder)).toEqual([]);
    });
 
    it("throws for a claim when the store was not told where a destination builds", async () => {
       const sm = await openStore();
       const untold = createDuckDBRepository(sm.getCatalogDriver());
       const key = await schemaIn(untold);
-      await untold.applyEnvironmentChange(key.environmentId, buildingInto(key));
+      await sm
+         .getRepository()
+         .applyEnvironmentChange(key.environmentId, buildingInto(key));
       await expect(untold.claimSchema(claimOf(key, "a"))).rejects.toThrow(
          "not told where a destination builds",
       );
       expect(await ownerOf(untold, key)).toBeNull();
+   });
+
+   it("keeps its owner when a config load saves a destination that builds into it, which a load is told to leave out and every environment's request is refused", async () => {
+      const repo = await open();
+      const key = await schemaIn(repo);
+      const { environmentId: builder } = await schemaIn(repo);
+      const { environmentId: third } = await schemaIn(repo);
+      const list = buildingInto(key);
+      const [dest] = list.storageDestinations;
+      const beside = buildingInto({ ...key, schemaName: "built" });
+      const both = [dest, { ...beside.storageDestinations[0], name: "beside" }];
+      expect(await repo.listOwnedDestinations(both)).toEqual([]);
+      await repo.claimSchema(claimOf(key, "a"));
+      await repo.applyEnvironmentChange(builder, { ...list, configured: true });
+      expect(await claimed(repo, claimOf(key, "a"))).toBe("a");
+      expect(await repo.listOwnedDestinations(both)).toEqual([
+         {
+            name: "dest",
+            reason: expect.stringMatching(
+               /^builds into "raw_shop", a schema a #\(pipeline\) owns/,
+            ),
+         },
+      ]);
+      for (const id of [builder, key.environmentId, third]) {
+         await expect(repo.applyEnvironmentChange(id, list)).rejects.toThrow(
+            /^Storage destination "dest" builds into "raw_shop", a schema a #\(pipeline\) owns/,
+         );
+      }
+      for (const id of [key.environmentId, third]) {
+         expect(await repo.listStorageDestinations(id)).toEqual([]);
+      }
+
+      await repo.releaseSchema(key, {
+         environmentId: key.environmentId,
+         packageName: "a",
+      });
+      expect(await repo.listOwnedDestinations(both)).toEqual([]);
+      await repo.applyEnvironmentChange(builder, list);
+   });
+
+   it("goes to a package or to a destination, never both, when they are saved at once", async () => {
+      const repo = await open();
+      const landing = await schemaIn(repo);
+      const { environmentId: builder } = await schemaIn(repo);
+      for (let round = 0; round < ROUNDS; round++) {
+         const key = { ...landing, schemaName: `raw_${round}` };
+         const claim = () => claimed(repo, claimOf(key, "a"));
+         const save = () =>
+            repo.applyEnvironmentChange(builder, buildingInto(key)).then(
+               () => true,
+               () => false,
+            );
+         const saves = round % 2 ? [claim(), save()] : [save(), claim()];
+         const outcomes = await Promise.all(saves);
+         const [owner, built] = round % 2 ? outcomes : outcomes.reverse();
+         expect({ round, both: owner !== null && built === true }).toEqual({
+            round,
+            both: false,
+         });
+         expect({ round, one: owner !== null || built === true }).toEqual({
+            round,
+            one: true,
+         });
+         expect(await ownerOf(repo, key)).toBe(owner as string | null);
+      }
    });
 
    it("is released by the owner a caller read, and by no other", async () => {

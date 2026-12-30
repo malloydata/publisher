@@ -48,6 +48,7 @@ import { dropVersionsIndexes } from "./0044_drop_versions_indexes";
 import { dropVersionsColumns } from "./0045_drop_versions_columns";
 import { refuseBefore0310 } from "./0046_refuse_before_0310";
 import { schemaClaims } from "./0047_schema_claims";
+import { credentials } from "./0048_credentials";
 import type { Migration } from "./migration";
 
 /**
@@ -105,4 +106,5 @@ export const MIGRATIONS: readonly Migration[] = [
    dropVersionsColumns,
    refuseBefore0310,
    schemaClaims,
+   credentials,
 ];

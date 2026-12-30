@@ -451,7 +451,7 @@ function report(outcome: ResealOutcome, ring: Keyring): void {
    }
    if (unreadable.length > 0) {
       logger.error(
-         `${unreadable.length} stored secret entries cannot be decrypted with ${KEY_SETTING} or ${PREVIOUS_KEY_SETTING}; each connection or storage destination named fails until its key is set, and the rest of its environment serves: ${unreadable.slice(0, 20).join(", ")}${unreadable.length > 20 ? ", …" : ""}`,
+         `${unreadable.length} stored secret entries cannot be decrypted with ${KEY_SETTING} or ${PREVIOUS_KEY_SETTING}; each connection, storage destination or credential named fails until its key is set, and the rest of its environment serves: ${unreadable.slice(0, 20).join(", ")}${unreadable.length > 20 ? ", …" : ""}`,
       );
    }
 }

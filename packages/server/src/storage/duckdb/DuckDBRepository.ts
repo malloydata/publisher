@@ -6,9 +6,13 @@ import type {
    ResourceRepository,
 } from "../DatabaseInterface";
 import { ConnectionRepository } from "./ConnectionRepository";
+import { CredentialRepository } from "./CredentialRepository";
 import type { CatalogDriver } from "../catalog_driver";
 import { EnvironmentRepository } from "./EnvironmentRepository";
-import { applyEnvironmentChange } from "./environment_change";
+import {
+   applyEnvironmentChange,
+   ownedDestinations,
+} from "./environment_change";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
 import { SchemaClaimRepository } from "./SchemaClaimRepository";
 import { SyncRepository } from "./SyncRepository";
@@ -33,7 +37,7 @@ export function createDuckDBRepository(
    // The lease a run created through this repository holds; a spec's own
    // clock and owner, otherwise this process's.
    lease?: RunLeasePolicy,
-   // Where a destination builds. Not given, asking throws: passing one unplaced would let a package own its schema.
+   // Where a destination builds. Not given, asking throws: passing one unplaced would let it onto an owned schema.
    placeOf: DestinationPlaceOf = () => {
       throw new Error("This store was not told where a destination builds.");
    },
@@ -47,6 +51,7 @@ export function createDuckDBRepository(
    const observations = new InputObservationRepository(db);
    const connections = new ConnectionRepository(db);
    const syncs = new SyncRepository(db);
+   const credentials = new CredentialRepository(db);
    const destinations = new StorageDestinationRepository(db);
    const leasePolicy = lease ?? createRunLeasePolicy();
    const materializations = new MaterializationRepository(db, leasePolicy);
@@ -96,14 +101,16 @@ export function createDuckDBRepository(
          writing(() => environments.deleteEnvironmentCascade(id, within)),
       applyEnvironmentChange: (environmentId, change) =>
          writing(
-            () => applyEnvironmentChange(db, environmentId, change),
-            // Syncs hold no run history; only a change carrying more drops it.
+            () => applyEnvironmentChange(db, environmentId, change, placeOf),
+            // Syncs and credentials hold no run history; only a change carrying more drops it.
             change.description === undefined &&
                change.connections === undefined &&
                change.storageDestinations === undefined
                ? () => undefined
                : undefined,
          ),
+      listOwnedDestinations: (destinations) =>
+         ownedDestinations(db, destinations, placeOf),
       ensurePackage: (environmentId, name) =>
          writing(() => packages.ensurePackage(environmentId, name)),
 
@@ -337,6 +344,10 @@ export function createDuckDBRepository(
       listSyncNames: (environmentId) => syncs.listNames(environmentId),
       getSync: (environmentId, name) => syncs.get(environmentId, name),
       updateSyncs: (environment, decide) => syncs.update(environment, decide),
+
+      listCredentials: (environmentId) => credentials.list(environmentId),
+      updateCredentials: (environment, decide) =>
+         credentials.update(environment, decide),
 
       listStorageDestinations: (environmentId) =>
          destinations.list(environmentId),

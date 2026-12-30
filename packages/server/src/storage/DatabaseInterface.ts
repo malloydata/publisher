@@ -17,6 +17,7 @@ import type {
 import type { PackageRecord } from "./records/package";
 import type { StorageDestination } from "./records/storage_destination";
 import type { SyncInput, SyncRecord } from "./records/sync";
+import type { CredentialInput, CredentialRecord } from "./records/credential";
 import type {
    NewVersion,
    Version,
@@ -35,6 +36,7 @@ export type {
 export type { PackageRecord } from "./records/package";
 export type { StorageDestination } from "./records/storage_destination";
 export type { SyncInput, SyncRecord } from "./records/sync";
+export type { CredentialInput, CredentialRecord } from "./records/credential";
 export type {
    NewVersion,
    Version,
@@ -333,13 +335,21 @@ export interface ResourceRepository
    /**
     * What one environment request changed, in one transaction: its
     * description, each list it carried as that list's desired state, and its
-    * syncs (environment_change.ts). Nothing it did not carry is read or
-    * written, and a step that fails undoes the others.
+    * syncs and credentials (environment_change.ts). Nothing it did not carry
+    * is read or written, and a step that fails undoes the others. Answers the
+    * credentials it changed as {@link updateCredentials} does, and as `owned`
+    * the storage destinations of a `configured` change that build into a schema
+    * some package's pipelines own, read in that transaction: saved, not to be
+    * served.
     */
    applyEnvironmentChange(
       environmentId: string,
       change: EnvironmentChange,
-   ): Promise<void>;
+   ): Promise<{ owned: OwnedDestination[]; credentials: string[] }>;
+   /** Those of `destinations` that build into a schema some package's pipelines own, of any environment: a request's are refused, and a load leaves them out. */
+   listOwnedDestinations(
+      destinations: readonly NamedSettings[],
+   ): Promise<OwnedDestination[]>;
    /**
     * A row for the package if it has none, and nothing otherwise: it never
     * writes over a row, a versioned package's included.
@@ -628,6 +638,15 @@ export interface ResourceRepository
       decide: (current: SyncRecord[]) => SyncInput[],
    ): Promise<SyncRecord[] | undefined>;
 
+   // Credentials, keyed by the id of the environment that holds them; the
+   // environment's cascade removes them.
+   listCredentials(environmentId: string): Promise<CredentialRecord[]>;
+   /** Reads the environment's credentials and writes the list `decide` returns, in one transaction; answers the names it added, removed or changed, or undefined when the environment has no row. */
+   updateCredentials(
+      environment: string,
+      decide: (current: CredentialRecord[]) => CredentialInput[],
+   ): Promise<string[] | undefined>;
+
    // Storage destinations
    listStorageDestinations(
       environmentId: string,
@@ -862,6 +881,13 @@ export interface NamedSettings {
    config: Record<string, unknown>;
 }
 
+/** A storage destination that builds into a schema some package's pipelines own. */
+export interface OwnedDestination {
+   name: string;
+   /** The rest of a sentence its name opens: the schema, never whose it is. */
+   reason: string;
+}
+
 /** What one environment request changed; an absent field was not carried. */
 export interface EnvironmentChange {
    description?: string;
@@ -869,6 +895,8 @@ export interface EnvironmentChange {
    storageDestinations?: readonly NamedSettings[];
    /** The syncs `updateSyncs` takes: the environment's whole list, decided from what the transaction reads. */
    syncs?: (current: SyncRecord[]) => SyncInput[];
+   /** The credentials `updateCredentials` takes: the environment's whole list, decided from what the transaction reads. */
+   credentials?: (current: CredentialRecord[]) => CredentialInput[];
    /**
     * Whether a list carried is its desired state, deleting the rows it does
     * not hold (the default), or entries to write over rows of the same name
@@ -876,6 +904,8 @@ export interface EnvironmentChange {
     * standing in for a missing directory, must not delete what it lacks.
     */
    prune?: { connections?: boolean; storageDestinations?: boolean };
+   /** The lists come from a configuration load, which saves a storage destination that builds into a schema some package's pipelines own, and leaves it out of what it serves ({@link ResourceRepository.applyEnvironmentChange}). */
+   configured?: boolean;
 }
 
 /**

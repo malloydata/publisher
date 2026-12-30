@@ -1,14 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Connection, destination and sync secrets encrypted at rest under
+// Connection, destination, sync and credential secrets encrypted at rest under
 // store.secretsKey (storage/secret_cipher.ts), on this run's backend
 // (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { randomBytes } from "node:crypto";
 import type { CatalogDriver } from "../catalog_driver";
-import type { ResourceRepository } from "../DatabaseInterface";
+import type { CredentialInput, ResourceRepository } from "../DatabaseInterface";
 import { readSecrets, secretRef, splitSettings } from "../secrets";
 import { resealSecrets, settleSecrets } from "../settle_secrets";
 import {
@@ -411,6 +411,17 @@ describe("secrets at rest in the store", () => {
             secrets: { token: PASSWORD },
          },
       ]);
+      await repo.updateCredentials("env", () => [
+         {
+            name: "s",
+            settings: {
+               hosts: ["api.example.com"],
+               methods: ["GET"],
+               auth: { type: "bearer" },
+            },
+            secrets: { token: PASSWORD },
+         },
+      ]);
       const text = await storedText();
       expect(text).not.toContain(PASSWORD);
       expect(text).toContain(idOf(KEY_A));
@@ -423,6 +434,9 @@ describe("secrets at rest in the store", () => {
          ducklakeConnection: { catalog: { password: PASSWORD } },
       });
       expect((await repo.listSyncs(envId))[0].secrets).toEqual({
+         token: PASSWORD,
+      });
+      expect((await repo.listCredentials(envId))[0].secrets).toEqual({
          token: PASSWORD,
       });
    });
@@ -479,6 +493,41 @@ describe("secrets at rest in the store", () => {
          "SELECT key_id FROM secrets",
       );
       expect(keyIds.every((r) => r.key_id === null)).toBe(true);
+   });
+
+   it("carries a credential's secret along when the key is set, changed and removed, as it does a connection's", async () => {
+      await create();
+      await repo.updateCredentials("env", () => [
+         {
+            name: "s",
+            settings: {
+               hosts: ["api.example.com"],
+               methods: ["GET"],
+               auth: { type: "bearer" },
+            },
+            secrets: { token: "credential-secret" },
+         },
+      ]);
+      for (const { keys, sealed, reads } of [
+         { keys: [KEY_A], sealed: KEY_A, reads: [KEY_A] },
+         { keys: [KEY_B, KEY_A], sealed: KEY_B, reads: [KEY_B] },
+         { keys: [undefined, KEY_B], sealed: undefined, reads: [] },
+      ]) {
+         withKeys(...keys);
+         expect(await reseal()).toMatchObject({ resealed: 2, unreadable: [] });
+         const rows = await db.all<{ key_id: string | null }>(
+            "SELECT key_id FROM secrets",
+         );
+         expect(rows.map((row) => row.key_id)).toEqual(
+            Array(2).fill(sealed === undefined ? null : idOf(sealed)),
+         );
+         const text = await storedText();
+         expect(text.includes("credential-secret")).toBe(sealed === undefined);
+         withKeys(...reads);
+         expect((await repo.listCredentials(envId))[0].secrets).toEqual({
+            token: "credential-secret",
+         });
+      }
    });
 
    it("with the wrong key, a read marks the secret unreadable and shows no ciphertext, and the boot leaves the rows and names them", async () => {
@@ -1027,6 +1076,93 @@ describe("secrets at rest in the store", () => {
       expect(
          await db.all(
             "SELECT ref FROM secrets WHERE ref LIKE 'syncs/%' AND ref <> ?",
+            [ref],
+         ),
+      ).toEqual([]);
+   });
+
+   it("a credential secret no key opens reads as none, is named without its value, and is kept by a write that sends none", async () => {
+      withKeys(KEY_A);
+      const credential = (
+         host: string,
+         type: "bearer" | "url",
+         secrets = {},
+      ): CredentialInput => ({
+         name: "s",
+         settings: { hosts: [host], methods: ["GET"], auth: { type } },
+         secrets,
+      });
+      const read = async () => (await repo.listCredentials(envId))[0];
+      await repo.updateCredentials("env", () => [
+         credential("a.example.com", "bearer", { token: PASSWORD }),
+      ]);
+      // A secrets row whose plaintext is not JSON, sealed for its ref.
+      const ref = "credentials/not-json";
+      await db.run(
+         "INSERT INTO secrets (ref, ciphertext, key_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+         [
+            ref,
+            sealSecretRow(
+               "hunter2-not-json{",
+               ref,
+               makeKeyring(KEY_A, undefined),
+            ).ciphertext,
+            idOf(KEY_A),
+            "2026-01-01",
+            "2026-01-01",
+         ],
+      );
+      expect((await readSecrets(db, [ref])).unreadable.has(ref)).toBe(true);
+
+      withKeys(KEY_B);
+      const errors = spyOn(logger, "error");
+      try {
+         const stored = await read();
+         expect(stored.secrets).toEqual({});
+         expect(stored.secretsUnreadable).toBe(true);
+         // Logged, naming the ref, never the value.
+         const lines = errors.mock.calls.map((c) => JSON.stringify(c));
+         expect(lines.length).toBeGreaterThan(0);
+         expect(lines.join()).not.toContain(PASSWORD);
+         // An edit that sends no secret keeps the stored one.
+         await repo.updateCredentials("env", (current) =>
+            current.map((c) => ({
+               ...credential("b.example.com", "bearer"),
+               secrets: c.secrets,
+            })),
+         );
+      } finally {
+         errors.mockRestore();
+      }
+      withKeys(KEY_A);
+      const after = await read();
+      expect(after.settings.hosts).toEqual(["b.example.com"]);
+      expect(after.secrets).toEqual({ token: PASSWORD });
+      expect(after.secretsUnreadable).toBeUndefined();
+      // A null is no value to store, and over a secret no key opens it is one sent.
+      withKeys(KEY_B);
+      expect(
+         await repo.updateCredentials("env", () => [
+            credential("b.example.com", "bearer", { token: null }),
+         ]),
+      ).toEqual([]);
+      const cleared = await read();
+      expect(cleared.secrets).toEqual({});
+      expect(cleared.secretsUnreadable).toBeUndefined();
+      withKeys(KEY_A);
+      await repo.updateCredentials("env", () => [
+         credential("b.example.com", "bearer", { token: PASSWORD }),
+      ]);
+      // One that changes `auth.type` drops it: it is not that type's secret.
+      withKeys(KEY_B);
+      await repo.updateCredentials("env", () => [
+         credential("b.example.com", "url"),
+      ]);
+      withKeys(KEY_A);
+      expect((await read()).secrets).toEqual({});
+      expect(
+         await db.all(
+            "SELECT ref FROM secrets WHERE ref LIKE 'credentials/%' AND ref <> ?",
             [ref],
          ),
       ).toEqual([]);

@@ -48,7 +48,7 @@ export function emptyRepository(
       recordFailedFirstPublish: async () => {},
       deleteFailedFirstPublish: async () => {},
       ensurePackage: async () => {},
-      applyEnvironmentChange: async () => {},
+      applyEnvironmentChange: async () => ({ owned: [], credentials: [] }),
       getPackageByName: async () => null,
       createPackage: async (data: Record<string, unknown>) => ({
          id: "pkg-id",
@@ -56,6 +56,7 @@ export function emptyRepository(
       }),
       listConnections: async () => [],
       listStorageDestinations: async () => [],
+      listOwnedDestinations: async () => [],
       // The version registry: no package here has published versions.
       listVersions: async () => [],
       listVersionsByEnvironment: async () => [],

@@ -3,7 +3,11 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { CatalogDriver } from "../catalog_driver";
-import type { ResourceRepository, SyncInput } from "../DatabaseInterface";
+import type {
+   CredentialInput,
+   ResourceRepository,
+   SyncInput,
+} from "../DatabaseInterface";
 import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import { createDuckDBRepository } from "./DuckDBRepository";
 
@@ -13,6 +17,16 @@ const sync = (name: string, secret = "s1-secret"): SyncInput => ({
    package: "shop",
    settings: {},
    secrets: { account_sid: secret },
+});
+
+const credential = (name: string, token = "s1-secret"): CredentialInput => ({
+   name,
+   settings: {
+      hosts: ["api.example.com"],
+      methods: ["GET"],
+      auth: { type: "bearer" },
+   },
+   secrets: { token },
 });
 
 const pg = (name: string, host: string) => ({
@@ -285,6 +299,82 @@ describe("applyEnvironmentChange: one request's change, and nothing else", () =>
          expect(await repo.listSyncs(envId)).toEqual([]);
          const secrets = await db.all(
             "SELECT ref FROM secrets WHERE ref LIKE 'syncs/%'",
+         );
+         expect(secrets).toEqual([]);
+      });
+   });
+
+   describe("its credentials step", () => {
+      it("commits with the connections: the credentials decided from what the transaction read, and the connections as listed", async () => {
+         await repo.updateCredentials("env", () => [
+            credential("a"),
+            credential("b"),
+         ]);
+         let read: string[] = [];
+         await repo.applyEnvironmentChange(envId, {
+            connections: [pg("keep", "k"), pg("added", "a")],
+            credentials: (current) => {
+               read = current.map((s) => s.name);
+               return [credential("a", "rotated-secret"), credential("c")];
+            },
+         });
+         expect(read).toEqual(["a", "b"]);
+         expect((await rows()).map((r) => r.name)).toEqual(["added", "keep"]);
+         const written = await repo.listCredentials(envId);
+         expect(written.map((s) => [s.name, s.secrets])).toEqual([
+            ["a", { token: "rotated-secret" }],
+            ["c", { token: "s1-secret" }],
+         ]);
+      });
+
+      it("alone writes only the credentials", async () => {
+         const before = await rows();
+         await repo.applyEnvironmentChange(envId, {
+            credentials: () => [credential("a")],
+         });
+         expect(await rows()).toEqual(before);
+         expect((await repo.listCredentials(envId)).map((s) => s.name)).toEqual(
+            ["a"],
+         );
+      });
+
+      it("a credentials step that throws leaves the connections, the destinations, the readme and the credentials as they were", async () => {
+         await repo.updateCredentials("env", () => [credential("a")]);
+         const before = await rows();
+         const credentialsBefore = await repo.listCredentials(envId);
+         const err = await repo
+            .applyEnvironmentChange(envId, {
+               description: "never",
+               connections: [pg("keep", "k"), pg("change", "edited")],
+               credentials: () => {
+                  throw new Error("injected");
+               },
+            })
+            .catch((e: unknown) => e);
+         expect((err as Error).message).toBe("injected");
+         expect(await rows()).toEqual(before);
+         expect(
+            (await repo.getEnvironmentById(envId))?.description,
+         ).toBeFalsy();
+         expect(await repo.listCredentials(envId)).toEqual(credentialsBefore);
+      });
+
+      it("a credentials step whose write fails after its secrets are written undoes the connections and the secrets", async () => {
+         const before = await rows();
+         const err = await repo
+            .applyEnvironmentChange(envId, {
+               connections: [pg("keep", "k"), pg("change", "edited")],
+               // settings is NOT NULL: the insert fails after the secret wrote.
+               credentials: () => [
+                  { ...credential("a"), settings: undefined as never },
+               ],
+            })
+            .catch((e: unknown) => e);
+         expect(err).toBeInstanceOf(Error);
+         expect(await rows()).toEqual(before);
+         expect(await repo.listCredentials(envId)).toEqual([]);
+         const secrets = await db.all(
+            "SELECT ref FROM secrets WHERE ref LIKE 'credentials/%'",
          );
          expect(secrets).toEqual([]);
       });

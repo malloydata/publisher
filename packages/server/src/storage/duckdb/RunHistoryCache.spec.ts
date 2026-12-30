@@ -123,6 +123,7 @@ describe("the run history of a slot", () => {
       > = {
          "that carries nothing": [{}, false],
          "of syncs only": [{ syncs: () => [] }, false],
+         "of credentials only": [{ credentials: () => [] }, false],
          "of a description": [{ description: "readme" }, true],
          "of connections": [{ connections: [] }, true],
          "of storage destinations": [{ storageDestinations: [] }, true],
