@@ -2324,17 +2324,12 @@ class WireTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             dlt_sync.Wire(io.StringIO()).failed("free text with a SECRET")
 
-    # child_protocol.ts lands with the host code that imports it, so this skips until then.
     HOST = Path(__file__).resolve().parents[3] / "packages/server/src/service/ingest/child_protocol.ts"
 
     @unittest.skipUnless(HOST.is_file(), "the host's source is not beside the skill")
-    def test_the_fixed_messages_are_the_hosts(self):
-        text = self.HOST.read_text()
-        host_messages = dict(re.findall(r'"(ingest-[a-z-]+)": "((?:[^"\\]|\\.)*)"', text.split("CHILD_MESSAGES")[1].split("};")[0]))
-        mapping = {key.lower().replace("_", "-"): value for key, value in re.findall(r'\["([A-Za-z_-]+)", "(ingest-[a-z-]+)"\]', text.split("CODE_MAP")[1].split("]);")[0])}  # the host's codes, in either spelling
-        self.assertEqual(set(mapping), set(dlt_sync.FIXED_MESSAGES))
-        for child, mapped in mapping.items():
-            self.assertEqual(dlt_sync.FIXED_MESSAGES[child], host_messages[mapped].replace("\\'", "'"), child)
+    def test_the_codes_are_the_hosts(self):
+        listed = self.HOST.read_text().split("export const CHILD_CODES = [")[1].split("]")[0]
+        self.assertEqual(sorted(re.findall(r'"([a-z-]+)"', listed)), sorted(dlt_sync.FIXED_MESSAGES))
 
 
 class CancelTests(unittest.TestCase):

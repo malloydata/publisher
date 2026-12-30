@@ -8,9 +8,10 @@ SPDX-License-Identifier: MIT
 ## Purpose
 
 The host's side of the dlt child, the process that pulls a `#(pipeline)`
-source and stages its rows as Parquet. This directory holds the directories a
-run uses under `dlt.workDir`: it makes them, moves what the child staged to
-where the child cannot reach it, and removes them.
+source and stages its rows as Parquet: the wire contract, and the directories
+a run uses under `dlt.workDir`. It reads what the child sends, makes the
+directories, moves what the child staged to where the child cannot reach it,
+and removes them.
 
 Nothing calls it yet: Publisher starts no dlt child.
 
@@ -25,6 +26,10 @@ file's rows.
 
 **Public files:** `work_dir.ts`.
 
+- [`child_protocol.ts`](./child_protocol.ts): `CHILD_PROTOCOL`, `RunInput`,
+  `RunRequest`, `RunEvent`, `parseRunEvent`, `RunProgress`, `secretVariables`,
+  `INGEST_FAILURES` (the one table of what a pull fails with: each code's text
+  and whether a retry can help), and the `ChildProtocolViolation` errors.
 - [`work_dir.ts`](./work_dir.ts):
    - `prepareWorkDir`: the startup check and sweep, once this server holds its
      store. The work directory starts closed: until this has succeeded,
@@ -40,6 +45,20 @@ file's rows.
      `StagedObjectError` and `StagingTreeTooLargeError`.
 
 ## Domain model
+
+**A child run** is one process, for one table a run pulls. Its request is one
+`RunInput` line; it answers with `started`, then `planned`, `progress`,
+`range_complete`, `node` and `stream_failed` lines, and ends with `finished`.
+`parseRunEvent` refuses a line the protocol does not allow, and `RunProgress` a
+range the plan does not, since a range skipped is rows no later run asks for.
+
+**The child is not trusted with what is printed.** A message is the host's own,
+by the child's code; a code not known here reads as `ingest-source-error`. A
+`detail` it sends is masked and goes only to the caller's `onDetail`.
+
+**Secrets** reach the child only as `DLT_SECRET_<n>` environment variables,
+and an event field that holds one is refused. An OAuth2 `clientId`, and a
+`username` beside a `password`, are names and not secrets.
 
 **`RunDirs`**: one run's two directories, both named
 `<run>-0-<pid>-<random>`. `staging` is the child's to write, with `out` inside
@@ -70,9 +89,10 @@ the running one's files alone.
 
 ## Architecture
 
-| File                           | Holds                                                    |
-| ------------------------------ | -------------------------------------------------------- |
-| [`work_dir.ts`](./work_dir.ts) | The run directories, the claims, the sweep and the retry |
+| File                                       | Holds                                                    |
+| ------------------------------------------ | -------------------------------------------------------- |
+| [`child_protocol.ts`](./child_protocol.ts) | Request and event types, parsing, `INGEST_FAILURES`      |
+| [`work_dir.ts`](./work_dir.ts)             | The run directories, the claims, the sweep and the retry |
 
 **No symbolic link is followed at any level.** A directory is opened with
 `O_NOFOLLOW`, and on Linux it is read through its descriptor, so a path the
@@ -82,12 +102,14 @@ child swaps afterwards is not followed.
 (`service/locks/`) lets one removal run at a time, a retry's or a run's own, so
 two never work on one tree at once.
 
-**Dependencies in:** `error_code`, `logger`, `settings`, `service/core/`
-(`bounded_file_copy.ts`, `pid_owner.ts`) and `service/locks/`.
+**Dependencies in:** `error_code`, `logger`, `redaction`, `settings`,
+`service/core/` (`bounded_file_copy.ts`, `pid_owner.ts`), `service/locks/` and
+`service/pipelines/`.
 
 **Dependencies out:** none yet.
 
 ## Where to start reading
 
-1. [`work_dir.ts`](./work_dir.ts): `createRunDirs`, then `claimStagedObject`.
-2. [`work_dir.ts`](./work_dir.ts): `prepareWorkDir` and `WorkDirClosure`.
+1. [`child_protocol.ts`](./child_protocol.ts): `RunInput`, then `RunEvent`.
+2. [`work_dir.ts`](./work_dir.ts): `createRunDirs`, then `claimStagedObject`.
+3. [`work_dir.ts`](./work_dir.ts): `prepareWorkDir` and `WorkDirClosure`.

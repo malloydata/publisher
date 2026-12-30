@@ -224,8 +224,7 @@ too; elsewhere it reads the head, unpinned.
 
 ## 4. Building a stream
 
-**One builder node per (run, group) in the run walk,** a group being the entries one child pulls (§7): one more
-builder, with no pass of its own ([materialization architecture](materialization-architecture.md#run)). A
+**One builder node per pipeline in the run walk,** pulled by one child (§7): one more builder, with no pass of its own ([materialization architecture](materialization-architecture.md#run)). A
 chained table in the same run orders after it.
 
 **The base comes from the lake.** Before the pull the builder reads `max(cursor)`, finite and capped by the run's
@@ -379,8 +378,8 @@ the child.
 
 ## 7. Execution and security
 
-**Publisher runs `dlt.command` as a [pipeline child](external-pipelines.md#2-the-child-contract),** one per group of a
-run's plan entries with equal source, settings and credential; two entries that ask for one stream are two groups.
+**Publisher runs `dlt.command` as a [pipeline child](external-pipelines.md#2-the-child-contract),** one at a time
+for each table a run pulls.
 Unset, or naming nothing that runs, ingests fail `ingest-child-unavailable`, `retryable: false`. The settings are
 `dlt.command`, `dlt.workDir` (where a run's staging lives) and `dlt.stagingMaxBytes`, launch-only: an environment
 variable (`PUBLISHER_DLT_*`) or a flag (`--dlt-*`), never config, REST or a push. Behind a host, a build runner is that
@@ -737,7 +736,7 @@ startup; one child runs at a time per Publisher process.
 | `runId`, `asOf`, `protocol` | the host's run id; its clock at run start, after which no interval ends; the dlt contract's version |
 | `source`, `settings` | `builtin:<dlt=>`; its parameters, as the tag wrote them |
 | `credential`, `secrets` | the credential's `hosts` and `auth`, beside `settings` so the digest stays the tag's; each secret's key and the `DLT_SECRET_<n>` variable holding it, never its value |
-| `staging` | `{dir, maxBytes}`, one per (run, group), `maxBytes` from `dlt.stagingMaxBytes` (default 20 GiB) |
+| `staging` | `{dir, maxBytes}`, one for each table a run pulls, `maxBytes` from `dlt.stagingMaxBytes` (default 20 GiB) |
 | `streams[]` | each stream's name, the type's top-level fields, its `boundary` (the table's `max(cursor)`, or null) and its cursor's type |
 | `network` | `public` under `role: build`, else `any` |
 | `preview` | absent in a pull; `true` from `dlt preview`: stage one range, stopping at 1,000 rows or 16 MiB and dropping no row outside the range, with every field the source sends and not only the declared ones, less any that holds a secret, which it names (§6). A secret in a field's name fails it |
