@@ -210,6 +210,46 @@ class SlippedQuestions(unittest.TestCase):
             self.assertEqual(got["result"], result, got["reason"])
             self.assertEqual(got["right"], got["was"])
 
+    def with_searches(self, found: dict[str, str], extra: str = "", b: str = "RRR") -> loop.State:
+        """An edit that mends question a. `found` says for each model on which tries of b its agent's searches returned its field (y or n)."""
+        own = {"tries": {"a": "WWW RRR", "b": f"RRR {b}", "held-c": "RRR RRR"}, "aims": [["a"]], "doubted": []}
+        with mock.patch.dict(self.RUNS, own=own):
+            s = self.run_of("own")
+        for q in ("b", "held-c"):
+            for v, on in found.items():
+                s.host.load("search_result", [{"run_id": "r", "model_version": v, "question_id": q, "try_n": n, "search_n": 1, "sent_by": "agent", "targets": "{}",
+                                               "returned": "[]", "found": "s.f, s.g" if x == "y" else "s.f", "missing": None if x == "y" else "s.g"}
+                                              for n, x in enumerate(on + (extra if v == "v1" else ""), 1) if q == "b" or v == "v0" or x == "y"])
+        return loop.State(s.host)
+
+    def test_an_answer_edit_that_loses_what_search_found_waits_for_a_person(self):
+        s = self.with_searches({"v0": "yyy", "v1": "ynn"})
+        self.assertEqual(self.asked(s), {"candidate": s.open})      # lost on two tries: nothing to ask again
+        got = loop.result_of(s, s.open)
+        self.assertEqual((got["result"], got["gained"], got["lost"]), ("waits", 1, 0))
+        self.assertIn("search no longer returns every field that 1 question(s) need, as it did on every try before: b (s.g)", got["reason"])
+
+    def test_a_field_lost_on_one_try_is_asked_again_and_only_then_counts(self):
+        s = self.with_searches({"v0": "yyy", "v1": "yyn"})
+        self.assertEqual(self.asked(s), {"version": "v1", "tries": [("b", 4), ("b", 5), ("b", 6)]})
+        for extra, result in (("yyy", "kept"), ("yny", "waits")):
+            s = self.with_searches({"v0": "yyy", "v1": "yyn"}, extra)
+            self.assertEqual(self.after(s, b="RRR")["result"], result, extra)
+
+    def test_an_edit_with_no_search_loss_is_decided_as_before(self):
+        for found in ({}, {"v0": "yyy", "v1": "yyy"}, {"v0": "yyn", "v1": "ynn"}):     # not found on every try before: nothing to lose
+            s = self.with_searches(found)
+            self.assertEqual((self.asked(s), loop.result_of(s, s.open)["result"]), ({"candidate": s.open}, "kept"), found)
+        s = self.with_searches({"v0": "yyy", "v1": "ynn"}, b="WWW")      # the answers drop it, whatever search does
+        self.assertEqual(loop.result_of(s, s.open)["result"], "dropped")
+
+    def test_the_summary_says_which_answers_the_search_misses_came_with(self):
+        s = self.with_searches({"v0": "yyn"})
+        s.host.load("verdict", [{**v, "outcome": "wrong"} for v in s.host.rows("verdict") if (v["question_id"], v["model_version"], v["try_n"]) == ("b", "v0", 3)])
+        said = loop.about_search(loop.State(s.host), "v0")
+        self.assertEqual(said, ["Search: every needed field came back on every try for 0 of 2 questions. field_recall of each try's first search: 0.833 (10 of 12).",
+                                "Search missed a needed field and the answer was wrong: b.", "Search missed a needed field and the answer was right: 1 held out."])
+
     def test_small_losses_do_not_add_up_over_edits(self):
         """Its best on any kept model is the measure, not the model just before."""
         held = next(q for q in self.RUNS["storefront"]["tries"] if q.startswith("held"))

@@ -250,7 +250,50 @@ class State:
         lucky = dict.fromkeys(slips, (TRIES, 0, TRIES)), dict.fromkeys(mend, "gained")
         if mend and result_of(self, candidate, lucky)["result"] != "kept":
             mend = []
+        slips = [*slips, *self.search_slips(candidate)]
         return self.missing(candidate["model_version"], {**dict.fromkeys(slips, 2 * TRIES), **dict.fromkeys(mend, PROOF)}, TRIES + 1)
+
+    # -- does an answer edit lose what search found
+    def agents_found(self, version: str, extra: bool = False) -> dict[str, Tally]:
+        """On how many tries every needed field came back, over all the searches the try's own agent sent. Those of its first
+        three tries or, with `extra`, those of the others. A try that sent no search is not one."""
+        out = dict.fromkeys(self.questions, NONE)
+        for (q, n), rows in self.agents_searches(version).items():
+            if (n > TRIES) == extra and all(r["returned"] is not None for r in rows):
+                p, f, of = out[q]
+                out[q] = (p, f + 1, of + 1) if last_search(rows)["missing"] else (p + 1, f, of + 1)
+        return out
+
+    def agents_searches(self, version: str) -> dict[tuple[str, int], Rows]:
+        """The searches each try's agent sent on a model, for the questions whose needed fields are known."""
+        out: dict[tuple[str, int], Rows] = {}
+        for r in self.search_results:
+            if r["model_version"] == version and r["sent_by"] == "agent" and r["question_id"] in self.questions and (r["found"] or r["missing"]):
+                out.setdefault((r["question_id"], r["try_n"]), []).append(r)
+        return out
+
+    def no_longer_found(self, candidate: Row) -> dict[str, tuple[Tally, Tally]]:
+        """The questions whose fields all came back on every try before this answer edit, and not with it: the tries on both sides."""
+        if candidate["stage"] != "answer":
+            return {}
+        old, new = self.agents_found(candidate["base_model_version"]), self.agents_found(candidate["model_version"])
+        return {q: (old[q], new[q]) for q in self.questions if old[q][0] == TRIES and slipped(old[q], new[q])}
+
+    def search_slips(self, candidate: Row) -> list[str]:
+        """Those that lost a field on one try only, to ask again. None when they do not decide: the answers alone would not
+        keep the edit, or search has lost another question for sure."""
+        found = self.no_longer_found(candidate)
+        lucky = dict.fromkeys(self.slips(candidate), (TRIES, 0, TRIES)), dict.fromkeys(self.sometimes(candidate), "gained")
+        if any(counted(*x) == "lost" for x in found.values()) or result_of(self, candidate, lucky)["result"] != "kept":
+            return []
+        return list(found)
+
+    def search_lost(self, candidate: Row) -> dict[str, str]:
+        """The questions that search finds no more with an answer edit, on two tries or again when asked again, each with the fields that did not come back."""
+        again, version = self.agents_found(candidate["model_version"], extra=True), candidate["model_version"]
+        lost = [q for q, x in self.no_longer_found(candidate).items() if counted(*x) == "lost" or again[q][1]]
+        rows = self.agents_searches(version)
+        return {q: ", ".join(sorted({m for (x, _), rs in rows.items() if x == q for m in listed(last_search(rs)["missing"])})) for q in lost}
 
     def right(self, version: str) -> set[str]:
         """Right on every try: all of them, so a question with a try that was not scored is not one."""
@@ -699,8 +742,17 @@ def result_of(s: State, candidate: Row, lucky: tuple[dict[str, Tally], dict[str,
     if s.unusable(new):
         return {"result": "waits", "reason": s.unusable(new), "gained": 0, "lost": 0}
     again, mended = lucky or (s.again(candidate), s.mended(candidate))
-    return decide_answers(split, s.tallies(old), s.tallies(new), listed(candidate["aims"]), s.doubts(new, extra=lucky is None), again, mended,
-                          {q: tally(vs) for q, vs in s.on_model(old).items()})
+    got = decide_answers(split, s.tallies(old), s.tallies(new), listed(candidate["aims"]), s.doubts(new, extra=lucky is None), again, mended,
+                         {q: tally(vs) for q, vs in s.on_model(old).items()})
+    # `lucky` asks what the answers alone say. An edit that they would keep and that lost what search found is a person's to decide.
+    lost = {} if lucky or got["result"] != "kept" else s.search_lost(candidate)
+    if lost:
+        named = [f"{q} ({fields})" for q, fields in lost.items() if q not in s.hidden]
+        held = len(lost) - len(named)
+        got.update(result="waits", reason=(
+            f"the answers would keep it, and search no longer returns every field that {len(lost)} question(s) need, as it did on every try before: "
+            f"{'; '.join([*named, *([f'{held} held out'] if held else [])])}. {got['reason']}"))
+    return got
 
 
 def saw(s: State, candidate: Row, qid: str) -> tuple[list[bool], list[set[str]]]:
@@ -934,6 +986,24 @@ def searched(row: Row) -> list[str]:
     return [t["search_text"] for t in json.loads(row["targets"]).get("search_targets") or [] if t.get("search_text")]
 
 
+def about_search(s: State, version: str) -> list[str]:
+    """What the agents' own searches brought back on a model, and what answers the misses came with. For information: the search
+    stage decides by its own score. `field_recall` is as in reference/search-check.md, over the first search of each scored try."""
+    tries = {k: rows for k, rows in s.agents_searches(version).items() if k[1] <= TRIES}
+    if not tries:
+        return []
+    first = [min(rows, key=lambda r: r["search_n"]) for rows in tries.values()]
+    hits, of = sum(len(listed(r["found"])) for r in first), sum(len(listed(r["found"])) + len(listed(r["missing"])) for r in first)
+    found, known = s.agents_found(version), {q for q, _ in tries}
+    out = [f"Search: every needed field came back on every try for {sum(found[q][0] == TRIES for q in known)} of {len(known)} questions. "
+           f"field_recall of each try's first search: {hits / of:.3f} ({hits} of {of})."]
+    said = {(v["question_id"], v["try_n"]): v["outcome"] for v in s.verdicts if v["model_version"] == version}
+    for outcome in ("wrong", "right"):
+        missed = {q for (q, n), rows in tries.items() if last_search(rows)["missing"] and said.get((q, n)) == outcome}
+        out += [f"Search missed a needed field and the answer was {outcome}: {names_of(sorted(missed), s.hidden)}."] if missed else []
+    return out
+
+
 def summary(s: State) -> str:
     r = s.last
     if not r:
@@ -950,6 +1020,7 @@ def summary(s: State) -> str:
         out.append(f"Before: {score(base)}.")
     if best != base:
         out.append(f"Now: {score(best)}.")
+    out += about_search(s, best)
     out += about_goldens(s)
     around = [q for q in s.working if q in s.right(best) and s.without_measure(best).get(q)]
     if around:

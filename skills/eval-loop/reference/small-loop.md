@@ -111,6 +111,10 @@ The reason of a decision may say that what the edit wrote **did not come back** 
 Then the edit was not tested there, and writing it better in the same place will not help. Put the rule on a field those
 agents do get back. The reason names some.
 
+**An answer edit must not undo what search found.** When every needed field came back on every try of a question before the edit, over all the searches
+its agents sent, and not with it, the question has lost a field. One try is asked again three more times, as above. When it holds, an edit that the answers
+would keep waits for a person instead. The reason names the question and the field. The end summary says which search misses came with a wrong answer and which with a right one.
+
 An edit that is not kept is taken out of the files. That is so when it is dropped, and also when it *waits*: the
 result rests on a golden the judge doubts, or on too few verdicts, and a person has to look.
 
