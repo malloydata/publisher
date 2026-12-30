@@ -9,7 +9,9 @@
  * same statement, and a reader works it out again from the row: where it
  * differs, or is absent, the added columns were written for something else and
  * are ignored. It says nothing of `versions`: a reader compares
- * `content_hash` with that table's itself.
+ * `content_hash` with that table's itself. From 0.33.0 `contract` is read for
+ * this digest and by the move out of it alone, and counts as NULL in a store
+ * that a later release dropped it from.
  */
 
 import { digest } from "./digest";

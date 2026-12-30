@@ -254,6 +254,9 @@ describe("version_contracts after a stay on 0.30.x", () => {
       written_for: string | null;
    }
 
+   /** What 0.30.x captured, as an open of this release moves it into the new column. */
+   const MOVED = '{"schema":contract-1}';
+
    /** The new contract, where the row's guard still matches; else undefined. */
    async function contractInForce(): Promise<string | null | undefined> {
       const [row] = await db.all<Row>(
@@ -301,15 +304,16 @@ describe("version_contracts after a stay on 0.30.x", () => {
 
       it("is ignored once 0.30.x changed the contract", async () => {
          await capture030("content-1", "contract-2");
-         await upgrade();
          expect(await contractInForce()).toBeUndefined();
+         await upgrade();
+         expect(await contractInForce()).toBe('{"schema":contract-2}');
       });
 
       it("is ignored once 0.30.x gave it a location, by the guard alone", async () => {
          await locate030("content-1", "/roots/b.json");
          expect(await contractInForce()).toBeUndefined();
          await upgrade();
-         expect(await contractInForce()).toBeUndefined();
+         expect(await contractInForce()).toBe(MOVED);
       });
 
       it("is ignored once 0.30.x changed the content, and that alone", async () => {
@@ -317,8 +321,9 @@ describe("version_contracts after a stay on 0.30.x", () => {
             `UPDATE version_contracts SET content_hash = 'content-2' WHERE ${WHERE}`,
             KEY,
          );
-         await upgrade();
          expect(await contractInForce()).toBeUndefined();
+         await upgrade();
+         expect(await contractInForce()).toBe(MOVED);
       });
    });
 
@@ -340,7 +345,7 @@ describe("version_contracts after a stay on 0.30.x", () => {
          // Nothing in the row says so.
          expect(await contractInForce()).toBe("file-1");
          await upgrade();
-         expect(await contractInForce()).toBeUndefined();
+         expect(await contractInForce()).toBe(MOVED);
       });
    });
 });
@@ -469,7 +474,17 @@ describe("version_bindings", () => {
       await upgrade();
       expect(await marks()).toBe(1);
       expect(await kept()).toBe(0);
-      expect(await writtenFor()).toBeNull();
+      // Emptied, and then written for the text that the open moved.
+      expect(await writtenFor()).not.toBe("guard-1");
+      expect(
+         await db.get(
+            `SELECT contract, contract_file FROM version_contracts WHERE ${WHERE}`,
+            KEY,
+         ),
+      ).toEqual({
+         contract: "contract-1",
+         contract_file: '{"schema":contract-1}',
+      });
    });
 
    it("goes with its version", async () => {

@@ -3009,7 +3009,9 @@ paths:
 
         A recorded location that holds no contract (nothing there, not a contract) or is no
         longer allowed is no contract, as for the capture load: a version no host owns
-        answers its stored capture of this content if there is one. That `captured` answer
+        answers its stored capture of this content if there is one. Since 0.33.0 a capture
+        does not outlive a file that a host named after it: when that file lacks something the
+        version reads and can no longer be read, the answer is 404. A `captured` answer
         describes what is stored, not a copy already loaded: a load that cannot use the
         contract recorded for the version is refused, and never compiles live instead,
         while a copy loaded before keeps the contract it loaded. A read of the location that fails
