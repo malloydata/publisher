@@ -699,7 +699,7 @@ jobs:
   admin-catalogs:
     name: Admin catalogs
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: 25 # A passing run took 14.5 minutes on 30 December.
     # The admin API catalog specs, on a Postgres of their own.
     # Gated like the connections job, so a fork PR skips the whole suite.
     if: >-
