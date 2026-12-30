@@ -3,7 +3,11 @@
 
 import { describe, expect, it } from "bun:test";
 import type { components } from "../../../api";
-import { catalogKey, ducklakeCatalogIdentity } from "./ducklake_inlining";
+import {
+   catalogHash,
+   catalogKey,
+   ducklakeCatalogIdentity,
+} from "./ducklake_inlining";
 
 type PostgresConnection = components["schemas"]["PostgresConnection"];
 
@@ -95,7 +99,7 @@ describe("catalogKey", () => {
    });
 
    it("makes a catalog's identity from the key and the metadata schema", () => {
-      const identity = (connectionString: string, metadataSchema: string) =>
+      const identity = (connectionString: string, metadataSchema?: string) =>
          ducklakeCatalogIdentity({
             catalog: {
                postgresConnection: asString(connectionString),
@@ -108,5 +112,29 @@ describe("catalogKey", () => {
       expect(identity("host=pg dbname=lake", "ds")).not.toBe(
          identity("host=pg dbname=lake", "other"),
       );
+      // Unset is where DuckLake keeps it: public.
+      expect(identity("host=pg dbname=lake user=a")).toBe(
+         identity("postgres://b:c@pg/lake", "public"),
+      );
+   });
+
+   it("hashes one catalog to one value, whatever its form and login, and never shows the login", () => {
+      const hash = (pg: PostgresConnection, metadataSchema?: string) =>
+         catalogHash({ catalog: { postgresConnection: pg, metadataSchema } });
+      const fields = { host: "PG", databaseName: "lake", password: "one" };
+      const first = hash(fields);
+      expect(first).toMatch(/^[0-9a-f]{64}$/);
+      expect(hash(asString("host=pg dbname=lake user=b password=two"))).toBe(
+         first,
+      );
+      expect(hash(asString("postgres://b:c@pg:5432/lake"), "public")).toBe(
+         first,
+      );
+      expect(hash(fields, "other")).not.toBe(first);
+      expect(hash({ ...fields, databaseName: "other" })).not.toBe(first);
+      expect(hash(asString("service=prod password=two"))).toMatch(
+         /^[0-9a-f]{64}$/,
+      );
+      expect(catalogHash(undefined)).toBeUndefined();
    });
 });

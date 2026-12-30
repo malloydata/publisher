@@ -89,7 +89,10 @@ import {
    recordManagedScope,
    storageSecretScope,
 } from "./ducklake_catalog";
-import { catalogKey, reconcileDataInlining } from "./ducklake_inlining";
+import {
+   ducklakeCatalogIdentity,
+   reconcileDataInlining,
+} from "./ducklake_inlining";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
 import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
@@ -1168,8 +1171,7 @@ async function listTablesForDuckLake(
 /**
  * Why a DuckLake `connection` reaches DuckLake `destination`'s tables
  * (destination_overlap.ts): it names the same catalog database and metadata
- * schema (an unset one is {@link DEFAULT_METADATA_SCHEMA}, where DuckLake
- * keeps it), or its data path overlaps the destination's.
+ * schema ({@link ducklakeCatalogIdentity}), or its data path overlaps the destination's.
  */
 function ducklakeOverlap(
    connection: ApiConnection,
@@ -1178,13 +1180,8 @@ function ducklakeOverlap(
    const c = connection.ducklakeConnection;
    const d = destination.ducklakeConnection;
    if (!c || !d) return undefined;
-   const cCatalog = catalogKey(c.catalog?.postgresConnection);
-   if (
-      cCatalog !== undefined &&
-      cCatalog === catalogKey(d.catalog?.postgresConnection) &&
-      effectiveMetadataSchema(c.catalog?.metadataSchema) ===
-         effectiveMetadataSchema(d.catalog?.metadataSchema)
-   ) {
+   const cCatalog = ducklakeCatalogIdentity(c);
+   if (cCatalog !== undefined && cCatalog === ducklakeCatalogIdentity(d)) {
       return {
          reason: "it names the same DuckLake catalog",
          sameCatalog: true,
@@ -1199,21 +1196,6 @@ function ducklakeOverlap(
       };
    }
    return undefined;
-}
-
-/**
- * The schema of the catalog database a DuckLake catalog keeps its metadata
- * in when `metadataSchema` is unset: `public`, whatever the catalog role's
- * `search_path` names (the attach's own default, not the role's; see
- * implicit_metadata_schema_postgres.spec.ts).
- */
-export const DEFAULT_METADATA_SCHEMA = "public";
-
-/** The metadata schema a DuckLake catalog uses: its `metadataSchema`, else {@link DEFAULT_METADATA_SCHEMA}. */
-function effectiveMetadataSchema(
-   metadataSchema: string | null | undefined,
-): string {
-   return metadataSchema || DEFAULT_METADATA_SCHEMA;
 }
 
 /** A data path, normalized for a prefix comparison. */

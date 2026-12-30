@@ -110,6 +110,7 @@ import {
    validateConnectionSqlFields,
    validateReservedAttachNames,
 } from "../connections/connection_config";
+import { destinationSchemaKey } from "../connections/destination_overlap";
 import {
    type HeldDownConnection,
    heldDownConnections,
@@ -1095,7 +1096,8 @@ export class EnvironmentStore
          postgresUrl: storePostgresUrl(),
       };
       this.storageManager =
-         deps.storageManager ?? new StorageManager(storageConfig);
+         deps.storageManager ??
+         new StorageManager(storageConfig, {}, destinationSchemaKey);
 
       this.initialization = new Promise<void>((resolve) => {
          this.settleInitialization = resolve;

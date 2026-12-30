@@ -20,12 +20,14 @@ import type { components } from "../../../api";
 import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
 import { duckDBErrorLogFields } from "../../../duckdb_fatal";
+import type { CatalogHash } from "../../../storage/DatabaseInterface";
 import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
 import { runSQLRows } from "../../duckdb/duckdb_session_setup";
 import {
    connectionStringWithoutApplicationName,
    pgDatabaseTarget,
 } from "../postgres_conninfo";
+import { sha256Hex } from "../../address/digest";
 import { quoteIdentifier } from "../../core/quoting";
 import {
    metadataCatalogRef,
@@ -61,14 +63,39 @@ export function catalogKey(
    return `${(pg.host ?? "localhost").toLowerCase()}:${pg.port ?? 5432}/${pg.databaseName}`;
 }
 
-/** One DuckLake catalog: its catalog database and metadata schema. */
+/**
+ * The schema of the catalog database a DuckLake catalog keeps its metadata
+ * in when `metadataSchema` is unset: `public`, whatever the catalog role's
+ * `search_path` names (the attach's own default, not the role's; see
+ * implicit_metadata_schema_postgres.spec.ts).
+ */
+export const DEFAULT_METADATA_SCHEMA = "public";
+
+/** The metadata schema a DuckLake catalog uses: its `metadataSchema`, else {@link DEFAULT_METADATA_SCHEMA}. */
+function effectiveMetadataSchema(
+   metadataSchema: string | null | undefined,
+): string {
+   return metadataSchema || DEFAULT_METADATA_SCHEMA;
+}
+
+/** One DuckLake catalog: its catalog database and {@link effectiveMetadataSchema}. */
 export function ducklakeCatalogIdentity(
    config: DucklakeConnection | undefined,
 ): string | undefined {
    const key = catalogKey(config?.catalog?.postgresConnection);
    return key === undefined
       ? undefined
-      : `${key}|${config?.catalog?.metadataSchema ?? ""}`;
+      : `${key}|${effectiveMetadataSchema(config?.catalog?.metadataSchema)}`;
+}
+
+/** {@link ducklakeCatalogIdentity}, hashed: the one maker of a {@link CatalogHash}. The store keeps it, so another formula would lose every claim. */
+export function catalogHash(
+   config: DucklakeConnection | undefined,
+): CatalogHash | undefined {
+   const identity = ducklakeCatalogIdentity(config);
+   return identity === undefined
+      ? undefined
+      : (sha256Hex(identity) as CatalogHash);
 }
 
 /**

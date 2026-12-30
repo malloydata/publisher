@@ -1,0 +1,517 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The `schema_claims` table through the repository, on DuckDB always and on
+// Postgres when PUBLISHER_TEST_POSTGRES_URL names a superuser URL (the spec
+// creates a database of its own and drops it), where two servers' connections
+// also race for one schema.
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { Client } from "pg";
+import type {
+   OwnedSchema,
+   ResourceRepository,
+   SchemaClaim,
+} from "./DatabaseInterface";
+import { sha256Hex } from "../service/address/digest";
+import type { components } from "../api";
+import { catalogHash } from "../service/connections/types";
+import { destinationSchemaKey } from "../service/connections/destination_overlap";
+import { createDuckDBRepository } from "./duckdb/DuckDBRepository";
+import { PostgresCatalogDriver } from "./postgres/PostgresCatalogDriver";
+import { StorageManager } from "./StorageManager";
+
+const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
+
+/** Schemas each race runs over: one alone may not interleave. */
+const ROUNDS = 50;
+
+type SchemaIn = Pick<
+   SchemaClaim,
+   "environmentId" | "catalog" | "schemaName"
+> & { databaseName: string };
+
+const unique = () => Math.random().toString(36).slice(2, 10);
+
+const lake = (
+   postgresConnection: components["schemas"]["PostgresConnection"],
+) => ({ catalog: { postgresConnection } });
+
+/** A schema of a catalog no other test names, for a new environment to claim. */
+async function schemaIn(repo: ResourceRepository): Promise<SchemaIn> {
+   const env = await repo.createEnvironment({
+      name: `env-${unique()}`,
+      path: "/tmp/env",
+   });
+   const databaseName = unique();
+   return {
+      environmentId: env.id,
+      databaseName,
+      catalog: catalogHash(lake({ host: "pg", databaseName }))!,
+      schemaName: "raw_shop",
+   };
+}
+
+/** `packageName`'s claim of a schema that holds no table but pipelines'. */
+function claimOf(
+   key: SchemaIn,
+   packageName: string,
+   over: Partial<SchemaClaim> = {},
+): SchemaClaim {
+   return {
+      ...key,
+      packageName,
+      takeUnowned: true,
+      ...over,
+   };
+}
+
+const ownerOf = async (repo: ResourceRepository, key: SchemaIn) =>
+   (await repo.getSchemaOwner(key))?.packageName ?? null;
+
+/** Who owns the schema after `claim`, by package. */
+const claimed = async (repo: ResourceRepository, claim: SchemaClaim) =>
+   (await repo.claimSchema(claim))?.packageName ?? null;
+
+/** A list of one storage destination building into the schema, spelled in another case. */
+const buildingInto = ({
+   databaseName,
+   schemaName,
+}: Pick<SchemaIn, "databaseName" | "schemaName">) => ({
+   storageDestinations: [
+      {
+         name: "dest",
+         type: "ducklake",
+         config: {
+            name: "dest",
+            type: "ducklake",
+            ducklakeConnection: {
+               ...lake({ host: "pg", databaseName }),
+               destinationSchema: schemaName.toUpperCase(),
+            },
+         },
+      },
+   ],
+});
+
+/** Delete the environment as a release that knows no claims does: its claims stay. */
+const deleteRowAlone = (sm: StorageManager, { environmentId }: SchemaIn) =>
+   sm
+      .getCatalogDriver()
+      .run("DELETE FROM environments WHERE id = ?", [environmentId]);
+
+/**
+ * Race two claims, each through its own store, for each of {@link ROUNDS}
+ * schemas `held` may first give an owner: one owns it, and both are told so.
+ */
+async function race(
+   stores: readonly [ResourceRepository, ResourceRepository],
+   claims: readonly [SchemaClaim, SchemaClaim],
+   held?: (key: Pick<SchemaIn, "catalog" | "schemaName">) => Promise<unknown>,
+): Promise<void> {
+   for (let round = 0; round < ROUNDS; round++) {
+      const key = {
+         catalog: claims[0].catalog,
+         schemaName: `raw_${round}`,
+      };
+      await held?.(key);
+      const answers = await Promise.all(
+         claims.map((claim, i) => stores[i].claimSchema({ ...claim, ...key })),
+      );
+      const [first, second] = claims.map((claim) => ({
+         environmentId: claim.environmentId,
+         packageName: claim.packageName,
+      }));
+      expect([first, second]).toContainEqual(answers[0]!);
+      expect({ round, told: answers[1] }).toEqual({ round, told: answers[0] });
+      expect(await stores[0].getSchemaOwner(key)).toMatchObject(answers[0]!);
+   }
+}
+
+/** The behaviour both stores share, against a fresh store from `open`. */
+function claimsBehave(
+   openStore: () => Promise<StorageManager>,
+   /** A second server's repository over the store `sm` opened. */
+   another: (sm: StorageManager) => Promise<ResourceRepository>,
+): void {
+   const open = async () => (await openStore()).getRepository();
+
+   it("gives an unowned schema to the first claim, and answers the owner to every claim after", async () => {
+      const repo = await open();
+      const key = await schemaIn(repo);
+      expect(await ownerOf(repo, key)).toBeNull();
+      expect(await claimed(repo, claimOf(key, "a"))).toBe("a");
+      expect(await claimed(repo, claimOf(key, "b"))).toBe("a");
+      expect(await claimed(repo, claimOf(key, "a"))).toBe("a");
+      expect(await ownerOf(repo, key)).toBe("a");
+   });
+
+   it("hands the schema over from the owner the claim names as released", async () => {
+      const repo = await open();
+      const key = await schemaIn(repo);
+      await repo.claimSchema(claimOf(key, "a"));
+      expect(await claimed(repo, claimOf(key, "b", { released: "a" }))).toBe(
+         "b",
+      );
+      expect(
+         await claimed(
+            repo,
+            claimOf(key, "c", { released: "b", takeUnowned: false }),
+         ),
+      ).toBe("c");
+      expect(await ownerOf(repo, key)).toBe("c");
+   });
+
+   it("writes nothing for a claim that may not take an unowned schema, and answers an owner it does not release", async () => {
+      const repo = await open();
+      const key = await schemaIn(repo);
+      const mayNot = { takeUnowned: false };
+      expect(await claimed(repo, claimOf(key, "b", mayNot))).toBeNull();
+      expect(await ownerOf(repo, key)).toBeNull();
+      await repo.claimSchema(claimOf(key, "a"));
+      expect(await claimed(repo, claimOf(key, "b", mayNot))).toBe("a");
+   });
+
+   it("changes nothing for a caller whose reading went stale: the package that claimed since keeps the schema", async () => {
+      const repo = await open();
+      // `a` read no owner, then the owner `gone`; `b` claimed after each reading.
+      for (const released of [undefined, "gone"]) {
+         const key = await schemaIn(repo);
+         if (released) await repo.claimSchema(claimOf(key, released));
+         expect(await claimed(repo, claimOf(key, "b", { released }))).toBe("b");
+         expect(await claimed(repo, claimOf(key, "a", { released }))).toBe("b");
+         expect(await ownerOf(repo, key)).toBe("b");
+      }
+   });
+
+   it("lets two runs of one package that read the same released owner both claim: the second changes nothing", async () => {
+      const repo = await open();
+      const key = await schemaIn(repo);
+      await repo.claimSchema(claimOf(key, "gone"));
+      for (let run = 0; run < 2; run++) {
+         expect(
+            await claimed(repo, claimOf(key, "a", { released: "gone" })),
+         ).toBe("a");
+      }
+   });
+
+   it("keeps schemas, catalogs and environments apart, and a schema's case together", async () => {
+      const repo = await open();
+      const key = await schemaIn(repo);
+      const other = {
+         ...key,
+         environmentId: (await schemaIn(repo)).environmentId,
+         schemaName: "raw_crm",
+      };
+      const { catalog } = await schemaIn(repo);
+      await repo.claimSchema(claimOf(key, "a"));
+      for (const unowned of [other, { ...key, catalog }]) {
+         expect(await ownerOf(repo, unowned)).toBeNull();
+      }
+      await repo.claimSchema(claimOf(other, "a"));
+      const owned = (environmentId: string) =>
+         repo
+            .listOwnedSchemas(environmentId)
+            .then((all: OwnedSchema[]) => all.map((o) => o.schemaName));
+      expect(await owned(key.environmentId)).toEqual(["raw_shop"]);
+      expect(await owned(other.environmentId)).toEqual(["raw_crm"]);
+      expect(await ownerOf(repo, { ...key, schemaName: "RAW_Shop" })).toBe("a");
+   });
+
+   it("refuses every claim of another environment while the owner's exists, by whatever package it names", async () => {
+      const repo = await open();
+      const key = await schemaIn(repo);
+      const { environmentId } = await schemaIn(repo);
+      await repo.claimSchema(claimOf(key, "a"));
+      const owner = { environmentId: key.environmentId, packageName: "a" };
+      for (const claim of [
+         claimOf(key, "a", { environmentId }),
+         claimOf(key, "b", { environmentId, released: "a" }),
+         claimOf(key, "b", {
+            environmentId,
+            released: "a",
+            takeUnowned: false,
+         }),
+      ]) {
+         expect(await repo.claimSchema(claim)).toEqual(owner);
+      }
+      expect(await repo.getSchemaOwner(key)).toMatchObject(owner);
+      expect(await repo.listOwnedSchemas(environmentId)).toEqual([]);
+   });
+
+   it("is free again once the owner's environment is gone, its claim left behind", async () => {
+      const sm = await openStore();
+      const repo = sm.getRepository();
+      const gone = await schemaIn(repo);
+      const { environmentId } = await schemaIn(repo);
+      const claim = claimOf(gone, "b", { environmentId });
+      await repo.claimSchema(claimOf(gone, "a"));
+      await deleteRowAlone(sm, gone);
+      expect(await repo.getSchemaOwner(gone)).toBeNull();
+      expect(
+         await repo.claimSchema({ ...claim, takeUnowned: false }),
+      ).toBeNull();
+      expect(await claimed(repo, claim)).toBe("b");
+      expect(await repo.getSchemaOwner(gone)).toMatchObject({
+         environmentId,
+         packageName: "b",
+      });
+   });
+
+   it("goes to no package while any environment's destination builds into it", async () => {
+      const repo = await open();
+      const key = await schemaIn(repo);
+      const { environmentId: builder } = await schemaIn(repo);
+      await repo.applyEnvironmentChange(builder, buildingInto(key));
+      expect(await repo.isDestinationSchema(key)).toBe(true);
+      expect(await claimed(repo, claimOf(key, "a"))).toBeNull();
+      expect(await ownerOf(repo, key)).toBeNull();
+
+      await repo.applyEnvironmentChange(builder, { storageDestinations: [] });
+      expect(await repo.isDestinationSchema(key)).toBe(false);
+      expect(await claimed(repo, claimOf(key, "a"))).toBe("a");
+   });
+
+   it("throws for a claim when the store was not told where a destination builds", async () => {
+      const sm = await openStore();
+      const untold = createDuckDBRepository(sm.getCatalogDriver());
+      const key = await schemaIn(untold);
+      await untold.applyEnvironmentChange(key.environmentId, buildingInto(key));
+      await expect(untold.claimSchema(claimOf(key, "a"))).rejects.toThrow(
+         "not told where a destination builds",
+      );
+      expect(await ownerOf(untold, key)).toBeNull();
+   });
+
+   it("is released by the owner a caller read, and by no other", async () => {
+      const repo = await open();
+      const key = await schemaIn(repo);
+      const other = await schemaIn(repo);
+      await repo.claimSchema(claimOf(key, "a"));
+      const holder = { environmentId: key.environmentId, packageName: "a" };
+      for (const [stale, by] of [
+         [key, { ...holder, packageName: "b" }],
+         [key, { ...holder, environmentId: other.environmentId }],
+         [{ ...key, schemaName: "raw" }, holder],
+         [{ ...key, catalog: other.catalog }, holder],
+      ] as const) {
+         await repo.releaseSchema(stale, by);
+         expect(await ownerOf(repo, key)).toBe("a");
+      }
+      await repo.releaseSchema({ ...key, schemaName: "RAW_SHOP" }, holder);
+      expect(await ownerOf(repo, key)).toBeNull();
+      await repo.releaseSchema(key, holder);
+      expect(await claimed(repo, claimOf(other, "z", key))).toBe("z");
+   });
+
+   it("names its owner's environment", async () => {
+      const repo = await open();
+      const key = await schemaIn(repo);
+      await repo.claimSchema(claimOf(key, "a"));
+      expect(await repo.getSchemaOwner(key)).toEqual({
+         environmentId: key.environmentId,
+         environmentName: (await repo.getEnvironmentById(key.environmentId))!
+            .name,
+         packageName: "a",
+      });
+   });
+
+   for (const [what, held] of [
+      ["with no owner", false],
+      ["whose owner's environment is gone", true],
+   ] as const) {
+      it(`goes to one of two environments that claim it at once, ${what}`, async () => {
+         const sm = await openStore();
+         const repo = sm.getRepository();
+         const key = await schemaIn(repo);
+         const second = await schemaIn(repo);
+         const gone = await schemaIn(repo);
+         await deleteRowAlone(sm, gone);
+         await race(
+            [repo, await another(sm)],
+            [
+               claimOf(key, "app"),
+               claimOf({ ...second, catalog: key.catalog }, "app"),
+            ],
+            held
+               ? (schema) =>
+                    sm
+                       .getCatalogDriver()
+                       .run(
+                          "INSERT INTO schema_claims (catalog, schema_name, environment_id, package_name) VALUES (?, ?, ?, 'old')",
+                          [
+                             schema.catalog,
+                             schema.schemaName,
+                             gone.environmentId,
+                          ],
+                       )
+               : undefined,
+         );
+      });
+   }
+
+   it.each([
+      [
+         "one catalog database",
+         { host: "pg", databaseName: "shop" },
+         "pg:5432/shop|public",
+      ],
+      [
+         "a connection string that names none, password and all",
+         { connectionString: "service=prod password=hunter2" },
+         "service=prod password=hunter2|public",
+      ],
+   ])(
+      "is stored under the digest of its catalog's identity: %s",
+      async (_, connection, identity) => {
+         const sm = await openStore();
+         const repo = sm.getRepository();
+         const key = {
+            ...(await schemaIn(repo)),
+            catalog: catalogHash(lake(connection))!,
+         };
+         const sql =
+            "SELECT catalog FROM schema_claims WHERE environment_id = ?";
+         // As every release writes it: the text is on record, whatever makes the key.
+         await sm
+            .getCatalogDriver()
+            .run(
+               "INSERT INTO schema_claims (catalog, schema_name, environment_id, package_name) VALUES (?, ?, ?, 'a')",
+               [sha256Hex(identity), key.schemaName, key.environmentId],
+            );
+         expect(await ownerOf(repo, key)).toBe("a");
+         await repo.releaseSchema(key, { ...key, packageName: "a" });
+         expect(await claimed(repo, claimOf(key, "b"))).toBe("b");
+         expect(
+            await sm.getCatalogDriver().all(sql, [key.environmentId]),
+         ).toEqual([{ catalog: sha256Hex(identity) }]);
+      },
+   );
+
+   it("goes with its environment, and no other's", async () => {
+      const sm = await openStore();
+      const repo = sm.getRepository();
+      const key = await schemaIn(repo);
+      const kept = await schemaIn(repo);
+      await repo.claimSchema(claimOf(key, "a"));
+      await repo.claimSchema(claimOf(kept, "a"));
+      await repo.deleteEnvironment(key.environmentId);
+      expect(
+         await sm
+            .getCatalogDriver()
+            .all(
+               "SELECT environment_id FROM schema_claims WHERE environment_id IN (?, ?)",
+               [key.environmentId, kept.environmentId],
+            ),
+      ).toEqual([{ environment_id: kept.environmentId }]);
+   });
+}
+
+describe("schema claims (DuckDB)", () => {
+   const managers: StorageManager[] = [];
+   const open = async () => {
+      const sm = new StorageManager(
+         {
+            type: "duckdb",
+            duckdb: { path: ":memory:" },
+         },
+         {},
+         destinationSchemaKey,
+      );
+      managers.push(sm);
+      await sm.initialize();
+      return sm;
+   };
+   afterEach(async () => {
+      for (const m of managers.splice(0)) await m.close();
+   });
+   // One process owns the file, so a second repository shares its connection.
+   claimsBehave(open, async (sm) =>
+      createDuckDBRepository(
+         sm.getCatalogDriver(),
+         undefined,
+         destinationSchemaKey,
+      ),
+   );
+});
+
+describe.skipIf(!PG_URL)("schema claims (Postgres)", () => {
+   const database = `schema_claims_spec_${Date.now()}`;
+   let postgresUrl: string;
+   const managers: StorageManager[] = [];
+   const drivers: PostgresCatalogDriver[] = [];
+   const dirs: string[] = [];
+
+   async function admin(sql: string): Promise<void> {
+      const c = new Client({ connectionString: PG_URL });
+      await c.connect();
+      try {
+         await c.query(sql);
+      } finally {
+         await c.end();
+      }
+   }
+
+   beforeAll(async () => {
+      await admin(`CREATE DATABASE ${database}`);
+      const url = new URL(PG_URL!);
+      url.pathname = `/${database}`;
+      postgresUrl = url.toString();
+   });
+
+   afterEach(async () => {
+      for (const d of drivers.splice(0)) await d.close();
+      for (const m of managers.splice(0)) await m.close();
+   });
+
+   afterAll(async () => {
+      await admin(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+      for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+   });
+
+   const open = async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claims-pg-"));
+      dirs.push(dir);
+      const sm = new StorageManager(
+         {
+            type: "duckdb",
+            duckdb: { path: path.join(dir, "publisher.db") },
+            postgresUrl,
+         },
+         {},
+         destinationSchemaKey,
+      );
+      managers.push(sm);
+      await sm.initialize();
+      return sm;
+   };
+   const another = async () => {
+      const driver = new PostgresCatalogDriver(postgresUrl);
+      drivers.push(driver);
+      return createDuckDBRepository(driver, undefined, destinationSchemaKey);
+   };
+   claimsBehave(open, another);
+
+   /** Race two packages of one environment, a connection each, for a schema with no owner or one both read as `released`. */
+   async function racePackages(released?: string): Promise<void> {
+      const repo = (await open()).getRepository();
+      const key = await schemaIn(repo);
+      await race(
+         [await another(), await another()],
+         [claimOf(key, "a", { released }), claimOf(key, "b", { released })],
+         released
+            ? (schema) =>
+                 repo.claimSchema(claimOf({ ...key, ...schema }, released))
+            : undefined,
+      );
+   }
+
+   it("lets one of two packages that claim first at once own the schema, and tells the other who does", () =>
+      racePackages());
+
+   it("lets one of two packages take over a schema whose owner both read as released", () =>
+      racePackages("gone"));
+});

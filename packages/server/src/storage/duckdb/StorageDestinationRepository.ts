@@ -1,7 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { StorageDestination } from "../DatabaseInterface";
+import {
+   DestinationPlaceOf,
+   SchemaKey,
+   StorageDestination,
+} from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import {
    deleteEnvironmentSecrets,
@@ -159,6 +163,24 @@ export class StorageDestinationRepository {
          );
       });
    }
+}
+
+/** Where every stored destination builds. One that cannot be read builds nothing, so it is left out. */
+export async function storedDestinationPlaces(
+   q: CatalogQueries,
+   placeOf: DestinationPlaceOf,
+): Promise<SchemaKey[]> {
+   const rows = await q.all<EntryRow>(
+      "SELECT id, type, settings, secret_ref FROM storage_destinations",
+   );
+   const { entries, missing } = await readEntries(
+      q,
+      "storage_destinations",
+      rows,
+   );
+   return rows.flatMap((row) =>
+      missing.has(row.id) ? [] : (placeOf(entries.get(row.id)!) ?? []),
+   );
 }
 
 /** The destinations `sql` selects, each entry read from its settings and secret. */

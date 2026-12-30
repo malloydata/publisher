@@ -25,8 +25,9 @@
 
 import type { components } from "../../api";
 import { BadRequestError } from "../../errors";
+import type { SchemaKey } from "../../storage/DatabaseInterface";
 import { managedSchemas, normalizeReadableSchemas } from "./connection_type";
-import { connectionDialectOf } from "./types";
+import { catalogHash, connectionDialectOf } from "./types";
 import {
    DEFAULT_DESTINATION_SCHEMA,
    destinationSchemaOf,
@@ -188,6 +189,19 @@ export function withExtractSchemas(
          ? ({ ...rest, extractSchemas: [...schemas].sort() } as ApiConnection)
          : (rest as ApiConnection);
    });
+}
+
+/** Where `destination` builds, its schema in lower case. Undefined when it names no catalog database. */
+export function destinationSchemaKey(
+   destination: ApiConnection,
+): SchemaKey | undefined {
+   const catalog = catalogHash(destination.ducklakeConnection);
+   return (
+      catalog && {
+         catalog,
+         schemaName: destinationSchemaOf(destination).toLowerCase(),
+      }
+   );
 }
 
 /** Whether every connection already carries the extract schemas `destinations` give it. */

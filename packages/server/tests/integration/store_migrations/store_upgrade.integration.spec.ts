@@ -245,10 +245,10 @@ describe("upgrading a store a released server wrote", () => {
       await proc.exited;
    }
 
-   it("a SIGKILL inside each of 0042 to 0046 leaves the store at the one before it, and the next boot goes on", async () => {
+   it("a SIGKILL inside each of 0042 to 0047 leaves the store at the one before it, and the next boot goes on", async () => {
       const store = unpack("0.24.0", "publisher.db");
       const before = await readAll(store);
-      for (const id of [42, 43, 44, 45, 46]) {
+      for (const id of [42, 43, 44, 45, 46, 47]) {
          await killInside(store, id);
          expect((await readAll(store)).get("schema_migrations")).toHaveLength(
             id - 1,

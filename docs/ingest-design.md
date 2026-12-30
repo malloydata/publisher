@@ -155,8 +155,9 @@ main's write guard, and admin writes into an owned schema, a compaction aside, a
 
 **Ownership gates pulls, never reads.** Standalone, the first pull into a schema records its owner; behind a host, the
 host decides the owner, and may record it as early as its first plan. The record is
-`(environment, catalog, schema) → package` (D17), the `schema_claims` table; it keys the catalog, by the identity main
-matches a managed connection to its destination by, because two connections can attach one. The
+`(catalog, schema) → (environment, package)` (D17), the `schema_claims` table: one owner for a schema of a catalog,
+whichever environment it is in, because two environments' connections can attach one catalog. The catalog is keyed by
+the identity main matches a managed connection to its destination by, because two connections can attach one. The
 record holds while the package's live version declares a pipeline into the schema, so publishing without the tag, a
 delete or a rollback past the tag frees the schema with no code of its own. Standalone, the live version is the latest;
 behind a host, the host decides which version is live. One function takes ownership, under one lock:

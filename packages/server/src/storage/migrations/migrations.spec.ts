@@ -640,6 +640,29 @@ describe("materialization_target_started_at: a target's start", () => {
    });
 });
 
+describe("schema_claims: the owner of a pipeline's schema", () => {
+   // Found by name, so the block holds when the migration is renumbered.
+   const at = MIGRATIONS.findIndex((m) => m.name === "schema_claims");
+   const before = MIGRATIONS.slice(0, at);
+   const through = MIGRATIONS.slice(0, at + 1);
+
+   it("adds the table to a store with data, and the release before still opens the store and deletes its environments", async () => {
+      const db = await store();
+      await migrate(db, before);
+      await db.run(
+         "INSERT INTO environments (id, name, path, created_at, updated_at) VALUES ('e', 'env', '/tmp/env', now(), now())",
+      );
+      expect((await migrate(db, through)).applied).toEqual([
+         migrationLabel(MIGRATIONS[at]),
+      ]);
+      await db.run("INSERT INTO schema_claims VALUES ('c', 's', 'e', 'p')");
+      expect((await migrate(db, before)).applied).toEqual([]);
+      // That release knows no such table, so its delete leaves the row.
+      await db.run("DELETE FROM environments WHERE id = 'e'");
+      expect((await migrate(db, through)).applied).toEqual([]);
+   });
+});
+
 describe("a migration changed after a store applied it", () => {
    it("refuses the store with PUBLISHER_STORE_MIGRATION_CHANGED before applying anything, naming it", async () => {
       const db = await store();

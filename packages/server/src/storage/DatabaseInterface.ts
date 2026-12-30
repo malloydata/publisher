@@ -790,6 +790,69 @@ export interface ResourceRepository
    listMaterializationTargets(
       materializationId: string,
    ): Promise<MaterializationTarget[]>;
+   /**
+    * Make `packageName` the owner of a lake schema that has none, or whose
+    * owner is still `released`, a package of the same environment, and answer
+    * who owns it afterwards. A schema another environment owns stays its. Null,
+    * with no owner recorded, when it has none and `takeUnowned` is false or a
+    * stored storage destination, of any environment, builds into it. The
+    * write itself compares the owner, so a claim whose `released` no longer
+    * owns the schema changes nothing and answers the owner of now.
+    */
+   claimSchema(claim: SchemaClaim): Promise<SchemaClaimHolder | null>;
+   /** The package that owns a lake schema now, in whichever environment, or null when none does: an owner whose environment is gone owns nothing. */
+   getSchemaOwner(key: SchemaKey): Promise<SchemaOwner | null>;
+   /** Every lake schema the environment's packages own. */
+   listOwnedSchemas(environmentId: string): Promise<OwnedSchema[]>;
+   /** Forget the schema's owner, if it is still `holder`. */
+   releaseSchema(key: SchemaKey, holder: SchemaClaimHolder): Promise<void>;
+   /** Whether a stored storage destination, of any environment, builds into the schema. */
+   isDestinationSchema(key: SchemaKey): Promise<boolean>;
+}
+
+/** A lake schema some package of one environment owns. */
+export interface OwnedSchema extends SchemaKey {
+   packageName: string;
+}
+
+/** Where a storage destination of these settings builds; undefined when they name no catalog database. The service layer's rule (destination_overlap.ts), given to the store so it imports none of it. */
+export type DestinationPlaceOf = (
+   config: Record<string, unknown>,
+) => SchemaKey | undefined;
+
+/** Who a schema's row names: a package, in the environment of this id. */
+export interface SchemaClaimHolder {
+   environmentId: string;
+   packageName: string;
+}
+
+/** The package that owns a schema. */
+export interface SchemaOwner extends SchemaClaimHolder {
+   environmentName: string;
+}
+
+declare const catalogHashBrand: unique symbol;
+
+/**
+ * A lake catalog, the same through any connection on it: its identity, hashed
+ * because one whose connection string names no database is that string, password
+ * included. Only `catalogHash` (ducklake_inlining.ts) makes one.
+ */
+export type CatalogHash = string & { readonly [catalogHashBrand]: true };
+
+/** One schema of a lake catalog, as `schema_claims` is keyed. */
+export interface SchemaKey {
+   catalog: CatalogHash;
+   /** Matched whatever its case, as DuckLake matches it. */
+   schemaName: string;
+}
+
+/** A claim to own {@link SchemaKey} for one package. */
+export interface SchemaClaim extends SchemaKey, SchemaClaimHolder {
+   /** The owner, a package of the same environment, the caller read and proved no longer declares the schema. */
+   released?: string;
+   /** Whether the claim may take a schema with no owner. */
+   takeUnowned: boolean;
 }
 
 /** A named entry of a connection or destination list, as its row stores it. */
