@@ -132,6 +132,7 @@ export const SECURITY_PATHS = [
   "/packages/server/src/listener_auth.ts", // bearer tokens on every listener
   "/packages/server/src/service/server_root/health.ts", // what the health routes answer
   "/packages/server/src/service/ingest/", // starts the dlt child, checks what it says and stages
+  "/packages/server/src/service/pipelines/credential_auth.ts", // which credential fields are not secret
   // Factory gate: the scripts, rules and briefs that decide what merges.
   "/scripts/release/review-tier.mjs", // sets the review depth and the checks
   "/scripts/release/golden-specs.mjs", // sets the checks a golden needs
@@ -170,7 +171,6 @@ export const PENDING_SECURITY_PATHS = [
   "/packages/server/dlt/", // the dlt child: reads secrets, calls the source
   "/docker/dlt/", // the image that isolates the dlt child
   "/packages/server/src/service/credentials/", // the credentials a pull sends
-  "/packages/server/src/service/pipelines/credential_auth.ts", // which credential fields are not secret
 ];
 
 /**

@@ -123,6 +123,7 @@ describe("SECURITY_PATHS", () => {
       "packages/server/src/otel_span_redaction.ts",
       "packages/server/src/service/server_root/health.ts",
       "packages/server/src/service/ingest/work_dir.ts",
+      "packages/server/src/service/pipelines/credential_auth.ts",
       "docs/security-posture.md",
     ]) {
       expect([file, covered(file)]).toEqual([file, true]);
@@ -143,7 +144,6 @@ describe("PENDING_SECURITY_PATHS", () => {
       "packages/server/dlt/dlt_child.py",
       "docker/dlt/supervisor.py",
       "packages/server/src/service/credentials/credential_service.ts",
-      "packages/server/src/service/pipelines/credential_auth.ts",
     ])
       expect([
         file,
