@@ -54,6 +54,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { rewordsProblem, SURFACES } from "./patch-gate.mjs";
+import { fenced } from "./shown-text.mjs";
 
 /** A claim's lease: two hours, renewed while the step is worked. */
 export const LEASE_MS = 2 * 60 * 60 * 1000;
@@ -578,12 +579,18 @@ export function summary(ledger) {
             : "") +
           `Consumer row: ${stop(e.consumerRow)}`,
       );
-      // Both texts, whole: the approver decides on what is shown here.
+      // Both texts, whole and in code blocks: the approver decides on what
+      // is shown here, and a text cannot hide or rewrite what follows it.
       for (const r of e.rewords ?? []) {
         out.push(
-          `  - Reworded \`${r.id}\`:`,
-          `    - was: ${JSON.stringify(r.from)}`,
-          `    - now: ${JSON.stringify(r.to)}`,
+          `  - Reworded \`${r.id}\`, was:`,
+          "",
+          ...fenced(r.from, "    "),
+          "",
+          "    now:",
+          "",
+          ...fenced(r.to, "    "),
+          "",
         );
       }
     }

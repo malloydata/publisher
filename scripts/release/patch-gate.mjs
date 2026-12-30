@@ -1014,10 +1014,11 @@ export function rewordsProblem(rewords) {
     stable(Object.keys(r ?? {}).sort()) === stable(KEYS) &&
     KEYS.every((key) => typeof r[key] === "string" && r[key].trim() !== "") &&
     // A rollout check counts the log lines, so none of them changes.
-    /^messages:(?!log lines ›)[^*]+$/.test(r.id);
+    // The id is printed on a line of its own, in code: no line break, no backtick.
+    /^messages:(?!log lines ›)[^*`\r\n]+$/.test(r.id);
   return Array.isArray(rewords) && rewords.length > 0 && rewords.every(exact)
     ? undefined
-    : 'must be a non-empty list of {id, from, to}: "messages:<item id>" with no "*", never one of "log lines", and the whole old and new text';
+    : 'must be a non-empty list of {id, from, to}: "messages:<item id>" with no "*", backtick or line break, never one of "log lines", and the whole old and new text';
 }
 
 /**
@@ -1199,10 +1200,19 @@ export function formatReport(report, { limit = 15 } = {}) {
             `    ~ ${clip(i.id)}${i.paths?.length ? `  (${clip(i.paths.join(", "), 120)})` : ""}`,
           ],
     );
-    // A reworded text is shown whole: what it allows is all of it.
+    // A reworded text is shown whole: what it allows is all of it. Each of
+    // its lines is indented, so none reads as a line of the report itself.
+    const whole = (label) => (t) =>
+      t
+        .split(/\r\n|\r|\n/)
+        .map((line, n) => `        ${n ? "     " : label}${line}`);
     list("notices (do not fail)", s.notices, (i) =>
       i.before
-        ? [`    · ${i.id}`, ...texts(i, (t) => t)]
+        ? [
+            `    · ${i.id}`,
+            ...i.before.flatMap(whole("was: ")),
+            ...i.after.flatMap(whole("now: ")),
+          ]
         : [`    · ${clip(i.id)}`],
     );
   }

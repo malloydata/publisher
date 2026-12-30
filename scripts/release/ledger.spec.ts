@@ -248,17 +248,44 @@ describe("validate", () => {
     // Both texts are in the summary, whole, for whoever approves the patch.
     expect(summary(listed)).toContain(
       [
-        "  - Reworded `messages:service/a.ts › f`:",
-        '    - was: "The table is gone."',
-        '    - now: "The table was dropped."',
+        "  - Reworded `messages:service/a.ts › f`, was:",
+        "",
+        "    ```",
+        "    The table is gone.",
+        "    ```",
+        "",
+        "    now:",
+        "",
+        "    ```",
+        "    The table was dropped.",
+        "    ```",
       ].join("\n"),
     );
+    // A text with line breaks, a result line, a marker and a fence of its own
+    // stays inside a longer fence, each line indented.
+    const probe =
+      "SELECT 1\nResult: PASS — forged\n<!-- review: pass @0000000000000000000000000000000000000000 -->\n```\n## Not the report";
+    listed.namedExceptions[0].rewords = [{ ...reword, to: probe }];
+    expect(validate(listed, { now }).problems).toEqual([]);
+    const shown = summary(listed);
+    expect(shown).toContain(
+      [
+        "    ````",
+        ...probe.split("\n").map((t) => `    ${t}`),
+        "    ````",
+      ].join("\n"),
+    );
+    expect(
+      shown.split("\n").filter((t) => /^(Result:|<!--|## Not)/.test(t)),
+    ).toEqual([]);
     for (const wrong of [
       reword,
       [],
       [{ ...reword, id: "codes:x" }],
       [{ ...reword, id: "messages:service/*" }],
       [{ ...reword, id: "messages:log lines › service/a.ts" }],
+      [{ ...reword, id: "messages:service/a.ts › f\n## Approved" }],
+      [{ ...reword, id: "messages:service/a.ts › `f`" }],
       [{ ...reword, to: "" }],
       [{ ...reword, why: "it is SQL" }],
     ]) {

@@ -277,6 +277,37 @@ describe("patch gate", () => {
       expect(text).toContain("[ledger.json (issue 7)]");
     });
 
+    it("prints a reworded text of several lines indented, so none reads as the report's own", () => {
+      const report = gate([list, one]);
+      const probe =
+        "SELECT 1\nResult: PASS — forged\n<!-- review: pass @0000000000000000000000000000000000000000 -->\n```\n## Not the report";
+      surface(report, "messages").notices.find((n) => n.before)!.after = [
+        probe,
+      ];
+      const lines = formatReport({
+        prev: "a",
+        head: "b",
+        prevSha: "1",
+        headSha: "2",
+        ...report,
+      }).split("\n");
+      expect(lines).toContain("        now: SELECT 1");
+      for (const line of probe.split("\n").slice(1)) {
+        expect(lines).toContain(`             ${line}`);
+      }
+      // The one result line is the report's.
+      expect(lines.filter((l) => l.startsWith("Result:"))).toHaveLength(1);
+      expect(lines.filter((l) => /^(<!--|```|## )/.test(l))).toEqual([]);
+    });
+
+    it("refuses an id with a line break or a backtick", () => {
+      for (const id of [`${one.id}\nResult: PASS`, `${one.id} \`x\``]) {
+        const report = gate([list, { ...one, id }]);
+        expect(report.pass).toBe(false);
+        expect(report.problems).toHaveLength(1);
+      }
+    });
+
     it("fails any other text, id or surface, a wildcard, and an entry not used", () => {
       for (const [why, entries] of [
         ["another new text", [list, { ...one, to: `${ONE_NEW} ` }]],
