@@ -68,11 +68,18 @@ The server answers each version that it holds from these files: `service/start/`
    **Extracts.** Hand the job what the extract binder found, as `extracts`: `bound`,
    the files its scan read (`boundFiles`), and `rewrites`, the texts it writes
    (`rerootedTexts`). A file that declares an extract then reads its target, never
-   the live query, and one that declares an extract the scan did not bind fails. For
-   that target `read` answers the predicted columns, not those of a table built
+   the live query, and one that declares an extract the scan did not bind fails. `queries`
+   are the extracts' own queries (`ownQueries`): the job compiles one when a file
+   reads its target
+   ([`extract_targets.ts`](./extract_targets.ts)), over the same inputs that `read`
+   answers. It then asks `read` for the target with what the query gave (`compiled`),
+   and `read` answers its columns as a table has them, not those of a table built
    before, with the target's name as declared for its `tablePath`. Then the save is
-   the same in every package, and holds no address. The table the extract copies is
-   no input of these files: whoever predicts reads it.
+   the same in every package, and holds no address. What the query reads is asked for
+   with `forExtract`, and is no input of these files. Where a contract lacks it,
+   the target has no columns, and the files that read the target are `refused`, or
+   the version is captured, as for any other input. No target's query compiles on
+   the main thread for this; writing the `rewrites` still compiles there.
 
    **Stored tables.** Give the job `storedTables`, and each table input its `types`,
    and the version's file also holds the plan of its stored tables

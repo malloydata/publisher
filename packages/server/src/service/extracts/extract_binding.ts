@@ -229,6 +229,7 @@ import {
    type CompiledExtractQuery,
    type ExtractColumn,
    type ExtractColumnPredictor,
+   type PredictedFrom,
    type ExtractNotice,
 } from "./extract_columns";
 import {
@@ -291,7 +292,6 @@ import { tableColumnsOf } from "../inputs/untyped_reads";
 import {
    type PreparedQueryView,
    readPreparedQuery,
-   viewRunTarget,
 } from "../model/ir/prepared_query";
 import { perCallerRead } from "./extract_live_check";
 import { modelDefOf, modelDefOfModel } from "../model/ir/compiled_model";
@@ -322,6 +322,14 @@ import {
    PUBLISHER_ROUTES,
 } from "../core/annotations/annotation_reader";
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
+import {
+   compileOwnQuery,
+   type ExtractOwnQuery,
+   failureTextOf,
+   ownTextRuntime,
+   type OwnQueryCompiled,
+   readsOwnTarget,
+} from "./own_query";
 import { runSQLBounded } from "../core/bounded_sql";
 import { quoteIdentifier, sqlString, TablePath } from "../core/quoting";
 import {
@@ -2281,13 +2289,25 @@ export class ExtractBoundConnection implements Connection {
 
    /**
     * The schema that a build of the target `path` names would give now,
-    * whatever is built; undefined when `path` names no target.
+    * whatever is built; undefined when `path` names no target. `compiled`: its
+    * query, which is then not compiled here, nor what was predicted before kept.
     */
    async predictedSchema(
       path: string,
+      compiled?: OwnQueryCompiled,
    ): Promise<{ schema: TableSourceDef } | { error: string } | undefined> {
       const target = this.targetOf(path);
-      return target && this.predictedTarget(path, target);
+      if (!target) return undefined;
+      if (compiled) {
+         this.predictions.set(
+            target.address,
+            this.predict(target, async () => {
+               if ("error" in compiled) throw new Error(compiled.error);
+               return compiled;
+            }),
+         );
+      }
+      return this.predictedTarget(path, target);
    }
 
    /** The columns of the copy that `path`'s readers are bound to; undefined when there is none. */
@@ -2321,7 +2341,7 @@ export class ExtractBoundConnection implements Connection {
       const predicting = predictingNow.getStore() ?? new Set<string>();
       if (predicting.has(target.address)) {
          return {
-            error: `${target.declared}: its extract query reads its own target, directly or through another extract; an extract reads its origin`,
+            error: readsOwnTarget(target.declared),
          };
       }
       let predicted = this.predictions.get(target.address);
@@ -2419,12 +2439,14 @@ export class ExtractBoundConnection implements Connection {
 
    private async predict(
       target: BoundTarget,
+      compile: () => Promise<PredictedFrom> = () =>
+         this.args.compile(target.declaration),
    ): Promise<
       { columns: ExtractColumn[]; refused?: ExtractRefusal } | { error: string }
    > {
-      let compiled: CompiledExtractQuery;
+      let compiled: PredictedFrom;
       try {
-         compiled = await this.args.compile(target.declaration);
+         compiled = await compile();
       } catch (error) {
          return {
             error: `${target.declared}: its extract query ${target.declaration.queryName} does not compile on its own (${failureTextOf(error)})`,
@@ -3489,41 +3511,6 @@ function compileErrorsOf(error: unknown): string {
       .join(" ");
 }
 
-/** An error's first line that says something: a compile's header and file lines dropped. */
-/**
- * Everything `error` says, on one line: each compile problem's message, or
- * its message's lines, less a compile error's own headings and the source
- * lines it echoes. Never cut short: a warehouse's error is often the second
- * line of its message ("SQL compilation error:" first).
- */
-function failureTextOf(error: unknown): string {
-   return redactSecrets(unredactedFailureText(error));
-}
-
-/** {@link failureTextOf} before its redaction. */
-function unredactedFailureText(error: unknown): string {
-   const problems = (error as { problems?: unknown })?.problems;
-   if (Array.isArray(problems) && problems.length > 0) {
-      const messages = problems
-         .map((p) => (p as { message?: unknown })?.message)
-         .filter((m): m is string => typeof m === "string" && m.trim() !== "")
-         .map((m) => m.replace(/\s+/g, " ").trim());
-      if (messages.length > 0) return [...new Set(messages)].join("; ");
-   }
-   const text = error instanceof Error ? error.message : String(error);
-   const lines = text
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(
-         (l) =>
-            l !== "" &&
-            !/^(Error\(s\) compiling|FILE:)/.test(l) &&
-            !/^\|/.test(l) &&
-            !/^line \d+:$/.test(l),
-      );
-   return lines.join(" ") || text;
-}
-
 /** An origin's failure to describe a query, for an operator: the connection, the query as sent and the error. */
 function describeFailureDetail(
    connection: string,
@@ -3759,11 +3746,28 @@ export function extractAddressesOf(
 export async function predictedTargetSchema(
    connection: unknown,
    path: string,
+   compiled?: OwnQueryCompiled,
 ): Promise<{ schema: TableSourceDef } | { error: string } | undefined> {
    return connection instanceof ExtractBoundConnection
-      ? connection.predictedSchema(path)
+      ? connection.predictedSchema(path, compiled)
       : undefined;
 }
+
+/**
+ * {@link predictedTargetSchema} for a version's saves: the job that makes them
+ * compiled the target's query, so nothing compiles here. Without `compiled` the target
+ * has an error in place of columns.
+ */
+export const targetSchemaOfJob = (
+   connection: unknown,
+   path: string,
+   compiled: OwnQueryCompiled | undefined,
+) =>
+   predictedTargetSchema(
+      connection,
+      path,
+      compiled ?? { error: "its query was not compiled with the models" },
+   );
 
 /** `ExtractBoundConnection.copiedSchema` of `connection`; undefined when it is no bound one. */
 export async function copiedTargetSchema(
@@ -4585,14 +4589,7 @@ export class ExtractBinder {
 
    /** A runtime for compiling an extract's own text under `scan`'s connections: an import is refused. */
    private ownTextRuntime(scan: ExtractScan): Runtime {
-      return new Runtime({
-         urlReader: {
-            readURL: async () => {
-               throw new Error("an extract query compiles from its own text");
-            },
-         },
-         connections: this.compileConnections(scan),
-      });
+      return ownTextRuntime(this.compileConnections(scan));
    }
 
    /** Each scan's declarations' shapes, by declaration (extract_target_shape.ts). */
@@ -4974,6 +4971,16 @@ export class ExtractBinder {
       }
       const texts = await this.makeTexts(scan);
       this.rerootedTextsOf.set(scan, Promise.resolve(texts));
+   }
+
+   /** Each extract's own query, for the job that compiles it off this thread. */
+   async ownQueries(): Promise<ExtractOwnQuery[]> {
+      return (await this.current()).declarations.map((d) => ({
+         connection: d.connection,
+         target: d.target.toLowerCase(),
+         text: d.compileText,
+         name: d.compileQueryName,
+      }));
    }
 
    /** The generated queries that those texts name, with the views they stand for. */
@@ -7151,31 +7158,7 @@ export class ExtractBinder {
       const model = this.ownTextModel(d, scan);
       const { capture } = this.env;
       if (capture) capture.compiled(modelDefOfModel(await model.getModel()));
-      const query = model.loadQueryByName(d.compileQueryName);
-      // The extract's build query: an author declaration, no caller.
-      const prepared = await buildPrepared(declaredBuild(query));
-      const view = await readPreparedQuery(query);
-      const runTargetSource = viewRunTarget(view);
-      const structDef = prepared.resultExplore.structDef as {
-         fields: readonly FieldDef[];
-         queryTimezone?: string;
-         resultMetadata?: {
-            orderBy?: { field: string | number; dir?: "asc" | "desc" }[];
-         };
-      };
-      return {
-         sql: prepared.sql,
-         connectionName: prepared.connectionName,
-         fields: structDef.fields,
-         ...(structDef.resultMetadata?.orderBy
-            ? { orderBy: structDef.resultMetadata.orderBy }
-            : {}),
-         ...(structDef.queryTimezone !== undefined
-            ? { queryTimezone: structDef.queryTimezone }
-            : {}),
-         ...(runTargetSource ? { runTargetSource } : {}),
-         view,
-      };
+      return compileOwnQuery(model, d.compileQueryName);
    }
 
    /**

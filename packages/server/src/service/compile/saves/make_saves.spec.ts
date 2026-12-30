@@ -29,7 +29,7 @@ import { modelReadsOf } from "../../inputs/model_reads";
 import { compiledVersionKey } from "../../address/compiled_model_key";
 import { VERSION_OUTPUT } from "../../address/compiler_output";
 import { sha256Hex } from "../../address/digest";
-import type { GivenInput } from "./given_schemas";
+import type { GivenInput, ReadInputs } from "./given_schemas";
 import {
    makeSaves as answerOf,
    type MadeSave,
@@ -46,7 +46,6 @@ import {
    MOST_READS,
    savesAnswerOf,
    writeVersionFile,
-   type ReadInputs,
 } from "./whole_saves";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "make-saves-"));
@@ -1001,7 +1000,10 @@ query: q is wh.table('shop.orders') -> { select: id }`;
             `>>>malloy\n${EXTRACT}\n`,
          );
          job.paths.unshift("cell.malloynb");
-         for (const extracts of [undefined, { bound: [], rewrites: [] }]) {
+         for (const extracts of [
+            undefined,
+            { bound: [], rewrites: [], queries: [] },
+         ]) {
             const made = await makeSaves({ ...job, extracts });
             expect(made).toMatchObject([
                { path: "cell.malloynb", state: "failed" },
@@ -1018,7 +1020,7 @@ query: q is wh.table('shop.orders') -> { select: id }`;
          const job = jobOf(folderOf(files));
          const [refused] = await makeSaves(job);
          const bound = [{ modelPath: "i.txt", sha256: sha256Hex(EXTRACT) }];
-         const extracts = { bound, rewrites: [] };
+         const extracts = { bound, rewrites: [], queries: [] };
          const [saved] = await makeSaves({ ...job, extracts });
          expect(saved.state).toBe("saved");
          expect(saved.key).not.toBe(refused.key);
@@ -1044,7 +1046,11 @@ query: q is wh.table('shop.orders') -> { select: id }`;
          const job = jobOf(folderOf(files));
          for (const modelPath of ["gone.malloy", "i.txt"]) {
             const bound = [{ modelPath, sha256: sha256Hex("another text") }];
-            const extracts = { bound, rewrites: [{ modelPath, source: "" }] };
+            const extracts = {
+               bound,
+               rewrites: [{ modelPath, source: "" }],
+               queries: [],
+            };
             await expect(makeSaves({ ...job, extracts })).rejects.toThrow(
                `${modelPath} changed while the package was loaded. Load it again.`,
             );
@@ -1127,6 +1133,7 @@ query: q is wh.table('shop.orders') -> { select: id }`;
       const trial = [{ path: "new.malloy", text }];
       const bound = [{ modelPath: "new.malloy", sha256: sha256Hex(text) }];
       const extracts = {
+         queries: [],
          bound,
          rewrites: [{ modelPath: "new.malloy", source }],
       };

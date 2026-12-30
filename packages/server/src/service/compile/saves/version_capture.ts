@@ -33,6 +33,7 @@ import {
 import { readKey } from "../../model/ir/column_reads";
 import { requestsText } from "../../inputs/capture_requests";
 import type { ReRootedView } from "../../extracts/extract_scan";
+import type { ExtractOwnQuery } from "../../extracts/own_query";
 import type { FindingDraft } from "../../inputs/binding_check";
 import {
    type Capture,
@@ -70,6 +71,7 @@ interface BoundExtractTexts {
    boundFiles(): Promise<{ modelPath: string; sha256: string }[]>;
    viewsReRooted(): Promise<ReRootedView[]>;
    rerootedTexts(): Promise<ReadonlyMap<string, string>>;
+   ownQueries(): Promise<ExtractOwnQuery[]>;
 }
 
 interface SavesPool {
@@ -128,6 +130,7 @@ export async function savesOver(
                extracts.boundFiles(),
                extracts.rerootedTexts(),
                extracts.viewsReRooted(),
+               extracts.ownQueries(),
             ]),
             ms,
             () => undefined,
@@ -147,6 +150,7 @@ export async function savesOver(
                source,
             })),
             views: bound[2],
+            queries: bound[3],
          },
       }),
    };

@@ -29,6 +29,7 @@ import {
    unboundExtractMessage,
    withViewsNamed,
 } from "../../extracts/extract_scan";
+import type { ExtractOwnQuery } from "../../extracts/own_query";
 import { dataStylesForFile } from "../../model/data_styles";
 import { notebookTexts } from "./model_keys";
 
@@ -65,6 +66,8 @@ function namesFile(url: URL): boolean {
 export interface BoundExtracts {
    bound: { modelPath: string; sha256: string }[];
    rewrites: { modelPath: string; source: string }[];
+   /** Each extract's own query (`ownQueries`): the job compiles it for the columns of its target. */
+   queries: readonly ExtractOwnQuery[];
    /** The queries that only those texts have, which no message may name. */
    views?: ReRootedView[];
 }
@@ -85,7 +88,7 @@ export class PackageFiles {
     */
    constructor(
       private readonly folder: string,
-      extracts: BoundExtracts = { bound: [], rewrites: [] },
+      extracts: Omit<BoundExtracts, "queries"> = { bound: [], rewrites: [] },
       edited: readonly { path: string; text: string }[] = [],
    ) {
       this.edited = new Map(

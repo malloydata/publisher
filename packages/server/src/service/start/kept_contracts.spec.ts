@@ -3,8 +3,9 @@
 
 import { modelColumns } from "../../test_helpers/model_columns";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { BaseConnection } from "@malloydata/malloy/connection";
 import { MalloyConfig, Runtime, type Connection } from "@malloydata/malloy";
-import { afterAll, beforeAll, expect, it } from "bun:test";
+import { afterAll, beforeAll, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -15,14 +16,16 @@ import { testFileURL } from "../../test_helpers/test_file_url";
 import { VersionFiles } from "../compile/saves/version_file";
 import { SaveStore } from "../compile/saves/save_store";
 import { ContractLacksInputError } from "../compile/saves/version_reads";
+import type { MissingInput } from "../compile/saves/model_keys";
 import { makeWholeSaves } from "../compile/saves/whole_saves";
 import type { StartingEnvironment } from "../environment/environment";
+import { ExtractBinder } from "../extracts/extract_binding";
 import { Capture, contractText } from "../inputs/capture";
 import { decodeContract, type VersionContract } from "../inputs/contract";
 import { readUpstreamSchemas } from "../materialization/run/upstream_schema_read";
 import { PackageLoadPool } from "../package/load/package_load_pool";
 import { captureKept } from "./capture_kept";
-import { versionsAtStart } from "./kept_contracts";
+import { atStart, versionsAtStart } from "./kept_contracts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kept-contracts-"));
 const ORIGIN = "pg.table('main.src_orders')";
@@ -175,7 +178,24 @@ it("makes what reads an extract from the contract alone, with no address in it",
    expect(
       (await versionWith({ ...contract, needsTypes: true })).job.storedTables,
    ).not.toHaveProperty("keepsUntyped");
-   const { made } = await makeWholeSaves(job, read!);
+   const asked: MissingInput[] = [];
+   const onMain = spyOn(
+      ExtractBinder.prototype as unknown as { compile(): Promise<unknown> },
+      "compile",
+   );
+   const { made } = await makeWholeSaves(job, (missing) => {
+      asked.push(...missing);
+      return read!(missing);
+   });
+   expect(onMain).not.toHaveBeenCalled();
+   onMain.mockRestore();
+   // The job compiled the extract's query, over the contract's columns of its origin.
+   expect(asked).toContainEqual(
+      expect.objectContaining({
+         connection: "credible",
+         compiled: expect.objectContaining({ connectionName: "pg" }),
+      }),
+   );
    expect(made.map(({ path, state }) => [path, state])).toEqual([
       ["copy.malloy", "saved"],
       ["reader.malloy", "saved"],
@@ -192,6 +212,41 @@ it("makes what reads an extract from the contract alone, with no address in it",
    await expect(makeWholeSaves(lacking.job, lacking.read!)).rejects.toThrow(
       ContractLacksInputError,
    );
+
+   // Of a contract that is known to be a part, what reads the extract is refused, and why.
+   const reads = spyOn(BaseConnection.prototype, "fetchSchemaForTables");
+   try {
+      const part = await atStart(
+         environmentWith({ state: "none" }),
+         path.join(tmp, "part"),
+         ROW,
+         {
+            contract: () => ({ ...contract, inputs: [] }),
+            refusedBefore: new Map(),
+            isNamed: false,
+            skipped: [],
+            part: { missing: [] },
+         },
+      ).toMake();
+      const { made: ofPart, inputs } = await makeWholeSaves(
+         part.job,
+         part.read!,
+      );
+      expect(ofPart.map(({ path, state }) => [path, state])).toEqual([
+         ["copy.malloy", "refused"],
+         ["reader.malloy", "refused"],
+      ]);
+      expect(inputs).toMatchObject([
+         {
+            connection: "credible",
+            schema: null,
+            refused: expect.stringContaining("input contract does not hold"),
+         },
+      ]);
+      expect(reads).not.toHaveBeenCalled();
+   } finally {
+      reads.mockRestore();
+   }
 
    managed = () => Promise.reject(new Error("no server at secret.host"));
    await expect(versionWith(contract)).rejects.toMatchObject({
