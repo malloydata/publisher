@@ -10118,12 +10118,31 @@ export class Environment {
                .catch((error: NodeJS.ErrnoException) => {
                   if (error.code !== "ENOENT") throw error;
                });
-            // Renamed over whatever is at the path, a link included, rather
-            // than written through it.
-            await writeFileDurably(
-               manifestPath,
-               JSON.stringify(updatedManifest, null, 2),
+            // A temporary file beside it, renamed over it: the rename
+            // replaces whatever is at the path, a link included, rather than
+            // writing through it. Flushed before the rename, and the folder
+            // after, as writeFileDurably does.
+            const temporary = path.join(
+               packagePath,
+               `.publisher.json.${crypto.randomUUID()}.tmp`,
             );
+            try {
+               const handle = await fs.promises.open(temporary, "wx");
+               try {
+                  await handle.writeFile(
+                     JSON.stringify(updatedManifest, null, 2),
+                     { encoding: "utf-8" },
+                  );
+                  await handle.sync();
+               } finally {
+                  await handle.close();
+               }
+               await fs.promises.rename(temporary, manifestPath);
+            } catch (error) {
+               await fs.promises.rm(temporary, { force: true }).catch(() => {});
+               throw error;
+            }
+            await syncDirectory(packagePath);
          }
          logger.info(`Updated publisher.json for ${packageName}`);
       } catch (error) {
