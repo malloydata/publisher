@@ -24,7 +24,10 @@ import {
 } from "../compile/saves/version_reads";
 import { UNVERSIONED } from "../core/identity";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
-import { connectionAsConfigured } from "../connections/connection_type";
+import {
+   bigQueryDefaultProject,
+   connectionAsConfigured,
+} from "../connections/connection_type";
 import type { VersionToMake } from "../compile/saves/version_maker";
 import { toList } from "../compile/saves/version_to_list";
 import type {
@@ -609,8 +612,15 @@ function usableConnections({
    connections,
 }: StartingEnvironment): Map<string, UsableConnection> {
    const usable = new Map<string, UsableConnection>();
-   for (const { name, type } of connections()) {
-      if (name) usable.set(name, { ...(type && { type }) });
+   for (const connection of connections()) {
+      const { name, type } = connection;
+      const bigQueryProject = bigQueryDefaultProject(connection);
+      if (name) {
+         usable.set(name, {
+            ...(type && { type }),
+            ...(bigQueryProject !== undefined && { bigQueryProject }),
+         });
+      }
    }
    // The package's own shadows one of the environment by that name.
    return usable.set(PACKAGE_SANDBOX_CONNECTION, { type: "duckdb" });

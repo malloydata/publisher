@@ -22,6 +22,7 @@
  */
 
 import { getDialect } from "@malloydata/malloy";
+import { underBigQueryProject } from "../connections/connection_type";
 import type { SQLSourceDef, TableSourceDef } from "@malloydata/malloy";
 import { extractTargetTableOf } from "../extracts/extract_scan";
 import { inputKey } from "../model/ir/column_reads";
@@ -36,6 +37,12 @@ import { schemaRefusal } from "./schema_shape";
 export interface ConnectionReads {
    name: string;
    connectionType?: string;
+   /**
+    * On a BigQuery connection, the project its configuration names for a table
+    * written without one (`bigQueryDefaultProject`). Absent on any other, and
+    * where only the credential says it.
+    */
+   bigQueryProject?: string;
    /** How it moves an ordinary table to its storage destination, when it does. */
    movesTo?: DestinationMove;
    /**
@@ -102,10 +109,12 @@ export class ContractSchemas {
     * contract that names another table for it leaves the read to the extract
     * binder. Any other table: on a connection with a storage destination,
     * where it moves the table to (`destinationTablePath`); on any other
-    * DuckLake connection, under its own catalog (`<connection>.<path>`). Only
-    * when the contract holds the table there as read for `path` (named, as
-    * Malloy names every table read, `<connection>:<path>`). Undefined when it
-    * does not hold the read.
+    * DuckLake connection, under its own catalog (`<connection>.<path>`); on a
+    * BigQuery connection, a path of a dataset and a table under the project its
+    * configuration names ({@link underBigQueryProject}). Only when the
+    * contract holds the table there as read for `path` (named, as Malloy names
+    * every table read, `<connection>:<path>`). Undefined when it does not hold
+    * the read.
     */
    heldTable(on: ConnectionReads, path: string): HeldTable | undefined {
       const held = this.readElsewhere.get(inputKey(on.name, path)) ?? [];
@@ -123,7 +132,9 @@ export class ContractSchemas {
          ? destinationTablePath(path, on.movesTo)
          : on.connectionType === "ducklake"
            ? `${on.name}.${path}`
-           : undefined;
+           : on.bigQueryProject !== undefined
+             ? underBigQueryProject(on.bigQueryProject, path)
+             : undefined;
       return readAt !== undefined && held.includes(readAt)
          ? { handle: readAt }
          : undefined;
