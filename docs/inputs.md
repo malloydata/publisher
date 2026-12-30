@@ -262,6 +262,11 @@ source alone is refused. So a 404 here does not mean that the version is down. T
 when no try to capture the contract has ended since the server started, or when a model file does not
 compile. Ask again later, or run the check of the version's inputs, which tries the capture too.
 
+From 0.33.0 the answer to a publish has the same list, `missingInputs`, when the publish could not
+read some of the package's inputs. It is absent when every input was read, and it is not on a dry
+run, a reload or a read of the package. A strict publish is refused instead, and its findings say
+what could not be read.
+
 The file that a host named is kept and answered as the host wrote it. When it lacks something the
 version reads, as a contract from 0.30.x can, the server adds only that. The route then answers the
 completed file, with its own hash and `origin: captured`, for the host to store and name in place

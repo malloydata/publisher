@@ -8116,6 +8116,29 @@ components:
           description: >-
             The warehouse's own type (`DECIMAL(18,2)`, `BIGINT`), when its
             catalog was read.
+    MissingInput:
+      type: object
+      description: >-
+        An input that a version reads and that could not be read for its
+        input contract (docs/inputs.md, §2).
+      required: [connectionName, handle, reason]
+      properties:
+        connectionName:
+          x-audience: host
+          type: string
+        handle:
+          x-audience: host
+          type: string
+          description: >-
+            The table's path as the model writes it, with a credential in it
+            masked, `table:` for a path that masking does not cover, or `sql:`
+            for a SQL source, whose text is not shown.
+        reason:
+          x-audience: host
+          type: string
+          description: >-
+            `table_unreadable`, `sql_refused` or `not_finished`. Treat a value
+            not listed here as unknown.
     PackageInput:
       type: object
       description: >-
@@ -9775,6 +9798,18 @@ components:
             as a table path, until environment bindings exist.
           items:
             $ref: "#/components/schemas/PackageInput"
+        missingInputs:
+          x-audience: host
+          type: array
+          readOnly: true
+          description: >-
+            Present only on the answer to a publish (`POST …/packages`) that
+            could not read some of the package's inputs: each of them, as the
+            404 of `GET …/versions/{versionId}/contract` lists them. Absent
+            when every input was read. Not on a dry run, a reload or a read
+            of the package.
+          items:
+            $ref: "#/components/schemas/MissingInput"
         buildPlan:
           $ref: "#/components/schemas/BuildPlan"
           readOnly: true
@@ -15177,25 +15212,7 @@ components:
             capture the contract has ended since the server started. Absent
             otherwise.
           items:
-            type: object
-            required: [connectionName, handle, reason]
-            properties:
-              connectionName:
-                x-audience: host
-                type: string
-              handle:
-                x-audience: host
-                type: string
-                description: >-
-                  The table's path as the model writes it, with a credential
-                  in it masked, or `sql:` for a SQL source, whose text is not
-                  shown.
-              reason:
-                x-audience: host
-                type: string
-                description: >-
-                  `table_unreadable`, `sql_refused` or `not_finished`. Treat a
-                  value not listed here as unknown.
+            $ref: "#/components/schemas/MissingInput"
         detail:
           x-audience: [host, public]
           type: object

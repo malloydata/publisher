@@ -227,6 +227,47 @@ describe("a version's stored contract", () => {
       expect(await stored("2.0.0")).toEqual(captured);
    });
 
+   it("lists on a publish's answer what could not be read, until it is read", async () => {
+      const run = duckdbProto.runSQL;
+      const refuse = spyOn(duckdbProto, "runSQL").mockImplementation(function (
+         this: MalloyDuckDBConnection,
+         ...args: Parameters<typeof run>
+      ) {
+         if (/^DESCRIBE SELECT \* FROM [^]*\bev\b/i.test(args[0])) {
+            return Promise.reject(new Error("IO Error: Connection reset"));
+         }
+         return run.apply(this, args);
+      });
+      const accepted = { accepted: true };
+      const listed = {
+         missingInputs: [
+            {
+               connectionName: "warehouse",
+               handle: "ev",
+               reason: "not_finished" as const,
+            },
+         ],
+      };
+      try {
+         expect((await publish("1.0.0", accepted)).missingInputs()).toEqual(
+            listed,
+         );
+         // The same publish again, and one after a restart, find the same.
+         expect((await publish("1.0.0", accepted)).missingInputs()).toEqual(
+            listed,
+         );
+         await restart();
+         expect((await publish("1.0.0", accepted)).missingInputs()).toEqual(
+            listed,
+         );
+      } finally {
+         refuse.mockRestore();
+      }
+      await restart();
+      expect((await publish("1.0.0", accepted)).missingInputs()).toEqual({});
+      expect((await publish("2.0.0", accepted)).missingInputs()).toEqual({});
+   });
+
    for (const owner of [null, "host:h1"]) {
       it(`is never written for a contract its host keeps, owner=${owner}`, async () => {
          const answer = (await publish("1.0.0")).inputsAnswer().contract!;

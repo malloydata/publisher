@@ -7084,6 +7084,7 @@ export class Environment {
                     ? { connectionName, table: asked }
                     : [],
               ),
+         missing: held.missing,
          ofInputs: isUnversioned ? [] : unnamedInPublished(held.missing),
          unreadContract: held.unreadContract,
          extracts: {

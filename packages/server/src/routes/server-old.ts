@@ -413,6 +413,7 @@ export function registerLegacyRoutes(
                )),
                ...(contentHash === undefined ? {} : { contentHash }),
                ..._package.inputsAnswer(),
+               ..._package.missingInputs(),
                ...loadFindingsAnswer(_package),
             };
          },
