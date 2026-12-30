@@ -844,36 +844,12 @@
       "description": "Use to build a dlt sync, check its output against a hosted sync runner's load rules, and load it into a local DuckLake through Publisher to read it in Malloy."
     },
     {
-      "name": "eval-answer",
-      "description": "Score one answer against its verified golden, and score which entities the golden needs that search delivered. Re-run the submitted query, then have a judge decide per eval-judge. Use to check whether an answer was right or to score a run. Does not diagnose (eval-diagnose) or edit the model (eval-improve)."
-    },
-    {
-      "name": "eval-diagnose",
-      "description": "Find why a scored answer failed and who owns the fix, then group failures by shared cause. Use after eval-answer, when triaging a run, or before changing a model. Does not edit the model (eval-improve)."
-    },
-    {
-      "name": "eval-import",
-      "description": "Turn a list of questions in any shape (JSONL, CSV, a spreadsheet, a doc, production logs) into an eval set, sorted by what came with each question, sealed so a later edit shows. Never marks a golden that holds a value verified, or invents a question. Use when questions arrive from outside."
-    },
-    {
-      "name": "eval-improve",
-      "description": "Make the smallest safe model edit, or package skill edit, that closes a diagnosed gap, with a probe behind every claim. Use after eval-diagnose. Never accepts its own edit: the keep rule in eval-loop decides."
-    },
-    {
-      "name": "eval-judge",
-      "description": "Decide whether one answer matches its golden, and whether the golden is believable. Read before giving any verdict in an evaluation run. Does not run the loop (eval-loop), diagnose (eval-diagnose) or edit (eval-improve)."
-    },
-    {
       "name": "eval-loop",
-      "description": "Run the quality and latency loop on a Malloy package: score answers against goldens, diagnose failures, keep only the model edits the evidence supports. Use to score, improve or speed up a model over a set of questions. Not for one answer (eval-answer) or one stored table (malloy-materialization)."
-    },
-    {
-      "name": "eval-report",
-      "description": "Write the summary a person reads after an evaluation run: what ran and scored, which failures were the model and which the eval itself, and what to do next, each claim linked to its evidence. Use at the end of any run, before quoting a number."
+      "description": "Measure and improve how well agents answer questions on a Malloy package: turn questions into a set with goldens, score answers, find why one failed, keep only the model edits the evidence supports, check a golden, speed up queries. Not for one stored table (malloy-materialization)."
     },
     {
       "name": "eval-transcript-review",
-      "description": "Review how an analytics agent behaved in a sample of chat transcripts against a rubric, with no golden: faithful answers, queries that used what search returned, no wasted calls, recovery from errors. Use on real traffic or any eval run. Never scores against a golden (eval-answer)."
+      "description": "Review how an analytics agent behaved in a sample of chat transcripts against a rubric, with no golden: faithful answers, queries that used what search returned, no wasted calls, recovery from errors. Use on real traffic or a run of the evaluation loop. Never says whether an answer was right (eval-loop)."
     },
     {
       "name": "intro-to-publisher",

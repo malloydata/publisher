@@ -373,7 +373,7 @@ Then, in Publisher:
 
 What was recorded, and how, is in `examples/feederwatch-evals/README.md`.
 
-Skills: eval-report, malloy-materialization. Look at: the optimization app.
+Skill: malloy-materialization. Look at: the optimization app.
 
 ## Wrap up
 

@@ -128,4 +128,4 @@ The pages that show every run are a package:
 
 ## Your own questions
 
-`skill:eval-import` turns questions in any shape into a set like this one.
+The `eval-loop` skill's `reference/import.md` says how to turn questions in any shape into a set like this one.

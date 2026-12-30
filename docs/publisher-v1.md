@@ -1089,7 +1089,7 @@ The deprecated `publisher.json` keys and annotations that get a warning, a label
 - [ ] **Console and SDK** on the v1 client. This retires the SDK's `components/legacy/` (`Dashboard`, `Notebook`, `DocumentKind`, `documentRoute`, `locateDocument`, `locateReportByName`, `legacyAliasOf`, `DashboardEditor`/`DashboardBuilder` and their props, `ReportEditor`'s `kind`/name props), the Console's `LegacyAliasRoute` (`console_alias`), the SDK aliases (`controlTokens.ts` constants, the `builderNames.ts` aliases), the inline-field fallbacks (`Materializations.tsx:117-123`), and the package `PATCH` callers (`Materializations.tsx`, `EditPackageDialog.tsx`), whose scope and schedule edits are not carried (decision A15). The theme moves to browser storage (decision A22). Both take decisions A45's and A46's names: a query is `query-model` (`…:query`), whose `metadata.versionId` names the version that answered; the report write sends a `Report` with the `contentHash` it read (v0's `sourceHash`); a package's run scope is the version's `materialization.scope`; every create and `PATCH` sends the resource itself with its server-set fields stripped, since the server answers 400 to one (decision A53). It also takes the 2026-11-19 decisions: a query reads the required `QueryResult.columns`; `queryClass` is no longer sent; the report builder prefills a control from `Given.default` in the encoded form, not the Malloy source literal; a package's `description` is only the value a client set, and the fallback text is the latest `Version.description`; a connection editor sends `authMethod` (Azure's `authType` and S3's `provider` renamed); a package's `source` is `location`; and the SQL browser reads duplicate column names suffixed (`id`, `id_2`).
 - [ ] **CLI** on a regenerated v1 client. Drops `notebooks list/get`, `update package`, `schedule set` and `schedule clear`; `databases` becomes `data-files`; gains `apply` (step 5).
 - [ ] **MCP tools** on their own tool schemas, which use v1's field names and meanings (decisions A14 and A73), behind `mcp.api: v0|v1`, flipped to `v1` in the same release that updates the skills. Drops `execute_query`'s `filterParams` and `get_context`'s filter values; `execute_query` takes `versionId`.
-- [ ] **Skills and docs.** Every `/api/v0` call in `skills/**`, `docs/**`, `AGENTS.md` and the scaffolder's templates moves to v1. The eval scripts move their liveness probe from `/projects` to `/status` (`skills/eval-loop/scripts/run_baseline.py:836`, `serve.py:109`). The eval-loop README stops teaching `…/notebooks`. The legacy section of `skills/malloy-model` goes.
+- [ ] **Skills and docs.** Every `/api/v0` call in `skills/**`, `docs/**`, `AGENTS.md` and the scaffolder's templates moves to v1. The legacy section of `skills/malloy-model` goes.
 - [ ] **Generated clients.** The Python client and the TypeScript client generate from `api-doc.v1.yaml`.
 - [ ] **The `publisher` connection type.** Its remote client (`db_utils.ts:890,931`) appends v0 sub-paths to the other Publisher's URL and parses v0 shapes (`/schemas` as a bare array). It moves to v1's paths and `{items, nextCursor}` lists, and `PublisherConnection.connectionUrl`'s description names a v1 URL once it has.
 
@@ -1867,7 +1867,7 @@ These are findings about the model the API and the docs expose, and they stand a
 | Deprecated | Still called by | Replacement |
 |---|---|---|
 | `PATCH …/packages/{pkg}` | CLI `update package` and the whole `schedule` subcommand (`commands/schedule.ts:68, 110`); Console description edit (`EditPackageDialog.tsx:42`) and schedule/scope edits (`Materializations.tsx:220, 249`) | none for "edit an installed package's description, schedule or scope"; #1572 was to remove the route and say these come from `publisher.json`, which removes the Console and CLI affordances with it; #1572 was closed, and the route's removal waits in #2142 for the 1.0 window |
-| `GET …/notebooks*` | CLI `list/get notebook` (`commands/notebooks.ts:13, 37`); Console legacy `.malloynb` reader (`MalloynbCells.tsx:28, 57`); an eval-loop README | `reports` has no cell runner for `.malloynb`; the cells route is the only one (`:3503-3507`) |
+| `GET …/notebooks*` | CLI `list/get notebook` (`commands/notebooks.ts:13, 37`); Console legacy `.malloynb` reader (`MalloynbCells.tsx:28, 57`) | `reports` has no cell runner for `.malloynb`; the cells route is the only one (`:3503-3507`) |
 | `GET …/dashboards/{name}` | Console `legacy/Dashboard.tsx:126`, still a public SDK export (`components/index.ts:29`) | `reports/{path}`, but by path, not by unique basename |
 | `/projects/*` | `@malloydata/db-publisher@0.0.437` (generated against `/projects`, `dbp/package/src/client/api.ts:2022-5404`), but through the **router's** facade, not Publisher's; two eval scripts probe `/projects` for liveness | Publisher could drop its aliases once the router owns the facade and the scripts probe `/status` |
 | `manifestLocation` on `Package` | CLI `schedule.ts:23` and Console `Materializations.tsx:294`, both to detect "control-plane managed" | `GET P/status.manifestBindingStatus` |
@@ -1920,7 +1920,7 @@ U = used (one representative call site), – = unused. Credible column: CP = con
 | `…/packages/{p}/connections/{c}/*` (6 ops) | – | – | – | R |
 | `…/packages` GET | U `client.ts:111` | U `Environment.tsx:30` | U | R |
 | `…/packages` POST | U `client.ts:137` | U `AddPackageDialog.tsx:28` | U `build_run_package.py:613` | CP (`WorkerCalls.java:337`, `dryRun :358`) |
-| `…/packages/{p}` GET | U `client.ts:120` | U `Package.tsx:206` | U `?reload=true` `record.py:11498` | CP (`DataplaneMaterializationClient.java:156, 221`); R |
+| `…/packages/{p}` GET | U `client.ts:120` | U `Package.tsx:206` | U `?reload=true` `publisher_client.py:86` | CP (`DataplaneMaterializationClient.java:156, 221`); R |
 | `…/packages/{p}` PATCH (deprecated) | U `packages.ts:65`, `schedule.ts:68, 110` | U `EditPackageDialog.tsx:42`, `Materializations.tsx:220, 249` | – | – (501 stub in the mirror spec) |
 | `…/packages/{p}` DELETE | U `client.ts:177` | U `DeletePackageDialog.tsx:34` | U `build_run_package.py:595` | – |
 | `…/versions` GET | – (not in CLI client) | U `usePackageVersions.ts:48` | – | – |
@@ -1932,12 +1932,12 @@ U = used (one representative call site), – = unused. Credible column: CP = con
 | `…/models` GET | U `client.ts:359` | U `Package.tsx:231`, `useEditorCatalog.ts:52` | U `check_findable.py:160` | R |
 | `…/models/{path}` GET | U `client.ts:375` | U `useModelSources.ts:106` | U `check_findable.py:171` | R |
 | `…/models/{path}` PUT | – | U `documentSession.ts:189`, `Package.tsx:340` | U `skills/malloy-reports/SKILL.md:51` | – |
-| `…/models/{path}/query` POST | – | U `useQueryResult.ts:86` and five more | U `compliance.py:188`, `publisher_rest.py:63` | R; private bypass route |
+| `…/models/{path}/query` POST | – | U `useQueryResult.ts:86` and five more | U `compliance.py:188`, `publisher_client.py` | R; private bypass route |
 | `…/models/{path}/compile` POST | – | U `useCompiledDocument.ts:42` | U | R |
 | `…/reports` GET | – | U `useDocumentLocation.ts:34` | U | R |
 | `…/reports/{path}` GET | – | U `reportQuery.ts:40` | U `skills/malloy-reports/SKILL.md:26` | R |
-| `…/skills` GET, `…/skills/{n}` GET | – | – | U `docs/ai-agents.md:103`, `publisher_rest.py:182` | – |
-| `…/packages/{p}/status` GET | – | – | U `publisher_rest.py:227` | – |
+| `…/skills` GET, `…/skills/{n}` GET | – | – | U `docs/ai-agents.md:103` | – |
+| `…/packages/{p}/status` GET | – | – | U `publisher_client.py:83` | – |
 | `…/entities` GET | – | – | U `skills/malloy-compliance-review/SKILL.md:61` | CP (`WorkerCalls.java:299`) |
 | `…/build-plan` GET | – | U `Materializations.tsx:112` | U `skills/malloy-materialization/SKILL.md:90` | CP (`:322`) |
 | `…/embedding-index` GET | – | – | U `check_findable.py:218` | – |
@@ -1951,7 +1951,7 @@ U = used (one representative call site), – = unused. Credible column: CP = con
 | `…/skill-sets/{s}/skills/{f}` GET | – | – | U `skills/malloy-run-workflow/SKILL.md` (MCP `get_skill_set`) | – |
 | `…/dashboards` GET (deprecated) | – | – | – | R |
 | `…/dashboards/{n}` GET (deprecated) | – | U `legacy/Dashboard.tsx:126` | – | R |
-| `…/notebooks` GET (deprecated) | U `notebooks.ts:13` | – | U eval-loop README | R |
+| `…/notebooks` GET (deprecated) | U `notebooks.ts:13` | – | – | R |
 | `…/notebooks/{path}` GET (deprecated) | U `notebooks.ts:37` | U `MalloynbCells.tsx:28` | – | R |
 | `…/notebooks/{path}/cells/{i}` GET (deprecated) | – | U `MalloynbCells.tsx:57` | – | R |
 | `…/databases` GET | U `databases.ts:13` | U `Package.tsx:237` | – | R |

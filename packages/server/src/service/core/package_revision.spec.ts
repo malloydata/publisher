@@ -199,7 +199,7 @@ describe("Package serving identity", () => {
    });
 
    it("moves the sha when a skill of a skill set changes, so a skill edit has a receipt", () => {
-      // eval-improve reads the sha to prove its edit reached the served copy.
+      // The evaluation loop reads the sha to prove an edit reached the served copy.
       // If skill files were outside the hash, a skill-only edit would report
       // "nothing changed" while in fact being served: a false negative on the
       // one check that catches the publisher_data/ copy trap.

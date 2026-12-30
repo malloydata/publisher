@@ -49,7 +49,7 @@ A facilitator says the same lines in the room, so use these words when you offer
 | 4 | "Ask questions." | malloy-analysis, malloy-phrase-detection; malloy-model when a question needs a new measure or view | `ask` |
 | 5 | "Build a data app." | malloy-html-data-apps | `app` |
 | 6 | "Decide who sees what." | malloy-model, its access-control section; malloy-html-data-apps | `who-sees-what` |
-| 7 | "Start lab 2." | eval-report, malloy-materialization | `optimization` |
+| 7 | "Start lab 2." | malloy-materialization | `optimization` |
 | end | "Review it and wrap up." | malloy-review | none |
 
 Steps 1 to 6 are Lab 1, built live, from scratch, on the person's own data. Load nothing

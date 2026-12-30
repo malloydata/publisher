@@ -166,7 +166,7 @@ The names in the URL are not checked when a client connects. On a URL naming a p
 
 **It narrows the package, not the tools.** `compile_model` and `reload_package` are still served, so an agent on a package URL can recompile its package mid-run. An eval harness that keeps those tools from its answering agent (the `eval-loop` skill does not give its answering agent `reload_package`) still needs its allowlist here.
 
-**It is not access control, and it isolates only when it is the agent's only route.** The same server answers `/mcp`, which sees every package, and the REST API on port 4000 serves everything. A package URL keeps an agent in one package only when that connection is the only way the agent can reach the server. So an eval's truth package still goes on a second server the answering agent cannot reach, as [`examples/storefront-tour-truth`](../examples/storefront-tour-truth/README.md) says; a package URL does not replace that.
+**It is not access control, and it isolates only when it is the agent's only route.** The same server answers `/mcp`, which sees every package, and the REST API on port 4000 serves everything. A package URL keeps an agent in one package only when that connection is the only way the agent can reach the server. So a package an evaluated agent must not see, such as one that holds the right answers, goes on a second server it cannot reach; a package URL does not replace that.
 
 The `.mcp.json` the server writes names `/mcp`; to use a package URL, point the client at it yourself.
 
