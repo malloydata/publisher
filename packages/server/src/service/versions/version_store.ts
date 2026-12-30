@@ -155,6 +155,18 @@ export async function placeableTree(
 }
 
 /**
+ * Flush a fetched package tree to disk, before the rename that puts it in
+ * place: a power loss then never leaves a package whose files are cut short.
+ * A cancelled load stops it.
+ */
+export async function flushPackageTree(root: string): Promise<void> {
+   await flushTree(root, {
+      skip: SKIPPED_DIRECTORIES,
+      check: throwIfLoadAborted,
+   });
+}
+
+/**
  * The files of a package's versions, under the environment directory:
  *
  *  - `<pkg>/<dir>/` holds one version, written once and never changed. `<dir>`
@@ -269,10 +281,9 @@ export class VersionStore {
          return false;
       }
       try {
-         await flushTree(this.within(STAGING_DIR_NAME, staged.stagingPath), {
-            skip: SKIPPED_DIRECTORIES,
-            check: throwIfLoadAborted,
-         });
+         await flushPackageTree(
+            this.within(STAGING_DIR_NAME, staged.stagingPath),
+         );
       } catch (err) {
          // Before the cleanup's awaits, as in stage.
          noteLoadFailure(err);
