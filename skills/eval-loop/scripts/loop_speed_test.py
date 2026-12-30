@@ -407,6 +407,20 @@ class Steps(unittest.TestCase):
     def run_row(self) -> dict[str, Any]:
         return loop_speed.State(self.host).run
 
+    def test_the_slowest_in_the_log_are_timed_beside_those_run_most(self):
+        def pinned(*lines, top=3):
+            self.host.tables, self.host.settings["speed"]["top"] = {}, top
+            (self.host.folder / "q.jsonl").write_text("".join(json.dumps({"query": f"run: s -> {v}", "count": n, **({"loggedMs": ms} if ms else {})}) + "\n" for v, n, ms in lines))
+            said = loop_speed.cmd_next(self.host, "measure_latency")
+            text = {q["query_id"]: q["query_text"][-1] for q in self.host.rows("query")}
+            return "".join(text[q] for q in json.loads(self.host.rows("run")[-1]["query_ids"])), said
+        ids, said = pinned(("a", 90, 100), ("b", 80, 100), ("c", 70, 100), ("d", 1, 60_000))
+        self.assertEqual(ids, "adb")
+        self.assertRegex(said, r"(?s)3 queries on .*\(1 more are left out\).*: run 90 times a day  .*: slow: .* in the log  .*: run 80 times a day")
+        self.assertEqual(pinned(("a", 90, 9000), ("b", 80, 100), ("c", 70, 8000))[0], "acb")      # the slowest is the most run too: none twice
+        self.assertEqual(pinned(("a", 90, None), ("b", 80, None), ("c", 70, None), ("d", 1, None))[0], "abc")     # no times: as it was
+        self.assertEqual(pinned(("a", 90, None), ("b", 80, None), ("c", 1, 5), top=20)[0], "acb")
+
     def test_a_query_logged_with_given_names_only_is_timed_with_the_values_a_person_set(self):
         (self.host.folder / "q.jsonl").write_text('{"query": "run: s -> a", "givenKeys": ["REPORT_ID"], "count": 9}\n'
                                                   '{"query": "run: s -> b", "givenKeys": ["REPORT_ID", "DAY"], "givens": {"DAY": 3}}\n'

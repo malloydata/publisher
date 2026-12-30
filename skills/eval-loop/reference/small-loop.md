@@ -130,8 +130,8 @@ Mend the second one first. Once that edit is kept, hand the first in again as a 
 python3 loop.py next --loop DIR --kind improve_latency
 ```
 
-This starts a run about speed. After that, plain `next` goes on with it. It times the queries run most often,
-three times each, and works out what a stored table would save. **Nothing is built to try a table.** What a table
+This starts a run about speed. After that, plain `next` goes on with it. It times the queries run most often
+and, where the log holds times, the slowest, three times each, and works out what a stored table would save. **Nothing is built to try a table.** What a table
 would do is a prediction until it is published.
 
 **Where the tables are kept is a person's choice, made before any table is proposed.** `store` under `[speed]` is
@@ -272,7 +272,9 @@ measured. The first read of a copy after a build or a server start takes longer,
 A copy of over a million rows gets no predicted time. A draft server with no managed database cannot check the line:
 `next` and `submit` say so, and the server that builds it has the last word. The queries come from one file, the one
 `scripts/workload_from_logs.py` writes, or one you write: a JSON object on each line,
-`{"query": "run: orders -> by_day", "count": 120}`, where `count` is how often it runs in a day.
+`{"query": "run: orders -> by_day", "count": 120, "loggedMs": 850}`, where `count` is how often it runs in a day and `loggedMs`
+how long it took in the log. The run takes the one run most, then the slowest, and so on in turns, up to `top`, and `next` says why it took each.
+With no `loggedMs` it takes those run most.
 
 **Queries whose givens have no value in the log.** A log may keep the names of a query's givens and not their values. Such a line
 holds `givenKeys`, the names it still needs. A person sets the values to time with under `[speed]`, such as

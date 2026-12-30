@@ -4,11 +4,12 @@
   python3 workload_from_logs.py --package storefront --publisher http://localhost:4000 > workload.jsonl
   python3 workload_from_logs.py --package storefront --publisher-log server.log > workload.jsonl
   python3 workload_from_logs.py --package storefront --rows executions.jsonl > workload.jsonl
-  python3 eval.py query-replay --set <set-dir> --queries workload.jsonl --label perf-01
 
-The queries people actually ran, each with how often it ran, in the format
-`query-replay --queries` reads (one JSON object per line: `query`, `count`,
-`modelPath`, `givens`, and `surface` when the rows name one).
+The queries people actually ran, each with how often it ran, in the format the
+evaluation loop's speed run reads (`queries` under [speed] in loop.toml; one JSON
+object per line: `query`, `count`, `modelPath`, `givens`, `loggedMs`, and
+`surface` when the rows name one). `loggedMs` is the middle of the times the log
+holds for the query. It is left out when the log holds none.
 
 Three inputs:
 
@@ -92,6 +93,7 @@ import pathlib
 import re
 import sys
 import urllib.parse
+import statistics
 from typing import Any, Iterable
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -624,7 +626,8 @@ def with_logged(lines: list[dict[str, Any]], runs: list[list[dict[str, Any]]], i
     out = []
     for line, its in zip(lines, runs):
         known = times and all(it.get("at") is not None and it["count"] == 1 for it in its)
-        out.append({**line, "logged": {**counted(its, days), "log": log,
+        took = [it["ms"] for it in its if it.get("ms") is not None]
+        out.append({**line, **({"loggedMs": round(statistics.median(took), 1)} if took else {}), "logged": {**counted(its, days), "log": log,
                                        **({"at": sorted(round(it["at"] - first, 1) for it in its)} if known else {})}})
     return out
 

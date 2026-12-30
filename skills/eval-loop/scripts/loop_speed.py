@@ -30,7 +30,7 @@ What it reads from loop.toml:
   fresh_for = "7d"                   # for "managed": how old a copy may get before it is due again. A number and s, m, h, d or w
   store_is_set = "in ..."            # where a person sets these three, in a few words with no full stop, when it is not in this file
   givens = { REPORT_ID = 7 }         # values for the givens a log names without one. A person picks them, and the times are that caller's
-  top = 20                           # how many queries to time, the ones run most first
+  top = 20                           # how many queries to time: those run most and, where the log holds times, the slowest, in turns
 
 RULES THIS FILE KEEPS
 - A person chooses where stored tables are kept. The two places are equals here: no default, and no recommendation.
@@ -508,8 +508,9 @@ def spec_of(s: State, c: Row) -> Row:
 
 
 def read_queries(s: State) -> tuple[Rows, str]:
-    """The queries to time as `query` rows, those run most often first, and what to say of the givens a log names without
-    a value: the values of [speed] that some are timed with, and how many are left out because a value is not set."""
+    """The queries of the log as `query` rows, those run most often first, each with its logged time (`ms`), and what to say of
+    the givens a log names without a value: the values of [speed] that some are timed with, and how many are left out because
+    a value is not set."""
     name = (s.host.settings.get("speed") or {}).get("queries")
     if not name:
         raise Stop("`queries` under [speed] in loop.toml names the file of queries to time: what workload_from_logs.py writes")
@@ -532,13 +533,29 @@ def read_queries(s: State) -> tuple[Rows, str]:
         qid = "q" + hashlib.sha256(json.dumps([s.host.settings["target"], x["query"], givens, path]).encode()).hexdigest()[:10]
         runs = ((rows.get(qid) or {}).get("runs_per_day") or 0) + (x.get("count") or 0)
         rows[qid] = {"query_id": qid, "target": s.host.settings["target"], "query_text": x["query"], "givens": givens, "model_path": path,
-                     "source_name": None, "runs_per_day": runs or None}
+                     "source_name": None, "runs_per_day": runs or None, "ms": max((rows.get(qid) or {}).get("ms") or 0, x.get("loggedMs") or 0) or None}
     left = (f"{out} queries are left out: the log names the givens {', '.join(sorted(lack))} without a value. To time them, a person sets one for "
             f"each under [speed]: givens = {{ {', '.join(f'{k} = ...' for k in sorted(lack))} }}") if out else ""
     if not rows:
         raise Stop(left or f"{name} holds no query to time")
     said = [f"The log names givens without a value, so they are timed with those of [speed]: {json.dumps({k: set_[k] for k in sorted(used)})}"] if used else []
     return sorted(rows.values(), key=lambda r: (-(r["runs_per_day"] or 0), r["query_id"])), "".join(f"\n{x}." for x in [*said, *([left] if left else [])])
+
+
+def picked_to_time(found: Rows, top: int) -> dict[str, str]:
+    """{query id: why it is timed}: the one run most often, then the one the log says was slowest, and so on in turns, none
+    twice. A slow query that runs seldom is timed so. With no times in the log it is those run most often."""
+    often = [(r, f"run {r['runs_per_day']:g} times a day" if r["runs_per_day"] else "in the file") for r in found]
+    slow = [(r, f"slow: {ms_said(r['ms'])} in the log") for r in sorted((r for r in found if r["ms"]), key=lambda r: -r["ms"])]
+    out: dict[str, str] = {}
+    while len(out) < min(top, len(found)):
+        for left in (often, slow):
+            while left and left[0][0]["query_id"] in out:
+                left.pop(0)
+            if left and len(out) < top:
+                r, why = left.pop(0)
+                out[r["query_id"]] = why
+    return out
 
 
 def pin(s: State, kind: str) -> str:
@@ -569,15 +586,18 @@ def pin(s: State, kind: str) -> str:
             ids, more, said = list(s.changes(s.picked[0])), 0, ""
         else:
             (found, said), top = read_queries(s), (st.get("speed") or {}).get("top") or TOP
-            ids, more = [q["query_id"] for q in found[:top]], len(found[top:])
-            s.host.load("query", [{**q, "source_name": (s.queries.get(q["query_id"]) or {}).get("source_name")} for q in found[:top]])
+            why = picked_to_time(found, top)
+            ids, more = list(why), len(found) - len(why)
+            said = "".join(f"\n  {q}: {why[q]}  {query_said(r, 110)}" for q in why for r in found if r["query_id"] == q) + said
+            s.host.load("query", [{**{k: v for k, v in q.items() if k != "ms"}, "source_name": (s.queries.get(q["query_id"]) or {}).get("source_name")}
+                                  for q in found if q["query_id"] in why])
     except Stop as e:
         s.host.load("run", [{**run, "status": "failed", "stop_reason": str(e), "ended_at": now()}])
         raise
     s.host.load("run", [{**run, "query_ids": json.dumps(ids)},     # an earlier run that waited goes on in this one
                         *({**r, "status": "ended", "stop_reason": f"{str(r['stop_reason']).rstrip('.')}. Run {run['run_id']} goes on from here"}
                           for r in s.runs if r["status"] == "waiting_for_person")])
-    return (f"Run {run['run_id']} started: {len(ids)} queries on {s.place.said}" + (f" ({more} run less often left out)" if more else "")
+    return (f"Run {run['run_id']} started: {len(ids)} queries on {s.place.said}" + (f" ({more} more are left out)" if more else "")
             + (f", to measure {tables_said(s.picked)}, picked in run {s.first['run_id']}. Each is timed on the version before too." if s.picked else ".") + said)
 
 

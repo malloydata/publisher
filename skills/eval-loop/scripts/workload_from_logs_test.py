@@ -528,6 +528,11 @@ class LoggedCost(unittest.TestCase):
         self.assertIn("read 2 GB a day for 3 of the 4 runs that ended well, on lines or left out; 33% of them read 0 "
                       "bytes", said)
 
+    def test_each_line_has_the_middle_of_its_logged_times(self):
+        slow = [{**self.ROWS[0], "durationMs": ms} for ms in (100, 9000, 300)]
+        (x, y), _ = self.lines([*slow, self.ROWS[2]])
+        self.assertEqual((x["loggedMs"], y.get("loggedMs")), (300, None))
+
     def test_the_start_of_each_run_only_when_asked(self):
         (x, *_), _ = self.lines(self.ROWS, "--run-times")
         self.assertEqual(x["logged"]["at"], [3600.0, 3900.0])
