@@ -417,11 +417,11 @@ Two more slow steps are scoped the same way, by the gate job's `slow_steps` step
 tests" in `Lint and check formatting` (about 12 minutes; output `skills_python`) and "History model
 through Publisher" in `npx test` (about 15 minutes; output `history`). The skills Python tests run when
 the diff reaches `skills/`, `examples/`, `manifests/`, `docs/dlt-child-protocol.yaml`, the root
-`package.json`, or the server files they cross-check (`src/constants.ts`, `src/settings/registry/`,
+`package.json`, `scripts/duckdb-version.js`, or the server files they cross-check (`src/constants.ts`, `src/settings/registry/`,
 `src/service/package_sources/`, `src/service/ingest/`, `src/retrieval/`, `src/logs-package/`). The
 history model runs when it reaches `skills/`, anything under `packages/server/` but its specs and
 `tests/`, `bun.lock`, a `package.json`, or `scripts/duckdb-version.js`. Both also run when `build.yml`
-or `.github/actions/setup-workspace/` changes, on every push, and on a diff the step cannot read. A
+or an action they install with (`.github/actions/setup-workspace/`, `.github/actions/duckdb-cli/`) changes, on every push, and on a diff the step cannot read. A
 skipped step leaves its job, and so the required check, passing. `scripts/ci/slow-steps.spec.ts` runs
 the step over file lists, and fails when a skills Python test names a repository path the pattern
 misses.

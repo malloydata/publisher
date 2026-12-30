@@ -130,6 +130,7 @@ describe("the slow steps' scope", () => {
       "manifests/publisher-local.json",
       "docs/dlt-child-protocol.yaml",
       "package.json",
+      "scripts/duckdb-version.js",
       "packages/server/src/constants.ts",
       "packages/server/src/settings/registry/query.ts",
       "packages/server/src/service/package_sources/https_fetch.ts",
@@ -138,6 +139,7 @@ describe("the slow steps' scope", () => {
       "packages/server/src/logs-package/public/kit/a.js",
       ".github/workflows/build.yml",
       ".github/actions/setup-workspace/action.yml",
+      ".github/actions/duckdb-cli/action.yml",
     ]) {
       expect([f, scope(["packages/sdk/src/a.ts", f]).skills_python]).toEqual([
         f,
@@ -160,6 +162,7 @@ describe("the slow steps' scope", () => {
       "scripts/duckdb-version.js",
       ".github/workflows/build.yml",
       ".github/actions/setup-workspace/action.yml",
+      ".github/actions/duckdb-cli/action.yml",
     ]) {
       expect([f, scope(["docs/a.md", f]).history]).toEqual([f, "true"]);
     }
