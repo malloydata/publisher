@@ -282,8 +282,11 @@ function claimsBehave(
       const key = await schemaIn(repo);
       const { environmentId: builder } = await schemaIn(repo);
       await repo.applyEnvironmentChange(builder, buildingInto(key));
-      expect(await repo.isDestinationSchema(key)).toBe(true);
-      expect(await claimed(repo, claimOf(key, "a"))).toBeNull();
+      const respelled = { ...key, schemaName: key.schemaName.toUpperCase() };
+      for (const held of [key, respelled]) {
+         expect(await repo.isDestinationSchema(held)).toBe(true);
+         expect(await claimed(repo, claimOf(held, "a"))).toBeNull();
+      }
       expect(await ownerOf(repo, key)).toBeNull();
 
       await repo.applyEnvironmentChange(builder, { storageDestinations: [] });
