@@ -79,7 +79,11 @@ source: imp is bad extend {}
 
 describe("an input that only refused model files read", () => {
    /** The version's `inputs`, and its own findings, when `refused` files of one table each no longer compile. */
-   async function answer(refused: number, before?: (pkg: Package) => void) {
+   async function answer(
+      refused: number,
+      before?: (pkg: Package) => void,
+      added: Record<string, string> = {},
+   ) {
       const files = (tail: string) => ({
          "good.malloy": `source: good is duckdb.sql("select 1 as a")\n`,
          ...Object.fromEntries(
@@ -91,7 +95,10 @@ source: s_${i} is duckdb.sql("select ${i} as b")${tail}\n`,
          ),
       });
       const load = async (tail: string, contract?: VersionContract) => {
-         const temp = writeTempPackage(files(tail), { name: "pkg" });
+         const temp = writeTempPackage(
+            { ...files(tail), ...(contract && added) },
+            { name: "pkg" },
+         );
          temps.push(temp);
          return packageFromFolder({
             environmentName: "env",
@@ -198,6 +205,14 @@ source: s_${i} is duckdb.sql("select ${i} as b")${tail}\n`,
          "load-model-refused",
          "load-table-missing",
       ]);
+   });
+
+   it("is called refused only while no other file's input is unread, for that file may read it", async () => {
+      const { unread, read } = await answer(1, undefined, {
+         "unread.malloy": `source: u is not_configured.table('t')\n`,
+      });
+      expect(unread).toEqual([]);
+      expect(read.map((i) => i.verdict)).toEqual(["bound", "bound"]);
    });
 
    it("answers no more for each input as more files are refused", async () => {

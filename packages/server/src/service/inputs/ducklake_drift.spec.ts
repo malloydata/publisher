@@ -34,7 +34,7 @@ import { recordManagedScope } from "../connections/types/ducklake_catalog";
 import { tagCommitSql } from "../materialization/domain/extract_snapshots";
 import * as schemaReads from "../materialization/run/upstream_schema_read";
 import * as lockdown from "../duckdb/duckdb_lockdown";
-import { ExtractBinder } from "../extracts/extract_binding";
+import { ExtractBinder, type PlannedExtract } from "../extracts/extract_binding";
 import { DescribeTimeoutError } from "../extracts/describe_timeout";
 import { environmentOf } from "../../test_helpers/holder_for_specs";
 import { packageFromFolder } from "../../test_helpers/package_from_folder";
@@ -817,6 +817,43 @@ query: direct_extract is duckdb.table('customers.csv') -> { select: name }
       const origin = await originIn(otherBroken.dir);
       expect(origin).toMatchObject({ verdict: "bound" });
       expect(origin?.findings ?? []).toEqual([]);
+   });
+
+   it.each([
+      [
+         "no planning has ended",
+         () => Promise.reject(new Error("The plan was not made.")),
+      ],
+      [
+         "the plan does not say what an extract reads",
+         async (planned: PlannedExtract[]) =>
+            planned.map((extract) => ({ ...extract, inputs: undefined })),
+      ],
+   ])("calls no input refused while %s", async (_, planned) => {
+      const plan = ExtractBinder.prototype.planExtracts;
+      const published = await load(undefined, { dir: sound.dir });
+      const captured = published.getInputContract()!;
+      await releaseAll();
+      const spy = spyOn(
+         ExtractBinder.prototype,
+         "planExtracts",
+      ).mockImplementation(async function (this: ExtractBinder) {
+         return planned(await plan.call(this));
+      });
+      try {
+         const pkg = await load(
+            { contract: captured },
+            { dir: otherBroken.dir },
+         );
+         expect(pkg.getInputFindings().map((f) => f.code)).toContain(
+            "load-model-refused",
+         );
+         const { inputs } = pkg.inputsAnswer();
+         expect(inputs).toHaveLength(2);
+         expect(inputs!.map((i) => i.verdict)).toEqual(["bound", "bound"]);
+      } finally {
+         spy.mockRestore();
+      }
    });
 
    it("is refused when the file that declares the extract is", async () => {
