@@ -205,6 +205,7 @@ const PLAN_STATE = new Set([
 /** Methods that hand out the plan, or an answer read from it. */
 const PLAN_ACCESSORS = new Set([
    "getBuildPlan",
+   "getBuildPlanWithExtracts",
    "getExtractPlan",
    "tableCatalog",
    "materializedTables",

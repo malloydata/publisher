@@ -20,12 +20,12 @@ const SRC = path.resolve(__dirname, "../..");
 /** The one-plan reads, by file, each with why it reads extracts too. */
 const ONE_PLAN_READERS: Record<string, { count: number; why: string }> = {
    "controller/package.controller.ts": {
-      count: 1,
-      why: "a dry run's buildPlan serves the one plan; GET …/build-plan reads it through the package's getBuildPlanWithExtracts",
+      count: 2,
+      why: "GET …/build-plan (through getBuildPlanWithExtracts, which refuses a plan whose extracts could not be planned) and a dry run's buildPlan serve the one plan",
    },
    "controller/model.controller.ts": {
       count: 1,
-      why: "model info reads facts from the plan /build-plan serves",
+      why: "model info reads facts from the one plan, as the load left it",
    },
    "service/compile/compile_source.ts": {
       count: 1,
@@ -33,7 +33,7 @@ const ONE_PLAN_READERS: Record<string, { count: number; why: string }> = {
    },
    "service/package/package.ts": {
       count: 2,
-      why: "the package's own overload forwards to the facade's, and getBuildPlanWithExtracts, for GET …/build-plan, reads it where the extracts were planned",
+      why: "the package's own overload forwards to the facade's, and getBuildPlanWithExtracts forwards to that overload where the extracts were planned",
    },
    "service/materialization/package_materialization.ts": {
       count: 1,
@@ -60,10 +60,10 @@ function sourceFiles(dir: string): string[] {
    });
 }
 
-/** Each `.getBuildPlan(` call in `text`, as the text after the name. */
+/** Each `.getBuildPlan(` or `.getBuildPlanWithExtracts(` call in `text`, as the text after the name. */
 function callsIn(text: string): string[] {
    const calls: string[] = [];
-   const re = /\.getBuildPlan(?=\s*\()/g;
+   const re = /\.getBuildPlan(?:WithExtracts)?(?=\s*\()/g;
    for (let m = re.exec(text); m; m = re.exec(text)) {
       calls.push(text.slice(m.index + m[0].length).trimStart());
    }

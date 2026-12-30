@@ -447,9 +447,11 @@ export class ModelController {
 }
 
 /**
- * The plan `…/build-plan` serves, or undefined while it is not available
- * (not derived, or its extracts still planning): a model read never waits
- * on the plan, and omits the facts read from it instead.
+ * The package's one plan as its load left it, or undefined while it is not
+ * available (not derived, or its extracts still planning): a model read
+ * never waits on the plan, and omits the facts read from it instead. Where
+ * the extracts could not be planned it is the plan without them, which
+ * `…/build-plan` refuses to serve (`Package.getBuildPlanWithExtracts`).
  */
 function servedPlanIfAvailable(p: {
    isBuildPlanUnavailable(): boolean;
