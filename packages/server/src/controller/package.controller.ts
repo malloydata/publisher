@@ -549,7 +549,10 @@ export class PackageController {
                "Retrying the read does not.",
          );
       }
-      return valueInPackageFolder(pkg.getBuildPlan(), pkg.getPackagePath());
+      return valueInPackageFolder(
+         pkg.getBuildPlanWithExtracts(),
+         pkg.getPackagePath(),
+      );
    }
 
    /**

@@ -99,18 +99,26 @@ describe("why a package withholds an extract's copy", () => {
       expect(replanned()).toBe(1);
    });
 
-   it("is no build plan without its extracts where none could be planned, and is planned again", () => {
+   it("is no build plan without its extracts, for a reader of the whole plan, where none could be planned, and is planned again", () => {
       const { pkg, replanned } = packageOver({ failed: true });
-      expect(() => pkg.getBuildPlan()).toThrow(BuildPlanRefreshingError);
+      expect(() => pkg.getBuildPlanWithExtracts()).toThrow(
+         BuildPlanRefreshingError,
+      );
       expect(replanned()).toBe(1);
-      // The stored entries alone never wait on the extracts.
+      // A standalone run's read, and the stored entries alone, are as the
+      // load left them: the run plans its own extracts.
+      expect(pkg.getBuildPlan()).toEqual({
+         graphs: [],
+         sources: {},
+         extracts: [],
+      } as never);
       expect(pkg.getBuildPlan({ mechanism: "stored" })).toBeNull();
       expect(replanned()).toBe(1);
    });
 
    it("is the build plan as it stands once a planning landed", () => {
       const { pkg, replanned } = packageOver({ last: [] });
-      expect(pkg.getBuildPlan()).toEqual({
+      expect(pkg.getBuildPlanWithExtracts()).toEqual({
          graphs: [],
          sources: {},
          extracts: [],

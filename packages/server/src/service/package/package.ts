@@ -3773,11 +3773,19 @@ export class Package implements LoadGatedPackage {
    /** Its stored entries alone, for code that must skip extracts; null when none. */
    public getBuildPlan(only: StoredEntriesOnly): BuildPlan | null;
    public getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null {
-      if (only?.mechanism === "stored") {
-         return this.mz.getBuildPlan({ mechanism: "stored" });
-      }
-      // No plan of its extracts is not a plan without them: it is made
-      // again, and the reader retries, as `getExtractPlan`'s does.
+      return only?.mechanism === "stored"
+         ? this.mz.getBuildPlan({ mechanism: "stored" })
+         : this.mz.getBuildPlan();
+   }
+
+   /**
+    * {@link getBuildPlan} for a reader that takes the plan for all the
+    * package builds, as `…/build-plan` does. Where the package's extracts
+    * could not be planned, no plan without them: they are planned again,
+    * and the reader retries, as `getExtractPlan`'s does. A standalone run
+    * reads {@link getBuildPlan}, and plans its own extracts.
+    */
+   public getBuildPlanWithExtracts(): BuildPlan {
       if (this.mz.plan.extractPlanFailed) {
          this.replanUndecided();
          throw this.extractsNotPlanned();

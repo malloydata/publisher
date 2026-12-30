@@ -1271,6 +1271,7 @@ function versionsPublishing(loaded: unknown, failWith?: Error) {
 describe("PackageController.getPackageBuildPlan", () => {
    function controllerServing(pkg: {
       getBuildPlan: () => unknown;
+      getBuildPlanWithExtracts?: () => unknown;
       isBuildPlanUnavailable: () => boolean;
       whenBuildPlanCurrent?: () => Promise<void>;
       getVersionId?: () => string | undefined;
@@ -1280,6 +1281,8 @@ describe("PackageController.getPackageBuildPlan", () => {
             getPackage: sinon.stub().resolves({
                whenBuildPlanCurrent: () => Promise.resolve(),
                getPackagePath: () => "/data/env/pkg",
+               // The route's read; these packages planned their extracts.
+               getBuildPlanWithExtracts: pkg.getBuildPlan,
                ...pkg,
             }),
          }),
@@ -1337,6 +1340,25 @@ describe("PackageController.getPackageBuildPlan", () => {
          isBuildPlanUnavailable: () => false,
          whenBuildPlanCurrent: () =>
             Promise.reject(new BuildPlanRefreshingError("refreshing")),
+      });
+      const err = await controller
+         .getPackageBuildPlan("env", "pkg")
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BuildPlanRefreshingError);
+      const answer = internalErrorToHttpError(err as Error, { log: false });
+      expect(answer.status).toBe(503);
+      expect(answer.headers).toEqual({ "Retry-After": "5" });
+      expect(answer.json.reason).toBe("BUILD_PLAN_REFRESHING");
+   });
+
+   it("answers 503 with Retry-After, never a plan without its extracts, where they could not be planned", async () => {
+      const controller = controllerServing({
+         // The plan as a standalone run reads it, the extracts left out.
+         getBuildPlan: () => ({ graphs: [], sources: {} }),
+         getBuildPlanWithExtracts: () => {
+            throw new BuildPlanRefreshingError("not planned");
+         },
+         isBuildPlanUnavailable: () => false,
       });
       const err = await controller
          .getPackageBuildPlan("env", "pkg")
