@@ -1020,7 +1020,8 @@ body for `release/<minor>` into `main` from GitHub and git; `--patch <version> <
 builds the same report for a patch on `main`. It opens with **Flagged for the maintainer**:
 [security-path](#security-paths) changes (`security-paths.mjs`), annotation- and API-surface changes
 (the `.github/CODEOWNERS` patterns), migrations, changes under `.github/`, and named exceptions
-(from `--exception`, and the ledger's `waivers` with `--ledger`). The maintainer reads that section
+(from `--exception`, and with `--ledger` the ledger's `waivers` and each of its `namedExceptions`, every
+rewording of a message text with its id and both texts whole). The maintainer reads that section
 rather than every diff. Then come the PRs (security-path, then surface, then the rest, each with its
 review marker's verdict, tier and checks), reverts, fix-forwards and sync merges, migrations with
 their final numbers, changesets and upgrade rows, and the CI runs and gate marks on the tip (a
@@ -1247,10 +1248,12 @@ the rules above allow one. Any other ships with the next release.
 4. **Land, announce, then release.** The patch's branch lands on `main` as a minor's does
    ([section 3](#3-release)): gates on its tip, a landing PR, its approval, a merge commit. **That approval is the patch's only
    one** ([decision of 2026-12-22](process-decisions/accepted/2026-12-22-a-patch-needs-one-approval-at-its-landing.md)).
-   Before asking for it, the agent runs `node scripts/release/landing-report.mjs <x.y.z>`: exit 1 means
+   Before asking for it, the agent runs `node scripts/release/landing-report.mjs <x.y.z> --ledger <the release's ledger.json>`,
+   the ledger being the file on the `release-state/<version>` branch, so the report shows the patch's named
+   exceptions and each rewording's two texts: exit 1 means
    a gap to close first; exit 3, something is flagged; exit 0, nothing is. The request opens with
    everything flagged, security fixes included. That report covers the branch only, so the agent
-   also runs `landing-report.mjs --patch <x.y.z> <prev-tag>..<the main commit the branch contains>`, for
+   also runs `landing-report.mjs --patch <x.y.z> <prev-tag>..<the main commit the branch contains> --ledger <the same ledger.json>`, for
    the fixes already on `main` that the patch ships. What it flags joins the list, and a PR it finds
    without its markers is a gap to close; CI and gate marks are read at the branch's tip instead. The approval names the landing PR's
    head: if any code changes after it, ask again. When the approver is the maintainer,
