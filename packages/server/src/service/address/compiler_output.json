@@ -25,7 +25,7 @@
    "models": "bcb04e0c4ad818ac912a61ec8044b1c99d1ee7f10e32b448e3df5ed8eb9167dc",
    "changes": [
       "The first saved models.",
-      "A model file's key holds the connections its text names, not every connection of the environment."
+      "A model file's key holds no list of connection names."
    ],
    "sqlFacts": {
       "core/native_type_names.ts": "a66f7f0eca80ecf32affd1942ae3381c6037bc2fb6cfb740ece64e83b24d8b37",

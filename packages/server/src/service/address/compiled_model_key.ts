@@ -60,14 +60,15 @@ export interface AuthorModelInput {
     */
    inputs: readonly CompileInput[];
    /**
-    * The connections the text names itself, of those the compile may use: with
-    * or without a dialect known. Never the environment's other connections,
-    * which no compile of this text reaches: a key that held them would move
-    * when one is added, and a version's file lists its keys once.
-    */
-   connections: readonly string[];
-   /**
     * The dialect of each connection the text names. Absent: it names none.
+    *
+    * No list of connection names is in a key. A name that a compile reaches is
+    * written in the text, or in an imported one, which the key holds; what the
+    * name stands for reaches a model by its dialect and by the schemas read on
+    * it, which the key holds too. A compile that asks for a connection whose
+    * dialect is not here is refused and has no save (`GivenSchemas.over`). So a
+    * connection added to an environment, or taken away, moves no key but that
+    * of a text that names it.
     */
    dialects?: readonly { name: string; dialect: string }[];
    /** The style files, each with its `sha256Hex`. Null: it could not be read. */
@@ -174,7 +175,6 @@ export function compiledModelKey(
             ...input,
             imports: unordered(input.imports),
             inputs: answered(input.inputs),
-            connections: unordered(input.connections),
             ...(input.dialects && {
                dialects: [...new Set(unordered(input.dialects))],
             }),

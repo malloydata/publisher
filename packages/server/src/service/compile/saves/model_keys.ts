@@ -30,10 +30,12 @@ import { sqlTextsOf, type SqlTexts } from "./sql_texts";
 
 /** What every text of one version is compiled with. */
 export interface CompiledWith
-   extends Pick<
-      AuthorModelInput,
-      "connections" | "queriesLimited" | "compilerOutput"
-   > {
+   extends Pick<AuthorModelInput, "queriesLimited" | "compilerOutput"> {
+   /**
+    * The connections the version may use. No key holds them: they say only
+    * which of the connections a text names has a dialect to ask for.
+    */
+   connections: readonly string[];
    /**
     * Every table and SQL text the version reads, with the schema its compiles are
     * given, or null where none could be read.
@@ -90,8 +92,6 @@ interface Named {
    hidesSQL: boolean;
    /** The dialects it asks for. An input tells its connection's only to files that read it. */
    dialects: NonNullable<AuthorModelInput["dialects"]>;
-   /** The connections it names, of those the compile may use. */
-   connections: string[];
 }
 
 interface ReadFile extends Named {
@@ -221,7 +221,6 @@ export class ModelKeys {
             tables: files.flatMap(({ tables }) => tables),
             styles: files.flatMap(({ styles }) => styles),
             dialects: files.flatMap(({ dialects }) => dialects),
-            connections: files.flatMap(({ connections }) => connections),
             ...(files.some(({ unboundExtract }) => unboundExtract) && {
                unboundExtract: true,
             }),
@@ -242,15 +241,7 @@ export class ModelKeys {
    }
 
    private key(
-      {
-         path,
-         textHash,
-         tables,
-         dialects,
-         connections,
-         styles,
-         unboundExtract,
-      }: ReadFile,
+      { path, textHash, tables, dialects, styles, unboundExtract }: ReadFile,
       imports: AuthorModelInput["imports"],
    ): string {
       const { queriesLimited, compilerOutput } = this.given;
@@ -260,7 +251,6 @@ export class ModelKeys {
          textHash,
          imports,
          inputs: [...new Set(tables), ...this.sql.values()],
-         connections: [...new Set(connections)],
          ...(dialects.length > 0 && { dialects }),
          styles,
          queriesLimited,
@@ -304,7 +294,6 @@ export class ModelKeys {
          tables: named.flatMap(({ tables }) => tables),
          hidesSQL: named.some(({ hidesSQL }) => hidesSQL),
          dialects: named.flatMap(({ dialects }) => dialects),
-         connections: named.flatMap(({ connections }) => connections),
          path,
          textHash: sha256Hex(text),
          styles: await this.given.stylesOf(path),
@@ -327,15 +316,11 @@ export class ModelKeys {
          }),
       );
       const connectionDialects: Record<string, string> = {};
-      const connections: string[] = [];
       let known = true;
       for (const connection of parsed.connections) {
-         // The compile fails on one that is not configured, and nothing of it is
-         // saved. The key holds those the text names that are: never the others
-         // of the environment, which this compile cannot reach, so that one of
-         // them added or taken away later moves no key.
+         // The compile fails on it, and nothing of it is saved. Once it is
+         // configured its dialect is in the key, so the key is another then.
          if (!this.given.connections.includes(connection)) continue;
-         connections.push(connection);
          const dialect = this.dialects.get(connection);
          if (dialect === undefined) {
             known = false;
@@ -363,7 +348,7 @@ export class ModelKeys {
          ([name, dialect]) => ({ name, dialect }),
       );
       const hidesSQL = parsed.sql.others;
-      return { imports: [...imports], tables, hidesSQL, dialects, connections };
+      return { imports: [...imports], tables, hidesSQL, dialects };
    }
 
    private parsedOf(path: string, text: string): ParsedText {
