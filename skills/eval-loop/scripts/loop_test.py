@@ -30,6 +30,16 @@ import loop_host_local
 import loop_judge
 import loop_core as core
 
+WHY_MISSED = loop_judge.why_missed
+
+
+def setUpModule() -> None:
+    """The judge step asks an agent why a field is missing. No test here starts one."""
+    patch = mock.patch.object(loop_judge, "why_missed", lambda q, fields, *a: (", ".join(f"{x}: NOT-RETURNED" for x in fields), 0.0))
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
 R3, W3, R2, N3 = (3, 0, 3), (0, 3, 3), (2, 1, 3), (0, 0, 3)
 
 
@@ -68,7 +78,7 @@ class OldPython(unittest.TestCase):
 class Schema(unittest.TestCase):
     def test_every_table_is_read_with_its_key(self):
         s = core.schema()
-        self.assertEqual((len(s), sum(len(t["columns"]) for t in s.values())), (14, 145))
+        self.assertEqual((len(s), sum(len(t["columns"]) for t in s.values())), (14, 146))
         for name, t in s.items():
             self.assertLessEqual(set(t["key"]), set(t["columns"]), name)
 
@@ -248,7 +258,20 @@ class SlippedQuestions(unittest.TestCase):
         s.host.load("verdict", [{**v, "outcome": "wrong"} for v in s.host.rows("verdict") if (v["question_id"], v["model_version"], v["try_n"]) == ("b", "v0", 3)])
         said = loop.about_search(loop.State(s.host), "v0")
         self.assertEqual(said, ["Search: every needed field came back on every try for 0 of 2 questions. field_recall of each try's first search: 0.833 (10 of 12).",
-                                "Search missed a needed field and the answer was wrong: b.", "Search missed a needed field and the answer was right: 1 held out."])
+                                "Why a field is missing is not known: b and 1 held out."])
+
+    def test_the_two_ways_to_miss_a_field_are_counted_apart_and_only_one_is_the_search_stages(self):
+        s = self.with_searches({"v0": "ynn"})
+        why = {("b", 2): "s.g: NEVER-ASKED", ("b", 3): "s.g: NEVER-ASKED", ("held-c", 2): "s.g: NOT-RETURNED", ("held-c", 3): "s.g: NEVER-ASKED"}
+        def said(why):
+            s.host.load("verdict", [{**v, "missed": why.get((v["question_id"], v["try_n"]))} for v in s.host.rows("verdict") if v["model_version"] == "v0"])
+            return loop.State(s.host)
+        now = said(why)
+        self.assertEqual(loop.about_misses(now, "v0"), [
+            "Needed fields missing from a try, NOT-RETURNED (asked for, and search did not return it): 1, with a right answer: 1 held out.",
+            "Needed fields missing from a try, NEVER-ASKED (no search asked for it): 3, with a right answer: b and 1 held out."])
+        self.assertEqual(now.not_returned(), {"held-c": {"s.g"}})       # no edit can mend b by sending its searches again
+        self.assertEqual(said(why | {("b", 3): "s.g: NOT-RETURNED"}).not_returned(), {"b": {"s.g"}, "held-c": {"s.g"}})
 
     def test_small_losses_do_not_add_up_over_edits(self):
         """Its best on any kept model is the measure, not the model just before."""
@@ -401,6 +424,15 @@ class SlippedQuestions(unittest.TestCase):
             else:
                 with self.assertRaisesRegex(core.Stop, "search did not return orders.net"):
                     loop.take_findings(loop.State(s.host), "v0", ["aim"], [one])
+                # A field no search asked for is the agent's to ask for.
+                asked = loop.State(self.with_missed(s.host, "aim", "orders.net: NEVER-ASKED"))
+                loop.take_findings(asked, "v0", ["aim"], [one | {"cause": "NEVER-ASKED"}])
+                self.with_missed(s.host, "aim", None)
+
+    @staticmethod
+    def with_missed(host, question, missed):
+        host.load("verdict", [{**v, "missed": missed} for v in host.rows("verdict") if v["question_id"] == question])
+        return host
 
     DIFF = """diff --git a/m.malloy b/m.malloy
 --- a/m.malloy
@@ -540,7 +572,7 @@ class Searches(unittest.TestCase):
         got = self.rows("orders.total, orders.day", found(("orders", ["total"], [])), found(("orders", ["day", "by_day"], [])))
         self.assertEqual([(r["found"], r["missing"]) for r in got], [("orders.total", "orders.day"), ("orders.day", None)])
         self.assertEqual(json.loads(got[1]["returned"]), ["orders", "orders.day", "orders.by_day"])
-        self.assertIn("on a later search", core.search_said(got, "orders.total, orders.day"))
+        self.assertIn("on a later search", core.search_said(got, "orders.total, orders.day", {}))
 
     def test_the_same_name_on_another_source_does_not_count(self):
         (got,) = self.rows("orders.total", found(("returns", ["total"], [])))
@@ -620,6 +652,18 @@ class Judging(unittest.TestCase):
         self.assertEqual(self.judge(None), (None, 1))
         with mock.patch.object(loop_judge, "ask_judge", side_effect=[(v("wrong", 5), 0.1, ""), (None, 0.1, "You've hit your limit")]):
             self.assertIsNone(loop_judge.judge("q", golden(1), {"answer_text": "1", "final_query": None}, [], {}, "m")["outcome"])
+
+    def test_why_a_field_is_missing_is_the_judges_to_say(self):
+        def why(sent, reply=None):
+            rows = [{"targets": json.dumps({"search_targets": [{"target_type": "dimension", "search_text": x} for x in sent]})}] if sent else []
+            said = [{"type": "assistant", "message": {"content": [{"type": "text", "text": json.dumps(reply)}]}}, {"total_cost_usd": 0.1}]
+            with mock.patch.object(loop_agents, "run_claude", return_value=(said, 1.0)) as asked:
+                return WHY_MISSED("q", ["s.f", "s.g"], rows, {}, "m")[0], asked.call_count
+        said = {"fields": {"s.f": {"why": "", "asked": True}, "s.g": {"why": "", "asked": False}}}
+        self.assertEqual(why([]), ("s.f: NEVER-ASKED, s.g: NEVER-ASKED", 0))        # it sent no search: nothing to judge
+        self.assertEqual(why(["order date"], said), ("s.f: NOT-RETURNED, s.g: NEVER-ASKED", 1))
+        for unread in (None, {"fields": {"s.f": {"asked": True}}}, {"fields": True}):
+            self.assertEqual(why(["order date"], unread), (None, 1))
 
     def test_a_long_model_is_cut_to_what_the_question_is_about_and_says_so(self):
         files = {"a.malloy": "".join(f"source: s{n} is x extend {{ {'y' * 9000} }}\n" for n in range(9)) + "source: orders is s3 extend {}\n"}
@@ -1344,6 +1388,8 @@ class WholeRun(unittest.TestCase):
                     self.assertGreater(len(s.host.rows(table)), before)
                 self.assertGreater(stops, 0)
         self.assertEqual((len(s.host.rows("answer")), len(s.host.rows("verdict"))), (12, 12))
+        # Every answer is right, and what its searches lacked is said all the same.
+        self.assertEqual({v["missed"] for v in s.host.rows("verdict")}, {None, "orders.summer: NOT-RETURNED", "orders.net: NOT-RETURNED"})
 
     def test_no_agent_is_asked_when_search_ranks_another_way(self):
         s = self.open()

@@ -43,6 +43,8 @@ const timingsOf = (where) => `run: query_timings -> { where: ${where}; group_by:
 
 // ---- words
 
+/** Why a needed field did not come back on a try, as the judge said. The two are mended in different places. */
+const MISSED = { 'NEVER-ASKED': 'never asked for', 'NOT-RETURNED': 'asked for, and not returned' }
 /** What a reader with no results yet can do about it. */
 const TO_START = 'To measure quality, a package needs questions with approved goldens. Run Measure quality: if there are none, it proposes some for you to approve.'
 const TO_TIME = 'Run Measure latency: it reads the queries people ran, and times them.'
@@ -216,6 +218,16 @@ function scoreTable(search, answers, runs) {
     { h: 'Search', get: (r) => bar(r, searchScore(search, r.run_id, r.model_version), 'found_count') },
     { h: 'Answers', get: (r) => bar(r, answerScore(answers, r.run_id, r.model_version), 'right_count') },
     { h: 'Result', get: (r) => word(r.change_result, RESULT) }], rows)
+}
+
+/** The needed fields that did not come back, those no search asked for apart from those search did not return, for each model of a run. */
+function missedTable(rows, models) {
+  const at = (r) => models.find((m) => m.model_version === r.model_version) ?? r
+  return rows.length ? table([
+    { h: 'Model', get: (r) => modelName(at(r)) },
+    { h: 'Why', fit: true, get: (r) => MISSED[r.cause] ?? r.cause },
+    { h: 'Misses', n: true, get: (r) => r.missing_count },
+    { h: 'Fields', get: (r) => r.fields.map((f) => h('div', {}, f.field, h('span', { cls: 'muted' }, ` on ${plural(f.missing_count, 'try', 'tries')}: ${f.right_count} answered right, ${f.wrong_count} wrong`))) }], rows) : none('Every needed field came back, or why one did not is not known.')
 }
 
 /** Each run on one line: its scores on the model it started from and on the one it ended on, and what became of its changes. */
@@ -419,6 +431,8 @@ async function run(page, { target, runs }, id) {
     const models = () => asked(r)
     page.append(
       section('Score', 'Search: every needed field came back, on every try. Answers: right on every try.', () => Promise.all([searched(), models()]), ([s, a]) => scoreTable(s, a, runs)),
+      section('Needed fields that did not come back', ['Asked for, and not returned: a matter of names and descriptions in the model. ', 'Never asked for: a matter of what the agent searches for, or of a model that says nothing of the field.'],
+        () => Promise.all([ask(`run: missed_fields -> by_cause + { where: run_id = ${lit(r.run_id)} }`), models()]), ([rows, all]) => missedTable(rows, all)),
       section('Each question', 'Tries right, of the tries judged, on each model. The ones that were ever not right come first. Open one to read its tries.', () => models().then((all) => all.flatMap(({ questions, ...m }) => questions.map((q) => ({ ...m, ...q }))).sort((a, b) => cmp(a.question_id, b.question_id))), questionGrid(r)))
   }
   page.append(section('Changes it proposed or decided', null, () => Promise.all([ask(CHANGES), r.loop === 'quality' ? asked(r).catch(() => []) : []]), ([all, models]) => { const list = all.filter((c) => c.run_id === r.run_id || c.decided_in_run === r.run_id), questions = models.flatMap((m) => m.questions); if (r.kind === 'improve_quality') say([], editsTried(list)); return [
@@ -521,7 +535,7 @@ async function question(page, { target, runs }, id, runId, model) {
   const where = ofTry(runId, model, q)
   const searches = () => ask(rowsOf('searches', where, 'try_n, search_n, sent_by, targets, returned, found, missing', 'sent_by, try_n, search_n'))
   page.append(section('Each try', `On ${model === at?.final_model_version && model !== at.base_model_version ? 'the model the run ended on' : model === at?.base_model_version ? 'the model the run started from' : `model ${version(model)}`}${at ? `, in the run of ${when(at.started_at)}` : ''}.`, async () => {
-    const [tries, g] = await Promise.all([ask(rowsOf('tries', where, 'try_n, status, search_outcome, missing_fields, answer_text, final_query, measures, answer_seconds, usd, outcome, judge_reason, golden_doubted, doubt_reason, golden_version, golden_value', 'try_n')), golden()])
+    const [tries, g] = await Promise.all([ask(rowsOf('tries', where, 'try_n, status, search_outcome, missing_fields, missed, answer_text, final_query, measures, answer_seconds, usd, outcome, judge_reason, golden_doubted, doubt_reason, golden_version, golden_value', 'try_n')), golden()])
     // A try says what its searches came to, so the searches are asked for only when opened, or when they are all there is.
     return [tries, tries.length ? [] : await searches(), g]
   }, ([tries, alone, g]) => {
@@ -556,7 +570,7 @@ const tryCard = (t, searches, g, where) => h('article', { cls: 'try' },
   h('div', { cls: 'beside' }, h('div', {}, labelled('The answer', t.answer_text ? long(withoutQuery(t), prose, 1500) : none('None.'))), g && h('div', {}, goldenBeside(t, g))),
   labelled('Its last query', t.final_query && long(layOut(t.final_query))),
   t.measures && h('p', { cls: t.measures === 'all used' ? 'small muted' : 'note' }, USED(t)),
-  labelled('Search', h('p', {}, SEARCH_CAME_TO[t.search_outcome], t.search_outcome !== 'search_failed' && t.missing_fields && [' Still missing: ', h('span', { cls: 'bad' }, t.missing_fields), '.'])),
+  labelled('Search', h('p', {}, SEARCH_CAME_TO[t.search_outcome], t.search_outcome !== 'search_failed' && t.missing_fields && [' Still missing: ', h('span', { cls: 'bad' }, t.missed ? t.missed.replace(/: ([A-Z-]+)/g, (_, why) => ` (${MISSED[why] ?? why})`) : t.missing_fields), '.'])),
   t.search_outcome !== 'no_search' && later('What it searched for', searches, (all) => { const mine = all.filter((s) => s.sent_by === 'agent' && s.try_n === t.try_n); return mine.length ? searchTable(mine) : none('No search was saved for this try.') }),
   transcript(where))
 

@@ -38,7 +38,9 @@ too, though it may be right now. The most often wrong comes first.
   `curl -s -X POST PUBLISHER/api/v0/environments/ENV/packages/PACKAGE/models/MODEL_PATH/query -H 'content-type: application/json' -d '{"query": "run: ...", "compactJson": true}'`
 - The agent owns a miss only when search did return the needed fields and it used another. `submit` refuses that finding
   when one of them did not come back: then say why it did not.
-- `NEVER-ASKED` is right only when none of the search texts shown asks for the missing field.
+- `next` says of each needed field that did not come back whether it was `NEVER-ASKED` (no search of the try asked for what it means) or
+  `NOT-RETURNED` (one did, and search did not return it). The judge says which, on right answers as well as wrong ones, and `next` and `status` count
+  the two apart. The kind of target does not settle it: a search for some other dimension did not ask for this one.
 - For each try `next` says whether its last query used the measures of the golden's query, or which it did not use. It
   changes no verdict. It is listed for right answers too, and then no finding is asked for. When search had returned the
   measure, look at its name and its description. When it had not, the search stage may work on it.
@@ -75,7 +77,8 @@ There are two stages. Each goes on while questions are left to fix, and ends aft
 kept. It keeps at most as many edits as there are working questions, so it always ends:
 
 1. *Search.* Can an agent find the fields that the golden's query reads? No agent runs. The searches the agents sent
-   are sent again on your edit. An edit is kept when more questions gain than lose. A question answered right is here too
+   are sent again on your edit, so this stage can mend `NOT-RETURNED` only. A question is not listed when each of its tries also lacks a field that was
+   `NEVER-ASKED`: that is for the answer stage. An edit is kept when more questions gain than lose. A question answered right is here too
    when its agents wrote a measure again because search did not return it.
 2. *Answers.* Every question is answered again three times. Answers decide what the run keeps, the search edits too.
    An agent that ran a query and ends its turn without printing it, on any model and any question, is asked once for its

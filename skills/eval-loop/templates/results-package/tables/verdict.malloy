@@ -30,6 +30,9 @@ source: verdict is duckdb.table('data/verdict.parquet') include {
     #(doc) Why the judge doubts the golden.
     doubt_reason
 
+    #(doc) Each needed field no search of the try returned, and why: NEVER-ASKED when no search asked for what it means, NOT-RETURNED when one did, such as "orders.region: NEVER-ASKED". Empty when none is missing, or it is not known.
+    missed
+
     #(doc) What judging the try cost, in US dollars.
     usd
 }

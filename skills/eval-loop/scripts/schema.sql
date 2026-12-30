@@ -1,4 +1,4 @@
--- The stored results: 14 typed tables, 145 columns. One table per thing a box reads or writes.
+-- The stored results: 14 typed tables, 146 columns. One table per thing a box reads or writes.
 -- Every row is complete when it is written, with one stated exception (query_change, below).
 -- Keys are in [brackets]. After each column: who reads it.
 --   Q1..Q15 = the chat questions in questions/questions.md
@@ -124,7 +124,7 @@ create table query_time (          -- [run_id, model_version, query_id, repeat_n
   error         varchar            -- loop: a failed timing is not compared.
 );
 -- ---------------------------------------------------------------- Score
-create table verdict (             -- [run_id, model_version, question_id, try_n]  the judge's verdict on one try. 10 columns.
+create table verdict (             -- [run_id, model_version, question_id, try_n]  the judge's verdict on one try. 11 columns.
   run_id         varchar,
   model_version  varchar,
   question_id    varchar,
@@ -134,6 +134,9 @@ create table verdict (             -- [run_id, model_version, question_id, try_n
   reason         varchar,          -- the judge's reason. Diagnose, Q2.
   doubt          boolean,          -- the judge doubts the golden. The verdict still stands. Q9, Decide.
   doubt_reason   varchar,          -- Q9.
+  missed         varchar,          -- each needed field no search of the try returned, and why: "orders.region: NEVER-ASKED" when none asked for what it
+                                   -- means, "orders.total: NOT-RETURNED" when one did. The judge says which, apart from its verdict and for right answers too.
+                                   -- Null when none is missing or it is not known. Stage 1 works on NOT-RETURNED only. Diagnose, Run and Question page.
   usd            double            -- Q11.
 );
 -- ---------------------------------------------------------------- Diagnose

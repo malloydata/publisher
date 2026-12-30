@@ -61,7 +61,7 @@ import loop_agents
 import loop_golden
 import loop_judge
 from loop_core import (CAUSES, MIN_JUDGED, MOVED_BY, NONE, FIX_OWNERS, PROOF, SOMETIMES, TRIES, UNSCORED_SHARE, Row, Rows, Stop, Tally, came_back, counted, current_goldens,
-                        decide_answers, decide_search, golden_content, hide, holds_answer, last_search, listed, moved, names_of, notes_text,
+                        decide_answers, decide_search, golden_content, hide, holds_answer, lacked, last_search, listed, misses, moved, names_of, notes_text,
                         read_line, schema, search_rows, search_said, settled, slipped, stored_id, tally)
 
 NOT_KEPT = 3         # a stage ends after this many edits in a row that were not kept
@@ -426,14 +426,34 @@ class State:
             out[q] = (p, f + 1, n + 1) if last_search(rows)["missing"] else (p + 1, f, n + 1)
         return out
 
+    def sent(self, version: str, qid: str, try_n: int) -> Rows:
+        """The searches one try's own agent sent."""
+        return [r for r in self.search_results if (r["model_version"], r["question_id"], r["try_n"], r["sent_by"]) == (version, qid, try_n, "agent")]
+
+    def missed(self, version: str) -> dict[tuple[str, int], dict[str, str]]:
+        """Why each needed field of a scored try did not come back, as the judge said: {(question, try): {field: cause}}."""
+        return {(v["question_id"], v["try_n"]): got for v in self.verdicts
+                if v["model_version"] == version and v["question_id"] in self.questions and v["try_n"] <= TRIES and (got := misses(v))}
+
+    def not_returned(self) -> dict[str, set[str]]:
+        """For each question, the fields search did not return on the best model so far although every search was asked: those of
+        the tries that lack no other. Sending a search again cannot find what it never asked for, so a try that also
+        lacks such a field cannot be mended by an edit of the search stage."""
+        never, out = {k: {x for x, why in got.items() if why == "NEVER-ASKED"} for k, got in self.missed(self.last["base_model_version"]).items()}, {}
+        for k, rows in self.searches(self.best()).items():
+            left = lacked(rows, None)
+            if left and not never.get(k, set()) & set(left):
+                out.setdefault(k[0], set()).update(left)
+        return out
+
     def not_found(self) -> list[str]:
-        """Working questions whose needed fields search did not return on some try, on the best model so far, and which no search
+        """Working questions with a field that was asked for and that search did not return, on the best model so far, and which no search
         edit has aimed at: those answered wrong, then those answered right without the golden's measure, which search did not return."""
         aimed = {q for c in self.candidates if c["stage"] == "search" for q in listed(c["aims"])}
-        found, base = self.search_tallies(self.best()), self.last["base_model_version"]
+        found, base = self.not_returned(), self.last["base_model_version"]
         wrong, again = self.not_right(base), self.without_measure(base, ": not returned")
         return [q for q in [*wrong, *(q for q in self.working if q not in wrong and again.get(q, 0) >= MOVED_BY)]
-                if q not in aimed and q in found and found[q][0] < found[q][2]]
+                if q not in aimed and q in found]
 
 
 def step(s: State, served: str | None = None) -> tuple[str, dict[str, Any]]:
@@ -600,7 +620,7 @@ def answer(s: State, version: str, tries: list[tuple[str, int]]) -> str:
             needs = needed[q]
             rows = search_rows(key, [x for x, _ in calls], got, needs, fields, s.run["search_mode"], "agent")
             tables["search_result"] += rows
-            left = None if any(r["returned"] is None for r in rows) else listed(last_search(rows)["missing"] if rows else needs)
+            left = lacked(rows, needs)
             tables["answer"].append({**key, **{k: a[k] for k in ("status", "answer_text", "final_query", "answer_seconds", "usd")},
                                      "measures": loop_golden.measures_used(needs, a["final_query"], left, fields)})
         s.host.load_all(tables)
@@ -653,12 +673,16 @@ def judge(s: State, version: str) -> str:
     steps: dict[tuple[str, int], Rows] = {(a["question_id"], a["try_n"]): [] for a in todo}
     for r in s.host.rows("transcript_step", run_id=s.run["run_id"], model_version=version):
         steps.get((r["question_id"], r["try_n"]), []).append(r)
+    needs = {q: s.needs(q, version) or s.needs(q) for q, _ in steps}
 
     def one(n: int) -> Row:
         a = todo[n]
         q = a["question_id"]
-        return {**{k: a[k] for k in ("run_id", "model_version", "question_id", "try_n")}, "golden_version": s.goldens[q]["version"],
-                **loop_judge.judge(s.asked(q), s.goldens[q], a, steps[(q, a["try_n"])], files, s.run["judge"])}
+        v = loop_judge.judge(s.asked(q), s.goldens[q], a, steps[(q, a["try_n"])], files, s.run["judge"])
+        if v["outcome"] is not None and (left := lacked(sent := s.sent(version, q, a["try_n"]), needs[q])):
+            v["missed"], usd = loop_judge.why_missed(s.asked(q), left, sent, files, s.run["judge"])
+            v["usd"] = (v["usd"] or 0) + usd
+        return {**{k: a[k] for k in ("run_id", "model_version", "question_id", "try_n")}, "golden_version": s.goldens[q]["version"], **v}
     none: dict[int, Row] = dict.fromkeys(range(len(todo)), {})
     for _ in range(2):     # an answer with no verdict is judged again after the others
         ask, none = list(none), {}
@@ -906,6 +930,7 @@ def tries_not_right(s: State, version: str, qid: str) -> list[tuple[Row, Row, Ro
 def ask_diagnose(s: State, version: str, questions: list[str]) -> str:
     st = s.host.settings
     out = [f"DIAGNOSE. {len(questions)} questions are not right on every try. Find why each one is, then hand in a finding for each.",
+           *about_misses(s, version),
            f"The model is in {st['repo']}. Queries go to {st['publisher']}: environment {st['environment']}, package {st['package']}, model {st['model_path']}.", ""]
     for q in questions:
         vs, g = s.judged(version)[q], s.goldens[q]
@@ -922,7 +947,7 @@ def ask_diagnose(s: State, version: str, questions: list[str]) -> str:
             out += [f"- try {v['try_n']}{'' if v in vs else ' of an earlier measurement'}: {v['outcome'] or 'no verdict'}. Judge: {clip(v['reason'], 700)}",
                     f"  answer: {clip(a.get('answer_text'), 500)}", f"  last query: {clip(a.get('final_query'), 700)}",
                     f"  the measures of the golden's query: {a.get('measures') or 'nothing to compare'}",
-                    f"  search: {search_said(mine, s.needs(q))}",
+                    f"  search: {search_said(mine, s.needs(q), misses(v))}",
                     f"  it searched for: {clip('; '.join(dict.fromkeys(t for r in mine for t in searched(r))), 600) or 'nothing'}"]
         out.append("")
     right = s.right(version)
@@ -954,9 +979,9 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
             out += [f"  {loop_golden.NOT_DEFINED}: {own}"]
         if stage == "search":
             tries = [rows for (x, _), rows in s.searches(s.best()).items() if x == q]
-            lacks = sorted({m for rows in tries for m in listed(last_search(rows)["missing"])})
+            lacks = sorted(s.not_returned().get(q, ()))
             asked = list(dict.fromkeys(t for rows in tries for r in rows for t in searched(r)))
-            out += [f"  search never returned: {', '.join(lacks)}", f"  agents searched for: {'; '.join(asked[:12])}"]
+            out += [f"  asked for, and not returned: {', '.join(lacks)}", f"  agents searched for: {'; '.join(asked[:12])}"]
     tried = [c for c in s.candidates if c["candidate_n"] in s.decided]
     if tried:
         out += ["", "Tried so far:"] + [f"- {c['candidate_n']} ({c['stage']}) {c['title']}: {s.decided[c['candidate_n']]['result']}. "
@@ -965,7 +990,7 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
         out += ["An edit the search stage dropped may be handed in once more here, as it was: a better description can change an answer "
                 "without changing a search. Save it and submit it, without a `next` between: `next` puts it back."]
     if stage == "search":
-        out += ["", "This stage sees only the fields the goldens name. A new field cannot show a gain here: keep it for the answer stage."]
+        out += ["", "Fields that no search asked for (NEVER-ASKED) are not in this list: the same searches cannot find them.", "This stage sees only the fields the goldens name. A new field cannot show a gain here: keep it for the answer stage."]
     out += ["", "What kind of edit. A description is enough when the model has a field that gives the answer, and the agents did not find it or read it "
             "wrongly. It is not enough when no field holds the rule, so that each agent has to write the filter, the ratio or the grain by itself "
             "from a sentence, or when agents that were sent the sentence still answered wrongly. Then add a new field or measure that "
@@ -987,7 +1012,7 @@ def searched(row: Row) -> list[str]:
 
 
 def about_search(s: State, version: str) -> list[str]:
-    """What the agents' own searches brought back on a model, and what answers the misses came with. For information: the search
+    """What the agents' own searches brought back on a model, and why fields are missing. For information: the search
     stage decides by its own score. `field_recall` is as in reference/search-check.md, over the first search of each scored try."""
     tries = {k: rows for k, rows in s.agents_searches(version).items() if k[1] <= TRIES}
     if not tries:
@@ -997,11 +1022,20 @@ def about_search(s: State, version: str) -> list[str]:
     found, known = s.agents_found(version), {q for q, _ in tries}
     out = [f"Search: every needed field came back on every try for {sum(found[q][0] == TRIES for q in known)} of {len(known)} questions. "
            f"field_recall of each try's first search: {hits / of:.3f} ({hits} of {of})."]
+    return out + about_misses(s, version)
+
+
+def about_misses(s: State, version: str) -> list[str]:
+    """The needed fields that did not come back on the scored tries of a model, those no search asked for apart from those search did not
+    return, each with the answers it came with."""
     said = {(v["question_id"], v["try_n"]): v["outcome"] for v in s.verdicts if v["model_version"] == version}
-    for outcome in ("wrong", "right"):
-        missed = {q for (q, n), rows in tries.items() if last_search(rows)["missing"] and said.get((q, n)) == outcome}
-        out += [f"Search missed a needed field and the answer was {outcome}: {names_of(sorted(missed), s.hidden)}."] if missed else []
-    return out
+    out = []
+    for cause, means in (("NOT-RETURNED", "asked for, and search did not return it"), ("NEVER-ASKED", "no search asked for it")):
+        of = [(q, said[(q, n)]) for (q, n), got in s.missed(version).items() for why in got.values() if why == cause]
+        by = [f"with a {o.replace('_', ' ')} answer: {names_of(sorted({q for q, x in of if x == o}), s.hidden)}" for o in ("wrong", "right", "not_sure") if any(x == o for _, x in of)]
+        out += [f"Needed fields missing from a try, {cause} ({means}): {len(of)}, {'; '.join(by)}."] if of else []
+    unknown = {q for (q, n), rows in s.agents_searches(version).items() if n <= TRIES and lacked(rows, None) and (q, n) in said and (q, n) not in s.missed(version)}
+    return out + ([f"Why a field is missing is not known: {names_of(sorted(unknown), s.hidden)}."] if unknown else [])
 
 
 def summary(s: State) -> str:
@@ -1088,10 +1122,10 @@ def save_candidate(s: State, stage: str, title: str, diff: str | None, aims: lis
 def take_findings(s: State, version: str, questions: list[str], findings: Any) -> str:
     rows, bad = [], []
 
-    def lacked(q: str) -> str:
-        """A needed field that did not come back on a try to find the cause in. No agent can pick what it was not sent."""
-        return next((last_search(mine)["missing"] for _, _, mine in tries_not_right(s, version, q)
-                     if mine and all(r["returned"] is not None for r in mine) and last_search(mine)["missing"]), "")
+    def unsent(q: str) -> str:
+        """The needed fields that an agent asked for and search did not return, on a try to find the cause in. No agent can pick what it was not sent."""
+        return next((", ".join(left) for v, _, mine in tries_not_right(s, version, q)
+                     if mine and (left := [x for x in lacked(mine, None) or [] if misses(v).get(x) != "NEVER-ASKED"])), "")
     for f in findings if isinstance(findings, list) else [None]:
         f = f if isinstance(f, dict) else {}
         q = f.get("question_id")
@@ -1099,8 +1133,8 @@ def take_findings(s: State, version: str, questions: list[str], findings: Any) -
                f"cause {f.get('cause')!r} is not one of {', '.join(CAUSES)}" if f.get("cause") not in CAUSES else
                f"owner {f.get('owner')!r} is not one of {', '.join(FIX_OWNERS)}" if f.get("owner") not in FIX_OWNERS else
                "it has no evidence" if not str(f.get("evidence") or "").strip() else
-               f"search did not return {lacked(q)}, so it is not the agent's to fix, and WRONG-PICK is not the cause. Say why the field did not come back"
-               if (f["owner"] == "agent" or f["cause"] == "WRONG-PICK") and lacked(q) else "")
+               f"search did not return {unsent(q)}, so it is not the agent's to fix, and WRONG-PICK is not the cause. Say why the field did not come back"
+               if (f["owner"] == "agent" or f["cause"] == "WRONG-PICK") and unsent(q) else "")
         if why:
             bad.append(f"{q}: {why}")
         rows.append({"run_id": s.run["run_id"], "model_version": version, "question_id": q, "cause": f.get("cause"),

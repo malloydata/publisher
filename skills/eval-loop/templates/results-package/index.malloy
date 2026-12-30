@@ -591,6 +591,9 @@ source: tries is answer extend {
     #(doc) The needed fields search never returned.
     missing_fields is last_search.missing
 
+    #(doc) Why each of those is missing, as the judge said: NEVER-ASKED (no search asked for what the field means) or NOT-RETURNED (one did, and search did not return it). Such as "orders.region: NEVER-ASKED". Empty when it is not known.
+    missed is v.missed
+
     #(doc) The golden the try was judged against, as it was then.
     golden_value is g.golden_value
 
@@ -639,6 +642,48 @@ source: tries is answer extend {
       doubted_tries
       a_doubt_reason is max(doubt_reason)
     order_by: doubted_tries desc, question_id
+  }
+}
+
+#|(doc)
+The needed fields that did not come back on the scored tries, one row per try and field, with why: NEVER-ASKED (no search
+asked for what the field means: a matter of what the agent searches for) or NOT-RETURNED (one did: a matter of names and
+descriptions in the model). Use it to tell the two apart, on right answers as well as wrong ones. A miss whose cause is not known is not here.
+|#
+source: missed_fields is verdict extend { dimension: parts is split!(missed, ', ')::string[] } -> {
+  where: try_n <= 3 and missed is not null
+  group_by:
+    #(doc) The run the try belongs to.
+    run_id
+    #(doc) The model version the try was asked on.
+    model_version
+    #(doc) The question asked.
+    question_id
+    #(doc) Which of the three scored tries.
+    try_n
+    #(doc) The judge's verdict on the try: right, wrong or not_sure.
+    outcome
+    #(doc) The needed field no search of the try returned, as source.field.
+    field is split_part!string(parts.each, ': ', 1)
+    #(doc) Why: NEVER-ASKED or NOT-RETURNED.
+    cause is split_part!string(parts.each, ': ', 2)
+} extend {
+  measure:
+    #(doc) Number of needed fields missing, counted on each try.
+    missing_count is count()
+
+    #(doc) How many of those came with a right answer.
+    right_count is count() { where: outcome = 'right' }
+
+    #(doc) How many of those came with a wrong answer.
+    wrong_count is count() { where: outcome = 'wrong' }
+
+  #(doc) The two causes apart for each measured model, and the fields under each.
+  view: by_cause is {
+    group_by: run_id, model_version, cause
+    aggregate: missing_count
+    nest: fields is { group_by: field; aggregate: missing_count, right_count, wrong_count; order_by: missing_count desc, field }
+    order_by: run_id, model_version, cause desc
   }
 }
 
@@ -1080,6 +1125,7 @@ export {
   queries,
   changes,
   tries,
+  missed_fields,
   transcript_steps,
   searches,
   question_results,

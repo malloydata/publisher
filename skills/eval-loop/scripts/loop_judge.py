@@ -58,6 +58,34 @@ def model_text(files: dict[str, str], about: str) -> str:
     return "\n".join(out) + "\n(This is not the whole model. Never call a definition missing because it is not here.)"
 
 
+ASKED = """An agent answered a question by searching a model of a business's data for fields, then querying it. Each search
+is a short text saying what it looks for. The fields below are ones the answer needs, and no search returned them. For each,
+say whether one of the searches asked for what that field means.
+
+It did when a search text, whatever its type, names that meaning in any words, such as a phrase of the question that stands for it. It did
+not when the searches only ask for other things the question also needs, such as another measure, a date, or a wider notion
+that somebody could want for other reasons.
+
+Reply with one JSON object and nothing else: {"fields": {"<field>": {"why": "the search text that asks for it, or that none does", "asked": true}}}"""
+
+
+def why_missed(question: str, fields: list[str], searches: Rows, files: dict[str, str], model: str) -> tuple[str | None, float]:
+    """For the needed fields that no search of one try returned: `field: NEVER-ASKED` or `field: NOT-RETURNED`, and what asking cost.
+    None when no reply could be read. Asked apart from the verdict, so that a missing field sways no verdict."""
+    sent = [t for r in searches for t in json.loads(r["targets"]).get("search_targets") or []]
+    if not sent:
+        return ", ".join(f"{x}: NEVER-ASKED" for x in fields), 0.0
+    said = list(dict.fromkeys(f"- {t.get('search_text') or '(everything of this type)'} [{t.get('target_type')}]" for t in sent))
+    reply, usd, _ = ask_judge("\n\n".join([
+        ASKED, f"QUESTION: {question}", "WHAT IT SEARCHED FOR:\n" + "\n".join(said), "THE FIELDS:\n" + "\n".join(f"- {x}" for x in fields),
+        f"THE MODEL, for what each field means:\n{model_text(files, ' '.join(fields))}"]), model, "fields")
+    got = (reply or {}).get("fields")
+    asked = {x: got[x].get("asked") for x in fields if isinstance(got[x], dict)} if isinstance(got, dict) and set(fields) <= set(got) else {}
+    if not all(isinstance(asked.get(x), bool) for x in fields):
+        return None, usd
+    return ", ".join(f"{x}: {'NOT-RETURNED' if asked[x] else 'NEVER-ASKED'}" for x in fields), usd
+
+
 def judge(question: str, golden: Row, answer: Row, steps: Rows, files: dict[str, str], model: str) -> dict[str, Any]:
     """One verdict: outcome (None when no reply could be read), reason, doubt, doubt_reason, usd. A judge that is not
     sure is joined by up to two more, and two that agree decide; when none do, it is not sure."""

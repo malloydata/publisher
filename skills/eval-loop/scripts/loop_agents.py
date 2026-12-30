@@ -331,11 +331,11 @@ def as_they_end(do: Callable[[Any], Any], items: Iterable[Any], parallel: int, h
 
 # ------------------------------------------------------------------ the judge
 
-def ask_judge(prompt: str, model: str) -> tuple[Row | None, float, str]:
-    """(the object it replied with, what it cost, what it said when there is none)."""
+def ask_judge(prompt: str, model: str, holds: str = "outcome") -> tuple[Row | None, float, str]:
+    """(the object with `holds` in it that it replied with, what it cost, what it said when there is none)."""
     events, _ = run_claude(prompt, model, JUDGE_SECONDS, 1)
     text = "\n".join(b["text"] for who, b in _blocks(events) if who == "assistant" and b.get("type") == "text")
-    found = [v for v in map(payload_of, (text[m.start():] for m in re.finditer(r"\{", text))) if isinstance(v, dict) and "outcome" in v]
+    found = [v for v in map(payload_of, (text[m.start():] for m in re.finditer(r"\{", text))) if isinstance(v, dict) and holds in v]
     return (found[-1] if found else None), events[-1].get("total_cost_usd") or 0.0, text or str(events[-1].get("result"))
 
 

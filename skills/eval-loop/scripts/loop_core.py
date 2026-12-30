@@ -165,7 +165,19 @@ def last_search(rows: Rows) -> Row:
     return max(rows, key=lambda r: r["search_n"])
 
 
-def search_said(rows: Rows, needs: str | None) -> str:
+def lacked(rows: Rows, needs: str | None) -> list[str] | None:
+    """The needed fields a try's own searches never returned. None when what one of them returned is not known."""
+    if any(r["returned"] is None for r in rows):
+        return None
+    return listed(last_search(rows)["missing"] if rows else needs)
+
+
+def misses(verdict: Row) -> dict[str, str]:
+    """verdict.missed as {field: NEVER-ASKED or NOT-RETURNED}."""
+    return dict(x.split(": ") for x in listed(verdict.get("missed")))
+
+
+def search_said(rows: Rows, needs: str | None, missed: dict[str, str]) -> str:
     """How one try's searches got the needed fields, in words."""
     if not rows:
         return "it sent no search"
@@ -174,7 +186,7 @@ def search_said(rows: Rows, needs: str | None) -> str:
     if any(r["returned"] is None for r in rows):
         return "what one of its searches returned is not known"
     if last_search(rows)["missing"]:
-        return f"never returned {last_search(rows)['missing']}"
+        return "never returned " + ", ".join(f"{x} ({missed[x]})" if x in missed else x for x in listed(last_search(rows)["missing"]))
     return "every needed field came back, " + ("on a later search" if min(rows, key=lambda r: r["search_n"])["missing"]
                                                else "on the first search")
 
