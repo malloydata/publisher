@@ -329,6 +329,24 @@ source: joining is raw extend { join_one: at is orders on id = at.id }
       );
    });
 
+   it("are made when the environment has got a connection that no file names", async () => {
+      const made = await version();
+      // The bind's job is given the environment's connections of now: the one
+      // the version's saves were made with, and one more.
+      made.saves = {
+         ...made.saves,
+         connections: [
+            ...made.saves.connections,
+            { name: "added", dialect: "duckdb" },
+         ],
+      };
+      const served = await servedVersion(made, TABLES);
+      expect(served.jobs.flat()).toEqual(served.written);
+      expect(
+         await ask(served, "base.malloy", "run: mat -> { aggregate: n }"),
+      ).toMatchObject({ rows: [{ n: 2 }], servedFrom: "database" });
+   });
+
    it("hold no folder and no name of a table", async () => {
       const made = await version();
       const served = await servedVersion(made, TABLES);

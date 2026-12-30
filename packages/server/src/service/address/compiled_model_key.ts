@@ -59,7 +59,12 @@ export interface AuthorModelInput {
     * which SQL a text reads. So a key is made once the contract is whole.
     */
    inputs: readonly CompileInput[];
-   /** The names of the connections the compile may use. */
+   /**
+    * The connections the text names itself, of those the compile may use: with
+    * or without a dialect known. Never the environment's other connections,
+    * which no compile of this text reaches: a key that held them would move
+    * when one is added, and a version's file lists its keys once.
+    */
    connections: readonly string[];
    /**
     * The dialect of each connection the text names. Absent: it names none.
