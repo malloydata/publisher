@@ -32,6 +32,7 @@ less, another judge is asked. Say `not_sure` only when what you were given canno
   comes from.
 - **The rows are the evidence.** You see each query the agent ran and what the server sent back. Where the answer's
   words and those rows disagree, the rows decide. A figure worked out from the rows (a ratio, a total) is fine.
+- **In Malloy, `count(field)` counts the different values of the field, and `count()` counts rows.**
 - **The scoring notes say what else counts.** A right reading they list is right. A trap they list is wrong. A
   statement they say the answer must make, and it does not, makes it wrong: say so in `why`. A field they say the
   query must not use makes it wrong. What the notes only mention is not a requirement, and you add none.
