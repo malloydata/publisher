@@ -229,7 +229,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_missing_field",
             "detail": "a rollup answers the queries on the source that declares it, not those on a source that extends it",
             "grain": [
               "region"
@@ -312,7 +311,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_missing_field",
             "detail": "a rollup answers the queries on the source that declares it, not those on a source that extends it",
             "grain": [
               "region"

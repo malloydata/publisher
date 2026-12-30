@@ -53,6 +53,7 @@ import { overlayKey } from "../../core/overlay_key";
 import type { AuthorModelInput } from "../../address/compiled_model_key";
 import type { IndexedDimension } from "../../materialization/domain/index_upstreams";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
+import type { BuildModels } from "../../materialization/plan/build_models";
 import type { StringReads } from "../../materialization/domain/string_reads";
 import {
    refusingDeclarations,
@@ -106,6 +107,12 @@ export interface SavesJob {
    trial?: { path: string; text: string }[];
    /** Absent: the stored tables are not planned. */
    storedTables?: StoredTablesJob;
+   /**
+    * For a run: what its builds need that no file holds, in place of the plan of the
+    * `storedTables`. The job fails where it cannot be made, for a run then has nothing
+    * to build from.
+    */
+   buildModels?: true;
    /** What the models read is known, and not answered again. */
    plansOnly?: true;
 }
@@ -147,6 +154,8 @@ export type SavesAnswer =
         diagnostics: PlanDiagnostic[];
         /** How long that plan took. */
         planMs?: number;
+        /** With the job's `buildModels`. */
+        buildModels?: BuildModels;
      }
    | { missing: MissingInput[] };
 
@@ -176,11 +185,15 @@ export async function makeSaves(
    }
    const made: MadeSave[] = [];
    for (const path of job.paths) made.push(await maker.madeOf(path));
+   const unsaved = made.find((one) => one.state === "unsaved");
+   if (unsaved && job.buildModels) {
+      throw new Error(`${unsaved.path} has no save: ${unsaved.reason}`);
+   }
    let planned: Awaited<ReturnType<Maker["planTables"]>> & { planMs?: number } =
       { askedTables: [], diagnostics: [] };
-   if (job.storedTables && made.every(({ state }) => state !== "unsaved")) {
+   if (job.storedTables && !unsaved) {
       const startedAt = performance.now();
-      planned = await maker.planTables(job.storedTables);
+      planned = await maker.planTables(job.storedTables, job.buildModels);
       planned.planMs = performance.now() - startedAt;
    }
    if (maker.missing.size > 0) {
@@ -468,15 +481,20 @@ class Maker {
    }
 
    /**
-    * The plan of the stored tables, over the models just made. What it lacks goes
-    * to `missing`.
+    * The plan of the stored tables, over the models just made, and what a run builds
+    * them from, as `asks` says. What it lacks goes to `missing`. It throws where a run
+    * would have nothing to build from.
     */
-   async planTables(job: StoredTablesJob): Promise<{
+   async planTables(
+      job: StoredTablesJob,
+      forBuilds = false,
+   ): Promise<{
       storedTables?: PlannedTables;
+      buildModels?: BuildModels;
       askedTables: AskedTable[];
       diagnostics: PlanDiagnostic[];
    }> {
-      const planner = new StoredTablesPlanner();
+      const planner = new StoredTablesPlanner({ forBuilds });
       const { diagnostics, asked: askedTables } = planner;
       try {
          for (const path of this.job.paths) {
@@ -491,27 +509,10 @@ class Maker {
                );
             }
          }
-         const { version, ...rest } = job;
-         const planned = await planner.finish({
-            ...rest,
-            dialectOf: (name) => this.given.dialects.get(name) ?? "",
-            typesOf: typesOf(this.job.inputs),
-            holdsExtract: (this.job.extracts?.bound.length ?? 0) > 0,
-            addressFilesOf: (models) =>
-               storedAddressFilesOf({
-                  packagePath: this.job.folder,
-                  models,
-                  // No fact holds a name.
-                  environmentName: "",
-                  packageName: "",
-                  versionId: version?.id,
-                  keepsUntyped: rest.keepsUntyped,
-                  ...(version?.files ? { files: version.files } : {}),
-               }),
-         });
-         const strings = await this.stringReads(planner.reaching);
          return {
-            storedTables: { ...planned, strings },
+            ...(forBuilds
+               ? { buildModels: await planner.buildModels(this.addressed(job)) }
+               : { storedTables: await this.factsOf(planner, job) }),
             askedTables,
             diagnostics,
          };
@@ -520,7 +521,7 @@ class Maker {
             this.lacks(error);
             return { askedTables, diagnostics };
          }
-         if (ofTheMachine(error)) throw error;
+         if (forBuilds || ofTheMachine(error)) throw error;
          const refusing = [...this.models].flatMap(([path, { model }]) =>
             refusingDeclarations(
                path,
@@ -545,6 +546,42 @@ class Maker {
             diagnostics,
          };
       }
+   }
+
+   private async factsOf(
+      planner: StoredTablesPlanner,
+      job: StoredTablesJob,
+   ): Promise<PlannedTables> {
+      const { version: _, ...rest } = job;
+      const planned = await planner.finish({
+         ...rest,
+         ...this.addressed(job),
+         dialectOf: (name) => this.given.dialects.get(name) ?? "",
+         holdsExtract: (this.job.extracts?.bound.length ?? 0) > 0,
+      });
+      const strings = await this.stringReads(planner.reaching);
+      return { ...planned, strings };
+   }
+
+   /** What the addresses of the tables are made of, beside the models. */
+   private addressed({
+      version,
+      keepsUntyped,
+   }: StoredTablesJob): Parameters<StoredTablesPlanner["buildModels"]>[0] {
+      return {
+         typesOf: typesOf(this.job.inputs),
+         addressFilesOf: (models) =>
+            storedAddressFilesOf({
+               packagePath: this.job.folder,
+               models,
+               // No fact holds a name.
+               environmentName: "",
+               packageName: "",
+               versionId: version?.id,
+               keepsUntyped,
+               ...(version?.files ? { files: version.files } : {}),
+            }),
+      };
    }
 
    /**

@@ -26,7 +26,11 @@ import {
    hasLastingPlace,
    placeOf,
 } from "../address/connection_identity";
-import { VERSION_OUTPUT } from "../address/compiler_output";
+import {
+   outputsOfGoodModels,
+   VERSION_OUTPUT,
+} from "../address/compiler_output";
+import stated from "../address/compiler_output.json";
 import type { BuildStanding } from "../materialization/domain/extract_resolution";
 import type { CommitTag } from "../materialization/domain/extract_snapshots";
 import type {
@@ -95,16 +99,19 @@ const KEPT_BUILDS = 4;
 
 const inOrder = (keys: readonly string[]) => [...new Set(keys)].sort();
 
+const GOOD = outputsOfGoodModels(stated);
+
 /**
  * The keys of the saved models that `row` names: none in one of another format, and
- * none that another compiler made, which nothing reads any more.
+ * none that another compiler made, which nothing reads any more. An earlier release's
+ * count while their keys are still this one's.
  */
 export function modelsOfRow({ binding }: Pick<RowText, "binding">): string[] {
    const { format, models } = JSON.parse(binding) as {
       format?: unknown;
       models?: { compilerOutput: string; keys: string[] };
    };
-   return format === ROW_FORMAT && models?.compilerOutput === VERSION_OUTPUT
+   return format === ROW_FORMAT && models && GOOD.has(models.compilerOutput)
       ? models.keys
       : [];
 }

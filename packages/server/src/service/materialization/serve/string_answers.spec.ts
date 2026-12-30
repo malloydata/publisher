@@ -455,9 +455,9 @@ source: mat is raw extend { measure: total is n.sum() }`,
                rows: ignoringCase,
                servedFrom: null,
             });
-            expect(JSON.stringify(path)).toMatch(
-               /served_copy_(filter|result_order)_comparison/,
-            );
+            expect(path?.considered.map((c) => c.reason)).toEqual([
+               "COMPARISON_SEMANTICS",
+            ]);
          }
          expect(await ran(model, NO_TEXT)).toMatchObject({
             rows: [{ total: 7 }],

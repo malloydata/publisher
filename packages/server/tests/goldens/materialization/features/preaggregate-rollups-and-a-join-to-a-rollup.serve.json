@@ -312,7 +312,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `lines.qty_total`, which the rollup does not store",
             "grain": [
               "order_id"
@@ -327,7 +326,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `lines.qty_total`, which the rollup does not store",
             "grain": [
               "order_id",
@@ -343,7 +341,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `lines.qty_total`, which the rollup does not store",
             "grain": [
               "region"
@@ -358,7 +355,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `lines.qty_total`, which the rollup does not store",
             "grain": [
               "m",
@@ -444,7 +440,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `id`, which the rollup's grain does not keep",
             "grain": [
               "order_id"
@@ -459,7 +454,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `id`, which the rollup's grain does not keep",
             "grain": [
               "order_id",
@@ -475,7 +469,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `id`, which the rollup's grain does not keep",
             "grain": [
               "region"
@@ -490,7 +483,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `id`, which the rollup's grain does not keep",
             "grain": [
               "m",
@@ -570,7 +562,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "grain": [
               "region"
@@ -585,7 +576,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "grain": [
               "m",

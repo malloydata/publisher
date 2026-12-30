@@ -5,15 +5,13 @@ import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { EnvironmentChange, NamedSettings } from "../DatabaseInterface";
 import {
    deleteSecret,
+   type EntryRow,
    joinSettings,
    readEntries,
    refuseLostSecrets,
    splitSettings,
-   storedEntry,
    writeSettings,
 } from "../secrets";
-import { configDiffers, settledConfig } from "../entry_copies";
-import { sealConfig } from "../secret_cipher";
 import { newId } from "./rows";
 import { replaceSyncs } from "./SyncRepository";
 import { canonicalJson } from "../../service/address/digest";
@@ -59,7 +57,6 @@ export async function applyEnvironmentChange(
             change.connections,
             now,
             change.prune?.connections ?? true,
-            change.sent ?? false,
          );
       }
       if (change.storageDestinations !== undefined) {
@@ -70,7 +67,6 @@ export async function applyEnvironmentChange(
             change.storageDestinations,
             now,
             change.prune?.storageDestinations ?? true,
-            change.sent ?? false,
          );
       }
       if (change.syncs !== undefined) {
@@ -86,29 +82,18 @@ async function replaceList(
    next: readonly NamedSettings[],
    now: string,
    prune: boolean,
-   sent: boolean,
 ): Promise<void> {
    const wantedNames = new Set(next.map((item) => item.name));
-   const rows = await tx.all<{
-      id: string;
-      name: string;
-      type: string;
-      settings: unknown;
-      secret_ref: unknown;
-      config: unknown;
-   }>(
-      `SELECT id, name, type, settings, secret_ref, config FROM ${table} WHERE environment_id = ?`,
+   const rows = await tx.all<EntryRow & { name: string }>(
+      `SELECT id, name, type, settings, secret_ref FROM ${table} WHERE environment_id = ?`,
       [environmentId],
    );
-   // What each kept row stores, read as every reader reads it: its settings
-   // and secret, never `config`, which is written for the release before. A
-   // row that cannot be read (its secret is gone) is left out, so it alone is
-   // rewritten, which is how a resend repairs it.
-   const kept = await readEntries(
+   // What each kept row stores, as every reader reads it. An entry the store
+   // cannot read whole is marked, so it alone is rewritten when it is sent.
+   const { entries: kept } = await readEntries(
       tx,
       table,
       rows.filter((row) => wantedNames.has(row.name)),
-      { skipUnreadable: true },
    );
    for (const row of prune ? rows : []) {
       if (!wantedNames.has(row.name)) {
@@ -118,42 +103,24 @@ async function replaceList(
    }
    const byName = new Map(rows.map((row) => [row.name, row]));
    for (const item of next) {
-      // Sealed for the row it lands in: its own id, which a rename keeps.
-      const configFor = (rowId: string) =>
-         JSON.stringify(sealConfig(item.config, { table, rowId }));
       const row = byName.get(item.name);
       if (!row) {
          const id = newId();
-         const config = configFor(id);
          await tx.run(
-            `INSERT INTO ${table} (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [id, environmentId, item.name, item.type, config, now, now],
+            `INSERT INTO ${table} (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, '{}', ?, ?)`,
+            [id, environmentId, item.name, item.type, now, now],
          );
          await writeSettings(tx, table, id, item.config, now);
       } else if (
          row.type !== item.type ||
-         !kept.has(row.id) ||
          !sameEntry(kept.get(row.id)!, joinedOf(item.config))
       ) {
-         // A row that cannot be read may still hold a sealed secret in config.
-         refuseLostSecrets(
-            item.name,
-            kept.get(row.id) ?? storedEntry(row.config) ?? {},
-            item.config,
-         );
-         const config = configFor(row.id);
+         await refuseLostSecrets(tx, table, row.id, item.name, item.config);
          await tx.run(
-            `UPDATE ${table} SET type = ?, config = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?`,
-            [item.type, config, now, row.id],
+            `UPDATE ${table} SET type = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?`,
+            [item.type, now, row.id],
          );
          await writeSettings(tx, table, row.id, item.config, now);
-      } else if (sent && configDiffers(table, row, kept.get(row.id)!)) {
-         // Sent as it is in use, which is a choice between the row's two
-         // copies: the other one goes, and the entry itself is unchanged.
-         await tx.run(`UPDATE ${table} SET config = ? WHERE id = ?`, [
-            await settledConfig(tx, table, row.id, configFor(row.id)),
-            row.id,
-         ]);
       }
    }
 }
@@ -169,7 +136,7 @@ function joinedOf(config: Record<string, unknown>): Record<string, unknown> {
  * resend that orders them another way moves no revision. An environment
  * writes every entry it holds, with the `attributes` the server adds as it
  * loads, which are not a change: a write would be refused where no key opens
- * the entry's secret, and would store an encrypted one as plaintext.
+ * the entry's secret.
  */
 function sameEntry(
    stored: Record<string, unknown>,

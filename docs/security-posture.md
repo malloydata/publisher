@@ -763,9 +763,9 @@ own user and is not a sandbox.
 ## Secrets in the store
 
 Connection, storage-destination and sync secrets are kept in the store (`publisher.db`, or the
-Postgres store) as plaintext, so anyone who can read the server root, the Postgres schema or a
-backup of either can read them. Encryption at rest with AES-256-GCM ships in 0.32.0; this
-release already reads values it encrypted, with `store.secretsKey` set, so a rollback from it works:
+Postgres store). With `store.secretsKey` set they are encrypted at rest with AES-256-GCM. Without it
+they are plaintext, so anyone who can read the server root, the Postgres schema or a backup of either
+can read them, and each start warns `store_secrets_plaintext`. Set the key:
 see [local-state.md](local-state.md#secrets-at-rest). Keep the server root and its backups as
 private as the credentials in them. Encryption protects secrets from someone who can read the store,
 not from someone who can write it: such a writer can still replace a secret with a plaintext value

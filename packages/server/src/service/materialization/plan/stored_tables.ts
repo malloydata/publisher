@@ -64,6 +64,7 @@ import {
    type UpstreamTable,
 } from "../domain/upstream_schemas";
 import { addressSQL, type Untextable } from "./addressing";
+import { type BuildModels, buildModelsOf } from "./build_models";
 import {
    addAccessReads,
    collectModelBuildPlan,
@@ -95,6 +96,11 @@ import {
    collectPlanDiagnostics,
    reportPlanFailedOnModel,
 } from "./plan_diagnostics";
+import {
+   addKeyCheckInputs,
+   emptyKeyCheckInputs,
+   type KeyCheckInputs,
+} from "./run_key_checks";
 import { reachingSources, type ReachingSource } from "./string_reads";
 import { storedTableFactsOf } from "./text_addresses";
 import { reachableSourceIDs, SourceMap } from "../text/source_map";
@@ -235,7 +241,21 @@ export interface AskedTable extends UpstreamTable {
    untyped?: true;
 }
 
-/** Collects the parts of one version's plan, file by file, then finishes it. */
+/** What the tables' addresses are made of, beside the models. */
+interface AddressesGiven {
+   /** The types a warehouse's catalog names. Undefined: none were read. */
+   typesOf(table: UpstreamTable): UpstreamSchemaReading | undefined;
+   /** Asked only when something is stored, for the models that declare it. */
+   addressFilesOf(
+      models: readonly string[],
+   ): Promise<Omit<StoredAddressPort, "connectionIdentity">>;
+}
+
+/**
+ * Collects the parts of one version's plan, file by file, and answers what is made of
+ * them: the facts for the version's file (`finish`) or, made `forBuilds`, the build
+ * models for a run (`buildModels`).
+ */
 export class StoredTablesPlanner {
    private readonly parts = emptyBuildPlanParts();
    private readonly files: (PlannedFile & {
@@ -249,6 +269,11 @@ export class StoredTablesPlanner {
    readonly asked: AskedTable[] = [];
    /** Once `finish` ends: the sources that `strings` is made of. */
    reaching: readonly ReachingSource[] = [];
+   private readonly keyChecks?: KeyCheckInputs;
+
+   constructor({ forBuilds = false }: { forBuilds?: boolean } = {}) {
+      if (forBuilds) this.keyChecks = emptyKeyCheckInputs();
+   }
 
    /** Nothing of `file` is kept when this throws. */
    async add(file: PlannedFile): Promise<void> {
@@ -262,8 +287,12 @@ export class StoredTablesPlanner {
                { crossFileCompanions: this.crossFileCompanions },
             ),
             withoutAccessReads: true,
+            ...(this.keyChecks && { buildSourcesOnly: true }),
          }),
       );
+      if (this.keyChecks) {
+         addKeyCheckInputs(this.keyChecks, malloyModel, file.materializer);
+      }
       mergeBuildPlanParts(this.parts, own);
       this.files.push({
          ...file,
@@ -294,6 +323,14 @@ export class StoredTablesPlanner {
       );
    }
 
+   /** What a run builds from. */
+   async buildModels(given: AddressesGiven): Promise<BuildModels> {
+      const { facts } = await this.addressing(given, new Map());
+      return collectPlanDiagnostics(this.diagnostics, () =>
+         buildModelsOf(this.parts, this.keyChecks!, facts),
+      );
+   }
+
    /** Only a table's refusal reads them, and to find them walks every model. */
    private async readAccess(): Promise<void> {
       if (Object.keys(this.parts.tables).length === 0) return;
@@ -304,35 +341,12 @@ export class StoredTablesPlanner {
       }
    }
 
-   async finish(given: {
-      dialectOf(connection: string): string;
-      /** The types a warehouse's catalog names. Undefined: none were read. */
-      typesOf(table: UpstreamTable): UpstreamSchemaReading | undefined;
-      materialization:
-         | components["schemas"]["PackageMaterializationConfig"]
-         | null;
-      versionScoped: boolean;
-      extractReaderStored: readonly ExtractReaderStoredSource[];
-      /** The version declares an extract. */
-      holdsExtract: boolean;
-      /** Asked only when something is stored, for the models that declare it. */
-      addressFilesOf(
-         models: readonly string[],
-      ): Promise<Omit<StoredAddressPort, "connectionIdentity">>;
-   }): Promise<Omit<StoredTables, "strings">> {
-      const { parts, files } = this;
-      await this.readAccess();
-      const names = [...new Set(parts.builds.map((b) => b.connectionName))];
-      const connections = new Map(
-         names.map((name) => [
-            name,
-            {
-               name,
-               dialectName: given.dialectOf(name),
-               getDigest: () => name,
-            } as unknown as Connection,
-         ]),
-      );
+   /** What the tables' addresses are made of, by `facts` of a plan of these parts. */
+   private async addressing(
+      given: AddressesGiven,
+      connections: Map<string, Connection>,
+   ) {
+      const { parts } = this;
       const models = modelsOfTables(parts.tables);
       const storedAddress =
          models &&
@@ -367,6 +381,41 @@ export class StoredTablesPlanner {
                ) && { untyped: true }),
          });
       }
+      const facts = storedAddress
+         ? storedTableFactsOf({ ...parts, upstreamSchemas }, storedAddress)
+         : {};
+      return { storedAddress, upstreamSchemas, facts };
+   }
+
+   async finish(
+      given: AddressesGiven & {
+         dialectOf(connection: string): string;
+         materialization:
+            | components["schemas"]["PackageMaterializationConfig"]
+            | null;
+         versionScoped: boolean;
+         extractReaderStored: readonly ExtractReaderStoredSource[];
+         /** The version declares an extract. */
+         holdsExtract: boolean;
+      },
+   ): Promise<Omit<StoredTables, "strings">> {
+      const { parts, files } = this;
+      await this.readAccess();
+      const names = [...new Set(parts.builds.map((b) => b.connectionName))];
+      const connections = new Map(
+         names.map((name) => [
+            name,
+            {
+               name,
+               dialectName: given.dialectOf(name),
+               getDigest: () => name,
+            } as unknown as Connection,
+         ]),
+      );
+      const { storedAddress, upstreamSchemas, facts } = await this.addressing(
+         given,
+         connections,
+      );
       return collectPlanDiagnostics(this.diagnostics, () => {
          const finished = finishBuildPlan(parts, {
             connectionDigests: Object.fromEntries(names.map((n) => [n, n])),
@@ -376,12 +425,6 @@ export class StoredTablesPlanner {
             extractReaderStored: given.extractReaderStored,
             ...(storedAddress ? { storedAddress } : {}),
          });
-         const facts = storedAddress
-            ? storedTableFactsOf(
-                 { ...finished, tables: parts.tables },
-                 storedAddress,
-              )
-            : {};
          const {
             connectionDigests,
             connectionTypes: _t,

@@ -336,10 +336,6 @@ interface AccessPathCandidate {
    kind: string;
    outcome: string;
    reason?: string;
-   /** The serve verdict's reason on a `NOT_SERVED` skip, when the report gives one. */
-   code?: string;
-   /** The declining leg's own code on a skip (`served_copy_filter_comparison`). */
-   declineCode?: string;
    /**
     * A comparison decline's account: the model path it compared (as the
     * record's `fields` list paths), and two coded values. Never free text.
@@ -441,9 +437,6 @@ const ORIGINS = new Set(["persist", "materialize", "view", "query", "rollup"]);
  * common case in a package with nothing materialized: that copy would say no
  * more than `servedFrom` and would add bytes to every record.
  */
-/** The shape of a verdict code the record keeps (`destination_missing`, `unreachable`). */
-const SAFE_CODE = /^[a-z_]+$/;
-
 export function accessPathOf(report: {
    servedBy: {
       kind: string;
@@ -460,8 +453,6 @@ export function accessPathOf(report: {
       kind: string;
       outcome: string;
       reason?: string;
-      code?: string;
-      declineCode?: string;
       comparison?: { field?: string; compare?: string; why?: string };
       queryKind?: string;
       viewCount?: number;
@@ -473,7 +464,8 @@ export function accessPathOf(report: {
    return {
       servedBy: {
          kind: report.servedBy.kind,
-         // Coded values only, as `code` below.
+         // Coded values only: anything else is dropped, so free text can
+         // never reach the log or the local store.
          ...(report.servedBy.origin !== undefined &&
          ORIGINS.has(report.servedBy.origin)
             ? { origin: report.servedBy.origin }
@@ -506,14 +498,6 @@ export function accessPathOf(report: {
          kind: c.kind,
          outcome: c.outcome,
          ...(c.reason !== undefined ? { reason: c.reason } : {}),
-         // A coded value only: anything else is dropped, so free text can
-         // never reach the log or the local store.
-         ...(c.code !== undefined && SAFE_CODE.test(c.code)
-            ? { code: c.code }
-            : {}),
-         ...(c.declineCode !== undefined && SAFE_CODE.test(c.declineCode)
-            ? { declineCode: c.declineCode }
-            : {}),
          ...((comparison) => (comparison ? { comparison } : {}))(
             recordedComparison(c.comparison),
          ),

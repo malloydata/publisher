@@ -143,7 +143,7 @@ source: daily is orders -> {
             await harness.collectCounter("publisher_query_route_total", {
                leg: "served",
                outcome: "skipped",
-               reason: "NOT_SERVED",
+               reason: "SERVED_COPY",
             }),
          ).toBe(0);
       } finally {

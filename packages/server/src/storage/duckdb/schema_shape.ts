@@ -215,52 +215,19 @@ export async function shapeOfFreshStore(
 }
 
 /**
- * Tables the migrations still create but no code reads or writes: an earlier
- * release's retrieval index (`entity_embeddings`, `entity_keyphrases`) and
- * incremental boundary (`incremental_ledger`), which migration 0033 empties
- * (#2844); and the copy of the catalog and of the indexed values that index
- * builds wrote until 0.29.0 and nothing read back (`catalog_nodes`,
- * `catalog_edges`, `dimension_values`), which migration 0035 empties (#2850).
- * A store that lacks one is not short of anything, so a later release can
- * drop them and still be rolled back to this one. One that holds one is
- * checked like any other table.
+ * Tables the migrations still create but no code reads or writes: the first
+ * half of dropping one (docs/migrations.md, "Dropping a table"). A store that
+ * lacks one is not short of anything, so the release that drops it can be
+ * rolled back to this one. One that holds one is checked like any other
+ * table. A table leaves this list when a migration drops it.
  */
-export const RETIRED_TABLES: ReadonlySet<string> = new Set([
-   "entity_embeddings",
-   "entity_keyphrases",
-   "incremental_ledger",
-   "catalog_nodes",
-   "catalog_edges",
-   "dimension_values",
-]);
+const RETIRED_TABLES: readonly string[] = [];
 
 /**
  * Columns a migration still declares but no code reads or writes any more:
- * the contract step of an expand/contract drop. The shape check accepts a
- * store that lacks one, so the release that retires a column is a rollback
- * target for the release that drops it. Keyed `table.column`.
- *
- * Retired in 0.29.0 and dropped by 0.32.0 (#2851):
- * - `packages.metadata`: never read, written NULL.
- * - `packages.manifest_path`: never read, always `''`. NOT NULL with no
- *   default, so an INSERT writes `''` while the store has it and leaves it
- *   out once a later release has dropped it (PackageRepository.ts).
- * - `version_contracts.contracts_malloy`: never read; it is regenerated from
- *   `contract`.
- * - `versions.git_commit_sha`: always NULL, retired in 0.29.0 (#2851);
- *   0.32.0 drops it.
- *
- * Retired in 0.31.3 and dropped by 0.32.0 (#2852):
- * - `versions.host_owned`: `versions.owner` says it. Every release from
- *   0.29.0 reads the owner alone. Nullable, so an INSERT never names it.
+ * the same for a column. Keyed `table.column`.
  */
-export const RETIRED_COLUMNS: ReadonlySet<string> = new Set([
-   "packages.metadata",
-   "packages.manifest_path",
-   "version_contracts.contracts_malloy",
-   "versions.git_commit_sha",
-   "versions.host_owned",
-]);
+const RETIRED_COLUMNS: readonly string[] = [];
 
 /**
  * Every way `onDisk` falls short of `declared`, one line each: a declared
@@ -269,11 +236,13 @@ export const RETIRED_COLUMNS: ReadonlySet<string> = new Set([
  * default or constraints differ. Empty when the store holds everything
  * declared at the declared shape. What the store holds beyond that (a table
  * or column a newer release added, a relic no release reads) is not a
- * difference: an older release ignores what it does not know.
+ * difference: an older release ignores what it does not know. `retired` is
+ * another release's lists, for a spec that asks what that release accepts.
  */
 export function shapeDifferences(
    declared: StoreShape,
    onDisk: StoreShape,
+   retired = { tables: RETIRED_TABLES, columns: RETIRED_COLUMNS },
 ): string[] {
    const diskTables = new Set(onDisk.columns.map((c) => c.table_name));
    const missingTables = [
@@ -281,7 +250,8 @@ export function shapeDifferences(
          declared.columns
             .map((c) => c.table_name)
             .filter(
-               (table) => !diskTables.has(table) && !RETIRED_TABLES.has(table),
+               (table) =>
+                  !diskTables.has(table) && !retired.tables.includes(table),
             ),
       ),
    ].map((table) => `${table} (table missing)`);
@@ -290,7 +260,8 @@ export function shapeDifferences(
    const plan = planColumnReconcile(
       declared.columns.filter(
          (c) =>
-            !RETIRED_COLUMNS.has(columnKey(c)) || diskColumns.has(columnKey(c)),
+            !retired.columns.includes(columnKey(c)) ||
+            diskColumns.has(columnKey(c)),
       ),
       onDisk.columns,
       declared.constrained,

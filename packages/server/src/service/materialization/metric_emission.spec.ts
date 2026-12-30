@@ -470,9 +470,9 @@ describe("a package load's build-plan instruments", () => {
       return { pm: new PackageMaterialization(owner), pkg };
    }
 
-   it("publisher_materialization_build_plan_compute_duration_ms: one sample per load, by where it was computed", async () => {
+   it("publisher_materialization_build_plan_compute_duration_ms: one sample per plan of the worker, and none where it left none", async () => {
       const { pm, pkg } = await materialization(ONE_PERSIST_SOURCE);
-      expect(await pm.plan.load(undefined)).toBeNumber();
+      expect(await pm.plan.load(undefined)).toBeUndefined();
       const outcome = await computePackageBuildPlan(pkg);
       await pm.plan.load({
          ok: true,
@@ -487,7 +487,7 @@ describe("a package load's build-plan instruments", () => {
                { computed_in: "main_thread" },
             )
          ).count,
-      ).toBe(1);
+      ).toBe(0);
       expect(
          await harness.collectHistogram(
             "publisher_materialization_build_plan_compute_duration_ms",

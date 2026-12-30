@@ -39,7 +39,8 @@ declaration reader, `plan/declaration.ts` (R10 admits only these names:
 import cycle: `index.ts` loads modules that load `service/extracts`, which
 would read `index.ts` before it initializes. Second, `service/compile/saves`
 imports `plan/stored_tables.ts`, which plans a version's stored tables for its file,
-and `written_compile.ts`, which compiles the models over them: both run in the load
+`plan/build_models.ts`, which makes what a run needs beside that file, and
+`written_compile.ts`, which compiles the models over the tables: all run in the load
 worker, and `index.ts` loads a database driver there.
 
 - **`index.ts`** re-exports the package facade (`PackageMaterialization`
@@ -254,7 +255,7 @@ setting (H6): the shell reads each once and passes it down.
 | `written_models.ts`          | Which models answer from the tables bound to a version, each with its key; it reads no model                                                                                                                        |
 | `written_compile.ts`         | Compiles one of them on the load worker, from its file's saved model: a served copy, or a rollup's, a stored view's or a stored query's                                                                             |
 | `serve_verdicts.ts`          | The facade's serve verdicts, the preview, and the path report's catalog                                                                                                                                             | the facade                                                                                                     |
-| `preview_tables.ts`          | The tables a dry run answers for: what a bind would be given had a run built every table of the plan                                                                                                                                                                                                                                 |
+| `preview_tables.ts`          | The tables a dry run answers for: what a bind would be given had a run built every table of the plan                                                                                                                |
 | `freshness_status.ts`        | Each stored table's freshness as status reports it: window and origin, state, next due, last skip reason                                                                                                            | the facade                                                                                                     |
 | `package_warnings.ts`        | The package warnings and publish rejections materialization raises, as pure functions                                                                                                                               | the facade, `binding_lifecycle.ts`, `index.ts`                                                                 |
 | `materialization_summary.ts` | One row per materialized item (refusals, failures, bound tables and serve verdicts joined), and the `/status` digest cut from it, as pure functions                                                                 | the facade, `binding_lifecycle.ts`, `index.ts`                                                                 |

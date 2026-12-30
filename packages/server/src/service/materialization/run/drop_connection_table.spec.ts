@@ -33,6 +33,7 @@ import {
    runBackupNameOf,
    stagingSuffix,
 } from "./build_table_names";
+import { withWriteTargets } from "../domain/serving_line";
 import { Reclaimer } from "./reclaimer";
 import { KeyedLock } from "../../locks";
 import { ownedTableComment, withOwnedNameLock } from "./table_ownership";
@@ -70,6 +71,7 @@ function entry(
       sourceName: "orders",
       physicalTableName,
       connectionName: CONN,
+      realization: "COPY",
       ...extra,
    } as ManifestEntry;
 }
@@ -99,6 +101,14 @@ function run(
       completedAt: null,
       ...extra,
    } as unknown as Materialization;
+}
+
+/** The committed run `r1` that built `entries`, and a newer one the package serves. */
+function committed(entries: ManifestEntry[]): Materialization[] {
+   return [
+      run("r1", "MANIFEST_FILE_READY", entries),
+      run("r2", "MANIFEST_FILE_READY", [entry("analytics.next_t")]),
+   ];
 }
 
 function harness(
@@ -312,10 +322,10 @@ describe("ownership", () => {
       expect(h.statements).toEqual([]);
    });
 
-   it("drops an unmarked table the named terminal run records on this connection, with its leftovers", async () => {
+   it("drops an unmarked table the named committed run built on this connection, for which the caller vouches, with its leftovers", async () => {
       const recorded = entry(TABLE);
       const h = harness(table(null), {
-         runs: [run("r1", "FAILED", [recorded])],
+         runs: committed([recorded]),
       });
       expect(await h.drop({ materializationId: "r1" })).toBe("dropped");
       const id = recorded.sourceEntityId;
@@ -332,7 +342,7 @@ describe("ownership", () => {
       const name = '"Sales"."orders"';
       const recorded = entry(name);
       const h = harness(table(null), {
-         runs: [run("r1", "FAILED", [recorded])],
+         runs: committed([recorded]),
       });
       expect(
          await h.drop({ materializationId: "r1", physicalTableName: name }),
@@ -345,6 +355,33 @@ describe("ownership", () => {
          `DROP TABLE IF EXISTS ${runBackupNameOf(name, "r1")}`,
       ]);
    });
+
+   for (const [which, runs] of [
+      ["a failed run records", [run("r1", "FAILED", [entry(TABLE)])]],
+      ["a cancelled run records", [run("r1", "CANCELLED", [entry(TABLE)])]],
+      [
+         "a failed run only recorded that it would write",
+         [
+            run("r1", "FAILED", [], {
+               metadata: withWriteTargets(null, [entry(TABLE)] as never),
+            }),
+         ],
+      ],
+      [
+         "a committed run only recorded that it would write",
+         committed([entry(TABLE, { realization: undefined })]),
+      ],
+   ] as const) {
+      it(`refuses an unmarked table ${which}, and says what to do`, async () => {
+         const h = harness(table(null), { runs: [...runs] });
+         await expectReason(
+            h.drop({ materializationId: "r1" }),
+            "TABLE_OWNERSHIP_UNVERIFIED",
+            "Name the run that built it, or drop the table in the database",
+         );
+         expect(h.statements).toEqual([]);
+      });
+   }
 
    it("refuses an ingest's table, though the named run records it with no destination", async () => {
       const h = harness(table(null), {
@@ -372,7 +409,7 @@ describe("ownership", () => {
       await expectReason(
          h.drop({ materializationId: "r1" }),
          "TABLE_OWNERSHIP_UNVERIFIED",
-         "run r1 does not record it on this connection",
+         "run r1 did not commit it on this connection",
       );
    });
 
@@ -444,9 +481,9 @@ describe("the mark names its table, where the warehouse resolves it", () => {
          expect(h.statements).toEqual([]);
       });
 
-      it(`${how}: dropped when the named run records the name`, async () => {
+      it(`${how}: dropped when the named committed run built the name`, async () => {
          const h = harness(table(own(marked), found), {
-            runs: [run("r1", "FAILED", [entry(TABLE)])],
+            runs: committed([entry(TABLE)]),
          });
          expect(await h.drop({ materializationId: "r1" })).toBe("dropped");
       });
@@ -476,7 +513,7 @@ describe("the mark names its table, where the warehouse resolves it", () => {
       await expectReason(
          h.drop({ materializationId: "r1" }),
          "TABLE_OWNERSHIP_UNVERIFIED",
-         "no Publisher ownership mark this route can match to where the table is, and run r1 does not record it on this connection",
+         "no Publisher ownership mark this route can match to where the table is, and run r1 did not commit it on this connection",
       );
    });
 
@@ -804,7 +841,12 @@ describe("quoting, per registered dialect", () => {
          const presto = dialect === "presto";
          const h = harness(
             table(presto ? null : ownedTableComment(`${ENV}/${PKG}`, LOC)),
-            { dialect, runs: [run("r1", "FAILED", [entry(name)])] },
+            {
+               dialect,
+               runs: presto
+                  ? committed([entry(name)])
+                  : [run("r1", "FAILED", [entry(name)])],
+            },
          );
          expect(
             await h.drop({

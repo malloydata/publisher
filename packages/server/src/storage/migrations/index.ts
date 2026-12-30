@@ -42,6 +42,11 @@ import { packageListColumns } from "./0038_package_list_columns";
 import { versionInputChecks } from "./0039_version_input_checks";
 import { materializationTargetStartedAt } from "./0040_materialization_target_started_at";
 import { bindingsContractsObservations } from "./0041_bindings_contracts_observations";
+import { dropRetiredTables } from "./0042_drop_retired_tables";
+import { dropRetiredColumns } from "./0043_drop_retired_columns";
+import { dropVersionsIndexes } from "./0044_drop_versions_indexes";
+import { dropVersionsColumns } from "./0045_drop_versions_columns";
+import { refuseBefore0310 } from "./0046_refuse_before_0310";
 import type { Migration } from "./migration";
 
 /**
@@ -93,4 +98,9 @@ export const MIGRATIONS: readonly Migration[] = [
    versionInputChecks,
    materializationTargetStartedAt,
    bindingsContractsObservations,
+   dropRetiredTables,
+   dropRetiredColumns,
+   dropVersionsIndexes,
+   dropVersionsColumns,
+   refuseBefore0310,
 ];

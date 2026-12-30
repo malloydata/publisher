@@ -3,7 +3,7 @@
 
 /**
  * F-60: a host dispatches a stored source at the address the build plan gave
- * it; before the run, its upstream table changes in the warehouse, so the
+ * it; before the run, its file is edited and not loaded again, so the
  * run compiles the source to another address. The run never reports the
  * table it would build under that new address: it builds nothing and fails
  * `definition_changed` under the address it was dispatched for. End to end
@@ -16,7 +16,6 @@ import * as os from "os";
 import * as path from "path";
 import { Environment } from "../../src/service/environment/environment";
 import { parsePackageName } from "../../src/service/core/identity";
-import { readUpstreamSchemas } from "../../src/service/materialization";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type { Package } from "../../src/service/package/package";
 import type {
@@ -118,15 +117,11 @@ describe("F-60: a source dispatched at an address its upstream has since moved",
          pkg.getBuildPlan()!.sources,
       ).find(([, s]) => s.name === "c_mat")!;
       dispatched = planned.sourceEntityId;
-      // The warehouse changes under it, and the run reads the table again.
-      await warehouse.runSQL("ALTER TABLE t ALTER COLUMN amt TYPE DOUBLE");
-      const connection = (name: string) => pkg.getMalloyConnection(name);
-      (
-         pkg as unknown as {
-            readUpstreamSchemas: (tables: never[], use: string) => unknown;
-         }
-      ).readUpstreamSchemas = (tables) =>
-         readUpstreamSchemas({ tables, connection, refresh: true });
+      // Its definition changes under it, and nothing loads the package again.
+      fs.writeFileSync(
+         path.join(envPath, PKG, "m.malloy"),
+         MODEL.replace("amt.sum()", "amt.max()"),
+      );
       const created = await service.createMaterialization(ENV, PKG, {
          buildInstructions: [
             {

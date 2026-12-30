@@ -222,7 +222,7 @@ describe("R4: a database #(materialize) table holding MAP, BLOB, INTERVAL, UUID 
       );
       expect(run.servedVia).toBeUndefined();
       const [skip] = path?.considered ?? [];
-      expect(skip).toMatchObject({ outcome: "skipped", reason: "NOT_SERVED" });
+      expect(skip).toMatchObject({ outcome: "skipped", reason: "SERVED_COPY" });
       for (const u of UNCARRIED) {
          expect(skip?.detail).toContain(`column \`${u.column}\``);
       }

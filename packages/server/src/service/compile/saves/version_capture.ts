@@ -254,6 +254,8 @@ export interface VersionCapture {
    /** What `capture_requests` keeps, as JSON. */
    requests: string;
    readings: readonly CapturedReading[];
+   /** The job that makes the saves again, over all that was read: it asks for nothing. */
+   again: SavesJob;
 }
 
 /**
@@ -345,8 +347,14 @@ export async function captureVersion(
       { needsTypes, over: capture.file },
    ] as const;
    const knownText = contractText(...contractOf);
+   const planned = await plannedOver(request, first, nativeTypes);
    return {
-      saves: await plannedOver(request, first, nativeTypes),
+      saves: planned,
+      again: {
+         ...first.ran,
+         inputs: planned.inputs,
+         connections: planned.connections,
+      },
       ...(isWhole && !fileHeldAll ? { contract: knownText } : {}),
       known: contractFrom(...contractOf),
       knownText,

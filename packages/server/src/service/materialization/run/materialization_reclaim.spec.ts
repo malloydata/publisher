@@ -31,6 +31,7 @@ import {
    type RunCollaboratorOverrides,
    type RunCollaborators,
 } from "./materialization_service";
+import { ownedTableComment } from "./table_ownership";
 import { SWEPT_DROP_TIMED_OUT_CODE } from "./reclaimer";
 import { withWriteTargets, writeTargetsIn } from "../domain/serving_line";
 import { runStoreBindingResolverFor } from "./run_history";
@@ -759,7 +760,9 @@ describe("reclaiming an archived version's tables", () => {
          { version: "2.0.0", lockVersion: "2.0.0" },
       );
       const warehouse = await env.getMalloyConnection("warehouse");
-      await warehouse.runSQL("CREATE TABLE only_aborted AS SELECT 2 AS answer");
+      await warehouse.runSQL(
+         "CREATE TABLE only_aborted__p0123abcd AS SELECT 2 AS answer",
+      );
       const retire = (runId: string) =>
          service.reclaimer.reclaimRetiredRunTables({
             environment: env,
@@ -767,11 +770,13 @@ describe("reclaiming an archived version's tables", () => {
             environmentId: ENV_ID,
             packageName: PKG,
             runId,
-            targets: ["summary", "only_aborted"].map((physicalTableName) => ({
-               sourceEntityId: "aborted",
-               physicalTableName,
-               connectionName: "warehouse",
-            })),
+            targets: ["summary", "only_aborted__p0123abcd"].map(
+               (physicalTableName) => ({
+                  sourceEntityId: "aborted",
+                  physicalTableName,
+                  connectionName: "warehouse",
+               }),
+            ),
             connectionFor: async (name) => env.getMalloyConnection(name),
          });
 
@@ -779,34 +784,47 @@ describe("reclaiming an archived version's tables", () => {
       // name can no longer be read.
       const gone = "no-such-run";
       await retire(gone);
-      expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+      expect(await tablesIn(env)).toEqual([
+         "only_aborted__p0123abcd",
+         "summary",
+      ]);
 
-      // Another run is writing `only_aborted` now (its record says so):
+      // Another run is writing `only_aborted__p0123abcd` now (its record says so):
       // kept, as it may hold that run's rows by now.
       const writing = await repo.createMaterialization(
          ENV_ID,
          PKG,
          "PENDING",
-         { scope: "package", mode: "auto", writesTables: ["only_aborted"] },
+         {
+            scope: "package",
+            mode: "auto",
+            writesTables: ["only_aborted__p0123abcd"],
+         },
          { version: "1.0.0", lockVersion: "1.0.0" },
       );
       await retire(aborted.id);
-      expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+      expect(await tablesIn(env)).toEqual([
+         "only_aborted__p0123abcd",
+         "summary",
+      ]);
       await repo.deleteMaterialization(writing.id);
 
-      // A loaded copy is bound to `only_aborted` (a host's manifest names
+      // A loaded copy is bound to `only_aborted__p0123abcd` (a host's manifest names
       // it, which no run record says): kept, as every reclaim keeps it.
       const loaded = env.peekVersion(PKG, "1.0.0")!;
       Object.defineProperty(loaded, "boundTableNames", {
-         value: () => ["only_aborted"],
+         value: () => ["only_aborted__p0123abcd"],
          configurable: true,
       });
       await retire(aborted.id);
-      expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+      expect(await tablesIn(env)).toEqual([
+         "only_aborted__p0123abcd",
+         "summary",
+      ]);
       delete (loaded as { boundTableNames?: unknown }).boundTableNames;
 
       // A registered version that is not loaded binds a host manifest that
-      // names `only_aborted`: its next load binds it, so it is kept; and
+      // names `only_aborted__p0123abcd`: its next load binds it, so it is kept; and
       // while such a manifest cannot be read, nothing is dropped.
       const registered = spyOn(env, "registeredManifests").mockImplementation(
          async () => [
@@ -823,19 +841,28 @@ describe("reclaiming an archived version's tables", () => {
          async () =>
             ({
                tableNameManifest: {
-                  d: { tableName: "only_aborted", connectionName: "warehouse" },
+                  d: {
+                     tableName: "only_aborted__p0123abcd",
+                     connectionName: "warehouse",
+                  },
                },
                extractEntries: {},
             }) as never,
       );
       try {
          await retire(aborted.id);
-         expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+         expect(await tablesIn(env)).toEqual([
+            "only_aborted__p0123abcd",
+            "summary",
+         ]);
          read.mockImplementation(async () => {
             throw new Error("Service Unavailable");
          });
          await retire(aborted.id);
-         expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+         expect(await tablesIn(env)).toEqual([
+            "only_aborted__p0123abcd",
+            "summary",
+         ]);
          // Read from the one listing the keep-set took: a registry that
          // fails when listed again still keeps what the first listing names.
          read.mockImplementation(
@@ -843,7 +870,7 @@ describe("reclaiming an archived version's tables", () => {
                ({
                   tableNameManifest: {
                      d: {
-                        tableName: "only_aborted",
+                        tableName: "only_aborted__p0123abcd",
                         connectionName: "warehouse",
                      },
                   },
@@ -856,7 +883,10 @@ describe("reclaiming an archived version's tables", () => {
             throw new Error("registry unavailable");
          });
          await retire(aborted.id);
-         expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+         expect(await tablesIn(env)).toEqual([
+            "only_aborted__p0123abcd",
+            "summary",
+         ]);
       } finally {
          registered.mockRestore();
          read.mockRestore();
@@ -1652,6 +1682,259 @@ describe("reclaiming an archived version's tables", () => {
          await deletePackage("plain");
          expect(await tablesIn(env)).toEqual([]);
          expect(await repo.listMaterializations(ENV_ID, "plain")).toEqual([]);
+      });
+
+      describe("a table the ownership check refused the package", () => {
+         const OTHERS = ownedTableComment(`${ENV}/${OTHER}`);
+
+         /** A `summary` this package never built, with `mark` or none. */
+         async function plant(mark?: string): Promise<void> {
+            const warehouse = await env.getMalloyConnection("warehouse");
+            await warehouse.runSQL("CREATE TABLE summary AS SELECT 99 AS mine");
+            if (mark) {
+               await warehouse.runSQL(`COMMENT ON TABLE summary IS '${mark}'`);
+            }
+         }
+
+         const refusedRun = async (packageName = PKG) => {
+            const run = await build({}, packageName);
+            expect(run.status).toBe("FAILED");
+            expect(run.error).toContain("table_owned_elsewhere");
+            return run;
+         };
+
+         for (const [holder, mark] of [
+            ["an unmarked hand-made table", undefined],
+            ["another package's table", OTHERS],
+         ] as const) {
+            it(`a package delete keeps ${holder}`, async () => {
+               wireReclaim();
+               await publish("1.0.0", 1, "package");
+               await publish("2.0.0", 2, "package");
+               await plant(mark);
+               await refusedRun();
+               await deletePackage();
+               expect(await tablesIn(env)).toEqual(["summary"]);
+            });
+
+            it(`a delete of the last version keeps ${holder}`, async () => {
+               wireReclaim();
+               await publish("1.0.0", 1, "package");
+               await plant(mark);
+               await refusedRun();
+               await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+               expect(await tablesIn(env)).toEqual(["summary"]);
+            });
+
+            it(`archiving, then deleting, one version of several keeps ${holder}`, async () => {
+               await publish("1.0.0", 1, "package");
+               await plant(mark);
+               await refusedRun();
+               await publish("2.0.0", 2, "package");
+               await archive("1.0.0");
+               expect(await tablesIn(env)).toEqual(["summary"]);
+               await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+               await Promise.all(reclaims);
+               expect(await tablesIn(env)).toEqual(["summary"]);
+            });
+
+            it(`an unversioned package's delete keeps ${holder}`, async () => {
+               wireReclaim();
+               writePackageFiles(
+                  path.join(envPath, "plain"),
+                  {
+                     "model.malloy": [
+                        "##! experimental.persistence",
+                        'source: base is warehouse.sql("SELECT 7 AS answer")',
+                        '#(materialize) name="summary"',
+                        "source: summary is base -> { group_by: answer }",
+                        "",
+                     ].join("\n"),
+                  },
+                  { manifest: { name: "plain", description: "fixture" } },
+               );
+               await env.addPackage("plain");
+               await plant(mark);
+               await refusedRun("plain");
+               await deletePackage("plain");
+               expect(await tablesIn(env)).toEqual(["summary"]);
+            });
+         }
+
+         /** A version whose tables are `sources`. */
+         async function publishSources(
+            version: string,
+            sources: string[],
+         ): Promise<void> {
+            const dir = path.join(sourcesPath, `sources-${version}`);
+            writePackageFiles(
+               dir,
+               {
+                  "model.malloy": [
+                     "##! experimental.persistence",
+                     ...sources,
+                     "",
+                  ].join("\n"),
+               },
+               {
+                  manifest: {
+                     name: PKG,
+                     version,
+                     materialization: { scope: "package" },
+                  },
+               },
+            );
+            await env.getVersionService()!.publish(
+               PKG,
+               async (stagingPath) => {
+                  await fs.promises.cp(dir, stagingPath, { recursive: true });
+               },
+               { sourceLocation: dir, promotion: "on-publish" },
+            );
+         }
+
+         /** A version whose `summary` reads a stored `first`, so builds after it. */
+         const publishTwoSteps = (version: string) =>
+            publishSources(version, [
+               'source: base is warehouse.sql("SELECT 5 AS answer")',
+               '#(materialize) name="first"',
+               "source: first is base -> { group_by: answer }",
+               '#(materialize) name="summary"',
+               "source: summary is first -> { group_by: answer }",
+            ]);
+
+         /** A run stopped while it builds `first`: `summary` never begins. */
+         async function stoppedRun(): Promise<Materialization> {
+            service = newService(env, () => ({
+               buildOneSource: async ({ buildMetadata }) => {
+                  await service.stopMaterialization(
+                     ENV,
+                     PKG,
+                     buildMetadata!.publisherRunId!,
+                  );
+                  throw new Error("stopped");
+               },
+            }));
+            const run = await build();
+            expect(run.status).toBe("CANCELLED");
+            expect(
+               writeTargetsIn(run.metadata ?? null).map(
+                  (t) => t.physicalTableName,
+               ),
+            ).toContain("summary");
+            return run;
+         }
+
+         it("a package delete keeps an unmarked table a run stopped before its ownership check", async () => {
+            wireReclaim();
+            await publishTwoSteps("1.0.0");
+            await plant();
+            await stoppedRun();
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual(["summary"]);
+         });
+
+         it("a retried package delete still keeps an unmarked table the first try left owed", async () => {
+            wireReclaim();
+            await publishTwoSteps("1.0.0");
+            await plant();
+            await stoppedRun();
+            service = newService(env, () => ({
+               // As a drop whose ownership probe could not be read.
+               dropManifestEntries: async (...args) => args[5],
+            }));
+            await expect(deletePackage()).rejects.toThrow(
+               /could not be dropped/,
+            );
+            service = newService(env);
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual(["summary"]);
+         });
+
+         it("a package delete drops the table the same run built, and keeps the one it was refused", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package", { detail: true });
+            await plant();
+            const run = await build();
+            expect(run.status).toBe("MANIFEST_FILE_READY");
+            expect((await tablesIn(env)).sort()).toEqual(["detail", "summary"]);
+            await deletePackage();
+            expect(await tablesIn(env)).toEqual(["summary"]);
+         });
+
+         it("a package delete keeps a table a run built whose mark was taken off, and one marked for another place", async () => {
+            wireReclaim();
+            for (const comment of [
+               "NULL",
+               `'${ownedTableComment(`${ENV}/${PKG}`, "db.main.elsewhere")}'`,
+            ]) {
+               await publish("1.0.0", 1, "package");
+               expect((await build()).status).toBe("MANIFEST_FILE_READY");
+               const warehouse = await env.getMalloyConnection("warehouse");
+               await warehouse.runSQL(`COMMENT ON TABLE summary IS ${comment}`);
+               await deletePackage();
+               expect(await tablesIn(env)).toEqual(["summary"]);
+               await warehouse.runSQL("DROP TABLE summary");
+            }
+         });
+
+         it("a package delete finishes and leaves a view that holds a name a run was refused", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            const warehouse = await env.getMalloyConnection("warehouse");
+            await warehouse.runSQL("CREATE VIEW summary AS SELECT 99 AS mine");
+            await refusedRun();
+            await deletePackage();
+            expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+            const { rows } = await warehouse.runSQL(
+               "SELECT view_name FROM duckdb_views() WHERE NOT internal",
+            );
+            expect(rows).toEqual([{ view_name: "summary" }]);
+         });
+
+         it("a package delete finishes and leaves a view that replaced a table a run built", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            expect((await build()).status).toBe("MANIFEST_FILE_READY");
+            const warehouse = await env.getMalloyConnection("warehouse");
+            await warehouse.runSQL("DROP TABLE summary");
+            await warehouse.runSQL("CREATE VIEW summary AS SELECT 99 AS mine");
+            await deletePackage();
+            expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+            const { rows } = await warehouse.runSQL(
+               "SELECT view_name FROM duckdb_views() WHERE NOT internal",
+            );
+            expect(rows).toEqual([{ view_name: "summary" }]);
+         });
+
+         it("a package delete keeps an unwritten table when only the ownership probe finds the dataset gone", async () => {
+            wireReclaim();
+            await publish("1.0.0", 1, "package");
+            await plant();
+            await refusedRun();
+            const connection = await env.getMalloyConnection("warehouse");
+            const runSQL = connection.runSQL.bind(connection);
+            let probes = 0;
+            const failing = spyOn(connection, "runSQL").mockImplementation(
+               async (sql, options) => {
+                  if (/^\s*(DROP|COMMENT)\b/i.test(sql)) {
+                     return runSQL(sql, options);
+                  }
+                  probes++;
+                  throw new Error(
+                     "Not found: Dataset proj:analytics was not found",
+                  );
+               },
+            );
+            try {
+               await deletePackage();
+            } finally {
+               failing.mockRestore();
+            }
+            expect(probes).toBeGreaterThan(0);
+            expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+            expect(await tablesIn(env)).toEqual(["summary"]);
+         });
       });
    });
 

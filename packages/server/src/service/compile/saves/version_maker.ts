@@ -23,7 +23,11 @@ import type { SavesJob } from "./make_saves";
 import type { MissingInput } from "./model_keys";
 import { SaveStore } from "./save_store";
 import { type VersionFile, VersionFiles } from "./version_file";
-import { reportPlanMade, type WrittenModel } from "../../materialization";
+import {
+   type BuildModels,
+   reportPlanMade,
+   type WrittenModel,
+} from "../../materialization";
 import { isSaved } from "./copy_reports";
 import type { WrittenJob, WrittenSave } from "./written_saves";
 import {
@@ -120,6 +124,37 @@ export class VersionMaker {
          }),
       );
       return made.filter((one) => one.state === "unsaved");
+   }
+
+   /**
+    * What a run of the version builds from, which no file holds. A save that is gone is made again. It goes behind the
+    * loads, and rejects where the worker cannot make it.
+    */
+   async buildModels({
+      packageName,
+      signal,
+      job,
+      read = readsNothing,
+   }: Pick<
+      VersionToMake,
+      "packageName" | "signal" | "job" | "read"
+   >): Promise<BuildModels> {
+      const { buildModels } = savesAnswerOf(
+         await this.pool.makeSaves({
+            packageName,
+            packagePath: job.folder,
+            job: {
+               ...job,
+               plansOnly: true,
+               buildModels: true,
+            } satisfies SavesJob,
+            read: (missing) => read(missing as MissingInput[]),
+            background: true,
+            signal,
+         }),
+      );
+      if (!buildModels) throw new Error("The job made no build models.");
+      return buildModels;
    }
 
    private async makeNow({

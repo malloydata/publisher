@@ -660,7 +660,7 @@ describe("accessPathOf", () => {
       });
    });
 
-   it("leaves out a tableId, reason or code the report does not have, and keeps a code it does", () => {
+   it("leaves out a tableId or reason the report does not have, and keeps a reason it does", () => {
       expect(
          accessPathOf({
             servedBy: { kind: "live" },
@@ -670,8 +670,7 @@ describe("accessPathOf", () => {
                   tableId: "def",
                   kind: "materialized",
                   outcome: "skipped",
-                  reason: "NOT_SERVED",
-                  code: "unreachable",
+                  reason: "UNREACHABLE",
                },
             ],
          }),
@@ -683,8 +682,7 @@ describe("accessPathOf", () => {
                tableId: "def",
                kind: "materialized",
                outcome: "skipped",
-               reason: "NOT_SERVED",
-               code: "unreachable",
+               reason: "UNREACHABLE",
             },
          ],
       });
@@ -733,42 +731,6 @@ describe("accessPathOf", () => {
       });
    });
 
-   it("drops a code that is not a plain lower-case code, so free text never reaches the record", () => {
-      const path = accessPathOf({
-         servedBy: { kind: "live" },
-         considered: [
-            {
-               tableId: "abc",
-               kind: "materialized",
-               outcome: "skipped",
-               reason: "NOT_SERVED",
-               code: 'relation "secret_schema.t" does not exist',
-            },
-            {
-               tableId: "def",
-               kind: "materialized",
-               outcome: "skipped",
-               reason: "NOT_SERVED",
-               code: "Storage_Mode",
-            },
-         ],
-      });
-      expect(path?.considered).toEqual([
-         {
-            tableId: "abc",
-            kind: "materialized",
-            outcome: "skipped",
-            reason: "NOT_SERVED",
-         },
-         {
-            tableId: "def",
-            kind: "materialized",
-            outcome: "skipped",
-            reason: "NOT_SERVED",
-         },
-      ]);
-   });
-
    it("keeps the kind of query that met a rollup, from its closed list only", () => {
       const rollup = { tableId: "abc", kind: "rollup", outcome: "used" };
       const path = accessPathOf({
@@ -784,20 +746,18 @@ describe("accessPathOf", () => {
       ]);
    });
 
-   it("keeps a skip's decline code and comparison, coded values and a field path only", () => {
+   it("keeps a skip's comparison, coded values and a field path only", () => {
       const skipped = {
          tableId: "abc",
          kind: "materialized",
          outcome: "skipped",
-         reason: "NOT_SERVED",
-         code: "served_copy",
+         reason: "COMPARISON_SEMANTICS",
       };
       const path = accessPathOf({
          servedBy: { kind: "live" },
          considered: [
             {
                ...skipped,
-               declineCode: "served_copy_filter_comparison",
                comparison: {
                   field: "customer.region",
                   compare: "unread",
@@ -807,14 +767,12 @@ describe("accessPathOf", () => {
             {
                ...skipped,
                tableId: "def",
-               declineCode: "served_copy_result_order_comparison",
                comparison: { compare: "none", why: "caller_collate" },
             },
             // Free text, or a value outside its closed list, is dropped whole.
             {
                ...skipped,
                tableId: "ghi",
-               declineCode: 'relation "secret_schema.t" does not exist',
                comparison: {
                   field: "region",
                   compare: "unread",
@@ -840,7 +798,6 @@ describe("accessPathOf", () => {
       expect(path?.considered).toEqual([
          {
             ...skipped,
-            declineCode: "served_copy_filter_comparison",
             comparison: {
                field: "customer.region",
                compare: "unread",
@@ -850,7 +807,6 @@ describe("accessPathOf", () => {
          {
             ...skipped,
             tableId: "def",
-            declineCode: "served_copy_result_order_comparison",
             comparison: { compare: "none", why: "caller_collate" },
          },
          { ...skipped, tableId: "ghi" },

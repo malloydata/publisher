@@ -133,10 +133,28 @@ export const rowsOf = async (
  * has its own table: builds of two addresses never refuse each other
  * (tests/integration/extracts pins this on the engine). Its name and shape
  * are the contract's: it shows in the destination's table listing beside
- * the generation tables, and garbage collection never drops it.
+ * the generation tables, and garbage collection never drops it; a caller
+ * may, once no generation of the address is left (Reclaimer.dropOrphanHead).
  */
 export function headTableName(address: string): string {
    return `${address}__head`;
+}
+
+/** The tables of `schema` whose names start with `address`, each with its comment, as `session`'s transaction sees them. */
+export const tablesOfAddress = (
+   session: DuckDBConnection,
+   destinationName: string,
+   schema: string,
+   address: string,
+): Promise<Record<string, unknown>[]> =>
+   rowsOf(
+      session,
+      `SELECT table_name AS name, comment FROM duckdb_tables() WHERE database_name = ${duckdbString(destinationName)} AND lower(schema_name) = lower(${duckdbString(schema)}) AND starts_with(lower(table_name), lower(${duckdbString(address)}))`,
+   );
+
+/** The address `table` is named as the head table of, or undefined. */
+export function headTableAddress(table: string): string | undefined {
+   return /^(.+__x[0-9a-f]{16})__head$/i.exec(table)?.[1];
 }
 
 /**
@@ -151,6 +169,15 @@ export function headTableSql(head: string): string {
 /** The statement a build of `generation` runs on its address's head table, in its transaction. */
 export function claimHeadSql(head: string, generation: number): string {
    return `UPDATE ${head} SET generation = ${generation}`;
+}
+
+/**
+ * The statement a drop of the address's head table runs first: it leaves the
+ * row as it is, and conflicts with a build's claim. DuckLake sees no
+ * conflict between a claim and the drop alone.
+ */
+export function touchHeadSql(head: string): string {
+   return `UPDATE ${head} SET generation = generation`;
 }
 
 /** `schema`.`table` as a snapshot's change may name it: each part bare or double-quoted. */

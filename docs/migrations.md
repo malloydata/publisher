@@ -124,12 +124,12 @@ sequenceDiagram
 - The boot cannot see a migration marked compatible that changes what existing data means (a new format in an
   existing column). The `downgrade` check catches that before merge, by having the latest release serve a store
   this build wrote (see [Tests](#tests)).
-- 0.26.1 and earlier read and write only the `config` column of a connection or storage destination. An entry
-  they changed after a rollback is then stored as two copies that differ. Each start warns of it, naming the
-  environment and the entry: this release uses the copy that 0.26.2 or later wrote, and 0.32.0 uses the other
-  copy, unless a secret is missing from it. Compare what the API answers with what you expect. To keep it, or to
-  replace it, send the entry again, with its secrets: `PATCH` its environment with the entry in `connections` or
-  `storageDestinations`, which must hold every entry you keep. That stores one copy, and the warning ends.
+- 0.32.0 can roll back only to 0.31.3 or later, with the same `store.secretsKey` set. 0046 marks 0041 as not
+  compatible with the release before it, so 0.30.x and older refuse the store with `PUBLISHER_STORE_TOO_NEW`;
+  0.31.0 to 0.31.2 refuse it with `PUBLISHER_STORE_SCHEMA_MISMATCH`, for `versions.host_owned`, which 0045 drops.
+- `store.onUnusable: recreate` sets a store that is too new aside and starts with an empty one, so under it
+  0.30.x and 0.29.x start without what was created through the API. A second such rollback first deletes the
+  store set aside before. Copy `.unusable/<time>/` elsewhere before you start 0.32.0 again.
 
 ## When a boot is interrupted
 
@@ -349,13 +349,10 @@ with `PUBLISHER_STORE_SCHEMA_MISMATCH`. Dropping one takes two releases:
 2. In a release whose rollback floor holds step 1, drop it with a new migration (`DROP TABLE IF EXISTS`),
    `compatibleWithPrior: true`, and take it out of `RETIRED_TABLES`.
 
-`entity_embeddings`, `entity_keyphrases` and `incremental_ledger` are at step 1: 0033 (0.28.3) empties them,
-and 0.32.0 drops them ([#2844](https://github.com/malloydata/publisher/issues/2844)). 0.28.3 is the first release
-with `RETIRED_TABLES`, so no release before it opens a store with the tables dropped.
-`catalog_nodes`, `catalog_edges` and `dimension_values` are at step 1 too: 0.29.0 stops writing them, 0035
-empties them, and 0.32.0 drops them ([#2850](https://github.com/malloydata/publisher/issues/2850)). 0.28.x
-still writes them after a rollback, so 0.29.0 still deletes a package's rows from them while they exist, and
-no release before 0.29.0 opens a store with these dropped.
+0042 (0.32.0) is step 2 for `entity_embeddings`, `entity_keyphrases` and `incremental_ledger`, which 0033
+(0.28.3) emptied ([#2844](https://github.com/malloydata/publisher/issues/2844)), and for `catalog_nodes`,
+`catalog_edges` and `dimension_values`, which 0035 (0.29.0) emptied
+([#2850](https://github.com/malloydata/publisher/issues/2850)).
 
 ### What DuckDB will not do in place
 
@@ -371,15 +368,19 @@ The embedded store's engine sets three limits worth knowing before writing the S
   `RETIRED_COLUMNS` (`src/storage/duckdb/schema_shape.ts`), so N's shape check accepts a store without it.
   In N+1, drop it with a `compatibleWithPrior: true` migration (on DuckDB, dropping and recreating any
   index on the table first) and take it out of `RETIRED_COLUMNS`. N is then the oldest release N+1 can roll back to.
-  A retired column that is `NOT NULL` with no default must still be written while it exists, and must not
-  be named once N+1 has dropped it: N asks the store whether it has the column before each insert
-  (`retiredManifestPath` in `PackageRepository.ts`). Changing its default or nullability in N instead is
-  a shape difference the release before refuses. `packages.metadata`, `packages.manifest_path`,
-  `version_contracts.contracts_malloy` and `versions.git_commit_sha` are retired in 0.29.0 and
-  dropped in 0.32.0 ([#2851](https://github.com/malloydata/publisher/issues/2851)). `version_contracts.captured_at` was
-  retired with them; 0.31.0 uses it again, so no release drops it.
-  `versions.host_owned` is retired in 0.31.3 and dropped in 0.32.0
-  ([#2852](https://github.com/malloydata/publisher/issues/2852)).
+  A retired column is one that N no longer reads or writes. One that is `NOT NULL` with no default is the
+  exception: N must write it while the store has it, and not name it once N+1 has dropped it, so N asks the store
+  before each insert. Changing its default or nullability in N instead is a shape difference the release before
+  refuses.
+- Dropping the indexes and the columns in one transaction works for `packages` (0043) and is refused for
+  `versions`: DuckDB refuses to drop a column that stands before an indexed one, here `seq`, even when the
+  index was dropped earlier in the same transaction. So 0044 commits the index drop, and 0045 drops the
+  columns and makes the indexes again.
+  0.32.0 drops `packages.metadata`, `packages.manifest_path`, `version_contracts.contracts_malloy` and
+  `versions.git_commit_sha` ([#2851](https://github.com/malloydata/publisher/issues/2851)), and
+  `versions.host_owned`, which 0.31.3 stopped writing
+  ([#2852](https://github.com/malloydata/publisher/issues/2852)). So a 0.32.0 store opens on 0.31.3 and later
+  only ([Rolling back a release](#rolling-back-a-release)).
 - On DuckDB 1.5.0 to 1.5.3 (duckdb/duckdb#23209) `ADD COLUMN IF NOT EXISTS … DEFAULT` on an existing
   fixed-width column overwrites every row with the default. Give an `IF NOT EXISTS` add no default; backfill
   with an `UPDATE` instead.
@@ -407,7 +408,8 @@ The embedded store's engine sets three limits worth knowing before writing the S
   with `bun hammer/run.ts --tags store-migrations`; the grammar is in `hammer/GRAMMAR.md`.
 - `.github/workflows/store-migrations.yml`, on a pull request that changes `src/storage/` or these tests:
   `hammer/upgrade/run.ts` (the latest release builds, this build serves) and `hammer/store/downgrade.ts` (this
-  build writes, the latest release must serve the store, and this build reopens it without re-migrating). The
+  build writes, the latest release must serve the store, each release below the rollback floor must refuse it, and
+  this build reopens it without re-migrating), on both stores with a secrets key set. The
   downgrade check is what holds `compatibleWithPrior: true` to its word.
 
 ## `--initialize-storage`

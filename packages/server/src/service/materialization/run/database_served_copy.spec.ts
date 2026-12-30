@@ -548,19 +548,13 @@ source: big_inc is big extend {
                live: rows(live),
                servedFrom: served.servedFrom,
                by: served.path?.servedBy.kind,
-               rollup: [
-                  rollup?.outcome,
-                  rollup?.reason,
-                  rollup?.declineCode,
-               ].filter((v) => v !== undefined),
+               rollup: [rollup?.outcome, rollup?.reason].filter(
+                  (v) => v !== undefined,
+               ),
             };
          }
 
-         const SKIPPED = [
-            "skipped",
-            "COMPARISON_SEMANTICS",
-            "rollup_merged_spellings",
-         ];
+         const SKIPPED = ["skipped", "COMPARISON_SEMANTICS"];
 
          /** `t`: `a` and one other spelling of it (rows 1 and 2), then `b`. */
          async function builtRollups() {

@@ -146,10 +146,11 @@ table (`TablePlan`, in `domain/table_plans.ts`), its **kind** (`persist`, `mater
 it, so nothing downstream derives it; a
 declaration that is not planned is a refusal or an omission. The package's plan is plain data
 (`PackagePlan`, `domain/package_plan.ts`), the one plan shape that crosses the package-load worker,
-derived by one driver on the worker and on the main thread alike; `deriveBuildPlan` projects it into
-the wire `BuildPlan` the REST API and a control plane read. A **run** (`run/`) compiles the package
-once and reads it as a `RunPlan` (`run/run_plan.ts`): the same `PackagePlan`'s build data beside what
-only a compile holds (each table's live source, the connections, the key-check compilers), and the
+derived in the load worker; `deriveBuildPlan` projects it into
+the wire `BuildPlan` the REST API and a control plane read. A **run** (`run/`) takes the plan
+from the version's file and the build models that a load worker compiles for it, and reads both as a
+`RunPlan` (`run/run_plan.ts`): the same `PackagePlan`'s build data beside each table's live source,
+the connections and the key-check compilers. A simulated build does the same. The
 run's load gate reads that `PackagePlan`. It takes its instructions from that plan or from a host,
 builds each table in build order in its source's own warehouse (the **database** tier) by its
 **method** (a full build or a delta), checks its keys, and commits one manifest. An
