@@ -518,10 +518,9 @@ export interface LoadPackageJob {
 
 /**
  * How many package-load jobs run at once once the server is ready, where
- * `packageLoad.workers` allows as many. A hosted consumer measured it with 4
- * workers: 1 loads too few versions during a rolling restart, and 4 doubles
- * query p95 and adds about 1.5 GiB at peak; 2 beats 0.27.5 on loads, CPU,
- * memory and latency.
+ * `packageLoad.workers` allows as many. One loads too few versions while a
+ * server restarts, and each further job at once costs the queries it runs
+ * beside and keeps one more worker alive. A constant, with no setting.
  */
 export const JOBS_AFTER_READY = 2;
 
