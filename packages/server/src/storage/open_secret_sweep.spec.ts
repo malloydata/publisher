@@ -32,7 +32,9 @@ async function open(): Promise<unknown[][]> {
    try {
       await manager.initialize();
       return run.mock.calls
-         .filter(([sql]) => /^\s*DELETE FROM (secrets|syncs)\b/i.test(sql))
+         .filter(([sql]) =>
+            /^\s*DELETE FROM (secrets|syncs|credentials)\b/i.test(sql),
+         )
          .map(([sql, params]) => (params ? [sql, params] : [sql]));
    } finally {
       run.mockRestore();
@@ -57,6 +59,9 @@ it("runs the same statements at every open, the first and each later one", async
          [STORE_MARK_ENVIRONMENT],
       ],
       [
+         "DELETE FROM credentials WHERE environment_id NOT IN (SELECT id FROM environments)",
+      ],
+      [
          "DELETE FROM secrets WHERE left(ref, ?) = ? AND ref NOT IN (SELECT ? || id FROM connections)",
          [12, "connections/", "connections/"],
       ],
@@ -68,22 +73,30 @@ it("runs the same statements at every open, the first and each later one", async
          "DELETE FROM secrets WHERE left(ref, ?) = ? AND ref NOT IN (SELECT ? || environment_id || '/' || name FROM syncs)",
          [6, "syncs/", "syncs/"],
       ],
+      [
+         "DELETE FROM secrets WHERE left(ref, ?) = ? AND ref NOT IN (SELECT ? || environment_id || '/' || name FROM credentials)",
+         [12, "credentials/", "credentials/"],
+      ],
    ];
    expect(await open()).toEqual(sweep);
    expect(await open()).toEqual(sweep);
 });
 
-it("deletes, at an open, a sync whose environment is gone, and the secret of each kind whose row is gone, and no other", async () => {
+it("deletes, at an open, a sync and a credential whose environment is gone, and the secret of each kind whose row is gone, and no other", async () => {
    await open();
    await inStore(async (db) => {
-      // Its secret, `syncs/gone/s` below, goes only once this row has.
+      // Their secrets, `syncs/gone/s` and `credentials/gone/c` below, go only once these rows have.
       await db.run(
          "INSERT INTO syncs (environment_id, name, source, package_name, settings, created_at, updated_at) VALUES ('gone', 's', 'src', 'pkg', '{}', now(), now())",
+      );
+      await db.run(
+         "INSERT INTO credentials (environment_id, name, settings, created_at, updated_at) VALUES ('gone', 'c', '{}', now(), now())",
       );
       for (const ref of [
          "connections/gone",
          "storage_destinations/gone",
          "syncs/gone/s",
+         "credentials/gone/c",
          "later_kind/kept",
       ]) {
          await db.run(
@@ -97,7 +110,12 @@ it("deletes, at an open, a sync whose environment is gone, and the secret of eac
       syncs: await db.all("SELECT name FROM syncs WHERE environment_id <> ?", [
          STORE_MARK_ENVIRONMENT,
       ]),
+      credentials: await db.all("SELECT name FROM credentials"),
       secrets: await db.all("SELECT ref FROM secrets"),
    }));
-   expect(left).toEqual({ syncs: [], secrets: [{ ref: "later_kind/kept" }] });
+   expect(left).toEqual({
+      syncs: [],
+      credentials: [],
+      secrets: [{ ref: "later_kind/kept" }],
+   });
 });

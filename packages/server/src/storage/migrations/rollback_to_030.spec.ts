@@ -83,7 +83,11 @@ async function boot030() {
 async function boot() {
    const outcome = await migrate(db, RELEASE_031);
    await clearStaleAfterOlderRelease(db);
-   await sweepOrphanSecrets(db);
+   // v0.31.0, sweepOrphanSecrets, as it is there: this release's reads tables 0.31.x lacks.
+   await db.run(
+      "DELETE FROM syncs WHERE environment_id <> ? AND environment_id NOT IN (SELECT id FROM environments)",
+      [STORE_MARK_ENVIRONMENT],
+   );
    return outcome;
 }
 
@@ -523,7 +527,7 @@ describe("the store's mark", () => {
    });
 
    it("is left by this release's own cleanup, which still removes the syncs of an environment that is gone", async () => {
-      await boot();
+      await upgrade();
       await db.run(
          `INSERT INTO syncs (environment_id, name, source, package_name, settings, created_at, updated_at)
           VALUES ('gone', 's1', 'twilio', 'sales', '{}', CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP))`,

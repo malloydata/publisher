@@ -663,6 +663,31 @@ describe("schema_claims: the owner of a pipeline's schema", () => {
    });
 });
 
+describe("credentials: the secrets an environment's pipelines pull with", () => {
+   // Found by name, so the block holds when the migration is renumbered.
+   const at = MIGRATIONS.findIndex((m) => m.name === "credentials");
+   const before = MIGRATIONS.slice(0, at);
+   const through = MIGRATIONS.slice(0, at + 1);
+
+   it("adds the table to a store with data, whose syncs and secrets stay, and the release before still opens the store", async () => {
+      const db = await store();
+      await migrate(db, before);
+      await db.run(
+         "INSERT INTO syncs (environment_id, name, source, package_name, settings, secret_ref, created_at, updated_at) VALUES ('e', 'old', 'builtin:url', 'shop', '{}', 'syncs/e/old', now(), now())",
+      );
+      await db.run(
+         "INSERT INTO secrets (ref, ciphertext, key_id, created_at, updated_at) VALUES ('syncs/e/old', '{}', NULL, now(), now())",
+      );
+      expect((await migrate(db, through)).applied).toEqual([
+         migrationLabel(MIGRATIONS[at]),
+      ]);
+      expect(await rowCount(db, "credentials")).toBe(0);
+      expect(await rowCount(db, "syncs")).toBe(1);
+      expect(await rowCount(db, "secrets")).toBe(1);
+      expect((await migrate(db, before)).applied).toEqual([]);
+   });
+});
+
 describe("a migration changed after a store applied it", () => {
    it("refuses the store with PUBLISHER_STORE_MIGRATION_CHANGED before applying anything, naming it", async () => {
       const db = await store();

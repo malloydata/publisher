@@ -304,8 +304,9 @@ const storageManager = stubStorageManager({
             }[];
             prune?: { storageDestinations?: boolean };
          },
-      ): Promise<void> => {
-         if (!change.storageDestinations) return;
+      ) => {
+         const answer = { owned: [], credentials: [] };
+         if (!change.storageDestinations) return answer;
          // Unpruned, a list writes its entries over rows of the same name
          // and deletes none.
          const prune = change.prune?.storageDestinations ?? true;
@@ -324,6 +325,7 @@ const storageManager = stubStorageManager({
                config: entry.config,
             })),
          ];
+         return answer;
       },
    }),
 });

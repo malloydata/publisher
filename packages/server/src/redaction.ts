@@ -254,7 +254,7 @@ export const SECRET_FIELD_NAMES = [
    "credential",
    "token",
    "secret",
-   // A sync's credentials, held under keys of its source's choosing.
+   // A sync's or a credential's secrets, hidden as a whole: a sync's keys are of its source's choosing.
    "secrets",
    // Credential-bearing HTTP headers.
    "authorization",

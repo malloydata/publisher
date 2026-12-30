@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
-import type { EnvironmentChange, NamedSettings } from "../DatabaseInterface";
+import type {
+   CatalogHash,
+   DestinationPlaceOf,
+   EnvironmentChange,
+   NamedSettings,
+   OwnedDestination,
+} from "../DatabaseInterface";
 import {
    deleteSecret,
    type EntryRow,
@@ -13,32 +19,41 @@ import {
    writeSettings,
 } from "../secrets";
 import { newId } from "./rows";
+import { replaceCredentials } from "./CredentialRepository";
+import { mayBuildInto } from "./StorageDestinationRepository";
 import { replaceSyncs } from "./SyncRepository";
+import { BadRequestError } from "../../errors";
 import { canonicalJson } from "../../service/address/digest";
 
 /**
  * Write what an environment request changed, and nothing else, in one
  * transaction: its description when the readme changed, each list it carried
  * (connections, storage destinations) as the list's desired state, and its
- * syncs as `updateSyncs` writes them.
+ * syncs and credentials as `updateSyncs` and `updateCredentials` write them.
  * A row whose settings are unchanged is left as it is; one no longer listed
  * is deleted; a new name is inserted. A name is never deleted and inserted
  * again, which DuckDB would refuse as a duplicate key in one transaction.
+ *
+ * A storage destination {@link ownedDestinations} finds refuses the change. A
+ * `configured` change saves it, and answers it.
  */
 export async function applyEnvironmentChange(
    db: CatalogDriver,
    environmentId: string,
    change: EnvironmentChange,
-): Promise<void> {
+   placeOf: DestinationPlaceOf,
+): Promise<{ owned: OwnedDestination[]; credentials: string[] }> {
    if (
       change.description === undefined &&
       change.connections === undefined &&
       change.storageDestinations === undefined &&
-      change.syncs === undefined
+      change.syncs === undefined &&
+      change.credentials === undefined
    ) {
-      return;
+      return { owned: [], credentials: [] };
    }
-   await db.transaction(async (tx) => {
+   return db.transaction(async (tx) => {
+      let owned: OwnedDestination[] = [];
       const now = new Date().toISOString();
       if (change.description !== undefined) {
          await tx.run(
@@ -60,6 +75,19 @@ export async function applyEnvironmentChange(
          );
       }
       if (change.storageDestinations !== undefined) {
+         if (change.configured) {
+            owned = await ownedDestinations(
+               tx,
+               change.storageDestinations,
+               placeOf,
+            );
+         } else {
+            await refuseOwnedDestinations(
+               tx,
+               change.storageDestinations,
+               placeOf,
+            );
+         }
          await replaceList(
             tx,
             "storage_destinations",
@@ -72,6 +100,54 @@ export async function applyEnvironmentChange(
       if (change.syncs !== undefined) {
          await replaceSyncs(tx, environmentId, change.syncs);
       }
+      const credentials = change.credentials
+         ? await replaceCredentials(tx, environmentId, change.credentials)
+         : [];
+      return { owned, credentials };
+   });
+}
+
+/**
+ * Refuses a storage destination {@link ownedDestinations} finds. Read in the
+ * transaction that writes it (SchemaClaimRepository.claim).
+ */
+async function refuseOwnedDestinations(
+   q: CatalogQueries,
+   next: readonly NamedSettings[],
+   placeOf: DestinationPlaceOf,
+): Promise<void> {
+   const [refused] = await ownedDestinations(q, next, placeOf);
+   if (refused) {
+      throw new BadRequestError(
+         `Storage destination "${refused.name}" ${refused.reason}`,
+      );
+   }
+}
+
+/** See ResourceRepository.listOwnedDestinations. */
+export async function ownedDestinations(
+   q: CatalogQueries,
+   next: readonly NamedSettings[],
+   placeOf: DestinationPlaceOf,
+): Promise<OwnedDestination[]> {
+   if (next.length === 0) return [];
+   const claims = (
+      await q.all<{ catalog: CatalogHash; schema_name: string }>(
+         `SELECT c.catalog, c.schema_name FROM schema_claims c
+            JOIN environments e ON e.id = c.environment_id`,
+      )
+   ).map((row) => ({ catalog: row.catalog, schemaName: row.schema_name }));
+   if (claims.length === 0) return [];
+   return next.flatMap(({ name, config }) => {
+      const place = placeOf(config);
+      return place && claims.some((claim) => mayBuildInto(place, claim))
+         ? [
+              {
+                 name,
+                 reason: `${place.catalog ? `builds into "${place.schemaName}", a schema a #(pipeline) owns: its tables would sit beside the pipeline's.` : `may build into "${place.schemaName}", a schema a #(pipeline) owns: its settings do not tell its catalog, or cannot be read.`} Set ducklakeConnection.destinationSchema to a schema of its own (create the schema first with PUT /catalogs/{catalog}/schemas/{schema}).`,
+              },
+           ]
+         : [];
    });
 }
 
