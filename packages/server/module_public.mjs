@@ -142,7 +142,6 @@ export const MODULE_PUBLIC = {
    ],
    "service/sessions": ["broker", "scope", "package_load_deadline"],
    "service/start": ["server_versions"],
-   "service/syncs": ["sync_service", "sync_schemas"],
    "service/model": "open",
    "service/governance": "open",
    "service/reports": "open",
@@ -628,8 +627,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/server_root/environment_ports.ts -> storage/duckdb/DuckDBConnection":
       "reorg",
-   "service/server_root/environment_store.ts -> service/connections/connection_public_view":
-      "reorg",
    "service/server_root/environment_store.ts -> service/connections/db_utils":
       "reorg",
    "service/server_root/environment_store.ts -> service/duckdb/destination_sessions":
@@ -662,8 +659,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "service/sessions/postgres_sessions.ts -> service/connections/postgres_conninfo":
       "reorg",
    "service/sessions/sqlserver_sessions.ts -> settings/registry/timeouts":
-      "reorg",
-   "service/syncs/sync_service.ts -> service/connections/connection_public_view":
       "reorg",
    "service/versions/manifest_location.ts -> service/package_sources/azure_blob":
       "reorg",

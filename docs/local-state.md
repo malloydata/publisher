@@ -626,7 +626,7 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
 ## Secrets at rest
 
 With `store.secretsKey` set, the store holds every secret encrypted: the passwords, tokens, keys,
-service-account JSON and every other value of a connection, storage destination or sync under a secret's
+service-account JSON and every other value of a connection or storage destination under a secret's
 name. A write encrypts what it stores, and each start encrypts what the store still holds as plaintext.
 Without a key secrets are stored as plaintext, and each start warns `store_secrets_plaintext`.
 
@@ -677,8 +677,7 @@ own entry fails, until its secret is sent again. A rename keeps a row's id, so i
   connection or storage destination fails: each package that uses the connection reports a
   `loadErrors` entry naming the connection, the field and `store.secretsKey`, never the value, and
   the rest of its environment serves. A build, drop, listing or load on such a destination is refused
-  the same way, before anything is sent to its catalog. A sync whose secret no key opens reads as
-  having none; a write that sends it no new secret, for the same source, keeps the stored one. The
+  the same way, before anything is sent to its catalog. The
   start warns `store_entry_not_settled` for each such connection and destination, logs one error naming
   every secret it could not open, and leaves them encrypted until their key is set. Set the key it was encrypted with, or write the secret again.
   An update to an entry with secrets that cannot be read must send a new value for each of them, or

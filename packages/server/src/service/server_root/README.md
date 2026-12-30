@@ -99,7 +99,7 @@ Read through R21's allowlist by `boot/` and `routes/`:
 - **Metrics.** [`package_state_metrics.ts`](./package_state_metrics.ts) is
   `publisher_packages{state}` read at each scrape, and the reload counter.
 - **Depends on** `service/environment/`, `service/package/`,
-  `service/versions/`, `service/package_sources/`, `service/syncs/`,
+  `service/versions/`, `service/package_sources/`,
   `storage/`, `settings/`, and others.
 - **Depended on by** `boot/`, `routes/`, and through `environment_ports.ts`
   every adapter.

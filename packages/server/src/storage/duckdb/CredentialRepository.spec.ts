@@ -13,6 +13,7 @@ import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { CredentialInput, ResourceRepository } from "../DatabaseInterface";
 import { sweepOrphanSecrets } from "../secrets";
+import { STORE_MARK_ENVIRONMENT } from "../store_mark";
 import { createDuckDBRepository } from "./DuckDBRepository";
 import { CredentialRepository } from "./CredentialRepository";
 
@@ -156,6 +157,33 @@ describe("a credential's secrets", () => {
       await sweepOrphanSecrets(db);
       expect(await credentialRows()).toBe(0);
       expect(await secretRows()).toHaveLength(0);
+   });
+
+   it("of a sync added by the release before, after a rollback, go at the next open with its row and an orphaned connection secret, and only the store's mark stays", async () => {
+      const secret = (ref: string) =>
+         db.run(
+            "INSERT INTO secrets (ref, ciphertext, key_id, created_at, updated_at) VALUES (?, '{}', NULL, now(), now())",
+            [ref],
+         );
+      await seed([credential("live")]);
+      // As that release writes a sync: its row and its secret.
+      for (const environment of [environmentId, "no-such-environment"]) {
+         await db.run(
+            "INSERT INTO syncs (environment_id, name, source, package_name, settings, secret_ref, created_at, updated_at) VALUES (?, 'old', 'builtin:url', 'shop', '{}', ?, now(), now())",
+            [environment, `syncs/${environmentId}/old`],
+         );
+      }
+      await secret(`syncs/${environmentId}/old`);
+      await secret("connections/gone");
+
+      await sweepOrphanSecrets(db);
+
+      expect((await secretRows()).map((r) => r.ref)).toEqual([
+         `credentials/${environmentId}/live`,
+      ]);
+      expect(await db.all("SELECT environment_id FROM syncs")).toEqual([
+         { environment_id: STORE_MARK_ENVIRONMENT },
+      ]);
    });
 
    it("are not rewritten by a push that echoes them, and are by one that changes them", async () => {

@@ -427,8 +427,7 @@ root, `core/`, `materialization/domain` and `skills/` are out. Part 2's target w
 The questions about running the plan as a script, answered:
 
 - **The 22 files written after the plan was measured** are mapped by the agent, by the plan's rules
-  (what each imports, who imports it), as rows in `scripts/reorg/mapping.tsv`. They include a new
-  module, `service/syncs/`.
+  (what each imports, who imports it), as rows in `scripts/reorg/mapping.tsv`.
 - **R21** (each module's declared public files) installs after M4, not before 0.28.0 in ratchet mode
   as A5 had it.
 - **`storage/records/` is not public.** §2's purpose column names it as part of the port, but

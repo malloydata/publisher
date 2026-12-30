@@ -91,8 +91,6 @@ describe("usecases/connections", () => {
             listApiConnections: sinon.stub().returns([]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns(["shop"]),
-            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          };
 
@@ -118,15 +116,6 @@ describe("usecases/connections", () => {
          expect(createCall.args[0].type).toBe("postgres");
          expect(createCall.args[0].config.name).toBe("new-connection");
          expect(mockProject.updateConnections.called).toBe(true);
-         // The new config is in place first: a sync's schema is made for the connection that lists it.
-         expect(
-            (mockProject.landSyncs as sinon.SinonStub).calledOnceWith(["shop"]),
-         ).toBe(true);
-         expect(
-            (mockProject.landSyncs as sinon.SinonStub).calledAfter(
-               mockProject.updateConnections,
-            ),
-         ).toBe(true);
       });
 
       it("releases the candidate's session registrations when storing it fails", async () => {
@@ -140,8 +129,6 @@ describe("usecases/connections", () => {
             listApiConnections: sinon.stub().returns([]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns(["shop"]),
-            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          });
          (mockRepository.createConnection as sinon.SinonStub).rejects(
@@ -291,8 +278,6 @@ describe("usecases/connections", () => {
             listApiConnections: sinon.stub().returns([existingConnection]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns(["shop"]),
-            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          };
 
@@ -351,8 +336,6 @@ describe("usecases/connections", () => {
             listApiConnections: sinon.stub().returns([existingConnection]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns(["shop"]),
-            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          };
 
@@ -530,8 +513,6 @@ describe("usecases/connections", () => {
                },
             ]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns(["shop"]),
-            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test/path" },
          };
 
@@ -576,9 +557,6 @@ describe("usecases/connections", () => {
          ).toBe(true);
 
          expect(mockProject.updateConnections.called).toBe(true);
-         expect(
-            (mockProject.landSyncs as sinon.SinonStub).calledOnceWith(["shop"]),
-         ).toBe(true);
 
          expect(
             (mockRepository.updateConnection as sinon.SinonStub).called,
@@ -633,8 +611,6 @@ describe("usecases/connections", () => {
                .stub()
                .returns([connection1, connection2]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns(["shop"]),
-            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test" },
          };
 
@@ -682,8 +658,6 @@ describe("usecases/connections", () => {
             listApiConnections: sinon.stub().returns([existingConnection]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns(["shop"]),
-            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test" },
          };
 
@@ -745,8 +719,6 @@ describe("usecases/connections", () => {
             listApiConnections: sinon.stub().returns([dbConnection]),
             listStorageDestinations: sinon.stub().returns([]),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns(["shop"]),
-            landSyncs: sinon.stub().resolves(),
             metadata: { location: "/test" },
          };
 
@@ -838,8 +810,6 @@ describe("usecases/connections", () => {
             listApiConnections: sinon.stub().returns([duckdbConnection]),
             getApiConnection: sinon.stub().returns(duckdbConnection),
             updateConnections: sinon.stub(),
-            syncs: sinon.stub().returns(["shop"]),
-            landSyncs: sinon.stub().resolves(),
             retireDuckDBConnectionFile: sinon.stub().resolves(removeRetired),
             metadata: { location: "/test/path" },
          };

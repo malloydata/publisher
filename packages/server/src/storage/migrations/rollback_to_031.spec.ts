@@ -21,6 +21,7 @@ import { catalogHash } from "../../service/connections/types";
 import { createDuckDBRepository } from "../duckdb/DuckDBRepository";
 import { initializeSchema } from "../duckdb/schema";
 import { sweepOrphanSecrets } from "../secrets";
+import { clearStaleAfterOlderRelease } from "../store_mark";
 import { MIGRATIONS } from "./index";
 import { migrationLabel } from "./migration";
 import { migrate, readLedger, StoreSchemaMismatchError } from "./runner";
@@ -131,7 +132,7 @@ async function delete031(id: string) {
    await db.run("DELETE FROM environments WHERE id = ?", [id]);
 }
 
-/** 0.31.3 stores a sync, with its secret. */
+/** 0.31.3, as 0.32.x, stores a sync, with its secret. */
 async function sync031() {
    await db.run(
       `INSERT INTO syncs (environment_id, name, source, package_name, settings, secret_ref, created_at, updated_at)
@@ -156,6 +157,75 @@ const secretsOf = (prefix: string) =>
 
 const claim = (packageName: string, environmentId = "e1") =>
    repo.claimSchema({ ...ACME, environmentId, packageName, takeUnowned: true });
+
+/** A connection and a storage destination, each with its secret. */
+async function entriesWithSecrets() {
+   await repo.createConnection({
+      environmentId: "e1",
+      name: "w",
+      type: "postgres",
+      config: {
+         name: "w",
+         type: "postgres",
+         postgresConnection: { host: "h", password: "pw-connection" },
+      },
+   });
+   await repo.upsertStorageDestination({
+      environmentId: "e1",
+      name: "dest",
+      type: "ducklake",
+      config: {
+         ducklakeConnection: {
+            catalog: { postgresConnection: { password: "pw-destination" } },
+         },
+      },
+   });
+}
+
+/** Every secret but a sync's, as stored. */
+const otherSecrets = () =>
+   db.all(
+      "SELECT ref, ciphertext FROM secrets WHERE left(ref, 6) <> 'syncs/' ORDER BY ref",
+   );
+
+describe("a store 0.32.x wrote, opened by this release", () => {
+   it("loses its syncs and their secrets, and keeps the mark, its bindings and every other secret", async () => {
+      const at032 = await openSpecDriver();
+      const outer = { db, repo };
+      db = at032.db;
+      repo = createDuckDBRepository(db);
+      try {
+         await migrate(db, RELEASE_032);
+         await db.run(
+            `INSERT INTO environments (id, name, path, created_at, updated_at)
+             VALUES ('e1', 'env', '/env', CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP))`,
+            [AT, AT],
+         );
+         await clearStaleAfterOlderRelease(db);
+         await db.run(
+            "INSERT INTO version_bindings (environment_id, package_name, version_id, content_hash, manifest_path, manifest_digest, binding) VALUES ('e1', 'sales', '1.0.0', 'c', 'm', 'd', 'b')",
+         );
+         await entriesWithSecrets();
+         await sync031();
+         const others = await otherSecrets();
+         expect(others).toHaveLength(2);
+
+         expect((await boot()).applied).toEqual([
+            "0047_schema_claims",
+            "0048_credentials",
+            "0049_empty_syncs",
+         ]);
+         expect(await count("syncs")).toBe(1);
+         expect(await marks()).toBe(1);
+         expect(await secretsOf("syncs/")).toBe(0);
+         expect(await otherSecrets()).toEqual(others);
+         expect(await count("version_bindings")).toBe(1);
+      } finally {
+         ({ db, repo } = outer);
+         await at032.close();
+      }
+   });
+});
 
 describe("a store with claims and credentials, opened by 0.31.3 and by this release again", () => {
    it("opens there, and applies each later migration once", async () => {
@@ -221,7 +291,11 @@ describe("a store with claims and credentials, opened by 0.31.3 and by this rele
       });
    });
 
-   it("keeps the sync that 0.31.3 stored, with its secret, and the mark", async () => {
+   it("deletes the syncs that 0.31.3 stored, with their secrets, and never the mark or another secret", async () => {
+      await entriesWithSecrets();
+      await repo.updateCredentials("env", () => [CREDENTIAL]);
+      const others = await otherSecrets();
+      expect(others).toHaveLength(3);
       await boot0313();
       await sync031();
       await boot0313();
@@ -229,9 +303,10 @@ describe("a store with claims and credentials, opened by 0.31.3 and by this rele
       expect(await secretsOf("syncs/")).toBe(1);
 
       await boot();
-      expect(await count("syncs", "name = 's1'")).toBe(1);
+      expect(await count("syncs")).toBe(1);
       expect(await marks()).toBe(1);
-      expect(await secretsOf("syncs/")).toBe(1);
+      expect(await secretsOf("syncs/")).toBe(0);
+      expect(await otherSecrets()).toEqual(others);
    });
 
    it("keeps the stored bindings, since the mark stays", async () => {

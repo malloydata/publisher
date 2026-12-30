@@ -49,7 +49,7 @@ worker, and `index.ts` loads a database driver there.
   helpers the extract describers read (`catalogIO`, the BigQuery dry run).
   It is imported by `boot/`, `controller/`, `retrieval/`, and in
   `service/`: `admin`, `compile`, `environment`, `extracts`, `inputs`,
-  `package`, `package/load`, `server_root`, `syncs` and `versions`.
+  `package`, `package/load`, `server_root` and `versions`.
 - **The package facade** (`package_materialization.ts`) is held by
   `service/package/package.ts`, one per package version. Its public surface
   is listed in `facade_surface.spec.ts`, so a member added or removed is a

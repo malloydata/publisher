@@ -183,7 +183,7 @@ The API and the storage share one vocabulary. Each row is a record in the catalo
 |---|---|---|---|
 | **environment** | a namespace for packages and connections; the unit of tenancy | `name` | `environments` |
 | **connection** | a warehouse handle the models read | `(environment, name)` | `connections`, with secrets in `secrets` |
-| **credential** | a named secret an ingest pulls with, held by the environment (`credentials[]`, a sibling of `connections`), and the hosts it may be sent to; planned, replacing the `syncs` that 0.27.3 shipped ([ingest](ingest-design.md#appendix-m-removing-syncs)) | `(environment, name)` | `credentials`, with secrets in `secrets` |
+| **credential** | a named secret an ingest pulls with, held by the environment (`credentials[]`, a sibling of `connections`), and the hosts it may be sent to; planned; the `syncs` that 0.27.3 shipped are removed ([ingest](ingest-design.md#appendix-m-removing-syncs)) | `(environment, name)` | `credentials`, with secrets in `secrets` |
 | **destination** | where extract builds write (an extract's `into=`); not a connection, and never named by a model | `(environment, name)`, independent of connections' names | `destinations`, with secrets in `secrets` |
 | **package** | a record with pointers (`source`, `description`, `latestVersionId`); it holds no content | `(environment, name)` | `packages` |
 | **version** | an immutable snapshot of a package's content; `latest` is the package's pointer to one; a live (watched) package has the one pseudo-version `live` | `(environment, package, versionId)`, ordered by `seq` | `versions`, and the version's own folder |
@@ -407,8 +407,8 @@ CREATE TABLE destinations (
   revision BIGINT NOT NULL DEFAULT 1, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
   PRIMARY KEY (environment, name));
 
--- A credential an ingest pulls with (planned; docs/ingest-design.md). It replaces `syncs` (migration 0030), which
--- 0.30.0 empties and the release after drops.
+-- A credential an ingest pulls with (planned; docs/ingest-design.md). The `syncs` table
+-- (migration 0030) is emptied by 0049, and dropped once no release that reads its mark can open the store.
 CREATE TABLE credentials (
   environment VARCHAR NOT NULL REFERENCES environments(name), name VARCHAR NOT NULL,
   hosts JSON NOT NULL,                      -- the only hosts its secrets may be sent to, beside auth's accessTokenUrl
@@ -601,7 +601,7 @@ Nothing was mutated, so `WriteRolledBackError` disappears. The write path's refu
 
 #### Settings and resources
 
-Today `publisher.config.json` mixes settings for the process (`frozenConfig`, `theme`, `mcp.*`, `retrieval.*`, the admin flags) with a declaration of resources (`environments`, each with `packages`, `connections`, `storageDestinations` and `syncs`, which `credentials` will replace). The settings half is [Appendix C](#appendix-c-the-configuration-registry-and-mapping)'s and stays in the file. The resources half leaves it.
+Today `publisher.config.json` mixes settings for the process (`frozenConfig`, `theme`, `mcp.*`, `retrieval.*`, the admin flags) with a declaration of resources (`environments`, each with `packages`, `connections` and `storageDestinations`, and later `credentials`). The settings half is [Appendix C](#appendix-c-the-configuration-registry-and-mapping)'s and stays in the file. The resources half leaves it.
 
 **Resources are created through the API, by whoever owns them.** The server reads no resource declaration at boot. The catalog is populated the way Credible's control plane already populates a worker: `POST /environments` (or, for an orchestrator's whole push, a `PATCH` whose `connections` and `destinations` lists replace the stored ones; decision A27), `POST …/connections`, `POST …/packages`, `PATCH …/packages/{packageName}` with `latestVersionId`, each idempotent (the same content again is a placement). Three drivers:
 

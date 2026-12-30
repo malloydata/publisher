@@ -290,7 +290,6 @@ const ENTRY_EXPORTS = [
    "./run/reclaimer:keptTablesResolverFor",
    "./run/run_telemetry:reportAdoptedPlan",
    "./run/run_telemetry:reportPlanMade",
-   "./run/storage_admin:createStorageSchemas",
    "./run/run_history:runStoreBindingResolverFor",
    "./run/run_plan:PackageToRun",
    "./run/live_upstream_types:readLiveUpstreamTypes",

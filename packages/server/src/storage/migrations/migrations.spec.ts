@@ -13,6 +13,7 @@ import {
 import { logger } from "../../logger";
 import { DuckDBConnection } from "../duckdb/DuckDBConnection";
 import { initializeSchema, RETRIEVAL_CACHE_TABLES } from "../duckdb/schema";
+import { sweepOrphanSecrets } from "../secrets";
 import { MIGRATIONS } from "./index";
 import { MIGRATION_CHECKSUMS, MIGRATION_PREVIOUS_CHECKSUMS } from "./checksums";
 import {
@@ -663,28 +664,66 @@ describe("schema_claims: the owner of a pipeline's schema", () => {
    });
 });
 
-describe("credentials: the secrets an environment's pipelines pull with", () => {
-   // Found by name, so the block holds when the migration is renumbered.
+describe("0048 and 0049: credentials, and the syncs they replace", () => {
    const at = MIGRATIONS.findIndex((m) => m.name === "credentials");
-   const before = MIGRATIONS.slice(0, at);
-   const through = MIGRATIONS.slice(0, at + 1);
+   const beforeCredentials = MIGRATIONS.slice(0, at);
 
-   it("adds the table to a store with data, whose syncs and secrets stay, and the release before still opens the store", async () => {
+   const seedSync = (db: DuckDBConnection, environment: string) =>
+      db.run(
+         "INSERT INTO syncs (environment_id, name, source, package_name, settings, secret_ref, created_at, updated_at) VALUES (?, 'old', 'builtin:url', 'shop', '{}', 'syncs/e/old', now(), now())",
+         [environment],
+      );
+   const seedSecret = (db: DuckDBConnection, ref: string) =>
+      db.run(
+         "INSERT INTO secrets (ref, ciphertext, key_id, created_at, updated_at) VALUES (?, '{}', NULL, now(), now())",
+         [ref],
+      );
+   const refs = async (db: DuckDBConnection) =>
+      (
+         await db.all<{ ref: string }>("SELECT ref FROM secrets ORDER BY ref")
+      ).map((row) => row.ref);
+
+   it("adds `credentials`, and removes every environment's syncs with their secrets, leaving a connection's secret and the row of no environment", async () => {
       const db = await store();
-      await migrate(db, before);
+      await migrate(db, beforeCredentials);
       await db.run(
-         "INSERT INTO syncs (environment_id, name, source, package_name, settings, secret_ref, created_at, updated_at) VALUES ('e', 'old', 'builtin:url', 'shop', '{}', 'syncs/e/old', now(), now())",
+         "INSERT INTO environments (id, name, path, created_at, updated_at) VALUES ('e', 'env', '/x', now(), now())",
       );
-      await db.run(
-         "INSERT INTO secrets (ref, ciphertext, key_id, created_at, updated_at) VALUES ('syncs/e/old', '{}', NULL, now(), now())",
-      );
-      expect((await migrate(db, through)).applied).toEqual([
-         migrationLabel(MIGRATIONS[at]),
+      await seedSync(db, "e");
+      await seedSync(db, "no-such-environment");
+      await seedSecret(db, "syncs/e/old");
+      // Left by a delete after a rollback: no sync row names it.
+      await seedSecret(db, "syncs/e/orphan");
+      await seedSecret(db, "connections/kept");
+
+      expect((await migrate(db)).applied).toEqual([
+         "0048_credentials",
+         "0049_empty_syncs",
+      ]);
+
+      expect(await db.all("SELECT environment_id FROM syncs")).toEqual([
+         { environment_id: "no-such-environment" },
       ]);
       expect(await rowCount(db, "credentials")).toBe(0);
-      expect(await rowCount(db, "syncs")).toBe(1);
-      expect(await rowCount(db, "secrets")).toBe(1);
-      expect((await migrate(db, before)).applied).toEqual([]);
+      expect(await refs(db)).toEqual(["connections/kept"]);
+      // The release before declares `syncs`, and opens the store.
+      expect((await migrate(db, beforeCredentials)).applied).toEqual([]);
+   });
+
+   it("opens a store that a later release dropped `syncs` from, and keeps its bindings", async () => {
+      const db = await store();
+      await initializeSchema(db);
+      await sweepOrphanSecrets(db);
+      await db.run(
+         "INSERT INTO version_bindings (environment_id, package_name, version_id, content_hash, manifest_path, manifest_digest, binding) VALUES ('e', 'p', '1.0.0', 'c', 'm', 'd', 'b')",
+      );
+      await seedSecret(db, "connections/orphan");
+      await db.run("DROP TABLE syncs");
+
+      await initializeSchema(db);
+      await sweepOrphanSecrets(db);
+      expect(await rowCount(db, "version_bindings")).toBe(1);
+      expect(await refs(db)).toEqual([]);
    });
 });
 

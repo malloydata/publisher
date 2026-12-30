@@ -15,7 +15,6 @@ import {
 } from "./environment_change";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
 import { SchemaClaimRepository } from "./SchemaClaimRepository";
-import { SyncRepository } from "./SyncRepository";
 import { MaterializationTargetRepository } from "./MaterializationTargetRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
 import { createRunLeasePolicy, type RunLeasePolicy } from "./run_lease";
@@ -50,7 +49,6 @@ export function createDuckDBRepository(
    const bindings = new VersionBindingRepository(db);
    const observations = new InputObservationRepository(db);
    const connections = new ConnectionRepository(db);
-   const syncs = new SyncRepository(db);
    const credentials = new CredentialRepository(db);
    const destinations = new StorageDestinationRepository(db);
    const leasePolicy = lease ?? createRunLeasePolicy();
@@ -102,7 +100,7 @@ export function createDuckDBRepository(
       applyEnvironmentChange: (environmentId, change) =>
          writing(
             () => applyEnvironmentChange(db, environmentId, change, placeOf),
-            // Syncs and credentials hold no run history; only a change carrying more drops it.
+            // Credentials hold no run history; only a change carrying more drops it.
             change.description === undefined &&
                change.connections === undefined &&
                change.storageDestinations === undefined
@@ -339,11 +337,6 @@ export function createDuckDBRepository(
          connections.updateConnection(id, updates, options),
       deleteConnection: (id) => connections.deleteConnection(id),
       deleteConnections: (ids) => connections.deleteConnections(ids),
-
-      listSyncs: (environmentId) => syncs.list(environmentId),
-      listSyncNames: (environmentId) => syncs.listNames(environmentId),
-      getSync: (environmentId, name) => syncs.get(environmentId, name),
-      updateSyncs: (environment, decide) => syncs.update(environment, decide),
 
       listCredentials: (environmentId) => credentials.list(environmentId),
       updateCredentials: (environment, decide) =>

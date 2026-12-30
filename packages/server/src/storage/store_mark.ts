@@ -27,6 +27,7 @@
  */
 
 import type { CatalogDriver } from "./catalog_driver";
+import { tableExists } from "./migrations/introspect";
 
 /** No environment has this id: those are made by `newId` or are random UUIDs. */
 export const STORE_MARK_ENVIRONMENT = "publisher:store-mark-0310";
@@ -46,6 +47,8 @@ export async function clearStaleAfterOlderRelease(
    db: CatalogDriver,
 ): Promise<void> {
    await db.transaction(async (tx) => {
+      // Only a later release drops `syncs`, and none before 0.31.0 opens a store without it.
+      if (!(await tableExists(tx, "syncs"))) return;
       const mark = await tx.get(
          "SELECT name FROM syncs WHERE environment_id = ? AND name = ?",
          [STORE_MARK_ENVIRONMENT, STORE_MARK_NAME],

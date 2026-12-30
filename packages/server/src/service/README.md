@@ -88,7 +88,6 @@ contracts (`inputs/`, [`docs/inputs.md`](../../../../docs/inputs.md)), stored ta
 | [`connections/`](./connections/README.md)         | connection build, config, credentials, metadata; `types/` is one module per connection type |
 | [`duckdb/`](./duckdb/README.md)                   | Publisher's DuckDB instances: lockdown, session setup, memory, the statement gate           |
 | [`sessions/`](./sessions/README.md)               | database sessions pooled per connection by the broker                                       |
-| [`syncs/`](./syncs/README.md)                     | an environment's dlt syncs                                                                  |
 | [`skills/`](./skills/README.md)                   | bundled and package skills                                                                  |
 | [`logs/`](./logs/README.md)                       | the log store and the built-in logs environment                                             |
 | [`deprecated/`](./deprecated/README.md)           | retired formats still read (`.malloynb`, `explores`, retired manifest keys)                 |

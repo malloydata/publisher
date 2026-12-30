@@ -254,7 +254,7 @@ export const SECRET_FIELD_NAMES = [
    "credential",
    "token",
    "secret",
-   // A sync's or a credential's secrets, hidden as a whole: a sync's keys are of its source's choosing.
+   // A credential's secrets, hidden as a whole.
    "secrets",
    // Credential-bearing HTTP headers.
    "authorization",
@@ -279,29 +279,6 @@ const NORMALIZED_SECRET_NAMES: ReadonlySet<string> = new Set(
 /** Whether a field or header name is one of {@link SECRET_FIELD_NAMES}. */
 export function isSecretFieldName(name: string): boolean {
    return NORMALIZED_SECRET_NAMES.has(normalizedName(name));
-}
-
-/**
- * A settings key as {@link containsSecretName} compares it: lower case, with no
- * whitespace, `_`, `-` or `.`. Wider than {@link normalizedName}, which the
- * logger's mask and the store's secret split also use, so a name written
- * `private.key` or `api key` is one here without moving what those mask or split.
- */
-export function normalizeSettingKey(key: string): string {
-   return key.toLowerCase().replace(/[\s_.-]/g, "");
-}
-
-/**
- * Whether a settings key contains any of {@link SECRET_FIELD_NAMES}, with no
- * exclusions (`connection_string` and `sas_url` count, unlike in
- * {@link namesSecretConfigValue}): for a check that must fail closed.
- */
-export function containsSecretName(key: string): boolean {
-   const k = normalizeSettingKey(key);
-   for (const name of NORMALIZED_SECRET_NAMES) {
-      if (k.includes(name)) return true;
-   }
-   return false;
 }
 
 /**

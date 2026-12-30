@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Connection, destination, sync and credential secrets encrypted at rest under
+// Connection, destination and credential secrets encrypted at rest under
 // store.secretsKey (storage/secret_cipher.ts), on this run's backend
 // (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
 
@@ -402,15 +402,6 @@ describe("secrets at rest in the store", () => {
          type: "ducklake",
          config: { ducklakeConnection: { catalog: { password: PASSWORD } } },
       });
-      await repo.updateSyncs("env", () => [
-         {
-            name: "s",
-            source: "src",
-            package: "p",
-            settings: {},
-            secrets: { token: PASSWORD },
-         },
-      ]);
       await repo.updateCredentials("env", () => [
          {
             name: "s",
@@ -432,9 +423,6 @@ describe("secrets at rest in the store", () => {
          name: "lake",
          type: "ducklake",
          ducklakeConnection: { catalog: { password: PASSWORD } },
-      });
-      expect((await repo.listSyncs(envId))[0].secrets).toEqual({
-         token: PASSWORD,
       });
       expect((await repo.listCredentials(envId))[0].secrets).toEqual({
          token: PASSWORD,
@@ -1014,71 +1002,6 @@ describe("secrets at rest in the store", () => {
       const error = new SecretKeyError("The secret of w is encrypted");
       expect(error).toBeInstanceOf(BadRequestError);
       expect(internalErrorToHttpError(error, { log: false }).status).toBe(400);
-   });
-
-   it("a sync secret no key opens reads as none, is named without its value, and is kept by a write that sends none", async () => {
-      withKeys(KEY_A);
-      const sync = (settings: Record<string, unknown>, secrets = {}) => ({
-         name: "s",
-         source: "stripe",
-         package: "p",
-         settings,
-         secrets,
-      });
-      await repo.updateSyncs("env", () => [sync({}, { api_key: PASSWORD })]);
-      // A secrets row whose plaintext is not JSON, sealed for its ref.
-      const ref = "syncs/not-json";
-      await db.run(
-         "INSERT INTO secrets (ref, ciphertext, key_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-         [
-            ref,
-            sealSecretRow(
-               "hunter2-not-json{",
-               ref,
-               makeKeyring(KEY_A, undefined),
-            ).ciphertext,
-            idOf(KEY_A),
-            "2026-01-01",
-            "2026-01-01",
-         ],
-      );
-      const read = await readSecrets(db, [ref]);
-      expect(read.unreadable.has(ref)).toBe(true);
-
-      withKeys(KEY_B);
-      const errors = spyOn(logger, "error");
-      try {
-         const stored = await repo.getSync(envId, "s");
-         expect(stored!.secrets).toEqual({});
-         expect(stored!.secretsUnreadable).toBe(true);
-         await repo.getSync(envId, "s");
-         // Logged, naming the ref, never the value.
-         const lines = errors.mock.calls.map((c) => JSON.stringify(c));
-         expect(lines.length).toBeGreaterThan(0);
-         expect(lines.join()).not.toContain(PASSWORD);
-         // An edit that sends no secret keeps the stored one.
-         await repo.updateSyncs("env", (current) =>
-            current.map((s) => ({ ...sync({ a: 1 }), secrets: s.secrets })),
-         );
-      } finally {
-         errors.mockRestore();
-      }
-      withKeys(KEY_A);
-      const after = await repo.getSync(envId, "s");
-      expect(after!.settings).toEqual({ a: 1 });
-      expect(after!.secrets).toEqual({ api_key: PASSWORD });
-      expect(after!.secretsUnreadable).toBeUndefined();
-      // A write that changes the source still drops it, as before.
-      await repo.updateSyncs("env", () => [
-         { ...sync({ a: 1 }), source: "github" },
-      ]);
-      expect((await repo.getSync(envId, "s"))!.secrets).toEqual({});
-      expect(
-         await db.all(
-            "SELECT ref FROM secrets WHERE ref LIKE 'syncs/%' AND ref <> ?",
-            [ref],
-         ),
-      ).toEqual([]);
    });
 
    it("a credential secret no key opens reads as none, is named without its value, and is kept by a write that sends none", async () => {

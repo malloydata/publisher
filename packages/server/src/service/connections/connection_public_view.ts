@@ -3,7 +3,6 @@ import { BadRequestError } from "../../errors";
 import { withoutMissingMarks } from "../../storage/sealed_values";
 
 type ApiConnection = components["schemas"]["Connection"];
-type ApiSync = components["schemas"]["Sync"];
 
 /**
  * The public view of a connection config, which holds warehouse credentials.
@@ -193,18 +192,6 @@ const DUCKLAKE: PublicShape = {
    readableSchemas: "any",
 };
 
-// `secrets` is omitted: a sync's credentials sit under keys its source
-// chooses, so they are hidden as a whole.
-const SYNC: PublicShape = {
-   name: "scalar",
-   source: "scalar",
-   package: "scalar",
-   // Documented as non-secret and round-tripped verbatim.
-   settings: "any",
-};
-
-const SYNCS: PublicShape = { syncs: listOf(SYNC) };
-
 const PUBLIC_CONNECTION: PublicShape = {
    resource: "scalar",
    name: "scalar",
@@ -267,7 +254,6 @@ export const PUBLIC_FIELDS_BY_SCHEMA: Readonly<
    AttachedDatabase: Object.keys(ATTACHED_DATABASE),
    ConnectionProxy: Object.keys(PROXY),
    ConnectionAttributes: Object.keys(CONNECTION_ATTRIBUTES),
-   Sync: Object.keys(SYNC),
 };
 
 /**
@@ -283,7 +269,7 @@ export const PUBLIC_FIELDS_BY_INLINE_PATH: Readonly<
 };
 
 /** Keys that address an object's prototype rather than its own fields. */
-export const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
    "__proto__",
    "constructor",
    "prototype",
@@ -390,16 +376,6 @@ export function toPublicConnection(connection: ApiConnection): ApiConnection {
    flattenWithheld(hiddenFields(stored, PUBLIC_CONNECTION) ?? {}, "", withheld);
    if (withheld.length > 0) view.withheldFields = withheld.sort();
    return view as ApiConnection;
-}
-
-/** The sync as the API is allowed to return it: no `secrets`, and `withheldFields` names the set ones. */
-export function toPublicSync(sync: ApiSync): ApiSync {
-   const stored = withoutWithheldFields(sync);
-   const view = (projectShape(stored, SYNC) ?? {}) as Record<string, unknown>;
-   const withheld: string[] = [];
-   flattenWithheld(hiddenFields(stored, SYNC) ?? {}, "", withheld);
-   if (withheld.length > 0) view.withheldFields = withheld.sort();
-   return view as ApiSync;
 }
 
 export function toPublicConnections(
@@ -701,25 +677,6 @@ export function mergeConnectionUpdate(
    }
    refuseDroppedServicePrincipal(current, incoming, merged);
    return merged as ApiConnection;
-}
-
-// Each entry keeps the `secrets` it sends none of; no exclusive slots, since a sync secret named `password` selects nothing.
-export function mergeSyncs(
-   stored: readonly ApiSync[],
-   incoming: readonly ApiSync[],
-): ApiSync[] {
-   const merged = mergeOverShape(
-      { syncs: stored },
-      { syncs: incoming },
-      SYNCS,
-      [],
-   );
-   return merged["syncs"] as ApiSync[];
-}
-
-/** An entry that is exactly `{name}` keeps the stored connection or sync whole, `configEtag` included. */
-export function isBareEntry(entry: Record<string, unknown>): boolean {
-   return Object.keys(entry).length === 1 && typeof entry["name"] === "string";
 }
 
 // The shallow spread cannot reach a credential nested inside an object `incoming` replaced, so what `shape` hides is grafted back.

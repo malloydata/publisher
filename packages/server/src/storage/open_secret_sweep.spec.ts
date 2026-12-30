@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What every open of the store deletes of rows that are gone. The store's mark
- * (store_mark.ts) stays: this release and every later one must spare it.
+ * What every open of the store deletes: the secret of each row that is gone, and
+ * the syncs a rolled-back release left. The store's mark (store_mark.ts) stays:
+ * this release and every later one must spare it.
  */
 
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
@@ -55,12 +56,10 @@ async function inStore<T>(work: (db: DuckDBConnection) => Promise<T>) {
 it("runs the same statements at every open, the first and each later one", async () => {
    const sweep = [
       [
-         "DELETE FROM syncs WHERE environment_id <> ? AND environment_id NOT IN (SELECT id FROM environments)",
-         [STORE_MARK_ENVIRONMENT],
-      ],
-      [
          "DELETE FROM credentials WHERE environment_id NOT IN (SELECT id FROM environments)",
       ],
+      ["DELETE FROM secrets WHERE left(ref, 6) = 'syncs/'"],
+      ["DELETE FROM syncs WHERE environment_id <> ?", [STORE_MARK_ENVIRONMENT]],
       [
          "DELETE FROM secrets WHERE left(ref, ?) = ? AND ref NOT IN (SELECT ? || id FROM connections)",
          [12, "connections/", "connections/"],
@@ -68,10 +67,6 @@ it("runs the same statements at every open, the first and each later one", async
       [
          "DELETE FROM secrets WHERE left(ref, ?) = ? AND ref NOT IN (SELECT ? || id FROM storage_destinations)",
          [21, "storage_destinations/", "storage_destinations/"],
-      ],
-      [
-         "DELETE FROM secrets WHERE left(ref, ?) = ? AND ref NOT IN (SELECT ? || environment_id || '/' || name FROM syncs)",
-         [6, "syncs/", "syncs/"],
       ],
       [
          "DELETE FROM secrets WHERE left(ref, ?) = ? AND ref NOT IN (SELECT ? || environment_id || '/' || name FROM credentials)",
@@ -82,19 +77,26 @@ it("runs the same statements at every open, the first and each later one", async
    expect(await open()).toEqual(sweep);
 });
 
-it("deletes, at an open, a sync and a credential whose environment is gone, and the secret of each kind whose row is gone, and no other", async () => {
+it("deletes, at an open, each sync but the store's mark, a credential whose environment is gone, every sync's secret and the secret of each kind whose row is gone, and no other", async () => {
    await open();
    await inStore(async (db) => {
-      // Their secrets, `syncs/gone/s` and `credentials/gone/c` below, go only once these rows have.
       await db.run(
-         "INSERT INTO syncs (environment_id, name, source, package_name, settings, created_at, updated_at) VALUES ('gone', 's', 'src', 'pkg', '{}', now(), now())",
+         "INSERT INTO environments (id, name, path, created_at, updated_at) VALUES ('live', 'live', '/live', now(), now())",
       );
+      for (const environment of ["live", "gone"]) {
+         await db.run(
+            "INSERT INTO syncs (environment_id, name, source, package_name, settings, created_at, updated_at) VALUES (?, 's', 'src', 'pkg', '{}', now(), now())",
+            [environment],
+         );
+      }
+      // Its secret, `credentials/gone/c` below, goes only once this row has.
       await db.run(
          "INSERT INTO credentials (environment_id, name, settings, created_at, updated_at) VALUES ('gone', 'c', '{}', now(), now())",
       );
       for (const ref of [
          "connections/gone",
          "storage_destinations/gone",
+         "syncs/live/s",
          "syncs/gone/s",
          "credentials/gone/c",
          "later_kind/kept",
@@ -107,14 +109,12 @@ it("deletes, at an open, a sync and a credential whose environment is gone, and 
    });
    await open();
    const left = await inStore(async (db) => ({
-      syncs: await db.all("SELECT name FROM syncs WHERE environment_id <> ?", [
-         STORE_MARK_ENVIRONMENT,
-      ]),
+      syncs: await db.all("SELECT environment_id FROM syncs"),
       credentials: await db.all("SELECT name FROM credentials"),
       secrets: await db.all("SELECT ref FROM secrets"),
    }));
    expect(left).toEqual({
-      syncs: [],
+      syncs: [{ environment_id: STORE_MARK_ENVIRONMENT }],
       credentials: [],
       secrets: [{ ref: "later_kind/kept" }],
    });

@@ -12,6 +12,7 @@ import {
    DEFAULT_EMBEDDING_MIN_SIMILARITY,
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
+import { BadRequestError } from "./errors";
 import { logger } from "./logger";
 import {
    describeSource,
@@ -105,7 +106,6 @@ type FilesystemPath =
    | `~/${string}`;
 type GcsPath = `gs://${string}`;
 type ApiConnection = components["schemas"]["Connection"];
-type ApiSync = components["schemas"]["Sync"];
 export type Theme = components["schemas"]["Theme"];
 
 /**
@@ -145,7 +145,6 @@ export type Environment = {
    packages: Package[];
    connections?: Connection[];
    storageDestinations?: Connection[];
-   syncs?: ApiSync[];
 };
 
 /**
@@ -188,8 +187,6 @@ export type ProcessedEnvironment = {
     * validates destinations in `processStorageDestinations`.
     */
    storageDestinations: ApiConnection[];
-   /** Present only when the file declares `syncs`; checked when the environment is written. */
-   syncs?: ApiSync[];
 };
 
 export type ProcessedPublisherConfig = {
@@ -1949,6 +1946,41 @@ export const convertConnectionsToApiConnections = (
       }));
 };
 
+/**
+ * Refuses a write or a config that carries `syncs`, at the environment or in a
+ * connection or destination: dropping it unsaid would look like it was stored.
+ */
+export function refuseSyncs(carrier: {
+   name?: unknown;
+   syncs?: unknown;
+   connections?: unknown;
+   storageDestinations?: unknown;
+}): void {
+   const entriesOf = (kind: string, list: unknown): [string, unknown][] =>
+      Array.isArray(list) ? list.map((entry) => [kind, entry]) : [];
+   const found = [
+      ...entriesOf("environment", [carrier]),
+      ...entriesOf("connection", carrier.connections),
+      ...entriesOf("storage destination", carrier.storageDestinations),
+   ].find(
+      ([, entry]) => (entry as { syncs?: unknown } | null)?.syncs !== undefined,
+   );
+   if (found) {
+      const [kind, entry] = found;
+      const { name } = entry as { name?: unknown };
+      const label = (of: string, its: unknown) =>
+         typeof its === "string" ? `${of} "${its}"` : `the ${of}`;
+      const inside =
+         entry !== carrier && typeof carrier.name === "string"
+            ? ` of ${label("environment", carrier.name)}`
+            : "";
+      const where = label(kind, name) + inside;
+      throw new BadRequestError(
+         `\`syncs\` is no longer supported: remove it from ${where}. No sync ever pulled a row.`,
+      );
+   }
+}
+
 export const getProcessedPublisherConfig = (
    serverRoot: string,
 ): ProcessedPublisherConfig => {
@@ -1969,6 +2001,9 @@ export const getProcessedPublisherConfig = (
          );
          continue;
       }
+
+      // Before any skip below, so a `syncs` never goes unnoticed in an entry that is dropped.
+      refuseSyncs(environment);
 
       if (!environment.name || typeof environment.name !== "string") {
          // Index only: the entry carries ${VAR}-substituted credentials, and
@@ -2033,9 +2068,6 @@ export const getProcessedPublisherConfig = (
          storageDestinations: Array.isArray(environment.storageDestinations)
             ? (environment.storageDestinations as ApiConnection[])
             : [],
-         ...(environment.syncs === undefined
-            ? {}
-            : { syncs: environment.syncs as ApiSync[] }),
          ...(resolvedTheme ? { theme: resolvedTheme } : {}),
       });
    }

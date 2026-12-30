@@ -976,19 +976,13 @@ export class CatalogAdmin {
             // before the statement it guards, as a load checks its table lock
             // before its commit.
             await assertHeld();
-            // A sync or destination declared since admission owns the schema now; checked in memory, in the tick the drop is sent.
+            // A destination declared since admission owns the schema now; checked in memory, in the tick the drop is sent.
             this.refuseDestinationSchema(name, schema);
             await s.runSQL(
                `DROP SCHEMA IF EXISTS ${q(name)}.${q(schema)} CASCADE`,
             );
          }),
       );
-      // A landing that ran while the drop was in flight recorded a receipt for a schema the drop then removed.
-      const lake = this.connection(name, undefined);
-      for (const environment of this.environments?.getLoadedEnvironments() ??
-         []) {
-         environment.forgetLanded(lake, schema);
-      }
       logger.info("Dropped a schema from a DuckLake catalog", {
          catalog: name,
          schema,
@@ -2190,8 +2184,7 @@ export class CatalogAdmin {
       if (body && Object.keys(body).length > 0) {
          throw badRequest("The request takes no body.");
       }
-      // A compaction changes no row, so a sync's schema is allowed.
-      this.refuseDestinationSchema(name, schema, { syncs: false });
+      this.refuseDestinationSchema(name, schema);
       return this.admitted(name, schema, table, undefined, async (lock) => {
          const { pg, pgAfterCommit, assertLockHeld, fence, tag } = lock;
          if (!(await liveTableExists(pg, name, schema, table))) {
@@ -2536,28 +2529,8 @@ export class CatalogAdmin {
       }
    }
 
-   /** A sync's schema is the one its landed tables are to go in, so an admin write there is refused, in memory, from the environments' configured syncs. */
-   private refuseSyncSchema(catalog: string, schema: string): void {
-      const lake = this.connection(catalog, undefined);
-      for (const environment of this.environments?.getLoadedEnvironments() ??
-         []) {
-         if (environment.syncSchemasIn(lake).includes(schema.toLowerCase())) {
-            throw new CatalogAdminError(
-               409,
-               "SCHEMA_IS_DESTINATION",
-               `'${schema}' is a sync's schema: environment '${environment.getEnvironmentName()}' declares a sync of that name, whose tables land there, so tables you write belong in another schema, created with PUT /catalogs/{catalog}/schemas/{schema}.`,
-            );
-         }
-      }
-   }
-
    /** A person's table in a destination's build schema would feed the incompatible-table rebuild and be served as the build's, and dropping the schema would remove every build table. */
-   private refuseDestinationSchema(
-      catalog: string,
-      schema: string,
-      { syncs = true }: { syncs?: boolean } = {},
-   ): void {
-      if (syncs) this.refuseSyncSchema(catalog, schema);
+   private refuseDestinationSchema(catalog: string, schema: string): void {
       const lake = this.connection(catalog, undefined);
       for (const environment of this.environments?.getLoadedEnvironments() ??
          []) {

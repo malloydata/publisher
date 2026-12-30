@@ -4,6 +4,7 @@
 import { logger } from "../logger";
 import { isSecretFieldName } from "../redaction";
 import type { CatalogQueries } from "./catalog_driver";
+import { tableExists } from "./migrations/introspect";
 import {
    type Keyring,
    keyring,
@@ -32,7 +33,7 @@ import { STORE_MARK_ENVIRONMENT } from "./store_mark";
 export const FIELDS = "secretFields";
 
 /** A table whose rows carry settings and a secret: docs/publisher-v1.md. */
-type SettingsTable = EntryTable | "syncs" | "credentials";
+type SettingsTable = EntryTable | "credentials";
 
 /** One whose rows also have a `config`, the whole entry as 0.26.1 and earlier read it. */
 export type EntryTable = "connections" | "storage_destinations";
@@ -327,12 +328,7 @@ export function withFields(
    return fields === undefined ? rest : { ...rest, [FIELDS]: fields };
 }
 
-/** A sync has no id column: its secret is derived from its environment's id and its name. */
-export function syncRowId(environmentId: string, name: string): string {
-   return `${environmentId}/${name}`;
-}
-
-/** As a sync's: a credential has no id column either. */
+/** A credential has no id column: its secret is derived from its environment's id and its name. */
 export function credentialRowId(environmentId: string, name: string): string {
    return `${environmentId}/${name}`;
 }
@@ -341,7 +337,6 @@ export function credentialRowId(environmentId: string, name: string): string {
 const ROW_ID_SQL: Record<SettingsTable, string> = {
    connections: "id",
    storage_destinations: "id",
-   syncs: "environment_id || '/' || name",
    credentials: "environment_id || '/' || name",
 };
 
@@ -354,7 +349,6 @@ export function secretRef(table: SettingsTable, id: string): string {
 const SETTINGS_TABLES: readonly SettingsTable[] = [
    "connections",
    "storage_destinations",
-   "syncs",
    "credentials",
 ];
 
@@ -448,8 +442,7 @@ interface SecretsRead {
  * nothing is encrypted; a sealed one is opened with the key its envelope
  * names (secret_cipher.ts). A row no key opens is listed in `unreadable`,
  * never read as text, so only its own entry goes without it: the rest of the
- * environment still reads, and its writer can keep the row (SyncRepository,
- * CredentialRepository).
+ * environment still reads, and its writer can keep the row (CredentialRepository).
  * Named in the log, never quoted.
  */
 export async function readSecrets(
@@ -519,21 +512,24 @@ export async function writeSettings(
 }
 
 /**
- * Delete every secret of a connection, destination, sync or credential whose
- * row is gone, and first the syncs and credentials of an environment that is.
- * The release before, after a rollback, deletes an environment without its
- * credentials; run at every open, this removes what such a delete left. The
- * store's mark is a sync of no environment, and stays: never take that
- * exception into a 0.30.x patch, nor out of a later release (store_mark.ts).
+ * Delete every secret of a connection, destination or credential whose row is
+ * gone, and first the credentials of an environment that is. The release
+ * before, after a rollback, deletes an environment without its credentials; it
+ * also writes the retired `syncs`, whose rows and secrets go. Run at every
+ * open, this removes what such a release left. The store's mark is a sync of
+ * no environment, and stays: never take that exception into a 0.30.x patch,
+ * nor out of a later release (store_mark.ts).
  */
 export async function sweepOrphanSecrets(q: CatalogQueries): Promise<void> {
    await q.run(
-      "DELETE FROM syncs WHERE environment_id <> ? AND environment_id NOT IN (SELECT id FROM environments)",
-      [STORE_MARK_ENVIRONMENT],
-   );
-   await q.run(
       "DELETE FROM credentials WHERE environment_id NOT IN (SELECT id FROM environments)",
    );
+   await q.run("DELETE FROM secrets WHERE left(ref, 6) = 'syncs/'");
+   if (await tableExists(q, "syncs")) {
+      await q.run("DELETE FROM syncs WHERE environment_id <> ?", [
+         STORE_MARK_ENVIRONMENT,
+      ]);
+   }
    // Only refs under the prefixes this release owns: a secret of a kind a
    // later release adds is left alone after a rollback to this one. `left`
    // rather than LIKE, in which the `_` of a table name is a wildcard.

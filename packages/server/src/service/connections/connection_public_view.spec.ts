@@ -31,12 +31,10 @@ const SENTINEL = "SENTINEL-SECRET-DO-NOT-RETURN";
  */
 const COMPUTED_FIELDS: Readonly<Record<string, readonly string[]>> = {
    Connection: ["withheldFields"],
-   Sync: ["withheldFields"],
 };
 
 const KNOWN_SECRET_FIELDS: Readonly<Record<string, readonly string[]>> = {
    Connection: [],
-   Sync: ["secrets"],
    PostgresConnection: ["password", "connectionString"],
    BigqueryConnection: ["serviceAccountKeyJson"],
    SnowflakeConnection: ["password", "privateKey", "privateKeyPass"],
@@ -299,6 +297,16 @@ describe("toPublicConnection", () => {
          },
          withheldFields: ["postgresConnection.password"],
       } as ApiConnection);
+   });
+
+   it("never returns a field the API does not declare, though a stored config holds it", () => {
+      const view = toPublicConnection({
+         name: "lake",
+         type: "ducklake",
+         undeclared: [{ secrets: { token: SENTINEL } }],
+      } as unknown as ApiConnection);
+      expect(view).not.toHaveProperty("undeclared");
+      expect(JSON.stringify(view)).not.toContain(SENTINEL);
    });
 
    it("keeps a bigquery connection's dbmeta switch", () => {

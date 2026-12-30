@@ -48,7 +48,6 @@ import {
 } from "./materialization_build_session";
 import { runSQLBounded } from "../../core/bounded_sql";
 import { errMessage } from "../../../utils";
-import { lostCreateRace } from "./materialization_build_session";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -172,43 +171,6 @@ export async function schemaExists(
       ),
    );
    return found.length > 0;
-}
-
-/** The schemas that were absent; a create another replica won counts as made. */
-export async function createSchemas(
-   session: DuckDBConnection,
-   catalog: string,
-   schemas: readonly string[],
-): Promise<string[]> {
-   const created: string[] = [];
-   for (const schema of schemas) {
-      if (await schemaExists(session, catalog, schema)) continue;
-      try {
-         await session.runSQL(
-            `CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(catalog, STORAGE_DIALECT)}.${quoteIdentifier(schema, STORAGE_DIALECT)}`,
-         );
-      } catch (error) {
-         if (!lostCreateRace(error, "schema")) throw error;
-      }
-      created.push(schema);
-   }
-   return created;
-}
-
-/** Create each schema in a destination's catalog, never altering one that exists; answers the ones that were absent. */
-export async function createStorageSchemas(params: {
-   destinationName: string;
-   destinationConnection: ApiConnection;
-   schemas: readonly string[];
-   environmentPath: string;
-}): Promise<string[]> {
-   refuseUnderSimulation("creating a schema in a storage destination");
-   const { destinationName, destinationConnection, environmentPath } = params;
-   return withDestinationSession(
-      { destinationName, destinationConnection, environmentPath },
-      { purpose: "create_schema" },
-      (session) => createSchemas(session, destinationName, params.schemas),
-   );
 }
 
 /**

@@ -83,8 +83,7 @@ const ALLOWED: Array<{ delete: string; why: string }> = [
       why: "the per-table fallback of the delete above",
    },
    // A row's secret goes on the transaction its caller hands in (`q`): the
-   // one that writes or deletes the owning connection, destination, sync or
-   // credential row.
+   // one that writes or deletes the owning connection, destination or credential row.
    ...[
       "storage/secrets.ts :: DELETE FROM secrets WHERE ref IN (${marks})",
       "storage/secrets.ts :: DELETE FROM secrets WHERE ref IN (SELECT ? || ${ROW_ID_SQL[table]} FROM ${table} WHERE environment_id = ?)",
@@ -93,17 +92,19 @@ const ALLOWED: Array<{ delete: string; why: string }> = [
       why: "runs on the transaction that writes or deletes the row owning the secret",
    })),
    {
-      // At open: the syncs of an environment the release before deleted alone.
-      delete:
-         "storage/secrets.ts :: DELETE FROM syncs WHERE environment_id <> ? AND environment_id NOT IN (SELECT id FROM environments)",
-      why: "a single idempotent statement at open that removes the syncs of an environment a rollback deleted",
-   },
-   {
       // At open: the credentials of an environment the release before deleted alone.
       delete:
          "storage/secrets.ts :: DELETE FROM credentials WHERE environment_id NOT IN (SELECT id FROM environments)",
       why: "a single idempotent statement at open that removes the credentials of an environment a rollback deleted",
    },
+   // At open: the retired syncs a rollback wrote again, and their secrets.
+   ...[
+      "storage/secrets.ts :: DELETE FROM secrets WHERE left(ref, 6) = 'syncs/'",
+      "storage/secrets.ts :: DELETE FROM syncs WHERE environment_id <> ?",
+   ].map((statement) => ({
+      delete: statement,
+      why: "a single idempotent statement at open that removes what a rollback wrote to a retired table",
+   })),
    {
       // At open: one statement, idempotent, removing what a rollback's
       // deletes left; a crash before it runs leaves the next open to do it.

@@ -16,7 +16,7 @@
 type Spy = { mock: { calls: unknown[][] } };
 
 /** Whether a logger call's arguments name `marker`, reading an Error by its name and message (JSON drops both). */
-export function mentions(args: unknown[], marker: string): boolean {
+function mentions(args: unknown[], marker: string): boolean {
    return JSON.stringify(args, (_key, value) =>
       value instanceof Error ? `${value.name}: ${value.message}` : value,
    ).includes(marker);

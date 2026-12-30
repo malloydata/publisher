@@ -762,7 +762,7 @@ own user and is not a sandbox.
 
 ## Secrets in the store
 
-Connection, storage-destination and sync secrets are kept in the store (`publisher.db`, or the
+Connection and storage-destination secrets are kept in the store (`publisher.db`, or the
 Postgres store). With `store.secretsKey` set they are encrypted at rest with AES-256-GCM. Without it
 they are plaintext, so anyone who can read the server root, the Postgres schema or a backup of either
 can read them, and each start warns `store_secrets_plaintext`. Set the key:

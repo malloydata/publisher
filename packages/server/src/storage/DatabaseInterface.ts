@@ -16,7 +16,6 @@ import type {
 } from "./records/last_compile";
 import type { PackageRecord } from "./records/package";
 import type { StorageDestination } from "./records/storage_destination";
-import type { SyncInput, SyncRecord } from "./records/sync";
 import type { CredentialInput, CredentialRecord } from "./records/credential";
 import type {
    NewVersion,
@@ -35,7 +34,6 @@ export type {
 } from "./records/last_compile";
 export type { PackageRecord } from "./records/package";
 export type { StorageDestination } from "./records/storage_destination";
-export type { SyncInput, SyncRecord } from "./records/sync";
 export type { CredentialInput, CredentialRecord } from "./records/credential";
 export type {
    NewVersion,
@@ -335,7 +333,7 @@ export interface ResourceRepository
    /**
     * What one environment request changed, in one transaction: its
     * description, each list it carried as that list's desired state, and its
-    * syncs and credentials (environment_change.ts). Nothing it did not carry
+    * credentials (environment_change.ts). Nothing it did not carry
     * is read or written, and a step that fails undoes the others. Answers the
     * credentials it changed as {@link updateCredentials} does, and as `owned`
     * the storage destinations of a `configured` change that may build into a
@@ -626,18 +624,6 @@ export interface ResourceRepository
    /** Deletes the rows in one transaction: all of them, or none if a delete fails. */
    deleteConnections(ids: string[]): Promise<void>;
 
-   // Syncs, keyed by the id of the environment that holds them; the
-   // environment's cascade removes them.
-   listSyncs(environmentId: string): Promise<SyncRecord[]>;
-   /** Reads no secret, unlike {@link listSyncs}. */
-   listSyncNames(environmentId: string): Promise<string[]>;
-   getSync(environmentId: string, name: string): Promise<SyncRecord | null>;
-   /** Reads the environment's syncs and writes the list `decide` returns, in one transaction; answers the list as written, or undefined when the environment has no row. */
-   updateSyncs(
-      environment: string,
-      decide: (current: SyncRecord[]) => SyncInput[],
-   ): Promise<SyncRecord[] | undefined>;
-
    // Credentials, keyed by the id of the environment that holds them; the
    // environment's cascade removes them.
    listCredentials(environmentId: string): Promise<CredentialRecord[]>;
@@ -900,8 +886,6 @@ export interface EnvironmentChange {
    description?: string;
    connections?: readonly NamedSettings[];
    storageDestinations?: readonly NamedSettings[];
-   /** The syncs `updateSyncs` takes: the environment's whole list, decided from what the transaction reads. */
-   syncs?: (current: SyncRecord[]) => SyncInput[];
    /** The credentials `updateCredentials` takes: the environment's whole list, decided from what the transaction reads. */
    credentials?: (current: CredentialRecord[]) => CredentialInput[];
    /**
