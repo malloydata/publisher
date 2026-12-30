@@ -167,7 +167,9 @@ Its files and lease are set in the process doc's
 - `namedExceptions` lists each small addition let past a patch gate, with its `adds` list and
   its `consumerRow`; it is `[]` when there are none. One that also changes a message text lists each
   change, written by hand, in `rewords`, as `{ "id": "messages:<item>", "from": "<whole old text>", "to": "<whole new text>" }`
-  with no wildcard, and `ledger.mjs validate` checks the shape. `routedOut` lists each fix moved to another
+  with no wildcard, and `ledger.mjs validate` checks the shape. Only a text nobody can read may be
+  reworded, and the maintainer is asked about each one first
+  ([Limits](../../../docs/release-process.md#limits)); `SUMMARY.md` shows both texts. `routedOut` lists each fix moved to another
   release, or to `"backlog"` when no release is chosen yet, and why; it is present only when a fix
   was routed out.
 - `waivers` lists each process rule the maintainer set aside for this release, such as the

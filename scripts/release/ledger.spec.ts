@@ -243,6 +243,16 @@ describe("validate", () => {
       return validate(l, { now }).problems.join("\n");
     };
     expect(found([reword])).toBe("");
+    const listed = copy(live[1].ledger);
+    listed.namedExceptions[0].rewords = [reword];
+    // Both texts are in the summary, whole, for whoever approves the patch.
+    expect(summary(listed)).toContain(
+      [
+        "  - Reworded `messages:service/a.ts › f`:",
+        '    - was: "The table is gone."',
+        '    - now: "The table was dropped."',
+      ].join("\n"),
+    );
     for (const wrong of [
       reword,
       [],

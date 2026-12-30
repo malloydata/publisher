@@ -168,7 +168,7 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
    - run `node scripts/release/patch-gate.mjs <previous tag> --allow <the ledger>` on the fix's
      head, and again on `main` before announcing; it must exit 0. It fails on any change to the API
      spec, an error code, a reason value, a message text (unless the ledger lists the exact
-     rewording) or a default, and on any addition the
+     rewording, which [the limits](../../../docs/release-process.md#limits) allow only for a text nobody can read, and after asking the maintainer) or a default, and on any addition the
      ledger's `namedExceptions[].adds` does not list. Record its `--json` output as the step's
      evidence;
    - the consumer's plan-diff against the patch is clean.

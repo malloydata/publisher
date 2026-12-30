@@ -578,6 +578,14 @@ export function summary(ledger) {
             : "") +
           `Consumer row: ${stop(e.consumerRow)}`,
       );
+      // Both texts, whole: the approver decides on what is shown here.
+      for (const r of e.rewords ?? []) {
+        out.push(
+          `  - Reworded \`${r.id}\`:`,
+          `    - was: ${JSON.stringify(r.from)}`,
+          `    - now: ${JSON.stringify(r.to)}`,
+        );
+      }
     }
   }
   if (ledger.routedOut?.length) {
