@@ -119,12 +119,12 @@ describe("`syncs` is refused", () => {
       [
          "inside a connection",
          { connections: [{ ...lake(), syncs: [sync] }] },
-         'connection "lake"',
+         `connection "lake" of environment "${ENV}"`,
       ],
       [
          "inside a storage destination",
          { storageDestinations: [destination({ syncs: [] })] },
-         'storage destination "dest"',
+         `storage destination "dest" of environment "${ENV}"`,
       ],
    ];
 

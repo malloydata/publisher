@@ -1951,6 +1951,7 @@ export const convertConnectionsToApiConnections = (
  * connection or destination: dropping it unsaid would look like it was stored.
  */
 export function refuseSyncs(carrier: {
+   name?: unknown;
    syncs?: unknown;
    connections?: unknown;
    storageDestinations?: unknown;
@@ -1967,8 +1968,13 @@ export function refuseSyncs(carrier: {
    if (found) {
       const [kind, entry] = found;
       const { name } = entry as { name?: unknown };
-      const where =
-         typeof name === "string" ? `${kind} "${name}"` : `the ${kind}`;
+      const label = (of: string, its: unknown) =>
+         typeof its === "string" ? `${of} "${its}"` : `the ${of}`;
+      const inside =
+         entry !== carrier && typeof carrier.name === "string"
+            ? ` of ${label("environment", carrier.name)}`
+            : "";
+      const where = label(kind, name) + inside;
       throw new BadRequestError(
          `\`syncs\` is no longer supported: remove it from ${where}. No sync ever pulled a row.`,
       );
