@@ -3773,9 +3773,23 @@ export class Package implements LoadGatedPackage {
    /** Its stored entries alone, for code that must skip extracts; null when none. */
    public getBuildPlan(only: StoredEntriesOnly): BuildPlan | null;
    public getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null {
-      return only?.mechanism === "stored"
-         ? this.mz.getBuildPlan({ mechanism: "stored" })
-         : this.mz.getBuildPlan();
+      if (only?.mechanism === "stored") {
+         return this.mz.getBuildPlan({ mechanism: "stored" });
+      }
+      // No plan of its extracts is not a plan without them: it is made
+      // again, and the reader retries, as `getExtractPlan`'s does.
+      if (this.mz.plan.extractPlanFailed) {
+         this.replanUndecided();
+         throw this.extractsNotPlanned();
+      }
+      return this.mz.getBuildPlan();
+   }
+
+   /** What a reader is told where the package's extracts could not be planned. */
+   private extractsNotPlanned(): BuildPlanRefreshingError {
+      return new BuildPlanRefreshingError(
+         `The extracts of package ${this.packageName} could not be planned. It is tried again. Retry shortly.`,
+      );
    }
 
    /**
@@ -3786,11 +3800,7 @@ export class Package implements LoadGatedPackage {
    public getExtractPlan(): readonly PlannedExtract[] {
       this.replanUndecided();
       // No plan is not a package without extracts.
-      if (this.mz.plan.extractPlanFailed) {
-         throw new BuildPlanRefreshingError(
-            `The extracts of package ${this.packageName} could not be planned. It is tried again. Retry shortly.`,
-         );
-      }
+      if (this.mz.plan.extractPlanFailed) throw this.extractsNotPlanned();
       return this.mz.plan.extractPlan;
    }
 

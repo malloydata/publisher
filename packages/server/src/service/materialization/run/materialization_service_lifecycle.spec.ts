@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import * as sinon from "sinon";
 import {
    BadRequestError,
+   BuildPlanRefreshingError,
    EnvironmentNotFoundError,
    InvalidStateTransitionError,
    MaterializationConflictError,
@@ -165,6 +166,21 @@ describe("MaterializationService", () => {
             expect(ctx.repository.createMaterialization.called).toBe(false);
          },
       );
+
+      it("refuses the run, to retry, while the package's plan cannot be read whole", async () => {
+         // As `Package.getBuildPlan()` throws while its extracts are being
+         // planned, or could not be: a run of a plan without them would
+         // read as done.
+         setPackage(ctx.environmentStore, {
+            getBuildPlan: () => {
+               throw new BuildPlanRefreshingError("retry shortly");
+            },
+         });
+         await expect(
+            ctx.service.createMaterialization("my-env", "pkg", {}),
+         ).rejects.toThrow(BuildPlanRefreshingError);
+         expect(ctx.repository.createMaterialization.called).toBe(false);
+      });
 
       it("defaults to auto mode in metadata", async () => {
          ctx.repository.getActiveMaterialization.resolves(null);

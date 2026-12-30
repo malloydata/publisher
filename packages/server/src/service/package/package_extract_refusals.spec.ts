@@ -49,6 +49,12 @@ function packageOver(said: {
                if (isUndecided || said.failed) replanned++;
             },
          },
+         // As PackageMaterialization joins them: a planning that failed
+         // leaves no extract to join.
+         getBuildPlan: (only?: { mechanism: "stored" }) =>
+            only
+               ? null
+               : { graphs: [], sources: {}, extracts: said.last ?? [] },
       },
    });
    return { pkg, replanned: () => replanned };
@@ -91,6 +97,25 @@ describe("why a package withholds an extract's copy", () => {
       const { pkg, replanned } = packageOver({ failed: true });
       expect(() => pkg.getExtractPlan()).toThrow(BuildPlanRefreshingError);
       expect(replanned()).toBe(1);
+   });
+
+   it("is no build plan without its extracts where none could be planned, and is planned again", () => {
+      const { pkg, replanned } = packageOver({ failed: true });
+      expect(() => pkg.getBuildPlan()).toThrow(BuildPlanRefreshingError);
+      expect(replanned()).toBe(1);
+      // The stored entries alone never wait on the extracts.
+      expect(pkg.getBuildPlan({ mechanism: "stored" })).toBeNull();
+      expect(replanned()).toBe(1);
+   });
+
+   it("is the build plan as it stands once a planning landed", () => {
+      const { pkg, replanned } = packageOver({ last: [] });
+      expect(pkg.getBuildPlan()).toEqual({
+         graphs: [],
+         sources: {},
+         extracts: [],
+      } as never);
+      expect(replanned()).toBe(0);
    });
 
    it("plans again only while an extract is undecided and the package is in use", () => {
