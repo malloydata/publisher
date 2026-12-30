@@ -371,11 +371,10 @@ files, though its row is there. The flush counts toward
 a package of thousands of files publishes seconds slower there. A `.git` folder in the package is not
 flushed: nothing reads it.
 
-This covers published versions only. The packages an environment is created with (the `packages` of a
-`POST /environments`), and a reload of such a package from its location, are not flushed. A power loss
-soon after either answered can leave a file of theirs cut short, a CSV with fewer rows for example, and the
-next boot serves it without an error. Reload the package from its location after such a loss, or publish
-it as a version.
+The packages an environment is created with (the `packages` of a `POST /environments`), and a reload of such
+a package from its location, are flushed the same way before they are put in place, and a flush that fails
+fails the request and changes nothing. Before 0.32.1 they were not flushed: a power loss soon after either
+answered could leave a CSV with fewer rows, which the next boot served without an error.
 
 Ordinary writes are ordered so that a crash part way through one never reads as a loss. A publish
 marks the version folder it places (`<env>/.staging/.placing/<pkg>/<version>`) until its row commits.

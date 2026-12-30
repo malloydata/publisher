@@ -162,6 +162,29 @@ describe("the #(rollup) measure grammar", () => {
       }
    });
 
+   it("reads a truncated time as unreadable, wherever it is and however it is spelled (#3104)", () => {
+      for (const code of [
+         "max(ts.day)",
+         "min(ts.MONTH)",
+         "ts.week.max()",
+         "max(carriers.ts.years)",
+         "count(ts.day)",
+         "amount.sum() { where: ts.day = created.day }",
+      ]) {
+         expect(render({ m: code })).toMatchObject({
+            kind: "unreadable",
+            detail: expect.stringContaining("a truncated time"),
+         });
+      }
+      // A field named by a keyword is quoted, and a time function is a call.
+      expect(render({ m: "max(carriers.`day`)" })).toMatchObject({
+         partials: ["max: max(carriers.`day`)"],
+      });
+      expect(render({ m: "max(day(ts))" })).toMatchObject({
+         partials: ["max: max(day(ts))"],
+      });
+   });
+
    it("refuses a measure that refers to itself rather than looping", () => {
       expect(render({ m: "a + 1", a: "m * 2" })).toMatchObject({
          kind: "unreadable",

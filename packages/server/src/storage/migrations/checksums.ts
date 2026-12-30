@@ -100,7 +100,7 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0046_refuse_before_0310":
       "cea511cd37dba6ee7489e7b76c358c529682831d87dfe423b7af10d214f6353f",
    "0047_schema_claims":
-      "68525bac89b3e077f8568719c4e75267870f55a9b9ab384e3565d101127dc4e6",
+      "50f130c9b82b44a0648d38cbbac7b25f28c73760e1fe9470c368f4224f7173ac",
    "0048_credentials":
       "cdad055aace3b1fd9c1a6c96502f13f88b161a5280ab956aaeaef0b532a63bec",
 };

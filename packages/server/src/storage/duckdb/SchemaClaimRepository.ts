@@ -11,14 +11,16 @@ import type {
    SchemaOwner,
 } from "../DatabaseInterface";
 import type { CatalogDriver } from "../catalog_driver";
-import { storedDestinationPlaces } from "./StorageDestinationRepository";
+import {
+   mayBuildInto,
+   storedDestinationPlaces,
+} from "./StorageDestinationRepository";
 
 /**
  * The `schema_claims` table (migration `schema_claims`): the one package, of
  * any environment, whose pipelines own a schema of a lake catalog. A row goes
- * with its environment, or with the schema an operator drops; a package that
- * stops declaring the schema leaves its row, for a claim that names it as
- * `released`.
+ * with its environment, or when its owner is released; until then another
+ * package takes it only by a claim that names that owner as `released`.
  */
 export class SchemaClaimRepository {
    constructor(
@@ -68,7 +70,7 @@ export class SchemaClaimRepository {
    /** See ResourceRepository.isDestinationSchema. */
    async isDestination(key: SchemaKey): Promise<boolean> {
       return (await storedDestinationPlaces(this.db, this.placeOf)).some(
-         isAt(keyParams(key)),
+         (place) => mayBuildInto(place, key),
       );
    }
 
@@ -91,9 +93,10 @@ export class SchemaClaimRepository {
     * means it is gone, and two claimers that both free a row still meet on the
     * insert's key.
     *
-    * A first claim reads the stored destinations in the transaction it writes in,
-    * as a request's destinations read the claims (environment_change.ts): of two
-    * at once, the later one sees the other and is refused.
+    * A first claim takes no schema a stored destination may build into. It reads
+    * them in the transaction it writes in, as a request's destinations read the
+    * claims (environment_change.ts): of two at once, the later one sees the
+    * other and is refused.
     */
    async claim(claim: SchemaClaim): Promise<SchemaClaimHolder | null> {
       const key = keyParams(claim);
@@ -108,11 +111,11 @@ export class SchemaClaimRepository {
       const row = await this.db.transaction(async (tx) => {
          await tx.run(
             `DELETE FROM schema_claims
-              WHERE catalog = ? AND schema_name = ? AND environment_id <> ?
+              WHERE catalog = ? AND schema_name = ?
                 AND NOT EXISTS (
                    SELECT 1 FROM environments e
                     WHERE e.id = schema_claims.environment_id)`,
-            [...key, environmentId],
+            key,
          );
          if (
             claim.takeUnowned &&
@@ -120,7 +123,9 @@ export class SchemaClaimRepository {
                "SELECT 1 FROM schema_claims WHERE catalog = ? AND schema_name = ?",
                key,
             )) &&
-            (await storedDestinationPlaces(tx, this.placeOf)).some(isAt(key))
+            (await storedDestinationPlaces(tx, this.placeOf)).some((place) =>
+               mayBuildInto(place, claim),
+            )
          ) {
             return null;
          }
@@ -150,12 +155,6 @@ export class SchemaClaimRepository {
       );
    }
 }
-
-/** Whether a destination builds into the schema of `key`, {@link keyParams}'s. */
-const isAt =
-   ([catalog, schema]: readonly [string, string]) =>
-   (place: SchemaKey) =>
-      place.catalog === catalog && place.schemaName === schema;
 
 /** The key's values as the table holds them: the schema in lower case, since DuckLake finds one whatever its case. */
 function keyParams(key: SchemaKey): [string, string] {

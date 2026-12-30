@@ -3,6 +3,7 @@
 
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type {
+   CatalogHash,
    DestinationPlaceOf,
    EnvironmentChange,
    NamedSettings,
@@ -19,6 +20,7 @@ import {
 } from "../secrets";
 import { newId } from "./rows";
 import { replaceCredentials } from "./CredentialRepository";
+import { mayBuildInto } from "./StorageDestinationRepository";
 import { replaceSyncs } from "./SyncRepository";
 import { BadRequestError } from "../../errors";
 import { canonicalJson } from "../../service/address/digest";
@@ -129,23 +131,20 @@ export async function ownedDestinations(
    placeOf: DestinationPlaceOf,
 ): Promise<OwnedDestination[]> {
    if (next.length === 0) return [];
-   const at = (catalog: string, schema: string) => `${catalog}.${schema}`;
-   const owned = new Set(
-      (
-         await q.all<{ catalog: string; schema_name: string }>(
-            `SELECT c.catalog, c.schema_name FROM schema_claims c
-               JOIN environments e ON e.id = c.environment_id`,
-         )
-      ).map((claim) => at(claim.catalog, claim.schema_name)),
-   );
-   if (owned.size === 0) return [];
+   const claims = (
+      await q.all<{ catalog: CatalogHash; schema_name: string }>(
+         `SELECT c.catalog, c.schema_name FROM schema_claims c
+            JOIN environments e ON e.id = c.environment_id`,
+      )
+   ).map((row) => ({ catalog: row.catalog, schemaName: row.schema_name }));
+   if (claims.length === 0) return [];
    return next.flatMap(({ name, config }) => {
       const place = placeOf(config);
-      return place && owned.has(at(place.catalog, place.schemaName))
+      return place && claims.some((claim) => mayBuildInto(place, claim))
          ? [
               {
                  name,
-                 reason: `builds into "${place.schemaName}", a schema a #(pipeline) owns: its tables would sit beside the pipeline's. Set ducklakeConnection.destinationSchema to a schema of its own (create the schema first with PUT /catalogs/{catalog}/schemas/{schema}).`,
+                 reason: `${place.catalog ? "builds" : "may build"} into "${place.schemaName}", a schema a #(pipeline) owns: its tables would sit beside the pipeline's. Set ducklakeConnection.destinationSchema to a schema of its own (create the schema first with PUT /catalogs/{catalog}/schemas/{schema}).`,
               },
            ]
          : [];

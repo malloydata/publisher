@@ -159,6 +159,7 @@ hash function, and is listed under [exceptions](#deliberate-exceptions).
 | Destination place, `destinationPlace/1` (`address/connection_identity.ts`)                                       | `digest`, over `canonicalJson` of its settings     |
 | Build place, `publisher-build-place/1` (`address/connection_identity.ts`)                                        | `digest`, over the files path and its store        |
 | Input key, `inputKey/1` (`address/input_key.ts`)                                                                 | `digest`                                           |
+| Lake catalog, `lakeCatalog/1` (`connections/types/ducklake_inlining.ts`)                                         | `digest`                                           |
 | Contract row guard, `publisher-contract-row/1` (`address/contract_row_guard.ts`)                                 | `digest`                                           |
 | A whole contract's `contract_hash` (`storage/duckdb/VersionContractRepository.ts`)                               | `sha256Hex(text)`                                  |
 | `sourceContentSha` (`package_revision.ts`)                                                                       | `sha256Stream`, own framing                        |

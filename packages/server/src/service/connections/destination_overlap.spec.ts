@@ -5,10 +5,12 @@ import { describe, expect, it } from "bun:test";
 import type { components } from "../../api";
 import { BadRequestError } from "../../errors";
 import { managedReadSchemas } from "./connection_type";
+import { catalogHash } from "./types";
 import {
    destinationOverlaps,
    extractSchemasCurrent,
    destinationsInManagedMain,
+   destinationSchemaKey,
    refuseListedDestinationSchema,
    withExtractSchemas,
 } from "./destination_overlap";
@@ -516,5 +518,34 @@ describe("an unset metadataSchema is public, where DuckLake keeps the catalog (0
             [destinationOn("public", "materialized")],
          ),
       ).not.toThrow();
+   });
+});
+
+describe("destinationSchemaKey", () => {
+   it("places a lake by its catalog and schema, in lower case, `main` when it declares none", () => {
+      const destination = lake("dest", { host: "pg", databaseName: "cat" });
+      const catalog = catalogHash(destination.ducklakeConnection);
+      expect(catalog).toBeDefined();
+      expect(destinationSchemaKey(destination)).toEqual({
+         catalog,
+         schemaName: "main",
+      });
+      destination.ducklakeConnection!.destinationSchema = "Stored";
+      expect(destinationSchemaKey(destination)).toEqual({
+         catalog,
+         schemaName: "stored",
+      });
+   });
+
+   it("places a lake whose settings do not tell its catalog by schema alone", () => {
+      expect(
+         destinationSchemaKey(lake("dest", { databaseName: "cat" })),
+      ).toEqual({ catalog: undefined, schemaName: "main" });
+   });
+
+   it("places no destination that is not a lake", () => {
+      expect(
+         destinationSchemaKey({ name: "dest", type: "postgres" }),
+      ).toBeUndefined();
    });
 });

@@ -83,7 +83,7 @@ export function runStoreBindingResolverFor(
 }
 
 /** `entries`, each with no passed key check in its contract ({@link contractWithoutPassedKeys}). */
-function withoutPassedKeyChecks(
+export function withoutPassedKeyChecks(
    entries: Record<string, ManifestEntry>,
 ): Record<string, ManifestEntry> {
    return Object.fromEntries(

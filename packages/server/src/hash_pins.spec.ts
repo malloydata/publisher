@@ -30,6 +30,7 @@ import {
    attachmentDigest,
    azureSecretName,
 } from "./service/connections/connection";
+import { catalogHash } from "./service/connections/types";
 import { setupIdentity } from "./service/duckdb/duckdb_lockdown";
 import { computeSqlFingerprint } from "./service/entities/dim_index_entity_id";
 import { extractTextDigest } from "./service/extracts/extract_scan";
@@ -100,6 +101,16 @@ const PINS: [string, () => unknown | Promise<unknown>, unknown][] = [
             { promptHash: "ph", modelId: "model" },
          ),
       "727709520479d94895de09333e5d864e1ed9e8cd98cfae230fe8690b6161ad37",
+   ],
+   [
+      "lake catalog hash",
+      () =>
+         catalogHash({
+            catalog: {
+               postgresConnection: { host: "pg", databaseName: "shop" },
+            },
+         }),
+      "26206a1e7783740c23a0246e86b0b467563cbeb8207c04bb17db65d82372c837",
    ],
    [
       "get_context result key",
