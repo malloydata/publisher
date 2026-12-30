@@ -276,6 +276,8 @@ A copy of over a million rows gets no predicted time. A draft server with no man
 how long it took in the log. The run takes the one run most, then the slowest, and so on in turns, up to `top`, and `next` says why it took each.
 With no `loggedMs` it takes those run most.
 
+The loop itself reads no log of the questions people asked: a host that keeps them brings its own reader, and its questions become a set by `skill:eval-import`.
+
 **Queries whose givens have no value in the log.** A log may keep the names of a query's givens and not their values. Such a line
 holds `givenKeys`, the names it still needs. A person sets the values to time with under `[speed]`, such as
 `givens = { REPORT_ID = 7 }`. `next` says which values were used, and the rows keep them. A query that still lacks one is left out and

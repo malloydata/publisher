@@ -46,22 +46,18 @@ Two rules make it work:
 
 ## Evaluation skills
 
-`eval-loop`, `eval-answer`, `eval-diagnose`, `eval-improve` and `eval-report` are the model-evaluation loop: a set
-of questions with goldens computed from raw tables, a blind answerer over the model, a judge, a
-diagnosis of each failure, and one smallest model edit gated by a re-run. `eval-import` comes
-before all of it: it turns a question list, in whatever shape it arrived, into a set, and decides
-what each arriving key is actually worth. `eval-transcript-review` needs no key: it reviews a sample of chat
+`eval-loop`, `eval-answer`, `eval-judge`, `eval-diagnose`, `eval-improve` and `eval-report` are the model-evaluation
+loop: a set of questions, each with a golden (an approved value and one query on the model that gives it), an agent that
+answers knowing nothing of the test, a judge, a diagnosis of each failure, and one small model edit at a time, kept only
+when the same questions asked again support it. `eval-import` comes before all of it: it turns a question list, in
+whatever shape it arrived, into a set. `eval-transcript-review` needs no golden: it reviews a sample of chat
 transcripts against a rubric (faithful to the results, used what search returned, no wasted calls,
-recovered from errors, right package) and says who owns each failure. They ship in the `eval` group. Their Python scripts import each
-other by path from `skills/eval-answer/scripts`, so they run in place from a checkout, not from the
-pack. `manifests/publisher-local.json`'s groups are what the loop installs for the
-agents it spawns: the blind answerer, the agent under measurement, loads `analysis`, never the
-`eval` group, which is what keeps the judge's rubric and the acceptance check away from the agent
-they score. The engine-side evaluation of `get_context` itself (fixed-term replay, contract probes)
-is deliberately **not** here: it is Credible's question about its hosted engine and lives in
-Credible's own repo. `credibledata/malloy-samples#23` is a set anyone can run the loop on.
+recovered from errors, right package) and says who owns each failure. They ship in the `eval` group. Their Python
+scripts run in place from a checkout, not from the pack. The answering agent never loads the `eval` group, which keeps
+the judge's rubric away from the agent it scores. `skills/eval-loop/scripts/search_check.py` checks `get_context` on
+its own, with written searches and no agent.
 
-These seven are Publisher's own and ship nowhere else: no Credible manifest lists
+These eight are Publisher's own and ship nowhere else: no Credible manifest lists
 one, and none is mirrored. `ms2data/agent-skills` does carry nine skills named
 `credible-eval-*`, which are a different set with no name in common -- Credible's
 engine-side evaluation, not this loop.

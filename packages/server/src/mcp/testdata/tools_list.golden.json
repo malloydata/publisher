@@ -865,7 +865,7 @@
     },
     {
       "name": "eval-loop",
-      "description": "Run the quality and latency loop on a Malloy package: score answers against goldens, diagnose failures, keep only the model edits the keep rule supports. Use to score, improve or speed up a model over a set of questions. Not for one answer (eval-answer) or one stored table (malloy-materialization)."
+      "description": "Run the quality and latency loop on a Malloy package: score answers against goldens, diagnose failures, keep only the model edits the evidence supports. Use to score, improve or speed up a model over a set of questions. Not for one answer (eval-answer) or one stored table (malloy-materialization)."
     },
     {
       "name": "eval-report",
