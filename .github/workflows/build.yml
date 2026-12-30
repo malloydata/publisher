@@ -649,7 +649,7 @@ jobs:
         env:
           HISTORY_SERVER_REQUIRED: "1"
           LOOP_PYTHON: ${{ steps.loop_python.outputs.python-path }}
-        run: '"$LOOP_PYTHON" -m unittest history_malloy_test history_model_test record_test'
+        run: '"$LOOP_PYTHON" -m unittest history_malloy_test history_model_test record_test results_model_test'
       # The eval loop's commands end to end against this job's built server: only the model
       # calls and the loader of a stored record are stood in for.
       - name: Eval loop end to end (npx only)

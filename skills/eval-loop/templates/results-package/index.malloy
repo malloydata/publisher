@@ -148,9 +148,16 @@ source: compared_query is query_change extend {
     billed_candidate is pick 10485760 when candidate_bytes > 0 and candidate_bytes < 10485760 else candidate_bytes
     // A copy in managed storage: a query it answers takes no time of the warehouse, and is billed at the price of that storage.
     is_managed is (json_extract_string!string(change_row.table_spec, '$.kind') = 'extract') ?? false
+    // As the loop counts it: a time that is not clearly another one is the same, by a fifth and by 30 milliseconds. So is one whose tries spread too far to tell.
+    counted_predicted_ms is pick base_ms when (abs(base_ms - predicted_ms) <= 30 or abs(predicted_ms / nullif(base_ms, 0) - 1) <= 0.2) ?? false else predicted_ms
+    counted_candidate_ms is pick base_ms when (move = 'noisy' or abs(base_ms - candidate_ms) <= 30 or abs(candidate_ms / nullif(base_ms, 0) - 1) <= 0.2) ?? false else candidate_ms
     managed_hour is pick priced.store_usd_per_compute_hour ?? 0 when is_managed else priced.usd_per_compute_hour
     base_usd is (billed_base * priced.usd_per_tib / 1099511627776) ?? (base_ms * priced.usd_per_compute_hour / 3600000)
-    predicted_usd is (billed_predicted * priced.usd_per_tib / 1099511627776 + (pick predicted_ms * managed_hour / 3600000 when is_managed else 0)) ?? (predicted_ms * managed_hour / 3600000)
+    predicted_usd is (billed_predicted * priced.usd_per_tib / 1099511627776 + (pick counted_predicted_ms * managed_hour / 3600000 when is_managed else 0)) ?? (counted_predicted_ms * managed_hour / 3600000)
+    // One build: what it costs the warehouse and, for a copy, what writing it costs in managed storage. And a day of keeping the table.
+    build_usd is ((pick 10485760 when change_row.build_bytes > 0 and change_row.build_bytes < 10485760 else change_row.build_bytes) * priced.usd_per_tib / 1099511627776
+      ?? (change_row.build_ms * priced.usd_per_compute_hour / 3600000)) + (pick (change_row.build_ms * priced.store_usd_per_compute_hour / 3600000) ?? 0 when is_managed else 0)
+    storage_usd is change_row.stored_bytes / 1000000000 * priced.store_usd_per_gb_month / 30
 
   dimension:
     #(doc) For a query that ran over the time limit before the change: how long it ran before it was stopped, in milliseconds. A lower limit, not a measured time: say "at least", and never add it up or subtract from it. Empty for every other query.
@@ -191,17 +198,26 @@ source: table_saving is compared_query -> {
     // Only for choosing the best table, as the loop does: a limit stands for a time, and no number of runs is one a day.
     weight is sum((time_or_limit - predicted_ms) * (k.runs_per_day ?? 1)) { where: is_predicted_faster }
     size is max(change_row.stored_bytes)
+    goal is max(priced.goal)
+    one_build_usd is max(build_usd)
+    storage_usd_per_day is max(storage_usd)
+    builds_per_day is max(change_row.refreshes_per_day)
+    // What the loop ranks by when the goal is cost and there is no price: bytes when every query has them, else time.
+    unpriced_saved is pick sum((base_bytes - predicted_bytes) * (k.runs_per_day ?? 1)) - max(change_row.refreshes_per_day * change_row.build_bytes) when count() { where: base_bytes is null } = 0
+      else sum((base_ms - counted_predicted_ms) * (k.runs_per_day ?? 1)) - max(change_row.refreshes_per_day * change_row.build_ms)
+} extend {
+  dimension: usd_per_day_saved is usd_saved_per_day - builds_per_day * one_build_usd - (storage_usd_per_day ?? 0)
 }
 
 // Building block, not published: the best of the tables each run proposed that nobody has decided on, chosen as the loop
-// does: the most time saved on queries it makes clearly faster, the smaller of two that save the same. When none makes one
-// faster, the first.
+// does: the most time saved on queries it makes clearly faster, the smaller of two that save the same. When the goal is a
+// lower cost, the most saved a day. When none saves anything, the first.
 source: best_table is table_saving extend {
   join_one: d is decision on d.run_id = run_id and d.candidate_n = candidate_n
 } -> {
   where: d.run_id is null
-  select: run_id, candidate_n, weight, tie is pick 0 when weight = 0 else size ?? 0
-  calculate: place is row_number() { partition_by: run_id order_by: weight desc, tie, candidate_n }
+  select: run_id, candidate_n, gain is pick usd_per_day_saved ?? unpriced_saved ?? 0 when goal = 'cost' else weight, tie is pick 0 when weight = 0 or goal = 'cost' else size ?? 0
+  calculate: place is row_number() { partition_by: run_id order_by: gain desc, tie, candidate_n }
 } -> {
   where: place = 1
   select: run_id, best_n is candidate_n
@@ -266,14 +282,14 @@ source: changes is candidate extend {
     #(doc) Whether the newest run of its loop for its package proposed the change or decided it. Filter on it for "the last run".
     in_newest_run is proposed_in.is_newest or (decided_in.is_newest ?? false)
 
-    #(doc) For a stored table: an estimate of what one build costs the warehouse, in US dollars: the bytes it reads, or the time it takes, times the price. Empty without a price.
-    est_build_usd is ((pick 10485760 when build_bytes > 0 and build_bytes < 10485760 else build_bytes) * proposed_in.usd_per_tib / 1099511627776) ?? (build_ms * proposed_in.usd_per_compute_hour / 3600000)
+    #(doc) For a stored table: an estimate of what one build costs, in US dollars: the bytes it reads, or the time it takes, times the price. For a copy, with what writing it costs in managed storage. Empty without a price.
+    est_build_usd is saving.one_build_usd
 
     #(doc) For a stored table: an estimate of what keeping it costs a day, in US dollars. Empty when its size or the price of storage is not known.
-    est_storage_usd_per_day is stored_bytes / 1000000000 * proposed_in.store_usd_per_gb_month / 30
+    est_storage_usd_per_day is saving.storage_usd_per_day
 
-    #(doc) For a stored table: an estimate of what it was predicted to save a day, in US dollars, after paying for its rebuilds and for keeping it. Below zero means it costs more than it saves. Storage with no price is left out. Empty without a price for the queries.
-    est_usd_per_day_saved is saving.usd_saved_per_day - refreshes_per_day * est_build_usd - (est_storage_usd_per_day ?? 0)
+    #(doc) For a stored table: an estimate of what it was predicted to save a day, in US dollars, after paying for its rebuilds and for keeping it. Below zero means it costs more than it saves. Storage with no price is left out. On a warehouse billed by running time it is the low figure: what is saved if the warehouse already runs for other work. Empty without a price for the queries.
+    est_usd_per_day_saved is saving.usd_per_day_saved
 
     #(doc) For a stored table that was built: the bytes its build read, as the server said. Compare with build_bytes, the prediction.
     measured_build_bytes is d.build_bytes
@@ -290,7 +306,7 @@ source: changes is candidate extend {
     #(doc) For a stored table: how many queries it is predicted to make clearly faster (by more than a fifth, and by more than 30 milliseconds). Use it to compare proposed tables.
     predicted_faster_count is saving.faster_count
 
-    #(doc) Whether this is the best of the tables its run proposed that nobody has decided on: the one predicted to save the most time a day on queries it makes clearly faster.
+    #(doc) Whether this is the best of the tables its run proposed that nobody has decided on: the one predicted to save the most time a day on queries it makes clearly faster or, when the goal of the run is a lower cost, the one predicted to lower the cost of a day most.
     is_best_proposed is best.best_n is not null
 
     #(doc) For a stored table: how many queries have been timed with it built. 0 means it was only proposed or picked, so nothing is known yet about what it made faster.
@@ -1054,7 +1070,7 @@ against measured.
 |#
 source: query_changes is compared_query include {
   public: *
-  internal: time_or_limit, k, change_row, settled, with_it, timed_move, priced, billed_base, billed_predicted, billed_candidate, is_managed, managed_hour, base_usd, predicted_usd
+  internal: time_or_limit, k, change_row, settled, with_it, timed_move, priced, billed_base, billed_predicted, billed_candidate, is_managed, managed_hour, base_usd, predicted_usd, counted_predicted_ms, counted_candidate_ms, build_usd, storage_usd
 } extend {
   internal join_one: c is changes on c.run_id = run_id and c.candidate_n = candidate_n
   internal join_one: in_run is runs on in_run.run_id = run_id
@@ -1089,19 +1105,19 @@ source: query_changes is compared_query include {
     est_base_usd is billed_base * in_run.usd_per_tib / 1099511627776
 
     #(doc) An estimate of what one run of the query was predicted to cost with the change, in US dollars. Empty when there is no price or no prediction.
-    est_predicted_usd is billed_predicted * in_run.usd_per_tib / 1099511627776 + (pick predicted_ms * managed_hour / 3600000 when is_managed else 0)
+    est_predicted_usd is billed_predicted * in_run.usd_per_tib / 1099511627776 + (pick counted_predicted_ms * managed_hour / 3600000 when is_managed else 0)
 
     #(doc) An estimate of what one run of the query costs with the change, from the bytes measured, in US dollars. Empty when there is no price or no measurement.
-    est_candidate_usd is billed_candidate * in_run.usd_per_tib / 1099511627776 + (pick candidate_ms * managed_hour / 3600000 when is_managed and is_answered_by_table else 0)
+    est_candidate_usd is billed_candidate * in_run.usd_per_tib / 1099511627776 + (pick counted_candidate_ms * managed_hour / 3600000 when is_managed and is_answered_by_table else 0)
 
     #(doc) What one run of the query cost before where the warehouse bills by running time, in US dollars: its time times the price. A rough figure for comparing before with after, not a bill: it assumes the query had the warehouse to itself, and leaves out idle time, minimum charges and sharing. Empty when there is no such price.
     est_base_compute_usd is base_ms * in_run.usd_per_compute_hour / 3600000
 
     #(doc) The same rough running-time cost of one run, from the predicted time. For a copy in managed storage, at the price of that storage.
-    est_predicted_compute_usd is pick null when in_run.usd_per_compute_hour is null else predicted_ms * managed_hour / 3600000
+    est_predicted_compute_usd is pick null when in_run.usd_per_compute_hour is null else counted_predicted_ms * managed_hour / 3600000
 
     #(doc) The same rough running-time cost of one run, from the time measured with the change. For a copy in managed storage, at the price of that storage.
-    est_candidate_compute_usd is pick null when in_run.usd_per_compute_hour is null else candidate_ms * managed_hour / 3600000
+    est_candidate_compute_usd is pick null when in_run.usd_per_compute_hour is null else counted_candidate_ms * managed_hour / 3600000
 
     #(doc) What the change is, in one line.
     change_title is c.title
