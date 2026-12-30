@@ -74,7 +74,8 @@ which is killed after a grace, and the run settles as `cancelled`, whatever the
 child fails with after; only a child that had finished and reports a valid
 `done` even so is `done`. Every other early end (a refused range file, a broken protocol, another
 protocol version, a throw from `onEvent`) stops the child the same way, with its
-own code or the error thrown. A shutdown, and the end of this process, kill the group at once.
+own code or the error thrown. The last step of a shutdown, and the end of this
+process, kill the group with no grace period.
 
 **The kill reaches the group, and the container is the boundary.** A helper that
 called `setsid` left the group and survives: it can still write to its own run's

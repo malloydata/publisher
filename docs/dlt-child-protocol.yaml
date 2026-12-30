@@ -87,11 +87,11 @@ info:
       `staging.dir/dlt` (dlt's own files: `DLT_DATA_DIR`, its pipelines, `TMPDIR`, and the directory the host starts the child in) and `staging.dir/out` (the staged
       objects), and between two child calls of one process it empties `staging.dir` and makes them again. The child
       points `HOME`, dlt's project directory and its working directory at one fresh temporary directory of its own (made in its process's temp directory, `staging.dir/dlt` when the host starts it; never inherited), so no `.dlt/secrets.toml` or `config.toml` of an operator's is read, and removes it on exit.
-    - Keep the staging tree under 32 directory levels, and its names in UTF-8: the host does not measure a tree that breaks either, and refuses it (`ingest-staging-full`).
+    - Keep the staging tree to 32 directory levels, and its names in UTF-8: the host does not measure a tree that breaks either, and refuses it (`ingest-staging-full`).
     - A source's own temporary directories (under `TMPDIR`, which the child points into `staging.dir/dlt`) must be
       group-writable, or the host cannot remove them after a kill and a killed run can leave them behind; a temporary
       file made with `tempfile.mkstemp` directly in `TMPDIR` is fine, since the directory is group-writable.
-    - `staging.maxBytes` bounds the whole run's staging, scratch files included. The host sums the whole directory, files
+    - `staging.maxBytes` bounds the whole staging directory of one table's pull, scratch files included. The host sums the whole directory, files
       the child never listed included, before it copies each staged object, and stops the child and fails the stream `ingest-staging-full`
       past the bound; the run's other streams run again in a new child. Stop before passing it and fail the stream `staging-full`. dlt normalizes a range beside its extracted
       files, so the disk needs `maxBytes` plus up to one range's normalized files.

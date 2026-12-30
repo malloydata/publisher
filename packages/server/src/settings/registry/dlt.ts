@@ -38,7 +38,7 @@ export const dlt = [
       defaultText: "`21474836480` (20 GiB)",
       fileForbidden: true,
       description:
-         "Most bytes a child may stage in one run before it fails the stream staging-full.",
-      notes: "Nothing starts a dlt run yet. Publisher will send it to the child as `staging.maxBytes`: a child stops before staging past it and fails its stream with the code `staging-full`. It bounds the whole run's staging directory (staged objects and the child's scratch files, in bytes on disk), not one range. dlt normalizes a range beside its extracted files, so leave room for up to one range's normalized files beyond it. Publisher sums the whole directory, files the child never listed included and a sparse file at its full length, together with what it already holds for the run, before it takes a range's files, and stops the child past the bound, with the same code. A variable and a flag only: never read from the config file (startup refuses a key there), so a push or a write cannot move it.",
+         "Most bytes a child may stage for one table of a run before it fails the stream staging-full.",
+      notes: "Nothing starts a dlt run yet. Publisher will send it to the child as `staging.maxBytes`: a child stops before staging past it and fails its stream with the code `staging-full`. It bounds the staging directory of one table a run pulls (staged objects and the child's scratch files, in bytes on disk), not one range. dlt normalizes a range beside its extracted files, so leave room for up to one range's normalized files beyond it. Publisher sums the whole directory, files the child never listed included and a sparse file at its full length, together with what it already holds for that table, before it takes a range's files, and stops the child past the bound. A variable and a flag only: never read from the config file (startup refuses a key there), so a push or a write cannot move it.",
    }),
 ];
