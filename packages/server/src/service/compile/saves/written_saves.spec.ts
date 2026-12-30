@@ -347,6 +347,26 @@ source: joining is raw extend { join_one: at is orders on id = at.id }
       ).toMatchObject({ rows: [{ n: 2 }], servedFrom: "database" });
    });
 
+   it("are not made of a file whose key has moved, and say which file", async () => {
+      const made = await version("edited");
+      // The folder no longer holds the text that the save was made of.
+      fs.appendFileSync(path.join(made.folder, "base.malloy"), "\n// edited");
+      const unsaved = await servedVersion(made, TABLES).then(
+         () => [] as { modelPath: string }[],
+         (error: Error) => JSON.parse(error.message) as { modelPath: string }[],
+      );
+      // The file itself, and each that imports it.
+      const paths = unsaved.map(({ modelPath }) => modelPath);
+      expect(paths).toContain("base.malloy");
+      for (const one of unsaved) {
+         expect(one).toMatchObject({
+            state: "unsaved",
+            keyMoved: true,
+            reason: `${one.modelPath} is not the file its save was made of.`,
+         });
+      }
+   });
+
    it("hold no folder and no name of a table", async () => {
       const made = await version();
       const served = await servedVersion(made, TABLES);
