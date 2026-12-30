@@ -1,10 +1,6 @@
-# A run belongs to whoever ran it, not to this repository. The set is the
-# questions and the answer key; everything an arm produces -- the record, the
-# transcripts, the write-up, the built report package -- stays out.
-#
-# The report package especially: it is a Malloy package, and it must never
-# land inside examples/storefront, where its eval_run.malloy would resolve
-# duckdb.table('data/*.csv') against the STOREFRONT package root and put
-# storefront itself into loadErrors.
+# A run belongs to whoever ran it, not to this repository. A set is the questions
+# and their goldens. The rows of a run (`rows` in loop.toml) and a copy of the
+# results app hold goldens and transcripts, so they stay out.
+*/rows/
+*/loop.toml
 */runs/
-run-package-*/
