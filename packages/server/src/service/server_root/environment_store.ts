@@ -150,6 +150,7 @@ import { environmentResource } from "../core/api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "../core/identity";
 import { refuseUnderSimulation } from "../core/simulation";
 import {
+   flushPackageTree,
    PENDING_PLACEMENTS_DIR,
    VersionStore,
 } from "../versions/version_store";
@@ -600,6 +601,8 @@ async function moveStagedPackages(
       await fs.promises.rename(safeJoinUnderRoot(staged, entry), target);
       moved.push(entry);
    }
+   // On disk before the caller removes the stage and its record.
+   if (moved.length > 0) await syncDirectory(environmentPath);
    return { moved, blocked };
 }
 
@@ -4077,6 +4080,8 @@ export class EnvironmentStore
             );
             mountErrors = loaded.mountErrors;
             liveRoots = loaded.liveRoots;
+            // Whole on disk before the record that says to move them in.
+            await flushPackageTree(staged);
          } catch (error) {
             await removeSetAside(staged);
             throw error;

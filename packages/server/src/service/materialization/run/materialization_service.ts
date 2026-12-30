@@ -3068,7 +3068,15 @@ export class MaterializationService {
          );
       }
       const { carried, renamed } = derived;
-      let derivedRefused = derived.refused;
+      // A declaration the plan refused holds no table in it, so deriving a
+      // standalone run's instructions never met it: named here, with its
+      // reason. A host reads it off the plan it instructs from.
+      let derivedRefused = {
+         ...(orchestrated
+            ? {}
+            : planRefusalsOf(target.planRefusals, opts.sourceNames)),
+         ...derived.refused,
+      };
       const {
          entries: builtEntries,
          failures: builtFailures,
@@ -3890,6 +3898,18 @@ function authorNameOfBuildSource(name: string): string | undefined {
       return `${result.sourceName} -> ${result.viewName}`;
    }
    return result?.queryName;
+}
+
+/** Of the plan's refusals, those a run of `sourceNames` (absent: every source) is of. */
+function planRefusalsOf(
+   refusals: Readonly<Record<string, RefusedSource>>,
+   sourceNames: readonly string[] | undefined,
+): Record<string, RefusedSource> {
+   return Object.fromEntries(
+      Object.entries(refusals).filter(
+         ([, { name }]) => !sourceNames || sourceNames.includes(name),
+      ),
+   );
 }
 
 /**
