@@ -69,7 +69,7 @@ import {
 import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
 
 /** The branches a group may land on. The maintainer adds each one. */
-export const GROUP_BASES = ["release/0.31"];
+export const GROUP_BASES = ["release/0.31", "release/0.32"];
 
 /** The most PRs in one group. */
 export const GROUP_LIMIT = 5;

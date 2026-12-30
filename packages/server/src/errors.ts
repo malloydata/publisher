@@ -2685,7 +2685,8 @@ export class ChainedShapeNotCarriedError extends Error {
  * runner must not. At create, 422 with `reason: FENCE_STALE`, a permanent
  * refusal (never 409, which a host retries): retrying the same epoch fails
  * the same way. During the run, a source's failure with `code: fence_stale`,
- * nothing written, not retryable. Raised only for a run that sent a fence.
+ * nothing written, not retryable: also, with no fence sent, an instruction
+ * whose generation is older than the build its table holds.
  */
 export class FenceStaleError extends Error {
    get kind(): "fence_stale" {
@@ -2697,8 +2698,8 @@ export class FenceStaleError extends Error {
 
    constructor(
       message: string,
-      /** The run's epoch. */
-      readonly fence: number,
+      /** The run's epoch, when it sent one. */
+      readonly fence?: number,
       /** The newer epoch recorded, when it was read. */
       readonly currentFence?: number,
    ) {

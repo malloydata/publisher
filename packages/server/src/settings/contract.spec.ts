@@ -2748,16 +2748,16 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
    "ducklake.newCatalogFormat": [
-      { name: "unset", expect: value("1.0") },
+      { name: "unset", expect: value("1.1") },
       {
          name: "PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT",
-         env: { PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT: "1.1" },
-         expect: value("1.1"),
+         env: { PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT: "1.0" },
+         expect: value("1.0"),
       },
       {
          name: "blank",
          env: { PUBLISHER_DUCKLAKE_NEW_CATALOG_FORMAT: "" },
-         expect: value("1.0"),
+         expect: value("1.1"),
       },
       {
          name: "an unknown format",

@@ -15,7 +15,7 @@ import {
    initializeSchema,
    planColumnReconcile,
 } from "./schema";
-import { RETIRED_COLUMNS, shapeDifferences } from "./schema_shape";
+import { shapeDifferences } from "./schema_shape";
 
 const TEST_DB_DIR = path.join(os.tmpdir(), "duckdb-column-reconcile-tests");
 
@@ -431,7 +431,11 @@ describe("planColumnReconcile", () => {
    });
 });
 
-describe("shapeDifferences and RETIRED_COLUMNS (#2851)", () => {
+describe("shapeDifferences and what a release retired (#2851)", () => {
+   const retired = {
+      tables: ["old_table"],
+      columns: ["packages.manifest_path", "packages.metadata"],
+   };
    const col = (table: string, name: string): ColumnShape => ({
       table_name: table,
       column_name: name,
@@ -444,44 +448,37 @@ describe("shapeDifferences and RETIRED_COLUMNS (#2851)", () => {
       constrained: new Map<string, string[]>(),
    });
 
-   it("accepts a store that has dropped a retired column, so the retiring release is a rollback target", () => {
-      for (const key of [
-         "packages.metadata",
-         "packages.manifest_path",
-         "version_contracts.contracts_malloy",
-         "versions.git_commit_sha",
-      ]) {
-         expect(RETIRED_COLUMNS.has(key)).toBe(true);
-      }
+   it("accepts a store that has dropped a retired table or column, so the retiring release is a rollback target", () => {
       const declared = shape([
          col("packages", "id"),
          col("packages", "manifest_path"),
          col("packages", "metadata"),
-         col("version_contracts", "contract"),
-         col("version_contracts", "contracts_malloy"),
+         col("old_table", "id"),
+      ]);
+      expect(
+         shapeDifferences(declared, shape([col("packages", "id")]), retired),
+      ).toEqual([]);
+   });
+
+   it("still checks a retired table or column the store has", () => {
+      const declared = shape([
+         col("packages", "id"),
+         { ...col("packages", "manifest_path"), is_nullable: false },
+         col("old_table", "id"),
+         col("old_table", "name"),
       ]);
       expect(
          shapeDifferences(
             declared,
             shape([
                col("packages", "id"),
-               col("version_contracts", "contract"),
+               col("packages", "manifest_path"),
+               col("old_table", "id"),
             ]),
-         ),
-      ).toEqual([]);
-   });
-
-   it("still checks a retired column the store has", () => {
-      const declared = shape([
-         col("packages", "id"),
-         { ...col("packages", "manifest_path"), is_nullable: false },
-      ]);
-      expect(
-         shapeDifferences(
-            declared,
-            shape([col("packages", "id"), col("packages", "manifest_path")]),
+            retired,
          ),
       ).toEqual([
+         "old_table.name VARCHAR (column missing)",
          "packages.manifest_path (nullability on disk NULL, declared NOT NULL)",
       ]);
    });
@@ -496,6 +493,7 @@ describe("shapeDifferences and RETIRED_COLUMNS (#2851)", () => {
          shapeDifferences(
             declared,
             shape([col("packages", "id"), col("packages", "manifest_path")]),
+            retired,
          ),
       ).toEqual(["packages.name VARCHAR (column missing)"]);
    });

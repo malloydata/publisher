@@ -350,7 +350,7 @@ for (const tier of tiers) {
             expect(after.considered).toContainEqual(
                expect.objectContaining({
                   outcome: "skipped",
-                  reason: "NOT_SERVED",
+                  reason: "INCOMPATIBLE",
                }),
             );
          });

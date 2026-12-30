@@ -87,6 +87,7 @@ const started = async (instead: Instead = {}) => {
             maker.make(version)
          ),
          write: maker.write.bind(maker),
+         buildModels: maker.buildModels.bind(maker),
       },
       bind: ((...args) =>
          (instead.bind ?? bindAtStart)(...args)) as typeof bindAtStart,

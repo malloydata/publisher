@@ -107,6 +107,18 @@ const STORE_LOCK_HOLDER = `
 /** A write refused because this server does not hold the store's lock. The boot waits on it. */
 export class StoreLockUnavailableError extends ServiceUnavailableError {}
 
+/**
+ * Whether a start that failed with `error` waits and tries again: the server
+ * could not be reached, or the store's lock was lost part way, to another
+ * process or to this one's own old session. Code that wraps an error while the
+ * store opens must pass these on as they are.
+ */
+export function startWaitsOut(error: unknown): boolean {
+   return (
+      isConnectionFailure(error) || error instanceof StoreLockUnavailableError
+   );
+}
+
 /** How long a close waits for the statement in progress. */
 const CLOSE_DRAIN_MS = 5_000;
 

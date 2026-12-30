@@ -71,8 +71,6 @@ source: strcol_reads is tr extend {
 interface Considered {
    outcome?: string;
    reason?: string;
-   code?: string;
-   declineCode?: string;
    detail?: string;
 }
 
@@ -249,7 +247,7 @@ describe("an inlined join_one's warehouse-native column", () => {
       expect(native.kind).toBe("live");
       expect(native.rows).toHaveLength(2);
       const declined = native.considered.find((c) => c.outcome === "skipped");
-      expect(declined?.declineCode).toBe("served_copy_column_left_out");
+      expect(declined?.reason).toBe("MISSING_FIELD");
       expect(declined?.detail).toContain("`s.geo`");
    }, 300_000);
 });

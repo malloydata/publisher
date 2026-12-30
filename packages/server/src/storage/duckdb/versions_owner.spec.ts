@@ -1,9 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// docs/design/server-domain.md §1.4 (SD-H2): `versions.owner`, written beside
-// `host_owned`, which the release before reads. From 0.29.0 the owner alone is
-// read (#2852; owner_and_run_columns.spec.ts).
+// docs/design/server-domain.md §1.4 (SD-H2): `versions.owner`, the one record
+// of who controls a version. 0045 drops `host_owned`, the mark before it (#2852).
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { CatalogDriver } from "../catalog_driver";
@@ -34,8 +33,8 @@ describe("a version's owner as a column", () => {
    });
 
    const stored = async (versionId: string) =>
-      db.get<{ owner: string | null; host_owned: boolean | null }>(
-         "SELECT owner, host_owned FROM versions WHERE environment_id = ? AND package_name = 'p' AND version_id = ?",
+      db.get<{ owner: string | null }>(
+         "SELECT owner FROM versions WHERE environment_id = ? AND package_name = 'p' AND version_id = ?",
          [envId, versionId],
       );
 
@@ -56,16 +55,14 @@ describe("a version's owner as a column", () => {
          { createPackage: true },
       );
 
-   it("is written on publish, beside host_owned", async () => {
+   it("is written on publish", async () => {
       await publish("1.0.0");
       await publish("2.0.0", true);
       expect(await stored("1.0.0")).toEqual({
          owner: "standalone",
-         host_owned: false,
       });
       expect(await stored("2.0.0")).toEqual({
          owner: "host:legacy",
-         host_owned: true,
       });
       expect((await repo.getVersion(envId, "p", "2.0.0"))?.owner).toBe(
          "host:legacy",
@@ -77,7 +74,6 @@ describe("a version's owner as a column", () => {
       await repo.markVersionHostOwned(envId, "p", "1.0.0");
       expect(await stored("1.0.0")).toEqual({
          owner: "host:legacy",
-         host_owned: true,
       });
       await db.run(
          "UPDATE versions SET owner = 'host:cp-1' WHERE version_id = '1.0.0'",
@@ -86,16 +82,27 @@ describe("a version's owner as a column", () => {
       expect((await stored("1.0.0"))?.owner).toBe("host:cp-1");
    });
 
+   it("adopts a version once: a second mark moves no revision", async () => {
+      await publish("1.0.0");
+      await repo.markVersionHostOwned(envId, "p", "1.0.0");
+      const adopted = await repo.getVersion(envId, "p", "1.0.0");
+      await repo.markVersionHostOwned(envId, "p", "1.0.0");
+      expect((await repo.getVersion(envId, "p", "1.0.0"))?.revision).toBe(
+         adopted!.revision,
+      );
+   });
+
    it("backfills a store's existing versions from host_owned and their manifest", async () => {
       await publish("1.0.0");
-      await publish("2.0.0", true);
+      await publish("2.0.0");
       await publish("3.0.0", true);
-      await db.run("UPDATE versions SET owner = NULL");
-      // A row 0016's backfill never reached: host-owned by its manifest.
-      await db.run(
-         "UPDATE versions SET host_owned = NULL WHERE version_id = '3.0.0'",
-      );
+      // As a release before 0029 left them. The third is a row 0016's
+      // backfill never reached: host-owned by its manifest.
       await forgetMigrationLedger(db);
+      await db.run("UPDATE versions SET owner = NULL");
+      await db.run(
+         "UPDATE versions SET host_owned = (version_id = '2.0.0') WHERE version_id <> '3.0.0'",
+      );
       await initializeSchema(db);
       expect((await stored("1.0.0"))?.owner).toBe("standalone");
       expect((await stored("2.0.0"))?.owner).toBe("host:legacy");

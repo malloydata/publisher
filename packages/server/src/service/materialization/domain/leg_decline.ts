@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * One vocabulary for why a serving leg does not answer a query: each decline
- * carries its public `SkipReason`, its code, the candidate `code` a
- * `NOT_SERVED` decline reports, and the caller's detail, all from one table.
+ * Why a stored table does not answer a query, as its public `SkipReason`: one
+ * map from each check of a serving leg ({@link DECLINES}), and one from each
+ * serve verdict ({@link VERDICT_SKIP_REASONS}).
  *
- * Thrown as a `LegDecline` by the view, rollup and served legs; read by the
- * router (query_router.ts, through `VariantSkipExplanation`) and the path
- * report (serve/query_path.ts). A decline's public form is fixed by its row,
- * never chosen at the throw site.
+ * A check is thrown as a `LegDecline` by the view, rollup and served legs, and
+ * read by the router (query_router.ts, through `VariantSkipExplanation`) and
+ * the path report (serve/query_path.ts). Its public reason is fixed by its
+ * row, never chosen at the throw site; its code stays inside the server.
  *
  * Pure.
  */
@@ -42,10 +42,17 @@ export interface VariantSkipExplanation {
 
 type SkipReason = components["schemas"]["SkipReason"];
 
+/** One row of {@link DECLINES}. */
+interface Decline {
+   reason: SkipReason;
+   yieldsToVerdict?: true;
+}
+
 /**
- * Every reason a leg declines a query, each with the public reason the path
- * report gives for it. A `NOT_SERVED` decline also names the candidate
- * `code` that explains it, in the serve verdict's words.
+ * Every check a leg declines a query by, each with the public reason the path
+ * report gives for it. With `yieldsToVerdict`, a serve verdict of the table,
+ * when it has one, is the reason reported instead: no query is answered from
+ * that table, whatever this one compares.
  *
  * - `view_shape_mismatch`, `query_shape_mismatch`: the query is not the shape
  *   the stored result answers (not a call of it, a refined call, or text that
@@ -96,9 +103,8 @@ type SkipReason = components["schemas"]["SkipReason"];
  * - `<leg>_result_order_comparison`: the result orders or groups by a string
  *   a stored table does not compare as its source does (or is unread).
  *
- * An access or row-scope decline is `ROW_LEVEL_GATE`, and a filter or result
- * decline is `COMPARISON_SEMANTICS`; on the served copy every one keeps the
- * documented `NOT_SERVED` with candidate code `served_copy`.
+ * On every leg, an access or row-scope decline is `ROW_LEVEL_GATE`, and a
+ * filter or result decline is `COMPARISON_SEMANTICS`.
  */
 const DECLINES = {
    rollup_missing_field: { reason: "MISSING_FIELD" },
@@ -108,14 +114,14 @@ const DECLINES = {
    rollup_merged_spellings: { reason: "COMPARISON_SEMANTICS" },
    rollup_not_built: { reason: "NOT_BUILT" },
    rollup_stale: { reason: "STALE" },
-   rollup_not_served: { reason: "NOT_SERVED", code: "served_copy" },
+   rollup_not_served: { reason: "READ_FAILED", yieldsToVerdict: true },
    rollup_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    view_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    view_missing_field: { reason: "MISSING_FIELD" },
    view_shape_mismatch: { reason: "SHAPE_MISMATCH" },
    view_not_built: { reason: "NOT_BUILT" },
    view_stale: { reason: "STALE" },
-   view_not_served: { reason: "NOT_SERVED", code: "served_copy" },
+   view_not_served: { reason: "READ_FAILED", yieldsToVerdict: true },
    query_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    query_missing_field: { reason: "MISSING_FIELD" },
    query_shape_mismatch: { reason: "SHAPE_MISMATCH" },
@@ -125,9 +131,9 @@ const DECLINES = {
    served_copy_stale: { reason: "STALE" },
    // The rollup's reason for the same rule.
    served_copy_other_arguments: { reason: "GRAIN_TOO_COARSE" },
-   // The same words as the serve verdict for a table the served copy does
-   // not re-root; the `served-copy-not-served` warning says why.
-   served_copy_not_served: { reason: "NOT_SERVED", code: "served_copy" },
+   // As the serve verdict for a table the served copy does not re-root; the
+   // `served-copy-not-served` warning says why.
+   served_copy_not_served: { reason: "SERVED_COPY", yieldsToVerdict: true },
    served_copy_opt_out: { reason: "OPTED_OUT" },
    served_copy_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    served_copy_count_semantics: { reason: "COUNT_SEMANTICS" },
@@ -137,18 +143,24 @@ const DECLINES = {
    served_copy_pair_parent_only: { reason: "COUNT_SEMANTICS" },
    // Read admission's declines, by leg.
    served_copy_as_of_build_access: {
-      reason: "NOT_SERVED",
-      code: "served_copy",
+      reason: "ROW_LEVEL_GATE",
+      yieldsToVerdict: true,
    },
-   served_copy_row_scope_inexact: { reason: "NOT_SERVED", code: "served_copy" },
+   served_copy_row_scope_inexact: {
+      reason: "ROW_LEVEL_GATE",
+      yieldsToVerdict: true,
+   },
    served_copy_row_scope_comparison: {
-      reason: "NOT_SERVED",
-      code: "served_copy",
+      reason: "ROW_LEVEL_GATE",
+      yieldsToVerdict: true,
    },
-   served_copy_filter_comparison: { reason: "NOT_SERVED", code: "served_copy" },
+   served_copy_filter_comparison: {
+      reason: "COMPARISON_SEMANTICS",
+      yieldsToVerdict: true,
+   },
    served_copy_result_order_comparison: {
-      reason: "NOT_SERVED",
-      code: "served_copy",
+      reason: "COMPARISON_SEMANTICS",
+      yieldsToVerdict: true,
    },
    rollup_as_of_build_access: { reason: "ROW_LEVEL_GATE" },
    rollup_row_scope_inexact: { reason: "ROW_LEVEL_GATE" },
@@ -165,9 +177,67 @@ const DECLINES = {
    query_row_scope_comparison: { reason: "ROW_LEVEL_GATE" },
    query_filter_comparison: { reason: "COMPARISON_SEMANTICS" },
    query_result_order_comparison: { reason: "COMPARISON_SEMANTICS" },
-} as const satisfies Record<string, { reason: SkipReason; code?: string }>;
+} as const satisfies Record<string, Decline>;
 
 type LegDeclineCode = keyof typeof DECLINES;
+
+/** The reasons a leg can decline with: what the route metric counts. */
+export type DeclineReason = (typeof DECLINES)[LegDeclineCode]["reason"];
+
+/**
+ * Why a stored source's table answers no query (`ServeVerdict.reason`), each
+ * with the public reason the path report gives a skip of that table.
+ */
+export const VERDICT_SKIP_REASONS = {
+   /**
+    * The manifest that may name its table could not be read, so whether it is built
+    * is not known here (`awaiting_build`, until it is read).
+    */
+   manifest_unread: "NOT_BUILT",
+   /** The plan refused to build it (the eligibility gate). */
+   refused: "REFUSED",
+   /** Nothing on the package's published surface reaches it. */
+   unreachable: "UNREACHABLE",
+   /** Every entry point over it carries a row-level gate its table cannot keep. */
+   row_level_gate: "ROW_LEVEL_GATE",
+   /**
+    * Its table is past its freshness bound (`freshness.max`, or twice the
+    * window), so it has lost its binding. The code keeps its name; within
+    * the bound a table serves, marked stale on the path report.
+    */
+   stale: "STALE",
+   /** Database, on a connection whose type creates no tables. */
+   connection_cannot_hold_table: "CONNECTION_CANNOT_HOLD_TABLE",
+   /**
+    * A `#(materialize)` source, which only the served copy reads, and no
+    * model file of the package has a served copy (every one is a notebook or
+    * a report): the same name `RefusedSource.reason` gives the case.
+    */
+   materialization_off: "MATERIALIZATION_OFF",
+   /**
+    * A table whose manifest entry carries no column contract (built before
+    * contracts were recorded, or by a worker that predates them): never
+    * served from. Non-terminal: a rebuild fixes it, and its source counts as
+    * stale until then, so the next build rebuilds it in full.
+    */
+   contract_missing: "CONTRACT_MISSING",
+   /**
+    * A table that no longer matches the column contract its build recorded
+    * (a column gone, retyped, or recollated since, or, for a source a build
+    * substitutes, its source now declaring another type): never served from
+    * until a rebuild. Non-terminal: a rebuild fixes it.
+    */
+   incompatible: "INCOMPATIBLE",
+   /**
+    * A source the served copy reads (a `#(materialize)` one, or a `#@ persist`
+    * one), bound, but no model's compiled served copy reads its table;
+    * `notServedIn` names each model and its `served-copy-not-served`
+    * reasons.
+    */
+   served_copy: "SERVED_COPY",
+} as const satisfies Record<string, SkipReason>;
+
+export type ServeVerdictReason = keyof typeof VERDICT_SKIP_REASONS;
 
 /** The served copy's own codes. */
 export type ServedCopyDeclineCode = Extract<
@@ -187,8 +257,6 @@ export const LOST_DETAIL = "the table is not where its connection points";
  */
 export class LegDecline extends Error {
    readonly reason: SkipReason;
-   /** The candidate `code` a `NOT_SERVED` decline reports. */
-   readonly candidateCode?: string;
    /** Decided from the query's shape alone, before compiling against it. */
    readonly shapeCheck: boolean;
    /**
@@ -222,9 +290,7 @@ export class LegDecline extends Error {
          this.tableIds = options.tableIds;
       }
       if (options.comparison) this.comparison = options.comparison;
-      const decline: { reason: SkipReason; code?: string } = DECLINES[code];
-      this.reason = decline.reason;
-      this.candidateCode = decline.code;
+      this.reason = DECLINES[code].reason;
       this.shapeCheck = options.shapeCheck ?? false;
    }
 
@@ -247,10 +313,10 @@ export function isDeclineOf(
    return error instanceof LegDecline && error.leg === leg;
 }
 
-/** The public reason and candidate code of a decline the router recorded by code. */
+/** The row of a decline the router recorded by code. */
 export function declineOfCode(
    code: string | undefined,
-): { reason: SkipReason; code?: string } | undefined {
+): (Decline & { reason: DeclineReason }) | undefined {
    return code !== undefined && Object.hasOwn(DECLINES, code)
       ? DECLINES[code as LegDeclineCode]
       : undefined;

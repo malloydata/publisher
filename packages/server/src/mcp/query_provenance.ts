@@ -41,8 +41,6 @@ export interface McpQueryPath {
     */
    firstSkip?: {
       reason: SkipReason;
-      /** The serve verdict's reason, for a `NOT_SERVED` skip. */
-      code?: string;
       message: string;
    };
 }
@@ -58,14 +56,20 @@ export interface QueryProvenance {
 /** A skip's `detail` is for a person; past this it is cut, to keep the answer compact. */
 export const MAX_SKIP_MESSAGE = 240;
 
-/** A coded value only, as the access record keeps one (`destination_missing`). */
-const SAFE_CODE = /^[a-z_]+$/;
-
 /** What each skip reason means, for a skip that carries no detail of its own. */
 const SKIP_MESSAGES: Record<SkipReason, string> = {
    NOT_BUILT: "Its table is not built for this package yet.",
-   NOT_SERVED:
-      "Its table answers no query, or the served copy declined this one; the package's warnings say why.",
+   REFUSED: "The package refuses to build or serve its table.",
+   UNREACHABLE: "No source the package publishes reaches its table.",
+   CONNECTION_CANNOT_HOLD_TABLE:
+      "Its table's connection cannot hold a table, so none is built.",
+   MATERIALIZATION_OFF:
+      "Only the served copy reads its table, and the package has none.",
+   SERVED_COPY:
+      "The served copy does not read its table for this query; the package's warnings say why.",
+   INCOMPATIBLE:
+      "Its table no longer matches the column contract its build recorded.",
+   CONTRACT_MISSING: "Its table carries no column contract.",
    OPTED_OUT: "The queried source opts out of its tables with #@ -persist.",
    MISSING_FIELD: "The query reads a field the table does not hold.",
    SHAPE_MISMATCH: "The query is not the shape the stored result answers.",
@@ -108,9 +112,8 @@ function oldestDataAsOf(
  * The compact path from the REST path report. `mode` is the answering
  * package's materialization mode, read by the caller.
  *
- * The skip's message is, in order: the candidate's own `detail` (in the
- * caller's terms, never an internal error), the serve-verdict warning REST
- * gives for that table, or the reason's fixed sentence.
+ * The skip's message is the candidate's own `detail` (in the caller's terms,
+ * never an internal error), else the reason's fixed sentence.
  */
 export function compactQueryPath(
    report: ApiQueryPath,
@@ -158,20 +161,10 @@ export function compactQueryPath(
       undefined,
    );
    if (!skip?.reason) return compact;
-   const warning = report.warnings?.find(
-      (w) =>
-         skip.tableId !== undefined &&
-         w.tableId === skip.tableId &&
-         w.code === skip.code,
-   );
    compact.firstSkip = {
       reason: skip.reason,
-      ...(skip.code !== undefined && SAFE_CODE.test(skip.code)
-         ? { code: skip.code }
-         : {}),
       message: shortened(
          skip.detail ??
-            warning?.message ??
             SKIP_MESSAGES[skip.reason] ??
             "A materialized table could not answer this query.",
       ),

@@ -305,13 +305,8 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       // Shapes a regroup does not reproduce row for row (the view leg's
       // rule): refused at plan (a nest), or declined by the variant
       // (MISSING_FIELD): no dimension to regroup by.
-      ["a nested result (refused)", "m.malloy", "run: nested", "NOT_SERVED"],
-      [
-         "a select: nest (refused)",
-         "m.malloy",
-         "run: select_nest",
-         "NOT_SERVED",
-      ],
+      ["a nested result (refused)", "m.malloy", "run: nested", "REFUSED"],
+      ["a select: nest (refused)", "m.malloy", "run: select_nest", "REFUSED"],
       [
          "an aggregate-only query whose having: keeps nothing",
          "m.malloy",
@@ -323,7 +318,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          "a query over a gated source in another file (refused)",
          "other.malloy",
          "run: elsewhere_gated",
-         "NOT_SERVED",
+         "REFUSED",
          { TENANT: "t1" },
       ],
    ];
@@ -687,8 +682,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
             );
             expect(considered).toMatchObject({
                outcome: "skipped",
-               reason: "NOT_SERVED",
-               code: "refused",
+               reason: "REFUSED",
             });
             expect(considered).not.toHaveProperty("tableId");
          }

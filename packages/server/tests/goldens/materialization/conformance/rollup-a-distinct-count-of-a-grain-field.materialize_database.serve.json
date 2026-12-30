@@ -1381,7 +1381,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
             "grain": [
               "created_day",
@@ -1397,7 +1396,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
             "grain": [
               "customer_id",
@@ -1413,7 +1411,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
             "grain": [
               "customers.segment",
@@ -1429,7 +1426,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query does not group by or fix `lines.sku`, a fan-out dimension of the rollup's grain, so its measures would be counted once per value",
             "grain": [
               "lines.sku",
@@ -1445,7 +1441,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
             "grain": [
               "region",
@@ -1461,7 +1456,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
             "grain": [
               "customer_id",
@@ -1624,7 +1618,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
             "grain": [
               "created_day",
@@ -1640,7 +1633,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
             "grain": [
               "customer_id",
@@ -1656,7 +1648,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
             "grain": [
               "customers.segment",
@@ -1672,7 +1663,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
             "grain": [
               "lines.sku",
@@ -1688,7 +1678,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
             "grain": [
               "region",
@@ -1704,7 +1693,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
             "grain": [
               "customer_id",
@@ -1784,7 +1772,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
             "grain": [
               "created_day",
@@ -1800,7 +1787,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
             "grain": [
               "customer_id",
@@ -1816,7 +1802,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
             "grain": [
               "customers.segment",
@@ -1832,7 +1817,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
             "grain": [
               "lines.sku",
@@ -1848,7 +1832,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
             "grain": [
               "region",
@@ -1864,7 +1847,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
             "grain": [
               "customer_id",
@@ -1946,7 +1928,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
             "grain": [
               "created_day",
@@ -1962,7 +1943,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
             "grain": [
               "customer_id",
@@ -1978,7 +1958,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `buyers`, which the rollup does not store",
             "grain": [
               "customers.segment",
@@ -1994,7 +1973,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
             "grain": [
               "lines.sku",
@@ -2010,7 +1988,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
             "grain": [
               "region",
@@ -2026,7 +2003,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
             "grain": [
               "customer_id",
@@ -2108,7 +2084,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "grain": [
               "created_day",
@@ -2124,7 +2099,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "grain": [
               "customer_id",
@@ -2140,7 +2114,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "grain": [
               "customers.segment",
@@ -2156,7 +2129,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "grain": [
               "lines.sku",
@@ -2172,7 +2144,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "grain": [
               "region",
@@ -2188,7 +2159,6 @@
             "viewCount": 0
           },
           {
-            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `buyers`, which the rollup does not store",
             "grain": [
               "customer_id",

@@ -2286,6 +2286,22 @@ export class ExtractBoundConnection implements Connection {
       return target && this.predictedTarget(path, target);
    }
 
+   /** The columns of the copy that `path`'s readers are bound to; undefined when there is none. */
+   async copiedSchema(
+      path: string,
+   ): Promise<{ schema: TableSourceDef } | undefined> {
+      const target = this.targetOf(path);
+      if (!target || !this.args.destination) return undefined;
+      const copy = await this.generationSchema(
+         target,
+         path,
+         await this.destinationConnection(),
+         {},
+         false,
+      );
+      return copy && "schema" in copy ? copy : undefined;
+   }
+
    private async predictedTarget(
       path: string,
       target: BoundTarget,
@@ -3742,6 +3758,16 @@ export async function predictedTargetSchema(
 ): Promise<{ schema: TableSourceDef } | { error: string } | undefined> {
    return connection instanceof ExtractBoundConnection
       ? connection.predictedSchema(path)
+      : undefined;
+}
+
+/** `ExtractBoundConnection.copiedSchema` of `connection`; undefined when it is no bound one. */
+export async function copiedTargetSchema(
+   connection: unknown,
+   path: string,
+): Promise<{ schema: TableSourceDef } | undefined> {
+   return connection instanceof ExtractBoundConnection
+      ? connection.copiedSchema(path)
       : undefined;
 }
 

@@ -204,16 +204,14 @@ query: q is joined -> { group_by: k; aggregate: shortest is min(length(k)) }
          for (const entry of considered) {
             expect(entry).toMatchObject({
                outcome: "skipped",
-               reason: "NOT_SERVED",
-               code: "refused",
+               reason: "REFUSED",
                detail:
                   "This table is not built: the package's warnings say why.",
             });
             expect(entry).not.toHaveProperty("tableId");
          }
          expect(compactQueryPath(path!).firstSkip).toEqual({
-            reason: "NOT_SERVED",
-            code: "refused",
+            reason: "REFUSED",
             message: "This table is not built: the package's warnings say why.",
          });
          return considered.map((c) => [c.kind, c.sourceName]);
@@ -246,8 +244,7 @@ source: over is s extend {}
             origin: "materialize",
             sourceName: "s",
             outcome: "skipped",
-            reason: "NOT_SERVED",
-            code: "refused",
+            reason: "REFUSED",
             detail: "This table is not built: the package's warnings say why.",
          },
       ]);

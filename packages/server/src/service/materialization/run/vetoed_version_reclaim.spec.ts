@@ -14,6 +14,7 @@ import type { Materialization } from "../../../storage/DatabaseInterface";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { ManifestEntry } from "../domain/types";
 import { Reclaimer } from "./reclaimer";
+import { ownedTableMarkSql } from "./table_ownership";
 import { newestServingEntries } from "../domain/serving_line";
 
 const BOUND = "orders__x0123456789abcdef";
@@ -331,7 +332,20 @@ describe("a table a later release's ingest filled, whichever run names it", () =
          // The package's own, sharing only the ingest table's bare name.
          "CREATE TABLE lake.main.orders AS SELECT 1::BIGINT AS id",
       );
+      await markOwn("lake");
    });
+
+   /** Mark the package's own `orders`, placed as destination `destination` reads it. */
+   const markOwn = (destination: string) =>
+      lake.query(
+         ownedTableMarkSql(
+            ["lake", "main", "orders"],
+            "e1/pkg",
+            "duckdb",
+            `${destination}.main.orders`,
+         ),
+         "SELECT 1",
+      );
 
    const unbound = () => ({ bound: [] as string[], locks: [] as string[] });
 
@@ -342,6 +356,7 @@ describe("a table a later release's ingest filled, whichever run names it", () =
       ["with its catalog", "lake.shop.orders", "lake"],
    ]) {
       it(`is kept when a failed run names it ${spelling}, and the run's own table of the same bare name is dropped`, async () => {
+         await markOwn(destination);
          const runs = new Map([
             ["r1", run("r1", [landed("orders")])],
             ["r2", failedRun("r2", [name, "orders"], { destination })],

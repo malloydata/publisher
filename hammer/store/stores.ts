@@ -33,6 +33,9 @@ export interface Layout {
    apiPkg: string;
 }
 
+/** The password of every connection here, in a text nothing else in a store holds. */
+export const PASSWORD = "store-check-pw-7d1e";
+
 /**
  * A Postgres connection every release accepts (DuckDB connection shapes
  * differ across releases: 0.0.195 takes only attachedDatabases, 0.10.7
@@ -50,7 +53,7 @@ export function pgConnection(name: string) {
          port: 9,
          databaseName: "probe_src",
          userName: "probe",
-         password: "probe",
+         password: PASSWORD,
       },
    };
 }
@@ -91,6 +94,7 @@ export async function populate(
    l: Layout,
    build: Build,
    label: string,
+   env: Record<string, string> = {},
 ): Promise<Record<string, unknown>> {
    const r: Record<string, unknown> = {};
    const s = await startServer({
@@ -102,6 +106,7 @@ export async function populate(
             ? undefined
             : l.config,
       init: true,
+      env,
       label,
       logDir: l.dir,
    });

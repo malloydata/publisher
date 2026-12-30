@@ -931,20 +931,13 @@ describe("an admission decline's caller detail names nothing of the fixture", ()
 /**
  * The as-of-build reason is reached by a table stored as of its build, which
  * the fixture's other reads are not: its caller detail is the one fixed
- * sentence on every leg, with no fixture name, and the public reason is the
- * leg's (`NOT_SERVED` for the served copy, `ROW_LEVEL_GATE` for the others).
+ * sentence on every leg, with no fixture name, and so is its public reason.
  */
 describe("an as-of-build access decline's caller detail names nothing of the fixture", () => {
    const SENTENCE =
       "the query carries a gate or reads a given, and reads a table stored as of its build";
    const NAMES =
       /\b(id|region|amount|at|base|open|duckdb|lake|t_database|addr-database|nocase)\b/;
-   const PUBLIC = {
-      served: { reason: "NOT_SERVED", code: "served_copy" },
-      rollup: { reason: "ROW_LEVEL_GATE" },
-      view: { reason: "ROW_LEVEL_GATE" },
-      query: { reason: "ROW_LEVEL_GATE" },
-   } as const;
 
    for (const leg of LEGS) {
       for (const read of ["database"] as const) {
@@ -964,7 +957,7 @@ describe("an as-of-build access decline's caller detail names nothing of the fix
             expect(c.code).toMatch(/_as_of_build_access$/);
             expect(c.callerDetail).toBe(SENTENCE);
             expect(c.callerDetail).not.toMatch(NAMES);
-            expect(declineOfCode(c.code)).toEqual(PUBLIC[leg]);
+            expect(declineOfCode(c.code)?.reason).toBe("ROW_LEVEL_GATE");
          });
       }
    }

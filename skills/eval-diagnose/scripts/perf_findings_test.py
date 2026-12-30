@@ -63,13 +63,20 @@ class Findings(unittest.TestCase):
         # on a string. Every other path field may be missing.
         r = {**row("g", "events", 40, False), "shape": {"sourceName": "events"},
              "skipped": [{"kind": "rollup", "outcome": "skipped", "reason": "ROW_LEVEL_GATE",
-                          "detail": "the where: compares `country` as the table may not"}]}
+                          "detail": "the query's source scopes its rows by `country`, which a stored table does not compare as its source does"}]}
         (self.run / "results.jsonl").write_text(json.dumps(r) + "\n")
         (issue,) = [i for i in pf.findings(self.run) if i["primary_code"] == "GATE-BLOCKED"]
         self.assertEqual((issue["qids"], issue["owner"]), (["g"], "publisher"))
         self.assertIn("string comparison the stored table can't prove (collation)", issue["diagnosis"])
         self.assertIn("not a grain problem", issue["diagnosis"])
-        self.assertIn("compares `country`", issue["diagnosis"])
+        self.assertIn("by `country`", issue["diagnosis"])
+
+    def test_a_row_level_gate_that_compares_no_string_is_no_collation_fault(self):
+        for detail in (None, "the query carries a gate or reads a given, and reads a table stored as of its build"):
+            skip = {"kind": "rollup", "outcome": "skipped", "reason": "ROW_LEVEL_GATE", "detail": detail}
+            (self.run / "results.jsonl").write_text(json.dumps(
+                {**row("g", "events", 40, False), "skipped": [skip]}) + "\n")
+            self.assertNotIn("GATE-BLOCKED", [i["primary_code"] for i in pf.findings(self.run)])
 
     def test_a_rerun_replaces_its_own_issues(self):
         pf.write(self.run)

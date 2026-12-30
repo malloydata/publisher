@@ -386,7 +386,9 @@ export interface OwnedTableTarget {
 /**
  * Whether this package's own committed runs (`runs`, the package's own
  * listing) name exactly this table: the same name, on the same connection
- * and in the same destination.
+ * and in the same destination, as a table the run built: an entry a reclaim
+ * left to try again may only be a write the run recorded and never made, and
+ * has no `realization`.
  */
 export function packageRecordsName(
    runs: Pick<Materialization, "status" | "manifest">[],
@@ -399,6 +401,7 @@ export function packageRecordsName(
             (entry: ManifestEntry) =>
                entry.physicalTableName === target.physicalTableName &&
                entry.connectionName === target.connectionName &&
+               entry.realization !== undefined &&
                (entryDestination(entry) ?? undefined) ===
                   (target.storageDestinationName ?? undefined),
          ),
@@ -609,14 +612,23 @@ export async function stampStagingTable(
 /**
  * The package other than `owner` whose mark the table `physicalTableName`
  * names at `site` carries (`markedBy`), or why the probe could not tell
- * (`unread`). Neither for no such mark, no table (its dataset or schema
- * gone included), or a dialect that cannot be asked. Never throws.
+ * (`unread`), or that the table carries `owner`'s own mark, naming this
+ * very place (`own`, {@link markedFor}), or that nothing holds the name
+ * (`gone`, its dataset or schema gone included). None of them for a table
+ * with no mark, or with `owner`'s but naming another place or none, or a
+ * dialect that cannot be asked. Never throws.
  */
 export async function markedElsewhere(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
    physicalTableName: string,
    owner: string,
-): Promise<{ markedBy?: string; unread?: string; unreadCode?: string }> {
+): Promise<{
+   markedBy?: string;
+   unread?: string;
+   unreadCode?: string;
+   own?: true;
+   gone?: true;
+}> {
    if (!tableOwnershipDialectSupported(site.dialect)) return {};
    let rows: Record<string, unknown>[];
    try {
@@ -625,10 +637,11 @@ export async function markedElsewhere(
          ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
       );
    } catch (err) {
-      // Its dataset or schema is gone: no table, and so no mark.
-      if (isContainerGone(err)) return {};
+      // Its dataset or schema is gone, and the table with it.
+      if (isContainerGone(err)) return { gone: true };
       return { unread: errMessage(err), unreadCode: errorCodeOf(err) };
    }
+   if (rows.length === 0) return { gone: true };
    for (const row of rows) {
       if (String(field(row, "kind") ?? "").toUpperCase() === "VIEW") {
          continue;
@@ -636,7 +649,7 @@ export async function markedElsewhere(
       const marked = parseOwnedTableComment(field(row, "comment"));
       if (marked !== undefined && marked !== owner) return { markedBy: marked };
    }
-   return {};
+   return markedFor(rows, owner).state === "ours" ? { own: true } : {};
 }
 
 /**
@@ -682,6 +695,7 @@ export async function uncarryUnownedTables(
       const entry = carried[address];
       if (!entry?.connectionName) continue;
       const target = {
+         physicalTableName: entry.physicalTableName,
          connectionName: entry.connectionName,
          ...(entryDestination(entry)
             ? { storageDestinationName: entryDestination(entry) }
@@ -737,7 +751,10 @@ export async function uncarryLostTables(
       let exists: boolean | undefined;
       try {
          exists = await atTableSite(
-            { connectionName: entry.connectionName },
+            {
+               physicalTableName: entry.physicalTableName,
+               connectionName: entry.connectionName,
+            },
             context,
             (site) => tableExistsAt(site, entry.physicalTableName),
          );

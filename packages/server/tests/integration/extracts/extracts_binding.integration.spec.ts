@@ -160,6 +160,35 @@ source: mv_events is credible.table('mv_events') -> { select: id, amount }
 source: mv_sql is credible.sql("SELECT id FROM credible.main.mv_events")
 `;
 
+/**
+ * Each kind of stored table, in the managed database, and a source in its own
+ * connection's. The extract gives the package a view of the managed
+ * connection that refuses every catalog probe.
+ */
+const COUNTED = `##! experimental.persistence
+#(extract) into="credible.ct_copy" freshness.window="1h"
+query: ct_copy_extract is pg.table('public.orders') -> { select: id, name }
+
+#(materialize)
+source: ct_source is credible.table('mv_customers') extend { primary_key: id }
+
+#(materialize) refresh="incremental" watermark="id"
+source: ct_events is credible.table('mv_events') -> { select: id, amount }
+
+source: ct_base is credible.table('mv_customers') extend {
+  #(rollup) grain=[customer_name]
+  measure: n is count()
+  #(materialize)
+  view: ct_view is { group_by: customer_name; aggregate: rows_in is count() }
+}
+
+#(materialize)
+query: ct_query is credible.table('mv_customers') -> { group_by: customer_name }
+
+#(materialize)
+source: ct_origin is pg.table('public.orders') extend { measure: orders is count() }
+`;
+
 /** The managed database's own tables that {@link MOVED} reads. */
 const MOVED_TABLES = [
    "CREATE OR REPLACE TABLE credible.main.mv_customers AS SELECT * FROM (VALUES (1, 'Acme Corp'), (2, 'Globex Inc')) t(id, customer_name)",
@@ -328,8 +357,8 @@ query: tagged_extract is pg.table('public.tagged') -> { select: id, tags }
 source: tagged is credible.table('tagged') extend { measure: n is count() }
 `;
 
-/** Freshness: a max age, and an entry with no dataAsOf. */
-const EDGES = `#(extract) into="credible.fresh" freshness.window="1s" freshness.max="1s"
+/** Freshness: a max age that a slow bind and first query fit in, and an entry with no dataAsOf. */
+const EDGES = `#(extract) into="credible.fresh" freshness.window="5s" freshness.max="5s"
 query: fresh_extract is pg.table('public.orders') -> { select: id }
 
 #(extract) into="credible.undated" freshness.window="1h" freshness.max="1h"
@@ -770,6 +799,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          // named apart from the managed connection.
          served_apart: { "served.malloy": SERVED },
          moved: { "moved.malloy": MOVED },
+         counted: { "counted.malloy": COUNTED },
          // Stored sources in a file that reads an extract's readers: one
          // joining a reader in an extension, one stored over a reader.
          stored: {
@@ -1049,7 +1079,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
             "run: fresh -> { aggregate: n }",
          );
          expect([now.status, rows(now)]).toEqual([200, [{ n: 1 }]]);
-         await new Promise((resolve) => setTimeout(resolve, 2_100));
+         await new Promise((resolve) => setTimeout(resolve, 6_000));
          const later = await run(
             "edges",
             "edges.malloy",
@@ -2860,10 +2890,10 @@ source: probe is credible.table('customers') extend {
             await asHost(MOVED_TABLES);
             await start(["moved"], { PUBLISHER_WATCH: ENV }, destination);
             // The full build of the incremental source, then a delta.
-            expect(await build()).toMatchObject({
-               seededGeneration: 1,
-               builtGeneration: 1,
-            });
+            // A new store counts on from the table the case before left, if any.
+            const seed = (await build()) as { seededGeneration: number };
+            const first = seed.seededGeneration;
+            expect(seed).toMatchObject({ builtGeneration: first });
             expect(await counts()).toEqual({
                mv_kept: 2,
                mv_events: 1,
@@ -2871,8 +2901,8 @@ source: probe is credible.table('customers') extend {
             });
             await asHost(["INSERT INTO credible.main.mv_events VALUES (2, 2)"]);
             expect(await build()).toMatchObject({
-               seededGeneration: 1,
-               builtGeneration: 2,
+               seededGeneration: first,
+               builtGeneration: first + 1,
             });
             expect(await counts()).toMatchObject({ mv_events: 2 });
             // A retyped column: built in full again.
@@ -2880,8 +2910,8 @@ source: probe is credible.table('customers') extend {
                "ALTER TABLE credible.main.mv_events ALTER amount TYPE BIGINT",
             ]);
             expect(await build()).toMatchObject({
-               seededGeneration: 3,
-               builtGeneration: 3,
+               seededGeneration: first + 2,
+               builtGeneration: first + 2,
                upstreamTypes: [
                   [
                      "credible",
@@ -2898,6 +2928,66 @@ source: probe is credible.table('customers') extend {
          });
       },
    );
+
+   it("a server with a new store counts each stored table's generation on from the table", async () => {
+      await asHost(MOVED_TABLES);
+      /** One run; each table's generation, by its physical name. */
+      const build = async (body: Record<string, unknown> = {}) => {
+         const url = `${server!.baseUrl}/api/v0/environments/${ENV}/packages/counted/materializations`;
+         const started = (await (
+            await fetch(url, {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: JSON.stringify(body),
+            })
+         ).json()) as { id: string };
+         let done!: {
+            status: string;
+            manifest?: {
+               failures?: unknown;
+               entries: Record<
+                  string,
+                  {
+                     physicalTableName: string;
+                     generation: number;
+                     extract?: object;
+                  }
+               >;
+            };
+         };
+         await pollUntil(async () => {
+            done = (await (
+               await fetch(`${url}/${started.id}`)
+            ).json()) as typeof done;
+            return ["MANIFEST_FILE_READY", "FAILED"].includes(done.status);
+         }, 120_000);
+         expect([done.status, done.manifest?.failures ?? {}]).toEqual([
+            "MANIFEST_FILE_READY",
+            {},
+         ]);
+         return Object.fromEntries(
+            Object.values(done.manifest!.entries).map((e) => [
+               // An extract's table is named after its generation.
+               e.extract ? "extract" : e.physicalTableName,
+               e.generation,
+            ]),
+         );
+      };
+      const each = (tables: Record<string, number>, generation: number) =>
+         Object.fromEntries(
+            Object.keys(tables).map((table) => [table, generation]),
+         );
+      await start(["counted"], { PUBLISHER_WATCH: ENV });
+      const first = await build();
+      // The extract, a source, an incremental source, a view, a rollup, a
+      // query, and the source in its own connection's database.
+      expect(Object.keys(first)).toHaveLength(7);
+      expect(first).toEqual(each(first, 1));
+      const second = await build({ forceRefresh: true, reseed: true });
+      expect(second).toEqual(each(first, 2));
+      await start(["counted"], { PUBLISHER_WATCH: ENV });
+      expect(await build()).toEqual(each(first, 3));
+   });
 
    it("check mode passes a package whose extract is unbuilt, and reports only its real errors", async () => {
       const broken = tempDir("extracts-broken-");
