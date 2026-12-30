@@ -265,7 +265,7 @@ function unreadableSecrets(
  *
  * A write that goes on over a row no start could settle removes what the row
  * still held, which can be the only copy of a secret: the answer is what that
- * write logs, and undefined for any other. Logs nothing, since a dry run asks too.
+ * write logs, and undefined for any other. It is not logged here: a dry run asks too.
  */
 export async function refuseLostSecrets(
    q: CatalogQueries,

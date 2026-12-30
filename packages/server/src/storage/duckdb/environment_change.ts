@@ -109,7 +109,7 @@ interface PlannedEntry {
    notice?: string;
 }
 
-/** What a list write changes, after every refusal it makes: the stored rows, and the entries to write. Writes and logs nothing. */
+/** What a list write changes, after every refusal it makes: the stored rows, and the entries to write. Writes nothing, and leaves each notice to the write. */
 async function planList(
    q: CatalogQueries,
    table: "connections" | "storage_destinations",
@@ -136,7 +136,9 @@ async function planList(
    for (const item of next) {
       const row = byName.get(item.name);
       if (!row) {
-         entries.push({ item, id: newId(), isNew: true });
+         const id = newId();
+         openEntry(table, id, item.config);
+         entries.push({ item, id, isNew: true });
       } else if (
          row.type !== item.type ||
          !sameEntry(kept.get(row.id)!, joinedOf(item.config))
@@ -148,10 +150,10 @@ async function planList(
             item.name,
             item.config,
          );
+         openEntry(table, row.id, item.config);
          entries.push({ item, id: row.id, isNew: false, notice });
       }
    }
-   for (const { item, id } of entries) openEntry(table, id, item.config);
    return { rows, entries };
 }
 
