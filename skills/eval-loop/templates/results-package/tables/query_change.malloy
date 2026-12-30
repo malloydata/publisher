@@ -33,8 +33,9 @@ source: query_change is duckdb.table('data/query_change.parquet') include {
     #(doc) Whether the query returned the same rows with the change as before.
     same_rows
 
-    #(doc) What the change did to the query: faster, slower, same, noisy (its timings spread too far to tell) or not_measured.
-    move
+  internal:
+    // How the times moved, whatever answered the query. What the change did is `move`, in index.malloy.
+    timed_move is move
 }
 extend {
   dimension:
@@ -47,12 +48,6 @@ extend {
   measure:
     #(doc) Number of queries compared.
     compared_count is count()
-
-    #(doc) Number of queries the change made faster.
-    faster_count is count() { where: move = 'faster' }
-
-    #(doc) Number of queries the change made slower.
-    slower_count is count() { where: move = 'slower' }
 
     #(doc) Total time before the change across the queries, in milliseconds (one run of each).
     total_base_ms is pick null when count() { where: base_ms is not null } = 0 else sum(base_ms)

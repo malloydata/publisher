@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -339,7 +340,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
     def call(i: int, bust: bool) -> dict[str, Any]:
         buster = form[0] if bust else None
         sent = q.get("sent") or q["query"]
-        text = buster(sent, f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}") if buster else sent
+        text = buster(sent, f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}-{next(COLD_CALLS)}") if buster else sent
         got = send(text)
         if retry_once(got):
             # One retry, never more: the first attempt stays in the log as
@@ -538,6 +539,9 @@ def sql_identity(got: tuple[str | None, str | None]) -> dict[str, Any]:
 
 
 COLD_NONCE = format(int(__import__("time").time()), "x")
+# And a number no other call of this process has: two versions of a package timed in turns send the same query, and the
+# second would be answered from the result the first one left.
+COLD_CALLS = itertools.count(1)
 
 
 def cold_query(text: str, nonce: str) -> str:
