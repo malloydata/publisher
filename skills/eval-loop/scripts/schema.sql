@@ -1,4 +1,4 @@
--- The stored results: 14 typed tables, 146 columns. One table per thing a box reads or writes.
+-- The stored results: 14 typed tables, 152 columns. One table per thing a box reads or writes.
 -- Every row is complete when it is written, with one stated exception (query_change, below).
 -- Keys are in [brackets]. After each column: who reads it.
 --   Q1..Q15 = the chat questions in questions/questions.md

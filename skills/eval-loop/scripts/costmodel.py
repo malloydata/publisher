@@ -154,13 +154,13 @@ def with_list_prices(obj: dict[str, Any], dialects: set[str | None] | None = Non
 def per_byte(obj: dict[str, Any]) -> float | None:
     """Dollars per byte scanned: `usd_per_tib_scanned` (BigQuery's unit) or
     `usd_per_tb_scanned` (per 10^12 bytes). None when neither is set."""
-    if obj.get("usd_per_tib_scanned") and obj.get("usd_per_tb_scanned"):
+    if obj.get("usd_per_tib_scanned") is not None and obj.get("usd_per_tb_scanned") is not None:
         raise SystemExit("Invalid eval.toml on 'performance': both usd_per_tib_scanned and "
                          "usd_per_tb_scanned are set; expected one. Fix: keep usd_per_tib_scanned "
                          "(BigQuery's unit) and delete usd_per_tb_scanned")
-    if obj.get("usd_per_tib_scanned"):
+    if obj.get("usd_per_tib_scanned") is not None:
         return obj["usd_per_tib_scanned"] / TIB
-    if obj.get("usd_per_tb_scanned"):
+    if obj.get("usd_per_tb_scanned") is not None:
         return obj["usd_per_tb_scanned"] / 1e12
     return None
 
@@ -177,7 +177,7 @@ def billing(obj: dict[str, Any]) -> str | None:
         return b
     if per_byte(obj) is not None:
         return "bytes"
-    if obj.get("usd_per_compute_hour"):
+    if obj.get("usd_per_compute_hour") is not None:
         return "uptime"
     return None
 
@@ -278,7 +278,7 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
     if b == "bytes" and per_byte(obj) is None:
         return None, "warehouse_billing is bytes but no per-byte price (usd_per_tib_scanned) is set"
     if b == "bytes":
-        unit = (f"${obj['usd_per_tib_scanned']:g}/TiB" if obj.get("usd_per_tib_scanned")
+        unit = (f"${obj['usd_per_tib_scanned']:g}/TiB" if obj.get("usd_per_tib_scanned") is not None
                 else f"${obj['usd_per_tb_scanned']:g}/TB")
         unpriced = (sum(1 for q in live if q["bytes"] is None),
                     sum(1 for t in builds if t["bytes"] is None))
@@ -727,7 +727,7 @@ def day_cost(prices: dict[str, Any], queries: dict[str, dict[str, Any]], tables:
     cheapest of them. It is counted first in what the warehouse bills (`unit`: bytes read, or ms it works), and dollars are that
     times the price. `parts` holds the dollars of each part as (low, high), None when a price or a number is missing; `usd` adds
     the known ones up, and `unknown` names the others. `amount` is the one number two sets of tables are compared by. A query
-    whose bytes (or time) nobody knows is left out on every side, and counted in `left_out`."""
+    whose bytes (or time) nobody knows is left out on every side, and named in `left_out`. `reads_in`: what a read of a table is counted in."""
     tables, managed = list(tables), bool(prices.get("managed"))
     store, hourly = prices.get("store_usd_per_gb_month"), prices.get("store_usd_per_compute_hour")
     obj = {"usd_per_tib_scanned": prices.get("usd_per_tib"), "usd_per_compute_hour": prices.get("usd_per_compute_hour"),
@@ -763,7 +763,7 @@ def day_cost(prices: dict[str, Any], queries: dict[str, dict[str, Any]], tables:
     used = {"bytes": day_bytes(obj, here, built, 0) if unit == "bytes" else None, "ms": day_ms(here, built, 0)}
     return {"unit": unit, "billing": billing(obj), "parts": parts, "usd": total, "unknown": [k for k, v in parts.items() if v is None],
             "builds_known": len(built) == len(builds),
-            "bytes": used["bytes"], "work_ms": used["ms"], "left_out": len(queries) - len(known),
+            "bytes": used["bytes"], "work_ms": used["ms"], "left_out": sorted(set(queries) - set(known)), "reads_in": by,
             "query_ms": sum(q["ms"] * q["count"] for q in live + reads if q["ms"] is not None),
             "amount": total[0] if total is not None else used[unit]}
 

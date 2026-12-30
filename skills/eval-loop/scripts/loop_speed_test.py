@@ -69,7 +69,7 @@ class DayCost(unittest.TestCase):
         self.assertEqual((got["usd"], got["unit"], got["amount"]), (None, "ms", 3600.0 + 3600.0 + 14400.0))
         self.assertFalse(self.cost({}, {**self.TABLE, "build_ms": None}, queries=plain)["builds_known"])
         half = self.cost({"usd_per_tib": 5.0}, queries={**self.Q, "c": {"runs": 1, "ms": None, "bytes": None}})
-        self.assertEqual((half["left_out"], round(half["usd"][0], 6)), (1, 0.55))
+        self.assertEqual((half["left_out"], round(half["usd"][0], 6)), (["c"], 0.55))
 
     def test_a_copy_in_managed_storage_reads_nothing_from_the_warehouse_and_has_its_own_price(self):
         got = self.cost({"usd_per_tib": 5.0, "managed": True, "store_usd_per_compute_hour": 100.0}, self.TABLE)
@@ -109,13 +109,33 @@ class Decide(unittest.TestCase):
     def test_with_the_goal_cost_a_slower_query_drops_nothing_and_a_dearer_day_does(self):
         def said(before, after, a=(SLOW, times(1500, 1510, 1520, table=T)), known=True):
             got = {"a": loop_speed.query_result(*a, loop_speed.answers_from(PICK, a[0]))}
-            return loop_speed.decide(got, ({"amount": before, "unit": "bytes"}, {"amount": after, "unit": "bytes", "builds_known": known}))
+            return loop_speed.decide(got, ({"amount": before, "unit": "bytes"}, {"amount": after, "unit": "bytes", "reads_in": "bytes", "builds_known": known}))
         kept = said(100, 60)
         self.assertEqual((kept["result"], kept["lost"]), ("kept", 1))
         self.assertIn("a day costs less with it, and every row that can be compared is the same. a got slower", kept["reason"])
         self.assertEqual(said(100, 100)["result"], "dropped")
         self.assertEqual(said(100, 60, known=False)["result"], "waits")
         self.assertEqual(said(100, 60, a=(SLOW, times(90, 95, 99, table=T, h="x")))["result"], "dropped")     # other rows
+
+    def test_with_the_goal_cost_a_gain_that_noise_can_explain_keeps_no_table(self):
+        """The day is priced with the time before, so only a gain that shows can lower it. The same times wait under both goals."""
+        a = (times(600, 1000, 1500, 700, 1100, 1400), times(500, 700, 900, 650, 750, 1300, table=T))
+        got = {"a": loop_speed.query_result(*a, loop_speed.answers_from(PICK, a[0]))}
+        self.assertEqual(got["a"]["move"], "noisy")
+        s = mock.Mock(run=dict.fromkeys(loop_speed.PRICES), queries={"a": {"runs_per_day": 100}})
+        before = [{"query_id": "a", "base_ms": got["a"]["base_ms"], "base_bytes": None, "predicted_ms": None, "predicted_bytes": None}]
+        after = [{**before[0], "move": "noisy", "predicted_ms": got["a"]["candidate_ms"]}]
+        table = {"stored_bytes": 1, "build_bytes": None, "build_ms": 5000, "refreshes_per_day": 1}
+        cost = loop_speed.day(s, before), loop_speed.day(s, after, [(table, after)])
+        self.assertGreater(cost[1]["amount"], cost[0]["amount"])
+        self.assertEqual([loop_speed.decide(got, c)["result"] for c in (cost, None)], ["waits", "waits"])
+
+    def test_a_table_whose_reads_nobody_counted_waits(self):
+        a = ([{**r, "bytes": 10 ** 10} for r in SLOW], [{**r, "bytes": None} for r in FAST])        # the server gives no bytes for a read of the table
+        got = {"a": loop_speed.query_result(*a, loop_speed.answers_from(PICK, a[0]))}
+        said = loop_speed.decide(got, ({"amount": 100, "unit": "bytes"}, {"amount": 110, "unit": "bytes", "reads_in": "bytes", "builds_known": True}))
+        self.assertEqual(said["result"], "waits")
+        self.assertIn("what a costs is not known, since the server does not say how many bytes it reads", said["reason"])
 
     def test_only_the_picked_table_gets_the_credit(self):
         older = {**T, "tableId": "old"}
@@ -534,6 +554,14 @@ class Steps(unittest.TestCase):
         with self.assertRaisesRegex(loop.Stop, '"faster" or "cost"'):
             self.next()
 
+    def test_a_costly_query_with_no_table_says_why_and_a_cheap_one_does_not(self):
+        skips = [f"{q}: {simulate.ONE_ROW_WHY}" for q in ("big", "small")]
+        s = mock.Mock(run={"goal": "cost"}, queries={q: {"runs_per_day": 1, "query_text": f"run: s -> {q}"} for q in ("big", "small", "other")})
+        timed = {q: [{**times(100)[0], "bytes": b}] for q, b in (("big", 60), ("small", 5), ("other", 35))}
+        self.assertEqual(loop_speed.no_table_said(s, timed, set(), skips), ". No table is listed for `run: s -> big`, 60% of the data read of a day: "
+                         "it gives one row, and the Publisher never reads a stored table for such a query")
+        self.assertEqual(loop_speed.no_table_said(s, timed, {"big"}, skips), "")
+
     def test_a_run_on_bigquery_with_no_price_set_gets_its_list_price_and_no_other_run_does(self):
         self.next(2)
         self.assertIsNone(self.run_row()["usd_per_tib"])        # it read no bytes that the server told of
@@ -543,6 +571,11 @@ class Steps(unittest.TestCase):
         r = self.run_row()
         self.assertEqual((r["usd_per_tib"], round(r["store_usd_per_gb_month"], 4)), (6.25, 0.0186))
         self.host.tables.clear()
+        self.host.settings["usd_per_tib"] = 0        # a price somebody set, and not a missing one
+        self.next(2)
+        self.assertEqual(self.run_row()["usd_per_tib"], 0)
+        self.host.tables.clear()
+        del self.host.settings["usd_per_tib"]
         self.host.settings.update(usd_per_compute_hour=3.0, store_usd_per_gb_month=0.5)
         self.next(2)
         r = self.run_row()
