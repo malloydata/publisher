@@ -854,7 +854,8 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
             "publish transaction",
          );
       }
-      // The create's record, then its stage.
+      // The create's record, then its stage, which was flushed once before
+      // with the packages in it.
       const creating = path.join(data, ".creating");
       before(
          synced(
@@ -862,7 +863,11 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
                path.dirname(path.dirname(t)) === creating &&
                path.basename(t).startsWith("..create.json."),
          ),
-         synced((t) => path.dirname(t) === creating),
+         events.findLastIndex(
+            (e) =>
+               e.startsWith("sync ") &&
+               path.dirname(e.slice("sync ".length)) === creating,
+         ),
          "create transaction",
       );
       // The package delete's intent, then its folder.
@@ -905,6 +910,106 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       },
       60_000,
    );
+
+   /** The flushes, and each rename that puts `sales` in place, in order. */
+   function recordPlacing(): string[] {
+      const events: string[] = [];
+      spy(recordFlushes((p) => events.push(p)));
+      const rename = fs.promises.rename;
+      spy(
+         spyOn(fs.promises, "rename").mockImplementation((async (
+            from: fs.PathLike,
+            to: fs.PathLike,
+         ) => {
+            await rename(from, to);
+            if (String(to) === path.join(environmentDir(), "sales")) {
+               events.push("placed");
+            }
+         }) as typeof fs.promises.rename),
+      );
+      return events;
+   }
+
+   it("a package created with its environment is on disk before the create's record, and its folder before the stage goes (#3203)", async () => {
+      const s = await emptyBoot();
+      const events = recordPlacing();
+      await s.addEnvironment({
+         name: ENV,
+         connections: [],
+         packages: [{ name: "sales", location: source("sales", "1.0.0") }],
+      });
+      const at = (name: string) =>
+         events.findIndex((p) => path.basename(p).startsWith(name));
+      const record = at("..create.json.");
+      expect(record).toBeGreaterThan(-1);
+      for (const file of ["model.malloy", "publisher.json"]) {
+         expect(at(file)).toBeGreaterThan(-1);
+         expect(at(file)).toBeLessThan(record);
+      }
+      if (process.platform !== "win32") {
+         expect(events[events.indexOf("placed") + 1]).toBe(environmentDir());
+      }
+   }, 60_000);
+
+   it("a package reloaded from its location is on disk before it is put in place, its publisher.json included (#3203)", async () => {
+      const s = await environmentWithPackage();
+      const environment = await s.getEnvironment(parseEnvironmentName(ENV));
+      const location = source("sales", "1.0.0");
+      const events = recordPlacing();
+      await environment.installPackage(
+         "sales",
+         (stagingPath) =>
+            fs.promises.cp(location, stagingPath, { recursive: true }),
+         { update: { location, description: "changed" } },
+      );
+      const placed = events.indexOf("placed");
+      const before = events.slice(0, placed).map((p) => path.basename(p));
+      expect(before).toContain("model.malloy");
+      expect(before).toContain("publisher.json");
+      const after = events.slice(placed + 1);
+      if (process.platform !== "win32") {
+         expect(after[0]).toBe(environmentDir());
+      }
+      // The description is written into it once it is in place.
+      expect(
+         after.some((p) => path.basename(p).startsWith(".publisher.json.")),
+      ).toBe(true);
+   }, 60_000);
+
+   it("a create or a reload whose files cannot be flushed changes nothing (#3203)", async () => {
+      const unflushed = (p: string) => path.basename(p) === "model.malloy";
+      const s = await emptyBoot();
+      const location = source("sales", "1.0.0");
+      const create = () =>
+         s.addEnvironment({
+            name: ENV,
+            connections: [],
+            packages: [{ name: "sales", location }],
+         });
+      spy(failFlushOf(unflushed, "EIO"));
+      await expect(create()).rejects.toMatchObject({ code: "EIO" });
+      const data = path.join(serverRoot, "publisher_data");
+      expect(fs.readdirSync(path.join(data, ".creating"))).toEqual([]);
+      expect(s.getLoadedEnvironments()).toEqual([]);
+      restoreSpies();
+
+      const environment = await create();
+      spy(failFlushOf(unflushed, "EIO"));
+      await expect(
+         environment.installPackage("sales", async (stagingPath) => {
+            await fs.promises.cp(location, stagingPath, { recursive: true });
+            fs.writeFileSync(path.join(stagingPath, "new.csv"), "a\n1\n");
+         }),
+      ).rejects.toMatchObject({ code: "EIO" });
+      const placed = path.join(environmentDir(), "sales");
+      expect(fs.existsSync(path.join(placed, "model.malloy"))).toBe(true);
+      expect(fs.existsSync(path.join(placed, "new.csv"))).toBe(false);
+      expect(fs.readdirSync(path.join(environmentDir(), ".staging"))).toEqual(
+         [],
+      );
+
+      await expectNextBootServes();
+   }, 60_000);
 
    it("a publish whose files cannot be flushed commits nothing, and the next one succeeds", async () => {
       const { environment } = await firstBoot();
