@@ -4,6 +4,7 @@
 never from memory. Write for somebody who was not there, in under a page.
 
 1. **What was measured, and why now**: the set and how many questions, how many of them held out, the package, and the models that answered and judged.
+   Say for how many goldens the model alone gives the approved value, and for how many no query runs: those are gaps of the model.
 2. **What search found, then what was answered right.** An answer cannot be right by more than luck when search did not
    return the fields. Read the two together:
 

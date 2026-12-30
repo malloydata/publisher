@@ -591,9 +591,9 @@ def pin(s: State, kind: str) -> str:
 
 
 def about_goldens(s: State) -> list[str]:
-    """What a person should know of the goldens' queries: which do not give their value on the best model so far, and which hold custom logic."""
+    """What a person should know of the goldens' queries: how many the model answers, which do not give their value on the best model so far, and which hold custom logic."""
     own = [q for q, g in s.goldens.items() if g["own_logic"]]
-    return loop_golden.told({q: g["query_gives"] for q, g in s.goldens.items()}, s.hidden) + (
+    return [loop_golden.counts(s.goldens.values()), *loop_golden.told({q: g["query_gives"] for q, g in s.goldens.items()}, s.hidden)] + (
         [f"The query has custom logic, which is not defined in the model: {names_of(own, s.hidden)}."] if own else [])
 
 

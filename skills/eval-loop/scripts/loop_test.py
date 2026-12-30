@@ -1602,6 +1602,7 @@ class WholeRun(unittest.TestCase):
         with mock.patch.object(host, "changed", lambda kept: []):
             said = loop.cmd_next(host, "improve_quality")
         self.assertIn("does not give the approved value: plain and 1 held out", said)
+        self.assertRegex(said, r"What the queries of \d+ goldens give on this model: .* Another value: 2\.")
         s = loop.State(host)
         self.assertEqual((loop.step(s)[0], s.goldens["plain"]["query_gives"], s.goldens["net"]["query_gives"]), ("answer", "another value: value 98765 and 0", "the approved value"))
 

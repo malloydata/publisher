@@ -44,6 +44,20 @@ extend {
     #(doc) Whether the golden is approved.
     is_approved is status = 'approved'
 
+    #|(doc)
+    How far the model answers the question, by what the golden's query gave the last time it was run. "the model alone": the query gives
+    the approved value and works nothing out itself. "logic in the query": it gives the approved value
+    with logic it writes itself: a calculation of its own, or a rule, such as a filter, that a person said belongs in the model.
+    "another value": it runs and gives something else. "no query": no query runs on the model. "only a rubric": the golden holds no
+    value and no query, only what counts as right, so the model is not tested.
+    |#
+    answered_by is
+      pick 'only a rubric' when golden_query is null and golden_value is null
+      pick 'logic in the query' when query_gives ~ 'the approved value%' and (own_logic is not null or logic ~ '%"home": "model"%')
+      pick 'the model alone' when query_gives ~ 'the approved value%'
+      pick 'another value' when query_gives ~ 'another value%'
+      else 'no query'
+
   measure:
     #(doc) Number of goldens, older versions left out.
     golden_count is count() { where: is_current }

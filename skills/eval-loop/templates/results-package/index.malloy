@@ -73,6 +73,14 @@ source: goldens is golden extend {
     select: target, question_id, question_text, status, approved_by, approved_at, version
     order_by: target, question_id
   }
+
+  #(doc) How many goldens of each package the model answers alone, how many only with logic in the query, and how many it does not. Held-out questions are counted.
+  view: by_answered is {
+    where: is_current, q.status != 'retired'
+    group_by: target, answered_by
+    aggregate: golden_count
+    order_by: target, answered_by
+  }
 }
 
 // ------------------------------------------------------------- Runs, and the changes they proposed

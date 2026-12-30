@@ -15,6 +15,7 @@ from __future__ import annotations
 import itertools
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -200,6 +201,22 @@ def told(given: dict[str, str | None], hidden: Iterable[str]) -> list[str]:
     nothing is said of its query."""
     hidden, bad = set(hidden), [q for q, x in given.items() if x and x != GIVES]
     return [f"The golden's query does not give the approved value: {names_of(bad, hidden)}.", *(f"  {q}: it gives {given[q]}" for q in bad if q not in hidden)] if bad else []
+
+
+def answered(golden: Row) -> str:
+    """How far the model answers a golden's question. The results package's golden.answered_by says the same."""
+    given = golden["query_gives"] or ""
+    return ("only a rubric" if golden["golden_query"] is None and golden["golden_value"] is None else
+            ("logic in the query" if golden["own_logic"] or for_the_model(golden) else "the model alone") if given.startswith(GIVES) else
+            "another value" if given.startswith(OTHER) else "no query")
+
+
+def counts(goldens: Iterable[Row]) -> str:
+    """How many goldens are of each kind (`answered`), in words. The questions are not named, so it may count held-out ones."""
+    n = Counter(map(answered, goldens))
+    rubric = n["only a rubric"]
+    return (f"What the queries of {n.total() - rubric} goldens give on this model: the approved value from the model alone: {n['the model alone']}. The approved value with "
+            f"logic the query writes itself: {n['logic in the query']}. Another value: {n['another value']}. No query that runs: {n['no query']}." + (f" Goldens with only a rubric: {rubric}." if rubric else ""))
 
 
 def own_logic(query: str | None) -> str | None:

@@ -32,6 +32,9 @@ const ofTry = (run, model, q) => `run_id = ${lit(run)}, model_version = ${lit(mo
 const diffOf = (c) => rowsOf('changes', `run_id = ${lit(c.run_id)}, candidate_n = ${Number(c.candidate_n)}`, 'candidate_n, diff', 'candidate_n')
 const goldenOf = (q) => rowsOf('goldens', `question_id = ${lit(q)}, is_current`, `question_id, version, golden_value, golden_query,
   scoring_notes, own_logic, query_gives, status, approved_by, approved_at`, 'version desc')
+/** What each group of goldens is called here, in the order it is shown. The model says which golden is in which (answered_by). */
+const ANSWERED = { 'the model alone': 'The query gives the approved value and uses only the model', 'logic in the query': 'The query gives the approved value, with logic it writes itself',
+  'another value': 'The query gives another value', 'no query': 'No query runs on the model', 'only a rubric': 'Only a rubric: no value and no query to run' }
 const queryChangesOf = (c) => rowsOf('query_changes', `run_id = ${lit(c.run_id)}, candidate_n = ${Number(c.candidate_n)}`, `query_id, query_text, runs_per_day, base_ms,
   predicted_ms, candidate_ms, base_bytes, predicted_bytes, candidate_bytes, est_base_usd, est_predicted_usd, est_candidate_usd,
   est_base_compute_usd, est_predicted_compute_usd, est_candidate_compute_usd, same_rows, move, base_at_least_ms, answers_only_with_change, calls_with_change, failed_calls_with_change, error_before, error_with_change, is_predicted_faster, is_answered_by_table`, 'query_id')
@@ -385,7 +388,11 @@ async function set(page, { target }) {
       return [golden.length + wrong.length ? [shown(golden, 'with a golden that is not approved, or that the judge doubts'), shown(wrong, 'not right on every try yet')] : h('p', {}, 'No question needs attention: every golden is approved, the judge doubts none, and no measured question is wrong or flaky.'),
         folded(fine.filter(right), (n) => `${plural(n, 'question')} answered right, golden approved`, list), folded(fine.filter((q) => !right(q)), (n) => `${plural(n, 'question')} not measured yet, golden approved`, list),
         folded(questions.filter((q) => q.status === 'retired'), (n) => `${plural(n, 'retired question')}`, list)]
-    }))
+    }),
+    section('What the model can answer', 'Each golden, held-out ones too, by what its query gave the last time it was run. The approved values stand either way.', () => ask(`run: goldens -> by_answered + { where: ${inTarget(target)} }`),
+      (rows) => rows.length > 0 && table([
+        { h: 'What the query gives', get: (a) => ANSWERED[a] },
+        { h: 'Goldens', fit: true, get: (a) => rows.find((r) => r.answered_by === a)?.golden_count ?? 0 }], Object.keys(ANSWERED))))
 }
 
 const labelled = (label, value) => value && [h('p', { cls: 'label' }, label), value]
