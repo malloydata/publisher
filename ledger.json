@@ -49,10 +49,11 @@
       "leaseUntil": null,
       "outputs": {
         "pr": 3452,
-        "head": "2fec4e2bbd7855b85ca3d4345c44e950047dea1d"
+        "head": "9a8061b30846815a4c69f3f78995c9f612a11f21"
       },
       "evidence": [
-        "draft PR #3452 into release/0.32.3 at 2fec4e2bbd; red first: 3 fail, 33 pass over the key spec, the save-job spec and the end-to-end spec with the source change out; patch gate against v0.32.1 and v0.32.2 passes with two notices (one text moved unchanged, one new warning text); not reviewed"
+        "draft PR #3452 into release/0.32.3 at 2fec4e2bbd; red first: 3 fail, 33 pass over the key spec, the save-job spec and the end-to-end spec with the source change out; patch gate against v0.32.1 and v0.32.2 passes with two notices (one text moved unchanged, one new warning text); not reviewed",
+        "after the first review: head 9a8061b308; no list of connection names in the key at all; the restart spec's case of an earlier release's row rewritten for the intended behaviour; tests of the key-moved warning; drift and the patch gate against v0.32.2 pass"
       ],
       "regressionTest": "tests/component/connection_added_after_load.component.spec.ts: a connection added to an environment after a version loaded leaves a later build of the version bound and read; model_keys.spec.ts: a key is the same whichever other connections the environment has",
       "rolloutCheck": "at the hosted service: add a connection to an environment that holds a published version with a stored table, build, and see the query answered from the table with no \"could not be saved\" warning; and that the first start after the upgrade compiles every version again before ready"
@@ -73,10 +74,11 @@
       "leaseUntil": null,
       "outputs": {
         "pr": 3453,
-        "head": "63ff8eae04c7538f4d0a955655fdc18fb2c41b9e"
+        "head": "15311d2e75a11f0b96ce1a3be0a46cd6acaccf1f"
       },
       "evidence": [
-        "draft PR #3453 into release/0.32.3 at 63ff8eae04; red first: 3 fail, 10 pass with the lookup's new rule off; patch gate against v0.32.1 and v0.32.2 passes with one notice (a new message text); no BigQuery was asked; not reviewed, security review owed"
+        "draft PR #3453 into release/0.32.3 at 63ff8eae04; red first: 3 fail, 10 pass with the lookup's new rule off; patch gate against v0.32.1 and v0.32.2 passes with one notice (a new message text); no BigQuery was asked; not reviewed, security review owed",
+        "after the first review: head 15311d2e75; billingProjectId is the last project a connection's configuration names, as Malloy's connection takes it; the failure message is no Malloy-shaped text; drift and the patch gate against v0.32.2 pass"
       ],
       "regressionTest": "compile/saves/bigquery_two_part_table.spec.ts: a version whose model reads bq.table('d.users') is made from its contract alone and its run is planned, on a connection that names tables as BigQuery does",
       "rolloutCheck": "at the hosted service, on a real BigQuery connection (none was asked here): a materialization run of a version that reads a table written as dataset.table is planned and builds"
