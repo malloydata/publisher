@@ -55,7 +55,7 @@ Other files are imported from outside only on allowlisted edges.
 
 Callers, by directory: `environment/`, `server_root/`, `package/` and
 `package/load/`, `query/`, `extracts/`, `materialization/` (mostly `run/`,
-also `plan/`, `serve/`), `sessions/`, `syncs/`, `admin/`, `package_sources/`,
+also `plan/`, `serve/`), `sessions/`, `admin/`, `package_sources/`,
 `logs/`, `duckdb/`, `core/` (`simulation.ts`, through `types/`),
 `controller/`, `routes/`, `usecases/`, `mcp/tools/`,
 `retrieval/index/`.

@@ -103,6 +103,8 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
       "50f130c9b82b44a0648d38cbbac7b25f28c73760e1fe9470c368f4224f7173ac",
    "0048_credentials":
       "cdad055aace3b1fd9c1a6c96502f13f88b161a5280ab956aaeaef0b532a63bec",
+   "0049_empty_syncs":
+      "9fce607f7f442e45a23f9cb8a4dee4aa3feca9ab9565d5a1f8bc927a4d85bd03",
 };
 
 // Checksums of earlier copies of a shipped migration that was rewritten on

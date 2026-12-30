@@ -21,7 +21,6 @@ import {
 import { newId } from "./rows";
 import { replaceCredentials } from "./CredentialRepository";
 import { mayBuildInto } from "./StorageDestinationRepository";
-import { replaceSyncs } from "./SyncRepository";
 import { BadRequestError } from "../../errors";
 import { canonicalJson } from "../../service/address/digest";
 
@@ -29,7 +28,7 @@ import { canonicalJson } from "../../service/address/digest";
  * Write what an environment request changed, and nothing else, in one
  * transaction: its description when the readme changed, each list it carried
  * (connections, storage destinations) as the list's desired state, and its
- * syncs and credentials as `updateSyncs` and `updateCredentials` write them.
+ * credentials as `updateCredentials` writes them.
  * A row whose settings are unchanged is left as it is; one no longer listed
  * is deleted; a new name is inserted. A name is never deleted and inserted
  * again, which DuckDB would refuse as a duplicate key in one transaction.
@@ -47,7 +46,6 @@ export async function applyEnvironmentChange(
       change.description === undefined &&
       change.connections === undefined &&
       change.storageDestinations === undefined &&
-      change.syncs === undefined &&
       change.credentials === undefined
    ) {
       return { owned: [], credentials: [] };
@@ -96,9 +94,6 @@ export async function applyEnvironmentChange(
             now,
             change.prune?.storageDestinations ?? true,
          );
-      }
-      if (change.syncs !== undefined) {
-         await replaceSyncs(tx, environmentId, change.syncs);
       }
       const credentials = change.credentials
          ? await replaceCredentials(tx, environmentId, change.credentials)

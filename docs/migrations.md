@@ -354,6 +354,11 @@ with `PUBLISHER_STORE_SCHEMA_MISMATCH`. Dropping one takes two releases:
 `catalog_edges` and `dimension_values`, which 0035 (0.29.0) emptied
 ([#2850](https://github.com/malloydata/publisher/issues/2850)).
 
+`syncs` is at step 1: no sync is declared any more. 0049 deletes the rows of environments that exist, and
+the sweep at each open every row but the store's mark, which is a row of an environment that does not exist. The table may be
+dropped only once no release that needs the mark can open the store. A store without the table opens, and has
+nothing to mark.
+
 ### What DuckDB will not do in place
 
 The embedded store's engine sets three limits worth knowing before writing the SQL:

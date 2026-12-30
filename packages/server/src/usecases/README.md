@@ -18,7 +18,7 @@ decide what runs and what is recorded: running a query, and editing an environme
   model resolution, gates, execution), called by `controller/query.controller.ts` and the MCP
   `execute_query` tool; `resolveQueryTarget` and the transport options.
 - [`connections.ts`](./connections.ts): `ConnectionService`, which validates, merges and applies
-  a connection update (refusing nested `syncs` and overlapping destination schemas).
+  a connection update (refusing `syncs` and overlapping destination schemas).
 
 [`run_model_query.ts`](./run_model_query.ts), the pipeline under `query.ts`, is reached from
 outside on allowlisted edges only.

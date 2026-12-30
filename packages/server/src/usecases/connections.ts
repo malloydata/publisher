@@ -3,6 +3,7 @@
 
 import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 import { components } from "../api";
+import { refuseSyncs } from "../config";
 import { ConnectionNotFoundError } from "../errors";
 import { logger } from "../logger";
 import { buildEnvironmentMalloyConfig } from "../service/connections/connection";
@@ -15,7 +16,6 @@ import type {
 } from "../storage/DatabaseInterface";
 import type { ConnectionAdmin } from "../service/server_root/environment_ports";
 import { parseEnvironmentName } from "../service/core/identity";
-import { refuseNestedSyncs } from "../service/syncs/sync_service";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ReleaseCallback = () => Promise<void>;
@@ -137,7 +137,7 @@ export class ConnectionService {
          "adding a connection",
       );
 
-      refuseNestedSyncs("Connection", [payload]);
+      refuseSyncs({ connections: [payload] });
       const connection: ApiConnection = { ...payload, name: connectionName };
 
       logger.info(
@@ -191,8 +191,6 @@ export class ConnectionService {
 
          updateEnvironmentConnections(environment, nextMalloyConfig);
       });
-      // A connection that lists a sync's schema may be the first to bring a landing pair; the syncs are the environment's own, so no other row is read.
-      await environment.landSyncs(environment.syncs());
 
       logger.info(
          `Successfully added connection "${connection.name}" to environment "${environmentName}"`,
@@ -212,9 +210,7 @@ export class ConnectionService {
          "updating a connection",
       );
 
-      refuseNestedSyncs("Connection", [
-         { ...connection, name: connectionName },
-      ]);
+      refuseSyncs({ connections: [connection] });
 
       logger.info(
          `Updating connection "${connectionName}" in environment "${environmentName}"`,
@@ -275,7 +271,6 @@ export class ConnectionService {
 
          updateEnvironmentConnections(environment, nextMalloyConfig);
       });
-      await environment.landSyncs(environment.syncs());
 
       logger.info(
          `Successfully updated connection "${connectionName}" in environment "${environmentName}"`,

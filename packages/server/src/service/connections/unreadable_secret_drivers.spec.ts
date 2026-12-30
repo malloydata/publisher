@@ -33,7 +33,6 @@ import { loadStorageTable } from "../admin/storage_table_load";
 import { buildGeneration } from "../materialization/run/materialization_build_session";
 import {
    cleanupStorageFiles,
-   createStorageSchemas,
    dropStorageTable,
    expireGenerationSnapshots,
    listStorageTables,
@@ -194,13 +193,6 @@ describe("a stored secret the store could not decrypt, attached without a lookup
             destinationName: "lake",
             destinationConnection,
             schemaName: "main",
-            environmentPath,
-         }),
-      "create schemas": (destinationConnection) =>
-         createStorageSchemas({
-            destinationName: "lake",
-            destinationConnection,
-            schemas: ["s"],
             environmentPath,
          }),
       "expire snapshots": (destinationConnection) =>

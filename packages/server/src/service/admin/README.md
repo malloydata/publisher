@@ -15,8 +15,8 @@ The API contract is `admin-api-doc.yaml` at the repo root. The user guide is
 It does not serve HTTP (`routes/admin.ts` does, started by
 `boot/admin_server.ts` or `boot/main_server.ts`), and it does not build
 materialized tables (`service/materialization/`), though it reuses
-materialization's storage helpers and refuses writes into a destination's or
-a sync's schema.
+materialization's storage helpers and refuses writes into a destination's
+schema.
 
 ## Interface
 
@@ -51,8 +51,8 @@ a sync's schema.
   owned by the catalog's owner.
 - **Schema** and **table** (`CatalogTable`, `CatalogTableSummary`,
   `CatalogTableListing`). `main` and the reserved schema names are refused on
-  a create, drop or load. A destination's build schema and a sync's schema
-  are refused for writes (`SCHEMA_IS_DESTINATION`).
+  a create, drop or load. A destination's build schema
+  is refused for writes (`SCHEMA_IS_DESTINATION`).
 - **Snapshot** (`CatalogSnapshot`): DuckLake's own snapshots, listed and
   deleted (with a file-deletion grace).
 - **Load** (`LoadOptions`, `LoadFormat`: `csv`, `parquet`, `xlsx`, `json`;

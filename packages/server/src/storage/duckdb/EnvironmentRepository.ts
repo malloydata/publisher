@@ -129,9 +129,8 @@ export class EnvironmentRepository {
       within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<void> {
       await this.db.transaction(async (tx) => {
-         // The secrets its connections, destinations, syncs and credentials own go with them.
+         // The secrets its connections, destinations and credentials own go with them.
          await deleteEnvironmentSecrets(tx, "connections", id);
-         await deleteEnvironmentSecrets(tx, "syncs", id);
          await deleteEnvironmentSecrets(tx, "credentials", id);
          await deleteEnvironmentSecrets(tx, "storage_destinations", id);
          for (const table of [
@@ -142,7 +141,6 @@ export class EnvironmentRepository {
             "schema_claims",
             "materializations",
             "connections",
-            "syncs",
             "credentials",
             "storage_destinations",
             "versions",

@@ -220,8 +220,11 @@ export async function shapeOfFreshStore(
  * lacks one is not short of anything, so the release that drops it can be
  * rolled back to this one. One that holds one is checked like any other
  * table. A table leaves this list when a migration drops it.
+ *
+ * `syncs` still holds the store's mark (store_mark.ts), the one row read or
+ * written; a store without the table opens with no mark to look for.
  */
-const RETIRED_TABLES: readonly string[] = [];
+const RETIRED_TABLES: readonly string[] = ["syncs"];
 
 /**
  * Columns a migration still declares but no code reads or writes any more:

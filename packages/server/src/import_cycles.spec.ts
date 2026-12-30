@@ -45,7 +45,7 @@ const TYPE_BACK_EDGES: Array<{ from: string; to: string; why: string }> = [];
  * raise it adds an upward directory edge: move the shared piece down to a
  * leaf, or declare the narrow interface the callee reads, instead.
  */
-const LARGEST_DIRECTORY_CYCLE = 29;
+const LARGEST_DIRECTORY_CYCLE = 28;
 
 const SRC_DIR = __dirname;
 

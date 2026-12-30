@@ -35,8 +35,6 @@ function harness(initial: ApiConnection | null) {
       },
       runConnectionUpdateExclusive: <T>(fn: () => Promise<T>) =>
          lock.runExclusive(fn),
-      syncs: () => [],
-      landSyncs: async () => {},
    };
    const adds: ApiConnection[] = [];
    const repository = {
