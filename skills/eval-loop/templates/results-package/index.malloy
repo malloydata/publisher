@@ -721,6 +721,9 @@ extend {
     #(doc) The question as it was asked.
     question_text is q.question_text
 
+    #(doc) Who asks the question, as the givens sent with it, in JSON. Empty when the answer does not depend on who asks.
+    givens is q.givens
+
     #(doc) Which part of the set the question is in: working or holdout.
     split is q.split
 
@@ -856,6 +859,9 @@ source: question_changes is question_change extend {
   dimension:
     #(doc) The question as it was asked.
     question_text is q.question_text
+
+    #(doc) Who asks the question, as the givens sent with it, in JSON. Empty when the answer does not depend on who asks.
+    givens is q.givens
 
     #(doc) Which part of the set the question is in: working or holdout. The keep rule counts gains and losses on working ones, and drops an edit that breaks a held-out one.
     split is q.split

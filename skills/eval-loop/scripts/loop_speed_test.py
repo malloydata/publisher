@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The speed part of the small loop (loop_speed.py): the rules that decide a result, and where its queries go.
+"""The speed part of the evaluation loop (loop_speed.py): the rules that decide a result, and where its queries go.
 Stdlib only, no server: `python3 -m unittest loop_speed_test`, a second in all."""
 from __future__ import annotations
 

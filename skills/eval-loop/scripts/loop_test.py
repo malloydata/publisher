@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The rules of the small loop, its honesty guards, and that it goes on from saved rows. Stdlib only, no server and no
+"""The rules of the evaluation loop, its honesty guards, and that it goes on from saved rows. Stdlib only, no server and no
 agent. What an agent does with it is not tested here: that takes a real run.
 
   python3 -m unittest loop_test
@@ -68,7 +68,7 @@ class OldPython(unittest.TestCase):
 class Schema(unittest.TestCase):
     def test_every_table_is_read_with_its_key(self):
         s = core.schema()
-        self.assertEqual((len(s), sum(len(t["columns"]) for t in s.values())), (14, 144))
+        self.assertEqual((len(s), sum(len(t["columns"]) for t in s.values())), (14, 145))
         for name, t in s.items():
             self.assertLessEqual(set(t["key"]), set(t["columns"]), name)
 
@@ -668,7 +668,7 @@ class AnsweringAgent(unittest.TestCase):
             fake.chmod(0o755)
             with mock.patch.dict(os.environ, {"PATH": f"{tmp}:{os.environ['PATH']}"}), \
                     mock.patch.object(loop_agents, "mcp_tools", lambda url: ["get_context", "search_database_schema", "list_packages"]):
-                (got,) = loop_agents.answer_all({"q1": "how many?"}, {"environment": "e", "package": "p", "mcp_url": "http://x/mcp"}, "sonnet", 1,
+                (got,) = loop_agents.answer_all({"q1": ("how many?", None)}, {"environment": "e", "package": "p", "mcp_url": "http://x/mcp"}, "sonnet", 1,
                                                 mock.Mock(save_s=0.0, left=lambda: math.inf))
             argv, prompt, files = json.loads((pathlib.Path(tmp) / "seen").read_text())
         self.assertEqual((got["q1"]["status"], got["q1"]["why"], files), ("error", "a usage limit", []))
@@ -685,6 +685,32 @@ class AnsweringAgent(unittest.TestCase):
             got = subprocess.run(on["hooks"][0]["command"], shell=True, capture_output=True, text=True,
                                  input=json.dumps({"tool_name": "mcp__publisher__get_context", "tool_input": call}))
             self.assertEqual(json.loads(got.stdout)["hookSpecificOutput"]["permissionDecision"], says, call)
+            self.assertNotIn("updatedInput", got.stdout)
+
+    def test_the_givens_of_who_asks_go_with_every_search_and_query(self):
+        """The hook puts them in, over what the agent wrote, and the transcript holds what was sent."""
+        west = {"REGION": "West"}
+
+        def hook(tool, **sent):
+            said_ = loop_agents.check_call({"tool_name": f"mcp__publisher__{tool}", "tool_input": sent}, "e", "p", json.dumps(west))
+            return said_["hookSpecificOutput"].get("updatedInput")
+        self.assertEqual(hook("execute_query", packageName="p", query="run: a"), {"packageName": "p", "query": "run: a", "givens": west})
+        self.assertEqual(hook("execute_query", packageName="p", givens={"REGION": "East", "TOP": 3})["givens"], {"REGION": "West", "TOP": 3})
+        self.assertEqual(hook("get_context", scopes=[{"package": "p"}])["givens"], west)
+        self.assertIsNone(hook("get_skill", skill_name="malloy-analysis"))
+        self.assertIsNone(hook("execute_query", packageName="other", query="run: a"))      # refused, so there is nothing to send
+        began = []
+
+        def cli(prompt, model, seconds, turns, url=None, fence=(), *_):
+            began.append((prompt, fence))
+            return [{"type": "system", "subtype": "init", "tools": BOTH}, said("assistant", use("1", "execute_query", packageName="p", query="run: a")),
+                    said("user", result("1", "[]")), said("assistant", {"type": "text", "text": "```\nrun: a\n```"}), {"type": "result", "subtype": "success"}], 1.0
+        with mock.patch.object(loop_agents, "run_claude", cli):
+            at = {"environment": "e", "package": "p", "mcp_url": "u"}
+            asked, plain = loop_agents.answer("q", at, "m", (), west), loop_agents.answer("q", at, "m", ())
+        self.assertEqual([[x.get("givens") for x, _ in loop_agents.calls_to(a["steps"], "execute_query")] for a in (asked, plain)], [[west], [None]])
+        self.assertIn(json.dumps(west), began[0][0])
+        self.assertEqual(began[1], (loop_agents.PROMPT.format(question="q", environment="e", package="p"), ("e", "p")))
 
     def test_one_that_left_its_fence_is_not_counted(self):
         read = [{"type": "system", "subtype": "init", "tools": ["Read", *BOTH]}, said("assistant", {"type": "text", "text": "42"}), {"type": "result", "subtype": "success"}]
@@ -851,6 +877,48 @@ class Host(unittest.TestCase):
                     with self.assertRaisesRegex(core.Stop, f"golden of {target}:q1 waits"):   # named as its set names it
                         loop.golden_is_right(host, "q1", "the owner", lambda shown: True)
 
+    def test_one_question_of_two_callers_has_two_right_answers(self):
+        """Each golden is checked, asked and judged as its own caller. A case with no givens is asked as before."""
+        given, right = self.top / "set", {"west": 5, "east": 7, "all": 12}
+        given.mkdir()
+        who = {"west": {"REGION": "West"}, "east": {"REGION": "East"}, "all": None}
+
+        def write(**changed):
+            (given / "cases.jsonl").write_text("\n".join(json.dumps({"qid": q, "question": "how many?", **({"givens": g} if g else {}), "golden": {
+                "value": right[q], "query": "run: orders -> { aggregate: total }", "status": "verified"}}) for q, g in {**who, **changed}.items()))
+        ran, asked, judged = [], {}, {}
+
+        def query(text, givens=None):
+            ran.append(givens)
+            return [{"total": right[next(q for q, g in who.items() if g == givens)]}], {"sourceName": "orders", "measures": ["total"]}, None
+
+        def answers(questions, *_):
+            asked.update({q: x for (q, _), x in questions.items()})
+            yield {q: {"status": "ok", "answer_text": "a", "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": [], "why": ""} for q in questions}
+
+        def judge(question, g, *_):
+            judged[g["golden_value"]] = question
+            return {"outcome": "right", "reason": "r", "doubt": False, "doubt_reason": None, "usd": 0.0}
+        a_model(self.top / "model", {"m.malloy": "orders total\n"})
+        host = PlainHost(self.top / "model", loop_host_local.open_host(self.top / "model", core.schema()).settings, core.schema())
+        host.query = query
+        write()
+        self.assertEqual(loop_host_local.import_set(host, given, "the set's owner"), "3 questions, 3 new or changed goldens.")
+        self.assertCountEqual(ran, who.values())
+        with (mock.patch.object(loop_agents, "version", lambda: "claude 1"), mock.patch.object(loop_agents, "answer_all", answers),
+              mock.patch.object(loop_judge, "judge", judge)):
+            while not loop.cmd_next(host, "measure_quality").startswith("The run is over"):
+                pass
+        self.assertEqual(asked, {f"x:{q}": ("how many?", g) for q, g in who.items()})
+        self.assertEqual(judged["12"], "how many?")
+        self.assertIn('{"REGION": "West"}', judged["5"])
+        before = loop.State(host).set_version()
+        write(all={"REGION": "West"})      # another caller is another question: a new golden, whose query is run as that caller
+        ran.clear()
+        self.assertIn("x:all: it gives another value", loop_host_local.import_set(host, given, "the set's owner"))
+        self.assertEqual(ran, [who["west"]])
+        self.assertNotEqual(loop.State(host).set_version(), before)
+
     def test_the_set_version_is_of_what_the_set_says(self):
         """Not of when it was approved, by whom, or in which order its files are written."""
         def stamp(folder, when="2026-01-01 00:00:00", flip=False, **changed):
@@ -992,7 +1060,7 @@ class PlainHost(loop_host_local.Host):
     def search(self, args, mode=None):
         return found(*((x.split()[0], x.split()[1:], []) for x in self.text().splitlines() if not x.startswith("//")))
 
-    def query(self, text):
+    def query(self, text, givens=None):
         """Every golden's query gives its value while the model has no line `broken NAME`, whatever fields it names."""
         name = text.split()[-2]
         value = next((json.loads(g["golden_value"]) for g in self.rows("golden") if g["golden_query"] == text), None)
@@ -1420,7 +1488,7 @@ class WholeRun(unittest.TestCase):
         value = json.loads(s.goldens["summer"]["golden_value"])
         answers = {long: value, short: value, "run: orders -> { aggregate: other }": 1, "run: orders -> { aggregate: y is a.sum() / c.sum() }": value}
         plain = s.host.query
-        s.host.query = lambda q: ([{"x": answers[q]}], {"sourceName": "orders", "measures": [q.split()[-2]]}, None) if q in answers else plain(q)
+        s.host.query = lambda q, givens=None: ([{"x": answers[q]}], {"sourceName": "orders", "measures": [q.split()[-2]]}, None) if q in answers else plain(q)
         for given, why in (({"summer": "run: orders -> { aggregate: other }"}, "summer: it gives another value"), ({"secret-q": short}, "only working questions"),
                            ({"summer": "run: orders -> { aggregate: y is a.sum() / c.sum() }"}, "writes as much logic itself")):
             with self.assertRaisesRegex(core.Stop, f"(?s){why}"):

@@ -1,4 +1,4 @@
--- The stored results: 14 typed tables, 144 columns. One table per thing a box reads or writes.
+-- The stored results: 14 typed tables, 145 columns. One table per thing a box reads or writes.
 -- Every row is complete when it is written, with one stated exception (query_change, below).
 -- Keys are in [brackets]. After each column: who reads it.
 --   Q1..Q15 = the chat questions in questions/questions.md
@@ -7,10 +7,12 @@
 --   box     = a box's script or agent reads it as its input
 
 -- ---------------------------------------------------------------- Pin: what people own
-create table question (            -- [question_id]  one row per question of a set. 7 columns.
+create table question (            -- [question_id]  one row per question of a set. 8 columns.
   question_id   varchar,           -- key: the package and the id in its set, as sales:q1. Every quality table joins on it.
   target        varchar,           -- the package the question is about. Every page filters by it.
   question_text varchar,           -- Measure asks it. Q2 Q7 Q10 Q13, Question page.
+  givens        varchar,           -- who is asking, as the givens the caller holds, JSON: {"REGION": "West"}. Null when the answer does not depend on it. They go
+                                   -- with every search and query for the question, the golden's too. Question page.
   split         varchar,           -- working | holdout. loop: holdout results are never shown to the conducting agent. Quality page.
   status        varchar,           -- active | retired. Pin measures only active ones. Set page.
   source        varchar,           -- log | person | import: where the question came from. Set page.

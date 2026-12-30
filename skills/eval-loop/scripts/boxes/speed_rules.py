@@ -1,5 +1,5 @@
 """The rules about query time and stored tables that timing, simulating and deciding share. Stdlib only, and nothing here
-reads a golden or an answer, so the speed part of the small loop loads this file and not the boxes that do."""
+reads a golden or an answer, so the speed part of the evaluation loop loads this file and not the boxes that do."""
 from __future__ import annotations
 
 import re

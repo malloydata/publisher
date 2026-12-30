@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The speed part of the small loop: which stored tables would make the logged queries faster, and did they.
+"""The speed part of the evaluation loop: which stored tables would make the logged queries faster, and did they.
 Stdlib only. loop.py calls it for a run of kind improve_latency or measure_latency; it has no command of its own.
 
 A table is proposed in one run and measured in another, with a person's publish between them:

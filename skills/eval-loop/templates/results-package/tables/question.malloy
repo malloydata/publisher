@@ -12,6 +12,9 @@ source: question is duckdb.table('data/question.parquet') include {
     #(doc) The question as it is asked.
     question_text
 
+    #(doc) Who asks the question, as the givens sent with every search and query for it, in JSON such as {"REGION": "West"}. Empty when the answer does not depend on who asks.
+    givens
+
     #(doc) Which part of the set the question is in: working (shown while improving) or holdout (held back to check an improvement).
     split
 

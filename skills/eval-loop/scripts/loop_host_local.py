@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Where the small loop's rows and model are when both are on this machine. loop.py is the loop; a host file
+"""Where the evaluation loop's rows and model are when both are on this machine. loop.py is the loop; a host file
 answers its questions about one place and decides nothing. Stdlib only, and the DuckDB CLI.
 
   python3 loop_host_local.py import-set --loop DIR --set SET --approved-by WHO           # a person's command
@@ -187,8 +187,8 @@ class Host:
     def fields(self) -> Fields:
         return Fields(self._ask("entities"))
 
-    def query(self, text: str) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
-        return self._ask("query", self.settings["model_path"], text)
+    def query(self, text: str, givens: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+        return self._ask("query", self.settings["model_path"], text, givens)
 
     def model_files(self) -> dict[str, str]:
         return self._ask("model_files")
@@ -266,20 +266,23 @@ def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
     old: dict[str, list[dict[str, Any]]] = {}
     for g in host.rows("golden"):
         old.setdefault(g["question_id"], []).append(g)
+    was = {q["question_id"]: q["givens"] for q in host.rows("question", target=target)}
     questions, goldens, cases = [], [], [json.loads(x) for x in (set_dir / "cases.jsonl").read_text().splitlines() if x.strip()]
     if before := sum("canonicalQuery" in (c.get("golden") or {}) for c in cases):
         raise Stop(f"nothing was saved. {before} golden(s) still have `canonicalQuery`. A golden now holds `value`, `query` (one query on the model) and "
                    f"`rubric`, with `mustState` in it: see eval-import's case-format.md")
     for c in cases:
         q, g = stored_id(target, c["qid"]), c.get("golden") or {}
-        questions.append({"question_id": q, "target": target, "question_text": c["question"],
+        givens = json.dumps(c["givens"], sort_keys=True) if c.get("givens") else None
+        questions.append({"question_id": q, "target": target, "question_text": c["question"], "givens": givens,
                           "split": "working" if (c.get("split") or "dev") == "dev" else "holdout", "status": "active",
                           "source": "log" if c.get("timesAsked") else "import", "times_asked": c.get("timesAsked")})
         new = {"golden_value": None if g.get("value") is None else json.dumps(g["value"]), "golden_query": g.get("query"),
                "scoring_notes": json.dumps(g.get("rubric") or {}, sort_keys=True), "logic": json.dumps(g["logic"]) if g.get("logic") else None,
                "own_logic": own_logic(g.get("query")), "status": "approved" if g.get("status") == "verified" else "proposed"}
         now_ = current_goldens(old.get(q, [])).get(q)
-        if now_ and golden_content(now_) == golden_content(new) and now_["status"] == new["status"]:
+        # For another caller it is another question, so its golden is a new version, and its query is run again.
+        if now_ and golden_content(now_) == golden_content(new) and now_["status"] == new["status"] and was.get(q) == givens:
             goldens += [{**now_, **new}] if now_["logic"] != new["logic"] else []
             continue
         if now_:
@@ -298,7 +301,8 @@ def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
     # A row from before the package was part of the id is the same question once more. Its answers stay.
     bare, ids = {c["qid"] for c in cases}, {q["question_id"] for q in questions}
     again = [{**q, "status": "retired"} for q in host.rows("question", target=target) if q["status"] == "active" and q["question_id"] in bare]
-    checks = audit_all(host, {q: (g["golden_query"], g["golden_value"]) for q, g in written.items() if g["golden_query"]})
+    caller = {q["question_id"]: json.loads(q["givens"] or "null") for q in questions}
+    checks = audit_all(host, {q: (g["golden_query"], g["golden_value"], caller[q]) for q, g in written.items() if g["golden_query"]})
     for q, c in checks.items():
         written[q]["query_gives"] = gives(c)
     host.load("question", [*questions, *again])

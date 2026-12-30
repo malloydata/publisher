@@ -184,10 +184,10 @@ def audit(query: str, value: Any, run: Callable[[str], tuple[Rows, Row, str | No
     return {**out, "result": OTHER if why else GIVES, "said": why, "needs": ", ".join(read) or source}
 
 
-def audit_all(host: Any, goldens: dict[str, tuple[str, str | None]]) -> dict[str, Row]:
-    """`audit` of each question's (query, approved value as JSON), some at a time."""
+def audit_all(host: Any, goldens: dict[str, tuple[str, str | None, Row | None]]) -> dict[str, Row]:
+    """`audit` of each question's (query, approved value as JSON, the caller's givens), some at a time."""
     with ThreadPoolExecutor(4) as pool:
-        return dict(zip(goldens, pool.map(lambda g: audit(g[0], json.loads(g[1] or "null"), host.query), goldens.values())))
+        return dict(zip(goldens, pool.map(lambda g: audit(g[0], json.loads(g[1] or "null"), lambda text: host.query(text, g[2])), goldens.values())))
 
 
 def gives(check: Row) -> str:

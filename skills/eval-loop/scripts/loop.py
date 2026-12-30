@@ -98,8 +98,17 @@ class State:
     def set_version(self) -> str:
         """One stamp for what the runs of a set are scored against. Two runs with the same one can be compared, so
         it holds nothing that differs between two imports of one set."""
-        known = [[q, x["question_text"], x["split"], golden_content(self.goldens.get(q))] for q, x in sorted(self.questions.items())]
+        known = [[q, x["question_text"], x["split"], golden_content(self.goldens.get(q)), *([x["givens"]] if x["givens"] else [])] for q, x in sorted(self.questions.items())]
         return hashlib.sha256(json.dumps(known, sort_keys=True).encode()).hexdigest()[:16]
+
+    def givens(self, qid: str) -> Row | None:
+        """Who asks the question, as the givens that go with every search and query for it. None when it does not matter."""
+        return json.loads(self.questions[qid]["givens"] or "null")
+
+    def asked(self, qid: str) -> str:
+        """A question for everyone but the agent that answers it, with who asks it."""
+        return self.questions[qid]["question_text"] + (
+            f"\n(asked with the givens {self.questions[qid]['givens']}: every query for it carries them)" if self.givens(qid) else "")
 
     # -- candidates. One with no diff is not an edit: the agent said none can help, or a person's word is needed.
     def edits(self, stage: str, result: str | None = None) -> Rows:
@@ -348,7 +357,7 @@ class State:
     def needed(self, version: str, questions: Iterable[str]) -> dict[str, str | None]:
         """The fields search has to find, on the model that is served, which is `version`. A query runs only when no search row of that model holds its fields yet."""
         known = {q: self.needs(q, version) for q in questions}
-        run = loop_golden.audit_all(self.host, {q: (text, None) for q, x in known.items() if not x and (text := self.query_of(q, version))})
+        run = loop_golden.audit_all(self.host, {q: (text, None, self.givens(q)) for q, x in known.items() if not x and (text := self.query_of(q, version))})
         return known | {q: c["needs"] or self.needs(q) for q, c in run.items()}
 
     def shorter(self, version: str) -> dict[str, str]:
@@ -362,7 +371,7 @@ class State:
 
     def gives(self, questions: Iterable[str]) -> dict[str, str]:
         """What the goldens' own queries give on the model that is served, as golden.query_gives holds it."""
-        asked = {q: (g["golden_query"], g["golden_value"]) for q in questions if (g := self.goldens[q])["golden_query"]}
+        asked = {q: (g["golden_query"], g["golden_value"], self.givens(q)) for q in questions if (g := self.goldens[q])["golden_query"]}
         return {q: loop_golden.gives(c) for q, c in loop_golden.audit_all(self.host, asked).items()}
 
     def search_tallies(self, version: str) -> dict[str, Tally]:
@@ -560,7 +569,7 @@ def answer(s: State, version: str, tries: list[tuple[str, int]]) -> str:
     needed = s.needed(version, {q for q, _ in tries})
     off, failed = 0, dict.fromkeys(tries, {})
     for _ in range(2):
-        ask, failed = {x: s.questions[x[0]]["question_text"] for x in failed}, {}
+        ask, failed = {x: (s.questions[x[0]]["question_text"], s.givens(x[0])) for x in failed}, {}
         if not ask:
             break
         for ended in loop_agents.answer_all(ask, {k: st[k] for k in ("environment", "package", "mcp_url")},
@@ -606,7 +615,7 @@ def judge(s: State, version: str) -> str:
         a = todo[n]
         q = a["question_id"]
         return {**{k: a[k] for k in ("run_id", "model_version", "question_id", "try_n")}, "golden_version": s.goldens[q]["version"],
-                **loop_judge.judge(s.questions[q]["question_text"], s.goldens[q], a, steps[(q, a["try_n"])], files, s.run["judge"])}
+                **loop_judge.judge(s.asked(q), s.goldens[q], a, steps[(q, a["try_n"])], files, s.run["judge"])}
     none: dict[int, Row] = dict.fromkeys(range(len(todo)), {})
     for _ in range(2):     # an answer with no verdict is judged again after the others
         ask, none = list(none), {}
@@ -810,7 +819,7 @@ def golden_is_right(host: Any, question: str, who: str, asks: Callable[[str], bo
         raise Stop(f"the golden of {question} is {g['status']}, not approved yet. Mark it verified in the set and import the set again: "
                    f"that says it is right too")
     why = [v["doubt_reason"] for v in s.verdicts if v["question_id"] == question and v["doubt"] and v["model_version"] == s.answered_best()]
-    if not asks(f"{s.questions[question]['question_text']}\n\nThe golden: {g['golden_value']}\nIts query: {g['golden_query']}\n"
+    if not asks(f"{s.asked(question)}\n\nThe golden: {g['golden_value']}\nIts query: {g['golden_query']}\n"
                 f"What counts as right: {g['scoring_notes']}\n\nWhy the judge doubts it:\n" + "\n".join(f"- {x}" for x in why if x)):
         return "Nothing was saved. To change a golden, change it in the set and import the set again."
     rows = {"golden": [{**g, "approved_by": who, "approved_at": now()}]}
@@ -850,7 +859,7 @@ def ask_diagnose(s: State, version: str, questions: list[str]) -> str:
         vs, g = s.judged(version)[q], s.goldens[q]
         old = [v for v in s.seen(version)[q] if v not in vs]
         query, start = s.query_of(q, version), g["query_gives"] or ""
-        out += [f"## {q}", s.questions[q]["question_text"], f"right on {sum(v['outcome'] == 'right' for v in vs)} of {len(vs)} tries"
+        out += [f"## {q}", s.asked(q), f"right on {sum(v['outcome'] == 'right' for v in vs)} of {len(vs)} tries"
                 + (f", and on {sum(v['outcome'] == 'right' for v in old)} of {len(old)} before, on this model or an earlier one" if old else ""),
                 f"golden: {clip(g['golden_value'], 400)}", f"what counts as right: {meaning(g)}",
                 f"the query that gives it: {clip(query, 900) or 'none'}", f"fields it reads: {s.needs(q) or 'not known'}"]
@@ -884,7 +893,7 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
     for q in questions:
         f, sure = s.finding(q, version) or {}, q not in s.not_right(version)
         now_ = tally(s.on_model(version)[q])
-        out += [f"- {q}: {s.questions[q]['question_text']}", f"  right on {now_[0]} of {now_[2]} tries now" + (
+        out += [f"- {q}: {s.asked(q)}", f"  right on {now_[0]} of {now_[2]} tries now" + (
                     "" if q in s.can_gain(version) else ". The answers did not use the measure of the golden's query, and search did not return it" if sure else f". Only sometimes wrong, and still to be mended: aim an edit at it alone, or with others like it. "
                     f"It is kept when all of {PROOF} tries are right" + ("" if now_[1] >= SOMETIMES else ", if a person agrees: it was wrong too seldom for tries to show it")),
                 *([] if sure else [f"  finding: {f.get('cause')}. {f.get('evidence')}"]), f"  what counts as right: {meaning(s.goldens[q])}",
@@ -1069,7 +1078,7 @@ def check_goldens(s: State, version: str, shorter: dict[str, str]) -> None:
     bad = []
     for q, text in {**s.shorter(version), **shorter}.items():
         g = s.goldens[q]
-        check = loop_golden.audit(text, json.loads(g["golden_value"]), s.host.query)
+        check = loop_golden.audit_all(s.host, {q: (text, g["golden_value"], s.givens(q))})[q]
         if check["result"] != loop_golden.GIVES:
             bad.append(f"  {q}: it gives {loop_golden.gives(check)}")
         elif not loop_golden.drops_logic(text, g["golden_query"], json.loads(g["logic"] or "[]")):

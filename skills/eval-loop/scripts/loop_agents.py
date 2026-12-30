@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Starts the agents of the small loop, each a fresh `claude -p`: one that answers a question, one that judges an
+"""Starts the agents of the evaluation loop, each a fresh `claude -p`: one that answers a question, one that judges an
 answer. Stdlib only, and the claude CLI.
 
 THE FENCES
@@ -50,6 +50,8 @@ to run a Malloy query against the model. Base the answer only on what the model 
 question, say so plainly and name the data that is missing rather than using something else in its place.
 
 Finish with the number or rows you found, and the final Malloy query you ran."""
+# Who is asking, when the answer depends on it. The hook puts the givens in each call, so an agent can neither forget nor change them.
+CALLER = "\n\nThe person who asks holds these givens: {givens}. They go with each of your searches and queries, so you need not set them."
 # Sent once, in the same conversation, to an agent that ran a query, ended its turn and printed none. It says nothing of right or wrong.
 FINISH = "Give your final answer now: the number or rows you found, and the final Malloy query you ran."
 
@@ -155,14 +157,21 @@ def _named(value: Any, what: str) -> set[str]:
     return here | {p for v in value.values() for p in _named(v, what)}
 
 
-def check_call(call: Row, environment: str, package: str) -> Row:
-    """What the CLI's hook says to one call of an answering agent: allowed when it names this package and no other. The
-    two tools that hand out guidance may name none."""
+def with_givens(tool: str, sent: Row, givens: Row | None) -> Row:
+    """What a call sends: a search and a query carry the caller's givens, over any the agent gave under the same names."""
+    return {**sent, "givens": {**(sent.get("givens") or {}), **givens}} if givens and tool.rpartition("__")[2] in TOOLS[:2] else sent
+
+
+def check_call(call: Row, environment: str, package: str, givens: str = "null") -> Row:
+    """What the CLI's hook says to one call of an answering agent: allowed when it names this package and no other, and sent
+    with the caller's `givens` (JSON). The two tools that hand out guidance may name none."""
     sent, tool = call.get("tool_input") or {}, call.get("tool_name", "").rpartition("__")[2]
     named, places = _named(sent, "package"), _named(sent, "environment")
     ok = named <= {package} and places <= {environment} and (named or tool in TOOLS[2:])
+    goes = with_givens(tool, sent, json.loads(givens))
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow" if ok else "deny", "permissionDecisionReason":
-            "" if ok else f"Name the package {package} of the environment {environment} in this call, and no other. Only that one may be used here."}}
+            "" if ok else f"Name the package {package} of the environment {environment} in this call, and no other. Only that one may be used here.",
+            **({"updatedInput": goes} if ok and goes != sent else {})}}
 
 
 def strayed(events: Rows, environment: str, package: str) -> list[str]:
@@ -242,18 +251,21 @@ def finish(events: Rows, seconds: float, go_on: Callable[[str, int], tuple[Rows,
     return [*events[:-1], asked, *([] if failed else more[:-1]), last], round(seconds + took, 1)
 
 
-def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...]) -> Row:
+def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...], givens: Row | None = None) -> Row:
     """One try at one question by one fresh agent: the columns of an answer row, its steps, and `why` when it did
     not end well. One that did not is asked once more, and the second try stands. One that ran out of time is not:
     a step would take twice as long, and most likely say the same."""
-    prompt = PROMPT.format(question=question, environment=at["environment"], package=at["package"])
+    prompt = PROMPT.format(question=question, environment=at["environment"], package=at["package"]) + (CALLER.format(givens=json.dumps(givens)) if givens else "")
+    fence = (at["environment"], at["package"], *([json.dumps(givens)] if givens else []))
     paid, out = 0.0, {}
     for _ in range(2):
         with tempfile.TemporaryDirectory(prefix="loop-agent-") as folder:
             # The follow-up has no tools: it can only write down what was found, not work on it again.
-            events, seconds = finish(*run_claude(prompt, model, SECONDS, TURNS, at["mcp_url"], (at["environment"], at["package"]), denied, folder),
+            events, seconds = finish(*run_claude(prompt, model, SECONDS, TURNS, at["mcp_url"], fence, denied, folder),
                                      lambda session, left, where=folder: run_claude(FINISH, model, left, 1, None, (), (), where, session))
-        end, steps = events[-1], steps_of(events)
+        end = events[-1]
+        # The CLI's transcript has each call as the agent wrote it. Only the hook lets one through, and it adds the givens.
+        steps = [{**r, "text": json.dumps(with_givens(r["tool"], json.loads(r["text"]), givens))} if r["kind"] == "tool_call" else r for r in steps_of(events)]
         paid += end.get("total_cost_usd") or 0
         said = [r["text"] for r in steps if r["kind"] == "said"]
         broke = strayed(events, at["environment"], at["package"])
@@ -269,10 +281,11 @@ def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...
     return out
 
 
-def answer_all(questions: dict[str, str], at: dict[str, str], model: str, parallel: int, host: Any) -> Iterator[dict[str, Row]]:
-    """{question id: `answer`} of those that ended, a batch at a time, with `parallel` agents at work."""
+def answer_all(questions: dict[Any, tuple[str, Row | None]], at: dict[str, str], model: str, parallel: int, host: Any) -> Iterator[dict[Any, Row]]:
+    """{question id: `answer`} of those that ended, a batch at a time, with `parallel` agents at work. A question is its text and
+    the caller's givens, or None."""
     denied = tuple(f"mcp__{SERVER}__{t}" for t in mcp_tools(at["mcp_url"]) if t not in TOOLS)
-    return as_they_end(lambda q: answer(questions[q], at, model, denied), questions, parallel, host)
+    return as_they_end(lambda q: answer(questions[q][0], at, model, denied, questions[q][1]), questions, parallel, host)
 
 
 def as_they_end(do: Callable[[Any], Any], items: Iterable[Any], parallel: int, host: Any) -> Iterator[dict[Any, Any]]:
@@ -325,5 +338,5 @@ def ask_judge(prompt: str, model: str) -> tuple[Row | None, float, str]:
     return (found[-1] if found else None), events[-1].get("total_cost_usd") or 0.0, text or str(events[-1].get("result"))
 
 
-if __name__ == "__main__":      # the hook of an answering agent: loop_agents.py <environment> <package>, the call on stdin
+if __name__ == "__main__":      # the hook of an answering agent: loop_agents.py <environment> <package> [<givens>], the call on stdin
     print(json.dumps(check_call(json.load(sys.stdin), *sys.argv[1:])))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The rules of the small loop, as plain functions: what a search found, how a question moved, whether an edit is
+"""The rules of the evaluation loop, as plain functions: what a search found, how a question moved, whether an edit is
 kept, and whether a text states an answer. Nothing here reads a file but schema.sql, and nothing asks a server or an
 agent. loop.py is the loop. Stdlib only.
 """

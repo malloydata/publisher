@@ -35,7 +35,9 @@ const goldenOf = (q) => rowsOf('goldens', `question_id = ${lit(q)}, is_current`,
 const queryChangesOf = (c) => rowsOf('query_changes', `run_id = ${lit(c.run_id)}, candidate_n = ${Number(c.candidate_n)}`, `query_id, query_text, runs_per_day, base_ms,
   predicted_ms, candidate_ms, base_bytes, predicted_bytes, candidate_bytes, est_base_usd, est_predicted_usd, est_candidate_usd,
   est_base_compute_usd, est_predicted_compute_usd, est_candidate_compute_usd, same_rows, move, base_at_least_ms, answers_only_with_change, calls_with_change, failed_calls_with_change, error_before, error_with_change, is_predicted_faster, is_answered_by_table`, 'query_id')
-const questionChangesOf = (where) => rowsOf('question_changes', where, 'question_id, question_text, split, base_right, base_tries, candidate_right, candidate_tries, move, aimed, doubted', 'question_id')
+/** A question's text and, when the answer depends on who asks, the givens it was asked with. */
+const askedAs = (q) => (q.question_text || q.question_id) + (q.givens ? ` (asked with ${Object.entries(JSON.parse(q.givens)).map(([k, x]) => `${k} = ${JSON.stringify(x)}`).join(', ')})` : '')
+const questionChangesOf = (where) => rowsOf('question_changes', where, 'question_id, question_text, givens, split, base_right, base_tries, candidate_right, candidate_tries, move, aimed, doubted', 'question_id')
 const timingsOf = (where) => `run: query_timings -> { where: ${where}; group_by: model_version, query_id, query_text, runs_per_day
   aggregate: median_ms, median_bytes, median_est_usd, median_est_compute_usd, timing_count, failed_count, an_error, stored_table_count, answering_table; order_by: median_ms desc, query_id, model_version }`
 
@@ -82,7 +84,7 @@ const plain = (said) => cap(said.replace(/\bcandidate (\d+)/g, 'change $1').repl
   .replace(/(\d+) ([\w-]+ )?(question|golden)\(s\)/g, (_, n, kind = '', noun) => plural(Number(n), kind + noun)))
 /** The same, with each question named by its text. A list of them after a count is left out: the page has the table. */
 function plainFor(said, questions) {
-  const text = new Map(questions.map((q) => [q.question_id, q.question_text])), ids = [...text.keys()].sort((a, b) => b.length - a.length)
+  const text = new Map(questions.map((q) => [q.question_id, askedAs(q)])), ids = [...text.keys()].sort((a, b) => b.length - a.length)
   if (!ids.length) return plain(said)
   const one = `(?:${ids.map((x) => x.replace(/[^\w-]/g, '\\$&')).join('|')})(?![\\w-])`
   return plain(said.replace(new RegExp(` \\(${one}(?:, ${one})*\\)`, 'g'), '').replace(new RegExp(one, 'g'), (id) => `"${text.get(id)}"`))
@@ -306,7 +308,7 @@ async function overview(page, { target, runs }) {
       const last = ['improve_quality', 'improve_latency'].map((kind) => runs.find((r) => r.kind === kind && ['ended', 'waiting_for_person'].includes(r.status))?.run_id).filter(Boolean), kept = changes.filter((c) => c.result === 'kept' && (last.includes(c.run_id) || last.includes(c.decided_in_run)))
       return changes.length ? [kept.length ? changeTable(kept) : none(last.length ? 'The last improve run of each kind kept no change.' : 'No improve run has finished yet.'), folded(changes.filter((c) => !kept.includes(c)), (n) => `${plural(n, 'other change')}: dropped, not decided, or from an earlier run`, changeTable)] : changeTable([])
     }),
-    section('Waiting for a person', null, () => Promise.all([mine(CHANGES), ask(rowsOf('question_results', `${inTarget(target)}, is_now`, 'question_id, question_text, run_id, model_version, result, golden_waits, tries_doubted_current, tries_scored', 'question_id'))]), ([changes, now]) => {
+    section('Waiting for a person', null, () => Promise.all([mine(CHANGES), ask(rowsOf('question_results', `${inTarget(target)}, is_now`, 'question_id, question_text, givens, run_id, model_version, result, golden_waits, tries_doubted_current, tries_scored', 'question_id'))]), ([changes, now]) => {
       // Each open matter once, from the newest run that has it. A later run of the same loop settles what it measured again.
       const doubted = now.filter((q) => q.golden_waits), from = (c) => runs.find((r) => r.run_id === c.run_id)
       // The tables a person is asked about are those of the newest run that proposed any: a later run that only measures settles none.
@@ -323,7 +325,7 @@ async function overview(page, { target, runs }) {
       const speed = newestOf(runs, 'latency'), homeless = speed?.status === 'ended' && noPlace(speed)
       if (homeless) list.push([link(runName(speed), 'run', speed.run_id), ': ', homelessWords(homeless)])
       if (runs[0].goldens_to_approve) list.push([link(`${plural(runs[0].goldens_to_approve, 'golden')} to approve`, 'set')])
-      const doubts = (q) => [link(q.question_text || q.question_id, 'question', q.question_id, q.run_id, q.model_version), ` The judge doubted its golden on ${q.tries_doubted_current} of ${plural(q.tries_scored, 'try', 'tries')}. Is the golden right?`]
+      const doubts = (q) => [link(askedAs(q), 'question', q.question_id, q.run_id, q.model_version), ` The judge doubted its golden on ${q.tries_doubted_current} of ${plural(q.tries_scored, 'try', 'tries')}. Is the golden right?`]
       for (const q of doubted) if (!said.has(q.question_id)) list.push(doubts(q))
       const going = (c) => runs.some((r) => r.run_id === c.run_id && r.status === 'running')
       // A change that needs a business meaning has the same words as title and reason. What to decide is in the written reason.
@@ -342,7 +344,7 @@ async function set(page, { target }) {
   const title = h('h1', {}, 'The questions and their goldens')
   page.append(title, h('p', { cls: 'lead' }, 'A golden is the right answer to a question. A person approves it, and only then is an answer scored against it.'),
     section('Questions', 'The ones that need attention first. Working questions are used to improve the model. Held-out ones are kept back, to check that an improvement is real.', () => Promise.all([
-      ask(rowsOf('questions', inTarget(target), 'question_id, question_text, split, status, origin, times_asked, golden_status, golden_approved_by, golden_approved_at', 'question_id')),
+      ask(rowsOf('questions', inTarget(target), 'question_id, question_text, givens, split, status, origin, times_asked, golden_status, golden_approved_by, golden_approved_at', 'question_id')),
       ask(rowsOf('question_results', `${inTarget(target)}, is_now`, 'question_id, result, run_id, model_version, tries_scored, tries_doubted_current', 'question_id'))]),
     ([questions, results]) => {
       if (!questions.length) return none(`This package has no questions yet. ${TO_START}`)
@@ -352,7 +354,7 @@ async function set(page, { target }) {
       title.textContent = [plural(used.length, 'question'), approved < used.length ? `${approved} with an approved golden` : !check && 'every golden approved', check > 0 && `${plural(check, 'golden')} to check`].filter(Boolean).join(', ')
       const list = (some) => table([
         { h: 'Question', get: (q) => { const r = now.get(q.question_id)
-          return [link(q.question_text || q.question_id, 'question', q.question_id, ...(r ? [r.run_id, r.model_version] : [])),
+          return [link(askedAs(q), 'question', q.question_id, ...(r ? [r.run_id, r.model_version] : [])),
             (q.golden_status === 'proposed' || doubted(q)) && later('Show the golden', () => ask(goldenOf(q.question_id)), ([g]) => goldenBody(g), 'small')] } },
         { h: 'Part', fit: true, get: (q) => (q.status === 'retired' ? 'retired' : PARTS[q.split] ?? q.split) },
         { h: 'Came from', fit: true, get: (q) => [ORIGIN[q.origin] ?? q.origin, q.times_asked != null && `, asked ${plural(q.times_asked, 'time')}`] },
@@ -398,7 +400,7 @@ const USED = (t) => (t.measures === 'all used' ? "It used the measures of the go
 /** Each model of a run with its score, and under it its questions: one query for the parts of the page that need either. */
 const asked = (r) => ask(`run: question_results -> { where: run_id = ${lit(r.run_id)}; group_by: run_started_at, run_id, side, candidate_n, change_title, change_result, model_version
   aggregate: right_count, question_count; order_by: side, candidate_n, model_version
-  nest: questions is { select: question_id, question_text, split, result, search_result, tries_asked, tries_right, tries_scored, cause, fix_owner; order_by: question_id } }`)
+  nest: questions is { select: question_id, question_text, givens, split, result, search_result, tries_asked, tries_right, tries_scored, cause, fix_owner; order_by: question_id } }`)
 
 async function run(page, { target, runs }, id) {
   const r = id ? runs.find((x) => x.run_id === id) : runs[0]
@@ -435,7 +437,7 @@ const questionGrid = (r) => (rows) => {
   const models = [...new Map(rows.map((x) => [x.model_version, x])).values()].sort(byModel)
   const questions = [...new Map(rows.map((x) => [x.question_id, x])).values()]
   const cell = (q, m) => rows.find((x) => x.question_id === q.question_id && x.model_version === m.model_version)
-  const list = (some) => table([{ h: 'Question', get: (q) => link(q.question_text || q.question_id, 'question', q.question_id, r.run_id, models.filter((m) => cell(q, m)).at(-1).model_version) }, { h: 'Part', fit: true, get: (q) => PARTS[q.split] ?? q.split },
+  const list = (some) => table([{ h: 'Question', get: (q) => link(askedAs(q), 'question', q.question_id, r.run_id, models.filter((m) => cell(q, m)).at(-1).model_version) }, { h: 'Part', fit: true, get: (q) => PARTS[q.split] ?? q.split },
     ...models.map((m) => ({ h: m.side === 'base' ? (r.kind === 'measure_quality' ? 'Right' : 'Before') : `Change ${m.candidate_n ?? ''}`, get: (q) => {
       const x = cell(q, m)
       return x && link(word(x.result, { [x.result]: triesRight(x) }), 'question', q.question_id, r.run_id, m.model_version)
@@ -498,7 +500,7 @@ function timings(rows, r) {
 
 async function question(page, { target, runs }, id, runId, model) {
   // The list names the questions. The golden of the one shown is asked for alone: it can be long.
-  const all = await ask(rowsOf('questions', `${inTarget(target)}, golden_status is not null`, 'question_id, question_text', 'question_id'))
+  const all = await ask(rowsOf('questions', `${inTarget(target)}, golden_status is not null`, 'question_id, question_text, givens', 'question_id'))
   const listed = id ? all.find((x) => x.question_id === id) : all[0], q = listed?.question_id ?? id
   const golden = () => ask(goldenOf(q)).then(([g]) => g)
   if (!q) return page.append(h('h1', {}, 'Questions'), none(`This package has no questions with a golden yet. ${TO_START}`))
@@ -508,7 +510,7 @@ async function question(page, { target, runs }, id, runId, model) {
   const at = runs.find((r) => r.run_id === runId)
   const history = () => ask(rowsOf('question_results', `question_id = ${lit(q)}, ${inTarget(target)}`, `run_started_at, run_id, model_version, side, candidate_n, change_title, split,
     result, search_result, tries_asked, tries_right, tries_scored, cause, fix_owner, evidence`, 'run_started_at desc, run_id, candidate_n desc, model_version'))
-  page.append(picker('Question', all.map((x) => [href('question', x.question_id), x.question_text || x.question_id]), href('question', q)), h('h1', {}, listed?.question_text ?? q),
+  page.append(picker('Question', all.map((x) => [href('question', x.question_id), askedAs(x)]), href('question', q)), h('h1', {}, listed ? askedAs(listed) : q),
     section('Golden', null, golden, (g) => (g ? [h('p', { cls: 'small muted' }, `Version ${g.version}, ${g.status}${g.approved_by ? ` by ${g.approved_by}, ${day(g.approved_at)}` : ''}`), goldenBody(g)] : none('This question has no golden.'))))
   const results = section('Its result each time', 'Newest first. Open one to read its tries.', history, (rows) => { const some = rows.some((r) => ['found', 'sometimes', 'missed'].includes(r.search_result)); return rows.length ? table([
       { h: 'Model', get: (r) => (r.run_id === runId && r.model_version === model ? h('strong', {}, `${modelName(r)} (shown above)`) : link(modelName(r), 'question', q, r.run_id, r.model_version)) },
@@ -619,7 +621,7 @@ async function change(page, { target, runs }, runId, n) {
           return [some.length > 0 && table(cols, some), folded(all.filter(plainly), (n) => `${plural(n, 'question')} did not change`, (rest) => table(cols, rest))] }
         const rank = { gained: 0, lost: 1 }, moved = (m) => rows.filter((r) => r.move === m).length
         return [h('p', {}, `${plural(moved('gained'), 'question')} gained and ${moved('lost')} lost, of ${rows.filter((r) => r.move !== 'not_compared').length} compared.${moved('gained') + moved('lost') > (c.gained ?? 0) + (c.lost ?? 0) ? ' The held-out ones among them are not in the keep rule\'s count.' : ''}${c.up_one_try_count + c.down_one_try_count > 0 ? ` ${[c.up_one_try_count > 0 && `${c.up_one_try_count} rose by one try`, c.down_one_try_count > 0 && `${c.down_one_try_count} slipped by one try`].filter(Boolean).join(' and ')}: one try alone is not counted as a move.${c.stage === 'answer' ? ' Before an edit is kept, a question that slipped is asked three more times, and is lost if it is wrong again.' : ''}` : ''}`), ...listed(
-          [{ h: 'Question', get: (r) => link(r.question_text || r.question_id, 'question', r.question_id, c.run_id, c.model_version ?? '') },
+          [{ h: 'Question', get: (r) => link(askedAs(r), 'question', r.question_id, c.run_id, c.model_version ?? '') },
           { h: 'Before', n: true, get: (r) => tally(r.base_right, r.base_tries) }, { h: 'With it', n: true, get: (r) => tally(r.candidate_right, r.candidate_tries) },
           { h: 'Move', get: (r) => (r.move === 'same' && r.base_tries === r.candidate_tries && r.base_right !== r.candidate_right ? tag(r.candidate_right < r.base_right ? 'slipped by one try' : 'rose by one try', 'watch') : word(r.move, MOVE)) }, { h: 'Notes', get: (r) => [r.split === 'holdout' && 'held out', r.aimed && 'the change aimed at it', r.doubted && 'golden doubted', c.stage === 'answer' && r.move === 'lost' && r.base_right - r.candidate_right < 2 && 'slipped, and wrong again when asked three more times'].filter(Boolean).join(', ') }],
         [...rows].sort((a, b) => (rank[a.move] ?? 2) - (rank[b.move] ?? 2) || (c.result === 'waits') * (Number(b.doubted ?? false) - Number(a.doubted ?? false)) || cmp(a.question_id, b.question_id)))]

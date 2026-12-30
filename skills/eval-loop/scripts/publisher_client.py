@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every request the small loop makes to a Publisher, over REST and MCP. Stdlib only.
+"""Every request the evaluation loop makes to a Publisher, over REST and MCP. Stdlib only.
 
 loop_host_local.py and the speed scripts share it. It knows no goldens, no rows and no rules: it asks the server
 and hands back what it said, or raises CannotAsk with the reason.
@@ -91,10 +91,10 @@ class Package:
         """Every source and field of the package, one entry a model file. loop_golden.Fields reads it."""
         return self.get("/entities")
 
-    def query(self, model: str, text: str) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
-        """One query: (its rows, the model fields it reads as the compiler has them, why the server refused it)."""
+    def query(self, model: str, text: str, givens: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+        """One query, with the caller's givens when there are any: (its rows, the model fields it reads as the compiler has them, why the server refused it)."""
         try:
-            got = self.post(f"/models/{_q(model)}/query", {"query": text, "compactJson": True})
+            got = self.post(f"/models/{_q(model)}/query", {"query": text, "compactJson": True, **({"givens": givens} if givens else {})})
         except CannotAsk as e:
             if e.status in (400, 403, 404, 422):       # the query's own fault. Any other failure says nothing about it
                 return [], {}, (e.payload or {}).get("message") or str(e)
