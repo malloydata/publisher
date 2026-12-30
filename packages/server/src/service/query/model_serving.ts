@@ -1381,17 +1381,57 @@ export class ModelServing {
    }
 
    /**
+    * The tables whose rows a live retry of `answer` would compute: those it
+    * read, and those of every source its live query is built on, which may be
+    * ones it did not read (a table built on another source's rows). The
+    * file's form holds every stored source of the file, and another one does
+    * not decide for this query.
+    */
+   private async bindingsStoodFor(
+      ctx: QueryContext,
+      answer: Answer,
+      live: QueryMaterializer,
+      pinned: Pinned,
+   ): Promise<readonly Binding[]> {
+      if (answer.leg === "live") return [];
+      const { shapeBindings, tablesRead } = answer.answer;
+      if (answer.leg !== "served" || !tablesRead) return shapeBindings;
+      let reached: ReadonlySet<string>;
+      try {
+         reached = this.sourcesReached(
+            ctx,
+            await compiledQueryOf(live),
+            LIVE_ANSWER,
+            pinned,
+         );
+      } catch {
+         return shapeBindings;
+      }
+      return shapeBindings.filter(
+         (b) =>
+            tablesRead.includes(b) ||
+            !b.sourceIDs?.length ||
+            b.sourceIDs.some((id) => reached.has(id)),
+      );
+   }
+
+   /**
     * Whether a stored answer stands for a table whose `freshness.fallback`
     * refuses rather than answers live (`refuse`): a table it read, or, for a rollup, the rollup's own entry
     * or its base's table. Such an answer is never retried on the warehouse
     * when its store fails (docs/freshness.md).
     */
-   private answerRefusesLive(answer: Answer, pinned: Pinned): boolean {
+   private answerRefusesLive(
+      answer: Answer,
+      pinned: Pinned,
+      /** {@link bindingsStoodFor} of it. */
+      stoodFor: readonly Binding[],
+   ): boolean {
       if (answer.leg === "live") return false;
       const { snapshot } = pinned;
       const routed = answer.answer;
       if (
-         [...routed.shapeBindings, ...(routed.tablesRead ?? [])].some((b) =>
+         [...stoodFor, ...(routed.tablesRead ?? [])].some((b) =>
             refusesPastBound(b.freshnessFallback),
          )
       ) {
@@ -2332,7 +2372,17 @@ export class ModelServing {
          if (answer.leg !== "live" && isStoredSchemaError(error)) {
             this.host.reportIncompatible(storedTablesOf(answer));
          }
-         const refusesLive = this.answerRefusesLive(failed, args.pinned);
+         const stoodFor = await this.bindingsStoodFor(
+            ctx,
+            failed,
+            prepared.liveRunnable,
+            args.pinned,
+         );
+         const refusesLive = this.answerRefusesLive(
+            failed,
+            args.pinned,
+            stoodFor,
+         );
          const unbound = unboundSincePin(failed, args.pinned);
          if (
             unbound &&
@@ -2363,6 +2413,7 @@ export class ModelServing {
                aborted: !!abortSignal?.aborted,
                refusesLive,
                unbound,
+               stoodFor,
             })
          ) {
             this.failQuery(ctx, governed, answer, error);

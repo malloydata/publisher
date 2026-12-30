@@ -102,7 +102,17 @@ const boundSnapshot = (
 ) => boundOver(declared, hosted(host, ageSeconds));
 
 interface Stage {
-   answerRefusesLive(answer: Answer, pinned: unknown): boolean;
+   bindingsStoodFor(
+      ctx: unknown,
+      answer: Answer,
+      live: unknown,
+      pinned: unknown,
+   ): Promise<readonly unknown[]>;
+   answerRefusesLive(
+      answer: Answer,
+      pinned: unknown,
+      stoodFor: readonly unknown[],
+   ): boolean;
    assertNotRefused(
       ctx: unknown,
       prepared: unknown,
@@ -128,6 +138,18 @@ const stage = () =>
 
 const ADHOC = { kind: "adhoc", query: "run: orders" } as const;
 
+/** As a failed stored run asks it: with the tables the answer stood for. */
+async function refusesLive(answer: Answer, pinned: unknown): Promise<boolean> {
+   const serving = stage();
+   const stoodFor = await serving.bindingsStoodFor(
+      {},
+      answer,
+      undefined,
+      pinned,
+   );
+   return serving.answerRefusesLive(answer, pinned, stoodFor);
+}
+
 describe("a declared refuse table whose host manifest says live", () => {
    it("is bound as refuse, on its entry and its binding", () => {
       const snapshot = boundSnapshot("refuse", "live");
@@ -137,7 +159,7 @@ describe("a declared refuse table whose host manifest says live", () => {
       }
    });
 
-   it("never retries live on a failed stored answer (a rollup over it included)", () => {
+   it("never retries live on a failed stored answer (a rollup over it included)", async () => {
       const snapshot = boundSnapshot("refuse", "live");
       const pinned = pin(snapshot, new Date());
       const answer = {
@@ -156,7 +178,7 @@ describe("a declared refuse table whose host manifest says live", () => {
          runFailed: false,
          databaseRead: new Set([ADDRESS]),
       } as unknown as Answer;
-      expect(stage().answerRefusesLive(answer, pinned)).toBe(true);
+      expect(await refusesLive(answer, pinned)).toBe(true);
    });
 
    for (const [kind, code] of [

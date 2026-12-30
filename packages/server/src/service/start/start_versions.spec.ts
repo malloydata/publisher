@@ -263,6 +263,55 @@ describe("the versions that a start finds", () => {
       }
    }, 60_000);
 
+   it("are compiled again when what was kept of them was saved while a key held every connection of the environment", async () => {
+      let inputsHash: string | undefined;
+      const first = recordOf(
+         await start({
+            maker: {
+               ...maker,
+               make: async (version) => {
+                  const one = await maker.make(version);
+                  if (one.key !== undefined) inputsHash = one.inputsHash;
+                  return one;
+               },
+            },
+         }),
+      );
+      const files = new VersionFiles(directory);
+      const [key] = [...(await files.store.list()).keys()];
+      const read = await files.get(key!);
+      if (!read.found) throw new Error(read.reason);
+      const { version } = read;
+      // As the release before left it: its file and its models, by the keys of then.
+      const [, ...since] = [...stated.changes].reverse();
+      const earlier = outputsOf({ ...stated, changes: since.reverse() });
+      expect(earlier.versionOutput).not.toBe(VERSION_OUTPUT);
+      const store = new SaveStore(directory);
+      const old = ["b".repeat(64), "c".repeat(64)];
+      for (const each of await saves()) await store.delete(each);
+      fs.rmSync(path.join(directory, "versions"), { recursive: true });
+      for (const each of old) await store.put(each, {});
+      const { contentHash } = version;
+      const before = compiledVersionKey({
+         contentHash,
+         inputsHash: inputsHash!,
+         compilerOutput: earlier.versionOutput,
+      });
+      expect(before).not.toBe(key!);
+      await files.put(before, {
+         ...version,
+         compilerOutput: earlier.versionOutput,
+         files: version.files.map((file, i) => ({ ...file, key: old[i]! })),
+      });
+
+      made = [];
+      const record = recordOf(await start());
+      expect(made).toEqual(["pkg"]);
+      const now = record.current.compiled!.version.files;
+      expect(now).toEqual(first.current.compiled!.version.files);
+      for (const { key: of } of now) expect(old).not.toContain(of);
+   });
+
    it("are listed again when what was kept of them is of other rules for an author's SQL", async () => {
       await keepContract(await server.contract());
       const folder = path.join(root, "of-other-rules");

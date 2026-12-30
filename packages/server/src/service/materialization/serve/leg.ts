@@ -110,7 +110,8 @@ export interface LegAnswer {
    readonly rerootedSourceIDs?: ReadonlySet<string>;
    /**
     * The bindings the runnable's shape was built from: a store failure is
-    * retried live only when every one allows it. Empty when the answer reads
+    * retried live only when every one whose rows the retry would compute
+    * allows it ({@link canDegradeToLive}). Empty when the answer reads
     * nothing through a virtual map.
     */
    readonly shapeBindings: readonly Binding[];
@@ -416,8 +417,8 @@ function bindingsAllowDegradeToLive(bindings: readonly Binding[]): boolean {
  * Whether a run failure under this answer may be retried live:
  * `freshnessFallback=live` marks the tier as an optimisation, not a
  * dependency. Deliberately narrow: only an answer read through a virtual map,
- * only per {@link bindingsAllowDegradeToLive} over the bindings that produced
- * THIS shape (a sibling source must not decide), for DECIMAL arithmetic the
+ * only per {@link bindingsAllowDegradeToLive} over the bindings this answer
+ * stands for (a sibling source must not decide), for DECIMAL arithmetic the
  * destination cannot hold ({@link isStoredDecimalArithmeticError}), or for a
  * destination whose catalog is unavailable
  * ({@link isDestinationCatalogUnavailableError}), never for a client error (a
@@ -440,6 +441,11 @@ export function canDegradeToLive(
       refusesLive?: boolean;
       /** A connection edit during the run unbound a table the answer reads. */
       unbound?: boolean;
+      /**
+       * The bindings of the shape that decide for this answer: those whose
+       * rows its live retry would compute. Every one of the shape when absent.
+       */
+      stoodFor?: readonly Binding[];
    },
 ): answer is RoutedAnswer {
    if (
@@ -459,7 +465,9 @@ export function canDegradeToLive(
       return answer.answer.storeFailureFallback === "base";
    }
    return (
-      bindingsAllowDegradeToLive(answer.answer.shapeBindings) ||
+      bindingsAllowDegradeToLive(
+         opts.stoodFor ?? answer.answer.shapeBindings,
+      ) ||
       isStoredDecimalArithmeticError(error) ||
       isDestinationCatalogUnavailableError(error)
    );

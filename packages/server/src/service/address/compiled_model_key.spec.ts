@@ -46,7 +46,6 @@ const author: AuthorModelInput = {
       { path: "dates.malloy", key: OTHER },
    ],
    inputs: [table, sql],
-   connections: ["duckdb", "wh"],
    styles: [
       { path: "a.styles.json", hash: HASH },
       { path: "b.styles.json", hash: OTHER },
@@ -129,7 +128,6 @@ describe("the key of a compiled model", () => {
                [author.imports[0], { path: "days.malloy", key: OTHER }],
             ],
             inputs: [[], [table], [sql], [table, { ...sql, sql: "SELECT 2" }]],
-            connections: [[], ["duckdb"], ["duckdb", "wh2"]],
             dialects: [
                [{ name: "wh", dialect: "postgres" }],
                [{ name: "wh", dialect: "duckdb" }],
@@ -227,7 +225,6 @@ describe("the key of a compiled model", () => {
             ...author,
             imports: [...author.imports].reverse(),
             inputs: [...author.inputs].reverse(),
-            connections: [...author.connections].reverse(),
             styles: [...author.styles].reverse(),
          }),
       ).toBe(compiledModelKey(author));
@@ -385,7 +382,7 @@ describe("the keys that name files on disk", () => {
          revision: servedRevisionKey(HASH, { manifestDigest: OTHER }),
       }).toEqual({
          author:
-            "ef6a6a67ffdcd00b2e417fb60e1140be438742180a9882d592f896a092693c55",
+            "fdbae01e41976c0d9406a30a71227a79b4c130eaa59adb5ee6619298ab3120cb",
          written:
             "b2a088530ec2194713ee36485ed1ea09a25784ce301a421fdc5bfaffe19dcb6c",
          inputs:
