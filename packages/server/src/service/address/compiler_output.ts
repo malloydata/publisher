@@ -85,12 +85,12 @@ export const COMPILER_OUTPUT = outputs.compilerOutput;
 export const VERSION_OUTPUT = outputs.versionOutput;
 
 /**
- * The `listings` of earlier releases, where nothing else in the file has changed since:
- * 0.31's. A listing is in no model's key, so the models of those releases are still good.
+ * The `listings` of earlier releases, where nothing else in the file has changed since.
+ * A listing is in no model's key, so the models of those releases are still good. None
+ * now: the key of a model file changed after 0.32.2 (`changes`), so every earlier
+ * release's models are made again.
  */
-const EARLIER_LISTINGS = [
-   "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b",
-];
+const EARLIER_LISTINGS: readonly string[] = [];
 
 /**
  * What a binding's row can hold where its models over stored tables are still good: this

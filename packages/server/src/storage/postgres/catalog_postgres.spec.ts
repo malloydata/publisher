@@ -91,6 +91,151 @@ class OnOffProxy {
    }
 }
 
+/**
+ * A session-mode pooler: a database session whose client left is reset
+ * (`DISCARD ALL`) and handed to the next client, so two servers' sessions can
+ * have one pid and one start time. A client whose startup packet holds
+ * `waitFor`'s text is not let in until `letIn`.
+ */
+class SessionPooler {
+   private readonly idle: { session: net.Socket; greeting: Buffer }[] = [];
+   private readonly sockets = new Set<net.Socket>();
+   private readonly waiting: (() => void)[] = [];
+   private held: string | undefined;
+   private server: net.Server | null = null;
+   constructor(
+      readonly port: number,
+      private readonly target: { host: string; port: number },
+   ) {}
+
+   async open(): Promise<void> {
+      this.server = net.createServer((client) => {
+         this.keep(client);
+         client.once("data", (startup) => {
+            const enter = () => this.enter(client, startup);
+            if (this.held && startup.includes(this.held)) {
+               this.waiting.push(enter);
+            } else enter();
+         });
+      });
+      await new Promise<void>((resolve) =>
+         this.server!.listen(this.port, "127.0.0.1", resolve),
+      );
+   }
+
+   waitFor(text: string): void {
+      this.held = text;
+   }
+
+   letIn(): void {
+      this.held = undefined;
+      for (const enter of this.waiting.splice(0)) enter();
+   }
+
+   /** Cut every client, as a network that drops them; the sessions stay. */
+   cutClients(): void {
+      for (const s of this.sockets) {
+         if (s.localPort === this.port) s.destroy();
+      }
+   }
+
+   get idleSessions(): number {
+      return this.idle.length;
+   }
+
+   async close(): Promise<void> {
+      for (const s of this.sockets) s.destroy();
+      await new Promise<void>((resolve) =>
+         this.server ? this.server.close(() => resolve()) : resolve(),
+      );
+   }
+
+   private keep(socket: net.Socket): void {
+      this.sockets.add(socket);
+      socket.on("close", () => this.sockets.delete(socket));
+      socket.on("error", () => socket.destroy());
+   }
+
+   private enter(client: net.Socket, startup: Buffer): void {
+      const kept = this.idle.shift();
+      if (kept) {
+         this.join(client, kept.session, kept.greeting);
+         return;
+      }
+      const session = net.connect(this.target.port, this.target.host);
+      this.keep(session);
+      // A new session's login is the client's to answer (a password, where
+      // the database asks for one), so each side hears the other until the
+      // session is ready.
+      const up = (data: Buffer) => session.write(data);
+      const down = (data: Buffer) => client.write(data);
+      client.on("data", up);
+      session.on("data", down);
+      this.untilReady(session, (said) => {
+         client.off("data", up);
+         session.off("data", down);
+         this.join(client, session, fromAuthenticationOk(said), true);
+      });
+      session.write(startup);
+   }
+
+   private join(
+      client: net.Socket,
+      session: net.Socket,
+      greeting: Buffer,
+      greeted = false,
+   ) {
+      const down = (data: Buffer) => client.write(data);
+      session.on("data", down);
+      session.once("close", () => client.destroy());
+      client.on("data", (data) => {
+         // Terminate ends the client's side alone.
+         if (data[0] === "X".charCodeAt(0)) client.end();
+         else session.write(data);
+      });
+      client.once("close", () => {
+         if (session.destroyed) return;
+         session.off("data", down);
+         this.untilReady(session, () => this.idle.push({ session, greeting }));
+         const sql = Buffer.from("DISCARD ALL\0");
+         const head = Buffer.alloc(5);
+         head.write("Q");
+         head.writeInt32BE(4 + sql.length, 1);
+         session.write(Buffer.concat([head, sql]));
+      });
+      if (!greeted) client.write(greeting);
+   }
+
+   /** All that `session` says up to ReadyForQuery, the last six bytes of it. */
+   private untilReady(session: net.Socket, then: (said: Buffer) => void): void {
+      let said = Buffer.alloc(0);
+      const listen = (data: Buffer) => {
+         said = Buffer.concat([said, data]);
+         if (said[said.length - 6] !== "Z".charCodeAt(0)) return;
+         session.off("data", listen);
+         then(said);
+      };
+      session.on("data", listen);
+   }
+}
+
+/**
+ * What a session said from AuthenticationOk on: the greeting for a later
+ * client, which is asked for no password of its own.
+ */
+function fromAuthenticationOk(said: Buffer): Buffer {
+   for (let at = 0; at + 5 <= said.length; ) {
+      const length = said.readInt32BE(at + 1);
+      const isOk =
+         said[at] === "R".charCodeAt(0) &&
+         length === 8 &&
+         said.readInt32BE(at + 5) === 0;
+      if (isOk) return said.subarray(at);
+      at += 1 + length;
+   }
+   return said;
+}
+
 async function freePort(): Promise<number> {
    const probe = net.createServer();
    await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
@@ -440,7 +585,8 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       const { rows } = await c.query(
          `SELECT pg_terminate_backend(l.pid) AS ended
             FROM pg_locks l JOIN pg_database d ON d.oid = l.database
-           WHERE l.locktype = 'advisory' AND l.granted AND d.datname = $1`,
+           WHERE l.locktype = 'advisory' AND l.granted AND d.datname = $1
+              AND ((l.classid::bigint << 32) | l.objid::bigint) = ${LOCK_KEY}`,
          [database],
       );
       expect(rows).toEqual([{ ended: true }]);
@@ -484,7 +630,8 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
             (
                await c.query(
                   `SELECT l.pid FROM pg_locks l JOIN pg_database d ON d.oid = l.database
-                    WHERE l.locktype = 'advisory' AND l.granted AND d.datname = $1`,
+                    WHERE l.locktype = 'advisory' AND l.granted AND d.datname = $1
+              AND ((l.classid::bigint << 32) | l.objid::bigint) = ${LOCK_KEY}`,
                   [database],
                )
             ).rows[0]?.pid as number | undefined,
@@ -580,6 +727,53 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       await until(() => !m.catalogReachable());
       await until(() => m.catalogReachable());
       await newEnv(m, `stalled_${Date.now()}`);
+   }, 30_000);
+
+   it("leaves alone the session of a server that took the store on the one a pooler took from it", async () => {
+      const target = new URL(PG_URL!);
+      const pooler = new SessionPooler(await freePort(), {
+         host: target.hostname,
+         port: Number(target.port || 5432),
+      });
+      await pooler.open();
+      const through = (name: string) => {
+         const url = new URL(postgresUrl);
+         url.host = `127.0.0.1:${pooler.port}`;
+         url.searchParams.set("application_name", name);
+         return new PostgresCatalogDriver(url.toString());
+      };
+      const replaced = through("replaced_server");
+      const next = through("next_server");
+      const warn = spyOn(logger, "warn");
+      try {
+         let takenOver = 0;
+         replaced.onTakenOver = () => takenOver++;
+         expect(await replaced.holdStoreLock()).toBe(true);
+         replaced.opened();
+
+         // The first loses its client side, and the second is let in first, on
+         // the database session that was the first's.
+         pooler.waitFor("replaced_server");
+         pooler.cutClients();
+         await until(() => pooler.idleSessions === 1);
+         expect(await next.holdStoreLock()).toBe(true);
+         next.opened();
+         expect(pooler.idleSessions).toBe(0);
+         warn.mockClear();
+
+         pooler.letIn();
+         await until(
+            () => takenOver > 0 || codes(warn).includes("store_lock_lost"),
+         );
+         expect(codes(warn)).not.toContain("store_lock_lost");
+         expect(next.holdsStore).toBe(true);
+         expect(replaced.holdsStore).toBe(false);
+      } finally {
+         warn.mockRestore();
+         await replaced.close();
+         await next.close();
+         await pooler.close();
+      }
    }, 30_000);
 
    it("refuses writes for good, not ready, once another process took the store, and leaves its runs to it", async () => {

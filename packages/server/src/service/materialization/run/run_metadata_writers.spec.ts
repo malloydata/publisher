@@ -5,7 +5,8 @@
  * Every writer of another run's metadata writes it whole, read-modify-write,
  * so they must not interleave: a run-record delete's forgetting of the
  * uniqueness passes (forgetUniquenessPasses) and a run start's superseded
- * marks (TableClaims.markSuperseded) both hold the package's table lock.
+ * marks (TableClaims.markSuperseded) both hold the package's table lock. So
+ * does what the cleanup of replaced tables records once its drops are done.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -20,6 +21,7 @@ import { SUPERSEDED_TABLES_KEY, writeRecordsIn } from "../domain/serving_line";
 import type { BuildInstruction } from "../domain/types";
 import { INLINE_UNIQUENESS_KEY, uniquenessPassesIn } from "./inline_uniqueness";
 import { KeyedLock } from "../../locks";
+import { RENAMED_TABLES_KEY, type Reclaimer } from "./reclaimer";
 import type { TableClaims } from "./table_claims";
 
 /** A run store over a map, whose next listing can be held at a gate. */
@@ -142,6 +144,101 @@ describe("writers of another run's metadata", () => {
       expect(prev.metadata?.[SUPERSEDED_TABLES_KEY]).toEqual(["orders_t"]);
       expect(uniquenessPassesIn(prev.metadata)).toEqual({});
       expect(store.rows.has("gone")).toBe(false);
+   });
+
+   it("a cleanup of replaced tables never undoes a mark written during its drops", async () => {
+      const ctx = createMocks();
+      const packageLock = new KeyedLock("package");
+      (ctx.environmentStore.getEnvironment as sinon.SinonStub).resolves({
+         ...UNVERSIONED_ENVIRONMENT,
+         getPackage: async () => ({
+            getVersionId: () => undefined,
+            getMalloyConnection: async () => undefined,
+         }),
+         withPackageLock: (name: string, fn: () => Promise<unknown>) =>
+            packageLock.withLock(name, fn),
+         getLoadedPackages: () => [],
+         getVersionService: () => null,
+      });
+      const entry = (physicalTableName: string) => ({
+         sourceEntityId: "address-A",
+         physicalTableName,
+         connectionName: "duckdb",
+      });
+      const committed = (
+         id: string,
+         day: number,
+         table: string,
+         metadata: Record<string, unknown> = {},
+      ) =>
+         makeMaterialization({
+            id,
+            status: "MANIFEST_FILE_READY",
+            createdAt: new Date(Date.UTC(2026, 0, day)),
+            completedAt: new Date(Date.UTC(2026, 0, day)),
+            metadata: { mode: "auto", ...metadata },
+            manifest: {
+               builtAt: "2026-01-02T00:00:00Z",
+               entries: { "address-A": entry(table) },
+               strict: false,
+            } as unknown as Materialization["manifest"],
+         });
+      const store = storeOver(ctx, [
+         committed("old", 1, "orders__p1a2b3c4d"),
+         committed("now", 2, "orders_t", {
+            [RENAMED_TABLES_KEY]: [
+               {
+                  sourceEntityId: "address-A",
+                  previousName: "orders__p1a2b3c4d",
+                  physicalTableName: "orders_t",
+                  connectionName: "duckdb",
+               },
+            ],
+         }),
+         makeMaterialization({
+            id: "next",
+            status: "FAILED",
+            version: "1.0.0",
+         }),
+      ]);
+      const { claims, reclaimer } = ctx.service as unknown as {
+         claims: TableClaims;
+         reclaimer: Reclaimer;
+      };
+
+      const dropped: string[] = [];
+      const { deps } = reclaimer as unknown as {
+         deps: { dropManifestEntries: (...args: unknown[]) => Promise<[]> };
+      };
+      deps.dropManifestEntries = async (...args) => {
+         dropped.push(
+            ...(args[5] as { physicalTableName: string }[]).map(
+               (e) => e.physicalTableName,
+            ),
+         );
+         // Meanwhile a version's run starts, which takes the table lock and
+         // not the package's, to build `orders_t` from definition B.
+         await claims.claimTables("env-1", "pkg", "next", [
+            {
+               sourceEntityId: "address-B",
+               physicalTableName: "orders_t",
+               connectionName: "duckdb",
+            } as unknown as BuildInstruction,
+         ]);
+         return [];
+      };
+      await reclaimer.reclaimRenamedTables(
+         "my-env",
+         "pkg",
+         "now",
+         {},
+         async () => true,
+      );
+
+      expect(dropped).toEqual(["orders__p1a2b3c4d"]);
+      const now = store.rows.get("now")!;
+      expect(now.metadata?.[RENAMED_TABLES_KEY]).toBeUndefined();
+      expect(now.metadata?.[SUPERSEDED_TABLES_KEY]).toEqual(["orders_t"]);
    });
 
    it("a run-record delete forgetting passes never undoes a reseed a building run records meanwhile", async () => {

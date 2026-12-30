@@ -229,9 +229,10 @@ export function writerOf(
 ): VersionToBind["write"] {
    const make = async (written: readonly WrittenModel[]) => {
       let unsaved: {
-         models?: { key: string; reason: string }[];
+         models?: { key: string; modelPath: string; reason: string }[];
          error?: unknown;
       };
+      let keyMoved = false;
       try {
          const models = await maker.write(
             { packageName, directory, background: !isWaitedFor, signal },
@@ -243,13 +244,23 @@ export function writerOf(
          );
          if (models.length === 0) return true;
          unsaved = {
-            models: models.map(({ key, reason }) => ({ key, reason })),
+            models: models.map(({ key, modelPath, reason }) => ({
+               key,
+               modelPath,
+               reason,
+            })),
          };
+         keyMoved = models.some((model) => model.keyMoved);
       } catch (error) {
          unsaved = { error };
       }
+      // A key that moved is made the same by every later try: the folder, the
+      // contract and the release are what they were. Say so, and not "until a
+      // later bind", which is true of a job that failed for another reason.
       logger.warn(
-         "Models over a version's stored tables could not be saved, so its sources answer live there until a later bind",
+         keyMoved
+            ? "Models over a version's stored tables could not be saved: the key of a model file is not the key its save was made under. Its sources answer live there, and a later bind of the same tables does not save them either"
+            : "Models over a version's stored tables could not be saved, so its sources answer live there until a later bind",
          { environmentName, packageName, versionId, ...unsaved },
       );
       return false;

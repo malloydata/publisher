@@ -18,7 +18,11 @@
  * reads: the proxy's dialect is the remote's, and does not tell its type.
  */
 
-import type { Connection } from "@malloydata/malloy";
+import {
+   decodeDottedTablePath,
+   getDialect,
+   type Connection,
+} from "@malloydata/malloy";
 import { assertTestSeam } from "../../test_seam";
 import {
    CONNECTION_TYPE_DIALECTS,
@@ -255,6 +259,80 @@ export function remoteConnectionTypeOf(
 ): string | undefined {
    return connection ? remoteTypes.get(connection) : undefined;
 }
+
+/**
+ * The project a BigQuery connection puts before a table written as a dataset
+ * and a table (`dataset.table`), as far as its configuration says it:
+ * `defaultProjectId`, else the service account key's `project_id`, which
+ * `connections/types/bigquery.ts` hands Malloy as `projectId`; else
+ * `billingProjectId`, which Malloy's connection opens its client with and
+ * falls back to (`projectId = config.projectId || this.bigQuery.projectId`).
+ * An impersonated connection, which has no key, is of the last kind unless it
+ * sets `defaultProjectId`.
+ *
+ * Undefined for any other connection, and for a BigQuery connection that
+ * names none of the three: there Malloy takes the project from the credential
+ * it finds when it connects, which nothing knows without connecting.
+ */
+export function bigQueryDefaultProject(
+   config: object | null | undefined,
+): string | undefined {
+   const { type, bigqueryConnection: bigquery } = (config ?? {}) as {
+      type?: unknown;
+      bigqueryConnection?: {
+         defaultProjectId?: unknown;
+         serviceAccountKeyJson?: unknown;
+         billingProjectId?: unknown;
+      } | null;
+   };
+   if (type !== "bigquery" || !bigquery) return undefined;
+   if (isName(bigquery.defaultProjectId)) return bigquery.defaultProjectId;
+   const billing = isName(bigquery.billingProjectId)
+      ? bigquery.billingProjectId
+      : undefined;
+   if (typeof bigquery.serviceAccountKeyJson !== "string") return billing;
+   try {
+      const key = JSON.parse(bigquery.serviceAccountKeyJson) as {
+         project_id?: unknown;
+      } | null;
+      return isName(key?.project_id) ? key.project_id : billing;
+   } catch {
+      // A key that does not parse opens no connection either.
+      return undefined;
+   }
+}
+
+/**
+ * Where Malloy's BigQuery connection reads `path` when it is a dataset and a
+ * table with no project: under `project`, quoted where BigQuery needs it, as
+ * that connection writes it (`qualifyTablePath`). Undefined for any other
+ * path, which is read as written: one part, three parts, or one wholly inside
+ * backticks, which is one part.
+ */
+export function underBigQueryProject(
+   project: string,
+   path: string,
+): string | undefined {
+   const dialect = getDialect("standardsql");
+   const decoded = decodeDottedTablePath(path, {
+      quoteChar: "`",
+      escapeStyle: "backslash",
+      bareIdentRegex: dialect.tablePathBareIdentRegex,
+      dialectName: "BigQuery",
+   });
+   if (!decoded.ok || decoded.segments.length !== 2) return undefined;
+   // No project holds a backtick, and none can be quoted with one in it.
+   if (project.includes("`")) return undefined;
+   const bare = dialect.tablePathBareIdentRegex.exec(project);
+   const written =
+      bare && bare[0] === project
+         ? project
+         : dialect.sqlQuoteIdentifier(project);
+   return `${written}.${path}`;
+}
+
+const isName = (value: unknown): value is string =>
+   typeof value === "string" && value.length > 0;
 
 /** The configuration `connection` was resolved from, when it was recorded. */
 export function connectionConfigOf(
