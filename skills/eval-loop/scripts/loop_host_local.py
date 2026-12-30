@@ -267,6 +267,9 @@ def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
     for g in host.rows("golden"):
         old.setdefault(g["question_id"], []).append(g)
     questions, goldens, cases = [], [], [json.loads(x) for x in (set_dir / "cases.jsonl").read_text().splitlines() if x.strip()]
+    if before := sum("canonicalQuery" in (c.get("golden") or {}) for c in cases):
+        raise Stop(f"nothing was saved. {before} golden(s) still have `canonicalQuery`. A golden now holds `value`, `query` (one query on the model) and "
+                   f"`rubric`, with `mustState` in it: see eval-import's case-format.md")
     for c in cases:
         q, g = stored_id(target, c["qid"]), c.get("golden") or {}
         questions.append({"question_id": q, "target": target, "question_text": c["question"],

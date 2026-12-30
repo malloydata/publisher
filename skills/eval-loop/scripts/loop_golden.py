@@ -195,11 +195,11 @@ def gives(check: Row) -> str:
     return check["result"] + (f": {' '.join(check['said'].split())[:400]}" if check["said"] else "")
 
 
-def told(given: dict[str, str | None], hidden: Iterable[str], where: str = "") -> list[str]:
+def told(given: dict[str, str | None], hidden: Iterable[str]) -> list[str]:
     """The questions whose golden's query does not give its approved value (`gives` of each), for a person. A held-out one is counted, and
     nothing is said of its query."""
     hidden, bad = set(hidden), [q for q, x in given.items() if x and x != GIVES]
-    return [f"The golden's query does not give the approved value{where}: {names_of(bad, hidden)}.", *(f"  {q}: it gives {given[q]}" for q in bad if q not in hidden)] if bad else []
+    return [f"The golden's query does not give the approved value: {names_of(bad, hidden)}.", *(f"  {q}: it gives {given[q]}" for q in bad if q not in hidden)] if bad else []
 
 
 def own_logic(query: str | None) -> str | None:

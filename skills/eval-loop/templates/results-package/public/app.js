@@ -388,10 +388,10 @@ function value(stored) {
 }
 const goldenBody = (g) => [labelled('The right answer', g.golden_value && g.golden_value !== 'null' && value(g.golden_value)), labelled('What counts as right', g.scoring_notes && scoring(g.scoring_notes)),
   labelled('The query on the model that gives it', g.golden_query && malloy(g.golden_query)),
-  g.query_gives && g.query_gives !== 'the approved value' && h('p', { cls: 'note' }, `On the model of the last run this query gives ${g.query_gives}. The approved value stands.`),
+  g.query_gives && g.query_gives !== 'the approved value' && h('p', { cls: 'note' }, `On the best model of the last run this query gives ${g.query_gives}. The approved value stands.`),
   labelled('Not defined in the model: custom query logic', g.own_logic && text(g.own_logic))]
 /** Whether the answer used the measures of the golden's query. It changes no verdict. */
-const USED = (t) => (t.measures === 'all used' ? "It used the measures of the golden's query." : `It did not use the model's measure and worked it out itself: ${t.measures}, by search.`)
+const USED = (t) => (t.measures === 'all used' ? "It used the measures of the golden's query." : `It did not use ${t.measures}, by search.`)
 
 // ---- Run
 

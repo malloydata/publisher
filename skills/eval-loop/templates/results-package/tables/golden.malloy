@@ -24,7 +24,7 @@ source: golden is duckdb.table('data/golden.parquet') include {
     #(doc) What the query works out by itself, because the model does not define it. Empty for nothing.
     own_logic
 
-    #(doc) What the query gave on the model the last run started from: "the approved value", or "another value" or "nothing", and why. The approved value stands either way.
+    #(doc) What the query gave on the best model of the last run: "the approved value", or "another value" or "nothing", and why. The approved value stands either way.
     query_gives
 
     #(doc) Where the golden stands: proposed, approved, replaced (by a newer version) or retired. Only an approved golden is scored against.

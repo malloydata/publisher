@@ -27,7 +27,7 @@ create table golden (              -- [question_id, version]  the right answer. 
   logic         varchar,           -- what was said of each piece of logic the query writes itself: does it belong in the model or in the
                                    -- query, and why. JSON. Diagnose.
   own_logic     varchar,           -- what the query works out by itself because the model does not define it. Null for nothing. Question page.
-  query_gives   varchar,           -- what the query gave on the model the last run started from, or when it was imported: "the approved value", or
+  query_gives   varchar,           -- what the query gave on the best model of the last run, or when it was imported: "the approved value", or
                                    -- "another value" or "nothing" and why. loop: an edit that moves a query away from its value is refused. Question page.
   status        varchar,           -- proposed | approved | replaced | retired. Q4 Q15. Pin refuses a set with an unapproved golden.
   approved_by   varchar,           -- Q4.

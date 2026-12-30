@@ -40,9 +40,9 @@ too, though it may be right now. The most often wrong comes first.
 - The agent owns a miss only when search did return the needed fields and it used another. `submit` refuses that finding
   when one of them did not come back: then say why it did not.
 - `NEVER-ASKED` is right only when none of the search texts shown asks for the missing field.
-- For each try `next` says whether its last query used the measures of the golden's query, or worked one of them out
-  itself. It changes no verdict. It is listed for right answers too, and then no finding is asked for. When search had
-  returned the measure, look at its name and its description. When it had not, the search stage may work on it.
+- For each try `next` says whether its last query used the measures of the golden's query, or which it did not use. It
+  changes no verdict. It is listed for right answers too, and then no finding is asked for. When search had returned the
+  measure, look at its name and its description. When it had not, the search stage may work on it.
 - "Not defined in the model: custom query logic" names what the golden's query has to work out itself. That is where the
   model may lack something. The question still counts in the search stage, on the plain fields the query reads.
 

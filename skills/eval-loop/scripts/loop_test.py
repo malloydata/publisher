@@ -888,6 +888,9 @@ class Host(unittest.TestCase):
         with self.assertRaisesRegex(core.Stop, "nothing was saved.* no join.*: x:a and 1 held out"):
             import_("run: s extend { join_one: t on a = t.a } -> { aggregate: n }")
         self.assertEqual(self.host.rows("golden"), [])
+        with self.assertRaisesRegex(core.Stop, "2 golden.s. still have `canonicalQuery`"):
+            import_("run: s -> { aggregate: n }", canonicalQuery="run: t -> { aggregate: n }")
+        self.assertEqual(self.host.rows("golden"), [])
         said = import_("run: s -> { aggregate: n is count() }", approvedBy="somebody", approvedAt="2026-01-01 00:00:00")
         for part in ("does not give the approved value: x:a and 1 held out", "x:a: it gives another value: value 5 and 6", "Nobody has said in `logic`", "x:a: n is count()"):
             self.assertIn(part, said)
@@ -1406,7 +1409,7 @@ class WholeRun(unittest.TestCase):
         (host.repo / "m.malloy").write_text("orders total\n// broken total\n")
         with mock.patch.object(host, "changed", lambda kept: []):
             said = loop.cmd_next(host, "improve_quality")
-        self.assertIn("does not give the approved value on the model the run started from: plain and 1 held out", said)
+        self.assertIn("does not give the approved value: plain and 1 held out", said)
         s = loop.State(host)
         self.assertEqual((loop.step(s)[0], s.goldens["plain"]["query_gives"], s.goldens["net"]["query_gives"]), ("answer", "another value: value 98765 and 0", "the approved value"))
 
@@ -1422,6 +1425,10 @@ class WholeRun(unittest.TestCase):
                            ({"summer": "run: orders -> { aggregate: y is a.sum() / c.sum() }"}, "writes as much logic itself")):
             with self.assertRaisesRegex(core.Stop, f"(?s){why}"):
                 self.take(s, "orders total summer\n", queries=given)
+        answers[long] = 1       # the shorter one does not excuse an edit that moves the golden's own query
+        with self.assertRaisesRegex(core.Stop, "(?s)changes what a golden's query gives.*summer"):
+            self.take(s, "orders total summer\n", queries={"summer": short})
+        answers[long] = value
         self.take(s, "orders total summer\n", queries={"summer": short})
         c = loop.State(s.host).open
         s = loop.State(s.host)
@@ -1430,6 +1437,23 @@ class WholeRun(unittest.TestCase):
         loop.save_decision(s, c["candidate_n"], {"result": "kept", "reason": "r"}, None, "script")
         self.assertIn(f"summer: {short}", loop.summary(loop.State(s.host)))
         self.assertEqual(s.host.rows("golden"), self.plain.rows("golden"))
+
+    def test_a_golden_that_a_kept_edit_mended_is_guarded_from_then_on(self):
+        s = self.open()
+        s.host.load("golden", [{**g, "query_gives": "another value: 1 and 2"} for g in s.goldens.values()], by_a_person=True)
+        self.take(loop.State(s.host), "orders total summer\n")
+        s = loop.State(s.host)
+        with mock.patch.object(loop, "result_of", lambda *a: {"result": "kept", "reason": "r", "gained": 1, "lost": 0}), mock.patch.object(loop, "not_seen", lambda *a: ""):
+            loop.decide(s, s.open)
+        s = loop.State(s.host)
+        self.assertEqual({g["query_gives"] for g in s.goldens.values()}, {"the approved value"})
+        with self.assertRaisesRegex(core.Stop, "changes what a golden's query gives"):
+            self.take(s, "orders total summer\n// broken total\n")
+
+    def test_the_needed_fields_of_a_model_are_read_once(self):
+        s = self.open()
+        with mock.patch.object(s.host, "query", side_effect=AssertionError("a golden's query ran again")):
+            self.assertEqual(s.needed(s.run["base_model_version"], ["plain"]), {"plain": s.needs("plain")})
 
     def test_a_query_is_shorter_when_it_leaves_out_a_filter_that_belongs_in_the_model(self):
         before = "run: orders -> { where: status = 'Done', year = 2025; aggregate: buyers }"
@@ -1448,7 +1472,7 @@ class WholeRun(unittest.TestCase):
             s = loop.State(s.host)
             self.assertEqual("plain" in s.not_found(), listed)
             self.assertIn(f"- plain, try 1: orders.total: {way}", loop.ask_diagnose(s, base, ["net"]))
-        self.assertIn("because search did not return it", loop.ask_propose(s, "search", ["plain"]))
+        self.assertIn("did not use the measure of the golden's query, and search did not return it", loop.ask_propose(s, "search", ["plain"]))
         self.assertIn("plain (3 of 3 tries)", loop.summary(s))
         # An edit after which they use it is a gain, though every answer was right before.
         s.host.load("candidate", [{"run_id": s.run["run_id"], "candidate_n": 1, "stage": "answer", "base_model_version": base, "model_version": "v", "title": "t", "diff": "d", "aims": "plain"}])
