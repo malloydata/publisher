@@ -284,6 +284,13 @@ class SlippedQuestions(unittest.TestCase):
         now = sent("v0", "agent", "s.h", "s.f, s.g")
         self.assertEqual((now.not_returned()["b"], now.search_tallies("v0")["b"]), ({"s.f": 3}, (3, 3, 6)))
         self.assertIn("b", now.not_found())
+        for v in s.host.rows("verdict"):        # why f did not come back is not known: it is not scored, and not listed as asked for
+            if v["model_version"] == "v0" and v["question_id"] == "b":
+                s.host.load("verdict", [{**v, "missed": "s.g: NEVER-ASKED"}])
+        self.assertEqual((loop.State(s.host).not_returned().get("b"), loop.State(s.host).search_tallies("v0")["b"]), (None, (3, 0, 3)))
+        for v in s.host.rows("verdict"):
+            if v["model_version"] == "v0" and v["question_id"] == "b":
+                s.host.load("verdict", [{**v, "missed": "s.f: NOT-RETURNED, s.g: NEVER-ASKED"}])
         for found, missing, move in (("s.f, s.h", "s.g", "gained"), ("s.g, s.h", "s.f", "same"), ("s.f, s.g", "s.h", "same"), ("s.g", "s.f, s.h", "lost")):
             after = sent("v1", "loop", found, missing)
             self.assertEqual(core.moved(after.search_tallies("v0")["b"], after.search_tallies("v1")["b"]), move, found)
@@ -1639,6 +1646,7 @@ class WholeRun(unittest.TestCase):
         for way, listed in (("returned", False), ("not returned", True)):
             s.host.load("answer", [{**a, "measures": f"orders.total: {way}"} for a in s.host.rows("answer") if a["question_id"] == "plain" and a["model_version"] == base])
             s.host.load("search_result", [{**r, "missing": "orders.total" if listed else None} for r in s.host.rows("search_result") if r["question_id"] == "plain" and r["model_version"] == base])
+            s.host.load("verdict", [{**r, "missed": "orders.total: NOT-RETURNED" if listed else None} for r in s.host.rows("verdict") if r["question_id"] == "plain" and r["model_version"] == base])
             s = loop.State(s.host)
             self.assertEqual("plain" in s.not_found(), listed)
             self.assertIn(f"- plain, try 1: orders.total: {way}", loop.ask_diagnose(s, base, ["net"]))

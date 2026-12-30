@@ -432,8 +432,25 @@ class State:
         return out
 
     def never_asked(self) -> dict[tuple[str, int], set[str]]:
-        """The needed fields that no search of a saved try asked for."""
-        return {k: {x for x, why in got.items() if why == "NEVER-ASKED"} for k, got in self.missed(self.last["base_model_version"]).items()}
+        """The needed fields that a saved try lacks and that no search asked for, or of which nobody can say whether one did."""
+        base = self.last["base_model_version"]
+        why = self.missed(base)
+        return {k: {x for x in lacked(rows, None) or [] if why.get(k, {}).get(x) != "NOT-RETURNED"} for k, rows in self.searches(base).items()}
+
+    def less_often(self, old: str, new: str) -> dict[str, list[str]]:
+        """The needed fields that came back on fewer of the saved tries on `new` than on `old`, by question."""
+        def back(version: str) -> dict[tuple[str, str], int]:
+            got: dict[tuple[str, str], int] = {}
+            for (q, _), rows in self.searches(version).items():
+                left = lacked(rows, None)
+                for x in [] if left is None else set(listed(self.needs(q, version))) - set(left):
+                    got[q, x] = got.get((q, x), 0) + 1
+            return got
+        was, now, out = back(old), back(new), dict[str, list[str]]()
+        for (q, x), n in sorted(was.items()):
+            if now.get((q, x), 0) < n and x in listed(self.needs(q, new)):
+                out.setdefault(q, []).append(x)
+        return out
 
     def sent(self, version: str, qid: str, try_n: int) -> Rows:
         """The searches one try's own agent sent."""
@@ -767,7 +784,12 @@ def result_of(s: State, candidate: Row, lucky: tuple[dict[str, Tally], dict[str,
     split = {q: x["split"] for q, x in s.questions.items()}
     old, new = candidate["base_model_version"], candidate["model_version"]
     if candidate["stage"] == "search":
-        return decide_search(split, s.search_tallies(old), s.search_tallies(new))
+        got, fewer = decide_search(split, s.search_tallies(old), s.search_tallies(new)), s.less_often(old, new)
+        named = [f"{', '.join(xs)} for {q}" for q, xs in fewer.items() if q not in s.hidden]
+        held = len(fewer) - len(named)
+        if got["result"] == "kept" and fewer:
+            got["reason"] += f". Came back less often than before: {'; '.join([*named, *([f'fields of {held} held out'] if held else [])])}"
+        return got
     if s.unusable(new):
         return {"result": "waits", "reason": s.unusable(new), "gained": 0, "lost": 0}
     again, mended = lucky or (s.again(candidate), s.mended(candidate))
