@@ -161,11 +161,16 @@ export const SECURITY_PATHS = [
 ];
 
 /**
- * Factory gate paths whose files land in a PR not yet merged. They count as
- * security paths now; the drift spec does not require them to exist. Move
- * each one to SECURITY_PATHS when its file lands. Empty while none is pending.
+ * Paths whose files land in a PR not yet merged. They count as security paths
+ * now; the drift spec does not require them to exist. Move each one to
+ * SECURITY_PATHS when its files have landed. Empty while none is pending.
  */
-export const PENDING_SECURITY_PATHS = [];
+export const PENDING_SECURITY_PATHS = [
+  "/packages/server/src/service/ingest/", // starts the dlt child, checks what it says and stages
+  "/packages/server/dlt/", // the dlt child: reads secrets, calls the source
+  "/docker/dlt/", // the image that isolates the dlt child
+  "/packages/server/src/service/credentials/", // the credentials a pull sends
+];
 
 /**
  * The paths a PR of ours may not change without the maintainer's approval at
@@ -228,7 +233,7 @@ export const ASK_PATHS = [
   "/scripts/release/agent-identities.json",
 ];
 
-/** Every security path: the confirmed list and the pending gate files. */
+/** Every security path: the confirmed list and the pending paths. */
 export const ALL_SECURITY_PATHS = [
   ...SECURITY_PATHS,
   ...PENDING_SECURITY_PATHS,

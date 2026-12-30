@@ -6,7 +6,12 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { patternToRegex } from "./merge-when-green.mjs";
-import { ASK_PATHS, SECURITY_PATHS } from "./security-paths.mjs";
+import {
+  ALL_SECURITY_PATHS,
+  ASK_PATHS,
+  PENDING_SECURITY_PATHS,
+  SECURITY_PATHS,
+} from "./security-paths.mjs";
 
 // The SECURITY_PATHS and ASK_PATHS lists name real files: a pattern left behind by a rename
 // or a deletion would quietly stop guarding whatever replaced it.
@@ -122,5 +127,26 @@ describe("SECURITY_PATHS", () => {
       expect([file, covered(file)]).toEqual([file, true]);
     }
     expect(covered("packages/server/src/service/query/other.ts")).toBe(false);
+  });
+});
+
+describe("PENDING_SECURITY_PATHS", () => {
+  it("anchors every pattern at the repository root, and lists none twice or in SECURITY_PATHS too", () => {
+    for (const pattern of PENDING_SECURITY_PATHS)
+      expect(pattern.startsWith("/")).toBe(true);
+    expect(new Set(ALL_SECURITY_PATHS).size).toBe(ALL_SECURITY_PATHS.length);
+  });
+
+  it("covers the ingest directories before their files have landed", () => {
+    for (const file of [
+      "packages/server/src/service/ingest/work_dir.ts",
+      "packages/server/dlt/dlt_child.py",
+      "docker/dlt/supervisor.py",
+      "packages/server/src/service/credentials/credential_service.ts",
+    ])
+      expect([
+        file,
+        ALL_SECURITY_PATHS.some((p) => patternToRegex(p).test(file)),
+      ]).toEqual([file, true]);
   });
 });
