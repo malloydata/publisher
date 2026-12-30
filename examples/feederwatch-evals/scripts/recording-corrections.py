@@ -17,11 +17,10 @@ number is higher than every batch the runs wrote, so a reader that breaks a tie
 on the batch takes the correction. Running it twice changes nothing: each
 correction adds only rows that are still missing.
 
-It uses the harness's own row builders (skills/eval-loop/scripts: set_store.py
-builds a case or key row from the set, record.py hashes it), read only, so a
-rebuilt row is byte for byte the row the harness would write. Standard library
-only. Then rebuild the app (recorded-run/README.md, "Corrections made by
-hand").
+It cannot be run from this tree: it builds its rows with set_store.py and
+record.py of the evaluation loop that made the recording, which are gone.
+recorded-run/README.md, "Corrections made by hand", names the commit to run it
+from and the steps after it.
 """
 from __future__ import annotations
 
