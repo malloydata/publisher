@@ -13,7 +13,8 @@ edits a model. It is the scrape step of the eval-loop skill.
 
 The file shapes are defined in the eval-answer skill's
 `reference/ledger-schema.md`. `reference/case-format.md` covers what is specific
-to an import: how an arriving item's fields map, and the four file formats.
+to an import: how an arriving item's fields map, the four file formats, and the golden the small loop reads (an approved
+value and one query on the model).
 
 ## Where the set goes
 

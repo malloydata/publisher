@@ -6,7 +6,7 @@ answers its questions about one place and decides nothing. Stdlib only, and the 
   python3 loop_host_local.py golden-is-right --loop DIR --question ID --approved-by WHO    # a person's too, in a terminal
 
 loop.py uses `open_host` and the class below: `settings`, `rows`, `load`, `load_all`, `served`, `wait_served`, `changed`,
-`put_back`, `left`, `save_s`, `problems`, `search`, `joins`, `model_files`, `search_mode`, `server_version`, `one_at_a_time`.
+`put_back`, `left`, `save_s`, `problems`, `search`, `fields`, `query`, `model_files`, `search_mode`, `server_version`, `one_at_a_time`.
 Another host is another file with the same names.
 
 DIR/loop.toml:
@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import csv
 import fcntl
 import io
 import json
@@ -47,7 +46,8 @@ import time
 import tomllib
 from typing import Any
 
-from loop_core import SCHEMA, Stop, current_goldens, golden_content, schema, stored_id
+from loop_golden import Fields, audit_all, gives, own_logic, refused, told, undecided
+from loop_core import SCHEMA, Stop, current_goldens, golden_content, names_of, schema, stored_id
 from publisher_client import CannotAsk, Package, mcp_call
 
 NEEDED = ("target", "environment", "package", "model_path", "repo", "publisher", "mcp_url", "answerer", "judge")
@@ -184,8 +184,11 @@ class Host:
     def problems(self) -> list[str]:
         return self._ask("problems", self.settings["model_path"])
 
-    def joins(self) -> dict[str, dict[str, str]]:
-        return self._ask("joins")
+    def fields(self) -> Fields:
+        return Fields(self._ask("entities"))
+
+    def query(self, text: str) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+        return self._ask("query", self.settings["model_path"], text)
 
     def model_files(self) -> dict[str, str]:
         return self._ask("model_files")
@@ -256,52 +259,54 @@ def _literal(v: Any) -> str:
 
 # -------------------------------------------------------------------- a person's command: the set
 
-KEPT_NOTES = ("kind", "rubric", "mustState", "mustNotUse", "definitions")
-
-
 def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
-    """Questions and goldens from a set folder (cases.jsonl, routes.jsonl). A golden that changed is a new version,
-    and the one before it is marked replaced. A verified golden is approved by the person named."""
+    """Questions and goldens from a set folder's cases.jsonl. A golden that changed is a new version, and the one before it is
+    marked replaced. A verified golden is approved by the person it names, or else the one named here. The query of each new golden is run."""
     target = host.settings["target"]
-    read = lambda name: [json.loads(x) for x in (set_dir / name).read_text().splitlines() if x.strip()] if (set_dir / name).exists() else []  # noqa: E731
-    routes = {r["qid"]: r.get("routes") or [] for r in read("routes.jsonl")}
     old: dict[str, list[dict[str, Any]]] = {}
     for g in host.rows("golden"):
         old.setdefault(g["question_id"], []).append(g)
-    questions, goldens, cases = [], [], read("cases.jsonl")
+    questions, goldens, cases = [], [], [json.loads(x) for x in (set_dir / "cases.jsonl").read_text().splitlines() if x.strip()]
     for c in cases:
         q, g = stored_id(target, c["qid"]), c.get("golden") or {}
         questions.append({"question_id": q, "target": target, "question_text": c["question"],
                           "split": "working" if (c.get("split") or "dev") == "dev" else "holdout", "status": "active",
                           "source": "log" if c.get("timesAsked") else "import", "times_asked": c.get("timesAsked")})
-        # The fields a right answer needs: the golden's own `needs` ("orders.total, orders.day | daily.total"), else those
-        # of each route that gives the golden on this model, where `measure:orders:total` is orders.total.
-        ways = [", ".join(".".join(n.split(":", 2)[1:]) if n[:7] != "source:" else n.split(":")[1] for n in r["needs"]) for r in routes.get(c["qid"], [])
-                if r.get("needs") and r.get("state") in ("reproduces", "runs", "", None)]
-        value = g.get("value")
-        if value is None and g.get("path"):
-            with (set_dir / g["path"]).open() as f:
-                value = list(csv.DictReader(f))
-        new = {"golden_value": None if value is None else json.dumps(value), "golden_query": g.get("canonicalQuery"),
-               "scoring_notes": json.dumps({k: g[k] for k in KEPT_NOTES if g.get(k)}, sort_keys=True),
-               "needs": g.get("needs") or " | ".join(dict.fromkeys(ways)) or None,
-               "status": "approved" if g.get("status") in ("verified", "repaired") else "proposed"}
+        new = {"golden_value": None if g.get("value") is None else json.dumps(g["value"]), "golden_query": g.get("query"),
+               "scoring_notes": json.dumps(g.get("rubric") or {}, sort_keys=True), "logic": json.dumps(g["logic"]) if g.get("logic") else None,
+               "own_logic": own_logic(g.get("query")), "status": "approved" if g.get("status") == "verified" else "proposed"}
         now_ = current_goldens(old.get(q, [])).get(q)
         if now_ and golden_content(now_) == golden_content(new) and now_["status"] == new["status"]:
+            goldens += [{**now_, **new}] if now_["logic"] != new["logic"] else []
             continue
         if now_:
             goldens.append({**now_, "status": "replaced"})
         ok = new["status"] == "approved"
+        at = None if now_ else g.get("approvedAt")      # a golden that is changed answers a doubt from before now
         goldens.append({"question_id": q, "version": max((x["version"] for x in old.get(q, [])), default=0) + 1, **new,
-                        "approved_by": approved_by if ok else None,
-                        "approved_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()) if ok else None})
+                        "approved_by": (g.get("approvedBy") or approved_by) if ok else None,
+                        "approved_at": (at or time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())) if ok else None})
+    held = [q["question_id"] for q in questions if q["split"] != "working"]
+    written = {g["question_id"]: g for g in goldens if g["status"] != "replaced"}
+    never = [q for q, g in written.items() if g["golden_query"] and refused(g["golden_query"])]
+    if never:
+        raise Stop(f"nothing was saved. A golden's query uses only what the model has: no join, no extend, no source of its own and no raw table. "
+                   f"These do: {names_of(never, held)}")
     # A row from before the package was part of the id is the same question once more. Its answers stay.
     bare, ids = {c["qid"] for c in cases}, {q["question_id"] for q in questions}
     again = [{**q, "status": "retired"} for q in host.rows("question", target=target) if q["status"] == "active" and q["question_id"] in bare]
+    checks = audit_all(host, {q: (g["golden_query"], g["golden_value"]) for q, g in written.items() if g["golden_query"]})
+    for q, c in checks.items():
+        written[q]["query_gives"] = gives(c)
     host.load("question", [*questions, *again])
     host.load("golden", goldens, by_a_person=True)
     current_goldens([g for g in host.rows("golden") if g["question_id"] in ids])
-    return f"{len(questions)} questions, {sum(g['status'] != 'replaced' for g in goldens)} new or changed goldens."
+    said = [f"{len(questions)} questions, {len(written)} new or changed goldens.", *told({q: g.get("query_gives") for q, g in written.items()}, held)]
+    unsaid = {q: parts for q, g in written.items() if g["golden_query"] and (parts := undecided(g["golden_query"], json.loads(g["logic"] or "[]")))}
+    if unsaid:
+        said += [f"Nobody has said in `logic` whether this belongs in the model or in the query: {names_of(unsaid, held)}."]
+        said += [f"  {q}: {'; '.join(parts)}" for q, parts in unsaid.items() if q not in held]
+    return "\n".join(said)
 
 
 def ask_a_person(shown: str) -> bool:

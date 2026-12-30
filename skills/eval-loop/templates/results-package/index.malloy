@@ -563,7 +563,7 @@ source: tries is answer extend {
     #(doc) Whether search gave the agent every field a right answer needs: first_search, later_search, or never. When that was not measured, why: no_search (the agent sent none), no_field_named (the golden the try was judged against named no field to look for; a later version may) or search_failed (a search failed, or was ranked in another way than the others).
     search_outcome is
       pick 'no_search' when s.last_n is null
-      pick 'no_field_named' when s.checked_searches = 0 and (s.lost_searches = 0 or (g.question_id is not null and (g.needs ?? '') = ''))
+      pick 'no_field_named' when s.checked_searches = 0 and (s.lost_searches = 0 or (g.question_id is not null and g.golden_query is null))
       pick 'search_failed' when s.lost_searches > 0
       pick 'first_search' when s.complete_first_searches > 0
       pick 'later_search' when s.complete_searches > 0
@@ -598,7 +598,7 @@ source: tries is answer extend {
     checked_tries is count() { where: not is_extra and (search_outcome = 'first_search' or search_outcome = 'later_search' or search_outcome = 'never') }
 
     #(doc) Number of tries whose search cannot be judged because the golden names no field to look for, whether or not the agent searched.
-    no_field_tries is count() { where: not is_extra and (search_outcome = 'no_field_named' or (search_outcome = 'no_search' and g.question_id is not null and (g.needs ?? '') = '')) }
+    no_field_tries is count() { where: not is_extra and (search_outcome = 'no_field_named' or (search_outcome = 'no_search' and g.question_id is not null and g.golden_query is null)) }
 
     #(doc) Number of tries where the judge doubted the golden.
     doubted_tries is count() { where: golden_doubted }

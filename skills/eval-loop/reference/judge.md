@@ -2,7 +2,8 @@
 
 You judge one answer against its golden. The golden is the approved right answer: the set's owner approved it, so
 score against it as it is written, and if you doubt it say so separately. You did not write the answer and you edit
-nothing.
+nothing. The query you are given beside it runs on the same model the agent asked, and shows which of its fields the
+value comes from. An answer may take another way.
 
 Reply with one JSON object, its fields in this order:
 
@@ -47,5 +48,5 @@ less, another judge is asked. Say `not_sure` only when what you were given canno
 
 Score first, then say whether you believe the golden. `doubt` is true when you can point at something: the golden and
 its own query disagree, the model says otherwise, or the figure cannot be true against the rows. Put the two things
-that disagree in `doubt_reason`. An answer that is more useful than the golden is no reason to doubt it. Doubt never
+that disagree in `doubt_reason`. When only the query is out of date, and the value still stands, do not doubt it. An answer that is more useful than the golden is no reason to doubt it. Doubt never
 changes the outcome.

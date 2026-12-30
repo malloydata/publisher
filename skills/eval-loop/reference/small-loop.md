@@ -40,6 +40,11 @@ too, though it may be right now. The most often wrong comes first.
 - The agent owns a miss only when search did return the needed fields and it used another. `submit` refuses that finding
   when one of them did not come back: then say why it did not.
 - `NEVER-ASKED` is right only when none of the search texts shown asks for the missing field.
+- For each try `next` says whether its last query used the measures of the golden's query, or worked one of them out
+  itself. It changes no verdict. It is listed for right answers too, and then no finding is asked for. When search had
+  returned the measure, look at its name and its description. When it had not, the search stage may work on it.
+- "Not defined in the model: custom query logic" names what the golden's query has to work out itself. That is where the
+  model may lack something. The question still counts in the search stage, on the plain fields the query reads.
 
 **Propose.** Make one small edit to the model, save it, and submit its title and the questions it aims at. The
 script reads the change from the files. `submit` also checks that the model compiles, and refuses it with the error
@@ -52,6 +57,15 @@ itself from a sentence, or when agents that were sent the sentence still answere
 measure that holds the rule, with a description, on the source the agents use. Do not change what a field gives when others
 may use it and a new one will do. Change it only when its own definition is wrong.
 
+What belongs in the model and what in the query is in the `malloy-model` skill, `reference/analysis-to-model.md`. Never
+add a measure for a filter value that a question names. When a new field takes the place of logic that a golden's query
+writes itself, hand in the shorter query with the edit: `"queries": {"QUESTION": "run: ..."}`. The script takes it when it
+gives the approved value and writes less logic itself, and reads the fields search has to find from it for the rest of the run. The set is not
+changed. The end of the run lists these queries for a person.
+
+`submit` runs the query of every golden on your edit. An edit that moves one away from its approved value is refused. One
+that brings a query back to its value is not.
+
 Write a description longer than one line as one block: `#|(doc)`, the text on its own lines, then `|#`. When you edit a
 description that is stacked `#(doc)` lines, rewrite it as a block in the same edit, and leave those you do not edit alone.
 
@@ -61,8 +75,9 @@ at all. The kept edits stay in the files, uncommitted, and a person commits them
 There are two stages. Each goes on while questions are left to fix, and ends after three edits in a row that were not
 kept. It keeps at most as many edits as there are working questions, so it always ends:
 
-1. *Search.* Can an agent find the fields a right answer needs? No agent runs. The searches the agents sent are
-   sent again on your edit. An edit is kept when more questions gain than lose.
+1. *Search.* Can an agent find the fields that the golden's query reads? No agent runs. The searches the agents sent
+   are sent again on your edit. An edit is kept when more questions gain than lose. A question answered right is here too
+   when its agents wrote a measure again because search did not return it.
 2. *Answers.* Every question is answered again three times. Answers decide what the run keeps, the search edits too.
    An agent that ran a query and ends its turn without printing it, on any model and any question, is asked once for its
    final answer, with no tools. What it says then stands. `status` says how many had to be asked.
@@ -291,10 +306,14 @@ A person does this once.
 
 The rows hold the goldens of held-out questions. Keep `DIR` out of the folders the conducting agent may read.
 
-The search stage needs to know which fields a right answer uses. Write them with each golden as `needs`, for example
-`"orders.total, orders.day | daily.total"`: commas between fields, a bar between two ways to the answer. Without
-`needs`, they come from the set's `routes.jsonl`. A question with neither is left out of the search stage. When no
-golden has them the stage is skipped: `next` and `status` say so, and the run goes straight to answers.
+A golden is an approved value and one query on the model that gives it. The `eval-import` skill says how to write one, in
+`reference/case-format.md`. `import-set`, and every run when it starts, runs each query. They say which ones do not give
+the approved value, which do not run, and which work something out that the model does not define. None of that stops a
+run. `import-set` refuses a query that writes a join, extends a source, makes a source or reads a raw table.
+
+The fields that search has to find are read from the query, so nobody writes them down. A golden with no query is left out
+of the search stage. When none has one the stage is skipped: `next` and `status` say so, and the run goes straight to
+answers.
 
 To measure a model and change nothing, start the run with `next --kind measure_quality`. It ends after the first
 measurement.

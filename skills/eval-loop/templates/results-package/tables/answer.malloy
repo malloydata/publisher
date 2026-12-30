@@ -21,6 +21,9 @@ source: answer is duckdb.table('data/answer.parquet') include {
     #(doc) The last query the agent ran before answering.
     final_query
 
+    #(doc) Whether that query uses the measures the golden's query names: all used, or those it does without, each with whether search had returned it. Empty when the golden names none, or it cannot be told. It does not change the verdict.
+    measures
+
     #(doc) How long the try took, in seconds.
     answer_seconds
 

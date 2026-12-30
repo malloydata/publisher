@@ -12,14 +12,20 @@ source: golden is duckdb.table('data/golden.parquet') include {
     #(doc) The right answer.
     golden_value
 
-    #(doc) The query that gives the right answer.
+    #(doc) The query on the model that gives the right answer.
     golden_query
 
     #(doc) What counts as a right answer, for the judge.
     scoring_notes
 
-    #(doc) The model fields a right answer reads.
-    needs
+    #(doc) Whether each piece of logic the query writes itself belongs in the model or in the query, and why. JSON.
+    logic
+
+    #(doc) What the query works out by itself, because the model does not define it. Empty for nothing.
+    own_logic
+
+    #(doc) What the query gave on the model the last run started from: "the approved value", or "another value" or "nothing", and why. The approved value stands either way.
+    query_gives
 
     #(doc) Where the golden stands: proposed, approved, replaced (by a newer version) or retired. Only an approved golden is scored against.
     status

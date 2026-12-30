@@ -25,12 +25,12 @@ from unittest import mock
 
 import loop
 import loop_agents
+import loop_golden
 import loop_host_local
 import loop_judge
 import loop_core as core
 
 R3, W3, R2, N3 = (3, 0, 3), (0, 3, 3), (2, 1, 3), (0, 0, 3)
-SAID = "orders.total | daily.total"
 
 
 def split(*qids: str, holdout: tuple[str, ...] = ()) -> dict[str, str]:
@@ -42,7 +42,7 @@ def golden(value: Any = None, query: str | None = None, **notes: Any) -> dict[st
 
 
 class OldPython(unittest.TestCase):
-    FILES = ("loop.py", "loop_core.py", "loop_agents.py", "loop_judge.py", "loop_host_local.py", "publisher_client.py",
+    FILES = ("loop.py", "loop_core.py", "loop_agents.py", "loop_judge.py", "loop_golden.py", "loop_host_local.py", "publisher_client.py",
              "loop_speed.py", "loop_tables.py", "boxes/same_rows.py")
 
     @unittest.skipIf(sys.version_info < (3, 12), "an older Python that got this far parsed them all")
@@ -68,7 +68,7 @@ class OldPython(unittest.TestCase):
 class Schema(unittest.TestCase):
     def test_every_table_is_read_with_its_key(self):
         s = core.schema()
-        self.assertEqual((len(s), sum(len(t["columns"]) for t in s.values())), (14, 141))
+        self.assertEqual((len(s), sum(len(t["columns"]) for t in s.values())), (14, 144))
         for name, t in s.items():
             self.assertLessEqual(set(t["key"]), set(t["columns"]), name)
 
@@ -352,10 +352,9 @@ class SlippedQuestions(unittest.TestCase):
 
     def test_a_miss_is_the_agents_only_when_the_field_came_back(self):
         s = self.edit(aim="WWW WWW")
-        s.host.load("golden", [{**s.goldens["aim"], "needs": "orders.net"}])
         for came, ok in ((["orders.total"], False), (["orders.total", "orders.net"], True)):
             s.host.load("search_result", [{"run_id": "r", "model_version": "v0", "question_id": "aim", "try_n": n, "search_n": 1, "sent_by": "agent",
-                                           "returned": json.dumps(came), "missing": "" if ok else "orders.net"} for n in (1, 2, 3)])
+                                           "returned": json.dumps(came), "found": "orders.net" if ok else None, "missing": "" if ok else "orders.net"} for n in (1, 2, 3)])
             one = {"question_id": "aim", "cause": "WRONG-PICK", "owner": "agent", "evidence": "e"}
             if ok:
                 loop.take_findings(loop.State(s.host), "v0", ["aim"], [one])
@@ -437,9 +436,65 @@ def found(*sources: tuple[str, list[str], list[str]], **more: Any) -> dict[str, 
                          "entities": [{"name": f} for f in fields]} for s, fields, joins in sources], **more}
 
 
+def served(*fields: tuple[str, str, str, str]) -> loop_golden.Fields:
+    """The server's list of a model's fields: (source, name, kind, its text or, for a join, the source it reads). All over one table."""
+    return loop_golden.Fields([{"fields": [{"source": s, "name": n, "kind": kind, "table": {"name": "t"}, **({"join": {"sourceName": x}} if kind == "join" else {"code": x})}
+                                           for s, n, kind, x in fields]}])
+
+
+class Goldens(unittest.TestCase):
+    FIELDS = served(("orders", "total", "measure", "total is price.sum()"), ("orders", "n", "measure", "n is count()"), ("orders", "price", "column", ""),
+                    ("orders", "each", "measure", "each is total / n"), ("orders", "by_day", "view", "by_day is { group_by: day; aggregate: total }"),
+                    ("big", "total", "measure", "#(doc) sales\ntotal is price.sum()"), ("orders", "buyer", "join", "people"), ("people", "heads", "measure", "heads is count()"))
+
+    def test_a_query_that_builds_what_the_model_should_have_is_refused(self):
+        for query, what in (("run: a extend { join_one: b on x = b.x } -> { aggregate: n }", "a join and an extend"), ("source: s is a\nrun: s -> v", "a new source"),
+                            ("run: duckdb.table('x.csv') -> { select: * }", "a raw table"), ("import 'x.malloy'\nrun: a -> v", "an import"),
+                            ("// extend it\nrun: a -> { where: x = 'join_one', `extend` > 1; aggregate: n }", "")):
+            self.assertEqual(loop_golden.refused(query), what)
+
+    def test_logic_is_what_the_model_does_not_define(self):
+        for inside, logic in (
+                ("aggregate: total, revenue is total, west is total { where: region = 'a is b, c' }", []),
+                ("group_by: m is day.month, d is day::date; aggregate: total; order_by: m; limit: 3", []),
+                ("aggregate: least is min(price)", ["least is min(price)"]),
+                ("aggregate:\n each is total\n   / n\n total // x is y\n lines is count()", ["each is total / n", "lines is count()"]),
+                ("group_by: size is pick 'big' when price > 5\n else 'small'\n aggregate: total", ["size is pick 'big' when price > 5 else 'small'"]),
+                ("where: a is not null, b is null; nest: x is { group_by: day; aggregate: r is n / 2 }", ["r is n / 2"]),
+                ("group_by: day; aggregate: total } -> { aggregate: typical is avg(total)", ["typical is avg(total)"])):
+            self.assertEqual(loop_golden.logic(f"run: orders -> {{ {inside} }}"), logic)
+        self.assertEqual(loop_golden.undecided("run: a -> { aggregate: x is min(p), y is max(p) }", [{"part": "min(p)", "home": "query"}]), ["y is max(p)"])
+
+    def test_a_value_is_the_same_by_what_it_holds(self):
+        for value, rows, same in ((5, [{"n": 5}], True), (488970.54, [{"n": 488970.53999999806}], True), (5, [{"n": 6}], False), (5, [], False), ("Rural", [{"x": "rural"}], True),
+                                  ([{"day": "a", "n": 1}, {"day": "b", "n": 2}], [{"d": "b", "c": 2}, {"d": "a", "c": 1}], True), ({"n": True}, [{"n": 1}], True),
+                                  ([{"day": "a", "n": 1}], [{"day": "a", "n": 1}, {"day": "b", "n": 2}], False), ({"a": 1, "b": 2}, [{"b": 1, "a": 2}], False)):
+            self.assertEqual(loop_golden.other_value(value, rows) is None, same, (value, rows))
+
+    def test_the_audit_tells_its_outcomes_apart(self):
+        def run(query):
+            return ([], {}, "'x' is not defined") if " x " in query else ([{"n": 5}], {"sourceName": "orders", "filteredBy": ["day"], "measures": ["n"]}, None)
+        got = [loop_golden.audit(q, 5, run) for q in ("run: orders -> { aggregate: n }", "run: orders -> { aggregate: x }", "run: orders extend {} -> { aggregate: n }")]
+        got.append(loop_golden.audit("run: orders -> { aggregate: n }", 6, run))
+        self.assertEqual([(g["result"], g["needs"]) for g in got], [
+            ("the approved value", "orders.day, orders.n"), ("nothing: it does not run", None), ("nothing: it was not run", None), ("another value", "orders.day, orders.n")])
+        self.assertEqual(loop_golden.gives(got[1]), "nothing: it does not run: 'x' is not defined")
+
+    def test_whether_a_try_used_the_goldens_measures(self):
+        for query, missing, says in (
+                ("run: orders -> { aggregate: r is total }", [], "all used"), ("run: big -> { aggregate: total }", [], "all used"), ("run: orders -> by_day", [], "all used"),
+                ("run: orders -> { aggregate: each }", [], "all used"),
+                ("run: orders -> { aggregate: total is price.sum() }", ["orders.total"], "orders.total: not returned"),
+                ("run: orders -> { aggregate: t is price.sum() }", [], "orders.total: returned"), ("run: orders -> { aggregate: t is price.sum() }", None, "orders.total: not known"),
+                ("run: unknown -> { aggregate: total }", [], None), (None, [], None)):
+            self.assertEqual(loop_golden.measures_used("orders.price, orders.total", query, missing, self.FIELDS), says, query)
+        self.assertEqual(loop_golden.measures_used("orders.buyer.heads", "run: people -> { aggregate: heads }", [], self.FIELDS), "all used")
+        self.assertIsNone(loop_golden.measures_used("orders.price", "run: orders -> { select: price }", [], self.FIELDS))
+
+
 class Searches(unittest.TestCase):
-    def rows(self, needs, *payloads, reads=None, mode="lexical"):
-        return core.search_rows({}, [{"n": n} for n in range(len(payloads))], list(payloads), needs, reads or {}, mode, "agent")
+    def rows(self, needs, *payloads, fields=loop_golden.Fields(), mode="lexical"):
+        return core.search_rows({}, [{"n": n} for n in range(len(payloads))], list(payloads), needs, fields, mode, "agent")
 
     def test_missing_is_what_the_try_still_lacked_after_each_search(self):
         got = self.rows("orders.total, orders.day", found(("orders", ["total"], [])), found(("orders", ["day", "by_day"], [])))
@@ -447,18 +502,22 @@ class Searches(unittest.TestCase):
         self.assertEqual(json.loads(got[1]["returned"]), ["orders", "orders.day", "orders.by_day"])
         self.assertIn("on a later search", core.search_said(got, "orders.total, orders.day"))
 
-    def test_any_one_way_to_the_answer_is_enough(self):
-        self.assertIsNone(self.rows(SAID, found(("daily", ["total"], [])))[0]["missing"])
-
     def test_the_same_name_on_another_source_does_not_count(self):
         (got,) = self.rows("orders.total", found(("returns", ["total"], [])))
         self.assertEqual((got["found"], got["missing"]), (None, "orders.total"))
 
     def test_a_joined_field_counts_from_the_joined_sources_own_card(self):
-        answer, reads = found(("orders", [], ["buyer"]), ("customers", ["state"], [])), {"orders": {"buyer": "customers"}}
-        self.assertIsNone(self.rows("orders.buyer.state", answer, reads=reads)[0]["missing"])
+        answer, fields = found(("orders", [], ["buyer"]), ("customers", ["state"], [])), served(("orders", "buyer", "join", "customers"))
+        self.assertIsNone(self.rows("orders.buyer.state", answer, fields=fields)[0]["missing"])
         self.assertEqual(self.rows("orders.buyer.state", answer)[0]["missing"], "orders.buyer.state")
-        self.assertIsNotNone(self.rows("orders.buyer.state", found(("customers", ["state"], [])), reads=reads)[0]["missing"])
+        self.assertIsNotNone(self.rows("orders.buyer.state", found(("customers", ["state"], [])), fields=fields)[0]["missing"])
+
+    def test_the_same_field_on_a_source_that_extends_the_goldens_counts(self):
+        answer = found(("big_orders", ["total"], []))
+        self.assertIsNone(self.rows("orders.total", answer, fields=served(("orders", "total", "measure", "total is sum(x)"),
+                                                                          ("big_orders", "total", "measure", "total is sum(x)")))[0]["missing"])
+        self.assertIsNotNone(self.rows("orders.total", answer, fields=served(("orders", "total", "measure", "total is sum(x)"),
+                                                                             ("big_orders", "total", "measure", "total is count()")))[0]["missing"])
 
     def test_a_field_that_came_back_under_another_name_counts_by_its_alias(self):
         answer = found(("orders", [], []))
@@ -535,7 +594,7 @@ class Judging(unittest.TestCase):
 class NoAnswerInTheModel(unittest.TestCase):
     def test_every_way_an_answer_can_be_written(self):
         gs = {"sales": golden({"n": 488970.54}), "rate": golden(0.1234), "rows": golden([{"c": "a", "n": 1200}, {"c": "b", "n": 1322}]),
-              "small": golden(25), "asked": golden(None, rubric={"readings": [{"value": 7711}]}, mustState="about 9,443 lines"),
+              "small": golden(25), "asked": golden(None, readings=[{"value": 7711}], mustState="about 9,443 lines"),
               "query": golden(None, "run: orders -> { aggregate: total_sales; where: status != 'Cancelled' and status != 'Returned' }")}
         for line, hit in (("sales were $489K", ["sales"]), ("488,971", ["sales"]), ("0.49 million", ["sales"]), ("12.34%", ["rate"]), ("2,522 in all", ["rows"]),
                           ("7711", ["asked"]), ("9443", ["asked"]), ("at $25.00 each, since 2024, over 365 days", []), ("orders over 500", []),
@@ -744,14 +803,11 @@ class Host(unittest.TestCase):
     def test_a_changed_golden_is_a_new_version(self):
         given = self.top / "set"
         given.mkdir()
-        (given / "routes.jsonl").write_text(json.dumps({"qid": "a", "routes": [{"needs": ["measure:orders:total"], "state": "reproduces"},
-                                                                               {"needs": ["measure:daily:total"], "state": "reproduces"}]}))
         for value in (5, 6):
             (given / "cases.jsonl").write_text(json.dumps({"qid": "a", "question": "?", "split": "holdout", "golden": {"value": value, "status": "verified"}}))
             for _ in range(2):   # the same set again changes nothing
                 loop_host_local.import_set(self.host, given, "the set's owner")
-        self.assertEqual([(g["version"], g["golden_value"], g["status"], g["needs"]) for g in self.host.rows("golden")],
-                         [(1, "5", "replaced", SAID), (2, "6", "approved", SAID)])
+        self.assertEqual([(g["version"], g["golden_value"], g["status"]) for g in self.host.rows("golden")], [(1, "5", "replaced"), (2, "6", "approved")])
         self.assertEqual(self.host.rows("question")[0]["split"], "holdout")
 
     def test_two_packages_may_ask_the_same_question(self):
@@ -776,13 +832,12 @@ class Host(unittest.TestCase):
             host.load("question", [{**old, "question_id": q} for q in ("q1", "of-another-set")])   # from before the package was in the id
             for target in order * 2:
                 (given / "cases.jsonl").write_text(json.dumps({"qid": "q1", "question": "how many?", "golden": {"value": right[target], "status": "verified"}}))
-                (given / "routes.jsonl").write_text(json.dumps({"qid": "q1", "routes": [{"needs": ["measure:orders:total"], "state": "reproduces"}]}))
                 host.settings["target"] = target
                 loop_host_local.import_set(host, given, "the set's owner")
             self.assertEqual({(q["target"], q["question_id"]) for q in host.rows("question") if q["status"] == "active"},
                              {(order[0], "of-another-set"), ("sales", "sales:q1"), ("sales-eu", "sales-eu:q1")})
-            self.assertEqual({(g["question_id"], g["version"], g["golden_value"], g["status"], g["needs"]) for g in host.rows("golden")},
-                             {(f"{t}:q1", 1, str(v), "approved", "orders.total") for t, v in right.items()})
+            self.assertEqual({(g["question_id"], g["version"], g["golden_value"], g["status"]) for g in host.rows("golden")},
+                             {(f"{t}:q1", 1, str(v), "approved") for t, v in right.items()})
             host.load("question", [{**old, "question_id": "of-another-set", "status": "retired"}])
             with (mock.patch.object(loop_agents, "version", lambda: "claude 1"), mock.patch.object(loop_agents, "answer_all", answers),
                   mock.patch.object(loop_judge, "judge", judge)):
@@ -801,34 +856,43 @@ class Host(unittest.TestCase):
         def stamp(folder, when="2026-01-01 00:00:00", flip=False, **changed):
             given = self.top / "given"
             given.mkdir(exist_ok=True)
-            case = {"qid": "a", "question": "?", "split": "dev", "value": [{"x": 1, "y": 2}], "rubric": "r", "needs": "o.t, o.d | d.t",
-                    "canonicalQuery": "run: a", **changed}
-            golden = {"status": "verified", **{k: case.pop(k) for k in ("value", "rubric", "needs", "canonicalQuery")}}
+            case = {"qid": "a", "question": "?", "split": "dev", "value": [{"x": 1, "y": 2}], "rubric": {"notes": "r"}, "query": "run: a", **changed}
+            golden = {"status": "verified", **{k: case.pop(k) for k in ("value", "rubric", "query")}}
             cases = [{**case, "golden": golden}, {"qid": "b", "question": "?", "golden": {"value": 1, "status": "verified"}}]
             if flip:
                 cases.reverse()
-                golden.update(value=[{"y": 2, "x": 1}], needs="d.t | o.d, o.t")
+                golden.update(value=[{"y": 2, "x": 1}], logic=[{"part": "a", "home": "query"}])
             (given / "cases.jsonl").write_text("\n".join(map(json.dumps, cases)))
             top = self.top / folder
             top.mkdir(exist_ok=True)
             (top / "loop.toml").write_text((self.top / "loop.toml").read_text())
             host = loop_host_local.open_host(top, core.schema())
-            with mock.patch.object(loop_host_local.time, "strftime", return_value=when):
+            with mock.patch.object(loop_host_local.time, "strftime", return_value=when), mock.patch.object(loop_host_local.Host, "query", lambda *a: ([], {}, "no such field")):
                 loop_host_local.import_set(host, given, f"approved {when}")
             return loop.State(host).set_version(), len(host.rows("golden"))
         first = stamp("one")
         self.assertEqual(stamp("two", "2026-02-02 00:00:00", flip=True), first)
         self.assertEqual(stamp("one", "2026-02-02 00:00:00", flip=True), (first[0], 2))   # no new golden version either
-        changes = ({"question": "!"}, {"split": "holdout"}, {"value": 3}, {"rubric": "s"}, {"needs": "o.t"}, {"canonicalQuery": "run: b"})
-        self.assertEqual(len({first[0], *(stamp(f"changed{n}", **c)[0] for n, c in enumerate(changes))}), 7)
+        changes = ({"question": "!"}, {"split": "holdout"}, {"value": 3}, {"rubric": {"notes": "s"}}, {"query": "run: b"})
+        self.assertEqual(len({first[0], *(stamp(f"changed{n}", **c)[0] for n, c in enumerate(changes))}), 6)
 
-    def test_a_golden_with_no_value_and_its_own_needs(self):
+    def test_an_import_says_what_a_goldens_query_does_and_refuses_one_that_joins(self):
         given = self.top / "set"
         given.mkdir()
-        (given / "cases.jsonl").write_text(json.dumps({"qid": "a", "question": "?", "golden": {"status": "verified", "needs": SAID}}))
-        loop_host_local.import_set(self.host, given, "the set's owner")
-        (got,) = self.host.rows("golden")
-        self.assertEqual((got["golden_value"], got["needs"]), (None, SAID))
+
+        def import_(query, **more):
+            (given / "cases.jsonl").write_text("\n".join(json.dumps({"qid": q, "question": "?", "split": side, "golden": {
+                "status": "verified", "value": 5, "query": query, **more}}) for q, side in (("a", "dev"), ("secret-q", "holdout"))))
+            with mock.patch.object(loop_host_local.Host, "query", lambda *a: ([{"n": 6}], {"sourceName": "s"}, None)):
+                return loop_host_local.import_set(self.host, given, "the set's owner")
+        with self.assertRaisesRegex(core.Stop, "nothing was saved.* no join.*: x:a and 1 held out"):
+            import_("run: s extend { join_one: t on a = t.a } -> { aggregate: n }")
+        self.assertEqual(self.host.rows("golden"), [])
+        said = import_("run: s -> { aggregate: n is count() }", approvedBy="somebody", approvedAt="2026-01-01 00:00:00")
+        for part in ("does not give the approved value: x:a and 1 held out", "x:a: it gives another value: value 5 and 6", "Nobody has said in `logic`", "x:a: n is count()"):
+            self.assertIn(part, said)
+        self.assertNotIn("secret-q", said)
+        self.assertEqual({(g["approved_by"], g["approved_at"]) for g in self.host.rows("golden")}, {("somebody", "2026-01-01 00:00:00")})
 
     def test_it_reads_what_an_older_duckdb_prints(self):
         """Before 1.5 the CLI wrote a list as text, no rows as nothing, and true as true. The stand-in does that to the
@@ -925,14 +989,23 @@ class PlainHost(loop_host_local.Host):
     def search(self, args, mode=None):
         return found(*((x.split()[0], x.split()[1:], []) for x in self.text().splitlines() if not x.startswith("//")))
 
-    problems = joins = model_files = lambda self: {}
+    def query(self, text):
+        """Every golden's query gives its value while the model has no line `broken NAME`, whatever fields it names."""
+        name = text.split()[-2]
+        value = next((json.loads(g["golden_value"]) for g in self.rows("golden") if g["golden_query"] == text), None)
+        return [{name: 0 if f"broken {name}" in self.text() else value}], {"sourceName": "orders", "measures": [name]}, None
+
+    def fields(self):
+        return loop_golden.Fields()
+
+    problems = model_files = lambda self: {}
 
 
 class WholeRun(unittest.TestCase):
     """Both stages: a search edit that helps, answered and kept; an answer edit that does not, dropped and put back.
     An answer is right when the fields the question needs are in the model. The test is the conducting agent, and
     reads only what the commands print."""
-    NEEDS = {"plain": "orders.total", "summer": "orders.summer", "net": "orders.net", "secret-q": "orders.total"}
+    NEEDS = {"plain": "total", "summer": "summer", "net": "net", "secret-q": "hidden; aggregate: total"}
 
     @classmethod
     def setUpClass(cls):
@@ -949,7 +1022,7 @@ class WholeRun(unittest.TestCase):
         host = PlainHost(top, loop_host_local.open_host(top, core.schema()).settings, core.schema())
         host.load("question", [{"question_id": q, "target": "x", "question_text": f"what is {q}?", "status": "active",
                                 "split": "holdout" if q == "secret-q" else "working"} for q in cls.NEEDS])
-        host.load("golden", [{"question_id": q, **golden(98765 + 1000 * n), "needs": need, "status": "approved"}
+        host.load("golden", [{"question_id": q, **golden(98765 + 1000 * n, f"run: orders -> {{ aggregate: {need} }}"), "status": "approved"}
                              for n, (q, need) in enumerate(cls.NEEDS.items())])
         return host
 
@@ -967,7 +1040,7 @@ class WholeRun(unittest.TestCase):
                 yield {q: {"status": "ok", "answer_text": host.text(), "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": steps, "why": ""}}
 
         def judge(question, g, answer, steps, files, name):
-            return {"outcome": "right" if g["needs"].split(".")[1] in answer["answer_text"].split() else "wrong", "reason": "r", "doubt": False,
+            return {"outcome": "right" if g["golden_query"].split()[-2] in answer["answer_text"].split() else "wrong", "reason": "r", "doubt": False,
                     "doubt_reason": None, "usd": 0.0}
 
         def do(submit: dict[str, Any] | None = None) -> str:
@@ -1216,7 +1289,8 @@ class WholeRun(unittest.TestCase):
     def test_goldens_that_name_no_field_skip_the_search_stage_and_it_says_so(self):
         s = self.open()
         for g in s.goldens.values():
-            g["needs"] = None
+            g["query_gives"] = None
+        s.search_results = []
         self.assertEqual(s.not_found(), [])
         self.assertIn("The search stage is skipped", loop.summary(s))
 
@@ -1312,6 +1386,78 @@ class WholeRun(unittest.TestCase):
                 loop.end(s, "done")
                 s = loop.State(s.host)
                 self.assertEqual((s.decided[1]["result"], s.last["status"]), (result, status))
+
+    def take(self, s: loop.State, model: str, **edit: Any) -> str:
+        (s.host.repo / "m.malloy").write_text(model)
+        return loop.take_edit(s, "answer", ["summer"], {"title": "t", "aims": ["summer"], **edit})
+
+    def test_an_edit_that_moves_a_golden_is_refused_and_one_that_brings_it_back_is_not(self):
+        s = self.open()
+        with self.assertRaisesRegex(core.Stop, r"(?s)changes what a golden's query gives.*not give the approved value: plain and 1 held out") as e:
+            self.take(s, "orders total summer\n// broken total\n")
+        self.assertNotIn("secret-q", str(e.exception))
+        for g in s.goldens.values():
+            g["query_gives"] = "another value: 1 and 2"       # as if none had given its value when the run started
+        for text in ("orders total summer\n// broken total\n", "orders total summer\n"):
+            self.assertIn("is saved and served", self.take(s, text))
+
+    def test_a_query_that_does_not_give_its_value_at_the_start_is_said_and_stops_nothing(self):
+        host = self.host()
+        (host.repo / "m.malloy").write_text("orders total\n// broken total\n")
+        with mock.patch.object(host, "changed", lambda kept: []):
+            said = loop.cmd_next(host, "improve_quality")
+        self.assertIn("does not give the approved value on the model the run started from: plain and 1 held out", said)
+        s = loop.State(host)
+        self.assertEqual((loop.step(s)[0], s.goldens["plain"]["query_gives"], s.goldens["net"]["query_gives"]), ("answer", "another value: value 98765 and 0", "the approved value"))
+
+    def test_a_shorter_query_is_taken_when_it_gives_the_value_with_less_logic_of_its_own(self):
+        s = self.open()
+        long, short = "run: orders -> { aggregate: x is a.sum() / b.sum() }", "run: orders -> { aggregate: summer }"
+        s.goldens["summer"]["golden_query"] = long
+        value = json.loads(s.goldens["summer"]["golden_value"])
+        answers = {long: value, short: value, "run: orders -> { aggregate: other }": 1, "run: orders -> { aggregate: y is a.sum() / c.sum() }": value}
+        plain = s.host.query
+        s.host.query = lambda q: ([{"x": answers[q]}], {"sourceName": "orders", "measures": [q.split()[-2]]}, None) if q in answers else plain(q)
+        for given, why in (({"summer": "run: orders -> { aggregate: other }"}, "summer: it gives another value"), ({"secret-q": short}, "only working questions"),
+                           ({"summer": "run: orders -> { aggregate: y is a.sum() / c.sum() }"}, "writes as much logic itself")):
+            with self.assertRaisesRegex(core.Stop, f"(?s){why}"):
+                self.take(s, "orders total summer\n", queries=given)
+        self.take(s, "orders total summer\n", queries={"summer": short})
+        c = loop.State(s.host).open
+        s = loop.State(s.host)
+        self.assertEqual((s.query_of("summer", c["model_version"]), s.shorter(c["base_model_version"])), (short, {}))
+        self.assertNotIn(short, loop.summary(s))        # not before the edit is kept
+        loop.save_decision(s, c["candidate_n"], {"result": "kept", "reason": "r"}, None, "script")
+        self.assertIn(f"summer: {short}", loop.summary(loop.State(s.host)))
+        self.assertEqual(s.host.rows("golden"), self.plain.rows("golden"))
+
+    def test_a_query_is_shorter_when_it_leaves_out_a_filter_that_belongs_in_the_model(self):
+        before = "run: orders -> { where: status = 'Done', year = 2025; aggregate: buyers }"
+        said = [{"part": "status = 'Done'", "home": "model"}, {"part": "year = 2025", "home": "query"}]
+        for new, less in (("run: orders -> { where: year = 2025; aggregate: done_buyers }", True), ("run: orders -> { where: status='Done'; aggregate: buyers }", False),
+                          ("run: orders -> { where: year = 2025; aggregate: n is buyers + 0 }", False)):
+            self.assertEqual(loop_golden.drops_logic(new, before, said), less, new)
+
+    def test_a_right_answer_that_rebuilt_a_measure_search_did_not_return_is_a_search_problem(self):
+        s = self.open()
+        base = s.run["base_model_version"]
+        s.host.load("finding", [{"run_id": s.run["run_id"], "model_version": base, "question_id": q, "cause": "OTHER", "owner": "set", "evidence": "e"} for q in ("summer", "net")])
+        for way, listed in (("returned", False), ("not returned", True)):
+            s.host.load("answer", [{**a, "measures": f"orders.total: {way}"} for a in s.host.rows("answer") if a["question_id"] == "plain" and a["model_version"] == base])
+            s.host.load("search_result", [{**r, "missing": "orders.total" if listed else None} for r in s.host.rows("search_result") if r["question_id"] == "plain" and r["model_version"] == base])
+            s = loop.State(s.host)
+            self.assertEqual("plain" in s.not_found(), listed)
+            self.assertIn(f"- plain, try 1: orders.total: {way}", loop.ask_diagnose(s, base, ["net"]))
+        self.assertIn("because search did not return it", loop.ask_propose(s, "search", ["plain"]))
+        self.assertIn("plain (3 of 3 tries)", loop.summary(s))
+        # An edit after which they use it is a gain, though every answer was right before.
+        s.host.load("candidate", [{"run_id": s.run["run_id"], "candidate_n": 1, "stage": "answer", "base_model_version": base, "model_version": "v", "title": "t", "diff": "d", "aims": "plain"}])
+        for table in ("answer", "verdict"):
+            s.host.load(table, [{**r, "model_version": "v", **({"measures": "all used"} if table == "answer" else {})} for r in s.host.rows(table) if r["model_version"] == base])
+        s = loop.State(s.host)
+        got = loop.result_of(s, s.open)
+        self.assertEqual((got["result"], got["gained"]), ("kept", 1))
+        self.assertIn("now use the model's measure", got["reason"])
 
     def test_an_edit_that_holds_an_answer_is_refused(self):
         s = self.open()

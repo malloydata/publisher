@@ -87,16 +87,19 @@ class Package:
                 out.append(f"{where}: {p.get('message') or 'error'}" if where else str(p.get("message") or "error"))
         return out
 
-    def joins(self) -> dict[str, dict[str, str]]:
-        """{source: {join: the source it reads}}. A join's name is not its source's (`buyer is customers`), and a
-        join that reads no named source is left out."""
-        out: dict[str, dict[str, str]] = {}
-        for m in self.get("/entities"):
-            for f in m.get("fields") or []:
-                join = f.get("join") or {}
-                if f.get("kind") == "join" and join.get("sourceName") and not join.get("nested"):
-                    out.setdefault(f["source"], {})[f["name"]] = join["sourceName"]
-        return out
+    def entities(self) -> list[dict[str, Any]]:
+        """Every source and field of the package, one entry a model file. loop_golden.Fields reads it."""
+        return self.get("/entities")
+
+    def query(self, model: str, text: str) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+        """One query: (its rows, the model fields it reads as the compiler has them, why the server refused it)."""
+        try:
+            got = self.post(f"/models/{_q(model)}/query", {"query": text, "compactJson": True})
+        except CannotAsk as e:
+            if e.status in (400, 403, 404, 422):       # the query's own fault. Any other failure says nothing about it
+                return [], {}, (e.payload or {}).get("message") or str(e)
+            raise
+        return json.loads(got["result"]), got["path"]["query"], None
 
     def model_files(self) -> dict[str, str]:
         """{path: text} of every model file the server shows, those an index.malloy hides too when it allows it."""

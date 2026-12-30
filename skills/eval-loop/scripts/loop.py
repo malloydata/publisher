@@ -13,7 +13,7 @@ A run is two stages. Both go Measure, Diagnose, Propose, Compare, Decide.
   first     every question answered three times on the model as it is, and judged.
   search    no answering agent. The searches the agents of the first measurement sent are sent again on an
             edit, and an edit is kept when more questions gain than lose. A try found its fields when its
-            searches returned every field in golden.needs.
+            searches returned every field the golden's query reads.
   answer    always reached. The kept search edits are answered together as one candidate, then the answer
             edits, each with three tries. Answers decide what the run keeps: search edits that do not
             help the answers are put back. The rule is loop_core.decide_answers. When only questions that slipped
@@ -25,7 +25,10 @@ Each stage goes on while questions are left to fix, and stops after NOT_KEPT edi
 RULES THIS FILE KEEPS
 - `next` starts from the rows and nothing else. Every row is saved under its key, so a step cut short is done
   again and saves the same rows. No folder has to survive between two calls.
-- No command here writes `golden`. A person does, with the two commands of loop_host_local.py.
+- No command here writes what a golden says. A person does, with the two commands of loop_host_local.py. Pin notes what its
+  query gives on the model the run starts from (golden.query_gives).
+- An edit that moves a golden's query away from its approved value is refused. A query that did not give it at the start is
+  reported, and stops nothing.
 - An answering agent is given a question and where to ask it: no golden, no needed fields (loop_agents.py).
 - The conducting agent reads the goldens of working questions. A held-out question is counted, never named.
 - An edit that holds an answer value is refused.
@@ -55,6 +58,7 @@ from functools import cached_property
 from typing import Any
 
 import loop_agents
+import loop_golden
 import loop_judge
 from loop_core import (CAUSES, MIN_JUDGED, MOVED_BY, NONE, FIX_OWNERS, PROOF, SOMETIMES, TRIES, UNSCORED_SHARE, Row, Rows, Stop, Tally, came_back, counted, current_goldens,
                         decide_answers, decide_search, golden_content, hide, holds_answer, last_search, listed, moved, names_of, notes_text,
@@ -195,7 +199,7 @@ class State:
 
     def missing_before(self, version: str, questions: Iterable[str]) -> list[tuple[str, int]]:
         """The tries to add, before an edit is made, to those of questions too seldom wrong for three tries to show a gain."""
-        t, gain = self.tallies(version), self.can_gain(version)
+        t, gain = self.tallies(version), self.can_gain(version) | (set(questions) - set(self.not_right(version)))
         old = {q: len(vs) for q, vs in self.before_now(version).items()}
         return self.missing(version, {q: PROOF - min(old[q], PROOF - TRIES) for q in questions if q not in gain and t[q][2] >= MIN_JUDGED})
 
@@ -210,7 +214,27 @@ class State:
     def mended(self, candidate: Row) -> dict[str, str]:
         """What the tries on both sides say of those. An edit whose agents were sent nothing it wrote mended nothing."""
         before, after = self.on_model(candidate["base_model_version"]), self.on_model(candidate["model_version"])
-        return {q: settled(tally(before[q]), tally(after[q])) for q in self.sometimes(candidate) if any(saw(self, candidate, q)[0] or [True])}
+        return {**{q: settled(tally(before[q]), tally(after[q])) for q in self.sometimes(candidate) if any(saw(self, candidate, q)[0] or [True])},
+                **dict.fromkeys(self.now_used(candidate), "used")}
+
+    # -- does an answer use the measures the golden's query names
+    def without_measure(self, version: str, said: str = "") -> dict[str, int]:
+        """On how many scored tries of each question the final query did without a measure of the golden's; with `said`, only
+        those where that is known of the measure: `not returned` by any search of the try."""
+        out: dict[str, int] = {}
+        for a in self.answers:
+            if a["model_version"] == version and a["try_n"] <= TRIES and a["measures"] not in (None, "all used") and said in a["measures"]:
+                out[a["question_id"]] = out.get(a["question_id"], 0) + 1
+        return out
+
+    def now_used(self, candidate: Row) -> list[str]:
+        """The aims that were right before by a calculation of the agent's own, because search had not returned the model's
+        measure, and that use it with the edit."""
+        old, new = candidate["base_model_version"], candidate["model_version"]
+        if candidate["stage"] != "answer":
+            return []
+        before, after, right = self.without_measure(old, ": not returned"), self.without_measure(new), self.right(old) & self.right(new)
+        return [q for q in listed(candidate["aims"]) if q in right and before.get(q, 0) - after.get(q, 0) >= MOVED_BY]
 
     def missing_extra(self, candidate: Row) -> list[tuple[str, int]]:
         """The extra tries that decide a measured edit, when it could still be kept."""
@@ -312,12 +336,28 @@ class State:
         by = "agent" if version == self.last["base_model_version"] else "loop"
         out: dict[tuple[str, int], Rows] = {}
         for r in self.search_results:
-            if r["model_version"] == version and r["sent_by"] == by and self.needs(r["question_id"]):
+            if r["model_version"] == version and r["sent_by"] == by and (r["found"] or r["missing"]):
                 out.setdefault((r["question_id"], r["try_n"]), []).append(r)
         return out
 
     def needs(self, qid: str) -> str | None:
-        return (self.goldens.get(qid) or {}).get("needs")
+        """The fields a golden's query read on the model the run started from: each search row holds them, found or missing."""
+        return next((", ".join(x for x in (r["found"], r["missing"]) if x) for (q, _), rows in self.searches(self.last["base_model_version"]).items()
+                     if q == qid for r in rows), None)
+
+    def shorter(self, version: str) -> dict[str, str]:
+        """The shorter queries that came with the edits a model holds."""
+        return {q: text for c in [*self.in_model(), *self.candidates] if c in self.in_model() or c["model_version"] == version
+                for q, text in json.loads(c["table_spec"] or "{}").items()}
+
+    def query_of(self, qid: str, version: str) -> str | None:
+        """A golden's query, or the shorter one that was handed in with an edit and taken."""
+        return self.shorter(version).get(qid) or self.goldens[qid]["golden_query"]
+
+    def audit(self, version: str, questions: Iterable[str]) -> dict[str, Row]:
+        """What the goldens' queries do on the model that is served, which is `version`."""
+        asked = {q: (text, self.goldens[q]["golden_value"]) for q in dict.fromkeys(questions) if (text := self.query_of(q, version))}
+        return loop_golden.audit_all(self.host, asked)
 
     def search_tallies(self, version: str) -> dict[str, Tally]:
         out: dict[str, Tally] = {}
@@ -329,11 +369,12 @@ class State:
         return out
 
     def not_found(self) -> list[str]:
-        """Working questions answered wrong whose needed fields search did not return on some try, on the best
-        model so far, and which no search edit has aimed at."""
+        """Working questions whose needed fields search did not return on some try, on the best model so far, and which no search
+        edit has aimed at: those answered wrong, then those answered right by agents that had to write the model's measure again."""
         aimed = {q for c in self.candidates if c["stage"] == "search" for q in listed(c["aims"])}
-        found = self.search_tallies(self.best())
-        return [q for q in self.not_right(self.last["base_model_version"])
+        found, base = self.search_tallies(self.best()), self.last["base_model_version"]
+        wrong, again = self.not_right(base), self.without_measure(base, ": not returned")
+        return [q for q in [*wrong, *(q for q in self.working if q not in wrong and again.get(q, 0) >= MOVED_BY)]
                 if q not in aimed and q in found and found[q][0] < found[q][2]]
 
 
@@ -446,18 +487,28 @@ def pin(s: State, kind: str) -> str:
            "judge": st["judge"], "search_mode": s.host.search_mode(), "server_version": s.host.server_version(),
            "loop_version": loop_version(), "usd_per_tib": st.get("usd_per_tib"),
            "usd_per_compute_hour": st.get("usd_per_compute_hour"), "status": "running", "started_at": now()}
-    s.host.load("run", [run])
-    return (f"Run {run['run_id']} started: {len(s.working)} working questions and {len(s.hidden)} held out, on model "
-            f"{run['base_model_version'][:12]}. Search is {run['search_mode']}.{without_fields(s)}")
+    given = {q: loop_golden.gives(c) for q, c in s.audit(run["base_model_version"], s.questions).items()}
+    # A note beside the golden, not a change of it: nothing it says, or that an answer is scored against, is touched.
+    s.host.load_all({"golden": [{**s.goldens[q], "query_gives": x} for q, x in given.items()], "run": [run]}, by_a_person=True)
+    s = State(s.host)
+    return "\n".join([f"Run {run['run_id']} started: {len(s.working)} working questions and {len(s.hidden)} held out, on model "
+                      f"{run['base_model_version'][:12]}. Search is {run['search_mode']}.{without_fields(s)}", *about_goldens(s)])
+
+
+def about_goldens(s: State) -> list[str]:
+    """What a person should know of the goldens' queries: which did not give their value when the run started, and which hold custom logic."""
+    own = [q for q, g in s.goldens.items() if g["own_logic"]]
+    return loop_golden.told({q: g["query_gives"] for q, g in s.goldens.items()}, s.hidden, " on the model the run started from") + (
+        [f"The query has custom logic, which is not defined in the model: {names_of(own, s.hidden)}."] if own else [])
 
 
 def without_fields(s: State) -> str:
     """What the search stage leaves out, said when a run starts and in `status`."""
-    none = [q for q in s.questions if not s.needs(q)]
+    none = [q for q in s.questions if not (s.goldens[q]["query_gives"] or "nothing").startswith((loop_golden.GIVES, loop_golden.OTHER))]
     if not none:
         return ""
-    return (" The search stage is skipped: no golden says which fields its answer needs." if len(none) == len(s.questions) else
-            f" {len(none)} of {len(s.questions)} goldens do not say which fields the answer needs, so the search stage leaves those questions out.")
+    return (" The search stage is skipped: no golden has a query that runs on this model." if len(none) == len(s.questions) else
+            f" {len(none)} of {len(s.questions)} goldens have no query that runs on this model, so the search stage leaves those questions out.")
 
 
 def allowed(s: State) -> float:
@@ -476,7 +527,7 @@ def answer(s: State, version: str, tries: list[tuple[str, int]]) -> str:
     `next` that is cut off loses what is not saved yet, and it is asked again. One that did not end well is asked
     once more (loop_agents.answer). One that ended for a reason outside it is asked again after the others. If a limit or a refusal still stands, nothing is
     saved of it and the step waits. If it failed for another reason it is saved as what it was: a try not scored."""
-    st, reads = s.host.settings, s.host.joins()
+    st, fields = s.host.settings, s.host.fields()
 
     def same_model() -> None:
         if s.host.served() != version:
@@ -489,14 +540,19 @@ def answer(s: State, version: str, tries: list[tuple[str, int]]) -> str:
             calls = loop_agents.calls_to(a["steps"], "get_context")
             got = [None if not x or x["is_error"] else loop_agents.payload_of(x["text"]) for _, x in calls]
             tables["transcript_step"] += [{**key, **r} for r in a["steps"]]
-            tables["search_result"] += search_rows(key, [x for x, _ in calls], got, s.needs(q), reads, s.run["search_mode"], "agent")
-            tables["answer"].append({**key, **{k: a[k] for k in ("status", "answer_text", "final_query", "answer_seconds", "usd")}})
+            needs = (checks.get(q) or {}).get("needs")
+            rows = search_rows(key, [x for x, _ in calls], got, needs, fields, s.run["search_mode"], "agent")
+            tables["search_result"] += rows
+            left = None if any(r["returned"] is None for r in rows) else listed(last_search(rows)["missing"] if rows else needs)
+            tables["answer"].append({**key, **{k: a[k] for k in ("status", "answer_text", "final_query", "answer_seconds", "usd")},
+                                     "measures": loop_golden.measures_used(needs, a["final_query"], left, fields)})
         s.host.load_all(tables)
     same_model()
     mode = s.host.search_mode(s.run["search_mode"])
     if mode != s.run["search_mode"]:
         raise Stop(f"the server ranks a search by {mode} now, and by {s.run['search_mode']} when the run started, so new answers could not be "
                    f"compared. Nothing was asked. Start the server as it was, then run `next` again")
+    checks = s.audit(version, (q for q, _ in tries))
     off, failed = 0, dict.fromkeys(tries, {})
     for _ in range(2):
         ask, failed = {x: s.questions[x[0]]["question_text"] for x in failed}, {}
@@ -566,16 +622,16 @@ def judge(s: State, version: str) -> str:
 
 def search(s: State, version: str, tries: list[tuple[str, int]]) -> str:
     """Stage 1's Measure: the first measurement's searches sent again, as they were, to the model with the edit."""
-    first, reads, mode = s.searches(s.run["base_model_version"]), s.host.joins(), s.run["search_mode"]
+    first, fields, mode = s.searches(s.run["base_model_version"]), s.host.fields(), s.run["search_mode"]
     seen: dict[str, Any] = {}
-    rows: Rows = []
+    checks, rows = s.audit(version, (q for q, _ in tries)), []
     for q, n in tries:
         asked = sorted(first[(q, n)], key=lambda r: r["search_n"])
         for r in asked:
             if r["targets"] not in seen:
                 seen[r["targets"]] = s.host.search(json.loads(r["targets"]), mode)
         new = search_rows({"run_id": s.run["run_id"], "model_version": version, "question_id": q, "try_n": n},
-                          [json.loads(r["targets"]) for r in asked], [seen[r["targets"]] for r in asked], s.needs(q), reads, mode, "loop")
+                          [json.loads(r["targets"]) for r in asked], [seen[r["targets"]] for r in asked], checks[q]["needs"] or s.needs(q), fields, mode, "loop")
         if any(a["returned"] and not b["returned"] for a, b in zip(asked, new)):
             raise Stop("a search that was answered before is not answered now, which says nothing about the model, so nothing was "
                        "saved. See the server's log, then run `next` again")
@@ -592,7 +648,7 @@ def together(s: State) -> str:
     title = kept[0]["title"] if len(kept) == 1 else f"search edits together: {'; '.join(c['title'] for c in kept)}"
     n = save_candidate(s, "answer", title,
                        diff_of(s.host.changed([])), list(dict.fromkeys(q for c in kept for q in listed(c["aims"]))),
-                       kept[-1]["model_version"], s.run["base_model_version"])
+                       kept[-1]["model_version"], s.run["base_model_version"], s.shorter(kept[-1]["model_version"]))
     return f"Stage 1 is done: {len(kept)} search edit(s) kept. Candidate {n} is all of them, and answers now decide it."
 
 
@@ -602,7 +658,7 @@ def compare(s: State, candidate: Row) -> str:
     base, cand, aims = read(candidate["base_model_version"]), read(candidate["model_version"]), listed(candidate["aims"])
     rows, doubts = [], set() if searching else doubted(s, candidate)
     worse = set() if searching else {q for q, t in s.again(candidate).items() if t[1]}
-    won = set() if searching else {q for q, x in s.mended(candidate).items() if x == "gained"}
+    won = set() if searching else {q for q, x in s.mended(candidate).items() if x in ("gained", "used")}
     for q in s.questions:
         b, c = base.get(q, NONE), cand.get(q, NONE)
         way = "lost" if q in worse else "gained" if q in won else move(b, c)
@@ -785,15 +841,27 @@ def ask_diagnose(s: State, version: str, questions: list[str]) -> str:
     for q in questions:
         vs, g = s.judged(version)[q], s.goldens[q]
         old = [v for v in s.seen(version)[q] if v not in vs]
+        query, start = s.query_of(q, version), g["query_gives"] or ""
         out += [f"## {q}", s.questions[q]["question_text"], f"right on {sum(v['outcome'] == 'right' for v in vs)} of {len(vs)} tries"
                 + (f", and on {sum(v['outcome'] == 'right' for v in old)} of {len(old)} before, on this model or an earlier one" if old else ""),
-                f"golden: {clip(g['golden_value'], 400)}", f"what it means: {meaning(g)}", f"fields it needs: {g['needs'] or 'none named'}"]
+                f"golden: {clip(g['golden_value'], 400)}", f"what counts as right: {meaning(g)}",
+                f"the query that gives it: {clip(query, 900) or 'none'}", f"fields it reads: {s.needs(q) or 'not known'}"]
+        out += [f"{loop_golden.NOT_DEFINED}: {own}"] if (own := loop_golden.own_logic(query)) else []
+        out += [f"said to belong in the model: {belongs}"] if (belongs := loop_golden.for_the_model(g)) else []
+        out += [f"when the run started that query gave {start}"] if start not in ("", loop_golden.GIVES) else []
         for v, a, mine in tries_not_right(s, version, q):
             out += [f"- try {v['try_n']}{'' if v in vs else ' of an earlier measurement'}: {v['outcome'] or 'no verdict'}. Judge: {clip(v['reason'], 700)}",
                     f"  answer: {clip(a.get('answer_text'), 500)}", f"  last query: {clip(a.get('final_query'), 700)}",
-                    f"  search: {search_said(mine, g['needs'])}",
+                    f"  the measures of the golden's query: {a.get('measures') or 'nothing to compare'}",
+                    f"  search: {search_said(mine, s.needs(q))}",
                     f"  it searched for: {clip('; '.join(dict.fromkeys(t for r in mine for t in searched(r))), 600) or 'nothing'}"]
         out.append("")
+    right = s.right(version)
+    around = [f"- {a['question_id']}, try {a['try_n']}: {a['measures']}" for a in s.answers if a["question_id"] in right - s.hidden
+              and a["model_version"] == version and a["try_n"] <= TRIES and a["measures"] not in (None, "all used")]
+    if around:
+        out += ["Right, by a calculation the agent wrote itself where the model has a measure. No finding is asked for. Where search had returned the measure, "
+                "its name or its description did not say that it is the one:", *around, ""]
     return "\n".join(out + ["Submit a file holding", json.dumps({"findings": [{
         "question_id": "...", "cause": "...", "owner": "model", "evidence": "what you saw that shows it"}]}),
         f"owner is one of: {', '.join(FIX_OWNERS)}. cause is one of:", *(f"  {c}: {means}" for c, means in CAUSES.items())])
@@ -806,13 +874,15 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
     out = [f"PROPOSE, {stage} stage (it ends after {s.edits_left(stage)} more edits in a row that are not kept). Make one small edit to the model that will {what}.",
            f"The model is in {s.host.settings['repo']}. Write in what a thing means. Never write in an answer.", "", "What is wrong:"]
     for q in questions:
-        f = s.finding(q, version) or {}
+        f, sure = s.finding(q, version) or {}, q not in s.not_right(version)
         now_ = tally(s.on_model(version)[q])
         out += [f"- {q}: {s.questions[q]['question_text']}", f"  right on {now_[0]} of {now_[2]} tries now" + (
-                    "" if q in s.can_gain(version) else f". Only sometimes wrong, and still to be mended: aim an edit at it alone, or with others like it. "
+                    "" if q in s.can_gain(version) else ". The agents wrote a measure of the model again, because search did not return it" if sure else f". Only sometimes wrong, and still to be mended: aim an edit at it alone, or with others like it. "
                     f"It is kept when all of {PROOF} tries are right" + ("" if now_[1] >= SOMETIMES else ", if a person agrees: it was wrong too seldom for tries to show it")),
-                f"  finding: {f.get('cause')}. {f.get('evidence')}",
-                f"  what it means: {meaning(s.goldens[q])}"]
+                *([] if sure else [f"  finding: {f.get('cause')}. {f.get('evidence')}"]), f"  what counts as right: {meaning(s.goldens[q])}",
+                f"  the query that gives it: {clip(s.query_of(q, version), 900) or 'none'}"]
+        if own := loop_golden.own_logic(s.query_of(q, version)):
+            out += [f"  {loop_golden.NOT_DEFINED}: {own}"]
         if stage == "search":
             tries = [rows for (x, _), rows in s.searches(s.best()).items() if x == q]
             lacks = sorted({m for rows in tries for m in listed(last_search(rows)["missing"])})
@@ -830,10 +900,14 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
     out += ["", "What kind of edit. A description is enough when the model has a field that gives the answer, and the agents did not find it or read it "
             "wrongly. It is not enough when no field holds the rule, so that each agent has to write the filter, the ratio or the grain by itself "
             "from a sentence, or when agents that were sent the sentence still answered wrongly. Then add a new field or measure that "
-            "holds the rule, documented, under a name close to the words of the question, on the source the agents use. Do not change what a field gives "
+            "holds the rule, documented, under a name close to the words of the question, on the source the agents use. Never add one for a filter value that a "
+            "question names: a measure with that filter in the query is right as it is. `malloy-model` (reference/analysis-to-model.md) says what belongs in the "
+            "model and what in the query. Do not change what a field gives "
             "that others may use when a new one will do. Mend it only when its own definition is wrong."]
     return "\n".join(out + ["", "Save the edit, then submit a file holding",
                             json.dumps({"edit": {"title": "one line: what changed", "aims": questions[:2]}}),
+                            "When a new field takes the place of logic in a golden's query, add the shorter query beside title and aims, as "
+                            '"queries": {"<question>": "run: ..."}. It is taken when it gives the approved value, and a person sees it at the end.',
                             "aims are the questions above it is meant to fix. If a fix needs a business meaning that neither the model "
                             "nor a golden states, do not invent it. Submit", json.dumps({"needs_person": "what is not stated", "aims": questions[:1]}),
                             f"If no edit can help in the {stage} stage, submit", json.dumps({"no_edit": "why"})])
@@ -859,10 +933,18 @@ def summary(s: State) -> str:
         out.append(f"Before: {score(base)}.")
     if best != base:
         out.append(f"Now: {score(best)}.")
+    out += about_goldens(s)
+    around = [q for q in s.working if q in s.right(best) and s.without_measure(best).get(q)]
+    if around:
+        out.append(f"Right, though the agent wrote a calculation again that the model has as a measure: "
+                   f"{', '.join(f'{q} ({s.without_measure(best)[q]} of {TRIES} tries)' for q in around)}.")
     for c in s.candidates:
         d = s.decided.get(c["candidate_n"])
         out.append(f"Candidate {c['candidate_n']} ({c['stage']}) {c['title']}: "
                    + (f"{d['result']}, gained {d['gained']}, lost {d['lost']}. {d['reason']}" if d else "open"))
+    shorter = [f"  {q}: {text}" for q, text in s.shorter(best).items()]
+    if shorter:
+        out += ["The model now holds logic that these goldens' queries wrote themselves. A shorter query gives the same approved value. A person puts it in the set, or not:", *shorter]
     now = s.doubts(best)
     then = {q for m in {v["model_version"] for v in s.verdicts} for q in s.doubts(m)} - now
     if now:
@@ -907,10 +989,11 @@ def next_n(s: State) -> int:
     return max((c["candidate_n"] for c in s.candidates), default=0) + 1
 
 
-def save_candidate(s: State, stage: str, title: str, diff: str | None, aims: list[str], version: str, base: str) -> int:
+def save_candidate(s: State, stage: str, title: str, diff: str | None, aims: list[str], version: str, base: str, shorter: dict[str, str] | None = None) -> int:
     n = next_n(s)
     s.host.load("candidate", [{"run_id": s.run["run_id"], "candidate_n": n, "kind": "edit", "stage": stage, "base_model_version": base,
-                               "model_version": version, "title": title, "diff": diff, "aims": ", ".join(aims)}])
+                               "model_version": version, "title": title, "diff": diff, "aims": ", ".join(aims),
+                               "table_spec": json.dumps(shorter) if shorter else None}])
     return n
 
 
@@ -920,7 +1003,7 @@ def take_findings(s: State, version: str, questions: list[str], findings: Any) -
     def lacked(q: str) -> str:
         """A needed field that did not come back on a try to find the cause in. No agent can pick what it was not sent."""
         return next((last_search(mine)["missing"] for _, _, mine in tries_not_right(s, version, q)
-                     if s.needs(q) and mine and all(r["returned"] is not None for r in mine) and last_search(mine)["missing"]), "")
+                     if mine and all(r["returned"] is not None for r in mine) and last_search(mine)["missing"]), "")
     for f in findings if isinstance(findings, list) else [None]:
         f = f if isinstance(f, dict) else {}
         q = f.get("question_id")
@@ -961,8 +1044,25 @@ def take_edit(s: State, stage: str, questions: list[str], edit: Any) -> str:
     version = s.host.wait_served(not_this=s.best())
     if any(c["model_version"] == version and c["stage"] == stage for c in s.candidates):
         raise Stop("this is the same model as an earlier candidate of this stage. Make a different edit")
-    n = save_candidate(s, stage, title, diff, aims, version, s.best() if stage == "search" else s.answered_best())
+    shorter = edit.get("queries") or {}
+    check_goldens(s, version, shorter)
+    n = save_candidate(s, stage, title, diff, aims, version, s.best() if stage == "search" else s.answered_best(), shorter)
     return f"Candidate {n} is saved and served."
+
+
+def check_goldens(s: State, version: str, shorter: dict[str, str]) -> None:
+    """Every golden's query on the model with an edit, and the shorter ones handed in with it. Refused when one that gave its approved
+    value at the start gives it no more, or when a shorter one does not give it."""
+    if wrong := [q for q in shorter if q not in s.working or not s.goldens[q]["golden_query"]]:
+        raise Stop(f"`queries` names {', '.join(wrong)}: it may name only working questions whose golden has a query")
+    mine, new = s.audit(version, s.questions), loop_golden.audit_all(s.host, {q: (text, s.goldens[q]["golden_value"]) for q, text in shorter.items()})
+    lost = {q: loop_golden.gives(c) for q, c in mine.items() if s.goldens[q]["query_gives"] == loop_golden.GIVES and q not in new}
+    if told := loop_golden.told(lost, s.hidden):
+        raise Stop("the edit changes what a golden's query gives, so it was not taken. The approved values stand:\n" + "\n".join(told))
+    bad = {q: f"it gives {loop_golden.gives(c)}" if c["result"] != loop_golden.GIVES else "it writes as much logic itself as the one before" for q, c in new.items()
+           if c["result"] != loop_golden.GIVES or not loop_golden.drops_logic(shorter[q], s.query_of(q, version) or "", json.loads(s.goldens[q]["logic"] or "[]"))}
+    if bad:
+        raise Stop("nothing was taken. A shorter query must give the approved value and leave out logic that the model has now:\n" + "\n".join(f"  {q}: {why}" for q, why in bad.items()))
 
 
 def take_no_edit(s: State, stage: str, questions: list[str], why: str, aims: list[str] | None = None) -> str:

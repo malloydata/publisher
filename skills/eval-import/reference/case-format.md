@@ -30,6 +30,37 @@ and in what shape. `truthPackage` is usually absent at import. A golden can be
 verified without one. With one, raw data checks the values too.
 `init_truth_package.py` (eval-answer skill) scaffolds it.
 
+## The golden of the small loop
+
+The small loop (eval-loop `reference/small-loop.md`) reads a golden as an approved value and one query on the model
+that gives it:
+
+```json
+"golden": {"value": [{"category": "Jeans", "revenue": 81234.5}],
+           "query": "run: orders -> { group_by: category; aggregate: revenue is total_sales; order_by: revenue desc; limit: 1 }",
+           "rubric": {"notes": "Names the category."},
+           "status": "verified", "approvedBy": "the set's owner", "approvedAt": "2026-01-31 00:00:00",
+           "logic": []}
+```
+
+- **`query`** uses only what the package publishes: its sources, joins, views, measures and dimensions. It never writes
+  a join, extends a source, makes a source or reads a raw table: `import-set` refuses it. Use the model's measure when
+  there is one, and never write its logic again. A question that no query settles has a `rubric` and neither `value` nor
+  `query`.
+- **`rubric`** holds everything that affects scoring: `notes`, `readings`, `traps`, `tolerance`, `mustState`,
+  `mustNotUse`. The judge reads all of it.
+- **`logic`** has one entry for each thing the query works out itself:
+  `{"part": "sale_price.avg()", "home": "model", "question": 3, "why": "one sentence"}`. `home` is `model` or `query`.
+  `question` is the number of the question that decided it, in the `malloy-model` skill's `reference/analysis-to-model.md`,
+  or null. `model` means it belongs there, not that it has to be added now. `import-set` lists what nobody has decided.
+- **`approvedBy` and `approvedAt`** are about the value. When the query stops giving the value, the value stands. A
+  person mends the query or the model.
+
+Nobody writes down which fields the answer needs. The loop runs the query and reads them from it.
+
+The rest of this file is about the golden that the other eval-loop scripts read, with `canonicalQuery` and
+`expectedEntities`.
+
 ## A set that arrives with goldens
 
 Before `verify_goldens.py --promote` can verify a golden with a value, the golden holds the result:

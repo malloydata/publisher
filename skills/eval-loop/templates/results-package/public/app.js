@@ -31,7 +31,7 @@ const ofTry = (run, model, q) => `run_id = ${lit(run)}, model_version = ${lit(mo
 /** The text of one change. Only its own page reads it, and it is the longest thing here. */
 const diffOf = (c) => rowsOf('changes', `run_id = ${lit(c.run_id)}, candidate_n = ${Number(c.candidate_n)}`, 'candidate_n, diff', 'candidate_n')
 const goldenOf = (q) => rowsOf('goldens', `question_id = ${lit(q)}, is_current`, `question_id, version, golden_value, golden_query,
-  scoring_notes, needs, status, approved_by, approved_at`, 'version desc')
+  scoring_notes, own_logic, query_gives, status, approved_by, approved_at`, 'version desc')
 const queryChangesOf = (c) => rowsOf('query_changes', `run_id = ${lit(c.run_id)}, candidate_n = ${Number(c.candidate_n)}`, `query_id, query_text, runs_per_day, base_ms,
   predicted_ms, candidate_ms, base_bytes, predicted_bytes, candidate_bytes, est_base_usd, est_predicted_usd, est_candidate_usd,
   est_base_compute_usd, est_predicted_compute_usd, est_candidate_compute_usd, same_rows, move, base_at_least_ms, answers_only_with_change, calls_with_change, failed_calls_with_change, error_before, error_with_change, is_predicted_faster`, 'query_id')
@@ -374,16 +374,11 @@ const labelled = (label, value) => value && [h('p', { cls: 'label' }, label), va
 function scoring(notes) {
   const n = json(notes)
   if (!n || typeof n !== 'object') return text(notes)
-  const r = n.rubric && typeof n.rubric === 'object' ? n.rubric : { notes: n.rubric }, shown = (v) => (Array.isArray(v) && v.length === 1 ? shown(v[0]) : v == null ? '' : `: ${typeof v === 'string' ? v : v.constructor === Object && Object.values(v).every((x) => typeof x !== 'object') ? Object.entries(v).map(([k, x]) => `${k} ${x}`).join(', ') : JSON.stringify(v)}`)
-  const must = r.mustState ?? n.mustState
-  const lines = [must && `The answer must state ${typeof must === 'string' ? must : JSON.stringify(must)}.`, r.notes,
-    ...(r.readings ?? []).map((x) => `Right: ${x.reading ?? 'the answer'}${shown(x.value)}`), ...(r.traps ?? []).map((x) => `Wrong: ${x.name ?? 'a trap'}${shown(x.value)}${x.why ? `. ${x.why}` : ''}`)]
+  const shown = (v) => (Array.isArray(v) && v.length === 1 ? shown(v[0]) : v == null ? '' : `: ${typeof v === 'string' ? v : v.constructor === Object && Object.values(v).every((x) => typeof x !== 'object') ? Object.entries(v).map(([k, x]) => `${k} ${x}`).join(', ') : JSON.stringify(v)}`)
+  const must = n.mustState
+  const lines = [must && `The answer must state ${typeof must === 'string' ? must : JSON.stringify(must)}.`, n.notes,
+    ...(n.readings ?? []).map((x) => `Right: ${x.reading ?? 'the answer'}${shown(x.value)}`), ...(n.traps ?? []).map((x) => `Wrong: ${x.name ?? 'a trap'}${shown(x.value)}${x.why ? `. ${x.why}` : ''}`)]
   return [text(lines.filter(Boolean).join('\n')), h('details', {}, h('summary', { cls: 'small' }, 'As it is stored'), code(JSON.stringify(n, null, 2)))]
-}
-/** The fields a right answer reads. The first set is the usual one; any other does as well. */
-function fields(needs) {
-  const ways = needs.split('|').map((w) => w.trim()).filter(Boolean)
-  return [text(ways[0]), ways.length > 1 && h('details', {}, h('summary', { cls: 'small' }, `Or any of ${plural(ways.length - 1, 'other set')}`), text(ways.slice(1).join('\n')))]
 }
 /** A stored result: its rows as a table when it is a few flat rows, else as it is stored. */
 function value(stored) {
@@ -392,7 +387,11 @@ function value(stored) {
   return flat ? h('div', { cls: 'narrow' }, table(names.map((n) => ({ h: n, fit: true, get: (r) => (r[n] == null ? '' : String(r[n])) })), rows)) : long(stored, text)
 }
 const goldenBody = (g) => [labelled('The right answer', g.golden_value && g.golden_value !== 'null' && value(g.golden_value)), labelled('What counts as right', g.scoring_notes && scoring(g.scoring_notes)),
-  labelled('The query that gives it', g.golden_query && malloy(g.golden_query)), labelled('The fields it needs', g.needs && fields(g.needs))]
+  labelled('The query on the model that gives it', g.golden_query && malloy(g.golden_query)),
+  g.query_gives && g.query_gives !== 'the approved value' && h('p', { cls: 'note' }, `On the model of the last run this query gives ${g.query_gives}. The approved value stands.`),
+  labelled('Not defined in the model: custom query logic', g.own_logic && text(g.own_logic))]
+/** Whether the answer used the measures of the golden's query. It changes no verdict. */
+const USED = (t) => (t.measures === 'all used' ? "It used the measures of the golden's query." : `It did not use the model's measure and worked it out itself: ${t.measures}, by search.`)
 
 // ---- Run
 
@@ -518,7 +517,7 @@ async function question(page, { target, runs }, id, runId, model) {
   const where = ofTry(runId, model, q)
   const searches = () => ask(rowsOf('searches', where, 'try_n, search_n, sent_by, targets, returned, found, missing', 'sent_by, try_n, search_n'))
   page.append(section('Each try', `On ${model === at?.final_model_version && model !== at.base_model_version ? 'the model the run ended on' : model === at?.base_model_version ? 'the model the run started from' : `model ${version(model)}`}${at ? `, in the run of ${when(at.started_at)}` : ''}.`, async () => {
-    const [tries, g] = await Promise.all([ask(rowsOf('tries', where, 'try_n, status, search_outcome, missing_fields, answer_text, final_query, answer_seconds, usd, outcome, judge_reason, golden_doubted, doubt_reason, golden_version, golden_value', 'try_n')), golden()])
+    const [tries, g] = await Promise.all([ask(rowsOf('tries', where, 'try_n, status, search_outcome, missing_fields, answer_text, final_query, measures, answer_seconds, usd, outcome, judge_reason, golden_doubted, doubt_reason, golden_version, golden_value', 'try_n')), golden()])
     // A try says what its searches came to, so the searches are asked for only when opened, or when they are all there is.
     return [tries, tries.length ? [] : await searches(), g]
   }, ([tries, alone, g]) => {
@@ -552,6 +551,7 @@ const tryCard = (t, searches, g, where) => h('article', { cls: 'try' },
   t.golden_doubted && h('p', { cls: 'note' }, 'The judge doubts the golden. The verdict still stands. ', plainCode(t.doubt_reason)),
   h('div', { cls: 'beside' }, h('div', {}, labelled('The answer', t.answer_text ? long(withoutQuery(t), prose, 1500) : none('None.'))), g && h('div', {}, goldenBeside(t, g))),
   labelled('Its last query', t.final_query && long(layOut(t.final_query))),
+  t.measures && h('p', { cls: t.measures === 'all used' ? 'small muted' : 'note' }, USED(t)),
   labelled('Search', h('p', {}, SEARCH_CAME_TO[t.search_outcome], t.search_outcome !== 'search_failed' && t.missing_fields && [' Still missing: ', h('span', { cls: 'bad' }, t.missing_fields), '.'])),
   t.search_outcome !== 'no_search' && later('What it searched for', searches, (all) => { const mine = all.filter((s) => s.sent_by === 'agent' && s.try_n === t.try_n); return mine.length ? searchTable(mine) : none('No search was saved for this try.') }),
   transcript(where))
@@ -607,6 +607,8 @@ async function change(page, { target, runs }, runId, n) {
       ['One build costs', usd(c.est_build_usd)], ['Predicted to save', c.predicted_ms_saved_per_day == null ? 'not known' : `${saved(c.predicted_ms_saved_per_day)} of query time a day`], ['Built again', c.refreshes_per_day == null ? 'not known' : `${plural(c.refreshes_per_day, 'time')} a day`], ['Saves a day, after builds', usd(c.est_usd_per_day_saved)]])),
     section(c.measured_query_count > 0 ? 'What it did to each query' : 'What it is predicted to do to each query', null, () => ask(queryChangesOf(c)), (rows) => [compared(rows), h('p', { cls: 'small muted' }, costNote(from))]))
   } else {
+    const shorter = Object.entries(json(c.table_spec) ?? {})
+    if (shorter.length) page.append(section('Shorter queries for goldens', 'The model with this change holds logic that these queries wrote themselves. Each gives the approved value. A person puts it in the set, or not.', async () => shorter, (all) => all.map(([q, query]) => labelled(q, malloy(query)))))
     page.append(section('What it gained and lost', `The tries ${c.stage === 'search' ? 'where search returned every needed field' : 'answered right'}, before the change and with it.`,
       () => ask(questionChangesOf(where)), (rows) => {
         if (!rows.length) return none('It has not been compared yet.')

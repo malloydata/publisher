@@ -78,16 +78,14 @@ def current_goldens(rows: Rows) -> dict[str, Row]:
 
 
 def golden_content(g: Row | None) -> list[Any] | None:
-    """What a golden says: its value, the query that gives it (the judge reads both), its scoring notes and the
-    fields it needs, the same however they were written down. Not when it was approved, by whom, or in which order its ways and fields stood in a file."""
-    return None if g is None else [json.loads(g["golden_value"] or "null"), g["golden_query"], json.loads(g["scoring_notes"] or "{}"),
-                                   sorted(sorted(listed(way)) for way in (g["needs"] or "").split("|"))]
+    """What a golden says, and an answer is scored against: its value, the query that gives it, and its rubric. Not when it was
+    approved or by whom, nor what was said of where its logic belongs."""
+    return None if g is None else [json.loads(g["golden_value"] or "null"), g["golden_query"], json.loads(g["scoring_notes"] or "{}")]
 
 
 def notes_text(notes: str | None) -> str:
-    """golden.scoring_notes in words: what counts as right, what is a trap, and what the terms mean."""
-    n = json.loads(notes or "{}")
-    rubric = n.get("rubric") if isinstance(n.get("rubric"), dict) else {"notes": n.get("rubric")}
+    """golden.scoring_notes, the set's `rubric`, in words: what counts as right, and what is a trap."""
+    rubric = json.loads(notes or "{}")
     out = [str(rubric.get("notes") or "").strip()]
     for x in rubric.get("readings") or []:
         out.append(f"Right reading: {x.get('reading') or 'the answer'}" + (f", {json.dumps(x['value'])}" if "value" in x else "")
@@ -95,10 +93,8 @@ def notes_text(notes: str | None) -> str:
     for x in rubric.get("traps") or []:
         out.append(f"Wrong: {x.get('name') or 'a trap'}" + (f", {json.dumps(x['value'])}" if "value" in x else "")
                    + (f". {x['why']}" if x.get("why") else ""))
-    for name, words in (("tolerance", "Tolerance"), ("mustState", "The answer must state"), ("mustNotUse", "The query must not use"),
-                        ("definitions", "Definitions")):
-        said = rubric.get(name) or n.get(name)
-        if said:
+    for name, words in (("tolerance", "Tolerance"), ("mustState", "The answer must state"), ("mustNotUse", "The query must not use")):
+        if said := rubric.get(name):
             out.append(f"{words}: {said if isinstance(said, str) else json.dumps(said)}")
     return "\n".join(x for x in out if x)
 
@@ -135,31 +131,30 @@ def read_search(payload: Any, mode: str | None) -> tuple[list[str], dict[str, se
     return list(dict.fromkeys(names)), joins
 
 
-def lacking(way: list[str], seen: list[tuple[list[str], dict[str, set[str]]]], reads: dict[str, dict[str, str]]) -> list[str]:
+def lacking(needs: list[str], seen: list[tuple[list[str], dict[str, set[str]]]], fields: Any) -> list[str]:
     """The needed fields that did not come back. A field reached through a join counts too when the source's card
-    lists the join and the joined source's own card holds the field (`reads`: which source each join reads). The
-    same name on any other source does not count."""
+    lists the join and the joined source's own card holds the field, and so does the same field on a source that extends its own
+    (`fields`: loop_golden.Fields). The same name on any other source does not count."""
     names = {n for got, _ in seen for n in got}
 
     def came(need: str) -> bool:
-        source, _, path = need.partition(".")
+        path = need.partition(".")[2]
         join, _, rest = path.partition(".")
-        return need in names or bool(rest and any(join in j.get(source, ()) for _, j in seen)
-                                     and f"{reads.get(source, {}).get(join)}.{rest}" in names)
-    return [n for n in way if not came(n)]
+        return need in names or any(
+            path and f"{source}.{path}" in names or rest and any(join in j.get(source, ()) for _, j in seen) and came(f"{fields.reads(source, join)}.{rest}")
+            for source in fields.sources(need))
+    return [n for n in needs if not came(n)]
 
 
-def search_rows(key: Row, requests: Rows, payloads: list[Any], needs: str | None, reads: dict[str, dict[str, str]],
+def search_rows(key: Row, requests: Rows, payloads: list[Any], needs: str | None, fields: Any,
                 mode: str | None, sent_by: str) -> Rows:
     """One row per search of one try. `found` is what this search returned of the fields needed; `missing` is what
-    the try still lacked after it. Of several ways to the answer (split by `|`), the one the try is closest to."""
-    ways = [w for w in map(listed, (needs or "").split("|")) if w]
-    rows, seen = [], []
+    the try still lacked after it."""
+    way, rows, seen = listed(needs), [], []
     for n, (sent, payload) in enumerate(zip(requests, payloads, strict=True), 1):
         got = read_search(payload, mode)
         seen += [got] if got else []
-        way = min(ways, key=lambda w: len(lacking(w, seen, reads)), default=[])
-        left, alone = lacking(way, seen, reads), lacking(way, [got] if got else [], reads)
+        left, alone = lacking(way, seen, fields), lacking(way, [got] if got else [], fields)
         rows.append({**key, "search_n": n, "sent_by": sent_by, "targets": json.dumps(sent, sort_keys=True),
                      "returned": json.dumps(got[0]) if got else None,
                      "found": ", ".join(x for x in way if x not in alone) or None, "missing": ", ".join(left) or None})
@@ -172,10 +167,10 @@ def last_search(rows: Rows) -> Row:
 
 def search_said(rows: Rows, needs: str | None) -> str:
     """How one try's searches got the needed fields, in words."""
-    if not needs:
-        return "the golden names no field to search for: the model may not have one yet"
     if not rows:
-        return f"it sent no search. Needed: {needs}"
+        return "it sent no search"
+    if not needs:
+        return "the golden has no query that runs, so no field is known to be needed"
     if any(r["returned"] is None for r in rows):
         return "what one of its searches returned is not known"
     if last_search(rows)["missing"]:
@@ -318,7 +313,7 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
     lost. `again` holds the extra tries of questions that slipped: one wrong try and the question is lost, all right and
     the slip was bad luck, which counts for nothing. An aim that was wrong on fewer than MOVED_BY tries cannot gain so. An edit with other aims
     is decided by those. With no other, `mended` says what PROOF tries on each side showed (`settled`): `gained` counts as a gain, and then right tries in all need only
-    not fall; when `unsure` ones are what is missing, a person decides. So does one when all that stands against the edit is a slip on a question that
+    not fall. So does `used`: the question was right, by a calculation that every agent wrote again, and with the edit they use the model's. When `unsure` ones are what is missing, a person decides. So does one when all that stands against the edit is a slip on a question that
     was wrong at times on the model before too (`before`: its tries there). When goldens are doubted it is worked out twice, with every question and without the doubted ones: the
     same result stands, a different one waits."""
     both = [q for q in split if comparable(base.get(q, NONE), cand.get(q, NONE))]
@@ -331,7 +326,7 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
         extra = {q: again[q] for q in asked if q in again}
         worse = [q for q, t in extra.items() if t[1]]
         luck = [q for q, t in extra.items() if t[0] == TRIES]
-        way = {q: "lost" if q in worse else mended.get(q) if mended.get(q) == "gained" else counted(base[q], cand[q]) if q in both else "" for q in asked}
+        way = {q: "lost" if q in worse else "gained" if mended.get(q) in ("gained", "used") else counted(base[q], cand[q]) if q in both else "" for q in asked}
         mine = [q for q in asked if split[q] == "working"]
         up, down = ([q for q in mine if way[q] == w] for w in ("gained", "lost"))
         broke = [q for q in asked if split[q] != "working" and way[q] == "lost"]
@@ -352,9 +347,11 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
         aimed = {q for q in aimed if base[q][1] >= MOVED_BY} or aimed
         if not aimed:
             return {**out, "result": "waits", "reason": "no question it aimed at could be compared: too few tries were judged"}
-        won = [q for q in up if q in mended]
-        if won:
-            out["reason"] += f"; {', '.join(won)} was right on all of {PROOF} tries, and wrong on {SOMETIMES} or more of {PROOF} before"
+        won, used = [q for q in up if q in mended], [q for q in up if mended.get(q) == "used"]
+        if used:
+            out["reason"] += f"; {', '.join(used)} was right before too, and its agents now use the model's measure, which search had not returned to them"
+        if mend := [q for q in won if q not in used]:
+            out["reason"] += f"; {', '.join(mend)} was right on all of {PROOF} tries, and wrong on {SOMETIMES} or more of {PROOF} before"
         hit, unsure = aimed & set(up), [q for q in mine if mended.get(q) == "unsure"]
         if unsure and more >= 0 and len(up) + len(unsure) > len(down) and 2 * len(hit) < len(aimed) <= 2 * (len(hit) + len(unsure)):
             return {**out, "result": "waits", "reason": f"{out['reason']}; {', '.join(unsure)} was not wrong on any try with the edit, but was wrong too seldom "
@@ -446,8 +443,7 @@ def numbers(value: Any) -> Iterator[float]:
 def answers_of(golden: Row) -> list[float]:
     """The numbers that are an answer to a question: its golden's, those of each right reading, and any other figure
     of its notes with four digits or more (a shorter one may be part of a definition: "365 days")."""
-    notes = json.loads(golden["scoring_notes"] or "{}")
-    rubric = notes.get("rubric") if isinstance(notes.get("rubric"), dict) else {}
+    rubric = json.loads(golden["scoring_notes"] or "{}")
     return [*numbers(json.loads(golden["golden_value"] or "null")), *numbers([x.get("value") for x in rubric.get("readings") or []]),
             *(v for v, *_ in figures(notes_text(golden["scoring_notes"]), digits=4))]
 

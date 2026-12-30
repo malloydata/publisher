@@ -1,4 +1,4 @@
--- The stored results: 14 typed tables, 141 columns. One table per thing a box reads or writes.
+-- The stored results: 14 typed tables, 144 columns. One table per thing a box reads or writes.
 -- Every row is complete when it is written, with one stated exception (query_change, below).
 -- Keys are in [brackets]. After each column: who reads it.
 --   Q1..Q15 = the chat questions in questions/questions.md
@@ -16,17 +16,19 @@ create table question (            -- [question_id]  one row per question of a s
   source        varchar,           -- log | person | import: where the question came from. Set page.
   times_asked   integer            -- how often the logs show it. Null unless it came from logs. Set page.
 );
-create table golden (              -- [question_id, version]  the right answer. Old versions stay, so an old run shows the golden it was scored against. 9 columns.
-                                   -- Exactly one version of a question is not replaced or retired; checked on write. No command of the loop writes here.
+create table golden (              -- [question_id, version]  the right answer. Old versions stay, so an old run shows the golden it was scored against. 11 columns.
+                                   -- Exactly one version of a question is not replaced or retired; checked on write. The loop writes nothing here but query_gives.
                                    -- Read by Score, by people, and by the conductor for working questions only. Never by an answering agent.
   question_id   varchar,           -- key.
   version       integer,           -- goes up when a person changes the golden. verdict.golden_version joins to it. Q9.
   golden_value  varchar,           -- the right answer. Score, Set page.
-  golden_query  varchar,           -- the query that gives it. Score, Set page.
-  scoring_notes varchar,           -- what counts as right, and what the question means. Score; Diagnose and Propose for working questions. JSON.
-  needs         varchar,           -- the fields a right answer reads: "orders.order_count, orders.shipped_at". Another way to the
-                                   -- same answer follows a "|". Null when the model has no field for it yet. Stage 1 checks that
-                                   -- search returned them. Never shown to an answering agent, nor to the conductor for a held-out question.
+  golden_query  varchar,           -- the query on the model that gives it. Null when the golden has only a rubric. Score, Set page.
+  scoring_notes varchar,           -- the set's rubric: what counts as right. Score; Diagnose and Propose for working questions. JSON.
+  logic         varchar,           -- what was said of each piece of logic the query writes itself: does it belong in the model or in the
+                                   -- query, and why. JSON. Diagnose.
+  own_logic     varchar,           -- what the query works out by itself because the model does not define it. Null for nothing. Question page.
+  query_gives   varchar,           -- what the query gave on the model the last run started from, or when it was imported: "the approved value", or
+                                   -- "another value" or "nothing" and why. loop: an edit that moves a query away from its value is refused. Question page.
   status        varchar,           -- proposed | approved | replaced | retired. Q4 Q15. Pin refuses a set with an unapproved golden.
   approved_by   varchar,           -- Q4.
   approved_at   timestamp          -- Q4.
@@ -66,7 +68,7 @@ create table run (                 -- [run_id]  one run of a loop, with everythi
   ended_at           timestamp     -- Q11.
 );
 -- ---------------------------------------------------------------- Measure
-create table answer (              -- [run_id, model_version, question_id, try_n]  one try at one question. 9 columns.
+create table answer (              -- [run_id, model_version, question_id, try_n]  one try at one question. 10 columns.
   run_id        varchar,
   model_version varchar,           -- the model that was served for this try.
   question_id   varchar,
@@ -75,6 +77,8 @@ create table answer (              -- [run_id, model_version, question_id, try_n
   status        varchar,           -- ok | cut_off | error | not_counted (it used something an answering agent may not). loop: a try that is not ok is asked again once.
   answer_text   varchar,           -- Score, Diagnose, Q10, Question page.
   final_query   varchar,           -- the last query the agent ran. Diagnose, Q10.
+  measures      varchar,           -- "all used", or the measures of the golden's query that final_query does without, each with whether search had returned
+                                   -- it: "orders.total: not returned". Null when there is none to compare. It changes no verdict. Diagnose, stage 1, Question page.
   answer_seconds double,           -- how long the try took. Q11.
   usd           double             -- Q11.
 );
@@ -151,7 +155,8 @@ create table candidate (           -- [run_id, candidate_n]  one proposed change
   diff               varchar,      -- the change itself. loop puts the files back from it when the change is dropped. Change page.
   aims               varchar,      -- the question ids it aims at. Compare sets question_change.aimed from it.
   table_source       varchar,      -- table only: the source it stores. Q6, Latency page.
-  table_spec         varchar,      -- table only: what it holds, JSON: its grain, measures and filters. Change page.
+  table_spec         varchar,      -- what comes with it, JSON. Of a table what it holds: its grain, measures and filters. Of an edit the shorter
+                                   -- queries it makes possible, {question: query}, for a person to put in the set or not. Change page, loop.
   stored_bytes       bigint,       -- table only: predicted size. Latency page.
   build_bytes        bigint,       -- table only: bytes one build reads, the cost to build. Latency page.
   refreshes_per_day  double        -- table only: how often it is built again. What a build costs and what the table saves a day are worked
