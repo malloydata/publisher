@@ -1,7 +1,6 @@
-# The Small Loop
+# Conducting a Run
 
-One script, `scripts/loop.py`, and three commands. It is not the loop `SKILL.md` describes, and its rows are not
-`R`'s: use one or the other for a target. It improves answers, or the speed of the queries people run.
+One script, `scripts/loop.py`, and three commands. It improves answers, or the speed of the queries people run.
 
 ```bash
 python3 loop.py next   --loop DIR          # do the next step, or say what is wanted from you
