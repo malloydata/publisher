@@ -38,7 +38,8 @@ Take the first of these that mends the cause:
 | what people name takes two fields | one dimension that means the whole thing |
 | the answer is a join that found nothing | a yes/no dimension |
 | the question is about a period or a thing the data does not hold | say on the source what it holds |
-| search ranked the field too low | put the words people search with in its first sentence |
+| an agent asked for the field and search did not return it | put the words the agents searched with in its first sentence |
+| no agent asked for the field | no edit of the model. See "A field nobody asked for" |
 | a field of the same name on another source came back | say on each which rows it counts |
 | a value people name was not found | `#(index)` on the dimension that holds it as they say it |
 | a rule every query needs was forgotten | put it in the source's `where:`, or in the measure |
@@ -46,6 +47,17 @@ Take the first of these that mends the cause:
 
 The `malloy-modeling` skill's `reference/same-answer-every-time.md` has an example of each. `malloy-gotchas-modeling` has
 the mistakes to avoid, and `malloy-document` how a description is written.
+
+## A field nobody asked for
+
+Agents learn what to search for from the guidance they read first. A better description of the field changes nothing
+when no search looks for it.
+
+- **The guidance all packages share** is not a run's to edit. Say in your summary which field was missed, for which questions, and what the
+  guidance should tell agents to search for. A person decides.
+- **The package's own guidance**, the `default` skill set in its `publisher.json`, is one of the package's files. You may propose an edit of
+  it, in the answer stage: the agents search anew there, so it shows whether the line helps. Write what kind of thing to search
+  for, never a question of the set.
 
 ## Descriptions that search finds
 

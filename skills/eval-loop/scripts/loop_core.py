@@ -26,7 +26,7 @@ CAUSES = {
     "CONFLICTING-DEFINITIONS": "the model defines the term in more than one way, and nothing says which is meant",
     "WRONG-DEFINITION": "the field was found and used, and its definition, its join or its description is wrong",
     "NOT-RETURNED": "the field exists and was asked for, and search did not return it",
-    "NEVER-ASKED": "no search asked for the concept",
+    "NEVER-ASKED": "no search asked for the concept: the search guidance the agents read is what mends it",
     "WRONG-PICK": "the right field came back, and another was used",
     "WENT-AROUND": "a defined field answers it, and the agent rebuilt it from lower fields",
     "WRONG-ROWS": "the right fields over the wrong rows: a filter, a grain, or a value spelled another way",

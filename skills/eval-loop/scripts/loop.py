@@ -466,6 +466,15 @@ class State:
                 on[x] = on.get(x, 0) + 1
         return out
 
+    def unasked(self, version: str) -> dict[str, dict[str, int]]:
+        """For each working question, the needed fields that no search asked for on a model, with on how many scored tries."""
+        out = dict[str, dict[str, int]]()
+        for (q, _), why in self.missed(version).items():
+            for x in (x for x, cause in why.items() if cause == "NEVER-ASKED" and q in self.working):
+                on = out.setdefault(q, {})
+                on[x] = on.get(x, 0) + 1
+        return out
+
     def not_found(self) -> list[str]:
         """Working questions with a field that was asked for and did not come back, on the best model so far, and which no search
         edit has aimed at, whatever else their tries lacked: those answered wrong, then the others, the most misses first."""
@@ -1016,9 +1025,14 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
     if stage == "answer" and s.edits("search", "dropped"):
         out += ["An edit the search stage dropped may be handed in once more here, as it was: a better description can change an answer "
                 "without changing a search. Save it and submit it, without a `next` between: `next` puts it back."]
+    if unasked := s.unasked(version):
+        out += ["", "No search asked for these fields (NEVER-ASKED). Do not edit the model for them. What mends them is the search guidance the agents read before they search:",
+                *(f"- {q}: {', '.join(f'{x} (on {n} of {TRIES} tries)' for x, n in sorted(on.items()))}" for q, on in unasked.items()),
+                "The guidance all packages share is not yours to edit: tell a person, at the end of the run, what it should say. The package's own guidance (the `default` skill set "
+                "in its publisher.json) you may edit" + (", in the answer stage: here the same searches are sent again, so it cannot show a gain." if stage == "search" else
+                                                        ". Say what kind of thing to search for, never a question of the set.")]
     if stage == "search":
-        out += ["", "Fields that no search asked for (NEVER-ASKED) are not in this list and count for nothing here: the same searches cannot find them. "
-                "An edit is kept when more of the fields that were asked for come back, for more questions than fewer do.", "This stage sees only the fields the goldens name. A new field cannot show a gain here: keep it for the answer stage."]
+        out += ["", "An edit is kept when more of the fields that were asked for come back, for more questions than fewer do.", "This stage sees only the fields the goldens name. A new field cannot show a gain here: keep it for the answer stage."]
     out += ["", "What kind of edit. A description is enough when the model has a field that gives the answer, and the agents did not find it or read it "
             "wrongly. It is not enough when no field holds the rule, so that each agent has to write the filter, the ratio or the grain by itself "
             "from a sentence, or when agents that were sent the sentence still answered wrongly. Then add a new field or measure that "
@@ -1058,7 +1072,7 @@ def about_misses(s: State, version: str) -> list[str]:
     return, each with the answers it came with."""
     said = {(v["question_id"], v["try_n"]): v["outcome"] for v in s.verdicts if v["model_version"] == version}
     out = []
-    for cause, means in (("NOT-RETURNED", "asked for, and search did not return it"), ("NEVER-ASKED", "no search asked for it")):
+    for cause, means in (("NOT-RETURNED", "asked for, and search did not return it"), ("NEVER-ASKED", "no search asked for it, so the search guidance is what mends it, not the model")):
         of = [(q, said[(q, n)]) for (q, n), got in s.missed(version).items() for why in got.values() if why == cause]
         by = [f"with a {o.replace('_', ' ')} answer: {names_of(sorted({q for q, x in of if x == o}), s.hidden)}" for o in ("wrong", "right", "not_sure") if any(x == o for _, x in of)]
         out += [f"Needed fields missing from a try, {cause} ({means}): {len(of)}, {'; '.join(by)}."] if of else []

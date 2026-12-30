@@ -269,7 +269,7 @@ class SlippedQuestions(unittest.TestCase):
         now = said(why)
         self.assertEqual(loop.about_misses(now, "v0"), [
             "Needed fields missing from a try, NOT-RETURNED (asked for, and search did not return it): 1, with a right answer: 1 held out.",
-            "Needed fields missing from a try, NEVER-ASKED (no search asked for it): 3, with a right answer: b and 1 held out."])
+            "Needed fields missing from a try, NEVER-ASKED (no search asked for it, so the search guidance is what mends it, not the model): 3, with a right answer: b and 1 held out."])
         self.assertEqual(now.not_returned(), {"held-c": {"s.g": 1}})       # no edit can mend b by sending its searches again
         self.assertEqual(said(why | {("b", 3): "s.g: NOT-RETURNED"}).not_returned(), {"b": {"s.g": 1}, "held-c": {"s.g": 1}})
 
@@ -284,6 +284,12 @@ class SlippedQuestions(unittest.TestCase):
         now = sent("v0", "agent", "s.h", "s.f, s.g")
         self.assertEqual((now.not_returned()["b"], now.search_tallies("v0")["b"]), ({"s.f": 3}, (3, 3, 6)))
         self.assertIn("b", now.not_found())
+        with mock.patch.object(s.host, "settings", {"repo": "."}, create=True):
+            for stage, place in (("search", "in the answer stage: here"), ("answer", "never a question of the set")):
+                said = loop.ask_propose(now, stage, ["b"])
+                # What was asked for is for the model, and what was not is for the search guidance.
+                self.assertRegex(said, r"(?s)Do not edit the model for them\. What mends them is the search guidance.*- b: s\.g \(on 3 of 3 tries\)\n.*" + place)
+                self.assertEqual("asked for, and not returned: s.f (on 3 of 3 tries)" in said, stage == "search")
         for v in s.host.rows("verdict"):        # why f did not come back is not known: it is not scored, and not listed as asked for
             if v["model_version"] == "v0" and v["question_id"] == "b":
                 s.host.load("verdict", [{**v, "missed": "s.g: NEVER-ASKED"}])

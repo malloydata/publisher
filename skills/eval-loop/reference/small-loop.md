@@ -41,6 +41,7 @@ too, though it may be right now. The most often wrong comes first.
 - `next` says of each needed field that did not come back whether it was `NEVER-ASKED` (no search of the try asked for what it means) or
   `NOT-RETURNED` (one did, and search did not return it). The judge says which, on right answers as well as wrong ones, and `next` and `status` count
   the two apart. The kind of target does not settle it: a search for some other dimension did not ask for this one.
+  `NOT-RETURNED` is mended in the model. `NEVER-ASKED` is mended in the search guidance the agents read, not in the model (`diagnose.md`).
 - For each try `next` says whether its last query used the measures of the golden's query, or which it did not use. It
   changes no verdict. It is listed for right answers too, and then no finding is asked for. When search had returned the
   measure, look at its name and its description. When it had not, and a search asked for it, the search stage works on it.
@@ -78,8 +79,8 @@ kept. It keeps at most as many edits as there are working questions, so it alway
 
 1. *Search.* Can an agent find the fields that the golden's query reads? No agent runs. The searches the agents sent
    are sent again on your edit, so this stage can mend `NOT-RETURNED` only. It works on every question with such a field, answered right or wrong, whatever else the try lacked. The
-   score of a question is how many of the needed fields came back, counted on each try, and a field that was `NEVER-ASKED` is in no count: that is
-   for the answer stage. An edit is kept when more questions gain than lose.
+   score of a question is how many of the needed fields came back, counted on each try, and a field that was `NEVER-ASKED` is in no count. `next`
+   lists those apart: they go to a person, or to an edit of the package's own guidance in the answer stage. An edit is kept when more questions gain than lose.
 2. *Answers.* Every question is answered again three times. Answers decide what the run keeps, the search edits too.
    An agent that ran a query and ends its turn without printing it, on any model and any question, is asked once for its
    final answer, with no tools. What it says then stands. `status` says how many had to be asked.
