@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import {
-   UNREADABLE_UNNAMED,
+   marksUnnamed,
    unreadableSecretField,
    withoutSealedValues,
 } from "../../storage/sealed_values";
@@ -248,7 +248,7 @@ export function validateDuckdbApiSurface(connection: ApiConnection): void {
             value !== undefined &&
             // The store's mark on an entry it could not decrypt, not a field
             // the author sent: a lookup refuses that connection alone.
-            value !== UNREADABLE_UNNAMED,
+            !marksUnnamed(value),
       )
       .map(([field]) => field);
 

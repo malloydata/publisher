@@ -19,8 +19,8 @@ import {
 } from "../../../src/test_helpers/conformance/package_runner";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 
-/** The path report's code for a query the served copy declines. */
-const DECLINED = "NOT_SERVED";
+/** The path report's reason for a query the served copy declines. */
+const DECLINED = "COMPARISON_SEMANTICS";
 
 /** Each value, and each case-insensitive group, has its own count. */
 const DUCKDB_VALUES: [string, number][] = [

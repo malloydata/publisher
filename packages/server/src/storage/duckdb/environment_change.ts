@@ -1,19 +1,19 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { logger } from "../../logger";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { EnvironmentChange, NamedSettings } from "../DatabaseInterface";
 import {
    deleteSecret,
+   type EntryRow,
    joinSettings,
+   openEntry,
    readEntries,
    refuseLostSecrets,
    splitSettings,
-   storedEntry,
    writeSettings,
 } from "../secrets";
-import { configDiffers, settledConfig } from "../entry_copies";
-import { sealConfig } from "../secret_cipher";
 import { newId } from "./rows";
 import { replaceSyncs } from "./SyncRepository";
 import { canonicalJson } from "../../service/address/digest";
@@ -59,7 +59,6 @@ export async function applyEnvironmentChange(
             change.connections,
             now,
             change.prune?.connections ?? true,
-            change.sent ?? false,
          );
       }
       if (change.storageDestinations !== undefined) {
@@ -70,7 +69,6 @@ export async function applyEnvironmentChange(
             change.storageDestinations,
             now,
             change.prune?.storageDestinations ?? true,
-            change.sent ?? false,
          );
       }
       if (change.syncs !== undefined) {
@@ -102,22 +100,16 @@ export async function refuseEnvironmentChange(
    }
 }
 
-/** One entry a list write inserts or updates, its `config` as the row will hold it. */
+/** One entry a list write inserts or updates. */
 interface PlannedEntry {
    item: NamedSettings;
    id: string;
    isNew: boolean;
-   config: string;
+   /** What the write logs of a row it replaces unsettled. */
+   notice?: string;
 }
 
-/** A row a list write leaves as it is: what it stores, and the entry sent for it, which says the same. */
-interface UnchangedEntry {
-   item: NamedSettings;
-   row: { id: string; config: unknown };
-   inUse: Record<string, unknown>;
-}
-
-/** What a list write changes, after every refusal it makes: the stored rows, the entries to write, and those that stay. Writes nothing. */
+/** What a list write changes, after every refusal it makes: the stored rows, and the entries to write. Writes and logs nothing. */
 async function planList(
    q: CatalogQueries,
    table: "connections" | "storage_destinations",
@@ -126,71 +118,41 @@ async function planList(
 ): Promise<{
    rows: readonly { id: string; name: string }[];
    entries: PlannedEntry[];
-   unchanged: UnchangedEntry[];
 }> {
    const wantedNames = new Set(next.map((item) => item.name));
-   const rows = await q.all<{
-      id: string;
-      name: string;
-      type: string;
-      settings: unknown;
-      secret_ref: unknown;
-      config: unknown;
-   }>(
-      `SELECT id, name, type, settings, secret_ref, config FROM ${table} WHERE environment_id = ?`,
+   const rows = await q.all<EntryRow & { name: string }>(
+      `SELECT id, name, type, settings, secret_ref FROM ${table} WHERE environment_id = ?`,
       [environmentId],
    );
-   // What each kept row stores, read as every reader reads it: its settings
-   // and secret, never `config`, which is written for the release before. A
-   // row that cannot be read (its secret is gone) is left out, so it alone is
-   // rewritten, which is how a resend repairs it.
-   const kept = await readEntries(
+   // What each kept row stores, as every reader reads it. An entry the store
+   // cannot read whole is marked, so it alone is rewritten when it is sent.
+   const { entries: kept } = await readEntries(
       q,
       table,
       rows.filter((row) => wantedNames.has(row.name)),
-      { skipUnreadable: true },
    );
    const byName = new Map(rows.map((row) => [row.name, row]));
    const entries: PlannedEntry[] = [];
-   const unchanged: UnchangedEntry[] = [];
    for (const item of next) {
       const row = byName.get(item.name);
-      const inUse = row && kept.get(row.id);
-      if (
-         row &&
-         row.type === item.type &&
-         inUse &&
-         sameEntry(inUse, joinedOf(item.config))
+      if (!row) {
+         entries.push({ item, id: newId(), isNew: true });
+      } else if (
+         row.type !== item.type ||
+         !sameEntry(kept.get(row.id)!, joinedOf(item.config))
       ) {
-         unchanged.push({ item, row, inUse });
-         continue;
-      }
-      if (row) {
-         // A row that cannot be read may still hold a sealed secret in config.
-         refuseLostSecrets(
+         const notice = await refuseLostSecrets(
+            q,
+            table,
+            row.id,
             item.name,
-            inUse ?? storedEntry(row.config) ?? {},
             item.config,
          );
+         entries.push({ item, id: row.id, isNew: false, notice });
       }
-      const id = row?.id ?? newId();
-      entries.push({
-         item,
-         id,
-         isNew: row === undefined,
-         config: configFor(table, id, item),
-      });
    }
-   return { rows, entries, unchanged };
-}
-
-/** An entry's `config`, sealed for the row it lands in: its own id, which a rename keeps. */
-function configFor(
-   table: "connections" | "storage_destinations",
-   rowId: string,
-   item: NamedSettings,
-): string {
-   return JSON.stringify(sealConfig(item.config, { table, rowId }));
+   for (const { item, id } of entries) openEntry(table, id, item.config);
+   return { rows, entries };
 }
 
 async function replaceList(
@@ -200,14 +162,8 @@ async function replaceList(
    next: readonly NamedSettings[],
    now: string,
    prune: boolean,
-   sent: boolean,
 ): Promise<void> {
-   const { rows, entries, unchanged } = await planList(
-      tx,
-      table,
-      environmentId,
-      next,
-   );
+   const { rows, entries } = await planList(tx, table, environmentId, next);
    const wantedNames = new Set(next.map((item) => item.name));
    for (const row of prune ? rows : []) {
       if (!wantedNames.has(row.name)) {
@@ -215,34 +171,20 @@ async function replaceList(
          await tx.run(`DELETE FROM ${table} WHERE id = ?`, [row.id]);
       }
    }
-   for (const { item, id, isNew, config } of entries) {
+   for (const { item, id, isNew, notice } of entries) {
       if (isNew) {
          await tx.run(
-            `INSERT INTO ${table} (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [id, environmentId, item.name, item.type, config, now, now],
+            `INSERT INTO ${table} (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, '{}', ?, ?)`,
+            [id, environmentId, item.name, item.type, now, now],
          );
       } else {
+         if (notice) logger.warn(notice);
          await tx.run(
-            `UPDATE ${table} SET type = ?, config = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?`,
-            [item.type, config, now, id],
+            `UPDATE ${table} SET type = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?`,
+            [item.type, now, id],
          );
       }
       await writeSettings(tx, table, id, item.config, now);
-   }
-   for (const { item, row, inUse } of sent ? unchanged : []) {
-      if (configDiffers(table, row, inUse)) {
-         // Sent as it is in use, which is a choice between the row's two
-         // copies: the other one goes, and the entry itself is unchanged.
-         await tx.run(`UPDATE ${table} SET config = ? WHERE id = ?`, [
-            await settledConfig(
-               tx,
-               table,
-               row.id,
-               configFor(table, row.id, item),
-            ),
-            row.id,
-         ]);
-      }
    }
 }
 
@@ -257,7 +199,7 @@ function joinedOf(config: Record<string, unknown>): Record<string, unknown> {
  * resend that orders them another way moves no revision. An environment
  * writes every entry it holds, with the `attributes` the server adds as it
  * loads, which are not a change: a write would be refused where no key opens
- * the entry's secret, and would store an encrypted one as plaintext.
+ * the entry's secret.
  */
 function sameEntry(
    stored: Record<string, unknown>,

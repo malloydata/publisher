@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import request from "supertest";
+import { logger } from "../../logger";
 import { ConnectionController } from "../../controller/connection.controller";
 import { installSettings } from "../../test_helpers/settings_env";
 import { buildRouteApp } from "../../test_helpers/route_app";
@@ -667,6 +668,40 @@ describe("?dryRun=true on an environment write", () => {
                   /decrypt|damaged envelope/,
                );
             }
+         }
+      });
+
+      it("does not log that an unsettled entry is replaced, which only the write does", async () => {
+         const current = await openStore();
+         await add(current, [], [lake()]);
+         await current.storageManager
+            .getDuckDbConnection()
+            .run(`UPDATE connections SET config = '{"left":true}'`);
+         const app = routes(current);
+         const body = {
+            name: ENV,
+            connections: [
+               {
+                  ...lake(),
+                  postgresConnection: { host: "elsewhere.internal" },
+               },
+            ],
+         };
+         const warned = spyOn(logger, "warn");
+         const replaced = () =>
+            warned.mock.calls.filter(([message]) =>
+               String(message).includes("is replaced by an update"),
+            ).length;
+         try {
+            const dry = await request(app)
+               .patch(`${url}?dryRun=true`)
+               .send(body);
+            expect(dry.status).toBe(200);
+            expect(replaced()).toBe(0);
+            expect((await request(app).patch(url).send(body)).status).toBe(200);
+            expect(replaced()).toBe(1);
+         } finally {
+            warned.mockRestore();
          }
       });
 

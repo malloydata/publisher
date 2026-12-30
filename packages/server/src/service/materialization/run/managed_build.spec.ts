@@ -20,8 +20,14 @@ import { fakeSource } from "../../../test_helpers/materialization_test_fixtures"
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import { modelTextOutOfScope } from "../../connections/managed_catalog_scope";
 import { entryDestination, type BuildInstruction } from "../domain/types";
-import { onWritableConnection } from "./managed_build";
+import type { ApiConnection } from "../../package/model";
+import {
+   managedConfigFor,
+   onWritableConnection,
+   OutsideManagedSchemasError,
+} from "./managed_build";
 import { buildSource } from "./source_build";
+import { mintPastStamps } from "./stamped_generations";
 import { markOwnedTable, probeTableHolder } from "./table_ownership";
 import { atTableSite } from "./table_site";
 
@@ -41,11 +47,11 @@ describe.skipIf(process.platform === "win32")(
 
       afterAll(() => lake?.restore());
 
-      function build(sql: string, physicalTableName: string) {
+      function build(sql: string, physicalTableName: string, generation = 1) {
          const instruction: BuildInstruction = {
             sourceEntityId: "abcdef1234567890",
             materializedTableId: "mt-1",
-            generation: 1,
+            generation,
             physicalTableName,
             realization: "COPY",
          };
@@ -82,6 +88,7 @@ describe.skipIf(process.platform === "win32")(
                managedStorageScope: async () => [lake.environmentPath],
             },
             builtEntries: {},
+            stampAs: { owner: "env/pkg", address: "abcdef1234567890" },
          });
       }
 
@@ -258,13 +265,13 @@ describe.skipIf(process.platform === "win32")(
             apiConnectionFor: environment().getApiConnection,
          };
          await atTableSite(
-            { connectionName: "lake" },
+            { connectionName: "lake", physicalTableName: "orders_marked" },
             context,
             (site) => markOwnedTable(site, "orders_marked", "env/pkg"),
             { write: true },
          );
          const holder = await atTableSite(
-            { connectionName: "lake" },
+            { connectionName: "lake", physicalTableName: "orders_marked" },
             context,
             (site) => probeTableHolder(site, "orders_marked", "env/pkg"),
             { write: true },
@@ -272,11 +279,98 @@ describe.skipIf(process.platform === "win32")(
          expect(holder?.state).toBe("ours");
       }, 60_000);
 
+      /** The comment on the built table `table`. */
+      async function stampOf(table: string) {
+         const [row] = await lake.query(
+            `SELECT comment FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = '${table}'`,
+         );
+         expect(row?.comment).toBeTruthy();
+         return String(row.comment).replaceAll("'", "''");
+      }
+
+      /** The generation a standalone run whose store knows none gives the build of `table`. */
+      async function counted(
+         table: string,
+         apiConnectionFor = environment().getApiConnection,
+         beside: BuildInstruction[] = [],
+      ) {
+         const instruction: BuildInstruction = {
+            sourceEntityId: "abcdef1234567890",
+            materializedTableId: "mt-1",
+            generation: 1,
+            physicalTableName: table,
+            realization: "COPY",
+         };
+         await mintPastStamps(
+            [...beside, instruction],
+            {
+               addresses: { s: "abcdef1234567890" },
+               tables: { s: { source: { connectionName: "lake" } } },
+            } as never,
+            [],
+            {
+               connectionFor: readOnlyServe,
+               destinationFor: () => undefined,
+               environmentPath: lake.environmentPath,
+               apiConnectionFor,
+            },
+         );
+         return instruction.generation!;
+      }
+
+      it("counts a standalone run's generation on from the stamp of a table the run store does not know", async () => {
+         await build("SELECT id FROM orders", "orders_counted", 3);
+         expect(await counted("orders_counted")).toBe(4);
+         expect(await counted("orders_never_built")).toBe(1);
+      }, 60_000);
+
+      it("reads the stamps of a schema's tables beside one in a schema no build writes, whose stamp is not read", async () => {
+         await build("SELECT id FROM orders", "orders_beside", 3);
+         await lake.query(
+            "CREATE TABLE lake.private.orders_beside AS SELECT 1 AS id",
+            "COMMENT ON TABLE lake.private.orders_beside IS '" +
+               (await stampOf("orders_beside")) +
+               "'",
+         );
+         const outside: BuildInstruction = {
+            sourceEntityId: "abcdef1234567890",
+            materializedTableId: "mt-2",
+            generation: 1,
+            physicalTableName: "private.orders_beside",
+            realization: "COPY",
+         };
+         expect(await counted("orders_beside", undefined, [outside])).toBe(4);
+         expect(outside.generation).toBe(1);
+      }, 60_000);
+
+      it("refuses the build when only the count could not read the stamp, and the next run counts on", async () => {
+         await build("SELECT id FROM orders", "orders_unread", 3);
+         const unread = await counted("orders_unread", () => {
+            throw new Error("config store unreadable");
+         });
+         expect(unread).toBe(1);
+         await expect(
+            build(
+               "SELECT id FROM orders WHERE id = 1",
+               "orders_unread",
+               unread,
+            ),
+         ).rejects.toThrow(/generation 1 is older than generation 3/);
+         const rows = await lake.query(
+            "SELECT count(*) AS n FROM lake.main.orders_unread",
+         );
+         expect(Number(rows[0].n)).toBe(3);
+         const next = await counted("orders_unread");
+         expect(next).toBe(4);
+         await build("SELECT id FROM orders", "orders_unread", next);
+      }, 60_000);
+
       it("drops a managed connection's table on a read-write session, not the read-only serve connection", async () => {
          await build("SELECT id FROM orders", "orders_dropped");
          await onWritableConnection(
             environment(),
             "lake",
+            "orders_dropped",
             readOnlyServe(),
             (connection) =>
                connection.runSQL("DROP TABLE IF EXISTS orders_dropped"),
@@ -295,6 +389,7 @@ describe.skipIf(process.platform === "win32")(
                getEnvironmentPath: () => lake.environmentPath,
             },
             "lake",
+            "orders",
             {
                dialectName: "duckdb",
                runSQL: async (sql: string) => {
@@ -308,6 +403,65 @@ describe.skipIf(process.platform === "win32")(
       });
    },
 );
+
+describe("a managed connection's table outside the schemas a build writes", () => {
+   const config = {
+      name: "lake",
+      type: "ducklake",
+      managed: true,
+      ducklakeConnection: { readableSchemas: ["marts"] },
+   } as unknown as ApiConnection;
+   const environment = {
+      getApiConnection: () => config,
+      getEnvironmentPath: () => "/env",
+   };
+   const untouched = {
+      dialectName: "duckdb",
+      runSQL: async () => {
+         throw new Error("reached");
+      },
+   } as never;
+
+   it.each([
+      "__ducklake_metadata_lake.public.ducklake_table",
+      "__DUCKLAKE_METADATA_LAKE.PUBLIC.ducklake_table",
+      '"__ducklake_metadata_lake"."public"."ducklake_table"',
+      "__ducklake_metadata_lake.ducklake_table",
+      "other.t",
+      "lake.other.t",
+      "memory.main.t",
+   ])("%s is neither read nor written", async (name) => {
+      const never = async () => {
+         throw new Error("reached");
+      };
+      await expect(
+         onWritableConnection(environment, "lake", name, untouched, never),
+      ).rejects.toBeInstanceOf(OutsideManagedSchemasError);
+      const context = {
+         connectionFor: () => untouched,
+         destinationFor: () => undefined,
+         environmentPath: "/env",
+         apiConnectionFor: environment.getApiConnection,
+      };
+      for (const write of [false, true]) {
+         await expect(
+            atTableSite(
+               { connectionName: "lake", physicalTableName: name },
+               context,
+               never,
+               { write },
+            ),
+         ).rejects.toBeInstanceOf(OutsideManagedSchemasError);
+      }
+   });
+
+   it.each(["t", "main.t", "marts.t", "lake.t", "lake.marts.t", "LAKE.Main.t"])(
+      "%s is inside",
+      (name) => {
+         expect(managedConfigFor(environment, "lake", name)).toBe(config);
+      },
+   );
+});
 
 describe("onWritableConnection, when the connection's config cannot be read", () => {
    const serve = {
@@ -325,6 +479,7 @@ describe("onWritableConnection, when the connection's config cannot be read", ()
             getEnvironmentPath: () => "/env",
          },
          "lake",
+         "orders",
          serve,
          async () => {
             ran = true;
@@ -349,6 +504,7 @@ describe("onWritableConnection, when the connection's config cannot be read", ()
             getEnvironmentPath: () => "/env",
          },
          "duckdb",
+         "orders",
          serve,
          async () => {
             ran = true;

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * One package version's build plan over its life: taken from the load worker
- * (or compiled on this thread past its soft deadline), marked stale by a
+ * One package version's build plan over its life: taken from the load worker,
+ * marked stale by a
  * connection edit, re-derived, and waited on by readers that must not see a
  * pre-edit plan. Holds the plan and everything compiled beside it
  * (eligibility, rollups kept past a gate, compiler keys, annotation findings),
@@ -34,7 +34,6 @@ import type {
    RefusalNotices,
    RefusedRollup,
 } from "./domain/package_plan";
-import { computeLoadPlan } from "./plan/build_plan_compile";
 import { withheldKeysOf } from "./plan/addressing";
 import {
    recordEligibilityRefusals,
@@ -532,10 +531,9 @@ export class PlanLifecycle {
 
    /**
     * Apply the persist build plan, derived from the unbound models so it
-    * reflects the canonical build. The worker normally supplies it; deriving
-    * it here recompiles every model on this thread, so that happens only when
-    * the worker left it at its soft deadline. Best-effort: a failure is logged
-    * and the package serves without a plan, its eligibility unknown, which
+    * reflects the canonical build. `workerPlan` is the load worker's: absent, the
+    * load failed to plan, and nothing derives it here. Best-effort: a failure is
+    * logged and the package serves without a plan, its eligibility unknown, which
     * refuses every serve binding until a load succeeds.
     *
     * Returns how long it took, or undefined when it failed.
@@ -570,52 +568,31 @@ export class PlanLifecycle {
    }
 
    /**
-    * The record of `workerPlan` (deriving it on this thread when the worker
-    * left it), or undefined when it failed. Reports the derivation's
+    * The record of `workerPlan`, or undefined when it failed or the worker left none. Reports the derivation's
     * refusals, skipped digests and duration, or its failure.
     */
    private async derive(
       workerPlan: LoadPackageOutcome["buildPlan"],
    ): Promise<PlanRecord | undefined> {
-      const start = performance.now();
-      // What this thread's derivation finds, kept here so a derivation that
-      // throws still reports what it found before.
-      const found: PlanDiagnostic[] = [];
-      let reported = false;
+      // Nothing on this thread makes a plan that the worker left.
+      const derived = workerPlan ?? failedPlan(NO_WORKER_PLAN);
       try {
          // A derivation's refusals and findings are reported once, here,
-         // whichever thread derived it, a failed one's included.
-         const derived = workerPlan
-            ? workerPlan
-            : {
-                 ok: true as const,
-                 ...(await computeLoadPlan(
-                    this.owner.buildPlanPackage,
-                    undefined,
-                    found,
-                 )),
-              };
-         reported = true;
+         // a failed one's included.
          reportDerivedPlan(derived, this.owner.packageName());
          if (!derived.ok) throw new Error(derived.error);
          const record = this.recordOf(derived.packagePlan);
-         recordBuildPlanComputeDuration(
-            workerPlan ? workerPlan.durationMs : performance.now() - start,
-            workerPlan ? "worker" : "main_thread",
-         );
+         recordBuildPlanComputeDuration(derived.durationMs);
          return record;
       } catch (err) {
-         if (!reported) {
-            reportPlanDiagnostics(found, this.owner.packageName());
-         }
          // Served in the `materialization-plan-rederive-failed` warning and in
          // the one for a plan that could not be derived: a DuckDB INTERNAL or
          // FATAL error's text can quote a value or a server path, so it is
          // recorded as fixed words.
          const message = withheldFatalMessage(err) ?? errMessage(err);
-         const modelPath = (
-            workerPlan && !workerPlan.ok ? workerPlan.diagnostics : found
-         ).find((d) => d.code === "plan_failed_on_model")?.fields.modelPath;
+         const modelPath = (derived.ok ? [] : derived.diagnostics).find(
+            (d) => d.code === "plan_failed_on_model",
+         )?.fields.modelPath;
          this.lastFailure =
             typeof modelPath === "string" &&
             !message.startsWith(`${modelPath}: `)
@@ -746,8 +723,7 @@ export class PlanLifecycle {
 
    /**
     * Re-derive the plan if it is stale, with `derive` supplying the outcome
-    * (the load worker's, so the recompile stays off this thread; undefined
-    * falls back to deriving here). Serialized; a refresh that finds the plan
+    * (the load worker's; undefined is a failure). Serialized; a refresh that finds the plan
     * current does nothing, so a burst of edits costs one re-derivation. The
     * waiters are released only by a refresh that started after the latest
     * edit. Resolves true when the plan was derived, false when it failed;
@@ -1015,7 +991,11 @@ function rollupBasesOf(
    return bases;
 }
 
-function failedPlan(error: string): LoadPackageOutcome["buildPlan"] {
+const NO_WORKER_PLAN = "The load worker made no build plan.";
+
+function failedPlan(
+   error: string,
+): NonNullable<LoadPackageOutcome["buildPlan"]> {
    return {
       ok: false,
       error,

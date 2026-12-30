@@ -27,6 +27,7 @@ import type { VersionContract } from "../inputs/contract";
 import { shownInput } from "../inputs/missing_inputs";
 import { nativeTypes, typesBefore031 } from "../inputs/read_inputs";
 import { reportPlanMade } from "../materialization";
+import type { ManifestEntry } from "../materialization/domain/types";
 import {
    currentPackageLoadPool,
    type PackageLoadPool,
@@ -47,6 +48,11 @@ export interface CaptureWith {
    signal: AbortSignal;
    /** It checks and discards, so no metric counts what it finds. */
    isDryRun?: boolean;
+   /**
+    * It is for a run: where an extract's origin does not answer, its readers have the
+    * columns of its copy, which is one of these.
+    */
+   copies?: readonly ManifestEntry[];
    /** Before the server is ready: no capture waits for a connection that did not answer. */
    opened?: OpenedOnce;
 }
@@ -71,6 +77,7 @@ export async function captureSaves(
       checks,
       signal,
       isDryRun = false,
+      copies,
       opened,
    }: CaptureWith & {
       /** Where the version's files are. */
@@ -117,6 +124,7 @@ export async function captureSaves(
          ...environment.extracts(),
          // As at a start: an extract's query compiles, and its origin describes none.
          lastOriginFindings: {},
+         ...(copies && { entriesAtLoad: Promise.resolve(copies) }),
          capture: {
             answered: (connection) => capture.answered(connection),
             compiled: (model) => capture.compiled(model),
@@ -143,6 +151,7 @@ export async function captureSaves(
                      givenUp,
                   ),
             },
+            copies !== undefined,
          );
          const extracts = declaresExtract ? extractBinderOf(config) : undefined;
          const readerStored = (await extracts?.readerStored()) ?? [];

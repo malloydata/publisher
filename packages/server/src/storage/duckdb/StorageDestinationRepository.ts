@@ -1,16 +1,17 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { logger } from "../../logger";
 import { StorageDestination } from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import {
    deleteEnvironmentSecrets,
    deleteSecret,
+   type EntryRow,
    readEntries,
    refuseLostSecrets,
    writeSettings,
 } from "../secrets";
-import { sealConfig } from "../secret_cipher";
 import { newId, Row, rowRevision, rowTimestamps } from "./rows";
 
 /**
@@ -64,27 +65,22 @@ export class StorageDestinationRepository {
          destination.name,
       );
       const now = new Date();
-      const configFor = (rowId: string) =>
-         JSON.stringify(
-            sealConfig(destination.config, {
-               table: "storage_destinations",
-               rowId,
-            }),
-         );
 
       if (existing) {
-         refuseLostSecrets(existing.name, existing.config, destination.config);
          await this.db.transaction(async (tx) => {
+            const notice = await refuseLostSecrets(
+               tx,
+               "storage_destinations",
+               existing.id,
+               existing.name,
+               destination.config,
+            );
+            if (notice) logger.warn(notice);
             await tx.run(
                `UPDATE storage_destinations
-                SET revision = coalesce(revision, 1) + 1, type = ?, config = ?, updated_at = ?
+                SET revision = coalesce(revision, 1) + 1, type = ?, updated_at = ?
               WHERE id = ?`,
-               [
-                  destination.type,
-                  configFor(existing.id),
-                  now.toISOString(),
-                  existing.id,
-               ],
+               [destination.type, now.toISOString(), existing.id],
             );
             await writeSettings(
                tx,
@@ -107,13 +103,12 @@ export class StorageDestinationRepository {
          await tx.run(
             `INSERT INTO storage_destinations
              (id, environment_id, name, type, config, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          VALUES (?, ?, ?, ?, '{}', ?, ?)`,
             [
                id,
                destination.environmentId,
                destination.name,
                destination.type,
-               configFor(id),
                now.toISOString(),
                now.toISOString(),
             ],
@@ -175,14 +170,10 @@ async function destinationsOf(
    params: unknown[],
 ): Promise<StorageDestination[]> {
    const rows = await q.all<Row>(sql, params);
-   const entries = await readEntries(
+   const { entries } = await readEntries(
       q,
       "storage_destinations",
-      rows.map((row) => ({
-         id: row.id as string,
-         settings: row.settings,
-         secret_ref: row.secret_ref,
-      })),
+      rows as unknown as EntryRow[],
    );
    return rows.map((row) => ({
       id: row.id as string,

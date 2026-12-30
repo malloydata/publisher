@@ -68,6 +68,21 @@ export function latestRelease(): string {
    return v;
 }
 
+/** Every released version npm has, prereleases left out. */
+export function publishedReleases(): string[] {
+   const r = Bun.spawnSync([
+      "npm",
+      "view",
+      "@malloy-publisher/server",
+      "versions",
+      "--json",
+   ]);
+   if (r.exitCode !== 0) throw new Error("npm view failed");
+   return (JSON.parse(r.stdout.toString()) as string[]).filter((v) =>
+      /^\d+\.\d+\.\d+$/.test(v),
+   );
+}
+
 export function workDir(name: string): string {
    const dir = path.join(WORK_ROOT, `${name}-${Date.now().toString(36)}`);
    fs.mkdirSync(dir, { recursive: true });

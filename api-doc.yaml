@@ -5451,16 +5451,21 @@ paths:
             name the holder.
           * 409 `TABLE_OWNERSHIP_UNVERIFIED`: the table carries no ownership
             mark this route accepts, and the run `materializationId` names
-            (terminal, of this package) does not record it on this
-            connection; or who holds the name could not be read. A mark is
+            did not commit it on this connection (a failed or cancelled
+            run's record is no proof); or who holds the name could not be
+            read. Name the run that built it, or drop the table in the
+            database. A mark is
             accepted only when it names this package and the very place the
             warehouse's catalog says the name resolves to now (its fully
             qualified location, recorded when the mark was written): a
             comment travels with a renamed, moved or cloned table, so such a
             copy, or another schema's table a search path finds first, is
             treated as unmarked, as is a mark written before 0.16.0 (it names
-            no place). Drop such a table passing the id of the run
-            that records it, before deleting that run's record.
+            no place). Drop such a table passing the id of the
+            committed run that built it, before deleting that run's record.
+            On a managed DuckLake connection, a table outside `main` and the
+            connection's `readableSchemas` answers this 409 too, marked or
+            not.
           * 404 `TABLE_NOT_FOUND`: no table holds the name and no run record
             of this package names it on this connection, so nothing proves it
             was ever this package's.
@@ -5534,7 +5539,8 @@ paths:
       description: |
         The guarded drop
         of one table a run of this package built in a storage destination:
-        an extract's generation table (`<address>__g<n>`). It is `drop-materialized-table`'s counterpart for a storage
+        an extract's generation table (`<address>__g<n>`) or, from 0.32.0,
+        an address's head table (below). It is `drop-materialized-table`'s counterpart for a storage
         destination, which that route does not reach, and it applies v1
         `drop-table`'s guards.
 
@@ -5572,6 +5578,27 @@ paths:
             same server. The body's `heldBy` names the holder when one package
             or version holds it; without it, the message says what to do.
             Never retry it on another replica: the holder is on this one.
+
+        From 0.32.0 it also drops an extract's head table
+        (`<address>__head`), once no generation table of the address is left
+        in the destination; earlier releases answer 404 `TABLE_NOT_FOUND`.
+        While one is left it is 409 `TABLE_IN_USE`, and the message names
+        it. No run records a head table, so it is this package's when it
+        carries the package's ownership mark or, with no mark, when a run of
+        the package, failed or not, records a generation of the address in
+        this destination; otherwise, and for a mark this release cannot read,
+        it is 404 `TABLE_NOT_FOUND`. A head table that a failed first build
+        left has no mark and no record, so it is 404 here. For that one, and
+        when the package is gone, the admin API's `delete-table` drops it.
+
+        The check and the drop are one transaction: when a build of the
+        address commits first, on any server, the drop is refused, and when
+        the drop commits first, that build fails with `extract-build-conflict`
+        or, when it had not read the destination yet, with the catalog's own
+        error and no such code. Both are worth a retry, and the next build
+        makes the head table again. A destination whose catalog cannot be
+        reached answers 500, to be retried; earlier releases answered 404
+        for a head table without asking it.
 
         A table that is already gone answers 204 when a run record of this
         package still records it in this destination, so a retried drop
@@ -9976,7 +10003,7 @@ components:
             `source:` statement, a block `#|(filter) … |#`) fails the load
             instead.
             `deprecated-agent-hidden`: a `#(agent-hidden)` mark, which has
-            no effect and is ignored (one per mark; `warn`; 0.32.0 refuses
+            no effect and is ignored (one per mark; `warn`; 1.0.0 refuses
             a new publish with it, and a version already published keeps
             loading). Its 0.29.0 code is
             `agent-hidden-deprecated`, which follows it in `codes`; through
@@ -10013,7 +10040,7 @@ components:
             `#` route that it does not read: on a given, any key that is
             not a control's (`label`, `control`, `range_min`,
             `range_max`, `suggest` and its keys; `description` is
-            `description-deprecated`, which warns until 0.32.0); on
+            `description-deprecated`, which warns until 0.33.0); on
             `# drill`, any key but `to` and `given`; on the model's
             `## dashboard`, any key but `columns` (`warn`).
             `agent-hidden-invalid`: a `#(agent-hidden)` where it does not
@@ -10126,7 +10153,7 @@ components:
             `-invalid` code (`secure-invalid`, `index-invalid`,
             `classification-invalid`, `carries-invalid`,
             `markdown-invalid` (on a source, a query or a given it is
-            `markdown-misplaced`, which warns until 0.32.0),
+            `markdown-misplaced`, which warns until 0.33.0),
             `dbmeta-invalid`, `authorize-invalid`,
             `access-filter-invalid`, and `persist-invalid`,
             `materialize-invalid` and `rollup-invalid` there too), and on
@@ -10266,14 +10293,14 @@ components:
             also when it is spelled right and written inside a query,
             where annotations of its kind do not go, or when the
             annotation is a word that only says what class a field is
-            (`#(pii)`); 0.32.0 fails the load on these, versions already
+            (`#(pii)`); 0.33.0 fails the load on these, versions already
             published included. As a `code` of its own it fails the load, for
             versions already published too: the same mistakes with a
             route that governs access (`#(authorize)`,
             `#(access_filter)`, `#(secure)`), or a word that sounds like
             one (`#(private)`, `#(mask)`, `#(row_filter)`); the message
             names what to write and where. Any other
-            `annotation-near-miss` is refused on a new publish by 0.32.0,
+            `annotation-near-miss` is refused on a new publish by 0.33.0,
             and a version already published keeps loading.
             `annotation-rule-in-text`: one of those five routes, with a
             payload that would work, inside the text of another
@@ -12406,7 +12433,7 @@ components:
             Helper text from the declaration's `#(doc)`, the one description
             (each `#(doc)` note's text, joined by a newline). With no `#(doc)`,
             the deprecated `# description="…"` or `#(description="…")`,
-            which warn as `description-deprecated` from 0.30.0 until 0.32.0
+            which warn as `description-deprecated` from 0.30.0 until 0.33.0
             refuses a new publish with them.
         control:
           type: string
@@ -12901,24 +12928,16 @@ components:
         text:
           type: string
           description: Text contents of the notebook cell (either markdown or Malloy code)
-        markdown:
-          type: string
-          description:
-            On a compiled document's code cell, the prose written on the
-            `(markdown)` route in its own tag lines (`#(markdown) text` lines,
-            `#|(markdown)` … `|#` blocks), which `text` still contains. Blocks
-            join with a blank line, adjacent lines with a newline. Author
-            prose, so it is served even when `queryInfo` is withheld. Absent
-            when the cell has none. Since 0.30.0 `#(markdown)` on a source, a
-            query or a given warns (`markdown-misplaced`, write `#(doc)`), and
-            0.32.0 refuses a new publish with it.
         proseLines:
           type: array
           description:
             Present on every code cell of a compiled document, and absent on
             a `.malloynb`'s cells or from a server that predates it. The lines of
-            `text` that hold `markdown`, as `[start, end]` pairs in file order;
-            `[]` when the cell has none. Lines are 0-based and inclusive,
+            `text` that hold the prose written on the `(markdown)` route
+            (`#(markdown) text` lines, `#|(markdown)` … `|#` blocks), as
+            `[start, end]` pairs in file order;
+            `[]` when the cell has none. Before 0.32.0 the cell's `markdown`
+            repeated that prose. Lines are 0-based and inclusive,
             counted on `text` split at `\n`. Strip exactly these lines to get
             the cell's code without its prose; do not re-derive them from
             `text`, whose first line has lost its indentation.
@@ -13234,7 +13253,7 @@ components:
         warnings:
           type: array
           description: >-
-            The serve verdicts behind this query's `NOT_SERVED` skips: one per table
+            The serve verdicts behind this query's skips: one per table
             on the queried source's chain that no query can be answered from,
             each with a code and a sentence for a person. A table whose source
             the caller cannot list is left out, as in `notConsidered`. Empty
@@ -13404,8 +13423,7 @@ components:
           description: >-
             The table's content address. Absent when the table has none: the
             package refused to build it before its address was computed. That
-            entry is `skipped`, with `reason` `NOT_SERVED` and `code`
-            `refused`.
+            entry is `skipped`, with `reason` `REFUSED`.
         kind:
           $ref: "#/components/schemas/QueryPathTableKind"
         origin:
@@ -13445,47 +13463,19 @@ components:
           description: "`used`, the table answered; `skipped`, it could not, and `reason` says why. A rollup the rollup leg tried carries that rollup's own `reason` and `detail`, so two rollups of one source skipped for different reasons report each its own; one the leg never tried carries the leg's."
         reason:
           $ref: "#/components/schemas/SkipReason"
-        code:
-          type: string
-          description: >-
-            For a `NOT_SERVED` skip, the serve verdict's reason the table
-            answers no query, from the same set as `QueryPathWarning.code`;
-            for a table only the served copy reads, `served_copy`
-            also when the served copy declined this query whole, such as
-            when it does not re-root the queried source (the
-            `served-copy-not-served` package warning says why). Always
-            snake_case. An open set. Absent on any other outcome, on a
-            `NOT_SERVED` skip whose verdict is not known, and on a
-            table the served copy declined for this query alone (its
-            `detail` says why).
         detail:
           type: string
           description: >-
             For a skip, the specifics, for a person, in the caller's own terms:
             for example the field path or aggregate in the query that a rollup
             cannot reproduce, or the field path of the queried source whose
-            comparison a stored table does not reproduce. Never a table,
-            dataset, project or connection name, and never an internal error
+            comparison a stored table does not reproduce; or, where no query
+            is answered from the table, a fixed sentence that says why. Never
+            a table, dataset, project or connection name, and never an internal error
             message (a compile error against the stored form, a run-time
             storage error), which can name storage paths or synthesized
             sources; those skips carry no detail. Absent when `outcome` is
             `used`.
-        declineCode:
-          type: string
-          description: >-
-            For a skip a serving leg declined, the leg's own decline code: which
-            check of which leg declined the table, for example
-            `served_copy_filter_comparison` (the served copy, over the
-            query's own filters), `served_copy_result_order_comparison` (over
-            what the result groups or orders by),
-            `served_copy_row_scope_comparison` (over the source's row scope),
-            `rollup_filter_comparison`, `view_shape_mismatch`. Finer than
-            `code`, which a `NOT_SERVED` skip of the served copy reports as
-            `served_copy` whichever check declined. Always snake_case. An
-            open set: treat a code you do not know as a decline like any
-            other. Absent when `outcome` is `used`, and on a skip no leg
-            declined by code (a table not built, stale, or skipped by the
-            router before any leg tried it).
         comparison:
           $ref: "#/components/schemas/QueryPathComparison"
         queryKind:
@@ -13607,7 +13597,13 @@ components:
       type: string
       enum:
         - NOT_BUILT
-        - NOT_SERVED
+        - REFUSED
+        - UNREACHABLE
+        - CONNECTION_CANNOT_HOLD_TABLE
+        - MATERIALIZATION_OFF
+        - SERVED_COPY
+        - INCOMPATIBLE
+        - CONTRACT_MISSING
         - OPTED_OUT
         - MISSING_FIELD
         - SHAPE_MISMATCH
@@ -13620,44 +13616,31 @@ components:
         - READ_FAILED
       description: >-
         Why a table could not answer a query. `NOT_BUILT`, it is not bound to
-        this package yet; `NOT_SERVED`, either its serve verdict is `live`,
-        so it answers no query, and the candidate's `code` names the
-        verdict's reason, or the table otherwise serves and the served copy
-        declined this one query on it. A table only the served copy reads is
-        then `NOT_SERVED`: with `code` `served_copy` when the served copy
-        re-roots nothing the query reads or cannot graft a gate on the
-        queried source, and with a `detail` and no `code` when it declines
-        the query for that table: it would answer without a column a gate or the
-        result (through a wildcard) needs because it leaves that column out
-        of a stored table's type, would expose a field the compile of record
-        does not classify or carry, resolves a composite to another member
-        than live, or the source's ungated `where:` reads a column the table
-        does not hold exactly or does not compare as its source does (a
-        zoned timestamp, or a collation: on Postgres a database table's
-        stored collation that differs from its source's or cannot be read),
-        the caller's own filters or the result's string ordering or grouping
-        compare a string the table does not compare as its source does, or
-        an access decision (a gate, or a given) would read a table stored as
-        of its build. A query that itself
-        names a column a stored table leaves out is `MISSING_FIELD`, and a
-        gate the table cannot keep is `ROW_LEVEL_GATE`; `OPTED_OUT`, the queried source opts out of its tables with
+        this package yet. The next seven are words that
+        `QueryPathWarning.code` has too, in lower case: `REFUSED`,
+        the package refuses to build or serve it; `UNREACHABLE`, no published
+        source reaches it; `CONNECTION_CANNOT_HOLD_TABLE`, its connection
+        creates no tables; `MATERIALIZATION_OFF`, only the served copy reads
+        it, and no model file of the package has one; `SERVED_COPY`, the
+        served copy does not read it, for any query or for this one (its
+        `detail`, or the `served-copy-not-served` package warning, says why);
+        `INCOMPATIBLE`, it no longer matches the column contract its build
+        recorded; `CONTRACT_MISSING`, it carries no column contract. Then
+        `OPTED_OUT`, the queried source opts out of its tables with
         `#@ -persist`; `MISSING_FIELD`, the query reads a field the table
         lacks (or otherwise does not compile against it); `SHAPE_MISMATCH`,
         the query is not the shape the stored result answers: it is not a
         call of the persisted view or query, it refines the call, or its text
         names beside the call a name the stored result's variant takes over;
         `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on
-        the queried source, or, from a rollup, persisted view or persisted
-        query, the source's ungated `where:` reads a column the table does
-        not hold exactly or does not compare as its source does, or an
+        the queried source, every published entry point over it carries a gate
+        it cannot keep, the source's ungated `where:` reads a column the table
+        does not hold exactly or does not compare as its source does, or an
         access decision (a gate, or a given) would read a table stored as of
-        its build; `COMPARISON_SEMANTICS`, from a rollup, persisted view or
-        persisted query, the caller's own filters, or the string the result
-        orders or groups by, compare a string the table does not compare as
-        the source does (a collation, or a zoned timestamp), or could not be
-        read to tell (releases through 0.18.7 said `ROW_LEVEL_GATE` for
-        these on a rollup or past a gate, and `MISSING_FIELD` on a persisted
-        view or query); `GRAIN_TOO_COARSE`, a rollup's grain does not
+        its build; `COMPARISON_SEMANTICS`, the caller's own filters, or the
+        string the result orders or groups by, compare a string the table does
+        not compare as the source does (a collation, or a zoned timestamp), or
+        could not be read to tell; `GRAIN_TOO_COARSE`, a rollup's grain does not
         cover the query's groups or filters, or the query reads the table's
         source with an argument other than its default; `TIME_ZONE`, it was built in
         another time zone than the query's; `COUNT_SEMANTICS`,
@@ -13668,7 +13651,9 @@ components:
         chosen but reading it failed at run time and the query was answered
         live: its freshness fallback allowed live, or the failure answers live
         whatever the fallback says (DECIMAL arithmetic past what the
-        destination holds, or a destination catalog missing on the worker).
+        destination holds, or a destination catalog missing on the worker), or
+        the server could not read the model it saved over the table, which the
+        next query tries again.
 
 
         A closed list to which codes may be added, so a client treats an
@@ -18032,9 +18017,10 @@ components:
             swap of a full refresh onto the table's name), inside the write's
             transaction, against the epoch recorded for the table in the
             `publisher_fences` table Publisher keeps in the table's schema.
-            Under a fence, an instruction whose `generation` is older than
-            the one its address's table already holds is refused too. A
-            write refused there fails its source with `code: fence_stale`,
+            A stored table's instruction whose `generation` is older than
+            the one its address's table already holds is refused too, from
+            0.32.0 with or without a fence; an extract's only under a fence.
+            A write refused there fails its source with `code: fence_stale`,
             nothing written, not `retryable`. An equal epoch is the same
             owner and passes. A stored table on another warehouse has no
             epoch check at its write: it relies on its fresh generation, and
@@ -18043,8 +18029,8 @@ components:
             from a run whose echo is older than your current epoch. A server
             that does not know the field (0.28.x or older, or after a rollback to one)
             ignores it and echoes nothing: a run with no `metadata.fence`
-            was not fenced. A run without a fence over a table a fenced run
-            wrote is not checked.
+            was not fenced. The epoch of a table a fenced run wrote is not
+            checked by a run without a fence.
         referenceManifest:
           type: array
           description: >-
@@ -18275,12 +18261,10 @@ components:
             instruction naming the same generation of the same address into
             the same table as a build that already happened is a re-send: it
             builds nothing and commits that build's entry, marked `reused:
-            "already_built"` (see `ManifestEntry.reused`). 0.28.0 refuses no
-            generation for being older; 0.29.0 refuses one older than its
-            table's build only on a run that carries a `fence`, and a later
-            release may refuse a stored instruction whose generation is not
-            newer than the newest Publisher has committed for the table's
-            address. An extract's instruction that names
+            "already_built"` (see `ManifestEntry.reused`). From 0.32.0 one
+            older than the build its table holds is refused: the source
+            fails with `code: fence_stale`. From 0.29.0 that happened only
+            on a run that carried a `fence`. An extract's instruction that names
             its generation only as `extract.generation`, a name no longer
             read, answers 400.
         extract:
@@ -18838,10 +18822,11 @@ components:
             runner cut short at its table, and could neither put the previous
             table back nor prove the table at the name is a committed build;
             nothing was written; `retryable`).
-            `fence_stale` (from 0.29.0, only on a run whose
-            `buildInstructions` carried a `fence`: a newer epoch wrote the
-            table or the extract's address, or, under the fence, the
-            instruction's generation is older than the one its table holds;
+            `fence_stale` (from 0.29.0: a newer epoch than the run's
+            `buildInstructions.fence` wrote the table or the extract's
+            address, or a stored table's instruction has a generation older
+            than the one its table holds, which before 0.32.0 was refused
+            only on a run that carried a `fence`, as an extract's still is;
             nothing was written; not `retryable`).
             `source_refused` (from 0.30.0: the build reads an input, itself or
             through a source that it does not read from a stored table, that
@@ -19601,7 +19586,7 @@ components:
         when generation N is already recorded, as a table or a snapshot, and
         that source's build fails (reported in `failures`). The check is made
         inside the commit, not only before it: each build of an address, full
-        or incremental, updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table, and two builds of one generation number, on any tables, never both commit; the loser fails, retryable (`extractFinding.code` `extract-build-conflict`). The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it. A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table. Each build tags its commit with its
+        or incremental, updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table, and two builds of one generation number, on any tables, never both commit; the loser fails, retryable (`extractFinding.code` `extract-build-conflict`). The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it. A head table appears in the destination's table listing beside the generation tables, and a host drops a `*__head` table only with `drop-storage-materialized-table`, once no generation of the address is left (from 0.32.0). Each build tags its commit with its
         address and generation; that commit is the generation's `snapshot`. A
         build whose transaction committed but whose snapshot could not be
         confirmed fails, never retryable (`extractFinding.code`

@@ -202,8 +202,7 @@ under `#(materialize)` too ([below](#persist-opt-out)). Two other v1 forms have 
    ([the path report](materialization.md#which-table-answered-a-query-the-path-report)). A
    `#(materialize)` answer reads `servedBy.kind: "materialized"` with `via: "served_copy"`, a
    `#(rollup)` answer reads `kind: "rollup"`, and a persisted view reads `kind: "view"`. A
-   table that was tried and not used is in `considered` with its `reason` (and, for `NOT_SERVED`, a
-   `code`).
+   table that was tried and not used is in `considered` with its `reason`.
 8. **Compare served with live.** Add a scratch model file that declares one opted-out reader per
    migrated source, run the same query on the source and on its reader, and compare the rows:
 

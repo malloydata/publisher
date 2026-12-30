@@ -34,8 +34,12 @@ import type {
 import { CaptureTries } from "../inputs/capture_tries";
 import type { VersionListing } from "../package/version_listing";
 import { asIfBuilt, overBuilt } from "./bind_at_start";
-import { captureKept, ContractUnreadError } from "./capture_kept";
-import { captureNew, captureUnversioned } from "./capture_new";
+import {
+   captureForRun,
+   captureKept,
+   ContractUnreadError,
+} from "./capture_kept";
+import { captureNew, captureUnversioned, refuseRun } from "./capture_new";
 import {
    heldContractOf,
    unreadError,
@@ -44,10 +48,13 @@ import {
    versionAtStart,
 } from "./kept_contracts";
 import type { HeldChecks } from "./live_checks";
+import { runInputs, type VersionToRun } from "./run_inputs";
 import { Away } from "./away";
 import { OpenedOnce } from "./opened_once";
 import { NotMadeError } from "../compile/saves/kept_versions";
 import type { Make } from "../compile/saves/make_once";
+import type { VersionMaker } from "../compile/saves/version_maker";
+import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
 import type { ModelsInMemory } from "../compile/saves/models_in_memory";
 import {
    type VersionRecord,
@@ -76,6 +83,7 @@ import {
    transientRetryPolicy,
 } from "../package/transient_retry";
 import type { BindFrom } from "../materialization";
+import type { ManifestEntry } from "../materialization/domain/types";
 import { runBounded } from "../materialization/domain/bounded_pool";
 import { outsideLoadSignal } from "../sessions/package_load_deadline";
 import {
@@ -151,6 +159,10 @@ type LoadWith = Omit<
    "listed" | "settled" | "workers" | "hold"
 >;
 
+/** The files that a version goes without: their text does not compile. */
+const failedIn = ({ files }: VersionFile): string[] =>
+   files.flatMap(({ path, state }) => (state === "failed" ? [path] : []));
+
 export class HeldVersions implements VersionHolder {
    readonly #entries = new Map<string, Entry>();
    readonly #stopped = new AbortController();
@@ -173,6 +185,7 @@ export class HeldVersions implements VersionHolder {
    constructor(
       private readonly given: LoadWith & {
          pool: Parameters<typeof captureKept>[2]["pool"];
+         maker: Pick<VersionMaker, "buildModels">;
          /** The models in memory of the whole server. */
          models: ModelsInMemory;
          /** Undefined when the store does not say: then nothing is deleted. */
@@ -521,7 +534,12 @@ export class HeldVersions implements VersionHolder {
       held: Held,
    ): Pick<
       PackageOfVersion,
-      "version" | "permits" | "incompatibleFound" | "asIfBuilt" | "overBuilt"
+      | "version"
+      | "permits"
+      | "incompatibleFound"
+      | "asIfBuilt"
+      | "overBuilt"
+      | "runInputs"
    > {
       const { row, loadedAt } = held;
       const name = nameOf({ environmentName: held.environmentName, row });
@@ -562,6 +580,18 @@ export class HeldVersions implements VersionHolder {
             held.asIfBuilt ??
             (async (tables) =>
                asIfBuilt(at(), held.record as VersionRecord, tables)),
+         runInputs: async (signal, copies, { asLoaded = false } = {}) => {
+            const { environment } = at();
+            const { maker } = this.given;
+            return runInputs(
+               name,
+               async () =>
+                  isUnversioned(row) && !asLoaded
+                     ? this.#capturedForRun(environment, held, signal)
+                     : this.#heldForRun(environment, held, copies, signal),
+               { maker, signal },
+            );
+         },
          overBuilt: async (tables) => {
             const over = await overBuilt(
                at(),
@@ -578,6 +608,90 @@ export class HeldVersions implements VersionHolder {
                }
             );
          },
+      };
+   }
+
+   /**
+    * The version as it is held, for a run. Where its contract is not whole, the run
+    * first reads what that lacks, as a load does: what is held may lack a file for it.
+    * A file that reads what is still not there fails the run, by name, and so does one
+    * that does not compile over what was read now. One that did not compile before is
+    * left out, as the version serves without it: the load reports it.
+    */
+   async #heldForRun(
+      environment: StartingEnvironment,
+      { row, record }: Held,
+      copies: readonly ManifestEntry[],
+      signal = this.#stopped.signal,
+   ): Promise<{ version: VersionToRun; file: VersionFile }> {
+      const version = await this.#toMakeAgain(environment, row);
+      const { key, part, contract } = version;
+      const { version: file } = (record as VersionRecord).current.compiled!;
+      // One without a version comes here for a simulated build, of what it answers from.
+      if (isUnversioned(row)) return { version, file };
+      const leftOut = failedIn(file);
+      if (leftOut.length > 0) {
+         logger.warn("Not built: files of a version that do not compile", {
+            environmentName: environment.environmentName,
+            packageName: row.packageName,
+            versionId: row.versionId,
+            files: leftOut,
+         });
+      }
+      const lacks =
+         key === undefined ||
+         (part?.missing ?? []).length > 0 ||
+         file.files.some(({ state }) => state === "refused");
+      if (!lacks) return { version, file };
+      const { directory, pool } = this.given;
+      const { captured, file: now } = await captureForRun(
+         environment,
+         row,
+         contract(),
+         { directory, pool, checks: this.given.checks(), signal, copies },
+      );
+      refuseRun(environment, row, captured, leftOut);
+      const { packageName } = row;
+      const toMake = async () => ({ packageName, job: captured.again });
+      return { version: { environment, toMake }, file: now };
+   }
+
+   /**
+    * The package without a version as its folder is now, for a run. `held` answers on, and this is held by none.
+    */
+   async #capturedForRun(
+      environment: StartingEnvironment,
+      { row, unconfigured }: Held,
+      signal = this.#stopped.signal,
+   ): Promise<{ version: VersionAtStart; file: VersionFile }> {
+      const { directory, pool } = this.given;
+      await unlessAborted(this.#deleting, signal);
+      const now = { ...row, contentHash: crypto.randomUUID() };
+      const folder = await environment.folderOf(now);
+      // What it read when it was loaded, a run reads as it was then: a reload reads it again.
+      const loaded = await environment.contractOf(row);
+      const { version, contract } = await captureUnversioned(environment, now, {
+         folder,
+         known: loaded.state === "held" ? loaded.contract : undefined,
+         unconfiguredBefore: unconfigured,
+         forRun: true,
+         directory,
+         pool,
+         checks: this.given.checks(),
+         signal,
+         isDryRun: true,
+         background: true,
+      });
+      const read = await new VersionFiles(directory).get(version.key!);
+      if (!read.found) throw new Error(read.reason);
+      return {
+         version: atStart(environment, directory, now, {
+            contract: () => contract,
+            isNamed: false,
+            skipped: [],
+            refusedBefore: new Map(),
+         }),
+         file: read.version,
       };
    }
 

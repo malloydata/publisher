@@ -23,12 +23,14 @@ import type { PackagePlan } from "../domain/package_plan";
 import type { TablePlan } from "../domain/table_plans";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import {
+   type BuildPlanInputs,
    compilePackageBuildPlan,
+   planToBuild,
    runLoadGateText,
 } from "../plan/build_plan_compile";
-import { derivePackagePlan } from "../plan/build_plan";
 import {
    collectPlanDiagnostics,
+   derivePackagePlan,
    observeUnscopedPlanDiagnostics,
 } from "../plan/build_plan";
 import {
@@ -74,17 +76,43 @@ export type RunPlan = Pick<PackagePlan, "builds" | "connectionDigests"> &
 /** What a run compiles its plan from: the package as loaded. */
 type RunPlanPackage = Parameters<typeof compilePackageBuildPlan>[0];
 
+/** The package as a run plans it. `Package` gives it for each version that is held. */
+export interface PackageToRun extends RunPlanPackage {
+   /**
+    * What a run is planned from, made for that run. It rejects where the load worker
+    * cannot make its part: the run then fails. `asLoaded`: of the files that the package
+    * answers from, also where it has no version. Absent: the run compiles its plan.
+    */
+   runInputs?(
+      signal?: AbortSignal,
+      of?: { asLoaded?: boolean },
+   ): Promise<BuildPlanInputs>;
+}
+
 /** A run's plan, and the package plan the load gate reads beside it. */
 interface CompiledRunPlan {
    runPlan: RunPlan;
    packagePlan: ReturnType<typeof derivePackagePlan>;
 }
 
+/** What a run builds of `pkg`, or, with `asLoaded`, a simulated build. */
+export async function planForRun(
+   pkg: PackageToRun,
+   signal?: AbortSignal,
+   packageName?: string,
+   of?: { asLoaded?: boolean },
+): Promise<CompiledRunPlan> {
+   return pkg.runInputs
+      ? runPlanOf(pkg, await pkg.runInputs(signal, of), signal, packageName)
+      : compileRunPlan(pkg, signal, packageName);
+}
+
 /**
- * Compile `pkg`'s plan for a run on this thread: the package's files
+ * Compile `pkg`'s plan on this thread: the package's files
  * compiled once, its {@link PackagePlan} derived from that compile as a load
  * derives it, and the run's view taken from both. The derivation's findings
- * are logged once it returns or throws, under `packageName`.
+ * are logged once it returns or throws, under `packageName`. Only a spec's package has
+ * no {@link PackageToRun.runInputs}, so only a spec comes here.
  */
 export async function compileRunPlan(
    pkg: RunPlanPackage,
@@ -104,32 +132,60 @@ export async function compileRunPlan(
    } finally {
       reportPlanDiagnostics(diagnostics, packageName);
    }
+   return { runPlan: runPlanIn(packagePlan, compiled), packagePlan };
+}
+
+/** The run's view of `packagePlan`, with what of `compiled` no plain data holds. */
+function runPlanIn(
+   packagePlan: PackagePlan<unknown>,
+   compiled: Pick<
+      CompiledBuildPlan,
+      "tables" | "connections" | "addressReads" | "keyCheckCompilers"
+   >,
+): RunPlan {
+   const { addressReads, keyCheckCompilers } = compiled;
    return {
-      runPlan: {
-         builds: packagePlan.builds,
-         connectionDigests: packagePlan.connectionDigests,
-         connectionTypes: packagePlan.connectionTypes,
-         ...(packagePlan.proxiedConnections
-            ? { proxiedConnections: packagePlan.proxiedConnections }
-            : {}),
-         managedConnections: packagePlan.managedConnections,
-         versionScoped: packagePlan.versionScoped,
-         tableFolds: packagePlan.tableFolds,
-         upstreamSchemas: packagePlan.upstreamSchemas,
-         addresses: packagePlan.addresses,
-         asOfBuild: packagePlan.asOfBuild,
-         accessReads: packagePlan.accessReads,
-         ...(compiled.addressReads
-            ? { addressReads: compiled.addressReads }
-            : {}),
-         tables: compiled.tables,
-         connections: compiled.connections,
-         ...(compiled.keyCheckCompilers
-            ? { keyCheckCompilers: compiled.keyCheckCompilers }
-            : {}),
-      },
-      packagePlan,
+      builds: packagePlan.builds,
+      connectionDigests: packagePlan.connectionDigests,
+      connectionTypes: packagePlan.connectionTypes,
+      ...(packagePlan.proxiedConnections
+         ? { proxiedConnections: packagePlan.proxiedConnections }
+         : {}),
+      managedConnections: packagePlan.managedConnections,
+      versionScoped: packagePlan.versionScoped,
+      tableFolds: packagePlan.tableFolds,
+      upstreamSchemas: packagePlan.upstreamSchemas,
+      addresses: packagePlan.addresses,
+      asOfBuild: packagePlan.asOfBuild,
+      accessReads: packagePlan.accessReads,
+      ...(addressReads ? { addressReads } : {}),
+      tables: compiled.tables,
+      connections: compiled.connections,
+      ...(keyCheckCompilers?.size ? { keyCheckCompilers } : {}),
    };
+}
+
+/**
+ * A run's plan of `from`: the version's file, the settings of the moment and the build
+ * models that the load worker made. Nothing compiles on this thread. Its findings are
+ * logged as a compiled one's are.
+ */
+export async function runPlanOf(
+   pkg: Parameters<typeof planToBuild>[0],
+   from: BuildPlanInputs,
+   signal?: AbortSignal,
+   packageName?: string,
+): Promise<CompiledRunPlan> {
+   const diagnostics: PlanDiagnostic[] = [];
+   try {
+      const { packagePlan, compiled } = await collectPlanDiagnostics(
+         diagnostics,
+         () => planToBuild(pkg, from, signal),
+      );
+      return { runPlan: runPlanIn(packagePlan, compiled), packagePlan };
+   } finally {
+      reportPlanDiagnostics(diagnostics, packageName);
+   }
 }
 
 /**

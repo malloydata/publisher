@@ -9,11 +9,11 @@ import type { RevisionedWrite } from "../revision";
 import {
    deleteEnvironmentSecrets,
    deleteSecret,
+   type EntryRow,
    readEntries,
    refuseLostSecrets,
    writeSettings,
 } from "../secrets";
-import { sealConfig } from "../secret_cipher";
 import { newId, Row, rowRevision, rowTimestamps, updateRow } from "./rows";
 
 /** An error's message, or the thrown value as text, masked as a log line's is. */
@@ -81,18 +81,12 @@ export class ConnectionRepository {
          await this.db.transaction(async (tx) => {
             await tx.run(
                `INSERT INTO connections (id, environment_id, name, type, config, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        VALUES (?, ?, ?, ?, '{}', ?, ?)`,
                [
                   id,
                   connection.environmentId,
                   connection.name,
                   connection.type,
-                  JSON.stringify(
-                     sealConfig(connection.config, {
-                        table: "connections",
-                        rowId: id,
-                     }),
-                  ),
                   now.toISOString(),
                   now.toISOString(),
                ],
@@ -132,28 +126,23 @@ export class ConnectionRepository {
       if (!existing) {
          throw new Error(`Connection with id ${id} not found`);
       }
-      if (updates.config !== undefined) {
-         refuseLostSecrets(existing.name, existing.config, updates.config);
-      }
 
       await this.db.transaction(async (tx) => {
+         if (updates.config !== undefined) {
+            const notice = await refuseLostSecrets(
+               tx,
+               "connections",
+               id,
+               existing.name,
+               updates.config,
+            );
+            if (notice) logger.warn(notice);
+         }
          await updateRow(
             tx,
             "connections",
             id,
-            {
-               name: updates.name,
-               type: updates.type,
-               config:
-                  updates.config !== undefined
-                     ? JSON.stringify(
-                          sealConfig(updates.config, {
-                             table: "connections",
-                             rowId: id,
-                          }),
-                       )
-                     : undefined,
-            },
+            { name: updates.name, type: updates.type },
             [],
             options,
          );
@@ -218,14 +207,10 @@ async function connectionsOf(
    params: unknown[],
 ): Promise<ConnectionRecord[]> {
    const rows = await q.all<Row>(sql, params);
-   const entries = await readEntries(
+   const { entries } = await readEntries(
       q,
       "connections",
-      rows.map((row) => ({
-         id: row.id as string,
-         settings: row.settings,
-         secret_ref: row.secret_ref,
-      })),
+      rows as unknown as EntryRow[],
    );
    return rows.map((row) => ({
       id: row.id as string,

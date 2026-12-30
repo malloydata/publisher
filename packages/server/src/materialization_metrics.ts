@@ -32,6 +32,7 @@ import type {
    BindDeclineReason,
    ServedCopyProblemReason,
 } from "./service/materialization/domain/source_decline";
+import type { DeclineReason } from "./service/materialization/domain/leg_decline";
 import { INCOMPATIBLE_CODES } from "./service/materialization/domain/column_contract";
 import {
    OMITTED_SOURCE_REASONS,
@@ -370,12 +371,14 @@ type RouteOutcome = (typeof ROUTE_OUTCOMES)[number];
 type SkipReason = components["schemas"]["SkipReason"];
 /**
  * `publisher_query_route_total{reason}`: `NONE` when used, else the public
- * `SkipReason` the path report shows (one vocabulary for both).
+ * `SkipReason` a leg declined with. The router counts before the path report
+ * reads the serve verdicts, so a reason only a verdict gives (`REFUSED`,
+ * `UNREACHABLE`, …) is not one of these.
  */
 export const ROUTE_REASONS = [
    "NONE",
    "NOT_BUILT",
-   "NOT_SERVED",
+   "SERVED_COPY",
    "OPTED_OUT",
    "MISSING_FIELD",
    "SHAPE_MISMATCH",
@@ -388,11 +391,11 @@ export const ROUTE_REASONS = [
    "READ_FAILED",
 ] as const satisfies readonly ("NONE" | SkipReason)[];
 export type RouteReason = (typeof ROUTE_REASONS)[number];
-// Every public SkipReason is a route reason (the array above lists no other).
-const ROUTE_REASONS_COVER_SKIP_REASONS: SkipReason extends RouteReason
+// Every reason a leg can decline with is a route reason.
+const ROUTE_REASONS_COVER_DECLINES: DeclineReason extends RouteReason
    ? true
    : never = true;
-void ROUTE_REASONS_COVER_SKIP_REASONS;
+void ROUTE_REASONS_COVER_DECLINES;
 
 /** `publisher_served_copy_bind_total{scope}`. */
 export const BIND_SCOPES = ["manifest", "source"] as const;
@@ -946,17 +949,11 @@ export function recordIncrementalStep(
 
 /**
  * Record the wall-clock cost of a package's build plan at load
- * (`Package.buildPlan`). `computed_in` separates the two populations: `worker`
- * is the package-load worker deriving it from the compile it already ran (see
- * WorkerBuildPlan.durationMs); `main_thread` is the derivation that compiles
- * the package again on the event loop, which a load takes only when the
- * worker left the plan at its soft deadline.
+ * (`Package.buildPlan`). `computed_in` is always `worker`: the package-load worker
+ * derives it from the compile it already ran (see WorkerBuildPlan.durationMs).
  */
-export function recordBuildPlanComputeDuration(
-   durationMs: number,
-   computedIn: "worker" | "main_thread",
-): void {
-   buildPlanComputeDuration().record(durationMs, { computed_in: computedIn });
+export function recordBuildPlanComputeDuration(durationMs: number): void {
+   buildPlanComputeDuration().record(durationMs, { computed_in: "worker" });
 }
 
 /**

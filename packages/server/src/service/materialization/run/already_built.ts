@@ -12,7 +12,8 @@
  * - **a record**: a `swapped` target of another host-instructed run in this
  *   run store names the build, with its entry. That entry is committed
  *   again, marked `reused: "already_built"`, while the table's build stamp
- *   still names the build; a table rebuilt or dropped since builds again.
+ *   still names the build; a table dropped since builds again, and one a
+ *   newer generation rebuilt is refused (database_build_strategy.ts).
  * - **the warehouse**: with no record (another runner built it), the table's
  *   build stamp names the build, as a host-instructed one (`:h`), with the
  *   time it was written (table_mark_sql.ts). The entry is read back from the
@@ -134,8 +135,9 @@ export async function alreadyBuilt(args: {
    const site = databaseTableSite(connection, args.runOptions ?? {});
    const stamp = await readBuildStamp(site, instruction.physicalTableName);
    if (recorded !== undefined) {
-      // The table must still hold that build: one rebuilt since, dropped
-      // since, or whose stamp cannot be read is built again. A dialect
+      // The table must still hold that build: one dropped since, or whose
+      // stamp cannot be read, is built again, and the build refuses one a
+      // newer generation rebuilt. A dialect
       // whose marks Publisher cannot read takes the record alone.
       if (
          stamp !== "unsupported" &&

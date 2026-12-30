@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Encryption of the store's secrets at rest: every value under a secret's
- * name in a connection's or destination's `config` column, and each row of
- * `secrets`. AES-256-GCM under `store.secretsKey`, in a versioned envelope
+ * Encryption of the store's secrets at rest: each row of `secrets`, and, in a
+ * store an earlier release wrote, every value under a secret's name in a
+ * connection's or destination's `config`, which is opened but no longer
+ * written. AES-256-GCM under `store.secretsKey`, in a versioned envelope
  * that names the key it was sealed under, so the key can rotate:
  *
  *    $pubsec$v1$<key id>$<iv>$<ciphertext>$<tag>
@@ -19,19 +20,11 @@
  * A stored value that does not parse as an envelope is plaintext and is read
  * as it is.
  *
- * A two-step rollout, so each release's store opens on the release before it:
- *
- * 1. Reading ({@link SEAL_ON_WRITE} false): a sealed value is opened whenever
- *    a key that sealed it is configured, and stays sealed until its entry is
- *    written, which writes plaintext. A release that seals can then be rolled
- *    back to the one before it, which reads what it sealed. The boot's pass
- *    over the store opens every value back to plaintext only where sealing is
- *    turned off: `store.secretsKeyPrevious` set, and no `store.secretsKey`.
- * 2. Sealing ({@link SEAL_ON_WRITE} true), in 0.32.0: writes seal under
- *    `store.secretsKey`, and the boot seals what is not yet under it.
- *
- * The switch is an internal constant, not a setting: the order of the two
- * releases is what makes a rollback safe, so it is not an operator's choice.
+ * Every write seals under `store.secretsKey` while one is set, and each start
+ * seals what is not yet under it (settle_secrets.ts), or, with
+ * `store.secretsKeyPrevious` alone, opens every value back to plaintext. The
+ * releases from 0.31.3 on read what is sealed, so a rollback to one needs only
+ * the key.
  */
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
@@ -45,12 +38,6 @@ import {
    mapSecretValues,
    UNREADABLE_SECRET,
 } from "./sealed_values";
-
-/**
- * Whether writes seal (step 2 of the rollout above). False in this release:
- * sealed values are read, never written.
- */
-export const SEAL_ON_WRITE: boolean = false;
 
 const VERSION = "v1";
 const IV_BYTES = 12;
@@ -73,8 +60,6 @@ interface SecretKey {
 export interface Keyring {
    readonly current: SecretKey | undefined;
    readonly byId: ReadonlyMap<string, SecretKey>;
-   /** Whether writes under this ring seal: {@link SEAL_ON_WRITE}, but for a spec that acts as the release that seals. */
-   readonly seals: boolean;
 }
 
 /**
@@ -113,7 +98,6 @@ export function keyId(key: Buffer): string {
 export function makeKeyring(
    currentRaw: string | undefined,
    previousRaw: string | undefined,
-   seals: boolean = SEAL_ON_WRITE,
 ): Keyring {
    const toKey = (raw: string): SecretKey => {
       const key = decodeKey(raw);
@@ -124,7 +108,7 @@ export function makeKeyring(
    const byId = new Map<string, SecretKey>();
    if (previous) byId.set(previous.id, previous);
    if (current) byId.set(current.id, current);
-   return { current, byId, seals };
+   return { current, byId };
 }
 
 let cached: { current?: string; previous?: string; ring: Keyring } | undefined;
@@ -255,46 +239,6 @@ interface RowBinding {
    readonly rowId: string;
 }
 
-/**
- * `config` as the store writes it for the row `row`. While this release
- * writes plaintext ({@link Keyring.seals}), or no key is set, every value is
- * plaintext; otherwise each secret-named value is sealed, as the JSON of the
- * value, under the current key. An envelope in `config` is opened first for
- * this very row and field, so a value is never sealed twice, and one that
- * does not open here (damaged, sealed for another row, or under no key set)
- * is refused rather than stored. One under a name this release does not
- * seal is stored opened.
- */
-export function sealConfig(
-   config: Record<string, unknown>,
-   row: RowBinding,
-   ring: Keyring = keyring(),
-): Record<string, unknown> {
-   const key = ring.seals ? ring.current : undefined;
-   return mapSecretValues(
-      config,
-      (secret, field, named) => {
-         const binding = { ...row, field };
-         const plain = looksSealed(secret)
-            ? parseSecretJson(
-                 open(secret, ring, binding, "the entry written"),
-                 "the entry written",
-              )
-            : secret;
-         return key && named
-            ? seal(JSON.stringify(plain), key, binding)
-            : plain;
-      },
-      true,
-   ) as Record<string, unknown>;
-}
-
-/** A sealed value {@link openConfigLeniently} could not open: where, and why. */
-interface UnreadableSecret {
-   readonly field: string;
-   readonly message: string;
-}
-
 /** `config` as the store read it for the row `row`, each sealed value opened; throws on one that does not open. */
 export function openConfig(
    config: Record<string, unknown>,
@@ -310,65 +254,6 @@ export function openConfig(
             : secret,
       true,
    ) as Record<string, unknown>;
-}
-
-/**
- * `config` with each sealed value it can open opened, and each it cannot left
- * as its envelope and listed. A connection read this way still loads, and
- * only it fails, when used (see `unreadableSecretField`).
- */
-export function openConfigLeniently(
-   config: Record<string, unknown>,
-   row: RowBinding,
-   what: string,
-   ring: Keyring = keyring(),
-): { config: Record<string, unknown>; unreadable: UnreadableSecret[] } {
-   const unreadable: UnreadableSecret[] = [];
-   const opened = mapSecretValues(
-      config,
-      (secret, field) => {
-         if (!looksSealed(secret)) return secret;
-         try {
-            return parseSecretJson(
-               open(secret, ring, { ...row, field }, what),
-               what,
-            );
-         } catch (error) {
-            if (!(error instanceof SecretKeyError)) throw error;
-            unreadable.push({
-               field: fieldText(field),
-               message: error.message,
-            });
-            return secret;
-         }
-      },
-      true,
-   ) as Record<string, unknown>;
-   return { config: opened, unreadable };
-}
-
-/**
- * What a stored `config` holds: sealed values by key id, damaged envelopes,
- * and plaintext secret-named values.
- */
-export function configSecretState(config: unknown): {
-   plaintext: number;
-   damaged: number;
-   keyIds: Set<string>;
-} {
-   const state = { plaintext: 0, damaged: 0, keyIds: new Set<string>() };
-   mapSecretValues(
-      config,
-      (secret) => {
-         const id = envelopeKeyId(secret);
-         if (id !== undefined) state.keyIds.add(id);
-         else if (looksSealed(secret)) state.damaged += 1;
-         else state.plaintext += 1;
-         return secret;
-      },
-      true,
-   );
-   return state;
 }
 
 /**
@@ -394,15 +279,14 @@ const secretRowBinding = (ref: string): SecretBinding => ({
 
 /**
  * A stored `secrets` row's text, and the id of the key it is sealed under:
- * sealed under the current key while this release seals, else the text and
- * null.
+ * sealed under the current key, or, with none set, the text and null.
  */
 export function sealSecretRow(
    json: string,
    ref: string,
    ring: Keyring = keyring(),
 ): { ciphertext: string; keyId: string | null } {
-   const key = ring.seals ? ring.current : undefined;
+   const key = ring.current;
    return key
       ? { ciphertext: seal(json, key, secretRowBinding(ref)), keyId: key.id }
       : { ciphertext: json, keyId: null };
@@ -414,7 +298,7 @@ export function openSecretRow(
    ring: Keyring = keyring(),
 ): string {
    // A key_id beside text that is not an envelope is plaintext a release
-   // that does not seal wrote over a sealed row (its upsert may keep
+   // before 0.32.0 wrote over a sealed row (its upsert may keep
    // key_id): read as the plaintext it is. The envelope, not the column,
    // names the key.
    if (

@@ -427,8 +427,8 @@ describe("the path report reading the serve verdicts", () => {
             origin: "materialize",
             sourceName: "by_region",
             outcome: "skipped",
-            reason: "NOT_SERVED",
-            code: "unreachable",
+            reason: "UNREACHABLE",
+            detail: expect.stringContaining("No source the package publishes"),
          },
       ]);
       expect(cleared.warnings).toEqual([
@@ -524,7 +524,6 @@ describe("the path report over a database rollup", () => {
             reason: "COUNT_SEMANTICS",
             // The rollup leg's reason: the count reads the rollup's rows.
             detail: expect.stringContaining("aggregates the rollup's rows"),
-            declineCode: "rollup_count_semantics",
          },
       ]);
    });
@@ -549,7 +548,6 @@ describe("the path report over a database rollup", () => {
             viewCount: 0,
             reason: "GRAIN_TOO_COARSE",
             detail: expect.stringContaining("`amount`"),
-            declineCode: "rollup_grain_too_coarse",
          },
       ]);
    });

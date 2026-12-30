@@ -306,7 +306,7 @@ function stateOf(facts: {
    if (
       verdict?.verdict === "live" &&
       verdict.reason !== undefined &&
-      verdictReasonFacts(verdict.reason)?.unbuildable
+      verdictReasonFacts(verdict.reason).unbuildable
    ) {
       return "not_buildable";
    }

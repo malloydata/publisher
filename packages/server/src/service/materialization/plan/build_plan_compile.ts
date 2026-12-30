@@ -14,15 +14,17 @@
  */
 
 import { BuildCancelledError } from "../domain/build_cancelled";
-import type { KeyCheckCompiler } from "../domain/key_check";
 import type { PackagePlan } from "../domain/package_plan";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
-import { modelDefOf, primaryKeyOf } from "../../model/ir/compiled_model";
 import { MODEL_FILE_SUFFIX } from "../../../constants";
 import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
 import {
    collectModelBuildPlan,
+   compilerKeysOf,
    modelPlanArgs,
+   pairParentUnusable,
+   planConnections,
+   tablePlanDataOf,
    derivePackagePlan,
    emptyBuildPlanParts,
    finishPackagePlan,
@@ -41,152 +43,30 @@ import {
    modelsOfTables,
    type StoredAddressPort,
 } from "../domain/plan_input";
+import type { CompiledBuildPlan } from "../domain/compiled_build_plan";
+import { RunNotPlannedError } from "../domain/run_not_planned";
+import type { TablePlan } from "../domain/table_plans";
+import { canonicalJson } from "../../address/digest";
+import {
+   compilerBuildId,
+   isUnkeyable,
+   type PlanAddresses,
+   unkeyableReason,
+} from "./addressing";
+import { type BuildModels, tablesToBuild } from "./build_models";
+import { planAtSettings, type Settings } from "./plan_at_settings";
+import type { StoredTables } from "./stored_tables";
 import { loadGateText } from "./load_gate_text";
 import { newCrossFileCompanions } from "./materialize_compile";
 import {
-   joinOneKey,
-   joinOneKeysOf,
-   joinedKeyNeedsOf,
-   parentKeyNeedsOf,
-   type JoinedKeyNeed,
-   type ParentKeyNeed,
-} from "./rollup_plan";
-import type { RollupVariantPlan } from "../domain/table_plans";
-import {
-   compileGrainJoinKeyChecks,
-   compileParentKeyChecks,
-   parentKeyCheckCompiler,
-   type GrainJoinKeySource,
-} from "./rollup_compile";
-import { reachableSourceIDs, SourceMap } from "../text/source_map";
-import type { SourceJoin } from "../../model/ir/source_graph";
+   addKeyCheckInputs,
+   compileRunKeyChecks,
+   emptyKeyCheckInputs,
+   type KeyCheckInputs,
+} from "./run_key_checks";
 import { createEventLoopYielder } from "../../core/event_loop_yield";
 import { packageFiles } from "../text/package_files";
 import { compileURL } from "../../core/compile_root";
-import type { ModelMaterializer } from "@malloydata/malloy";
-
-/**
- * What a run's key checks read of the package, gathered model by model as its
- * plan is collected ({@link compileRunKeyChecks}).
- */
-interface KeyCheckInputs {
-   joinOneKeys: Set<string>;
-   /** Every source keyed on its primary key by a join, with its model's compiler. */
-   parentKeyNeeds: {
-      need: ParentKeyNeed;
-      compile: (text: string) => Promise<string>;
-   }[];
-   /** Every source a join reaches on a column other than its primary key. */
-   joinedKeyNeeds: {
-      need: JoinedKeyNeed;
-      compile: (text: string) => Promise<string>;
-   }[];
-   primaryKeys: Map<string, string>;
-   /** Every declaration's joins, by sourceID, as the first model declaring it has them. */
-   joins: Map<string, SourceJoin[]>;
-   /** Every named source, with its first naming model's compiler: what a grain join key check reads. */
-   namedSources: Map<string, GrainJoinKeySource>;
-   /** Each `#(materialize)` uniqueness check's compiler over a run's manifest. */
-   keyCheckCompilers: Map<string, KeyCheckCompiler>;
-}
-
-function emptyKeyCheckInputs(): KeyCheckInputs {
-   return {
-      joinOneKeys: new Set(),
-      parentKeyNeeds: [],
-      joinedKeyNeeds: [],
-      primaryKeys: new Map(),
-      joins: new Map(),
-      namedSources: new Map(),
-      keyCheckCompilers: new Map(),
-   };
-}
-
-function addKeyCheckInputs(
-   into: KeyCheckInputs,
-   malloyModel: Parameters<typeof modelDefOf>[0],
-   materializer: ModelMaterializer,
-): void {
-   const modelDef = modelDefOf(malloyModel);
-   const map = SourceMap.of(modelDef);
-   const compile = parentKeyCheckCompiler(materializer);
-   for (const key of joinOneKeysOf(map)) into.joinOneKeys.add(key);
-   for (const node of map.nodes()) {
-      const key = primaryKeyOf(node.def);
-      if (key !== undefined && !into.primaryKeys.has(node.sourceID)) {
-         into.primaryKeys.set(node.sourceID, key);
-      }
-      if (!into.joins.has(node.sourceID)) {
-         into.joins.set(node.sourceID, map.joinsOf(node.sourceID));
-      }
-      if (node.name !== undefined && !into.namedSources.has(node.sourceID)) {
-         const connection = (node.def as { connection?: unknown }).connection;
-         into.namedSources.set(node.sourceID, {
-            name: node.name,
-            connectionName:
-               typeof connection === "string" ? connection : undefined,
-            reads: () => reachableSourceIDs([node.def], modelDef),
-            declaration: node.def,
-            compile,
-         });
-      }
-   }
-   for (const need of parentKeyNeedsOf(map)) {
-      into.parentKeyNeeds.push({
-         need,
-         compile,
-      });
-   }
-   for (const need of joinedKeyNeedsOf(map)) {
-      into.joinedKeyNeeds.push({
-         need,
-         compile,
-      });
-   }
-}
-
-/**
- * The key checks a run's builds run, set on the collected `parts`: a rollup
- * key check no join_one of the package reads is dropped (it would scan the
- * base for nothing), a query source read through a join_many keyed on its
- * primary key, a rollup's base reached by a join on another column, and the
- * key of each join_one a rollup's grain reads, are checked by the rollup's
- * build. Compiles queries, so only a run's plan pays for it: no load reads
- * any of it.
- */
-async function compileRunKeyChecks(
-   parts: BuildPlanParts,
-   inputs: KeyCheckInputs,
-): Promise<void> {
-   const rollupPlans = Object.values(parts.tables).flatMap((table) =>
-      table.rollup ? [table.rollup as RollupVariantPlan] : [],
-   );
-   for (const rollup of rollupPlans) {
-      if (
-         rollup.keyCheck &&
-         !inputs.joinOneKeys.has(
-            joinOneKey(rollup.baseSourceID, rollup.keyCheck.keyColumn),
-         )
-      ) {
-         delete rollup.keyCheck;
-      }
-   }
-   await compileParentKeyChecks(
-      rollupPlans,
-      inputs.parentKeyNeeds,
-      inputs.joinedKeyNeeds,
-   );
-   await compileGrainJoinKeyChecks(
-      rollupPlans,
-      (sourceID) => inputs.joins.get(sourceID) ?? [],
-      (sourceID) => inputs.namedSources.get(sourceID),
-      new Set(
-         Object.keys(parts.tables).filter(
-            (sourceID) => !parts.tables[sourceID].rollup,
-         ),
-      ),
-   );
-}
 
 /**
  * Collect every `.malloy` model's plan parts on this thread, in model order;
@@ -319,6 +199,143 @@ export async function compilePackageBuildPlan(
       // Each table's text address, from the connections as built.
       ...(await storedAddressPortOf(pkg, parts)),
    });
+}
+
+/** What a run is planned from in place of a compile. */
+export interface BuildPlanInputs {
+   /** The version file's. */
+   stored: StoredTables;
+   /** Of this moment. Which connections have one digest is read from the connections. */
+   settings: Omit<Settings, "digestShared">;
+   /** The load worker's, made for this run. */
+   built: BuildModels;
+}
+
+/**
+ * The plan that {@link compilePackageBuildPlan} makes, with no compile: what the
+ * version's file knows under `settings`, and the sources in the build models. Throws
+ * when a planned table has none, and when one's address is made of something else in
+ * the models than in the facts: it would then name the rows of another build.
+ */
+export async function planToBuild(
+   pkg: Pick<BuildPlanPackage, "getMalloyConnection" | "boundTableContract">,
+   { stored, settings, built }: BuildPlanInputs,
+   signal?: AbortSignal,
+): Promise<{
+   packagePlan: PackagePlan<PackageAnnotationFinding>;
+   compiled: Pick<
+      CompiledBuildPlan,
+      "tables" | "connections" | "addressReads" | "keyCheckCompilers"
+   >;
+}> {
+   const { connections, connectionDigests } = await planConnections(
+      pkg,
+      stored.connections.map((connectionName) => ({ connectionName })),
+   );
+   const digests = Object.values(connectionDigests);
+   const now: Settings = {
+      ...settings,
+      digestShared: {
+         shared: (name) => {
+            const digest = connectionDigests[name];
+            const peers = digests.filter((one) => one === digest);
+            return peers.length > 1 ? digest : undefined;
+         },
+      },
+   };
+   let planned = planAtSettings(stored, now);
+   for (const [sourceID, { name }] of Object.entries(planned.tables)) {
+      if (isSameBuild(stored.tables[sourceID], built.tables[sourceID]))
+         continue;
+      throw new RunNotPlannedError(
+         `The files of the package changed while its run was planned: ${name} is not what was planned.`,
+         { isForNow: true },
+      );
+   }
+   const { tables, keyCheckCompilers } = await tablesToBuild(
+      planned.tables,
+      built,
+      { lookupConnection: (name) => pkg.getMalloyConnection(name ?? "") },
+      signal,
+   );
+   const unkeyable = new Map(
+      Object.entries(tables).flatMap(([sourceID, { source }]) => {
+         const why = unkeyableReason(source);
+         return why === undefined ? [] : [[sourceID, why] as const];
+      }),
+   );
+   // Only the models tell it, and what has no address is planned otherwise.
+   if (unkeyable.size > 0) {
+      planned = planAtSettings(stored, { ...now, unkeyable });
+   }
+   for (const table of Object.values(tables)) {
+      // Of the parent's table that is bound now, which no file knows.
+      const unusableUpstream =
+         table.materialize &&
+         pairParentUnusable(table.materialize, (sourceID) =>
+            pkg.boundTableContract?.(sourceID),
+         );
+      if (unusableUpstream) {
+         Object.assign(table, {
+            unusableUpstream,
+            unusableUnlessParentRebuilt: true,
+         });
+      }
+   }
+   const packagePlan: PackagePlan<PackageAnnotationFinding> = {
+      ...planned,
+      addresses: withCompilerKeys(planned.addresses, tables),
+      connectionDigests,
+      tables: tablePlanDataOf(tables),
+   };
+   packagePlan.compilerKeys = compilerKeysOf({ ...packagePlan, tables });
+   const { addressReads } = built;
+   return {
+      packagePlan,
+      compiled: { tables, connections, addressReads, keyCheckCompilers },
+   };
+}
+
+/**
+ * Whether the address of `planned` is that of the rows `built` gives. The keys of the
+ * two compiles do not say it: they hold the name of every connection there is. Left
+ * out are the package's data files, which a build reads as they are then.
+ */
+function isSameBuild(
+   planned: StoredTables["tables"][string] | undefined,
+   built: BuildModels["tables"][string] | undefined,
+): boolean {
+   const [one, other] = [planned, built].map((table) => {
+      if (!table) return undefined;
+      const { address } = table;
+      if ("untextable" in address) return canonicalJson(address);
+      const { packageFiles: _, versionId: __, ...madeOf } = address;
+      return canonicalJson(madeOf);
+   });
+   return one !== undefined && one === other;
+}
+
+/**
+ * `addresses`, with the key by which Malloy looks up the table of each source that
+ * lost its address to one on another connection. The settings know only that two
+ * sources have one such key, and a build must read no table at it.
+ */
+function withCompilerKeys(
+   addresses: PlanAddresses,
+   tables: Readonly<Record<string, TablePlan>>,
+): PlanAddresses {
+   return Object.fromEntries(
+      Object.entries(addresses).map(([sourceID, one]) => {
+         if (typeof one === "string" || !one.withheld) return [sourceID, one];
+         const [address] = one.withheld;
+         const { source, target } = tables[sourceID]!;
+         const key = isUnkeyable(source)
+            ? undefined
+            : compilerBuildId(source, target);
+         const withheld = [address!, ...(key && key !== address ? [key] : [])];
+         return [sourceID, { ...one, withheld }];
+      }),
+   );
 }
 
 /**

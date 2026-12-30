@@ -95,6 +95,7 @@ const lake = (name = "lake"): Entry => ({
       host: "127.0.0.1",
       port: 5432,
       userName: "u",
+      password: "lake-password",
       databaseName: "d",
    },
 });
@@ -119,11 +120,16 @@ async function secretsOf(current: EnvironmentStore, name = "twilio") {
    return (await current.syncs.get(ENV, name))?.secrets;
 }
 
+/** Each stored connection, with what its row and its secret hold, as text. */
 async function connectionRows(current: EnvironmentStore) {
-   return current.storageManager.getDuckDbConnection().all<{
-      name: string;
-      config: string;
-   }>("SELECT name, config FROM connections ORDER BY name");
+   const rows = await current.storageManager
+      .getDuckDbConnection()
+      .all<{ name: string }>(
+         `SELECT c.name, c.type, c.config, c.settings, s.ciphertext
+          FROM connections c LEFT JOIN secrets s ON s.ref = c.secret_ref
+          ORDER BY c.name`,
+      );
+   return rows.map((row) => ({ name: row.name, stored: JSON.stringify(row) }));
 }
 
 function routes(current: EnvironmentStore) {
@@ -169,8 +175,8 @@ describe("syncs on an environment push", () => {
 
       const rows = await connectionRows(current);
       expect(rows).toHaveLength(1);
-      expect(rows[0].config).not.toContain("sync");
-      expect(rows[0].config).not.toContain(SECRET);
+      expect(rows[0].stored).not.toContain("sync");
+      expect(rows[0].stored).not.toContain(SECRET);
       const env = await current.getEnvironment(parseEnvironmentName(ENV));
       expect(env.listApiConnections()[0]).not.toHaveProperty("syncs");
    });
@@ -1113,7 +1119,7 @@ describe("syncs on an environment push", () => {
       await add(current, [twilio()]);
       const env = await current.getEnvironment(parseEnvironmentName(ENV));
       const before = structuredClone(env.listApiConnections());
-      const rowBefore = (await connectionRows(current))[0].config;
+      const rowBefore = (await connectionRows(current))[0].stored;
 
       await push(current, [
          twilio({ auth_token: "tok-secret" }),
@@ -1124,7 +1130,7 @@ describe("syncs on an environment push", () => {
          await current.getEnvironment(parseEnvironmentName(ENV))
       ).listApiConnections();
       expect(changedConnectionNames(before, after).size).toBe(0);
-      expect((await connectionRows(current))[0].config).toBe(rowBefore);
+      expect((await connectionRows(current))[0].stored).toBe(rowBefore);
       expect(await syncNames(current)).toEqual(["hubspot", "twilio"]);
    });
 
@@ -1297,7 +1303,7 @@ describe("a sync and the connections are independent", () => {
       ).rejects.toThrow(/Put the syncs in the environment's own `syncs`/);
       expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
       for (const row of await connectionRows(current)) {
-         expect(row.config).not.toContain("twilio");
+         expect(row.stored).not.toContain("twilio");
       }
    });
 
@@ -1348,7 +1354,7 @@ describe("an entry that is not the environment carries no syncs", () => {
       ).rejects.toThrow(/Storage destination "dest" has a `syncs` list/);
       const rows = await current.storageManager
          .getDuckDbConnection()
-         .all<{ config: string }>("SELECT config FROM storage_destinations");
+         .all("SELECT config, settings FROM storage_destinations");
       expect(JSON.stringify(rows)).not.toContain("NESTED-SECRET");
       expect(rows).toEqual([]);
    });

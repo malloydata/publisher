@@ -488,7 +488,7 @@ with the line and the spelling it meant:
 
 - `annotation-near-miss` (a `warn` in the package's `warnings`): an annotation that reads as an
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
-  `#(secure)`, `#(dbmeta)`) but does not reach it. 0.32.0 refuses a new publish with it, and a version
+  `#(secure)`, `#(dbmeta)`) but does not reach it. 0.33.0 refuses a new publish with it, and a version
   already published keeps loading.
 - `annotation-access-near-miss` (a load failure, for versions already published too): a near miss of a
   route that governs access (`#(authorize)`, `#(access_filter)`, `#(secure)`), or a word that sounds
@@ -500,7 +500,7 @@ with the line and the spelling it meant:
   annotations of its kind do not go (`#(secure)` in a view's stage): the error names the place to put it.
   The same mistakes with `#(classification)` or `#(carries)`, and a word that only says what class a
   field is (`pii`), warn: `annotation-near-miss`, with this code after it in the warning's `codes`.
-  0.32.0 fails the load on those too, versions already published included.
+  0.33.0 fails the load on those too, versions already published included.
 - `annotation-rule-in-text` (a `warn`): one of the five routes that govern access or classification, with a payload that would work, inside
   the text of another annotation (`#(doc) Orders. #(authorize) false`). Put it on a line of its own. Text that only names a rule keeps it in backticks and does not warn.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,

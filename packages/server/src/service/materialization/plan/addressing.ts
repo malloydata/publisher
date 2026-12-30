@@ -139,6 +139,14 @@ export function isUnkeyable(source: PersistSource): boolean {
    return unkeyable.has(source);
 }
 
+/** Why `getBuildTargets` could not key `source`. Undefined: it did. */
+export function unkeyableReason(source: PersistSource): string | undefined {
+   const problem = unkeyable.get(source);
+   return problem === undefined
+      ? undefined
+      : `Persisted source '${source.name}' cannot be keyed: ${problem}`;
+}
+
 /**
  * Test doubles' chosen addresses, keyed by their TARGET. A fake target names
  * the address its fixture asserts, where a real one is hashed; a source with a
@@ -196,12 +204,8 @@ export function buildTargetOf(
 ): BuildTarget {
    const found = target ?? buildTargets.get(source);
    if (found !== undefined) return found;
-   const problem = unkeyable.get(source);
-   if (problem !== undefined) {
-      throw new Error(
-         `Persisted source '${source.name}' cannot be keyed: ${problem}`,
-      );
-   }
+   const reason = unkeyableReason(source);
+   if (reason !== undefined) throw new Error(reason);
    throw new Error(
       `Persisted source '${source.name}' was never planned: it did not come ` +
          "from plannedSources(), so no build target is known for it.",
