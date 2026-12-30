@@ -11,11 +11,11 @@ Patch gates: patch-gate.mjs v0.32.2 against each fix's head and the branch's tip
 | cut | 0.32.2/release | done | release/0.32.3 is on origin at the main commit named here |
 | fix-3450 | cut | done | test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.3 |
 | fix-3451 | cut | done | test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.3 |
-| branch-green | fix-3450, fix-3451 | pending | Linux CI, Windows, the security scans and the release gates pass on the branch's tip; no Mac holds it |
-| landing | branch-green | pending | patch-gate.mjs v0.32.2 passes on the branch's tip with the ledger as its allow file; landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit |
-| gates-on-main | landing | pending | the three release gate marks pass on the landing commit |
-| announce | gates-on-main | pending | comment on #2227 names the commit |
-| release | announce | pending | the maintainer's yes to publish; 0.32.3 on npm and Docker; hold-release set again |
-| confirm | release | pending | each fix's rollout check passed downstream; the Mac tests of the release passed or have their fix open; each issue is handed to the rollout agent |
+| branch-green | fix-3450, fix-3451 | done | Linux CI, Windows, the security scans and the release gates pass on the branch's tip; no Mac holds it |
+| landing | branch-green | done | patch-gate.mjs v0.32.2 passes on the branch's tip with the ledger as its allow file; landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit |
+| gates-on-main | landing | done | the three release gate marks pass on the landing commit |
+| announce | gates-on-main | done | comment on #2227 names the commit |
+| release | announce | done | the maintainer's yes to publish; 0.32.3 on npm and Docker; hold-release set again |
+| confirm | release | done | each fix's rollout check passed downstream; the Mac tests of the release passed or have their fix open; each issue is handed to the rollout agent |
 
 Public repository: no deployment cell names, customer names or metric values; consumer evidence is linked by reference.

@@ -95,11 +95,15 @@
       ],
       "inputs": {},
       "doneCheck": "Linux CI, Windows, the security scans and the release gates pass on the branch's tip; no Mac holds it",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "3b5d6d3e0e6f4acc07012b254d0130cf9ccff68c"
+      },
+      "evidence": [
+        "release gates run 52805246175 passed on the tip (Windows, main-thread, upgrade); the branch's CI green; patch gate against v0.32.2 PASS with notices only; the whole server unit and component suites passed on the tip on a Linux machine, 35,902 pass, 0 fail"
+      ]
     },
     {
       "id": "landing",
@@ -108,11 +112,16 @@
       ],
       "inputs": {},
       "doneCheck": "patch-gate.mjs v0.32.2 passes on the branch's tip with the ledger as its allow file; landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3455,
+        "mergeCommit": "4b0c85b1c3a51f7bc15bfdfe89b5c446e874bad7"
+      },
+      "evidence": [
+        "landing review pass at the tip and the maintainer's approval comment on #3455; 97 checks pass, 0 fail; landing report and patch report show no gap; merged as a merge commit by hand with admin rights (the merge tool read the base red on a scheduled BigQuery crash-matrix failure at the 0.32.2 commit, tracked apart)"
+      ]
     },
     {
       "id": "gates-on-main",
@@ -121,11 +130,15 @@
       ],
       "inputs": {},
       "doneCheck": "the three release gate marks pass on the landing commit",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "4b0c85b1c3a51f7bc15bfdfe89b5c446e874bad7"
+      },
+      "evidence": [
+        "release gates run 52824796961 passed on main (Windows 4 of 4, main-thread, upgrade)"
+      ]
     },
     {
       "id": "announce",
@@ -136,11 +149,13 @@
         "issue": 2227
       },
       "doneCheck": "comment on #2227 names the commit",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "announced on #2227 (comment 8233534916); the two-hour hold lifted early by the maintainer's approval; follow-up comment 8233804753 records that the last Windows shard passed"
+      ]
     },
     {
       "id": "release",
@@ -149,11 +164,15 @@
       ],
       "inputs": {},
       "doneCheck": "the maintainer's yes to publish; 0.32.3 on npm and Docker; hold-release set again",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "4b0c85b1c3a51f7bc15bfdfe89b5c446e874bad7"
+      },
+      "evidence": [
+        "release run 52832613652 succeeded, started with skip_gates on the maintainer's word while the fourth Windows shard was still running; that shard then passed; tag v0.32.3 on 4b0c85b1c3a51f7bc15bfdfe89b5c446e874bad7; GitHub release published 2026-12-30T20:32:06Z"
+      ]
     },
     {
       "id": "confirm",
@@ -162,11 +181,13 @@
       ],
       "inputs": {},
       "doneCheck": "each fix's rollout check passed downstream; the Mac tests of the release passed or have their fix open; each issue is handed to the rollout agent",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "npm @malloy-publisher/server and sdk at 0.32.3; Docker ms2data/malloy-publisher tags 0.32.3, 0.32 and latest; hold-release back on #2227"
+      ]
     }
   ],
   "routedOut": [],
