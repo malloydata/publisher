@@ -1,6 +1,6 @@
 ---
 name: eval-loop
-description: 'Run the quality and latency loop on a Malloy package: score answers against goldens, diagnose failures, keep only the model edits the evidence supports. Use to score, improve or speed up a model over a set of questions. Not for one answer (eval-answer) or one stored table (malloy-materialization).'
+description: 'Measure and improve how well agents answer questions on a Malloy package: turn questions into a set with goldens, score answers, find why one failed, keep only the model edits the evidence supports, check a golden, speed up queries. Not for one stored table (malloy-materialization).'
 ---
 
 # The Evaluation Loop
@@ -38,7 +38,7 @@ The eval skills are experimental. The rows can change shape in any release. Olde
 
 **One wrong answer.** When the set holds the question as a working one, start an improve run and aim the edit at it.
 The whole set is still measured, because an edit that mends one question can break another. When the set does not hold
-it, add it first (`skill:eval-import`). To know only whether that one answer is right, use `skill:eval-answer`.
+it, add it first (`reference/import.md`).
 
 ## The seven steps
 
@@ -47,8 +47,8 @@ it, add it first (`skill:eval-import`). To know only whether that one answer is 
 | **Pin** | The run records the version of the model that is served, and runs every golden's query on it | the script |
 | **Measure** | A fresh agent answers each question, three times. It gets the question and the Malloy tools, nothing else | the script |
 | **Score** | A fresh judge compares each answer with its golden, told only `reference/judge.md`. Search is scored too: did it return the fields that the golden's query reads? | the script |
-| **Diagnose** | Why is each question not right on every try, and who owns the fix? | you (`skill:eval-diagnose`) |
-| **Propose** | One small edit to the model | you (`skill:eval-improve`) |
+| **Diagnose** | Why is each question not right on every try, and who owns the fix? | you (`reference/diagnose.md`) |
+| **Propose** | One small edit to the model | you (`reference/improve.md`) |
 | **Compare** | The same questions on the edited model: which gained, which lost | the script |
 | **Decide** | Keep the edit, drop it, or leave it for a person. A dropped edit is taken out of the files | the script |
 
@@ -100,25 +100,25 @@ npx @malloy-publisher/server@latest --config RESULTS/publisher.config.json --roo
 Open `http://localhost:4100/environments/results/packages/optimization/`. To see later rows, copy the parquet files
 again. A link to them does not work: the server reads only files inside the package.
 
-What to tell a person at the end of a run is `skill:eval-report`.
-
 ## Where the rest is
+
+`next` names the page to read at each step.
 
 | When | Read |
 |---|---|
 | conducting a run, setting one up, working on speed | `reference/small-loop.md` |
+| finding why an answer was wrong | `reference/diagnose.md` |
+| making an edit | `reference/improve.md` |
+| telling a person what a run found | `reference/reporting.md` |
+| turning questions from a file, a document or the logs into a set | `reference/import.md` |
 | what the judge is told | `reference/judge.md` |
-| does search return the right fields, with no agent answering | `reference/retrieval-replay.md` |
-| questions people asked, from the logs | `workflows/sample-logs.md` |
+| writing what counts as right for a question | `reference/writing-rubrics.md` |
+| somebody asks whether a golden is right | `reference/checking-a-golden.md` |
+| does search return the right fields, with no agent answering | `reference/search-check.md` |
 | turning logged queries into the file a speed run times | `scripts/workload_from_logs.py`, its first lines |
 
 ## Related skills
 
-- `skill:eval-import`: questions from outside become a set with goldens.
-- `skill:eval-answer`: check one answer, with no run.
-- `skill:eval-judge`: what right means, and how to write a rubric.
-- `skill:eval-diagnose`: the cause of a failure and who owns it.
-- `skill:eval-improve`: the smallest edit that mends it.
-- `skill:eval-report`: what to tell a person at the end.
 - `skill:eval-transcript-review`: how agents behaved in transcripts, with no golden.
 - The `malloy-analysis` skill: what the answering agent follows.
+- The `malloy-materialization` skill: how a stored table is written.

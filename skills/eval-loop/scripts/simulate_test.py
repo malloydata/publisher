@@ -317,8 +317,6 @@ class StoredSources(unittest.TestCase):
         opts, preds = sim.options([d], [copy], LATENCY, candidate=False)
         opt = next(o for o in opts if o["kind"] == "materialized")
         self.assertIsNone(opt["faster_queries"])
-        result = {"options": opts, "predictions": preds, "objective": LATENCY, "assumptions": [], "unmergeable": [],
-                  "label": "x", "tier": "estimate", "from": "r", "packageErrors": []}
 
     def test_a_copy_whose_rows_nobody_counted_is_shown_but_not_chosen(self):
         plain = row("sum", ["category"], ["total_sales"], 3000)
@@ -1509,7 +1507,7 @@ class Collation(unittest.TestCase):
     string comparison is forecast live; a stored read no replay checked
     says collation unknown."""
 
-    # A served-copy decline as the path report gives it (query_replay.skipped).
+    # A served-copy decline as the path report gives it.
     DECLINED = {"kind": "materialized", "outcome": "skipped", "reason": "COMPARISON_SEMANTICS",
                 "detail": "the query filters on `status`, which a stored table does not compare as its "
                           "source does: its source compares the string under a collation the stored "

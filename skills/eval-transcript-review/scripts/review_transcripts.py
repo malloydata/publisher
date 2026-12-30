@@ -63,7 +63,7 @@ DEFAULT_RUBRIC = HERE.parent / "rubric.md"
 RESULTS = ("pass", "fail", "na")
 # The owners a review may name: who would make the fix. `platform` is a tool or
 # the host that failed.
-OWNERS = ("model", "package-skill", "retrieval", "agent-skill", "dataset", "platform")
+OWNERS = ("model", "agent", "engine", "platform")
 # A rendered call result is cut here in the prompt; the reviewer reads the
 # whole transcript file when it needs more.
 RESULT_CAP = 1500

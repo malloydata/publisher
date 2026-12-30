@@ -2,7 +2,6 @@ import argparse
 import io
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -29,7 +28,7 @@ def fake_reviewer(verdicts: dict[str, str]):
     def review(prompt: str, workdir: pathlib.Path) -> tuple[str, float]:
         calls.append(prompt)
         assert (workdir / "transcript.jsonl").is_file()
-        checks = [{"id": i, "result": verdicts.get(i, "pass"), "owner": "agent-skill",
+        checks = [{"id": i, "result": verdicts.get(i, "pass"), "owner": "agent",
                    "confidence": 8, "reason": f"{i} reason",
                    "evidence": [{"call": "#2", "quote": "aggregate"}]} for i in IDS]
         checks.append({"id": "made_up", "result": "fail"})
@@ -100,7 +99,7 @@ class RunnerTest(unittest.TestCase):
             # Two reviewers at $0.25 each, recorded per review and in total.
             self.assertEqual([r["cost_usd"] for r in reviews], [0.25, 0.25])
             self.assertEqual(s["costUsd"], 0.5)
-            self.assertIn("faithful, owner agent-skill: 2", (out / "summary.md").read_text())
+            self.assertIn("faithful, owner agent: 2", (out / "summary.md").read_text())
             self.assertIn("You have no golden and must not look for one", rev.calls[0])
             self.assertNotIn("answer key", rev.calls[0])
 

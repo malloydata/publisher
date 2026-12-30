@@ -745,7 +745,7 @@ def gated_sources(repo: pathlib.Path | None) -> dict[str, str]:
 
 
 def model_text(repo: pathlib.Path | None) -> str:
-    """Every .malloy file of a package, as one text, for rules.check_annotations."""
+    """Every .malloy file of a package, as one text."""
     if not repo or not repo.is_dir():
         return ""
     return "\n".join(f.read_text() for f in config.malloy_files(repo))
@@ -1650,7 +1650,7 @@ def with_version(location: pathlib.Path) -> pathlib.Path:
 
 
 # Dry-run warnings that say an annotation is an old form the server rewrote:
-# the server's word on it, beside the text check in rules.check_annotations.
+# the server's word on it.
 OLD_FORM_WARNINGS = ("storage-rewritten",)
 
 

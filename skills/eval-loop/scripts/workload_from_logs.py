@@ -805,7 +805,7 @@ def main(argv: list[str] | None = None) -> int:
                          "as 600,3600,86400")
     ap.add_argument("--run-times", action="store_true",
                     help="also write when each run started, in seconds from the log's first. Only a warehouse billed "
-                         "while it runs needs it (reference/cost-model.md)")
+                         "while it runs needs it")
     ap.add_argument("--repeated-sessions", type=int, default=REPEATED_SESSIONS, metavar="N",
                     help="in how many sessions a question must come before its caller or its timing can mark it a "
                          f"likely test. Default {REPEATED_SESSIONS}")

@@ -26,7 +26,7 @@ after a decision, and do not touch the model while `next` runs.
 
 ## What is yours
 
-**Diagnose.** `next` lists each question that is not right on every try, with the judge's reason, the golden, what
+**Diagnose** (`diagnose.md`). `next` lists each question that is not right on every try, with the judge's reason, the golden, what
 the agent searched for and what search returned. Find why. Hand in one finding for each question: the cause, who owns
 the fix, and the evidence you saw. After a kept edit you are asked again, for the questions that are still not right.
 A question that was wrong on a try in the last few runs of the same set, or on an earlier model of this one, is listed
@@ -47,7 +47,7 @@ too, though it may be right now. The most often wrong comes first.
 - "Not defined in the model: custom query logic" names what the golden's query has to work out itself. That is where the
   model may lack something. The question still counts in the search stage, on the plain fields the query reads.
 
-**Propose.** Make one small edit to the model, save it, and submit its title and the questions it aims at. The
+**Propose** (`improve.md`). Make one small edit to the model, save it, and submit its title and the questions it aims at. The
 script reads the change from the files. `submit` also checks that the model compiles, and refuses it with the error
 if it does not. Before the first edit, read the Malloy guides `malloy-gotchas-modeling` and
 `malloy-document` (as skills, or with the Publisher's `get_skill` tool).
@@ -254,6 +254,16 @@ start an `improve_latency` run: it times the queries again and lists the tables 
 When the tables cannot be worked out, the run keeps the times and ends with the reason. If a server only did not answer,
 it stops first, and one more `next` tries again. While an older run waits for a person, no measuring run starts.
 
+**Checking the costs against BigQuery's own log.** On BigQuery, compare what the timed calls said they read with what was billed:
+
+```bash
+python3 <eval-loop>/scripts/reconcile_jobs.py --loop DIR --run ID [--region us] [--project PROJECT]
+```
+
+It needs the `bq` command and the right to read the project's job log. It only reads, and reading the log is itself a small query.
+It says how many calls it matched to a job and how, how far apart the two counts are, and which calls and jobs it could not match.
+It reads the calls from `calls-ID.jsonl` beside `loop.toml`, on the computer that timed them.
+
 **Short turns.** Timing and proposing may each take several calls of `next`. A query goes on from its saved calls, and the
 answers the proposal needs are kept in `asked-RUN.json` beside `loop.toml`. That file is on this computer only: on another
 one, every query is sent once more. A query over the time limit, or cut off by the server, is listed with the time it took
@@ -291,7 +301,7 @@ A copy of over a million rows gets no predicted time. A draft server with no man
 how long it took in the log. The run takes the one run most, then the slowest, and so on in turns, up to `top`, and `next` says why it took each.
 With no `loggedMs` it takes those run most.
 
-The loop itself reads no log of the questions people asked: a host that keeps them brings its own reader, and its questions become a set by `skill:eval-import`.
+The loop itself reads no log of the questions people asked: a host that keeps them brings its own reader, and its questions become a set as `import.md` says.
 
 **Queries whose givens have no value in the log.** A log may keep the names of a query's givens and not their values. Such a line
 holds `givenKeys`, the names it still needs. A person sets the values to time with under `[speed]`, such as
@@ -310,7 +320,7 @@ start it with `--watch-env draft`. Then `environment = "draft"` in `loop.toml`, 
 - When a fix needs a business meaning that neither the model nor a golden states, do not invent it. Submit
   `needs_person`, and go on with the other questions.
 - When the golden itself looks wrong, do not change the model to match it. Submit `needs_person` for that question too,
-  and say what looks wrong with the golden.
+  and say what looks wrong with the golden. When a person asks you to check it, read `checking-a-golden.md`.
 - A golden the judge doubts does not stop the run. The judge also doubts a golden that a wrong model contradicts, so
   look at the model first. When a doubt is left at the end, the run
   ends as waiting for a person and names the question. That is not a failure: pass it on.
@@ -333,8 +343,7 @@ A person does this once.
 
 The rows hold the goldens of held-out questions. Keep `DIR` out of the folders the conducting agent may read.
 
-A golden is an approved value and one query on the model that gives it. The `eval-import` skill says how to write one, in
-`reference/case-format.md`. `import-set`, and every run when it starts, runs each query. They say which ones do not give
+A golden is an approved value and one query on the model that gives it. `import.md` says how to write one. `import-set`, and every run when it starts, runs each query. They say which ones do not give
 the approved value, which do not run, and which work something out that the model does not define. None of that stops a
 run. `import-set` refuses a query that writes a join, extends a source, makes a source or reads a raw table.
 

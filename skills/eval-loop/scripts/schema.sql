@@ -147,7 +147,7 @@ create table finding (             -- [run_id, model_version, question_id]  why 
   run_id        varchar,
   model_version varchar,
   question_id   varchar,
-  cause         varchar,           -- from eval-diagnose's list. Q2 Q12. loop: no candidate opens while a failing question has none.
+  cause         varchar,           -- from CAUSES in loop_core.py. Q2 Q12. loop: no candidate opens while a failing question has none.
   owner         varchar,           -- who owns the fix: model | set | agent | engine. Q12, Propose takes the model's.
   evidence      varchar            -- Q2, Change page.
 );

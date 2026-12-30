@@ -51,7 +51,6 @@ import json
 import pathlib
 import re
 import secrets
-import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from functools import cached_property
@@ -901,7 +900,8 @@ def end(s: State, why: str, status: str = "ended") -> str:
             save_decision(s, s.open["candidate_n"], {"result": "dropped", "reason": "the run ended before it was decided"}, None, "script")
     s.host.load("run", [{**s.run, "status": status, "stop_reason": why, "ended_at": now(), "final_model_version": s.answered_best()}])
     kept = "\n\nThe kept edits are in the files, not committed. Leave that to a person." if s.edits("answer", "kept") else ""
-    return f"The run is over: {why}.\n\n" + summary(State(s.host)) + kept
+    return (f"The run is over: {why}.\n\n" + summary(State(s.host)) + kept
+            + "\n\nWhat to tell a person, and how: the eval-loop skill, reference/reporting.md.")
 
 
 def golden_is_right(host: Any, question: str, who: str, asks: Callable[[str], bool]) -> str:
@@ -953,7 +953,8 @@ def tries_not_right(s: State, version: str, qid: str) -> list[tuple[Row, Row, Ro
 
 def ask_diagnose(s: State, version: str, questions: list[str]) -> str:
     st = s.host.settings
-    out = [f"DIAGNOSE. {len(questions)} questions are not right on every try. Find why each one is, then hand in a finding for each.",
+    out = [f"DIAGNOSE. {len(questions)} questions are not right on every try. Find why each one is, then hand in a finding for each. "
+           "How: the eval-loop skill, reference/diagnose.md.",
            *about_misses(s, version),
            f"The model is in {st['repo']}. Queries go to {st['publisher']}: environment {st['environment']}, package {st['package']}, model {st['model_path']}.", ""]
     for q in questions:
@@ -989,7 +990,8 @@ def ask_propose(s: State, stage: str, questions: list[str]) -> str:
     version = s.run["base_model_version"] if stage == "search" else s.answered_best()
     what = ("make search return the needed fields. No agent answers in this stage: the saved searches are sent again"
             if stage == "search" else "make the answers right. Every question is answered again three times")
-    out = [f"PROPOSE, {stage} stage (it ends after {s.edits_left(stage)} more edits in a row that are not kept). Make one small edit to the model that will {what}.",
+    out = [f"PROPOSE, {stage} stage (it ends after {s.edits_left(stage)} more edits in a row that are not kept). Make one small edit to the model that will {what}. "
+           "How: the eval-loop skill, reference/improve.md.",
            f"The model is in {s.host.settings['repo']}. Write in what a thing means. Never write in an answer.", "", "What is wrong:"]
     rebuilt = s.without_measure(version, ": not returned")
     for q in questions:

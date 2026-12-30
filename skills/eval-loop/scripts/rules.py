@@ -3,8 +3,7 @@
 - kind: what answered a query (live, a table, or unknown).
 - weighted_percentile: one method for every latency summary.
 - query_shape / query_fields: what a query reads, from the server's own report of it.
-- table_annotations / check_annotations: the table annotations in model text,
-  what each sits on, and which ones an edit may not add.
+- table_annotations: the table annotations in model text, and what each sits on.
 """
 from __future__ import annotations
 

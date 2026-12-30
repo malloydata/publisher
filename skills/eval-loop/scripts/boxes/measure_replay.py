@@ -290,9 +290,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
              ) -> dict[str, Any]:
     """One query: a warm-up, then `a.repeats` timed calls, then its SQL's hash
     (`sql_identity`). None is made after one that timed out. `timed_query` sends one call (timed_query above)
-    and `compiled_sql` asks for the SQL (compiled_sql above);
-    query_replay passes its own names for them, so a test that replaces those
-    names still reaches every call."""
+    and `compiled_sql` asks for the SQL (compiled_sql above)."""
     cold = getattr(a, "cold", False) is True
 
     form: list[Callable[[str, str], str] | None] = [None]   # the cache-buster in use

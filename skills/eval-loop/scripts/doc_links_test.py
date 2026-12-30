@@ -25,6 +25,12 @@ class SkillReferences(unittest.TestCase):
                     missing.append(f"{doc.relative_to(SKILLS)}: {skill}/{ref}")
         self.assertEqual(missing, [])
 
+    def test_every_page_the_loop_names_at_a_step_exists(self):
+        named = {ref for f in SKILLS.glob("eval-loop/scripts/loop*.py") if not f.name.endswith("_test.py")
+                 for ref in re.findall(r"the eval-loop skill, (reference/[\w-]+\.md)", f.read_text(encoding="utf-8"))}
+        self.assertLessEqual({"reference/diagnose.md", "reference/improve.md", "reference/reporting.md"}, named)
+        self.assertEqual([r for r in sorted(named) if not (SKILLS / "eval-loop" / r).is_file()], [])
+
 
 if __name__ == "__main__":
     unittest.main()

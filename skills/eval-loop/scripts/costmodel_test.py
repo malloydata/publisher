@@ -6,7 +6,6 @@ import random
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
 
 import costmodel as cm  # noqa: E402
 import simulate as sim  # noqa: E402
@@ -253,8 +252,7 @@ class Ranges(unittest.TestCase):
 
 
 class NullIsUnknown(unittest.TestCase):
-    """A time, a size or a price nobody gave is unknown, never 0
-    (reference/latency-data.md)."""
+    """A time, a size or a price nobody gave is unknown, never 0."""
 
 
     def test_bytes_with_no_per_byte_price_are_unknown_and_a_cache_hit_is_free(self):
