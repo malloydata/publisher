@@ -1441,6 +1441,36 @@ describe("a table's ownership mark, as the table reads answer it", () => {
       });
    }
 
+   it("leaves out a mark longer than 4096 bytes, and never cuts one", async () => {
+      // To the byte: the longest mark answered, and one byte more.
+      const longest = MARK.padEnd(4096, "x");
+      const tooLong = `${longest}x`;
+      // Fewer than 4096 characters, more than 4096 bytes.
+      const wide = MARK.padEnd(4000, "é");
+      expect(Buffer.byteLength(longest)).toBe(4096);
+      expect(wide.length).toBeLessThan(4096);
+      const tables = { a: longest, b: tooLong, c: wide, d: MARK };
+      const one = (name: string) =>
+         reading(tables, (a) => a.getTable("lake", "stage", name));
+      expect((await one("a")).answer.ownedBy).toBe(longest);
+      for (const name of ["b", "c"]) {
+         expect("ownedBy" in (await one(name)).answer).toBe(false);
+      }
+      for (const list of [
+         (a: CatalogAdmin) => a.listTables("lake", "stage"),
+         (a: CatalogAdmin) => a.listTables("lake"),
+      ]) {
+         const { answer } = await reading(tables, list);
+         expect(answer.map((t) => [t.name, t.ownedBy])).toEqual([
+            ["a", longest],
+            ["b", undefined],
+            ["c", undefined],
+            ["d", MARK],
+         ]);
+         expect(answer.filter((t) => "ownedBy" in t)).toHaveLength(2);
+      }
+   });
+
    it("lists the marks with no statement more for more tables", async () => {
       const list = (a: CatalogAdmin) => a.listTables("lake", "stage");
       const few = await reading({ a: MARK }, list);
@@ -1468,6 +1498,17 @@ describe("a table's ownership mark, as the table reads answer it", () => {
          expect(schemas[name].required).not.toContain("ownedBy");
       }
       expect(schemas.OwnedBy.type).toBe("string");
+      expect(schemas.OwnedBy.maxLength).toBe(4096);
+      // list-catalog-tables has the field only through TableSummary.
+      expect(schemas.CatalogTableSummary.allOf).toContainEqual({
+         $ref: "#/components/schemas/TableSummary",
+      });
+      expect(
+         schemas.CatalogTableSummary.allOf.some(
+            (part: { properties?: object }) =>
+               part.properties && "ownedBy" in part.properties,
+         ),
+      ).toBe(false);
    });
 });
 

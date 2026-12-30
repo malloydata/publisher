@@ -687,9 +687,11 @@ a host can tell a build's table from any other before it writes or drops:
 ```
 
 A table PUT's answer, which reads the table after the write, can carry it too. The field is absent when the
-table carries no mark: a comment that does not start with `malloy-publisher:table` is not answered. It comes with
+table carries no mark. The rule: a comment that starts as a mark does, with `malloy-publisher:table` after any
+leading white space and one optional `"`, is answered whole, whoever wrote it, and no other comment is. One
+longer than 4096 bytes is left out, never cut. It comes with
 the read of the table's name, so a list costs the same with it. Keep it as one text: a later release may add
-fields. In a query string, URL-encode it whole, since it holds `%2F` as text. An absent `ownedBy` does not prove
+fields. No route of this release takes it back. An absent `ownedBy` does not prove
 that no build wrote the table (see "Not covered" above), and a mark can be copied, so it proves no right.
 
 A connection's `readableSchemas` may not list a schema a storage destination of its environment builds

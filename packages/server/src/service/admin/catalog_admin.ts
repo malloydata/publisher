@@ -2884,13 +2884,20 @@ const noSuchSchema = (catalog: string, schema: string) =>
       `No schema '${schema}' in catalog '${catalog}'.`,
    );
 
+/** The longest `ownedBy` answered, in bytes of UTF-8. A build's mark is a few hundred. */
+const OWNED_BY_MAX_BYTES = 4096;
+
 /**
  * A table's `ownedBy`: the comment that is a build's ownership mark, whole as
  * it is stored, whether or not this release reads the rest of it. Left out
- * for a table with no comment, or with any other.
+ * for a table with no comment, or with any other. Left out too, never cut,
+ * for one longer than {@link OWNED_BY_MAX_BYTES}: anyone who can write to the
+ * catalog can write a comment, and it is compared whole.
  */
 const ownedByOf = (comment: unknown): { ownedBy?: string } =>
-   typeof comment === "string" && startsAsOwnedTableMark(comment)
+   typeof comment === "string" &&
+   startsAsOwnedTableMark(comment) &&
+   Buffer.byteLength(comment, "utf8") <= OWNED_BY_MAX_BYTES
       ? { ownedBy: comment }
       : {};
 
