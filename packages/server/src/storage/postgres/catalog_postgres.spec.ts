@@ -164,13 +164,27 @@ class SessionPooler {
       }
       const session = net.connect(this.target.port, this.target.host);
       this.keep(session);
-      this.untilReady(session, (greeting) =>
-         this.join(client, session, greeting),
-      );
+      // A new session's login is the client's to answer (a password, where
+      // the database asks for one), so each side hears the other until the
+      // session is ready.
+      const up = (data: Buffer) => session.write(data);
+      const down = (data: Buffer) => client.write(data);
+      client.on("data", up);
+      session.on("data", down);
+      this.untilReady(session, (said) => {
+         client.off("data", up);
+         session.off("data", down);
+         this.join(client, session, fromAuthenticationOk(said), true);
+      });
       session.write(startup);
    }
 
-   private join(client: net.Socket, session: net.Socket, greeting: Buffer) {
+   private join(
+      client: net.Socket,
+      session: net.Socket,
+      greeting: Buffer,
+      greeted = false,
+   ) {
       const down = (data: Buffer) => client.write(data);
       session.on("data", down);
       session.once("close", () => client.destroy());
@@ -189,7 +203,7 @@ class SessionPooler {
          head.writeInt32BE(4 + sql.length, 1);
          session.write(Buffer.concat([head, sql]));
       });
-      client.write(greeting);
+      if (!greeted) client.write(greeting);
    }
 
    /** All that `session` says up to ReadyForQuery, the last six bytes of it. */
@@ -203,6 +217,23 @@ class SessionPooler {
       };
       session.on("data", listen);
    }
+}
+
+/**
+ * What a session said from AuthenticationOk on: the greeting for a later
+ * client, which is asked for no password of its own.
+ */
+function fromAuthenticationOk(said: Buffer): Buffer {
+   for (let at = 0; at + 5 <= said.length; ) {
+      const length = said.readInt32BE(at + 1);
+      const isOk =
+         said[at] === "R".charCodeAt(0) &&
+         length === 8 &&
+         said.readInt32BE(at + 5) === 0;
+      if (isOk) return said.subarray(at);
+      at += 1 + length;
+   }
+   return said;
 }
 
 async function freePort(): Promise<number> {
