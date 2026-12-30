@@ -251,6 +251,29 @@ source: c is wh.table('s.second')
       expect(later).not.toBe(keys["nowhere.malloy"]);
    });
 
+   it("is the same whichever other connections the environment has", async () => {
+      const files = {
+         "one.malloy": "source: a is wh.table('s.orders')",
+         "two.malloy": "import 'one.malloy'\nsource: b is a",
+      };
+      const keys = await keysOf(files);
+      // One that no text names, added and taken away.
+      expect(
+         await keysOf(files, { connections: ["wh", "duckdb", "added"] }),
+      ).toEqual(keys);
+      expect(await keysOf(files, { connections: ["wh"] })).toEqual(keys);
+   });
+
+   it("is another once a connection that the text names is configured", async () => {
+      const files = { "one.malloy": "source: a is wh.table('s.orders')" };
+      const without = await keysOf(files, {
+         connections: ["duckdb"],
+         inputs: [sql("select 1 as id")],
+      });
+      expect(without["one.malloy"]).toBeDefined();
+      expect(without).not.toEqual(await keysOf(files));
+   });
+
    it("knows every table that a compile asks for, in every package", async () => {
       let keyed = 0;
       for (const dir of REPOSITORY_PACKAGES) {

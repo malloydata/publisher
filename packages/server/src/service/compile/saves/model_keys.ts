@@ -30,10 +30,12 @@ import { sqlTextsOf, type SqlTexts } from "./sql_texts";
 
 /** What every text of one version is compiled with. */
 export interface CompiledWith
-   extends Pick<
-      AuthorModelInput,
-      "connections" | "queriesLimited" | "compilerOutput"
-   > {
+   extends Pick<AuthorModelInput, "queriesLimited" | "compilerOutput"> {
+   /**
+    * The connections the version may use. No key holds them: they say only
+    * which of the connections a text names has a dialect to ask for.
+    */
+   connections: readonly string[];
    /**
     * Every table and SQL text the version reads, with the schema its compiles are
     * given, or null where none could be read.
@@ -242,14 +244,13 @@ export class ModelKeys {
       { path, textHash, tables, dialects, styles, unboundExtract }: ReadFile,
       imports: AuthorModelInput["imports"],
    ): string {
-      const { connections, queriesLimited, compilerOutput } = this.given;
+      const { queriesLimited, compilerOutput } = this.given;
       return compiledModelKey({
          kind: "author",
          path,
          textHash,
          imports,
          inputs: [...new Set(tables), ...this.sql.values()],
-         connections,
          ...(dialects.length > 0 && { dialects }),
          styles,
          queriesLimited,
@@ -317,7 +318,8 @@ export class ModelKeys {
       const connectionDialects: Record<string, string> = {};
       let known = true;
       for (const connection of parsed.connections) {
-         // The compile fails on it, and the key holds the names there are.
+         // The compile fails on it, and nothing of it is saved. Once it is
+         // configured its dialect is in the key, so the key is another then.
          if (!this.given.connections.includes(connection)) continue;
          const dialect = this.dialects.get(connection);
          if (dialect === undefined) {
