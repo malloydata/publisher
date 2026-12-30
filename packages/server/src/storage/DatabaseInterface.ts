@@ -339,14 +339,14 @@ export interface ResourceRepository
     * is read or written, and a step that fails undoes the others. Answers the
     * credentials it changed as {@link updateCredentials} does, and as `owned`
     * the storage destinations of a `configured` change that build into a schema
-    * some package's pipelines own, read in that transaction: saved, not to be
-    * served.
+    * some package's pipelines own, read in that transaction: saved, for the
+    * caller to leave out of what it serves.
     */
    applyEnvironmentChange(
       environmentId: string,
       change: EnvironmentChange,
    ): Promise<{ owned: OwnedDestination[]; credentials: string[] }>;
-   /** Those of `destinations` that build into a schema some package's pipelines own, of any environment: a request's are refused, and a load leaves them out. */
+   /** Those of `destinations` that build into a schema some package's pipelines own, of any environment. */
    listOwnedDestinations(
       destinations: readonly NamedSettings[],
    ): Promise<OwnedDestination[]>;
@@ -911,7 +911,7 @@ export interface EnvironmentChange {
     * standing in for a missing directory, must not delete what it lacks.
     */
    prune?: { connections?: boolean; storageDestinations?: boolean };
-   /** The lists come from a configuration load, which saves a storage destination that builds into a schema some package's pipelines own, and leaves it out of what it serves ({@link ResourceRepository.applyEnvironmentChange}). */
+   /** Save a storage destination that builds into a schema some package's pipelines own and answer it, rather than refuse the change: for lists from a configuration load, which has no caller to refuse ({@link ResourceRepository.applyEnvironmentChange}). */
    configured?: boolean;
 }
 

@@ -301,6 +301,17 @@ function claimsBehave(
       expect(await repo.listStorageDestinations(builder)).toEqual([]);
    });
 
+   it("lets a destination build into a schema whose owner's environment an earlier release deleted", async () => {
+      const sm = await openStore();
+      const repo = sm.getRepository();
+      const key = await schemaIn(repo);
+      const { environmentId: builder } = await schemaIn(repo);
+      expect(await claimed(repo, claimOf(key, "a"))).toBe("a");
+      await deleteRowAlone(sm, key);
+      await repo.applyEnvironmentChange(builder, buildingInto(key));
+      expect(await repo.isDestinationSchema(key)).toBe(true);
+   });
+
    it("refuses a destination whose settings do not tell its catalog, by the name of a schema a package owns", async () => {
       const repo = await open();
       const key = { ...(await schemaIn(repo)), schemaName: `raw_${unique()}` };
