@@ -499,6 +499,8 @@ class ProxyConnection {
    public readonly connectionType: string | undefined;
    /** See {@link ConnectionMetadata.movesTo}. */
    public readonly movesTo: DestinationMove | undefined;
+   /** See {@link ConnectionMetadata.bigQueryProject}. */
+   public readonly bigQueryProject: string | undefined;
    /** See {@link ConnectionMetadata.storedIdentity}. */
    public readonly storedIdentity: string | undefined;
 
@@ -515,6 +517,7 @@ class ProxyConnection {
       this.extractAddresses = new Map(metadata.extractAddresses ?? []);
       this.targetAddresses = new Set(this.extractAddresses.values());
       this.connectionType = metadata.connectionType;
+      this.bigQueryProject = metadata.bigQueryProject;
       this.storedIdentity = metadata.storedIdentity;
       this.movesTo = metadata.movesTo
          ? {

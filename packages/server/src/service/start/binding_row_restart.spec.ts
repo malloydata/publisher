@@ -20,7 +20,7 @@ import { runToSettled } from "../../test_helpers/materialization_service_harness
 import { pollUntil } from "../../test_helpers/poll";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { outputsOf } from "../address/compiler_output";
+import { VERSION_OUTPUT, outputsOf } from "../address/compiler_output";
 import stated from "../address/compiler_output.json";
 import { parseEnvironmentName, VersionRef } from "../core/identity";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
@@ -29,9 +29,13 @@ import { PackageLoadPool } from "../package/load/package_load_pool";
 import { EnvironmentStore } from "../server_root/environment_store";
 import { holdVersions } from "./server_versions";
 
-/** What 0.31 writes in the row, by its own listings. */
-const OF_0_31 = outputsOf({
+/**
+ * What 0.31.0 to 0.32.2 write in the row: their own listings, and the key of a
+ * model file as it was made then (`changes`).
+ */
+const OF_EARLIER = outputsOf({
    ...stated,
+   changes: stated.changes.slice(0, 1),
    listings: "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b",
 }).versionOutput;
 const NAME = { environmentName: "Shop", packageName: "sales" };
@@ -256,7 +260,7 @@ it("keeps its saves while neither the manifest nor the warehouse can be read, th
    });
 }, 120_000);
 
-it("keeps the saves of a row that 0.31 wrote, and lists only those in use after the next bind", async () => {
+it("does not keep the saves that only a row of an earlier release names, and makes them again at the next bind", async () => {
    const key = async (repository: ResourceRepository) =>
       [await environmentId(repository), "sales", VERSION] as const;
    const rowOf = async (repository: ResourceRepository) =>
@@ -270,7 +274,7 @@ it("keeps the saves of a row that 0.31 wrote, and lists only those in use after 
       keys = models.keys;
       const binding = JSON.stringify({
          ...rest,
-         models: { compilerOutput: OF_0_31, keys: [...keys, other] },
+         models: { compilerOutput: OF_EARLIER, keys: [...keys, other] },
       });
       expect(
          await repository.putVersionBinding!(...(await key(repository)), {
@@ -286,23 +290,35 @@ it("keeps the saves of a row that 0.31 wrote, and lists only those in use after 
       recursive: true,
    });
    fs.copyFileSync(path.join(directory, file), path.join(directory, ofOther));
-   const both = [...files, ofOther].sort();
+   expect(saved()).toEqual([...files, ofOther].sort());
+   // A key of then names no save of now, so a start keeps none for such a row:
+   // what was saved under it is deleted, though no bind has replaced it yet.
+   const ofRow = (file: string) =>
+      [...keys, other].some((each) => file.includes(each));
+   const withoutRow = files.filter((file) => !ofRow(file));
+   expect(withoutRow.length).toBeLessThan(files.length);
    const warehouseBack = warehouseAway();
    try {
       await served(async ({ bound }) => {
          expect(bound()).toEqual([]);
-         expect(saved()).toEqual(both);
+         expect(saved()).toEqual(withoutRow);
       });
    } finally {
       warehouseBack();
    }
-   await served(async ({ repository, bound, compiled }) => {
+   // The next start's bind makes them again, before the server is ready, and
+   // the row is this release's.
+   await served(async ({ repository, bound }) => {
+      expect(bound()).toEqual(addresses);
+      expect(saved()).toEqual(files);
+      const { models } = JSON.parse((await rowOf(repository)).binding);
+      expect(models).toEqual({ compilerOutput: VERSION_OUTPUT, keys });
+   });
+   await served(async ({ bound, compiled }) => {
       expect(bound()).toEqual(addresses);
       expect(compiled()).toBe(0);
-      const { models } = JSON.parse((await rowOf(repository)).binding);
-      expect(models.keys).toEqual(keys);
+      expect(saved()).toEqual(files);
    });
-   await served(async () => expect(saved()).toEqual(files));
 }, 120_000);
 
 it("deletes the saves that no row names", async () => {

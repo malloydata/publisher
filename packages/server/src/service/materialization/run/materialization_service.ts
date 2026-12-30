@@ -456,7 +456,8 @@ async function storedReadFor(
  * stored read its query routed to, or undefined: it runs on another
  * connection than its origin, answers other columns than it holds, or
  * leaves one of its stored upstreams unread (for rollups, every one of a
- * base), so it would read the origin's raw rows in that table's place.
+ * base), so it would read the origin's raw rows in that table's place. One
+ * whose rows it takes only from another's table (`nested`) may be unread.
  */
 export function storedAnswerProblem(
    p: Pick<PlannedExtract, "storedUpstreams" | "originConnection" | "columns">,
@@ -479,7 +480,7 @@ export function storedAnswerProblem(
    ) {
       return `its query over the stored tables answers the columns ${answered.columns.join(", ")}, where it holds ${planned.join(", ")}`;
    }
-   const upstreams = p.storedUpstreams ?? [];
+   const upstreams = (p.storedUpstreams ?? []).filter((u) => !u.nested);
    const rollups = upstreams.filter((u) => u.origin === "rollup");
    const unread = upstreams.find(
       (u) => u.origin !== "rollup" && !answered.reads.has(u.sourceEntityId),
