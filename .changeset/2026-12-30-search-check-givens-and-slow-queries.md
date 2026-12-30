@@ -5,7 +5,7 @@
 The small evaluation loop asks as a caller, guards search, and times slow queries
 
 - A question can hold `givens`, the values its caller has, such as a region. The loop sends them with every search and query of that question, and with its golden's query. The answering agent is told that the caller is set, and neither the names nor the values. A changed caller makes a new golden version.
-- Rows saved by an earlier version are read. A column this version does not know is left out, and one the rows lack is empty. `rows.duckdb` is made again from the saved parquet files, and the old one is kept as `rows.duckdb.before`. When rows are only in `rows.duckdb`, the loop still stops. **What to do** then: start with a new rows folder.
+- A saved column this version does not know is not read. A local `rows.duckdb` of an earlier version is refused. **What to do:** start with a new rows folder.
 - `[speed] givens` holds the values to time queries with when a log names a query's givens and not their values. A query that still lacks one is left out, counted and named.
 - `search_check.py` checks search on its own: written searches in, scores out, no agent. `run` scores a file of searches and `compare` sets two runs side by side. `reference/search-check.md` describes it.
 - An answer edit that makes search lose a field it returned on every try before is asked again, and when the loss holds it waits for a person. The end summary says which search misses came with a wrong answer and which with a right one.

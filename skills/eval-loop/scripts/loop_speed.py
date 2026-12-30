@@ -1262,7 +1262,7 @@ def change_said(r: Row, least: dict[str, float]) -> str:
     return "no clear change" if way == "within" else f"{way}, so it may be refused" if way == "slower" else way
 
 
-NO_TABLE, DEAR = ". No table", 0.1       # the start of the text below, which the run's reason holds; and the share of a day from which a query is named
+NO_TABLE, DEAR = ". No table is listed", 0.1       # the start of the text below, which the run's reason holds; and the share of a day from which a query is named
 
 
 def no_table_said(s: State, times: dict[str, Rows], served: set[str], skips: list[str]) -> str:
@@ -1272,7 +1272,7 @@ def no_table_said(s: State, times: dict[str, Rows], served: set[str], skips: lis
     dear = sorted((q for q in part if q in why and q not in served and part[q] >= DEAR * sum(part.values()) > 0), key=lambda q: -part[q])
     told = {q: "it gives one row, and the Publisher never reads a stored table for such a query" if why[q] == simulate.ONE_ROW_WHY
             else re.split(r", which a replay| \(", why[q])[0] for q in dear}
-    return "".join(f"{NO_TABLE} is listed for `{loop.clip(' '.join(s.queries[q]['query_text'].split()), 80)}`, {part[q] / sum(part.values()):.0%} of the {'data read' if unit == 'bytes' else 'query time'} of a day: {told[q]}" for q in dear)
+    return "".join(f"{NO_TABLE} for `{loop.clip(' '.join(s.queries[q]['query_text'].split()), 80)}`, {part[q] / sum(part.values()):.0%} of the {'data read' if unit == 'bytes' else 'query time'} of a day: {told[q]}" for q in dear)
 
 
 def not_helped(s: State) -> list[str]:
@@ -1496,7 +1496,7 @@ def ask_pick(s: State) -> str:
         "PICK. This choice is a person's, not yours. Show them this list and ask which: the recommended set, some of the numbers, or none. "
         "Nothing has been built, and every number after `now` is a prediction. " + read_said(s, s.times(s.offered[0]["run_id"])), "",
         f"Cost ({price_said(s.run)}). Goal: {s.run['goal']}. {not_counted(s, day(s, changes, [(s.offered[0], changes)], is_managed(s.offered[0])))}", "",
-        *(x for c in s.offered for x in [*option_said(s, c), *cost_of(s, c)]), *not_helped(s), *([f"No table{dear}"] if dear else []), "", set_said(s), "",
+        *(x for c in s.offered for x in [*option_said(s, c), *cost_of(s, c)]), *not_helped(s), *([f"{NO_TABLE[2:]}{dear}"] if dear else []), "", set_said(s), "",
         "When they have answered, submit a file holding", json.dumps({"pick": [c["candidate_n"] for c in suggested(s)] or [1], "picked_by": "who picked", "reason": "what they said"}),
         "with the numbers they picked, or, for none, the same with", json.dumps({"pick": []}), "If no person is here to ask, stop now. The run waits."])
 

@@ -92,7 +92,7 @@ class Host:
         return p.stdout
 
     def check_tables(self) -> None:
-        """Make the tables from schema.sql the first time. A store another version made is made again from the saved parquet files."""
+        """Make the tables from schema.sql the first time; after that, refuse a store made from another one."""
         if not self.db.exists():
             if any(self.where.glob("*.parquet")):       # copied without it: new, empty tables would be written over them
                 raise Stop(f"{self.db} is missing, and the folder holds parquet files, so nothing was written. Copy rows.duckdb "
@@ -107,35 +107,8 @@ class Host:
         want = {t: list(x["columns"]) for t, x in self.schema.items()}
         if have != want:
             wrong = sorted(t for t in {*have, *want} if have.get(t) != want.get(t))
-            if not self.remake(have):
-                raise Stop(f"the tables {', '.join(wrong)} in {self.db} are not as schema.sql has them. Rows are not converted: "
-                           f"start with a new rows folder")
-
-    def remake(self, have: dict[str, list[str]]) -> bool:
-        """A new rows.duckdb with the tables of schema.sql, filled from the parquet files: a column they lack is null, and one
-        schema.sql lacks is left out. False, and nothing changed, when the old store has rows that the files do not hold.
-        The old store stays beside the new one, as rows.duckdb.before."""
-        files = {t: f"from '{self.where}/{t}.parquet'" for t in {*have, *self.schema} if (self.where / f"{t}.parquet").exists()}
-        for t in have:
-            key = ", ".join(self.schema[t]["key"]) if t in self.schema else "*"
-            only_here = f"select {key} from {t}" + (f" except select {key} {files[t]}" if t in files else "")
-            if json.loads(self.sql(f"select count(*) n from ({only_here});", True))[0]["n"]:
-                return False
-        held = {t: {r["column_name"] for r in json.loads(self.sql(f"select column_name from (describe select * {of});", True))} for t, of in files.items()}
-        old, before = self.db, self.where / "rows.duckdb.before"
-        with tempfile.TemporaryDirectory(dir=self.where) as tmp:
-            self.db = pathlib.Path(tmp) / "rows.duckdb"
-            try:
-                self.sql(".bail on\n" + SCHEMA.read_text() + "".join(f"\ninsert into {t} by name select {', '.join(c for c in x['columns'] if c in held[t])} {files[t]};"
-                                                                      for t, x in self.schema.items() if t in held)
-                         + "".join(f"\ncopy {t} to '{tmp}/{t}.parquet' (format parquet);" for t in self.schema))
-                old.replace(before)
-                self.db.replace(old)
-                for t in self.schema:
-                    (pathlib.Path(tmp) / f"{t}.parquet").replace(self.where / f"{t}.parquet")
-            finally:
-                self.db = old
-        return True
+            raise Stop(f"the tables {', '.join(wrong)} in {self.db} are not as schema.sql has them. Rows are not converted: "
+                            f"start with a new rows folder")
 
     def rows(self, table: str, **where: Any) -> list[dict[str, Any]]:
         cond = " and ".join(f"{k} = {_literal(v)}" for k, v in where.items()) or "true"
