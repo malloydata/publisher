@@ -199,7 +199,7 @@ export interface GraftScope {
 export interface GateClassificationDeps {
    /**
     * Shape memo, keyed
-    * `${cacheScope}\u0000${route}\u0000${liftTarget}\u0000${filterText}\u0000${landing when lifted on the graft target}`
+    * `${cacheScope}\u0000${route}\u0000${the lift target's sourceID, else its name}\u0000${filterText}\u0000${landing when lifted on the graft target}`
     * (see `Model.gateShapeCache` for why `cacheScope` is in the key).
     *
     * `route` is in the key because both routes synthesize the same
@@ -427,8 +427,16 @@ export async function resolveGateShape(
    // many sources it is grafted through, so finding it on a chain proves that
    // source's rows are filtered. A base's gate that could only be lifted on the
    // graft target is kept apart from that target's own gate of the same text.
+   // The source is keyed by its `sourceID`: a model that imports one source
+   // under two names holds it twice, and a join of it is held to both.
    const liftedOnTarget = landing !== undefined && liftTarget === graftTarget;
-   const cacheKey = `${graftScope.cacheScope}\u0000${entry.route}\u0000${liftTarget}\u0000${filterText}\u0000${liftedOnTarget ? JSON.stringify(landing) : ""}`;
+   const lifted = graftScope.modelDef.contents[liftTarget] as
+      | SourceDef
+      | undefined;
+   const liftSource = lifted?.sourceID
+      ? `id:${lifted.sourceID}`
+      : `name:${liftTarget}`;
+   const cacheKey = `${graftScope.cacheScope}\u0000${entry.route}\u0000${liftSource}\u0000${filterText}\u0000${liftedOnTarget ? JSON.stringify(landing) : ""}`;
 
    let cached = deps.gateShapeCache.get(cacheKey);
    if (!cached) {

@@ -11,7 +11,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { AccessDeniedError } from "../../src/errors";
+import { AccessDeniedError, NotQueryableError } from "../../src/errors";
 import { unrecordedAudit } from "../../src/service/governance/access_record";
 import {
    PackageLoadPool,
@@ -393,6 +393,83 @@ run: ungated extend {
       expect(await units(join(`open_either extend {} ${PAY}`))).toEqual([
          5, 7, 9,
       ]));
+});
+
+describe("a source the served file imports under two names", () => {
+   let twoNames: LoadedTempPackage;
+   beforeAll(async () => {
+      twoNames = await loadTempPackage(
+         {
+            ...PARTIAL_FILES,
+            "index.malloy": `##! experimental { access_modifiers givens composite_sources }
+import { STORE_ID, root, f0 } from "base.malloy"
+import { again is f0 } from "base.malloy"
+export { root, f0, again }
+`,
+         },
+         { prefix: "publisher-filter-landing-two-names-" },
+      );
+   });
+   afterAll(async () => twoNames.cleanup());
+
+   const joined = (source: string) =>
+      units(
+         `run: root extend { join_cross: j is ${source} } -> { group_by: units is j.units }`,
+         twoNames,
+      );
+
+   for (const name of ["f0", "again"]) {
+      it(`answers a caller's join to ${name}, filtered`, async () => {
+         for (const source of [name, `${name} extend { dimension: d is 1 }`]) {
+            expect(await joined(source)).toEqual([5, 7]);
+         }
+      });
+
+      it(`refuses a join to ${name} that moves the filter's field`, async () => {
+         const outcome = await joined(`${name} ${REBIND}`).catch(
+            (e: unknown) => e,
+         );
+         expect(outcome).toBeInstanceOf(AccessDeniedError);
+      });
+   }
+});
+
+describe("a field named after the source a join extends", () => {
+   const named = (field: string, source = "ungated") =>
+      `run: member extend { join_cross: j is ${source} extend { dimension: d is 1 } } -> { group_by: units is j.units; ${field} }`;
+
+   // Each field's text starts with a function, a column, or a column in brackets.
+   for (const field of [
+      "aggregate: ungated is count()",
+      "group_by: ungated is item_id",
+      "group_by: ungated is (item_id + 1)",
+   ]) {
+      it(`answers with \`${field}\``, async () =>
+         expect(new Set(await units(named(field)))).toEqual(
+            new Set([5, 7, 9]),
+         ));
+   }
+
+   it("keeps the filter of the source the field is named after", async () =>
+      expect(
+         new Set(await units(named("aggregate: g is count()", "g"))),
+      ).toEqual(new Set([5, 7])));
+
+   it("still finds the base of a join that has a source's name", async () => {
+      // `ungated` is both an open source and the request's join to `g`.
+      const through = (base: string) =>
+         `run: member extend { join_cross: ungated is ${base} extend { dimension: d is 1 } } extend { rename: j is ungated } -> { group_by: units is j.units; aggregate: ungated is count() }`;
+      expect(new Set(await units(through("g")))).toEqual(new Set([5, 7]));
+      await denied(through("paid_either"));
+      await denied(through("compose(g, member)"));
+   });
+
+   it("refuses when the text after the name cannot be read", async () => {
+      const outcome = await units(named("group_by: ungated is 'x'")).catch(
+         (e: unknown) => e,
+      );
+      expect(outcome).toBeInstanceOf(NotQueryableError);
+   });
 });
 
 describe("the filter is matched by the object the server added", () => {

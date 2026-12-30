@@ -9,10 +9,12 @@
  * as if it were an extra run target (`docs/authorize.md`). Everything here
  * decides on compiler-set facts the caller cannot write: a join's `location`
  * (the author's only when its URL is one of the on-disk model's own files) and
- * its `sourceID` (`name@declaring-url`). A join struct's annotations are never
- * read — an annotated join REPLACES them — and caller text is read only where
- * the IR keeps no link at all (an inline `x extend { … }`, and the derivation
- * chain of a caller-declared source).
+ * its `sourceID` (`name@declaring-url`). Where the IR keeps no such link (an
+ * inline `x extend { … }`, and the derivation chain of a caller-declared
+ * source), two weaker ones are read: caller text, and the gate notes Malloy
+ * copies onto the struct, matched by object and never by what they say. A note
+ * the caller writes on a join REPLACES the copied ones, so a join that shows no
+ * gate note proves nothing, and one whose note no source here owns is refused.
  *
  * Model-state-free on purpose, so `Model` supplies what only it knows (which
  * names the on-disk model declares) through {@link CallerJoinContext}.
@@ -717,11 +719,26 @@ export function resolveCallerJoin(
       return gatedAbove || fail(callerJoin.alias);
    };
 
+   // Whether `name`, read after an `is`, could be what a join or a source is
+   // declared over: a name the model or the text declares, `compose(…)`, or
+   // text the scan could not read. (Restricted mode refuses the other base,
+   // `connection.table(…)`.) Anything else is a field or a function.
+   const couldBeJoined = (name: string): boolean =>
+      name === UNREADABLE_BASE ||
+      name.toLowerCase() === "compose" ||
+      Object.hasOwn(compiledModelDef.contents, name) ||
+      context.isModelSource(name) ||
+      context.isModelQuery(name) ||
+      text.joins().has(name) ||
+      text.isEdges().has(name);
+
    // Record every source the text leads to from the join's name; each must
    // prove out. A join may be renamed, and renamed to or from the name of a
    // source, so every `NAME is BASE` step is followed whether or not NAME is a
    // source as well: the join's own base is then always among those reached,
-   // and a step that is not the join's only adds a source to prove.
+   // and a step that is not the join's only adds a source to prove. One step is
+   // not followed: from a source's name to a name nothing here could join, which
+   // is a field named after the source (`orders is count()`).
    const addTextBases = (forBoundary: boolean): boolean => {
       const join = callerJoin.join;
       const basesOf = (name: string) => [
@@ -736,8 +753,10 @@ export function resolveCallerJoin(
       for (const base of reached) {
          if (base === UNREADABLE_BASE) return fail(callerJoin.alias);
          const next = basesOf(base);
-         for (const name of next) reached.add(name);
          const entry = contentsStruct(compiledModelDef, base);
+         for (const name of next) {
+            if (!entry || couldBeJoined(name)) reached.add(name);
+         }
          if (!entry && join.type === "composite") {
             // `j is compose(a, b)`: its members are walked from the struct.
             // Any other name no source has is a field that shares the alias
