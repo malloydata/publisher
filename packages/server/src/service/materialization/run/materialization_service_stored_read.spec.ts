@@ -19,7 +19,7 @@ const upstream = (sourceEntityId: string, origin: string, label: string) => ({
 });
 
 const planned = (
-   storedUpstreams: ReturnType<typeof upstream>[],
+   storedUpstreams: (ReturnType<typeof upstream> & { nested?: true })[],
 ): Pick<PlannedExtract, "storedUpstreams" | "originConnection" | "columns"> =>
    ({
       storedUpstreams,
@@ -48,6 +48,17 @@ describe("an extract's stored read, checked before it is built from", () => {
       );
       expect(storedAnswerProblem(p, answer(["m_addr"]))).toContain(
          "does not read v.by_id's table, so it would read the origin's raw rows in its place",
+      );
+   });
+
+   it("takes a table built on another stored one, in place of both", () => {
+      const p = planned([
+         { ...upstream("m_addr", "materialize", "m"), nested: true },
+         upstream("n_addr", "materialize", "n"),
+      ]);
+      expect(storedAnswerProblem(p, answer(["n_addr"]))).toBe(undefined);
+      expect(storedAnswerProblem(p, answer(["m_addr"]))).toContain(
+         "does not read n's table",
       );
    });
 
