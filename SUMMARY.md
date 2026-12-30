@@ -42,9 +42,9 @@ Plan: docs/plans/0.33.0-plan.md.
 | pr-r13c | — | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
 | pr-r5d | pr-m0 | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
 | pr-r6t | — | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
-| pr-r11a | — | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
+| pr-r11a | — | claimed | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
 | pr-r11b | — | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
-| pr-r12 | — | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
+| pr-r12 | — | claimed | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
 | pr-n0 | — | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
 | pr-n1 | pr-i9, pr-n0 | blocked | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
 | pr-n2 | pr-n1 | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
@@ -58,7 +58,7 @@ Plan: docs/plans/0.33.0-plan.md.
 | pr-r26 | pr-r12, pr-r6c | blocked | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
 | pr-r27 | — | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
 | pr-r28 | — | blocked | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
-| pr-r6b | — | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
+| pr-r6b | — | claimed | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
 | pr-r20 | — | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
 | pr-r16c | pr-r16a | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |
 | pr-r23 | — | pending | The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs) |

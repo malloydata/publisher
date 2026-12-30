@@ -1063,9 +1063,9 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
-      "claimedBy": null,
-      "leaseUntil": null,
+      "status": "claimed",
+      "claimedBy": "agent (Claude Code)",
+      "leaseUntil": "2026-12-31T00:33:39.140Z",
       "outputs": {},
       "evidence": []
     },
@@ -1115,9 +1115,9 @@
         "monitoring": "M5"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
-      "claimedBy": null,
-      "leaseUntil": null,
+      "status": "claimed",
+      "claimedBy": "agent (Claude Code)",
+      "leaseUntil": "2026-12-31T00:33:39.072Z",
       "outputs": {},
       "evidence": []
     },
@@ -1511,9 +1511,9 @@
         "monitoring": "M2"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
-      "claimedBy": null,
-      "leaseUntil": null,
+      "status": "claimed",
+      "claimedBy": "agent (Claude Code)",
+      "leaseUntil": "2026-12-31T00:33:39.008Z",
       "outputs": {},
       "evidence": []
     },
