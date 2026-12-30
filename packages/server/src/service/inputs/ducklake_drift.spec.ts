@@ -771,3 +771,59 @@ describe("an extract a version has bound, after its destination moved", () => {
       );
    });
 });
+
+describe("the table an extract copies, when another model file is refused", () => {
+   const COPY = `#(extract) into="lake.direct_x"
+query: direct_extract is duckdb.table('customers.csv') -> { select: name }
+`;
+   const BROKEN = " extend { dimension: x is no_such_field }";
+   const packageOf = (copyTail: string, otherTail: string) =>
+      writeTempPackage(
+         {
+            "copy.malloy": `${COPY}${copyTail}`,
+            "other.malloy": `source: other is duckdb.sql("select 1 as a")${otherTail}\n`,
+            "customers.csv": "id,name\n7,ann\n",
+         },
+         { name: "lakeshop" },
+      );
+   const sound = packageOf("", "");
+   const otherBroken = packageOf("", BROKEN);
+   const copyBroken = packageOf(
+      `source: bad is duckdb.sql("select 1 as b")${BROKEN}\n`,
+      "",
+   );
+   beforeAll(() => {
+      connection = { ...lakeConnection, managed: true };
+      withDestination = true;
+   });
+   afterAll(async () => {
+      await releaseAll();
+      withDestination = false;
+      connection = lakeConnection;
+      for (const temp of [sound, otherBroken, copyBroken]) temp.cleanup();
+   });
+
+   /** The verdict of the extract's origin, once the version's files are those in `dir`. */
+   async function originIn(dir: string) {
+      const published = await load(undefined, { dir: sound.dir });
+      const captured = published.getInputContract()!;
+      await releaseAll();
+      const pkg = await load({ contract: captured }, { dir });
+      const { inputs } = pkg.inputsAnswer();
+      return inputs?.find((i) => i.handle.includes("customers.csv"));
+   }
+
+   it("keeps its own verdict while the file that declares the extract compiles", async () => {
+      const origin = await originIn(otherBroken.dir);
+      expect(origin).toMatchObject({ verdict: "bound" });
+      expect(origin?.findings ?? []).toEqual([]);
+   });
+
+   it("is refused when the file that declares the extract is", async () => {
+      const origin = await originIn(copyBroken.dir);
+      expect(origin).toMatchObject({ verdict: "refused", reason: "refused" });
+      expect(origin?.findings?.map((f) => f.code)).toEqual([
+         "load-model-refused",
+      ]);
+   });
+});

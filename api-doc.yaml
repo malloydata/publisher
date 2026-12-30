@@ -8145,8 +8145,8 @@ components:
           description: >-
             Why the handle is bound as it is (docs/inputs.md, §3): the runtime
             default; `refused`, bound to the refusal provider because its
-            binding check fails; `healed`, bound again after a refusal. An
-            open set.
+            binding check fails, or read only by model files that the load
+            refused; `healed`, bound again after a refusal. An open set.
         verdict:
           type: string
           enum: [bound, refused]
@@ -8156,9 +8156,10 @@ components:
             409 SOURCE_REFUSED). Refused too when no model file that compiled
             reads it and the load refused one: `findings` holds one
             `load-model-refused` that says how many it refused and names the
-            first three, and their queries answer 409 MODEL_REFUSED. Absent
-            where nothing is enforced: a load that captured the contract, or
-            `refuseOnDrift` off.
+            first three, and their queries answer 409 MODEL_REFUSED. That is
+            said also with `refuseOnDrift` off. Otherwise absent where nothing
+            is enforced: a load that captured the contract, or `refuseOnDrift`
+            off.
         contractOrigin:
           type: string
           enum: [declared, inferred]
@@ -8171,14 +8172,16 @@ components:
             What the binding check found when this load held the input to its
             contract (docs/inputs.md, §4); absent when the load checked
             nothing (a load that captured the contract). An error refuses the
-            input (`verdict: refused`); a warning refuses nothing.
+            input (`verdict: refused`); a warning refuses nothing. For an
+            input that only refused model files read, that finding comes first.
           items:
             $ref: "#/components/schemas/LoadFinding"
         state:
           type: string
           enum: [bound, waiting, broken]
           description: >-
-            Since 0.31.0. `bound`: the last finished check found what the
+            Since 0.31.0. How the check of the input itself ended, whatever
+            `verdict` says of the model files that read it. `bound`: the last finished check found what the
             contract says, or none is needed (a file of the package itself).
             `waiting`: no finished check counts yet, as after an edit of the
             connection. `broken`: the last finished check found something else,

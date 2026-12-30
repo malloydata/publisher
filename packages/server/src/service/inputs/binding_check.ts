@@ -1086,7 +1086,7 @@ export function readByRefusedFiles(
       cause: "model_text",
       code: "load-model-refused",
       severity: "error",
-      message: `No model file that compiled reads this table, and ${refused}.`,
+      message: `No model file that compiled reads this input, and ${refused}.`,
       why: "A refused file did not compile, so what it reads is not known. The package's own `inputFindings` lists each refusal once, and a query of a refused file answers with its compile error. Publish a version whose files compile.",
    } as FindingDraft;
 }

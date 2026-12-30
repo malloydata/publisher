@@ -1161,8 +1161,11 @@ come from?".
 
 An input that only refused model files read ([§5](#5-serving-and-refusal), "A file is refused only for a
 compile failure") answers `refused`, with one `load-model-refused` finding that says how many files were
-refused and names the first three. The version's own `inputFindings` lists each. An input that a file
-which compiled also reads keeps its own verdict.
+refused and names the first three. It does so with `refuseOnDrift` off too, since a file is refused
+there as well. What a check or a host's binding record found of the input follows that finding, and
+`state` stays the check's own. The version's own `inputFindings` lists each refused file. An input that a
+file which compiled also reads, itself or in the query of an extract it declares, keeps its own verdict.
+So does every input while Publisher does not know what each file reads.
 
 ## 8. How Publisher builds it
 
@@ -1492,7 +1495,7 @@ code upper-cased.
 | `load-virtual-source-unbound` (not built yet) | error | an author's literal `conn.virtual()` handle whose binding the runtime could not apply (Malloy's `runtime-virtual-map-missing` or `-invalid`). Never a `conn.table()` handle, and never a handle left without a binding | the sources on the handle |
 | `load-sql-column-unnamed` | warn | since 0.31.0: an output column of a `.sql()` text has no name of its own in the database's description, so no check can tell whether it is still there. The message gives its position. A new publish is refused for it, with `load-sql-refused`; this is what a version reports that was accepted with `strict=false` or published before 0.31.0 | nothing |
 | `load-dependency-refused` | error | a source depends on a refused source | that source |
-| `load-model-refused` | error | a model file did not compile on a load of an accepted version with no previous model (a placement, a restart, a manifest bind's load); Malloy's message is its `why` (built in 0.25.0) | the file (`MODEL_REFUSED`), with its importers |
+| `load-model-refused` | error | a model file did not compile on a load of an accepted version with no previous model (a placement, a restart, a manifest bind's load); Malloy's message is its `why` (built in 0.25.0) | the file (`MODEL_REFUSED`), with its importers; reported on each input that only refused files read |
 | `load-import-refused`, `load-curation-refused` | error | an imported file, or a curation file, is refused; a file is refused only for a compile failure on a non-strict reload of an accepted version ([§5](#5-serving-and-refusal)), never for drift | the importer (`MODEL_REFUSED`); the whole version for curation |
 | `load-nothing-servable` | error | every part is refused | nothing more: the version stays loaded |
 | `load-extract-unchecked` | warn | an extract's own query reads a table the version's contract does not hold: an earlier release published the version, before 0.30.1 or while the table could not be read, or could not store the type of one of its columns, and this server could not read the table since. A package warning, one per extract, gone once the server has read the table. No version published on 0.31.0 gets it. New in 0.30.1 | the extract's builds (`source_refused`) when 0.30.1 or 0.30.2 published the version without the table; nothing for an earlier one, or where the type could not be stored |

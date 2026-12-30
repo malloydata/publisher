@@ -17,7 +17,9 @@ import {
    writeTempPackage,
 } from "../../test_helpers/temp_package";
 import { unrecordedAudit } from "../governance/access_record";
-import { importedFileOf } from "../package/package";
+import { importedFileOf, type Package } from "../package/package";
+import { type LoadFinding, setInputCheckModeForTests } from "./binding_check";
+import { inputKey } from "../model/ir/column_reads";
 import type { VersionContract } from "./contract";
 
 usePackageLoadPool();
@@ -77,7 +79,7 @@ source: imp is bad extend {}
 
 describe("an input that only refused model files read", () => {
    /** The version's `inputs`, and its own findings, when `refused` files of one table each no longer compile. */
-   async function answer(refused: number) {
+   async function answer(refused: number, before?: (pkg: Package) => void) {
       const files = (tail: string) => ({
          "good.malloy": `source: good is duckdb.sql("select 1 as a")\n`,
          ...Object.fromEntries(
@@ -105,6 +107,7 @@ source: s_${i} is duckdb.sql("select ${i} as b")${tail}\n`,
          " extend { dimension: x is no_such_field }",
          published.getInputContract(),
       );
+      before?.(pkg);
       const inputs = pkg.inputsAnswer().inputs ?? [];
       return {
          unread: inputs.filter((i) => i.verdict === "refused"),
@@ -136,7 +139,7 @@ source: s_${i} is duckdb.sql("select ${i} as b")${tail}\n`,
             expect.objectContaining({
                code: "load-model-refused",
                severity: "error",
-               message: `No model file that compiled reads this table, and ${says}.`,
+               message: `No model file that compiled reads this input, and ${says}.`,
             }),
          ]);
       }
@@ -145,6 +148,56 @@ source: s_${i} is duckdb.sql("select ${i} as b")${tail}\n`,
          Array.from({ length: count }, (_, i) => `file_${i}.malloy`),
       );
       expect(own.map((f) => f.id)).not.toContain(unread[0].findings![0].id);
+   });
+
+   it("says the same where drift refuses nothing, for the files are refused there too", async () => {
+      setInputCheckModeForTests("observe");
+      try {
+         const { unread, read } = await answer(1);
+         expect(unread.map((i) => i.reason)).toEqual(["refused"]);
+         expect(read.map((i) => i.verdict)).toEqual([undefined]);
+      } finally {
+         setInputCheckModeForTests(undefined);
+      }
+   });
+
+   it("keeps what a host's binding record found of the input, after its own finding", async () => {
+      const recorded: LoadFinding = {
+         id: "of-the-host",
+         code: "load-table-missing",
+         severity: "error",
+         phase: "load",
+         scope: "source",
+         cause: "origin",
+         message: "The table is gone.",
+         why: "It was dropped.",
+         detectedAt: "2026-01-01T00:00:00.000Z",
+      };
+      const { unread } = await answer(1, (pkg) => {
+         const lost = pkg
+            .inputsAnswer()
+            .inputs!.find((i) => i.verdict === "refused")!;
+         pkg.applyRecordedVerdicts(
+            new Map([
+               [
+                  inputKey(lost.connectionName, lost.handle),
+                  {
+                     connectionName: lost.connectionName,
+                     handle: lost.handle,
+                     verdict: "refused",
+                     reason: "refused",
+                     findings: [recorded],
+                     at: new Date().toISOString(),
+                  },
+               ],
+            ]),
+            new Date(),
+         );
+      });
+      expect(unread[0].findings!.map((f) => f.code)).toEqual([
+         "load-model-refused",
+         "load-table-missing",
+      ]);
    });
 
    it("answers no more for each input as more files are refused", async () => {
