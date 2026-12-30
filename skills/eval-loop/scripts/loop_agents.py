@@ -45,9 +45,10 @@ Package: {package}
 Question: {question}
 
 Query only package "{package}" in environment "{environment}": name them on every get_context and execute_query call.
-First read the guide `malloy-analysis` with get_skill. Use get_context to find the fields you need, then execute_query
-to run a Malloy query against the model. Base the answer only on what the model returns. If the model cannot answer the
-question, say so plainly and name the data that is missing rather than using something else in its place.
+First read the guide `malloy-analysis` with get_skill, in a call of its own: it says how to search, so wait for it before
+you search. Use get_context to find the fields you need, then execute_query to run a Malloy query against the model.
+Base the answer only on what the model returns. If the model cannot answer the question, say so plainly and name the data
+that is missing rather than using something else in its place.
 
 Finish with the number or rows you found, and the final Malloy query you ran."""
 # For a question whose answer depends on who asks. The hook puts the givens in each call. The agent is told neither their names nor
