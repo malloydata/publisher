@@ -1059,6 +1059,38 @@ export function modelRefused(
    } as FindingDraft;
 }
 
+/** Most refused model files {@link readByRefusedFiles} names. */
+const REFUSED_FILES_NAMED = 3;
+
+/**
+ * The finding of an input that no model file which compiled reads, when the
+ * load refused `modelPaths`: one for them all, at package scope, so its size
+ * and `id` are the same on every such input and it is none of the files' own
+ * ({@link modelRefused}), which the package's findings hold.
+ */
+export function readByRefusedFiles(
+   modelPaths: readonly string[],
+): FindingDraft {
+   const count = modelPaths.length;
+   const named = modelPaths.slice(0, REFUSED_FILES_NAMED);
+   const refused =
+      count === 1
+         ? `model file ${named[0]} was refused`
+         : `${count} model files were refused: ${
+              count > named.length
+                 ? `${named.join(", ")} and ${count - named.length} more`
+                 : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`
+           }`;
+   return {
+      scope: "package",
+      cause: "model_text",
+      code: "load-model-refused",
+      severity: "error",
+      message: `No model file that compiled reads this table, and ${refused}.`,
+      why: "A refused file did not compile, so what it reads is not known. The package's own `inputFindings` lists each refusal once, and a query of a refused file answers with its compile error. Publish a version whose files compile.",
+   } as FindingDraft;
+}
+
 /**
  * `load-check-incomplete` for an input the check could not fully read by the
  * load's deadline (inputs.md, decided 2026-12-12): a warning naming what was

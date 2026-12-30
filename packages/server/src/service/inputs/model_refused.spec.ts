@@ -18,6 +18,7 @@ import {
 } from "../../test_helpers/temp_package";
 import { unrecordedAudit } from "../governance/access_record";
 import { importedFileOf } from "../package/package";
+import type { VersionContract } from "./contract";
 
 usePackageLoadPool();
 
@@ -72,6 +73,86 @@ source: imp is bad extend {}
    } finally {
       await pkg.releaseConnections();
    }
+});
+
+describe("an input that only refused model files read", () => {
+   /** The version's `inputs`, and its own findings, when `refused` files of one table each no longer compile. */
+   async function answer(refused: number) {
+      const files = (tail: string) => ({
+         "good.malloy": `source: good is duckdb.sql("select 1 as a")\n`,
+         ...Object.fromEntries(
+            Array.from({ length: refused }, (_, i) => [
+               `file_${i}.malloy`,
+               `source: shared_${i} is duckdb.sql("select 1 as a")
+source: s_${i} is duckdb.sql("select ${i} as b")${tail}\n`,
+            ]),
+         ),
+      });
+      const load = async (tail: string, contract?: VersionContract) => {
+         const temp = writeTempPackage(files(tail), { name: "pkg" });
+         temps.push(temp);
+         return packageFromFolder({
+            environmentName: "env",
+            packageName: "pkg",
+            packagePath: temp.dir,
+            connections: new MalloyConfig({ connections: {} }),
+            versionId: "1.0.0",
+            contract,
+         });
+      };
+      const published = await load("");
+      const pkg = await load(
+         " extend { dimension: x is no_such_field }",
+         published.getInputContract(),
+      );
+      const inputs = pkg.inputsAnswer().inputs ?? [];
+      return {
+         unread: inputs.filter((i) => i.verdict === "refused"),
+         read: inputs.filter((i) => i.verdict !== "refused"),
+         own: pkg.getInputFindings(),
+      };
+   }
+
+   it.each([
+      [1, "model file file_0.malloy was refused"],
+      [2, "2 model files were refused: file_0.malloy and file_1.malloy"],
+      [
+         3,
+         "3 model files were refused: file_0.malloy, file_1.malloy and file_2.malloy",
+      ],
+      [
+         5,
+         "5 model files were refused: file_0.malloy, file_1.malloy, file_2.malloy and 2 more",
+      ],
+   ])("carries one finding when %d files are refused", async (count, says) => {
+      const { unread, read, own } = await answer(count);
+      // The refused files read this one too, and a file that compiled does.
+      expect(read).toHaveLength(1);
+      expect(read[0].verdict).toBe("bound");
+      expect(unread).toHaveLength(count);
+      for (const input of unread) {
+         expect(input.reason).toBe("refused");
+         expect(input.findings).toEqual([
+            expect.objectContaining({
+               code: "load-model-refused",
+               severity: "error",
+               message: `No model file that compiled reads this table, and ${says}.`,
+            }),
+         ]);
+      }
+      // The package's own findings hold each file's refusal, and not the inputs' one.
+      expect(own.map((f) => f.location?.sourceName).sort()).toEqual(
+         Array.from({ length: count }, (_, i) => `file_${i}.malloy`),
+      );
+      expect(own.map((f) => f.id)).not.toContain(unread[0].findings![0].id);
+   });
+
+   it("answers no more for each input as more files are refused", async () => {
+      const size = async (count: number) =>
+         JSON.stringify((await answer(count)).unread[0].findings).length;
+      // More digits in its counts and in a file's name are all that is added.
+      expect(await size(40)).toBeLessThan((await size(5)) + 10);
+   });
 });
 
 describe("which file a model's compile problems lie in", () => {

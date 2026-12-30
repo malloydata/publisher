@@ -1159,6 +1159,11 @@ generations ([ingest](ingest-design.md#3-the-streams-table)), with a `kind` on t
 today's behaviour. The Console, an agent and lineage read it to answer "where does this source's data
 come from?".
 
+An input that only refused model files read ([§5](#5-serving-and-refusal), "A file is refused only for a
+compile failure") answers `refused`, with one `load-model-refused` finding that says how many files were
+refused and names the first three. The version's own `inputFindings` lists each. An input that a file
+which compiled also reads keeps its own verdict.
+
 ## 8. How Publisher builds it
 
 **The contract-backed connection.** Publisher compiles every source on a table against the

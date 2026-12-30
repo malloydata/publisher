@@ -8153,8 +8153,12 @@ components:
           description: >-
             Whether the handle is bound (its sources serve) or bound to the
             refusal provider (its sources, and what depends on them, answer
-            409 SOURCE_REFUSED). Absent where nothing is enforced: a load that
-            captured the contract, or `refuseOnDrift` off.
+            409 SOURCE_REFUSED). Refused too when no model file that compiled
+            reads it and the load refused one: `findings` holds one
+            `load-model-refused` that says how many it refused and names the
+            first three, and their queries answer 409 MODEL_REFUSED. Absent
+            where nothing is enforced: a load that captured the contract, or
+            `refuseOnDrift` off.
         contractOrigin:
           type: string
           enum: [declared, inferred]

@@ -27,6 +27,7 @@ import {
    finishFinding,
    modelRefused,
    nothingServable,
+   readByRefusedFiles,
    inputCheckMode,
    type CheckRead,
    type FindingDraft,
@@ -2791,11 +2792,21 @@ export class Package implements LoadGatedPackage {
       const { permits } = this;
       if (permits) {
          const found = this.findingsOfChecks(permits);
+         const lost = this.lostWithFiles();
+         const read = new Set(
+            this.inputReads.map((r) => inputKey(r.connectionName, r.handle)),
+         );
          return {
             ...this.contractAnswer(contract),
             inputs: permits
                .withStanding(inputRowsOf(contract))
-               .map((row) => shownInputRow(this.toldOfInput(row, found))),
+               .map((row) =>
+                  shownInputRow(
+                     lost && !read.has(inputKey(row.connectionName, row.handle))
+                        ? { ...row, ...lost }
+                        : this.toldOfInput(row, found),
+                  ),
+               ),
          };
       }
       const checked = this.inputsChecked;
@@ -2915,6 +2926,19 @@ export class Package implements LoadGatedPackage {
       return told.length > 0
          ? [...this.inputFindings, ...told]
          : this.inputFindings;
+   }
+
+   /** What is said of an input that no file which compiled reads; undefined when none was refused. */
+   private lostWithFiles():
+      | { verdict: "refused"; reason: "refused"; findings: LoadFinding[] }
+      | undefined {
+      const [first] = this.refusedFiles.values();
+      if (!first) return undefined;
+      const finding = this.finished(
+         readByRefusedFiles([...this.refusedFiles.keys()]),
+         new Date(first.detectedAt),
+      );
+      return { verdict: "refused", reason: "refused", findings: [finding] };
    }
 
    /** `row`, as the checks say it stands, with what they and a host's record found of it. */
