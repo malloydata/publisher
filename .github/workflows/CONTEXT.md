@@ -414,12 +414,12 @@ would leave the required `npx test` pending instead. `Setup uv` sits directly be
 install, which skips whenever uv is on PATH: earlier, uv would stop the pinned CLI being installed on a hosted runner.
 
 Two more slow steps are scoped the same way, by the gate job's `slow_steps` step: "Run skills Python
-tests" in `Lint and check formatting` (about 12 minutes; output `skills_python`) and "History model
-through Publisher" in `npx test` (about 15 minutes; output `history`). The skills Python tests run when
+tests" in `Lint and check formatting` (output `skills_python`) and "Results model
+through Publisher" in `npx test` (output `results_model`). The skills Python tests run when
 the diff reaches `skills/`, `examples/`, `manifests/`, `docs/dlt-child-protocol.yaml`, the root
 `package.json`, `scripts/duckdb-version.js`, or the server files they cross-check (`src/constants.ts`, `src/settings/registry/`,
 `src/service/package_sources/`, `src/service/ingest/`, `src/retrieval/`, `src/logs-package/`). The
-history model runs when it reaches `skills/`, anything under `packages/server/` but its specs and
+results model runs when it reaches `skills/`, anything under `packages/server/` but its specs and
 `tests/`, `bun.lock`, a `package.json`, or `scripts/duckdb-version.js`. Both also run when `build.yml`
 or an action they install with (`.github/actions/setup-workspace/`, `.github/actions/duckdb-cli/`) changes, on every push, and on a diff the step cannot read. A
 skipped step leaves its job, and so the required check, passing. `scripts/ci/slow-steps.spec.ts` runs

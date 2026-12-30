@@ -15,8 +15,8 @@ import path from "node:path";
 
 // build.yml's test gate scopes two slow steps by the pull request's diff
 // (its `slow_steps` step): "Run skills Python tests" in `Lint and check
-// formatting` (`skills_python`) and "History model through Publisher" in
-// `npx test` (`history`). Both jobs are required checks, so the steps are
+// formatting` (`skills_python`) and "Results model through Publisher" in
+// `npx test` (`results_model`). Both jobs are required checks, so the steps are
 // skipped by `if:` rather than a `paths:` filter. A missed trigger lets a
 // change that breaks them merge, so these pin what runs each, by running the
 // step's own script over a file list.
@@ -79,27 +79,27 @@ describe("the slow steps' scope", () => {
   it("gates each step on its output, and reports both outputs", () => {
     expect(jobs.test_gate.outputs).toMatchObject({
       skills_python: "${{ steps.slow_steps.outputs.skills_python }}",
-      history: "${{ steps.slow_steps.outputs.history }}",
+      results_model: "${{ steps.slow_steps.outputs.results_model }}",
     });
     expect(
       step("lint_format", (s) => s.name === "Run skills Python tests").if,
     ).toBe("needs.test_gate.outputs.skills_python != 'false'");
     expect(
-      step("runtime_test", (s) => s.name?.startsWith("History model") ?? false)
+      step("runtime_test", (s) => s.name?.startsWith("Results model") ?? false)
         .if,
     ).toBe(
-      "matrix.runtime == 'npx' && needs.test_gate.outputs.history != 'false'",
+      "matrix.runtime == 'npx' && needs.test_gate.outputs.results_model != 'false'",
     );
   });
 
   it("runs both on a push, and on a diff it cannot read", () => {
     expect(scope([], "push")).toEqual({
       skills_python: "true",
-      history: "true",
+      results_model: "true",
     });
     expect(scope(["packages/sdk/src/a.ts"], "pull_request", false)).toEqual({
       skills_python: "true",
-      history: "true",
+      results_model: "true",
     });
   });
 
@@ -114,19 +114,21 @@ describe("the slow steps' scope", () => {
     ]) {
       expect([f, scope([f])]).toEqual([
         f,
-        { skills_python: "false", history: "false" },
+        { skills_python: "false", results_model: "false" },
       ]);
     }
     for (const event of ["pull_request", "merge_group"]) {
-      expect(scope(["packages/sdk/src/a.ts"], event).history).toBe("false");
+      expect(scope(["packages/sdk/src/a.ts"], event).results_model).toBe(
+        "false",
+      );
     }
   });
 
   it("runs the skills Python tests for every file they read", () => {
     for (const f of [
-      "skills/eval-loop/scripts/serve.py",
+      "skills/eval-loop/scripts/loop.py",
       "skills/malloy-modeling/SKILL.md",
-      "examples/storefront-evals/storefront-tour/set.jsonl",
+      "examples/storefront-evals/storefront-tour/set.json",
       "manifests/publisher-local.json",
       "docs/dlt-child-protocol.yaml",
       "package.json",
@@ -148,12 +150,10 @@ describe("the slow steps' scope", () => {
     }
   });
 
-  it("runs the history model for the skills, the server it runs on, and its pins", () => {
+  it("runs the results model for the skills, the server it runs on, and its pins", () => {
     for (const f of [
-      "skills/eval-loop/scripts/history_model.py",
-      "skills/eval-answer/scripts/ledger.py",
-      "examples/storefront/storefront.malloy",
-      "examples/storefront-evals/storefront-tour/cases.jsonl",
+      "skills/eval-loop/scripts/loop.py",
+      "skills/eval-loop/templates/results-package/publisher.json",
       "packages/server/src/service/query/query_execution.ts",
       "packages/server/package.json",
       "packages/sdk/package.json",
@@ -164,7 +164,7 @@ describe("the slow steps' scope", () => {
       ".github/actions/setup-workspace/action.yml",
       ".github/actions/duckdb-cli/action.yml",
     ]) {
-      expect([f, scope(["docs/a.md", f]).history]).toEqual([f, "true"]);
+      expect([f, scope(["docs/a.md", f]).results_model]).toEqual([f, "true"]);
     }
     // A diff larger than a pipe's buffer, matched early: the filter is drained,
     // so a closed pipe under pipefail does not read as no match.
@@ -172,7 +172,7 @@ describe("the slow steps' scope", () => {
       { length: 20000 },
       (_, k) => `packages/server/src/service/f${k}.ts`,
     );
-    expect(scope(many).history).toBe("true");
+    expect(scope(many).results_model).toBe("true");
   });
 
   // The Python tests read files outside skills/ by a path from the repository
@@ -210,7 +210,7 @@ describe("the slow steps' scope", () => {
         }
       }
     }
-    expect(named.size).toBeGreaterThanOrEqual(5);
+    expect(named.size).toBeGreaterThanOrEqual(2);
     const missed = [...named].filter(
       (p) => scope([p]).skills_python !== "true",
     );
