@@ -1,7 +1,7 @@
 {
   "release": "0.32.2",
   "previous": "0.32.1",
-  "plan": "this ledger (patch plan). Built on release/0.32.2, cut from main at 2c9ad3f4d7bedd6ff85e3a1cf2df3e6b9c30f3c5, the landing of 0.32.1. Scope, decided by the maintainer: two pieces, four fix steps. (1) #3222, a server that lost the Postgres store leaves the new owner's session alone (its first part only; the readiness answer and the retry stay open on the issue), PR #3437. (2) refuse and extracts, three issues in PR #3441: #3233, a failed stored read is held only to the refuse sources its live rows come from; #3206, an extract is built over a stored source that is built on another; #3210, a resumed run keeps only the table its own build wrote, and the renamed-table cleanup updates run records as they are now. Out, none with an issue number, so none is under routedOut, which takes one: the load fix (a version listed on a load worker, and how many load jobs run after ready) moves to 0.32.3; the empty build plan fix (draft PR #3439) moves to 0.33.0 in a new form; the admin API's ownership mark (draft PR #3435, with the gate tool change of PR #3415) moves to a later patch; the main-thread fix moves to 0.33.0. The limit of five: four user-visible fix steps, one per issue, so one slot of caps.fixes is left. One PR per issue: piece (2) is one PR, #3441, with one commit per item, by the maintainer's standing rule that a batch of related fixes ships as one pull request; the commits stay one per issue. Plan review: none needed; no fix touches an ask category, and there is no named exception. People do: the maintainer approves the landing PR's head (the patch's one approval) and says yes to publish; the maintainer's main session posts each PR's review marker; a repository admin lifts hold-release and dispatches the release. The agents wait on: the delta review and a new full check run of #3441 at its new head, and the review marker of each PR.",
+  "plan": "this ledger (patch plan). Built on release/0.32.2, cut from main at 2c9ad3f4d7bedd6ff85e3a1cf2df3e6b9c30f3c5, the landing of 0.32.1. Scope, decided by the maintainer: two pieces, four fix steps. (1) #3222, a server that lost the Postgres store leaves the new owner's session alone (its first part only; the readiness answer and the retry stay open on the issue), PR #3437. (2) refuse and extracts, three issues in PR #3441: #3233, a failed stored read is held only to the refuse sources its live rows come from; #3206, an extract is built over a stored source that is built on another; #3210, a resumed run keeps only the table its own build wrote, and the renamed-table cleanup updates run records as they are now. Out, none with an issue number, so none is under routedOut, which takes one: the load fix (a version listed on a load worker, and how many load jobs run after ready) moves to 0.32.3; the empty build plan fix (draft PR #3439) moves to 0.33.0 in a new form; the admin API's ownership mark (draft PR #3435, with the gate tool change of PR #3415) moves to a later patch; the main-thread fix moves to 0.33.0. The limit of five: four user-visible fix steps, one per issue, so one slot of caps.fixes is left. One PR per issue: piece (2) is one PR, #3441, with one commit per item, by the maintainer's standing rule that a batch of related fixes ships as one pull request; the commits stay one per issue. Plan review: none needed; no fix touches an ask category, and there is no named exception. People do: the maintainer approves the landing PR's head (the patch's one approval) and says yes to publish; the maintainer's main session posts each PR's review marker; a repository admin lifts hold-release and dispatches the release. The agents wait on: the release gates and the checks on the tip, then the landing approval.",
   "patchGates": "patch-gate.mjs against the previous release (v0.32.1 once it is tagged; each fix's head was run against v0.32.0 so far) for each fix's head and the branch, with no finding; API spec unchanged; no error code, reason value, message text or default changes; consumer plan-diff clean; plan level patch, no breaking title and no changeset above patch",
   "caps": {
     "fixes": 5
@@ -30,7 +30,8 @@
         "commit": "2c9ad3f4d7bedd6ff85e3a1cf2df3e6b9c30f3c5"
       },
       "evidence": [
-        "release/0.32.2 pushed to origin at 2c9ad3f4d7bedd6ff85e3a1cf2df3e6b9c30f3c5, the merge commit of the 0.32.1 landing (PR #3442)"
+        "release/0.32.2 pushed to origin at 2c9ad3f4d7bedd6ff85e3a1cf2df3e6b9c30f3c5, the merge commit of the 0.32.1 landing (PR #3442)",
+        "one Windows job on the cut commit timed out in scripts/release/patch-gate.spec.ts and passed on the next commit's run"
       ]
     },
     {
@@ -44,12 +45,13 @@
         "title": "A server that lost the Postgres store leaves the new owner's session alone"
       },
       "doneCheck": "test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.2",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {
         "pr": 3437,
-        "head": "148257b065339c30a2750c37edbb743ca7d464b0"
+        "head": "148257b065339c30a2750c37edbb743ca7d464b0",
+        "mergeCommit": "6d0148f12b2d0b891afdcd7f563b6251b855564d"
       },
       "evidence": [
         "draft PR #3437 into main at 148257b065, to be retargeted to release/0.32.2 when it is cut; the fix reviewed before 0.32.0, cherry-picked onto main with no conflict, plus one commit of test code (the spec's stand-in pooler passes a password login through)",
@@ -57,7 +59,8 @@
         "patch gate v0.32.0 at 148257b065: PASS, every surface unchanged",
         "independent review: PASS at 148257b065 (checkpoint/p0322/review-lost-store-session.md); its marker is not posted yet",
         "still needs: the review marker on #3437; retarget to release/0.32.2; CI (the spec runs only where PUBLISHER_TEST_POSTGRES_URL is set); review-tier.mjs --run and test:drift were not run; Refs, not Fixes: parts 2 and 3 of #3222 stay open",
-        "retargeted to release/0.32.2; head unchanged at 148257b065, since 0.32.1 changed none of its files"
+        "retargeted to release/0.32.2; head unchanged at 148257b065, since 0.32.1 changed none of its files",
+        "review pass at 3dc9b1b3dd (issuecomment-8215822942); full-run tier 08:46-09:01 UTC, 0 failed; red first 19 pass 1 fail at the base, 20 pass at the head, on a password and a trust Postgres; patch gate v0.32.0 no finding"
       ],
       "regressionTest": "catalog_postgres.spec.ts: a server that lost the store leaves alone the session a pooler handed to the server that took it",
       "rolloutCheck": "none beyond CI: no downstream stage runs the store behind a session-mode pooler (to confirm with the hosted service)"
@@ -73,19 +76,21 @@
         "title": "A failed stored read is held only to the refuse sources its live rows come from"
       },
       "doneCheck": "test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.2",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {
         "pr": 3441,
-        "head": "6ce6680a6bcf182572ff6d6e2e124ca164d6a864"
+        "head": "6ce6680a6bcf182572ff6d6e2e124ca164d6a864",
+        "mergeCommit": "89a493489c12db4bb1d39d7de3ea6031b34bdd85"
       },
       "evidence": [
         "draft PR #3441 into main at e972eb6d8d, one PR for the group with one commit per item (the maintainer's standing rule for a batch of related fixes; the patch flow's \"one PR per issue\" is met by one commit per issue), to be retargeted to release/0.32.2 when it is cut; this step's commit: 2aaa0fe02a; cherry-picked onto main with no conflict, net diff equal to the branch reviewed before 0.32.0",
         "red first, the whole branch: its 8 spec files, 93 pass and 12 fail at the base (main's sources with the branch's specs), 135 pass and 0 fail at the head (the author's run, macOS)",
         "patch gate v0.32.0 at e972eb6d8d: PASS, every surface unchanged",
         "still needs: an independent review of the ported head; the review marker on #3441; the commits kept one per issue at the merge (not squashed into one); retarget to release/0.32.2; CI. Refs, not Fixes: the other points of the issue stay open",
-        "first full check run at e972eb6d8d failed three checks from the change itself (an unlisted export, and two older specs calling a method with its old two arguments); both fixed, each folded into its commit; rebased onto 2c9ad3f4d7 because 0.32.1 changed materialization_service.ts, with no conflict; retargeted to release/0.32.2; new head 6ce6680a6b, which needs its delta review, a new full check run and its marker"
+        "first full check run at e972eb6d8d failed three checks from the change itself (an unlisted export, and two older specs calling a method with its old two arguments); both fixed, each folded into its commit; rebased onto 2c9ad3f4d7 because 0.32.1 changed materialization_service.ts, with no conflict; retargeted to release/0.32.2; new head 6ce6680a6b, which needs its delta review, a new full check run and its marker",
+        "review pass at 6ce6680a6b (issuecomment-8217238488) and security delta review pass (issuecomment-8215240045); full-run tier 08:39-10:00 UTC, 241 checks, 5,651 tests, 0 failed; the first tier at the earlier head e972eb6d8d failed three checks and one fix round followed; red first 93 pass 12 fail at the base, 198 pass at the head with three more spec files; patch gate v0.32.0 no finding, one notice from 0.32.1"
       ],
       "regressionTest": "refuse_extensions_run.spec.ts and query_serving.spec.ts: a query whose table is gone is held to a refuse source only where its live rows are that source's",
       "rolloutCheck": "a query on a source that may answer live is answered live after its stored table is dropped, in a file where another stored source declares freshness.fallback=refuse"
@@ -101,19 +106,21 @@
         "title": "An extract is built over a stored source that is built on another"
       },
       "doneCheck": "test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.2",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {
         "pr": 3441,
-        "head": "6ce6680a6bcf182572ff6d6e2e124ca164d6a864"
+        "head": "6ce6680a6bcf182572ff6d6e2e124ca164d6a864",
+        "mergeCommit": "89a493489c12db4bb1d39d7de3ea6031b34bdd85"
       },
       "evidence": [
         "draft PR #3441 into main at e972eb6d8d, one PR for the group with one commit per item (the maintainer's standing rule for a batch of related fixes; the patch flow's \"one PR per issue\" is met by one commit per issue), to be retargeted to release/0.32.2 when it is cut; this step's commit: 32ffd9f78b; cherry-picked onto main with no conflict, net diff equal to the branch reviewed before 0.32.0",
         "red first, the whole branch: its 8 spec files, 93 pass and 12 fail at the base (main's sources with the branch's specs), 135 pass and 0 fail at the head (the author's run, macOS)",
         "patch gate v0.32.0 at e972eb6d8d: PASS, every surface unchanged",
         "still needs: an independent review of the ported head; the review marker on #3441; the commits kept one per issue at the merge (not squashed into one); retarget to release/0.32.2; CI. Refs, not Fixes: the other points of the issue stay open",
-        "first full check run at e972eb6d8d failed three checks from the change itself (an unlisted export, and two older specs calling a method with its old two arguments); both fixed, each folded into its commit; rebased onto 2c9ad3f4d7 because 0.32.1 changed materialization_service.ts, with no conflict; retargeted to release/0.32.2; new head 6ce6680a6b, which needs its delta review, a new full check run and its marker"
+        "first full check run at e972eb6d8d failed three checks from the change itself (an unlisted export, and two older specs calling a method with its old two arguments); both fixed, each folded into its commit; rebased onto 2c9ad3f4d7 because 0.32.1 changed materialization_service.ts, with no conflict; retargeted to release/0.32.2; new head 6ce6680a6b, which needs its delta review, a new full check run and its marker",
+        "review pass at 6ce6680a6b (issuecomment-8217238488) and security delta review pass (issuecomment-8215240045); full-run tier 08:39-10:00 UTC, 241 checks, 5,651 tests, 0 failed; the first tier at the earlier head e972eb6d8d failed three checks and one fix round followed; red first 93 pass 12 fail at the base, 198 pass at the head with three more spec files; patch gate v0.32.0 no finding, one notice from 0.32.1"
       ],
       "regressionTest": "extract_over_chained_tables.spec.ts, extract_stored_upstreams.spec.ts and extract_view_reads.spec.ts: the extract builds from a stored source over another one",
       "rolloutCheck": "an extract over a stored source that is built on another builds in a standalone run"
@@ -129,12 +136,13 @@
         "title": "A resumed run keeps only the table its own build wrote, and the renamed-table cleanup updates run records as they are now"
       },
       "doneCheck": "test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.2",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {
         "pr": 3441,
-        "head": "6ce6680a6bcf182572ff6d6e2e124ca164d6a864"
+        "head": "6ce6680a6bcf182572ff6d6e2e124ca164d6a864",
+        "mergeCommit": "89a493489c12db4bb1d39d7de3ea6031b34bdd85"
       },
       "evidence": [
         "draft PR #3441 into main at e972eb6d8d, one PR for the group with one commit per item (the maintainer's standing rule for a batch of related fixes; the patch flow's \"one PR per issue\" is met by one commit per issue), to be retargeted to release/0.32.2 when it is cut; this step's commit: 086fe49174 and e972eb6d8d; cherry-picked onto main with no conflict, net diff equal to the branch reviewed before 0.32.0",
@@ -142,7 +150,8 @@
         "patch gate v0.32.0 at e972eb6d8d: PASS, every surface unchanged",
         "the wording hold on the cleanup commit e972eb6d8d was lifted by the maintainer on 2026-12-30 (pushed with its neutral wording, as an ordinary fix); every public text of the branch was read again before the push and none was reworded",
         "still needs: an independent review of the ported head; the review marker on #3441; the commits kept one per issue at the merge (not squashed into one); retarget to release/0.32.2; CI. Refs, not Fixes: the other points of the issue stay open",
-        "first full check run at e972eb6d8d failed three checks from the change itself (an unlisted export, and two older specs calling a method with its old two arguments); both fixed, each folded into its commit; rebased onto 2c9ad3f4d7 because 0.32.1 changed materialization_service.ts, with no conflict; retargeted to release/0.32.2; new head 6ce6680a6b, which needs its delta review, a new full check run and its marker"
+        "first full check run at e972eb6d8d failed three checks from the change itself (an unlisted export, and two older specs calling a method with its old two arguments); both fixed, each folded into its commit; rebased onto 2c9ad3f4d7 because 0.32.1 changed materialization_service.ts, with no conflict; retargeted to release/0.32.2; new head 6ce6680a6b, which needs its delta review, a new full check run and its marker",
+        "review pass at 6ce6680a6b (issuecomment-8217238488) and security delta review pass (issuecomment-8215240045); full-run tier 08:39-10:00 UTC, 241 checks, 5,651 tests, 0 failed; the first tier at the earlier head e972eb6d8d failed three checks and one fix round followed; red first 93 pass 12 fail at the base, 198 pass at the head with three more spec files; patch gate v0.32.0 no finding, one notice from 0.32.1"
       ],
       "regressionTest": "run_resume.spec.ts and run_metadata_writers.spec.ts: a table a host's build or a later one replaced is built again, and a mark written during the cleanup's drops is not undone",
       "rolloutCheck": "none beyond CI: the resume and the cleanup race are not staged downstream"
