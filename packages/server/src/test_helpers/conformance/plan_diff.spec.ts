@@ -2095,6 +2095,25 @@ describe("F1: across the address flip", () => {
          was: childOf(PARENT, countOf(0), countOf(0)),
          parent: { base: FROM_WAREHOUSE, candidate: FROM_WAREHOUSE },
       },
+      // The parent stores its column "c" as "d".
+      ...[
+         { what: "a renamed column of the parent's", reads: "d" },
+         { what: "its old name read past the rename", reads: "c" },
+      ].map(({ what, reads }) => {
+         const renamed = PARENT_SQL.replace(
+            'base."c" as "c"\nFROM __',
+            'base."c" as "d"\nFROM __',
+         );
+         return {
+            what,
+            sql: childOf(
+               PARENT,
+               copyOf(0).replace('as "c"', 'as "d"'),
+               countOf(1).replace('base."c"', `base."${reads}"`),
+            ),
+            parent: { base: renamed, candidate: renamed },
+         };
+      }),
    ])("refuses $what beside the new edge", ({ sql, was, parent }) => {
       const rows = overParent(sql, {}, was, parent);
       expect(classes(rows)).toContain("F2_parent_edge_added");

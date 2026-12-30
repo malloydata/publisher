@@ -822,13 +822,18 @@ function stagesOf(sql: string): { bodies: string[]; last: string } {
    return { bodies, last: sql.slice(end) };
 }
 
+/** A last select that gives every column of a stage under its own name. */
+const OWN_NAMES =
+   /^SELECT \n(?: {3}base\."([^"]+)" as "\1",?\n)+FROM __stage\d+ as base\s*$/;
+
 /**
  * The SQL that a build whose base SQL is `sql` has over its parent's table:
  * the parent's stages as the candidate has them, one stage more that is the
  * parent's own last select (so every column it stores, from its last stage),
  * and then the stages of `sql`, which read that one in place of the parent's
  * last. Undefined when `sql` does not begin with the parent's stages, or
- * reads one of them that is not the last.
+ * reads one of them that is not the last, and when the parent's last select
+ * renames a column, which the stages of `sql` read by its old name.
  */
 function sqlOverParent(
    sql: string,
@@ -838,7 +843,11 @@ function sqlOverParent(
    const before = stagesOf(parent.base).bodies;
    const after = stagesOf(parent.candidate);
    const parentLast = before.length - 1;
-   if (parentLast < 0 || before.some((body, i) => body !== own.bodies[i])) {
+   if (
+      parentLast < 0 ||
+      before.some((body, i) => body !== own.bodies[i]) ||
+      !OWN_NAMES.test(after.last)
+   ) {
       return undefined;
    }
    const copy = after.last.trimEnd().replace(/^/gm, "  ");
