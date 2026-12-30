@@ -1303,10 +1303,10 @@ def about_speed(host: Any, cmd: str, kind: str | None) -> bool:
 
 
 def reads_known(host: Any) -> Any:
-    """The host, reading only the columns schema.sql has. Saved rows can come from tables that a later version of these
+    """The host, reading only the columns its `schema` has, which holds schema.sql's tables and any of the host's own. Saved rows can come from tables that a later version of these
     scripts added a column to. What is written is still checked in full, by the host."""
-    read, tables = host.rows, schema()
-    host.rows = lambda table, **where: [{k: v for k, v in r.items() if k in tables[table]["columns"]} for r in read(table, **where)]
+    read = host.rows
+    host.rows = lambda table, **where: [{k: v for k, v in r.items() if k in host.schema[table]["columns"]} for r in read(table, **where)]
     return host
 
 

@@ -1103,6 +1103,9 @@ class Host(unittest.TestCase):
         [r] = host.rows("run", run_id="r")
         host.load("run", [{**r, "kind": "measure_quality"}])
         self.assertEqual(host.rows("run")[0]["kind"], "measure_quality")
+        with mock.patch.dict(host.schema, own_table={"columns": {"a": "varchar"}, "key": ["a"]}):       # a table only the host has
+            host.sql("create table own_table (a varchar); insert into own_table values ('x');")
+            self.assertEqual(host.rows("own_table"), [{"a": "x"}])
         with self.assertRaisesRegex(core.Stop, "run has no column knid"):
             host.load("run", [{**r, "knid": "x"}])
 

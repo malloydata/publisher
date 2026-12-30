@@ -5,7 +5,7 @@ answers its questions about one place and decides nothing. Stdlib only, and the 
   python3 loop_host_local.py import-set --loop DIR --set SET --approved-by WHO           # a person's command
   python3 loop_host_local.py golden-is-right --loop DIR --question ID --approved-by WHO    # a person's too, in a terminal
 
-loop.py uses `open_host` and the class below: `settings`, `rows`, `load`, `load_all`, `served`, `wait_served`, `changed`,
+loop.py uses `open_host` and the class below: `schema`, `settings`, `rows`, `load`, `load_all`, `served`, `wait_served`, `changed`,
 `put_back`, `left`, `save_s`, `problems`, `search`, `fields`, `query`, `model_files`, `search_mode`, `server_version`, `one_at_a_time`.
 Another host is another file with the same names.
 
