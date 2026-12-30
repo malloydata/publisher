@@ -81,7 +81,8 @@ destination over the same catalog, and `credentials`:
 readers declare, and a column is NULL in every row pulled by a version that didn't declare it, until a reload (§10, item
 11).
 
-**Decided:** Appendix A's rows, but those marked proposed. **For the maintainers' review:** §10.
+**Decided:** Appendix A's rows, and §10's questions as recommended there, but for the rename in question 4, which waits
+for its signature.
 
 **Out of scope:** dlt in Publisher's own process, whose image has no Python · transforms at extraction · change data
 capture · admin authentication · Python sources other than Publisher's own · a host's half of the build runner ·
