@@ -6615,6 +6615,164 @@
       ]
     }
   },
+  "SourceRefusedError load-table-unbuilt stored table": {
+    "class": "SourceRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Source orders is refused: no stored table of it is built yet. It never answers live (it is an extract, or its freshness.fallback is refuse), and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+        "reason": "SOURCE_REFUSED",
+        "retry": "same_target",
+        "scope": "all",
+        "finding": {
+          "id": "818a5ab4bbfc62cd",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of a source is built yet.",
+          "why": "It never answers live (it is an extract, or its freshness.fallback is refuse), and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source orders is refused: no stored table of it is built yet. It never answers live (it is an extract, or its freshness.fallback is refuse), and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads has not been built yet, and its freshness.fallback refuses a live answer.",
+        "It answers again once a build of the table is bound. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "retry": "same_target",
+      "scope": "all",
+      "details": {
+        "finding": {
+          "id": "818a5ab4bbfc62cd",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of a source is built yet.",
+          "why": "It never answers live (it is an extract, or its freshness.fallback is refuse), and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Source orders is refused: no stored table of it is built yet. It never answers live (it is an extract, or its freshness.fallback is refuse), and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads has not been built yet, and its freshness.fallback refuses a live answer.",
+        "It answers again once a build of the table is bound. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "retry": "same_target",
+      "scope": "all",
+      "details": {
+        "finding": {
+          "id": "818a5ab4bbfc62cd",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of a source is built yet.",
+          "why": "It never answers live (it is an extract, or its freshness.fallback is refuse), and no table of it has been built or bound here yet. It answers once a build lands and passes its check.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "SourceRefusedError load-table-unbuilt never built": {
+    "class": "SourceRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Source orders is refused: no stored table of it is built yet. It never answers live (its freshness.fallback is refuse), and no build is planned for it (reads_given): its result reads a given, so one table cannot hold it for every query. This does not clear by itself. The package's not-built warning says what to change.",
+        "reason": "SOURCE_REFUSED",
+        "retry": "none",
+        "scope": "all",
+        "finding": {
+          "id": "818a5ab4bbfc62cd",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of a source is built yet.",
+          "why": "It never answers live (its freshness.fallback is refuse), and no build is planned for it (reads_given): its result reads a given, so one table cannot hold it for every query. This does not clear by itself. The package's not-built warning says what to change.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Source orders is refused: no stored table of it is built yet. It never answers live (its freshness.fallback is refuse), and no build is planned for it (reads_given): its result reads a given, so one table cannot hold it for every query. This does not clear by itself. The package's not-built warning says what to change.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, do not retry it, and do not query another source in its place: a source it reads is to be answered only from a stored table, and that table can never be built as its model is written.",
+        "The package's author changes what the message names, or sets freshness.fallback=\"live\" on the source, and publishes a new version. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "retry": "none",
+      "scope": "all",
+      "details": {
+        "finding": {
+          "id": "818a5ab4bbfc62cd",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of a source is built yet.",
+          "why": "It never answers live (its freshness.fallback is refuse), and no build is planned for it (reads_given): its result reads a given, so one table cannot hold it for every query. This does not clear by itself. The package's not-built warning says what to change.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Source orders is refused: no stored table of it is built yet. It never answers live (its freshness.fallback is refuse), and no build is planned for it (reads_given): its result reads a given, so one table cannot hold it for every query. This does not clear by itself. The package's not-built warning says what to change.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, do not retry it, and do not query another source in its place: a source it reads is to be answered only from a stored table, and that table can never be built as its model is written.",
+        "The package's author changes what the message names, or sets freshness.fallback=\"live\" on the source, and publishes a new version. The rest of the package still answers."
+      ],
+      "reason": "SOURCE_REFUSED",
+      "retry": "none",
+      "scope": "all",
+      "details": {
+        "finding": {
+          "id": "818a5ab4bbfc62cd",
+          "scope": "source",
+          "cause": "origin",
+          "code": "load-table-unbuilt",
+          "severity": "error",
+          "message": "No stored table of a source is built yet.",
+          "why": "It never answers live (its freshness.fallback is refuse), and no build is planned for it (reads_given): its result reads a given, so one table cannot hold it for every query. This does not clear by itself. The package's not-built warning says what to change.",
+          "phase": "load",
+          "detectedAt": "2026-12-12T00:00:00.000Z"
+        }
+      },
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "MaterializedTableDropRefusedError in use": {
     "class": "MaterializedTableDropRefusedError",
     "http": {

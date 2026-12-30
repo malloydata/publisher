@@ -16,7 +16,8 @@ import {
 const sourceRefused = lazyCounter(
    "publisher_source_refused_total",
    "Queries answered 409 SOURCE_REFUSED: they read a source refused because an " +
-      "input it reads fails its binding check. Label: queryClass, the query's class " +
+      "input it reads fails its binding check, or one that must not be answered " +
+      "live while no stored table serves it, also when none can ever be built. Label: queryClass, the query's class " +
       "as its caller set it ('unknown' when it set none).",
 );
 

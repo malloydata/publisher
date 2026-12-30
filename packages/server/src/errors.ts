@@ -3415,6 +3415,11 @@ export class SourceRefusedError extends Error {
       readThrough = false,
       /** The input that refused it: for a build's own report, never a caller's. */
       readonly input?: { connectionName: string; handle: string },
+      /**
+       * No build makes the stored table it waits for while its model is as it is, so
+       * no retry is advised. The answer says so in the finding's `why`.
+       */
+      readonly neverBuilt = false,
    ) {
       super(
          extract?.message ??
@@ -5945,7 +5950,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    source_refused: {
       retry: (error) =>
-         error.finding.code === "load-table-unbuilt" ||
+         (error.finding.code === "load-table-unbuilt" && !error.neverBuilt) ||
          error.finding.code === "load-check-incomplete"
             ? "same_target"
             : "none",
@@ -5982,6 +5987,12 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                return [
                   "The query is fine. Do not rewrite it, and do not retry it: DuckDB refuses the SQL the model itself holds in `.sql()`.",
                   "The package's author changes that SQL and publishes a new version. The rest of the package still answers.",
+               ];
+            }
+            if (error.neverBuilt) {
+               return [
+                  "The query is fine. Do not rewrite it, do not retry it, and do not query another source in its place: a source it reads is to be answered only from a stored table, and that table can never be built as its model is written.",
+                  'The package\'s author changes what the message names, or sets freshness.fallback="live" on the source, and publishes a new version. The rest of the package still answers.',
                ];
             }
             const builtTable = STORED_TABLE_SUGGESTIONS[error.finding.code];

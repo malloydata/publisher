@@ -142,6 +142,44 @@ describe("which model answers a whole query", () => {
       });
    });
 
+   describe("where a source that must not be live can have no table", () => {
+      const [, plain] = reach("good", "good");
+      const never: ReachedTable = {
+         sourceName: "never",
+         state: "absent",
+         refuses: true,
+         code: "load-table-unbuilt",
+         unplanned: "reads_given",
+         inForm: false,
+      };
+
+      it("refuses for good, with its reason, whatever a retry would repair beside it", () => {
+         for (const other of [
+            plain!,
+            reach("lost", "good")[0]!,
+            reach("expired", "good")[0]!,
+         ]) {
+            for (const hasForm of [true, false]) {
+               expect(chooseForQuery([other, never], hasForm)).toEqual({
+                  refused: {
+                     sourceName: "never",
+                     code: "load-table-unbuilt",
+                     unplanned: "reads_given",
+                  },
+               });
+            }
+         }
+      });
+
+      it("waits for a lost table before one that a later plan can address", () => {
+         const [lost] = reach("lost", "good");
+         const later: ReachedTable = { ...never, unplanned: "upstream_unread" };
+         expect(chooseForQuery([later, lost!], true)).toEqual({
+            unavailable: lost!,
+         });
+      });
+   });
+
    it("is the base model where the query reaches none of the form's tables", () => {
       expect(chooseForQuery([], true)).toEqual({ model: "base", because: [] });
    });

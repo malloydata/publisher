@@ -48,23 +48,36 @@ answers live under `live`, provided its upstream is bound, and answers `409 SOUR
 table with no window and no `freshness.max` never expires. The full rules, including what a
 failed stored read does, are in [materialization](materialization.md#freshness-a-window-and-a-fallback).
 
-**`refuse` applies while the build plan has the table.** Until the table is built, a query on its
+**`refuse` holds whether or not the table can be built.** Until the table is built, a query on its
 source answers `409 SOURCE_REFUSED` with `load-table-unbuilt`. That includes a table whose target
-schema does not exist yet (`container_not_found`), since the plan keeps it. The same holds, with no
-table in the plan, when Publisher could not read a table the source reads (`upstream_unread`) or
-could not work out the stored table's address (`address_unresolved`), until a later load can plan
-the table; for some sources, such as one that reads a `virtual()` source, that needs a change to
-the model.
+schema does not exist yet (`container_not_found`), since the plan keeps it. From 0.33.0 it also
+includes a source, a view or a named query that can never be built as the model is written: for
+example, its stored query reads a given (`reads_given`). Before, such a source ran live. The package
+still loads, with a warning that names the source and the reason (`materialize-not-built`,
+`materialize-view-not-built` or `materialize-query-not-built`) and says `neverLive: true`. The 409
+carries the same reason code, and does not clear by itself. Either
 
-For almost every other reason to refuse the declaration, there is no table to wait for: for
-example, the stored query itself reads a given (`reads_given`). The source is then answered as if
-it had no `#(materialize)`, under `refuse` too: live, or from the stored source it reads, which may
-itself refuse. The package loads with a warning that names the source and the reason
-(`materialize-not-built`, or `rollup-not-built` for a rollup). To keep such a source from running
-live, change its text so that it can be stored: a filter that reads a given, for example, can go in
-the source's own `extend { where: … }`, outside the stored query. The stored query must then output
-the field the filter reads. The API's `RefusedSource.reason` lists every reason and what a query
-gets.
+- change what the reason names, so that the source can be stored: a filter that reads a given, for
+  example, can go in the source's own `extend { where: … }`, outside the stored query, which must
+  then output the field the filter reads; or
+- go back to `freshness.fallback="live"`, the default, which answers such a source live.
+
+Two reasons clear on a later load with no change to the model: Publisher could not read a table the
+source reads (`upstream_unread`), or could not work out the stored table's address
+(`address_unresolved`; for some sources, such as one that reads a `virtual()` source, that needs a
+change to the model).
+
+Two cases differ:
+
+- **The connection can hold no table** (`connection_cannot_hold_table`; SQL Server): the source
+  answers live under `refuse` too, since the declaration means nothing there. Its warning says
+  `neverLive: false` from 0.33.0, so that the field and the answer agree.
+- **The source reads an extract's copy** (`extract_reader_stored`): its queries run over the copy,
+  never the origin.
+
+A refused `#(rollup)` declared `refuse` refuses the queries it covers for `upstream_unread` and
+`address_unresolved` alone; for any other reason they are answered as if it were not declared. The
+API's `RefusedSource.reason` lists every reason.
 
 ### 2.2 Where a window comes from
 

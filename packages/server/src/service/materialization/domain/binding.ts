@@ -347,14 +347,8 @@ export interface RefusingTable {
     */
    readonly withdrawn?: boolean;
    /** Why the plan holds no table for it: no build makes one until a later plan does. */
-   readonly unplanned?: UnplannedReason;
+   readonly unplanned?: RefusedReason;
 }
-
-/** Why a source that must not be answered live has no address (`heldRefused`). */
-export type UnplannedReason = Extract<
-   RefusedReason,
-   "address_unresolved" | "upstream_unread"
->;
 
 /** How a package's tables came to be, as the summary names it. */
 type MaterializationMode = components["schemas"]["MaterializationMode"];

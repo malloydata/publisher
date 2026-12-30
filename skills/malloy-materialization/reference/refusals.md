@@ -12,7 +12,7 @@ Every refusal in this area names its code and, almost always, the edit that fixe
 | What you see | What it means | What to do |
 |---|---|---|
 | The publish or load fails, `[<code>]` on a line | An annotation mistake or an extract declaration finding: nothing of the package publishes | Fix the line it names |
-| A `*-not-built` warning, or an entry in the plan's `refusedSources` | That source, rollup or view alone is not built; it answers live (from the extract's copy when the reason is `extract_reader_stored`) and the rest serves | Fix what it names, or accept live |
+| A `*-not-built` warning, or an entry in the plan's `refusedSources` | That source, rollup or view alone is not built; it answers live (from the extract's copy when the reason is `extract_reader_stored`; 409 `SOURCE_REFUSED` when a source, view or named query is declared `freshness.fallback="refuse"`, from 0.33.0) and the rest serves | Fix what it names, or accept live |
 | 409 `SOURCE_REFUSED` with an `extract-*` finding on an extract's readers | That extract alone was refused at load (types, collations, origin); the rest serves | Fixed at the origin: reload the package, which checks a published version's origins too. Fixed in the extract's query: reload, or on a published version bump `version` and publish, since a reload never takes an edit. An origin that could not be reached, with a query that still compiles, builds once it answers |
 | A run with `failures`, or a source that reads ready and answers live | Only a build could find it (a grant, a dataset, data that breaks a key) | Read the failure's `reason`; `why-live.md` |
 

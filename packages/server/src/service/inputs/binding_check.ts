@@ -33,7 +33,8 @@ import type {
 } from "./contract";
 import type { InputKind } from "../model/ir/column_reads";
 // The leaf modules, not the barrel: the barrel imports this module's callers.
-import type { UnplannedReason } from "../materialization/domain/binding";
+import { UNDER_REFUSE } from "../materialization/domain/never_live";
+import type { RefusedReason } from "../materialization/domain/types";
 import { capabilitiesOf } from "../materialization/domain/dialect";
 import { releaseSpelling } from "../materialization/domain/native_synonyms";
 import { nativeRelation } from "./native_relation";
@@ -1317,15 +1318,18 @@ export function tableExpiredFinding(
 }
 
 /**
- * Why a table that must not be answered live has none, where the build plan holds
- * no table for it: waiting repairs neither, so it says what does.
+ * Why a table that must not be answered live has none, where the build plan holds no
+ * table for it: the refusal's code and its fixed sentence, never the refusal's own text,
+ * which can name a gate or a table. Waiting repairs none, so it says what does.
  */
-export function unplannedTableWhy(reason: UnplannedReason): string {
-   const never =
-      "It never answers live (its freshness.fallback is refuse), and no build is planned for it: ";
-   return reason === "upstream_unread"
-      ? `${never}the columns of a table it reads could not be read from the database's catalog. This does not clear by itself. Once the database answers, reload the package, which reads them again, and then build it.`
-      : `${never}its table has no address. This does not clear by itself. The package's not-built warning says what to change.`;
+export function unplannedTableWhy(reason: RefusedReason): string {
+   const under = UNDER_REFUSE[reason];
+   const why = under === "answered" ? "it is refused." : under.why;
+   const repair =
+      reason === "upstream_unread"
+         ? "Once the database answers, reload the package, which reads them again, and then build it."
+         : "The package's not-built warning says what to change.";
+   return `It never answers live (its freshness.fallback is refuse), and no build is planned for it (${reason}): ${why} This does not clear by itself. ${repair}`;
 }
 
 /**

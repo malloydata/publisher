@@ -24,7 +24,6 @@ import {
    makeSnapshot,
    type RefusingTable,
    type Snapshot,
-   type UnplannedReason,
    unaddressedHandle,
 } from "./domain/binding";
 import {
@@ -363,12 +362,10 @@ function refusingTables(
          });
       }
    }
-   // A refused source declared `refuse` whose address could not be
-   // computed (`address_unresolved`) or whose upstream was not read
-   // (`upstream_unread`) has no table and no address: it is held under
-   // its own handle, unbuilt, so a query that reaches it is refused,
-   // never answered live (docs/addressing-design.md §4.1). An extract's
-   // refusal is the extract binder's.
+   // A refused source, view or named query declared `refuse` has no table and
+   // no address: it is held under a handle of its own, unbuilt, so a query that
+   // reaches it is refused, never answered live (docs/addressing-design.md §4.1).
+   // An extract's refusal is the extract binder's.
    const planned = plan.serving?.sources ?? {};
    for (const [sourceID, refused] of Object.entries(
       plan.serving?.refusedSources ?? {},
@@ -380,7 +377,7 @@ function refusingTables(
          sourceName: refused.name,
          sourceIDs: [sourceID],
          built: false,
-         unplanned: refused.reason as UnplannedReason,
+         unplanned: refused.reason,
       });
    }
    for (const one of plan.refusing ?? []) {

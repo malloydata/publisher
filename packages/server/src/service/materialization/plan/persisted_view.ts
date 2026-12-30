@@ -306,9 +306,15 @@ function planSourcePersistedViews(
 export function planModelPersistedViews(
    modelDef: unknown,
    declaredHere?: (declaringURL: string) => boolean,
-): { plans: PersistedViewPlan[]; refused: ViewRefusal[] } {
+): {
+   plans: PersistedViewPlan[];
+   refused: ViewRefusal[];
+   /** Of the refused, those that never had a plan of their own: a query that calls one finds its refusal. */
+   unplanned: PersistedViewPlan[];
+} {
    const plans: PersistedViewPlan[] = [];
    const refused: ViewRefusal[] = [];
+   const unplanned: PersistedViewPlan[] = [];
    const nodes = [...SourceMap.of(modelDef).nodes()].sort((a, b) =>
       byCodepoint(a.sourceID, b.sourceID),
    );
@@ -331,6 +337,7 @@ export function planModelPersistedViews(
          kept.push(group[0]);
          continue;
       }
+      unplanned.push(...group);
       for (const p of group) {
          refused.push(
             viewRefusal(
@@ -345,7 +352,7 @@ export function planModelPersistedViews(
          );
       }
    }
-   return { plans: kept, refused };
+   return { plans: kept, refused, unplanned };
 }
 
 /**
@@ -499,9 +506,15 @@ export function persistedQueryBuildName(query: string): string {
 export function planModelPersistedQueries(
    modelDef: unknown,
    declaredHere?: (declaringURL: string) => boolean,
-): { plans: PersistedQueryPlan[]; refused: QueryRefusal[] } {
+): {
+   plans: PersistedQueryPlan[];
+   refused: QueryRefusal[];
+   /** As {@link planModelPersistedViews}'s: with no run target, which its refusal can be about. */
+   unplanned: PersistedQueryPlan[];
+} {
    const plans: PersistedQueryPlan[] = [];
    const refused: QueryRefusal[] = [];
+   const unplanned: PersistedQueryPlan[] = [];
    const contents =
       (modelDef as { contents?: Record<string, unknown> })?.contents ?? {};
    for (const query of declaredPersistQueries(modelDef, declaredHere)) {
@@ -513,18 +526,20 @@ export function planModelPersistedQueries(
       if (!tag?.has("persist")) continue;
       const placed = placementOf(tag);
       if ("refused" in placed) continue;
-      const refuse = (reason: string, refusal: RefusedReason) =>
-         refused.push(
-            queryRefusal(
-               {
-                  queryName: query.name,
-                  declaringURL: query.declaringURL,
-                  ...(query.spelling ? { spelling: query.spelling } : {}),
-               },
-               reason,
-               refusal,
-            ),
-         );
+      const buildSourceName = persistedQueryBuildName(query.name);
+      const planned: PersistedQueryPlan = {
+         kind: "query",
+         queryName: query.name,
+         buildSourceName,
+         buildSourceID: resultSourceID(buildSourceName, query.declaringURL),
+         persistLines: notes.map((n) => n.text.trim()),
+         declaringURL: query.declaringURL,
+         ...(query.spelling ? { spelling: query.spelling } : {}),
+      };
+      const refuse = (reason: string, refusal: RefusedReason) => {
+         unplanned.push(planned);
+         refused.push(queryRefusal(planned, reason, refusal));
+      };
       // Valid, but a copy limit of Publisher's: refused alone.
       if (notes.some((n) => n.text.trim().includes("\n"))) {
          refuse(
@@ -574,7 +589,6 @@ export function planModelPersistedQueries(
                     (e as { sourceID?: unknown })?.sourceID === importedID,
               )?.[0]
             : undefined;
-      const buildSourceName = persistedQueryBuildName(query.name);
       if (buildSourceName in contents) {
          refuse(
             `its generated build source \`${buildSourceName}\` collides with a name the model already declares; rename one of them`,
@@ -583,19 +597,10 @@ export function planModelPersistedQueries(
          continue;
       }
       plans.push({
-         kind: "query",
-         queryName: query.name,
+         ...planned,
          ...(runTarget ?? {}),
          ...(importedSource !== undefined ? { importedSource } : {}),
-         buildSourceName,
-         buildSourceID: mkSourceID(
-            buildSourceName,
-            persistedViewCompanionHref(query.declaringURL),
-         ),
-         persistLines: notes.map((n) => n.text.trim()),
-         declaringURL: query.declaringURL,
-         ...(query.spelling ? { spelling: query.spelling } : {}),
       });
    }
-   return { plans, refused };
+   return { plans, refused, unplanned };
 }

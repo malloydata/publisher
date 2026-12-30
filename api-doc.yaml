@@ -7521,7 +7521,9 @@ components:
             whose `connection_cannot_hold_table` is a plan refusal, is
             `refused`.
             `refused`: it is valid and the plan or the bind does not build or
-            serve it here, for `reason`. `failed`: this server's last build of
+            serve it here, for `reason`; under a `freshness.fallback` of
+            `refuse` a query on a source, view or named query answers 409
+            `SOURCE_REFUSED`. `failed`: this server's last build of
             it failed, for `reason` (an older table may still be bound and
             serving; `serves` says). Known only for builds this server ran
             since the package last loaded; a host's manifest that binds a
@@ -7879,7 +7881,9 @@ components:
             since 0.27.1: the bound manifest holds an entry for such a table,
             and this server declined it, for `manifestEntry.declineReason`;
             sending the same entry again does not clear it), `load-table-unbuilt` (a stored table
-            whose `freshness.fallback` is `refuse` has never been built here:
+            whose `freshness.fallback` is `refuse` has never been built here,
+            or can never be built as its model is written (from 0.33.0; `why`
+            gives the reason code and says it does not clear by itself):
             its source, and a rollup, persisted view or named query that
             covers the query, is refused rather than answered live),
             `load-connection-unavailable` (not reported by the binding
@@ -10475,7 +10479,8 @@ components:
             can build it, and on no other finding: whether its
             declared policy refuses a live answer. `true`: its resolved
             `freshness.fallback` is `refuse`, as every extract's is. `false`:
-            it is not. `null`: not known, because its
+            it is not, or (from 0.33.0) its `reason` is
+            `connection_cannot_hold_table`, which answers live. `null`: not known, because its
             freshness could not be resolved (it reads an extract whose
             table could not be read, say); do not record it as `false`.
             `true` does not prove that queries on it are refused:
@@ -16786,7 +16791,8 @@ components:
             Map of sourceID ("sourceName@modelURL") to every valid
             materialization declaration the package makes that is not built
             here: a `#@ persist` or `#(materialize)` source, a persisted view
-            or named query, or a `#(rollup)` rollup. Each is answered live while the rest of the
+            or named query, or a `#(rollup)` rollup. Each is answered live, or
+            409 `SOURCE_REFUSED` when it carries `neverLive`, while the rest of the
             package loads, and each carries its `reason`. An invalid
             declaration is never here: it fails the publish and the load. A
             SEPARATE collection rather than a field on `PersistSourcePlan`:
@@ -17035,8 +17041,11 @@ components:
             True when the refused source's resolved `freshness.fallback`
             refuses a live answer, derived from that policy and never from
             its kind: a source declared `refuse`, and an extract (`#(extract) into=`), which resolves to `refuse`.
-            It states the declared policy, and does not prove that queries
-            on the source are refused: `reason` says what decides that. A rollup over
+            From 0.33.0 queries on such a source, view or named query answer
+            409 `SOURCE_REFUSED`, but for the reasons that `reason` says are
+            answered whatever the fallback; for a rollup, `reason` says what
+            decides that. From 0.33.0 it is absent with
+            `connection_cannot_hold_table`, which answers live. A rollup over
             a stored base takes its base's. Absent means false, except where
             the package's `*-not-built` warning says `null`: not known.
         extractFinding:
@@ -17142,21 +17151,29 @@ components:
             `freshness.fallback` then decides: `refuse` answers 409
             `SOURCE_REFUSED` (`load-table-unbuilt`) until it is built.
 
-            - Otherwise, what the source reads without a table of its own. A
+            - Otherwise, the entry's own `freshness.fallback`. Under `live` a
             query is answered as if the declaration were not there: live, or
             by the stored source or extract it reads, which may itself refuse.
+            Under `refuse` a source, a persisted view or a named query answers
+            409 `SOURCE_REFUSED` (`load-table-unbuilt`), whose `why` gives
+            this reason.
+            Releases before 0.33.0 refused only for `address_unresolved` and
+            `upstream_unread`, and answered the others live. A rollup still
+            refuses for those two reasons alone.
 
 
-            Some reasons refuse with no table in the plan. Refused when this
-            entry's `freshness.fallback` is `refuse`: `address_unresolved`,
-            `upstream_unread`. Always refused: `extract_finding`.
+            Two reasons are answered whatever the fallback, as if the
+            declaration were not there: `connection_cannot_hold_table`, live,
+            and `extract_reader_stored`, over the extract's copy. Always refused: `extract_finding`. A later
+            plan can clear two with no change to the model:
+            `address_unresolved`, `upstream_unread`.
 
 
             `column_name_case_collision`: a `#(materialize)` source that
             inherits a dimension named like one of its stored columns but for
             case (`scientific_name is SCIENTIFIC_NAME` declared in a source it
-            extends), on a dialect whose table cannot hold both names. It is
-            answered live; `message` names the dimension and how to rename it.
+            extends), on a dialect whose table cannot hold both names.
+            `message` names the dimension and how to rename it.
 
 
             `managed_build_destination_ambiguous`: a run's own refusal, on
@@ -17174,7 +17191,7 @@ components:
 
             `dot_directory`: a `#(materialize)` source declared in a file under
             a dot-directory of the package (`.shared/`), which is in no model
-            list, so nothing plans its table. It is answered live, with the
+            list, so nothing plans its table. It has the
             same `materialize-not-built` warning; moving the file out of the
             dot-directory stores it.
 
@@ -17304,7 +17321,7 @@ components:
             through the parent it extends and the stored sources it joins,
             a table built from its own, so no order builds any of them
             first: each source on the cycle is refused when the package is
-            planned and answered live; `message` lists the cycle).
+            planned; `message` lists the cycle).
 
 
             A persisted view or named query: `materialization_off` (retained,

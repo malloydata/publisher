@@ -59,6 +59,7 @@ import {
    resultOfBuildName,
 } from "../domain/table_name";
 import { heldRefused, neverLiveOf } from "../domain/never_live";
+import { settledRefusals } from "./settled_refusals";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
@@ -2163,10 +2164,7 @@ function withRefusedFreshness(
       // None declared, by it or by the package: it answers live.
       if (!freshness) continue;
       const { neverLive: _was, ...rest } = refused;
-      const entry = { ...rest, freshness, ...neverLiveOf(freshness) };
-      refusedSources![id] = heldRefused(entry)
-         ? { ...entry, message: heldMessage(entry.message) }
-         : entry;
+      refusedSources![id] = { ...rest, freshness, ...neverLiveOf(freshness) };
    }
    return unknown;
 }
@@ -2210,23 +2208,12 @@ function refusedRollupsFollowBases(
       if (rollup?.baseSourceID === undefined) continue;
       if (rollup.freshness?.fallback !== undefined) continue;
       const neverLive =
-         heldRefused(refused) || baseNeverLive(rollup.baseSourceID);
+         heldRefused({ ...refused, origin: "rollup" }) ||
+         baseNeverLive(rollup.baseSourceID);
       if (neverLive === undefined) unknown.add(id);
       const { neverLive: _was, ...rest } = refused;
       refusedSources[id] = { ...rest, ...(neverLive ? { neverLive } : {}) };
    }
-}
-
-/**
- * A held refusal's message: its finding said what answers it live, which a
- * held refusal never is, so that clause says it is refused instead.
- */
-export function heldMessage(message: string): string {
-   return message.replace(
-      /, so (?:the (?:source|view) is served|the query is answered|it is (?:served|answered)|its measures are answered) live:/,
-      ", so queries on it are refused until a plan addresses it (its " +
-         "freshness.fallback is refuse):",
-   );
 }
 
 /** A plan entry's `freshnessMaxSeconds`, present only when declared. */
@@ -3791,10 +3778,8 @@ export function derivePackagePlan(
       },
    );
    const annotationFindings = projected.annotationFindings;
-   const refusedPlan = withRefusalOrigins(
-      projected.plan,
-      compiled.tables,
-      refusalNotices,
+   const refusedPlan = settledRefusals(
+      withRefusalOrigins(projected.plan, compiled.tables, refusalNotices),
    );
    const asOfBuild = asOfBuildOf(refusedPlan, compiled.tables);
    const plan = withAsOfBuild(refusedPlan, asOfBuild);

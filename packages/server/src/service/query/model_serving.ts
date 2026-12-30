@@ -169,6 +169,9 @@ import type {
    UnreadTable,
 } from "../materialization/domain/source_decline";
 import type { ServedCopyServe } from "../materialization/serve/served_copy_serve";
+import { LegDecline } from "../materialization/domain/leg_decline";
+import { neverPlanned } from "../materialization/domain/never_live";
+import type { RefusedReason } from "../materialization/domain/types";
 import type { ApiQueryPath } from "../materialization/serve/query_path";
 import {
    assertNoAuthorizeTagLike,
@@ -1079,12 +1082,15 @@ export class ModelServing {
     */
    private async assertNotRefused(
       ctx: QueryContext,
-      { liveRunnable }: Pick<Prepared, "liveRunnable">,
+      prepared: Prepared,
       answer: Answer,
       pinned: Pinned,
    ): Promise<void> {
+      const { liveRunnable } = prepared;
       const runnable =
          answer.leg === "live" ? liveRunnable : answer.answer.runnable;
+      const held = await this.heldBehindGate(prepared, answer, pinned);
+      if (held) throw await this.unservedError(ctx, held, liveRunnable, pinned);
       if (!pinned.snapshot.models) {
          await this.assertNotExpired(
             ctx,
@@ -1155,11 +1161,8 @@ export class ModelServing {
             live,
             pinned.asOf,
             code,
-            unplanned
-               ? unplannedTableWhy(unplanned)
-               : reason || unread
-                 ? unreadTableWhy(reason, unread)
-                 : undefined,
+            reason || unread ? unreadTableWhy(reason, unread) : undefined,
+            unplanned,
          );
       }
    }
@@ -1207,6 +1210,49 @@ export class ModelServing {
             }),
          }) ?? ids
       );
+   }
+
+   /**
+    * The refused view or named query that a live answer stands in for, where no leg
+    * was asked because an access rule stands on the source: the rule can be why it is
+    * refused. The leg says whether the query calls it as it is written, and reads no table.
+    */
+   private async heldBehindGate(
+      { liveRunnable, queryString, surfaceGivens }: Prepared,
+      answer: Answer,
+      pinned: Pinned,
+   ): Promise<(TableRefusal & UnnamedTable) | undefined> {
+      if (answer.leg !== "live" || pinned.store.refused.length === 0) return;
+      const kinds = answer.considered.flatMap(({ kind, reason }) =>
+         reason === "row_level_gate" && (kind === "view" || kind === "query")
+            ? [kind]
+            : [],
+      );
+      if (kinds.length === 0) return undefined;
+      const legs = this.host.legs(pinned, this.host.servedCopy());
+      for (const leg of legs.filter(({ kind }) =>
+         kinds.includes(kind as never),
+      )) {
+         try {
+            await leg.attempt(
+               {
+                  queryString,
+                  givens: surfaceGivens,
+                  authorRunnable: liveRunnable,
+               },
+               pinned,
+            );
+         } catch (error) {
+            if (!(error instanceof LegDecline)) continue;
+            const { code, tableIds } = error;
+            const held = refusingCoveringTable(
+               { considered: [{ code, tableIds }] },
+               pinned.store,
+            );
+            if (held) return held;
+         }
+      }
+      return undefined;
    }
 
    /**
@@ -1299,7 +1345,8 @@ export class ModelServing {
          live,
          asOf,
          code,
-         unplanned && unplannedTableWhy(unplanned),
+         undefined,
+         unplanned,
       );
    }
 
@@ -1312,6 +1359,8 @@ export class ModelServing {
       code: UnservedTableCode = "load-table-expired",
       /** In place of what the code says of itself. */
       why?: string,
+      /** Why the plan holds no table for it. */
+      unplanned?: RefusedReason,
    ): Promise<SourceRefusedError> {
       recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
       const { sourceName, address } = table;
@@ -1339,9 +1388,13 @@ export class ModelServing {
       );
       return new SourceRefusedError(
          named,
-         why === undefined ? finding : { ...finding, why },
+         why === undefined && !unplanned
+            ? finding
+            : { ...finding, why: why ?? unplannedTableWhy(unplanned!) },
          undefined,
          named === undefined || named !== sourceName,
+         undefined,
+         unplanned !== undefined && neverPlanned(unplanned),
       );
    }
 
@@ -3009,7 +3062,12 @@ const COVERING_DECLINES = new Set([
  * it was never built, or undefined.
  */
 function refusingCoveringTable(
-   answer: Answer,
+   answer: {
+      considered: readonly Pick<
+         Answer["considered"][number],
+         "code" | "tableIds" | "members"
+      >[];
+   },
    store: Pinned["store"],
 ): (TableRefusal & UnnamedTable) | undefined {
    for (const c of answer.considered) {

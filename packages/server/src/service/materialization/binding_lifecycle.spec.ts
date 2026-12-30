@@ -167,7 +167,7 @@ describe("a refused source declared refuse, with no address", () => {
       });
    });
 
-   it("is left live when its fallback is live, when its refusal is terminal, and to the extract binder when it is an extract", () => {
+   it("is held when its refusal is terminal too, and is left live when its fallback is live, and to the extract binder when it is an extract", () => {
       const { snapshot } = boundOverPlan(
          makePlanOutcome({
             plan: makeBuildPlan({
@@ -187,6 +187,14 @@ describe("a refused source declared refuse, with no address", () => {
          }),
          {},
       );
-      expect(pin(snapshot, new Date()).store.refused).toEqual([]);
+      expect(pin(snapshot, new Date()).store.refused).toMatchObject([
+         {
+            address: unaddressedHandle("gated@m.malloy"),
+            sourceIDs: ["gated@m.malloy"],
+            built: false,
+            code: "load-table-unbuilt",
+            unplanned: "access_filter",
+         },
+      ]);
    });
 });

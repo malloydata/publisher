@@ -53,6 +53,7 @@ import {
    type ServedCopyOutcome,
    type ServeVerdict,
 } from "./serve/serve_verdict";
+import { heldRefused } from "./domain/never_live";
 import type { ServedCopyProblem } from "./serve/served_copy_types";
 import {
    basesReadThrough,
@@ -1135,11 +1136,11 @@ function refusedReadThrough(
    ) {
       return v;
    }
-   const base = readThrough(v.sourceID);
+   const base = heldRefused(refused) ? undefined : readThrough(v.sourceID);
    const { readsThrough: _bind, ...rest } = v;
    return {
       ...rest,
-      message: refusedMessage(refused.message, base?.sourceName),
+      message: refusedMessage(refused, base?.sourceName),
       ...(base ? { readsThrough: base } : {}),
    };
 }

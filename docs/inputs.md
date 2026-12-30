@@ -931,17 +931,17 @@ when the broken binding is upstream, the input a build reads:
     too much, it is refused, `409 SOURCE_REFUSED`, instead of running live: with
     `load-table-unbuilt` before its first build, `load-table-withdrawn` once its table is taken
     out of serving for drift, an incompatibility or an edit that points its connection elsewhere,
-    and `load-table-expired` past its bound. `refuse` holds this way while the build plan has the
-    table, and also when the table has no address or a table it reads could not be read. A source
-    whose declaration is refused for almost any other reason is answered as if it had no
-    `#(materialize)`, normally live, under `refuse` too
-    ([freshness 2.1](freshness.md#21-the-keys-and-a-tables-states)). Where the fallback applies,
+    and `load-table-expired` past its bound. `refuse` holds this way, from 0.33.0, also for a source,
+    persisted view or named query that can never be built: `load-table-unbuilt`, whose `why` gives
+    the reason code and does not clear by itself. The exceptions are a connection that can hold no
+    table and an extract's reader ([freshness 2.1](freshness.md#21-the-keys-and-a-tables-states)). Where
+    the fallback applies,
     only the declared one counts: a fallback a host's manifest entry still carries is ignored (on
     the bind, the stored-answer retry and a covering rollup, view or query
     alike), as a window or max it carries is. A table
     several sources share takes the strictest fallback: one that declares `refuse` refuses for all
     of them. A `refuse` rollup, persisted view or named query refuses
-    the queries it covers the same way, also when its table has no address: it reads a `virtual()`
+    the queries it covers the same way, a rollup also when its table has no address: it reads a `virtual()`
     source, or the columns of a table it reads, or the type of one it reads, could not be read when the
     package loaded. A persisted view covers only a call on the source that declares it, and a named
     query only a call by its name: the view called on an extension or a renaming of that source, and
@@ -1498,7 +1498,7 @@ code upper-cased.
 | `load-sql-refused` | error | DuckDB says the SQL of a `.sql()` input is itself wrong: a syntax error, or, under a contract captured on DuckDB 1.x, a function it does not have or one that does not take the types it is given (0.30.0). Under a contract captured on DuckDB 2.0, or once a check has read the input on it, the last two are `load-check-incomplete`: the SQL ran there, so the data made it fail, as a CSV with no rows yet does. DuckDB's error can name values, so only the server log carries it. A later check reads it again, since the types an input is read with can come back | the same |
 | `load-table-unreadable` | error | a declared contract's type check failed other than by a missing field or a type mismatch, or an extract the binder refused with no code of its own. Since 0.25.1 a read the database refused (permission denied, or Snowflake's `does not exist or not authorized`) is no longer reported as it: it is `load-check-incomplete` | the same |
 | `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone, an unreachable connection included, is `load-check-incomplete` | the same |
-| `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, so no stored table satisfies its source's contract | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |
+| `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, or (from 0.33.0) can never be built as its model is written, so no stored table satisfies its source's contract; `why` then gives the reason code and says that it does not clear by itself | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-withdrawn` | error | a stored table whose `freshness.fallback` is `refuse` was built here but taken out of serving for drift or an incompatibility (its table no longer holds what its contract records, or could not be read), or because an edit pointed its connection elsewhere and the build plan has not been made again yet; from 0.31.0 also one whose table is good, while the source's text does not compile over it (`why` names the reason, and only a changed model repairs it) | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check, or a read finds it unchanged: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-key-conflict` | error | not sent since 0.31.0, when a query on either of two stored sources with the same SQL, and a build that reads one of them, began to read that source's own table, whatever the bound manifest gives them. Before, a query that could have read one source's table for the other was refused | nothing |
 | `load-table-entry-missing` | warn | a host's manifest is bound to the version and has no entry for a stored table its build plan holds (the table's serve verdict is `awaiting_build`). New in 0.27.1. On `/status` `inputFindings` with the host-only `manifestEntry` naming the source (`sourceName`), its address (`sourceEntityId`), its connection, and a rollup's authored `name=` (`tableName`); `message` and `why` name nothing. Its `detectedAt` on `/status` is the first read that found it, held across the copies a re-check or sweep loads. Clears once a bound manifest holds an entry for it that this server binds, or the manifest is cleared. Never on a standalone server's own run store, which binds what it has built | nothing itself: the source answers by its `freshness.fallback`, live, or `load-table-unbuilt` under `refuse` |

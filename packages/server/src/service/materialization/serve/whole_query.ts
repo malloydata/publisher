@@ -33,12 +33,14 @@
  * rules and the permit have judged.
  */
 
-import type { Pinned, UnplannedReason } from "../domain/binding";
+import type { Pinned } from "../domain/binding";
+import { neverPlanned } from "../domain/never_live";
 import type { RefusedCode } from "../domain/resolver";
 import type {
    ServedCopyProblemReason,
    UnreadTable,
 } from "../domain/source_decline";
+import type { RefusedReason } from "../domain/types";
 
 /** A stored table that a query reaches, at the pin. */
 export interface ReachedTable {
@@ -57,7 +59,7 @@ export interface ReachedTable {
    /** Why it did not compile, as the form's save states it. */
    reason?: ServedCopyProblemReason;
    /** Why the plan holds no table for it, so that no build makes one. */
-   unplanned?: UnplannedReason;
+   unplanned?: RefusedReason;
    /** Whether the form reads its table. */
    inForm: boolean;
 }
@@ -78,7 +80,7 @@ export type WholeQueryChoice =
            sourceName: string | undefined;
            code: RefusedCode;
            reason?: ServedCopyProblemReason;
-           unplanned?: UnplannedReason;
+           unplanned?: RefusedReason;
            /**
             * Its table is good, and no form reads it: there is none (`no_form`), or
             * it could not be read, which the next query tries again (`form_unread`).
@@ -107,14 +109,15 @@ export function chooseForQuery(
       };
    };
    const blocked = reached.filter((t) => t.refuses && t.state !== "good");
-   const uncompiled = blocked.find(({ state }) => state === "uncompiled");
+   // No rebuild repairs these: a table that does not compile, and one that no plan makes.
+   const final =
+      blocked.find(({ state }) => state === "uncompiled") ??
+      blocked.find(({ unplanned }) => unplanned && neverPlanned(unplanned));
    const lost = blocked.find(({ state }) => state === "lost");
-   if (lost && !uncompiled) return unavailable(lost);
+   if (lost && !final) return unavailable(lost);
    // A final refusal before one to retry.
    const first =
-      uncompiled ??
-      blocked.find(({ state }) => state !== "unread") ??
-      blocked[0];
+      final ?? blocked.find(({ state }) => state !== "unread") ?? blocked[0];
    if (first) {
       return first.state === "unread" ? unavailable(first) : refused(first);
    }
