@@ -13,7 +13,7 @@ Patch gates: patch-gate.mjs v0.32.0 against each fix's head and v0.32.1 and v0.3
 | fix-3233 | cut | done | test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.2 |
 | fix-3206 | cut | done | test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.2 |
 | fix-3210 | cut | done | test-first evidence; one full independent review passed at the final head; patch gates pass; patch changeset; merged into release/0.32.2 |
-| branch-green | fix-3222, fix-3233, fix-3206, fix-3210 | pending | Linux CI, Windows, the security scans and the release gates pass on the branch's tip; no Mac holds it |
+| branch-green | fix-3222, fix-3233, fix-3206, fix-3210 | done | Linux CI, Windows, the security scans and the release gates pass on the branch's tip; no Mac holds it |
 | landing | branch-green | pending | patch-gate.mjs v0.32.1 passes on the branch's tip with the ledger as its allow file; landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit |
 | gates-on-main | landing | pending | the three release gate marks pass on the landing commit |
 | announce | gates-on-main | pending | comment on #2227 names the commit |

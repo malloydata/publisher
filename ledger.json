@@ -170,11 +170,20 @@
       ],
       "inputs": {},
       "doneCheck": "Linux CI, Windows, the security scans and the release gates pass on the branch's tip; no Mac holds it",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "tip": "89a493489c12db4bb1d39d7de3ea6031b34bdd85",
+        "gatesRun": 52731283026
+      },
+      "evidence": [
+        "release gates run 52731283026 on the tip: Windows, main-thread and upgrade pass, the three marks posted",
+        "push runs on the tip all pass, Windows included (run 52731280138); landing PR #3446 checks 100 pass, 26 skipped, 0 fail",
+        "Mac tests on the tip (run 52731420653) not finished: shards 2/3 and 3/3 cancelled, 1/3 running, no test failed; no Mac holds a landing",
+        "landing reports at the tip: the branch report exits 3 (five security paths of #3441 flagged, no gap), the patch report exits 0",
+        "on the cut commit, one Windows job failed its first attempt on a timeout in scripts/release/patch-gate.spec.ts and passed on its second (run 52712861360)"
+      ]
     },
     {
       "id": "landing",
@@ -190,7 +199,8 @@
         "pr": 3446
       },
       "evidence": [
-        "landing PR #3446 at 89a493489c, ready for review, not a draft; the independent landing review passed at that head; not approved, not merged"
+        "landing PR #3446 at 89a493489c, ready for review, not a draft; the independent landing review passed at that head; not approved, not merged",
+        "landing review posted (issuecomment-8218210268); waits on the maintainer's approval of the head 89a493489c"
       ]
     },
     {
