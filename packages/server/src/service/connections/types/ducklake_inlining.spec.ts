@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import type { components } from "../../../api";
+import { UNREADABLE_SECRET } from "../../../storage/sealed_values";
 import {
    catalogHash,
    catalogKey,
@@ -132,9 +133,19 @@ describe("catalogKey", () => {
       );
       expect(hash(fields, "other")).not.toBe(first);
       expect(hash({ ...fields, databaseName: "other" })).not.toBe(first);
-      expect(hash(asString("service=prod password=two"))).toMatch(
-         /^[0-9a-f]{64}$/,
-      );
-      expect(catalogHash(undefined)).toBeUndefined();
+   });
+
+   it.each<[string, PostgresConnection | undefined]>([
+      ["nothing", undefined],
+      ["a service", asString("service=prod password=two")],
+      ["a string with no database", asString("host=pg password=two")],
+      ["a string with no host", asString("dbname=lake password=two")],
+      ["a secret no key opens", asString(UNREADABLE_SECRET)],
+      ["fields with no host", { databaseName: "lake" }],
+      ["fields with no database", { host: "pg" }],
+   ])("hashes no catalog for settings that name %s", (_, pg) => {
+      expect(
+         catalogHash(pg && { catalog: { postgresConnection: pg } }),
+      ).toBeUndefined();
    });
 });

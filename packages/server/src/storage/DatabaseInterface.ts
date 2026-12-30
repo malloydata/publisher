@@ -795,7 +795,7 @@ export interface ResourceRepository
     * owner is still `released`, a package of the same environment, and answer
     * who owns it afterwards. A schema another environment owns stays its. Null,
     * with no owner recorded, when it has none and `takeUnowned` is false or a
-    * stored storage destination, of any environment, builds into it. The
+    * stored storage destination, of any environment, may build into it. The
     * write itself compares the owner, so a claim whose `released` no longer
     * owns the schema changes nothing and answers the owner of now.
     */
@@ -806,7 +806,7 @@ export interface ResourceRepository
    listOwnedSchemas(environmentId: string): Promise<OwnedSchema[]>;
    /** Forget the schema's owner, if it is still `holder`. */
    releaseSchema(key: SchemaKey, holder: SchemaClaimHolder): Promise<void>;
-   /** Whether a stored storage destination, of any environment, builds into the schema. */
+   /** Whether a stored storage destination, of any environment, may build into the schema: one whose catalog its settings do not tell counts by schema name alone. */
    isDestinationSchema(key: SchemaKey): Promise<boolean>;
 }
 
@@ -815,10 +815,17 @@ export interface OwnedSchema extends SchemaKey {
    packageName: string;
 }
 
-/** Where a storage destination of these settings builds; undefined when they name no catalog database. The service layer's rule (destination_overlap.ts), given to the store so it imports none of it. */
+/** Where a storage destination builds. No catalog when its settings do not tell which: it may then be any. */
+export interface DestinationSchema {
+   catalog?: CatalogHash;
+   /** In lower case. */
+   schemaName: string;
+}
+
+/** Where a storage destination of these settings builds; undefined when it is no lake. The service layer's rule (destination_overlap.ts), given to the store so it imports none of it. */
 export type DestinationPlaceOf = (
    config: Record<string, unknown>,
-) => SchemaKey | undefined;
+) => DestinationSchema | undefined;
 
 /** Who a schema's row names: a package, in the environment of this id. */
 export interface SchemaClaimHolder {
@@ -834,9 +841,9 @@ export interface SchemaOwner extends SchemaClaimHolder {
 declare const catalogHashBrand: unique symbol;
 
 /**
- * A lake catalog, the same through any connection on it: its identity, hashed
- * because one whose connection string names no database is that string, password
- * included. Only `catalogHash` (ducklake_inlining.ts) makes one.
+ * A lake catalog, the same through any connection on it: the digest of its
+ * catalog database and metadata schema. Only `catalogHash`
+ * (ducklake_inlining.ts) makes one.
  */
 export type CatalogHash = string & { readonly [catalogHashBrand]: true };
 

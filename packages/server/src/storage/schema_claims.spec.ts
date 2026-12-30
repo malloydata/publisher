@@ -7,6 +7,7 @@
 // also race for one schema.
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { randomBytes } from "node:crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -16,10 +17,10 @@ import type {
    ResourceRepository,
    SchemaClaim,
 } from "./DatabaseInterface";
-import { sha256Hex } from "../service/address/digest";
 import type { components } from "../api";
 import { catalogHash } from "../service/connections/types";
 import { destinationSchemaKey } from "../service/connections/destination_overlap";
+import { installSettings } from "../test_helpers/settings_env";
 import { createDuckDBRepository } from "./duckdb/DuckDBRepository";
 import { PostgresCatalogDriver } from "./postgres/PostgresCatalogDriver";
 import { StorageManager } from "./StorageManager";
@@ -76,11 +77,14 @@ const ownerOf = async (repo: ResourceRepository, key: SchemaIn) =>
 const claimed = async (repo: ResourceRepository, claim: SchemaClaim) =>
    (await repo.claimSchema(claim))?.packageName ?? null;
 
-/** A list of one storage destination building into the schema, spelled in another case. */
-const buildingInto = ({
-   databaseName,
-   schemaName,
-}: Pick<SchemaIn, "databaseName" | "schemaName">) => ({
+/** A list of one storage destination building into the schema, spelled in another case, of the catalog `connection` reaches. */
+const buildingInto = (
+   { databaseName, schemaName }: Pick<SchemaIn, "databaseName" | "schemaName">,
+   connection: components["schemas"]["PostgresConnection"] = {
+      host: "pg",
+      databaseName,
+   },
+) => ({
    storageDestinations: [
       {
          name: "dest",
@@ -89,13 +93,25 @@ const buildingInto = ({
             name: "dest",
             type: "ducklake",
             ducklakeConnection: {
-               ...lake({ host: "pg", databaseName }),
+               ...lake(connection),
                destinationSchema: schemaName.toUpperCase(),
             },
          },
       },
    ],
 });
+
+/** Run `work` with the store sealing its secrets under a key no later read has. */
+async function underLostKey(work: () => Promise<unknown>): Promise<void> {
+   const { restore } = installSettings({
+      env: { PUBLISHER_STORE_SECRETS_KEY: randomBytes(32).toString("base64") },
+   });
+   try {
+      await work();
+   } finally {
+      restore();
+   }
+}
 
 /** Delete the environment as a release that knows no claims does: its claims stay. */
 const deleteRowAlone = (sm: StorageManager, { environmentId }: SchemaIn) =>
@@ -275,6 +291,104 @@ function claimsBehave(
       expect(await claimed(repo, claimOf(key, "a"))).toBe("a");
    });
 
+   /** Run `check` on a schema another environment's destination, reached by `connection`, builds into by name; other tests may share the store, so the destination goes after. */
+   async function whileBuiltInto(
+      repo: ResourceRepository,
+      connection: (
+         key: SchemaIn,
+      ) => components["schemas"]["PostgresConnection"],
+      check: (key: SchemaIn) => Promise<unknown>,
+      saving: (save: () => Promise<unknown>) => Promise<unknown> = (save) =>
+         save(),
+   ): Promise<void> {
+      const key = { ...(await schemaIn(repo)), schemaName: `raw_${unique()}` };
+      const { environmentId } = await schemaIn(repo);
+      await saving(() =>
+         repo.applyEnvironmentChange(
+            environmentId,
+            buildingInto(key, connection(key)),
+         ),
+      );
+      try {
+         await check(key);
+      } finally {
+         await repo.deleteEnvironment(environmentId);
+      }
+   }
+
+   /** `key`'s schema goes to no package, whatever the catalog, and another schema does. */
+   async function expectHeldByName(
+      repo: ResourceRepository,
+      key: SchemaIn,
+   ): Promise<void> {
+      const { catalog } = await schemaIn(repo);
+      for (const held of [key, { ...key, catalog }]) {
+         expect(await repo.isDestinationSchema(held)).toBe(true);
+         expect(await claimed(repo, claimOf(held, "a"))).toBeNull();
+      }
+      const free = { ...key, schemaName: `raw_${unique()}` };
+      expect(await repo.isDestinationSchema(free)).toBe(false);
+      expect(await claimed(repo, claimOf(free, "a"))).toBe("a");
+   }
+
+   it("goes to no package while a destination whose settings do not tell its catalog names the schema", async () => {
+      const repo = await open();
+      await whileBuiltInto(
+         repo,
+         () => ({ connectionString: "service=prod password=hunter2" }),
+         (key) => expectHeldByName(repo, key),
+      );
+   });
+
+   it("goes to no package while a destination whose connection string no key opens names the schema", async () => {
+      const repo = await open();
+      await whileBuiltInto(
+         repo,
+         ({ databaseName }) => ({
+            connectionString: `host=pg dbname=${databaseName} password=hunter2`,
+         }),
+         (key) => expectHeldByName(repo, key),
+         underLostKey,
+      );
+   });
+
+   it("goes to no package while a destination whose secret is lost, its host and database in plain settings, builds into it", async () => {
+      const sm = await openStore();
+      const repo = sm.getRepository();
+      await whileBuiltInto(
+         repo,
+         ({ databaseName }) => ({
+            host: "pg",
+            databaseName,
+            password: "hunter2",
+         }),
+         async (key) => {
+            await sm
+               .getCatalogDriver()
+               .run(
+                  "DELETE FROM secrets WHERE ref IN (SELECT secret_ref FROM storage_destinations)",
+               );
+            expect(await repo.isDestinationSchema(key)).toBe(true);
+            expect(await claimed(repo, claimOf(key, "a"))).toBeNull();
+            const { catalog } = await schemaIn(repo);
+            expect(await claimed(repo, claimOf({ ...key, catalog }, "a"))).toBe(
+               "a",
+            );
+         },
+      );
+   });
+
+   it("stays its owner's, who claims it again after a destination was saved over it", async () => {
+      const repo = await open();
+      const key = await schemaIn(repo);
+      const { environmentId } = await schemaIn(repo);
+      await repo.claimSchema(claimOf(key, "a"));
+      await repo.applyEnvironmentChange(environmentId, buildingInto(key));
+      expect(await repo.isDestinationSchema(key)).toBe(true);
+      expect(await claimed(repo, claimOf(key, "a"))).toBe("a");
+      expect(await claimed(repo, claimOf(key, "b"))).toBe("a");
+   });
+
    it("throws for a claim when the store was not told where a destination builds", async () => {
       const sm = await openStore();
       const untold = createDuckDBRepository(sm.getCatalogDriver());
@@ -353,43 +467,32 @@ function claimsBehave(
       });
    }
 
-   it.each([
-      [
-         "one catalog database",
-         { host: "pg", databaseName: "shop" },
-         "pg:5432/shop|public",
-      ],
-      [
-         "a connection string that names none, password and all",
-         { connectionString: "service=prod password=hunter2" },
-         "service=prod password=hunter2|public",
-      ],
-   ])(
-      "is stored under the digest of its catalog's identity: %s",
-      async (_, connection, identity) => {
-         const sm = await openStore();
-         const repo = sm.getRepository();
-         const key = {
-            ...(await schemaIn(repo)),
-            catalog: catalogHash(lake(connection))!,
-         };
-         const sql =
-            "SELECT catalog FROM schema_claims WHERE environment_id = ?";
-         // As every release writes it: the text is on record, whatever makes the key.
+   it("is stored under the digest every release makes of its catalog", async () => {
+      const sm = await openStore();
+      const repo = sm.getRepository();
+      const key = {
+         ...(await schemaIn(repo)),
+         catalog: catalogHash(lake({ host: "pg", databaseName: "shop" }))!,
+      };
+      const stored =
+         "26206a1e7783740c23a0246e86b0b467563cbeb8207c04bb17db65d82372c837";
+      await sm
+         .getCatalogDriver()
+         .run(
+            "INSERT INTO schema_claims (catalog, schema_name, environment_id, package_name) VALUES (?, ?, ?, 'a')",
+            [stored, key.schemaName, key.environmentId],
+         );
+      expect(await ownerOf(repo, key)).toBe("a");
+      await repo.releaseSchema(key, { ...key, packageName: "a" });
+      expect(await claimed(repo, claimOf(key, "b"))).toBe("b");
+      expect(
          await sm
             .getCatalogDriver()
-            .run(
-               "INSERT INTO schema_claims (catalog, schema_name, environment_id, package_name) VALUES (?, ?, ?, 'a')",
-               [sha256Hex(identity), key.schemaName, key.environmentId],
-            );
-         expect(await ownerOf(repo, key)).toBe("a");
-         await repo.releaseSchema(key, { ...key, packageName: "a" });
-         expect(await claimed(repo, claimOf(key, "b"))).toBe("b");
-         expect(
-            await sm.getCatalogDriver().all(sql, [key.environmentId]),
-         ).toEqual([{ catalog: sha256Hex(identity) }]);
-      },
-   );
+            .all("SELECT catalog FROM schema_claims WHERE environment_id = ?", [
+               key.environmentId,
+            ]),
+      ).toEqual([{ catalog: stored }]);
+   });
 
    it("goes with its environment, and no other's", async () => {
       const sm = await openStore();

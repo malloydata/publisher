@@ -3,6 +3,7 @@
 
 import {
    DestinationPlaceOf,
+   DestinationSchema,
    SchemaKey,
    StorageDestination,
 } from "../DatabaseInterface";
@@ -165,22 +166,27 @@ export class StorageDestinationRepository {
    }
 }
 
-/** Where every stored destination builds. One that cannot be read builds nothing, so it is left out. */
+/** Whether a destination building at `place` may build into the schema `key`: one whose catalog is unknown may, by schema name alone. */
+export function mayBuildInto(
+   place: DestinationSchema,
+   key: SchemaKey,
+): boolean {
+   return (
+      place.schemaName === key.schemaName.toLowerCase() &&
+      (place.catalog === undefined || place.catalog === key.catalog)
+   );
+}
+
+/** Where every stored destination builds, one whose secret cannot be read included. */
 export async function storedDestinationPlaces(
    q: CatalogQueries,
    placeOf: DestinationPlaceOf,
-): Promise<SchemaKey[]> {
+): Promise<DestinationSchema[]> {
    const rows = await q.all<EntryRow>(
       "SELECT id, type, settings, secret_ref FROM storage_destinations",
    );
-   const { entries, missing } = await readEntries(
-      q,
-      "storage_destinations",
-      rows,
-   );
-   return rows.flatMap((row) =>
-      missing.has(row.id) ? [] : (placeOf(entries.get(row.id)!) ?? []),
-   );
+   const { entries } = await readEntries(q, "storage_destinations", rows);
+   return rows.flatMap((row) => placeOf(entries.get(row.id)!) ?? []);
 }
 
 /** The destinations `sql` selects, each entry read from its settings and secret. */

@@ -419,7 +419,8 @@ CREATE TABLE credentials (
   PRIMARY KEY (environment, name));
 
 -- The package that owns a landing schema (planned). Keyed by the catalog, since two connections, of one environment or
--- two, can attach one.
+-- two, can attach one. Migration 0047's table has no foreign key, since 0.32.0 deletes an environment without its rows
+-- there; this one does, since every release that opens a 1.0 store knows the table.
 CREATE TABLE schema_claims (
   catalog VARCHAR NOT NULL, schema_name VARCHAR NOT NULL,
   environment VARCHAR NOT NULL REFERENCES environments(name), package VARCHAR NOT NULL,
