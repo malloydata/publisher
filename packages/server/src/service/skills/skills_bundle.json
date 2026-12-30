@@ -762,8 +762,8 @@
                "size": 8161
             },
             "scripts/loop.py": {
-               "digest": "sha256:7d6c4a754f01c09e6453104b50d65089fd809e7a1421225f6dd8434fe2b47a8f",
-               "size": 89139
+               "digest": "sha256:370db9158345aace20f94804a82021be8f3504da9145f597abae0f1bdec5e553",
+               "size": 89205
             },
             "scripts/loop_agents.py": {
                "digest": "sha256:d6d8f47e23da01e273456900820497fb41dda73105e85b14932e760c8b3dc955",

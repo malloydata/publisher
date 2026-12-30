@@ -294,6 +294,7 @@ class SlippedQuestions(unittest.TestCase):
         for found, missing, move in (("s.f, s.h", "s.g", "gained"), ("s.g, s.h", "s.f", "same"), ("s.f, s.g", "s.h", "same"), ("s.g", "s.f, s.h", "lost")):
             after = sent("v1", "loop", found, missing)
             self.assertEqual(core.moved(after.search_tallies("v0")["b"], after.search_tallies("v1")["b"]), move, found)
+            self.assertEqual(after.less_often("v0", "v1"), {"b": ["s.h"]} if "s.h" in missing else {})
 
     def test_small_losses_do_not_add_up_over_edits(self):
         """Its best on any kept model is the measure, not the model just before."""

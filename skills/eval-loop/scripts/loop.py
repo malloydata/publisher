@@ -439,16 +439,13 @@ class State:
 
     def less_often(self, old: str, new: str) -> dict[str, list[str]]:
         """The needed fields that came back on fewer of the saved tries on `new` than on `old`, by question."""
-        def back(version: str) -> dict[tuple[str, str], int]:
-            got: dict[tuple[str, str], int] = {}
-            for (q, _), rows in self.searches(version).items():
-                left = lacked(rows, None)
-                for x in [] if left is None else set(listed(self.needs(q, version))) - set(left):
-                    got[q, x] = got.get((q, x), 0) + 1
-            return got
-        was, now, out = back(old), back(new), dict[str, list[str]]()
-        for (q, x), n in sorted(was.items()):
-            if now.get((q, x), 0) < n and x in listed(self.needs(q, new)):
+        def back(version: str) -> dict[tuple[str, int], set[str]]:
+            return {(q, n): set(listed(self.needs(q, version))) - set(left) for (q, n), rows in self.searches(version).items()
+                    if (left := lacked(rows, None)) is not None}
+        was, now = back(old), back(new)
+        both, out = was.keys() & now.keys(), dict[str, list[str]]()        # a try whose searches are not known on one side says nothing
+        for q, x in sorted({(k[0], x) for k in both for x in was[k]}):
+            if x in listed(self.needs(q, new)) and sum(x in now[k] for k in both if k[0] == q) < sum(x in was[k] for k in both if k[0] == q):
                 out.setdefault(q, []).append(x)
         return out
 
