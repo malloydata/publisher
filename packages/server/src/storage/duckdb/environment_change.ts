@@ -34,7 +34,7 @@ import { canonicalJson } from "../../service/address/digest";
  * again, which DuckDB would refuse as a duplicate key in one transaction.
  *
  * A storage destination {@link ownedDestinations} finds refuses the change. A
- * `configured` one is saved, and answered for its caller not to serve.
+ * `configured` change saves it, and answers it.
  */
 export async function applyEnvironmentChange(
    db: CatalogDriver,
@@ -139,7 +139,7 @@ export async function ownedDestinations(
          ? [
               {
                  name,
-                 reason: `${place.catalog ? "builds" : "may build"} into "${place.schemaName}", a schema a #(pipeline) owns: its tables would sit beside the pipeline's. Set ducklakeConnection.destinationSchema to a schema of its own (create the schema first with PUT /catalogs/{catalog}/schemas/{schema}).`,
+                 reason: `${place.catalog ? `builds into "${place.schemaName}", a schema a #(pipeline) owns: its tables would sit beside the pipeline's.` : `may build into "${place.schemaName}", a schema a #(pipeline) owns: its settings do not tell its catalog, or cannot be read.`} Set ducklakeConnection.destinationSchema to a schema of its own (create the schema first with PUT /catalogs/{catalog}/schemas/{schema}).`,
               },
            ]
          : [];
