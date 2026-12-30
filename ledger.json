@@ -135,11 +135,17 @@
       ],
       "inputs": {},
       "doneCheck": "Linux CI, Windows, the security scans and the release gates pass on the branch's tip; no Mac holds it",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "e26557149dcc456fcec0d17712a63cd77d547882"
+      },
+      "evidence": [
+        "on the tip e26557149d: the push's Linux CI, security and image scans, connection tests and Playwright pass; release gates run 52693198743 passes (Windows, main-thread, upgrade)",
+        "one job ran twice: Windows server (3/4) of the push's Cross Platform run 52693166884 failed on one 5 s test timeout in package_load_pool.spec.ts, which no fix touches, and passed on its second attempt",
+        "Mac tests run 52693269335: shard 3/3 passed; 1/3 and 2/3 were cancelled by GitHub because no macOS runner took them (capacity), so they ran no test; no Mac holds it"
+      ]
     },
     {
       "id": "landing",
@@ -148,11 +154,18 @@
       ],
       "inputs": {},
       "doneCheck": "patch-gate.mjs v0.32.0 passes on the branch's tip with the ledger as its allow file; landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3442,
+        "mergeCommit": "2c9ad3f4d7bedd6ff85e3a1cf2df3e6b9c30f3c5"
+      },
+      "evidence": [
+        "#3442 merged by merge-when-green.mjs as a merge commit, 2c9ad3f4d7, at 08:30 UTC on 2026-12-30",
+        "the maintainer's approval comment at e26557149d, https://github.com/malloydata/publisher/pull/3442#issuecomment-8215030965, quoting the maintainer's yes given in advance; the independent landing review marker at e26557149d",
+        "patch gate v0.32.0 at the tip with the ledger as its allow file: PASS, one notice; branch landing report exit 3 (no gap; flagged: the security path of #3433, security-reviewed); the --patch report's only gaps are the three gate marks on the cut commit d649005c81, which are read at the branch's tip for a patch"
+      ]
     },
     {
       "id": "gates-on-main",
@@ -161,11 +174,15 @@
       ],
       "inputs": {},
       "doneCheck": "the three release gate marks pass on the landing commit",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "2c9ad3f4d7bedd6ff85e3a1cf2df3e6b9c30f3c5"
+      },
+      "evidence": [
+        "release gates run 52712350457 on the landing commit: the three marks success, 09:28 UTC"
+      ]
     },
     {
       "id": "announce",
@@ -176,11 +193,13 @@
         "issue": 2227
       },
       "doneCheck": "comment on #2227 names the commit",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "announced on #2227, naming the commit: https://github.com/malloydata/publisher/issues/2227#issuecomment-8216463506"
+      ]
     },
     {
       "id": "release",
@@ -189,11 +208,16 @@
       ],
       "inputs": {},
       "doneCheck": "the maintainer's yes to publish; 0.32.1 on npm and Docker; hold-release set again",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "commit": "2c9ad3f4d7bedd6ff85e3a1cf2df3e6b9c30f3c5"
+      },
+      "evidence": [
+        "the maintainer's yes to publish was given in advance, with the landing approval; hold-release was lifted at once on that approval, with no two-hour waiting window after the announcement",
+        "release run 52721423517 success; tag v0.32.1 on 2c9ad3f4d7; npm latest 0.32.1 (server, sdk, app, cli; create-malloy-package 0.5.5); Docker 0.32.1, 0.32 and latest at 09:38 UTC; GitHub release at 09:39 UTC; hold-release set again"
+      ]
     },
     {
       "id": "confirm",
