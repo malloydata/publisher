@@ -550,8 +550,8 @@
                "size": 91218
             },
             "scripts/boxes/measure_replay.py": {
-               "digest": "sha256:d89dce47a9d8169be58db36adb3efae59d0d32743f1940912ac82eb7aa6cdf06",
-               "size": 47678
+               "digest": "sha256:65202eafaaa8c3665317568d2c61850e0a84d0e148500840e94243e7304dddf7",
+               "size": 47929
             },
             "scripts/boxes/measure_rules.py": {
                "digest": "sha256:2bfd61c438e5b7cbd1dbf10e4a670d93cfd66bb5cd804cc59b9cca0b49d37d99",
@@ -778,8 +778,8 @@
                "size": 5381
             },
             "scripts/loop_speed.py": {
-               "digest": "sha256:78a357922f5dddcac4401d4bb391d277341eecc1d730837ab0d03ed86c3271ed",
-               "size": 101784
+               "digest": "sha256:860487651b6c6c9152fa6249829ee522e7796feca09d16b613be476d7b6a1a9d",
+               "size": 101922
             },
             "scripts/loop_tables.py": {
                "digest": "sha256:78da7e5135b50a53245286f526442fdf6a1e6a732ae4eb3920bcb2bd593e41bc",
@@ -1066,24 +1066,24 @@
                "size": 11413
             },
             "templates/results-package/index.malloy": {
-               "digest": "sha256:9080abb3cb1855c3d6becf74b4327e5abb7853c6295fa09a7feefce4c170bd97",
-               "size": 56742
+               "digest": "sha256:7f3b6438655fad23ecfd7c7419a07199053ee75d3b243296c24dbb438fc79a75",
+               "size": 58133
             },
             "templates/results-package/public/app.css": {
                "digest": "sha256:d80c67c4583bb1f2ed5f0cd205fb7ea294cde11182712d0c78bf9521b2a783d2",
                "size": 9160
             },
             "templates/results-package/public/app.js": {
-               "digest": "sha256:4dad3950c8e728df492ebc47b6ac6d76b31a73abad1ad3c1656aa35ddfbc167c",
-               "size": 83868
+               "digest": "sha256:7b3ecc5ac12715d2370ec0c606372934001243764e495b8cb45998a7ee5064e6",
+               "size": 84568
             },
             "templates/results-package/public/index.html": {
                "digest": "sha256:b958438f628c3a1d021df09e79c0fa78ac0980a54c2a8c1f9fbafb78f14da3b2",
                "size": 1099
             },
             "templates/results-package/public/lib.js": {
-               "digest": "sha256:aa7469bc1cbd8552efa85c0f80341c60c73ada3fbdea1833c1442e6b8be39656",
-               "size": 13091
+               "digest": "sha256:b88e648416c0466d37833591970a7097be03254eeffb214f8c7706a60ea1fb96",
+               "size": 13207
             },
             "templates/results-package/publisher.json": {
                "digest": "sha256:42966f0748bcd97e5935d9d11a0297d5c1946678a92c2e328796c1b7dfa310cc",
@@ -1114,8 +1114,8 @@
                "size": 926
             },
             "templates/results-package/tables/query_change.malloy": {
-               "digest": "sha256:ed695ba109b3738283447c005ed000093e17519bf5f18bb7acfbd32a303803d3",
-               "size": 2783
+               "digest": "sha256:b17f29b6e6d0d5c5d82dad5383a20cd52dbcaa38ea8ccca1ab010e41b4159583",
+               "size": 2569
             },
             "templates/results-package/tables/query_time.malloy": {
                "digest": "sha256:b3847d7e4ccd74b2a1fcdeb7ae59bab3d4c6a1580b85f967b02f8827cef76aa2",

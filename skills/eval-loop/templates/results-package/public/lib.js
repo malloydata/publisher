@@ -188,6 +188,8 @@ let twins = new Set()
 export function tellApart(times) { const seen = times.map(toMinute); twins = new Set(times.filter((v) => seen.filter((m) => m === toMinute(v)).length > 1)) }
 export const when = (v) => (v ? at(v, { hour: 'numeric', minute: '2-digit', ...(twins.has(v) && { second: '2-digit' }) }) : null)
 const short = (n) => (n >= 100 ? count(Math.round(n)) : String(Number(n.toPrecision(2))))
+/** A rate a day, short: a weekly build is 0.14. */
+export const rate = (v) => (v == null ? 'not known' : short(v))
 export const ms = (v) => (v == null ? null : v < 995 ? `${Math.round(v)} ms` : v < 120000 ? `${Number((v / 1000).toFixed(v < 9950 ? 2 : 1))} s` : `${Math.round(v / 60000)} min`)
 export function bytes(v) {
   if (v == null) return null

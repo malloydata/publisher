@@ -273,6 +273,10 @@ class Timing(unittest.TestCase):
         self.assertEqual(len(set(sent[1:])), 3)
         for text in sent[1:]:
             self.assertRegex(text, r"^run: a -> b \+ \{ where: '(cold-[A-Za-z0-9-]+)' = '\1' \}$")
+        # Nor does another version of the package get one of them: it would be answered from the first one's cached result.
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([900, 880, 940, 910], [2_000_000_000] * 4)) as tq:
+            qr.time_one({"qid": "q", "query": "run: a -> b", "modelPath": "m"}, a, "2.0.0")
+        self.assertFalse(set(sent[1:]) & {c.args[4] for c in tq.call_args_list})
         # No call is taken for the cache: every timed call is the query's own.
         self.assertEqual((row["median_ms"], row["timing"], row.get("result_cache")),
                          (910, "cold: server", None))

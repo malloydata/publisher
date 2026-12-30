@@ -258,6 +258,8 @@ def query_result(before: Rows, after: Rows, mine: Any) -> dict[str, Any]:
     quiet = speed_rules.speed(old, new)     # what it would be if its times did not spread
     if way == "within" and quiet == "faster" and min(len(was), len(got)) >= 2 * REPEATS and max(got) < min(was):
         way = "faster"
+    if way == "faster" and not out["table"]:      # the publish did not change how it runs, so its times only vary
+        way = "within"
     out["times"] = f"{ms_said(old)} before ({ms_said(min(was))} to {ms_said(max(was))}), {ms_said(new)} now ({ms_said(min(got))} to {ms_said(max(got))})"
     return {**out, "move": way if way != "within" else "same" if quiet == "within" else "noisy"}
 

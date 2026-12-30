@@ -68,6 +68,9 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.decide(a=(times(900, 910, 920, table=older), times(90, 95, 99, table=older)))[0], "waits")
         self.assertEqual(self.decide(a=(SLOW, times(90, 95, 99, table={**T, "grain": ["other"]})))[0], "waits")
 
+    def test_a_query_the_table_did_not_answer_is_never_marked_faster(self):
+        self.assertEqual(self.decide(a=(SLOW, FAST), b=(SLOW, times(90, 95, 99))), ("kept", {"a": "faster", "b": "noisy"}))
+
     def test_a_failure_drops_the_table_only_when_the_table_answers_that_query(self):
         self.assertEqual(self.decide(a=(SLOW, FAST), b=(SLOW, times(error="HTTP 500: x")))[0], "waits")
         self.assertEqual(self.decide(a=(SLOW, FAST), b=(SLOW, times(95, table=T) + times(error="HTTP 500: x")))[0], "dropped")
