@@ -696,9 +696,8 @@ export function resolveCallerJoin(
    // Record the model source whose gate `struct` carries. Malloy keeps a
    // source's notes on an inline `extend` of it, by reference, when it keeps
    // no other link, as for a composite. A gate no source here owns fails,
-   // unless `gatedAbove`: the request cannot name its source, so it is inside
-   // a model source that the caller's source above, gated from its whole
-   // compiled struct, is written over.
+   // unless `gatedAbove`: the walk that decides the caller's source above
+   // (`collectEntryPointGates`) has read this struct's gate already.
    const addGateNoteOwner = (
       struct: IrStruct,
       forBoundary: boolean,
@@ -765,6 +764,11 @@ export function resolveCallerJoin(
       forBoundary: boolean,
       depth: number,
       gatedAbove = false,
+      // Whether that walk also reads the members of `struct`, a composite. It
+      // reads only the one Malloy resolved for a query over the composite. A
+      // composite no query is over (`source: k is comp`) has none resolved, so
+      // its members' gates are not read there, and must be found here.
+      memberRead = false,
    ): boolean => {
       if (depth > RESOLVE_MAX_DEPTH) return fail(callerJoin.alias);
       let anchored = false;
@@ -837,7 +841,8 @@ export function resolveCallerJoin(
                   false,
                   membersForBoundary,
                   depth + 1,
-                  gatedAbove,
+                  gatedAbove && memberRead,
+                  memberRead,
                )
             ) {
                return false;
@@ -862,10 +867,19 @@ export function resolveCallerJoin(
             if (typeof ref === "string") {
                if (!byContentsKey(ref, forBoundary)) return false;
             } else if (ref && typeof ref === "object") {
+               const resolved = q?.compositeResolvedSourceDef;
                if (
-                  !resolveStruct(ref, false, forBoundary, depth + 1, gatedAbove)
-               )
+                  !resolveStruct(
+                     ref,
+                     false,
+                     forBoundary,
+                     depth + 1,
+                     gatedAbove,
+                     !!resolved && resolved.type !== "composite",
+                  )
+               ) {
                   return false;
+               }
             } else {
                return fail(callerJoin.alias);
             }
