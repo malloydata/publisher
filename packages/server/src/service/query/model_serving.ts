@@ -161,10 +161,11 @@ import {
    resolveStructRef,
    resolveStructRefSource,
 } from "../model/ir/prepared_query";
-import { fieldAt } from "../model/ir/fields";
+import { fieldAt, fieldNameOf } from "../model/ir/fields";
 import { refusesPastBound } from "../materialization/domain/freshness";
 import {
    tableExpiredFinding,
+   leftOutWording,
    unplannedTableWhy,
    type UnservedTableCode,
 } from "../inputs/binding_check";
@@ -174,7 +175,6 @@ import type {
 } from "../materialization/domain/source_decline";
 import type { ServedCopyServe } from "../materialization/serve/served_copy_serve";
 import { LegDecline } from "../materialization/domain/leg_decline";
-import { namesExtractAddress } from "../materialization/domain/extract_generation";
 import { neverPlanned } from "../materialization/domain/never_live";
 import type { RefusedReason } from "../materialization/domain/types";
 import type { ApiQueryPath } from "../materialization/serve/query_path";
@@ -476,6 +476,8 @@ interface UnnamedTable {
    readonly address?: string;
    /** Whether the table is a named query's. */
    readonly storedQuery?: boolean;
+   /** What it is held for, where it may answer live itself. */
+   readonly heldFor?: readonly string[];
 }
 
 /** What the pipeline reads from the model that owns the query. */
@@ -1496,11 +1498,16 @@ export class ModelServing {
          undefined,
          code,
       );
+      const reason = why ?? (unplanned && unplannedTableWhy(unplanned));
+      const words = table.heldFor
+         ? leftOutWording(
+              this.resultsForCaller(table, named, ctx.privileges),
+              named === sourceName,
+           )
+         : reason !== undefined && { why: reason };
       return new SourceRefusedError(
          named,
-         why === undefined && !unplanned
-            ? finding
-            : { ...finding, why: why ?? unplannedTableWhy(unplanned!) },
+         { ...finding, ...words },
          undefined,
          named === undefined || named !== sourceName,
          undefined,
@@ -1523,6 +1530,42 @@ export class ModelServing {
               () => ctx.request.sourceName,
            );
       return this.nameForCaller(sourceName, queried, ctx.privileges);
+   }
+
+   /**
+    * Those of the views, measures and queries that `table` is held for that the caller,
+    * told of the source `named`, may see: what is public of it, and the queries listed.
+    */
+   private resultsForCaller(
+      { sourceName, heldFor = [] }: UnnamedTable,
+      named: string | undefined,
+      privileges?: QueryPrivileges,
+   ): string[] {
+      const contents = this.host.modelDef()?.contents as
+         | Record<string, { type?: string; fields?: unknown[] }>
+         | undefined;
+      const surface = this.host.servingHost(this.host.servedCopy());
+      const listed = privileges?.includeHiddenFilesAndSources
+         ? undefined
+         : surface.publishedNames();
+      const fields =
+         named !== undefined && named === sourceName
+            ? (contents?.[named]?.fields ?? [])
+            : [];
+      return heldFor.filter(
+         (name) =>
+            fields.some((field) => {
+               const { accessModifier = "public" } = field as {
+                  accessModifier?: string;
+               };
+               return (
+                  fieldNameOf(field as never) === name &&
+                  accessModifier === "public"
+               );
+            }) ||
+            (contents?.[name]?.type === "query" &&
+               (listed === undefined || listed.has(name))),
+      );
    }
 
    /** {@link refusedSourceName} for a caller with `privileges`. */
@@ -3219,8 +3262,8 @@ function answeredBy(pinned: Pinned): (sourceID: string) => boolean {
 }
 
 /**
- * Whether `runnable`, over the served copy, reads a table of the warehouse beside the
- * stored ones and the extracts; also when that cannot be told (author SQL).
+ * Whether `runnable`, over the served copy, reads a table beside the stored ones; also
+ * when that cannot be told (author SQL).
  */
 async function scansWarehouse(
    runnable: QueryMaterializer,
@@ -3242,13 +3285,7 @@ async function scansWarehouse(
       pipeline,
       stored,
    );
-   return (
-      !reads ||
-      reads.some(
-         ({ handle, table }) =>
-            handle === undefined && !namesExtractAddress(table),
-      )
-   );
+   return !reads || reads.some(({ handle }) => handle === undefined);
 }
 
 /**

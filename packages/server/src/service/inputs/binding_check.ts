@@ -1318,6 +1318,24 @@ export function tableExpiredFinding(
 }
 
 /**
+ * What is said of a source that may answer live and is refused: a plan left out the
+ * stored view, query or rollup over it that may not.
+ */
+export function leftOutWording(
+   /** Those that the caller may be told of. */
+   results: readonly string[],
+   /** Whether the caller is told of that source, not of one that reads it. */
+   isNamed: boolean,
+): Pick<LoadFinding, "message" | "why"> {
+   const names = results.map((name) => JSON.stringify(name)).join(", ");
+   const what = `A stored view, query or rollup of ${isNamed ? "it" : "a source it reads"}`;
+   return {
+      message: `${what} is not planned yet.`,
+      why: `${what}${names && ` (${names})`} never answers live (its freshness.fallback is refuse), and the package's build plan does not hold it yet. Until it does, the source is answered only from a stored table that holds its rows. The package's build-plan-incomplete warning (build-plan-unavailable when nothing could be planned) says why.`,
+   };
+}
+
+/**
  * Why a table that must not be answered live has none, where the build plan holds no
  * table for it: the refusal's code and its fixed sentence, never the refusal's own text,
  * which can name a gate or a table. Waiting repairs none, so it says what does.

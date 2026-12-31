@@ -45,6 +45,7 @@ export function boundOverPlan(
       asOfBuild: plan.asOfBuild ?? {},
       sourceBases: plan.sourceBases,
       heldRollups: plan.heldRollups,
+      refusing: plan.unplanned?.refusing,
       compilerKeys: {},
       unbound: new Set(),
       guard: { withheld: new Set() },

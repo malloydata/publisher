@@ -104,21 +104,24 @@ function heldBy(
    declared: readonly StoredDeclaration[],
    packageFallback: string | null | undefined,
 ): RefusingDeclaration[] {
-   const held = new Map<string, RefusingDeclaration>();
-   for (const { one, fallback } of declared) {
-      const resolved = (fallback ?? packageFallback) as
-         | FreshnessFallback
-         | undefined;
-      if (!refusesPastBound(resolved)) continue;
+   const refusing = declared.filter(({ fallback }) =>
+      refusesPastBound(
+         (fallback ?? packageFallback) as FreshnessFallback | undefined,
+      ),
+   );
+   const held = Map.groupBy(refusing, ({ one }) =>
       // Sources come before queries that run over no named one.
-      held.set(
-         "sourceID" in one
-            ? `0${one.sourceID}`
-            : `1${one.modelPath}#${one.name}`,
-         one,
-      );
-   }
-   return [...held.keys()].sort().map((key) => held.get(key)!);
+      "sourceID" in one ? `0${one.sourceID}` : `1${one.modelPath}#${one.name}`,
+   );
+   return [...held.keys()].sort().map((key) => {
+      const of = held.get(key)!;
+      const { one } = of[0]!;
+      if (!("sourceID" in one) || of.some(({ kind }) => kind === "source")) {
+         return one;
+      }
+      const results = new Set(of.flatMap(({ result }) => result ?? []));
+      return { ...one, heldFor: [...results].sort() };
+   });
 }
 
 export function refusingDeclarations(

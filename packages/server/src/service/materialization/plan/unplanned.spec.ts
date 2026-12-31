@@ -141,6 +141,32 @@ describe("what a plan leaves out", () => {
       });
    }
 
+   it("says what a source is held for, where it does not refuse itself", () => {
+      const { unplanned } = derivePackagePlan(
+         {
+            ...compiled,
+            tables: {},
+            builds: [],
+            omittedSources: Object.keys(compiled.tables).map((sourceID) => ({
+               sourceID,
+               reason: "unkeyable",
+            })),
+         },
+         null,
+      );
+      expect(
+         unplanned?.refusing.map((one) => [
+            one.name,
+            "heldFor" in one ? one.heldFor : undefined,
+         ]),
+      ).toEqual([
+         ["asked_of", ["q"]],
+         ["b", ["v"]],
+         ["s", undefined],
+         ["unstored", ["total"]],
+      ]);
+   });
+
    it("holds nothing that the file only imports", () => {
       expect(
          heldWithout({ fileOf: "own__u" }, "persisted_view_companion_failed"),

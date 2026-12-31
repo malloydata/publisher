@@ -95,11 +95,13 @@ Two rules hold for all of these from 0.33.0:
 - **A good table beside it changes nothing.** A query that is answered from another source's table
   answers 409 all the same where it would compute a refused view, stored query or rollup measure on
   the warehouse. A query that no such declaration covers still answers.
-- **What a plan left out is held** (`omittedSources` and `omittedFiles`, with `build-plan-incomplete`
-  in the package's `warnings`), whatever the reason: each source that declares `refuse`, itself or for
-  a view or stored query that was left out, until a later plan has it. A rollup that was left out holds
-  its source only where the plan does not have that source either. Trying again can help: a check that
-  did not finish (`upstream_check_incomplete`) is done again with no reload.
+- **What a plan left out is held** (`omittedSources` and `omittedFiles`), whatever the reason: each
+  source that declares `refuse`, itself or for a view or stored query that was left out, until a
+  later plan has it. A rollup that was left out holds its source only where the plan does not have
+  that source either. Trying again can help: a check that did not finish
+  (`upstream_check_incomplete`) is done again with no reload. What planning left out comes with a
+  `build-plan-incomplete` warning in the package's `warnings`. A source with no address when it is
+  bound has no such warning: under `refuse` it is refused by name (`address_unresolved`).
 
 ### 2.2 Where a window comes from
 

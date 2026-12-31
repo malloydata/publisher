@@ -10252,7 +10252,8 @@ components:
             `omittedFiles` lists and `inputFindings` reports, and keeps the
             rest; or stored tables of one model file, for a reason that
             `omittedSources` or `omittedFiles` gives (planning them failed,
-            or a check did not finish and is done again with no reload):
+            or a check did not finish and is done again with no reload; not
+            one found only when a version is bound, which has no warning):
             `model` names that file only when the package publishes it, and
             what was left out and declares `freshness.fallback="refuse"` answers 409
             `SOURCE_REFUSED`. Neither refuses the package.

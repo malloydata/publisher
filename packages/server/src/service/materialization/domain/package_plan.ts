@@ -103,6 +103,11 @@ export type RefusingDeclaration =
         sourceID: string;
         /** The source's name. */
         name: string;
+        /**
+         * The views, measures and queries over it that it is held for. Absent: it
+         * declares `refuse` itself.
+         */
+        heldFor?: readonly string[];
      }
    | {
         /** The file, in the package, that knows the stored query as `name`. */

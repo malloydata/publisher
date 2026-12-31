@@ -353,6 +353,8 @@ export interface RefusingTable {
     * that its view or query is over, whose table answers it as it answers a reader of that source that refuses live.
     */
    readonly over?: string;
+   /** What it is held for, where it may answer live itself (`RefusingDeclaration.heldFor`). */
+   readonly heldFor?: readonly string[];
    /** For a rollup with no planned table: the measure whose queries it holds (`HeldRollup`). */
    readonly measure?: { readonly baseSourceID: string; readonly name: string };
 }
@@ -568,7 +570,8 @@ type Resolution =
    | { state: "refused"; code: RefusedCode };
 
 /** How a query is refused that a table which does not serve it had to answer. */
-export interface TableRefusal extends Pick<RefusingTable, "unplanned"> {
+export interface TableRefusal
+   extends Pick<RefusingTable, "unplanned" | "heldFor"> {
    sourceName?: string;
    code: RefusedCode;
 }
@@ -990,6 +993,7 @@ function refusalAt(
       ...(planned?.unplanned && !planned.over
          ? { unplanned: planned.unplanned }
          : {}),
+      ...(planned?.heldFor && { heldFor: planned.heldFor }),
    };
 }
 

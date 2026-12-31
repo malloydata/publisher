@@ -420,6 +420,7 @@ function refusingTables(
       out.set(unaddressedHandle(key), {
          sourceName: one.name,
          sourceIDs: bySource ? [one.sourceID] : [],
+         ...(bySource && one.heldFor && { heldFor: one.heldFor }),
          ...(over !== undefined ? { over } : {}),
          ...(!bySource && {
             query: { modelPath: one.modelPath, name: one.name },

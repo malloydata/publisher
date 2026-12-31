@@ -16,6 +16,7 @@ import {
    servedVersion,
 } from "../../test_helpers/saved_version";
 import { unrecordedAudit } from "../governance/access_record";
+import { QueryPrivileges } from "./model_query_request";
 
 const HEAD = `##! experimental.givens
 given: role :: string
@@ -373,7 +374,9 @@ source: b is raw extend {
                plan: { ...rest, sources: { [b!.sourceID]: b! } },
                unplanned: {
                   files: ["m.malloy"],
-                  refusing: [{ sourceID: b!.sourceID, name: "b" }],
+                  refusing: [
+                     { sourceID: b!.sourceID, name: "b", heldFor: ["v"] },
+                  ],
                },
             },
          },
@@ -390,6 +393,101 @@ source: b is raw extend {
          expect(await answer(built, "run: b -> { aggregate: n }", how)).toBe(
             'database [{"n":1}]',
          );
+      }
+   });
+
+   it("says why a source that may answer live is refused, and names of it what the caller may see", async () => {
+      const made = await version({
+         "m.malloy": `${unplanned(keysOf("live"))}source: open is raw extend {
+   measure: c is count()
+   #(rollup) grain=[category] ${keysOf("refuse")}
+   measure: total is amount.sum()
+   #(rollup) grain=[category] ${keysOf("refuse")}
+   internal measure: secret_total is amount.max()
+}
+source: reads is raw extend { join_one: open on id = open.id; measure: total is id.sum() }
+query: hidden_q is open -> { aggregate: c }
+query: shown_q is open -> { aggregate: c }
+`,
+         "index.malloy": `import "m.malloy"
+export { open, reads, shown_q }
+`,
+         "narrow.malloy": `import "m.malloy"
+export { reads }
+`,
+      });
+      const { plan } = made.storedTables;
+      const all = Object.values({
+         ...plan.plan!.sources,
+         ...plan.plan!.refusedSources,
+      });
+      const url = all[0]!.sourceID.split("@")[1]!.replace(/\.p[^/]*$/, "");
+      const held = {
+         ...made,
+         storedTables: {
+            ...made.storedTables,
+            plan: {
+               ...plan,
+               unplanned: {
+                  files: ["m.malloy"],
+                  refusing: [
+                     {
+                        sourceID: `open@${url}`,
+                        name: "open",
+                        heldFor: [
+                           "hidden_q",
+                           "secret_total",
+                           "shown_q",
+                           "total",
+                        ],
+                     },
+                  ],
+               },
+            },
+         },
+      };
+      const served = await servedVersion(held, {}, { curated: true });
+      for (const how of HOW) {
+         const said = async (file: string, query: string, hidden = false) => {
+            const model = await served.model(file, how);
+            const error = await model
+               .runQuery(
+                  unrecordedAudit(),
+                  { query, givens: { role: "a" } },
+                  QueryPrivileges.of({ includeHiddenFilesAndSources: hidden }),
+               )
+               .then(String, (e: Error) => e);
+            expect(error).toBeInstanceOf(SourceRefusedError);
+            const { message, finding } = error as SourceRefusedError;
+            expect(finding.code).toBe("load-table-unbuilt");
+            expect(message).toContain("build-plan-incomplete");
+            expect(message).not.toContain("secret_total");
+            expect(message).not.toContain("It never answers live");
+            return { message, says: finding.message };
+         };
+         for (const query of [
+            "run: open -> { aggregate: c }",
+            "run: reads -> { aggregate: open.c }",
+         ]) {
+            const { message, says } = await said("index.malloy", query);
+            expect(says).toBe(
+               "A stored view, query or rollup of it is not planned yet.",
+            );
+            expect(message).toContain(
+               '("shown_q", "total") never answers live',
+            );
+            const all = await said("index.malloy", query, true);
+            expect(all.message).toContain('("hidden_q", "shown_q", "total")');
+         }
+         // `open` is not published here, so neither it nor what is of it is named.
+         const { message, says } = await said(
+            "narrow.malloy",
+            "run: reads -> { aggregate: open.c }",
+         );
+         expect(says).toBe(
+            "A stored view, query or rollup of a source it reads is not planned yet.",
+         );
+         expect(message).not.toMatch(/total|_q|\bopen\b/);
       }
    });
 });

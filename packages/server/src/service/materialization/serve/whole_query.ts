@@ -66,6 +66,8 @@ export interface ReachedTable {
    unplanned?: RefusedReason;
    /** For one with no table of its own, in the state of the table that it refines: why it has none, or null where a plan left it out. */
    ownRefusal?: RefusedReason | null;
+   /** What it is held for, where it may answer live itself. */
+   heldFor?: readonly string[];
    /** Whether the form reads its table. */
    inForm: boolean;
 }
@@ -87,6 +89,7 @@ export type WholeQueryChoice =
            code: RefusedCode;
            reason?: ServedCopyProblemReason;
            unplanned?: RefusedReason;
+           heldFor?: readonly string[];
            /**
             * Its table is good, and no form reads it: there is none (`no_form`), or
             * it could not be read, which the next query tries again (`form_unread`).
@@ -106,13 +109,14 @@ export function chooseForQuery(
 ): WholeQueryChoice {
    const unavailable = (table: ReachedTable) => ({ unavailable: table });
    const refused = (table: ReachedTable) => {
-      const { code = "load-table-unbuilt", reason, unplanned } = table;
+      const { code = "load-table-unbuilt", reason, unplanned, heldFor } = table;
       return {
          refused: {
             sourceName: table.sourceName,
             code,
             ...(reason && { reason }),
             ...(unplanned && { unplanned }),
+            ...(heldFor && { heldFor }),
          },
       };
    };
@@ -156,6 +160,7 @@ export function chooseForQuery(
          state: "absent",
          refuses: true,
          unplanned: own.ownRefusal ?? undefined,
+         heldFor: own.heldFor,
          inForm: false,
       });
    }
@@ -211,6 +216,7 @@ export function storedTablesReached(
                  ...(refusal.unplanned && { unplanned: refusal.unplanned }),
               }),
          ...(at !== h.address && { ownRefusal: h.refusing?.unplanned ?? null }),
+         ...(h.refusing?.heldFor && { heldFor: h.refusing.heldFor }),
          inForm: bindings.length > 0 && !leftOut.has(at),
       });
    }

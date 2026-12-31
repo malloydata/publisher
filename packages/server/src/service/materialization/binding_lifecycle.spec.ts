@@ -29,7 +29,7 @@ import type {
 import { PlanLifecycle } from "./plan_lifecycle";
 import type { BuildPlan } from "./domain/types";
 import { pin } from "./domain/binding";
-import { unaddressedHandle } from "./domain/binding";
+import { storedHandle, unaddressedHandle } from "./domain/binding";
 import { storedTablesReached } from "./serve/whole_query";
 import type { SimulatedBuild } from "./simulated_build";
 
@@ -187,6 +187,54 @@ describe("a package that is not a saved version, whose plan left a source out", 
          { sourceName: "orders", state: "absent", ownRefusal: null },
       ]);
       expect(pinned.store.refused).toMatchObject([{ over: sourceEntityId }]);
+   });
+
+   it("counts that table as built, bound or withdrawn", () => {
+      const planned = makeBuildPlan();
+      const [{ sourceID }] = Object.values(planned.sources!);
+      const { snapshot } = boundOverPlan(
+         makePlanOutcome({
+            plan: planned,
+            unplanned: {
+               files: ["m.malloy"],
+               refusing: [{ sourceID, name: "orders", heldFor: ["v"] }],
+            },
+         }),
+         { tables: { [ADDRESS]: { tableName: "orders_t" } } },
+      );
+      const handle = snapshot.handles.get(
+         storedHandle(unaddressedHandle(sourceID)),
+      );
+      // Named by the manifest, and not read here, so the bind left it out.
+      expect(handle).toMatchObject({
+         refusing: {
+            over: ADDRESS,
+            built: true,
+            withdrawn: true,
+            heldFor: ["v"],
+         },
+      });
+      expect(pin(snapshot, new Date()).store.refused).toMatchObject([
+         { code: "load-table-withdrawn", heldFor: ["v"] },
+      ]);
+   });
+
+   it("holds a stored source that refuses itself once, as that", async () => {
+      const planned = makeBuildPlan();
+      const [orders] = Object.values(planned.sources!);
+      orders.freshness = { fallback: "refuse" } as never;
+      const { source } = recordingSource(() => READ);
+      const b = await lifecycle(source, planned, {
+         unplanned: {
+            files: ["m.malloy"],
+            refusing: [
+               { sourceID: orders.sourceID, name: "orders", heldFor: ["v"] },
+            ],
+         },
+      });
+      const { refused } = pin(b.snapshot(), new Date()).store;
+      expect(refused.map(({ address }) => address)).toEqual([ADDRESS]);
+      expect(refused[0]).not.toHaveProperty("heldFor");
    });
 
    it("keeps the reason of one that is refused itself", async () => {
