@@ -20,6 +20,13 @@ const PREFIX = `${SAVED_TARGET_SCHEMA}.`;
 export const savedTargetPath = (table: string): string =>
    `${PREFIX}${table.toLowerCase()}`;
 
+/**
+ * Whether the table that a version asks for by `name` is an extract's target: it is
+ * given back under another name, that of a target, only where the package declares it.
+ */
+export const isSavedTarget = (name: string, tablePath: string): boolean =>
+   name !== tablePath && tablePath.startsWith(PREFIX);
+
 /** Whether `sql` holds the name in any case or quoting. Only a parse says that it names a table so. */
 export const mayNameSavedTarget = (sql: string): boolean =>
    sql.toLowerCase().includes(SAVED_TARGETS);

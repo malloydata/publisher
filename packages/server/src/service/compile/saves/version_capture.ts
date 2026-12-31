@@ -25,7 +25,6 @@ import {
 import type { GivenInput } from "./given_schemas";
 import { causeOfFile, causeOfInput, refusesEach } from "./publish_causes";
 import { within } from "../../core/deadline";
-import { namesExtractAddress } from "../../materialization/domain/extract_generation";
 import {
    type UpstreamSchemaReadings,
    upstreamTableKey,
@@ -314,8 +313,7 @@ export async function captureVersion(
    const found = await capture.finish(
       columns,
       types,
-      // No build writes an extract's address, so it has no types.
-      saves.askedTables.filter(({ table }) => !namesExtractAddress(table)),
+      saves.askedTables.filter(({ ofExtract }) => !ofExtract),
       needsTypes,
    );
    const { inputs, nativeTypes, fileHeldAll, readNow } = found;

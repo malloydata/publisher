@@ -70,6 +70,7 @@ import {
 import { storedAddressFilesOf } from "../../package/stored_address_files";
 import { PackageFiles, type BoundExtracts } from "./package_files";
 import {
+   targetsIn,
    typesOf,
    type PlannedTables,
    type StoredTablesJob,
@@ -577,6 +578,7 @@ class Maker {
    }: StoredTablesJob): Parameters<StoredTablesPlanner["buildModels"]>[0] {
       return {
          typesOf: typesOf(this.job.inputs),
+         isTarget: targetsIn(this.job.inputs),
          addressFilesOf: (models) =>
             storedAddressFilesOf({
                packagePath: this.job.folder,
