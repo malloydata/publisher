@@ -314,6 +314,23 @@ describe("classifyBuildError", () => {
          ).toBeUndefined();
       });
 
+      it("BigQuery: a dataset that is not in the job's location is not to be retried", () => {
+         expect(
+            classifyBuildError(
+               bigquery(
+                  "notFound",
+                  "Not found: Dataset p:d was not found in location US",
+               ),
+            ),
+         ).toBe(false);
+         // As the build reports it, with no reason of the driver's left.
+         expect(
+            classifyBuildError(
+               new Error("Not found: Dataset p:d was not found in location US"),
+            ),
+         ).toBe(false);
+      });
+
       it("reads a Postgres missing privilege (42501) as deterministic, by its code alone", () => {
          expect(classifyBuildError(pg("42501"))).toBe(false);
          expect(
