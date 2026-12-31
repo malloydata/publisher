@@ -37,8 +37,11 @@ export async function heldServer(
    /** What the versions held are told of their environment, in place of its own. */
    told: () => Partial<StartingEnvironment> = () => ({}),
    connections?: Parameters<typeof contractServer>[0],
+   /** Of the saves of another server, which removes it. */
+   sharedDirectory?: string,
 ): Promise<HeldServer> {
-   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "held-server-"));
+   const directory =
+      sharedDirectory ?? fs.mkdtempSync(path.join(os.tmpdir(), "held-server-"));
    const pool = new PackageLoadPool(1);
    const server = await contractServer(connections);
    const { held: checks } = await checksOver(server.environment)();
@@ -85,7 +88,9 @@ export async function heldServer(
          held.stop();
          await server.close();
          await pool.shutdown();
-         fs.rmSync(directory, { recursive: true, force: true });
+         if (!sharedDirectory) {
+            fs.rmSync(directory, { recursive: true, force: true });
+         }
       },
    };
 }

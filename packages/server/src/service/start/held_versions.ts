@@ -15,7 +15,10 @@ import {
    VersionLoadRefusedError,
    UnconfiguredConnectionError,
 } from "../../errors";
-import { trackBackgroundWork } from "../core/background_work";
+import {
+   trackBackgroundWork,
+   trackBackgroundWorkAfter,
+} from "../core/background_work";
 import { UNVERSIONED } from "../core/identity";
 import { logger } from "../../logger";
 import { recordRebind } from "../../materialization_metrics";
@@ -51,8 +54,12 @@ import type { HeldChecks } from "./live_checks";
 import { runInputs, type ToRun } from "./run_inputs";
 import { Away } from "./away";
 import { OpenedOnce } from "./opened_once";
-import { NotMadeError } from "../compile/saves/kept_versions";
-import type { Make } from "../compile/saves/make_once";
+import {
+   madeAgain,
+   madeOf,
+   NotMadeError,
+} from "../compile/saves/kept_versions";
+import { LoadedAnewError, type Make } from "../compile/saves/make_once";
 import { connectionsLacked } from "../compile/saves/version_capture";
 import type { VersionMaker } from "../compile/saves/version_maker";
 import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
@@ -183,6 +190,8 @@ export class HeldVersions implements VersionHolder {
    readonly #edited = new Map<string, Edited>();
    /** The first wait after a manifest could not be read, or a bind failed, in rounds. */
    #soon = 1;
+   /** Those whose lost saves got another key: loaded under it now, or why that failed. */
+   readonly #anew = new WeakMap<VersionRecord, Error>();
    /** Which connections answered the captures of the start. */
    readonly #opened = new OpenedOnce();
    /** What {@link captureFound} tried. */
@@ -918,30 +927,64 @@ export class HeldVersions implements VersionHolder {
    }
 
    /** Makes what the store lost of the saves of the version that `row` says. */
-   #makeAgain(
-      { environmentName }: VersionName,
-      row: Version,
-      { current }: VersionRecord,
-   ): Make {
+   #makeAgain(name: VersionName, row: Version, record: VersionRecord): Make {
       return async () => {
+         const anew = this.#anew.get(record);
+         if (anew) throw anew;
+         const { environmentName } = name;
          const environment = this.given.environment(environmentName);
          if (!environment)
             throw new Error("Its environment is not registered.");
          const { maker } = this.given;
-         const version = await this.#toMakeAgain(
-            environment,
-            row,
-            current.compiled?.version,
-         );
+         const { key, version: file } = record.current.compiled!;
+         let version: VersionAtStart | undefined;
          // Every version that needs the save waits, so no load of one ends it.
-         const made = await outsideLoadSignal(async () =>
-            maker.make({
-               ...(await version.toMake()),
-               signal: this.#stopped.signal,
+         const made = await outsideLoadSignal(() =>
+            madeAgain(key, file, async (recorded) => {
+               version = await this.#toMakeAgain(environment, row, recorded);
+               const toMake = await version.toMake();
+               return maker.make({ ...toMake, signal: this.#stopped.signal });
             }),
          );
          if (made.key === undefined) throw made.why;
+         // One without a version is of its folder as it was: a reload loads it anew.
+         if (made.key === key || isUnversioned(row)) return;
+         // Only the version's hash may be another, and each save be there again.
+         const before = await new VersionFiles(this.given.directory).get(key);
+         if (before.found && before.gone.length === 0) return;
+         await version!.keep(madeOf(made));
+         if (!this.#isHeld(name, record)) return;
+         this.#loadAnew(name, record);
+         throw new LoadedAnewError();
       };
+   }
+
+   #isHeld(name: VersionName, record: VersionRecord): boolean {
+      const held = this.get(name);
+      return held?.state === "loaded" && held.record === record;
+   }
+
+   /** Holds the version from its row, in place of `record`, whose saves have another key. */
+   #loadAnew(name: VersionName, record: VersionRecord): void {
+      if (this.#anew.has(record)) return;
+      this.#anew.set(record, new LoadedAnewError());
+      // A bind that runs may wait for the save, so whoever asks for it does not wait.
+      trackBackgroundWorkAfter(Promise.resolve(), async () => {
+         try {
+            const found = await this.#inStore(name);
+            if (!found || !this.#isHeld(name, record)) return;
+            const { environmentName } = name;
+            const prepared = await this.prepare(environmentName, found.row, {
+               signal: this.#stopped.signal,
+            });
+            if (this.#isHeld(name, record)) await prepared.hold(found.row);
+            else prepared.drop();
+         } catch (error) {
+            // Each query would make it again.
+            this.#anew.set(record, asError(error));
+            throw error;
+         }
+      });
    }
 
    release(name: VersionName): void {

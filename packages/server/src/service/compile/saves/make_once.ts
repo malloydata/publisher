@@ -19,6 +19,7 @@
  */
 
 import { setTimeout as sleep } from "timers/promises";
+import { ServiceUnavailableError } from "../../../errors";
 import type { Unpacked } from "./save_file";
 import type { SaveRead, SaveStore } from "./save_store";
 
@@ -40,6 +41,16 @@ export type Make = (why: Unusable) => Promise<void>;
 
 /** Making a save failed, or the store holds no sound one all the same. */
 export class MadeInVainError extends Error {}
+
+/**
+ * What a {@link Make} throws where the version has another key now: it is being loaded
+ * under that one, and whoever waits for the old save is to ask again.
+ */
+export class LoadedAnewError extends ServiceUnavailableError {
+   constructor() {
+      super("The package is being loaded again. Try again.");
+   }
+}
 
 /** How long to wait before each new try of a read that failed. */
 const READ_AGAIN_AFTER_MS = [50, 500];

@@ -11,7 +11,12 @@
 
 import { logger } from "../../../logger";
 import type { ModelCache } from "../../model/model_cache";
-import { MadeInVainError, MakeOnce, type Make } from "./make_once";
+import {
+   LoadedAnewError,
+   MadeInVainError,
+   MakeOnce,
+   type Make,
+} from "./make_once";
 import { ModelEntry } from "./model_entry";
 import type { SavedFailure, SavedModel } from "./saved_model";
 import type { SaveStore } from "./save_store";
@@ -98,6 +103,8 @@ export class ModelsInMemory {
          const entry = new ModelEntry(saved, rawBytes, grew);
          return { value: entry, bytes: entry.bytes };
       } catch (error) {
+         const { cause } = error as Error;
+         if (cause instanceof LoadedAnewError) throw cause;
          // Any other error is of a read, which may succeed for the next caller.
          const lost = error instanceof MadeInVainError;
          logger.error(

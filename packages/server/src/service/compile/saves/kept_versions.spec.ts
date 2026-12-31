@@ -159,6 +159,45 @@ describe("the versions a start finds", () => {
       expect(asked).toEqual(["gone"]);
    });
 
+   it("gives a job what the version's file records, and makes the version without it where that gives another key", async () => {
+      const refusedSql = [
+         { connection: "wh", dialect: "postgres", sql: "SELECT 1" },
+      ];
+      for (const [gives, recorded, given] of [
+         ["the key of the file", refusedSql, [refusedSql]],
+         ["another key", refusedSql, [refusedSql, undefined]],
+         // Nothing to leave out: the same job would give the same key.
+         ["another key", undefined, [undefined]],
+      ] as const) {
+         const directory = folder();
+         const key = await save(directory, "lost", ["a"]);
+         await new VersionFiles(directory).put(key, {
+            ...fileOf("lost", ["a"]),
+            ...(recorded && { refusedSql: [...recorded] }),
+         });
+         await new SaveStore(directory).delete(sha256Hex("a"));
+         const was: unknown[] = [];
+         const version = kept("p", "lost", {
+            key,
+            toMake: async (file) => {
+               was.push(file?.refusedSql);
+               return { contentHash: "lost" } as VersionToMake;
+            },
+         });
+         const { maker } = makerOf((versionId) => ({
+            ...(made(versionId) as object as Extract<Made, { key: string }>),
+            ...(gives === "the key of the file" && { key }),
+         }));
+         await makeKeptVersions([version], {
+            directory,
+            maker,
+            workers: 1,
+            listed: NOTHING,
+         });
+         expect({ gives, was }).toEqual({ gives, was: [...given] });
+      }
+   });
+
    it("makes as many packages at once as there are workers, a package's versions in turn", async () => {
       for (const workers of [1, 3]) {
          const running = new Set<string>();

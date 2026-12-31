@@ -8,10 +8,16 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { ServiceUnavailableError } from "../../errors";
+import * as fs from "fs";
+import * as path from "path";
 import { answerTo } from "../../test_helpers/every_query";
+import { pollUntil } from "../../test_helpers/poll";
+import { writePackageFiles } from "../../test_helpers/temp_package";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import type { StartingEnvironment } from "../environment/environment";
 import { SaveStore } from "../compile/saves/save_store";
+import type { VersionContract } from "../inputs/contract";
 import { withModel } from "../package/load_package";
 
 const FILES = { "users.malloy": "source: users is warehouse.table('d.users')" };
@@ -20,10 +26,18 @@ const STORED = ["env-1", "pkg", "1.0.0"] as const;
 let stand: HeldServer;
 /** The project that the connection is configured for. */
 let project: string;
+let isStoreDown: boolean;
 beforeEach(async () => {
    project = "p";
-   stand = await heldServer(undefined, () => told(project));
-   await publishUnderTwoProjects(stand);
+   isStoreDown = false;
+   stand = await heldServer(undefined, () => ({
+      ...told(project),
+      ...(isStoreDown && {
+         versions: async () => {
+            throw new Error("The store does not answer.");
+         },
+      }),
+   }));
 });
 afterEach(() => stand.close());
 
@@ -39,8 +53,7 @@ const told = (defaultProjectId: string): Partial<StartingEnvironment> => ({
 });
 
 /** `p` has the table of two rows, and `q` one of a row. */
-async function publishUnderTwoProjects({ server }: HeldServer) {
-   const { warehouse, store } = server;
+async function seedProjects({ server: { warehouse } }: HeldServer) {
    for (const sql of [
       "CREATE SCHEMA d",
       "CREATE TABLE d.users AS SELECT * FROM range(2) t(id)",
@@ -52,8 +65,10 @@ async function publishUnderTwoProjects({ server }: HeldServer) {
    ]) {
       await warehouse.runSQL(sql);
    }
-   await server.publish(FILES);
-   const contract = await server.contract();
+}
+
+/** `contract`, of the one table that was read, with that table under both projects. */
+function underBoth<C extends Pick<VersionContract, "inputs">>(contract: C): C {
    const [users, ...rest] = contract.inputs;
    expect(rest).toEqual([]);
    const under = (name: string) => {
@@ -61,16 +76,53 @@ async function publishUnderTwoProjects({ server }: HeldServer) {
       const schema = { ...(users!.schema as object), tablePath: handle };
       return { ...users!, handle, schema };
    };
-   const both = {
-      ...contract,
-      inputs: [under("p"), under("q")],
-   };
+   return { ...contract, inputs: [under("p"), under("q")] };
+}
+
+async function publishUnderTwoProjects(to: HeldServer) {
+   await seedProjects(to);
+   const { server } = to;
+   await server.publish(FILES);
+   const contract = await server.contract();
    const { contentHash } = (await rowOf(server))!;
-   await store.deleteVersionContract(...STORED);
-   await store.putCapturedVersionContract(...STORED, {
+   await server.store.deleteVersionContract(...STORED);
+   await server.store.putCapturedVersionContract(...STORED, {
       contentHash,
-      contract: JSON.stringify(both),
+      contract: JSON.stringify(underBoth(contract)),
    });
+}
+
+/** With a file whose SQL text is refused, so that the contract is whole in part. */
+async function publishInPart(to: HeldServer) {
+   await seedProjects(to);
+   const { server, directory } = to;
+   const source = path.join(directory, "source");
+   writePackageFiles(
+      source,
+      {
+         ...FILES,
+         "bad.malloy": `source: bad is warehouse.sql("SELECT * FROM gone")`,
+      },
+      { manifest: { name: "pkg", version: "1.0.0" } },
+   );
+   await server.environment
+      .getVersionService()!
+      .publish(
+         "pkg",
+         (staged) => fs.promises.cp(source, staged, { recursive: true }),
+         { sourceLocation: source, promotion: "on-publish", accepted: true },
+      );
+   const { store } = server;
+   const requests = JSON.parse((await store.getCaptureRequests!(...STORED))!);
+   requests.part.contract = underBoth(requests.part.contract);
+   const { contentHash } = (await rowOf(server))!;
+   expect(
+      await store.putCaptureRequests!(
+         ...STORED,
+         contentHash!,
+         JSON.stringify(requests),
+      ),
+   ).toBe(true);
 }
 
 const rowOf = async ({ environment }: HeldServer["server"]) =>
@@ -80,7 +132,10 @@ const held = ({ held }: HeldServer) => {
    const [version] = held.all();
    if (version?.state !== "loaded") throw new Error(JSON.stringify(version));
    const { key, version: file } = version.record.current.compiled!;
-   return { key, save: file.files[0]!.key };
+   const { key: save } = file.files.find(
+      (each) => each.path === "users.malloy",
+   )!;
+   return { key, save };
 };
 const rows = async ({ server }: HeldServer) => {
    const { loaded } = (await server.environment
@@ -97,6 +152,7 @@ const hasSave = async ({ directory }: HeldServer, key: string) =>
 
 describe("a lost save that gets another key", () => {
    it("is made once by a start, and found by the next ones", async () => {
+      await publishUnderTwoProjects(stand);
       expect(await stand.restart()).toBe(1);
       expect(await stand.restart()).toBe(0);
       expect(await rows(stand)).toMatchObject({ rows: ['{"n":2}'] });
@@ -113,4 +169,81 @@ describe("a lost save that gets another key", () => {
       expect([await stand.restart(), await stand.restart()]).toEqual([0, 0]);
       expect(held(stand)).toEqual(after);
    });
+
+   it("is made once also where the contract is whole in part", async () => {
+      await publishInPart(stand);
+      await stand.restart();
+      expect(await stand.restart()).toBe(0);
+      const before = held(stand);
+
+      project = "q";
+      await lose(stand, before.save);
+      expect(await stand.restart()).toBe(1);
+      const after = held(stand);
+      expect(after.key).not.toBe(before.key);
+      expect(await rows(stand)).toMatchObject({ rows: ['{"n":1}'] });
+
+      expect([await stand.restart(), await stand.restart()]).toEqual([0, 0]);
+      expect(held(stand)).toEqual(after);
+   }, 60_000);
+
+   it("is not made under the old key by a query, which is told to try again until the version is loaded anew", async () => {
+      await publishUnderTwoProjects(stand);
+      await stand.restart();
+      const before = held(stand);
+      project = "q";
+      await lose(stand, before.save);
+
+      const asked = [rows(stand), rows(stand)];
+      for (const told of await Promise.all(
+         asked.map((answer) => answer.catch((error: unknown) => error)),
+      )) {
+         expect(told).toBeInstanceOf(ServiceUnavailableError);
+         expect(String(told)).toContain("Try again.");
+      }
+      await pollUntil(async () => held(stand).key !== before.key, 20_000);
+      expect(await rows(stand)).toMatchObject({ rows: ['{"n":1}'] });
+      expect(await hasSave(stand, before.save)).toBe(false);
+      expect(await stand.restart()).toBe(0);
+      expect(await rows(stand)).toMatchObject({ rows: ['{"n":1}'] });
+
+      // A server that has the old project, over the same saves.
+      const other = await heldServer(
+         undefined,
+         () => told("p"),
+         undefined,
+         stand.directory,
+      );
+      try {
+         await publishUnderTwoProjects(other);
+         expect(await other.restart()).toBe(1);
+         expect(held(other)).toEqual(before);
+         expect(await rows(other)).toMatchObject({ rows: ['{"n":2}'] });
+      } finally {
+         await other.close();
+      }
+      expect(await rows(stand)).toMatchObject({ rows: ['{"n":1}'] });
+   }, 60_000);
+
+   it("is made no second time by a query where the version could not be loaded anew", async () => {
+      await publishUnderTwoProjects(stand);
+      await stand.restart();
+      const before = held(stand);
+      project = "q";
+      await lose(stand, before.save);
+      isStoreDown = true;
+      const ask = async () =>
+         JSON.stringify(
+            await rows(stand).catch((error: Error) => error.message),
+         );
+      expect(await ask()).toContain("Try again.");
+      let told = "";
+      await pollUntil(async () => {
+         told = await ask();
+         return !told.includes("Try again.");
+      }, 20_000);
+      expect(told).toContain("could not be made");
+      expect(await ask()).toContain("could not be made again");
+      expect(held(stand)).toEqual(before);
+   }, 60_000);
 });

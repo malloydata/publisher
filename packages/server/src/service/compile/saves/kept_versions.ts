@@ -18,7 +18,7 @@ import { PackageLoadWorkerExitedError } from "../../package/load/package_load_po
 import type { MissingInput } from "./model_keys";
 import { SaveStore } from "./save_store";
 import { type VersionFile, VersionFiles } from "./version_file";
-import type { VersionMaker, VersionToMake } from "./version_maker";
+import type { MadeVersion, VersionMaker, VersionToMake } from "./version_maker";
 import { ContractLacksInputError } from "./version_reads";
 import type { WholeSaves } from "./whole_saves";
 
@@ -134,13 +134,16 @@ export async function makeKeptVersions(
       settled(version, outcome);
    };
    const lacking = new Map<string, KeptVersion[]>();
+   /** Of those that lack a save: what their files record. */
+   const recorded = new Map<KeptVersion, VersionFile>();
    for (const version of versions) {
       const { key } = version;
-      const file = key && (await wholeFile(files, key, version.written));
-      if (key && file) {
-         settle(version, { key, file });
+      const found = key && (await fileAt(files, key, version.written));
+      if (key && found && found.gone.length === 0) {
+         settle(version, { key, file: found.version });
          continue;
       }
+      if (found) recorded.set(version, found.version);
       // Of any environment: packages of one name are often the same files.
       const { packageName } = version;
       lacking.set(packageName, [...(lacking.get(packageName) ?? []), version]);
@@ -151,7 +154,7 @@ export async function makeKeptVersions(
       for (const version of kept) {
          if (diskFull) return;
          if (outcomes.has(version)) continue;
-         const outcome = await makeOne(version, maker);
+         const outcome = await makeOne(version, maker, recorded.get(version));
          if (outcome === "disk full") diskFull = true;
          else settle(version, outcome);
       }
@@ -183,18 +186,18 @@ export async function makeKeptVersions(
 const DISK_FULL =
    "The server's disk is full, so its models were not compiled. Free space, or raise the quota, then reload the package or restart the server.";
 
-/** The file of `key`, when none of its saves is gone. */
-async function wholeFile(
+/** The file of `key`, and which of its saves are gone. */
+async function fileAt(
    files: VersionFiles,
    key: string,
    written: KeptVersion["written"],
-): Promise<VersionFile | undefined> {
+) {
    try {
       const read = await files.get(
          key,
          written?.key === key ? written.file : undefined,
       );
-      return read.found && read.gone.length === 0 ? read.version : undefined;
+      return read.found ? read : undefined;
    } catch (error) {
       // The disk does not say. Making it finds the saves that can be read.
       logger.warn("Could not look for a version's compiled models", { error });
@@ -202,17 +205,42 @@ async function wholeFile(
    }
 }
 
+/**
+ * What `make` makes of a version whose saves are lost, given what `file`, its own,
+ * records. Where that gives another key than the file has, `key`, the record is of
+ * other inputs than the version has now, so it is made as one that has no file.
+ */
+export async function madeAgain<Made extends { key?: string }>(
+   key: string | undefined,
+   file: VersionFile | undefined,
+   make: (file?: VersionFile) => Promise<Made>,
+): Promise<Made> {
+   const made = await make(file);
+   const isAnother = made.key !== undefined && made.key !== key;
+   return isAnother && file?.refusedSql ? make() : made;
+}
+
+/** What the row of a version is told of one that was made. */
+export const madeOf = ({
+   inputsHash,
+   saves,
+}: Extract<MadeVersion, { key: string }>) => ({
+   inputsHash,
+   untyped: saves.askedTables.filter((table) => table.untyped),
+});
+
 async function makeOne(
    kept: KeptVersion,
    maker: Pick<VersionMaker, "make">,
+   file: VersionFile | undefined,
 ): Promise<KeptOutcome | "disk full"> {
    const { environmentName, packageName, versionId } = kept;
    const which = { environmentName, packageName, versionId };
-   const make = async () => {
+   const makeWith = async (recorded?: VersionFile) => {
       // The worker hands an error back without its class.
       let unread: unknown;
       try {
-         const { read, ...version } = await kept.toMake();
+         const { read, ...version } = await kept.toMake(recorded);
          const made = await maker.make({
             ...version,
             ...(read && {
@@ -227,23 +255,27 @@ async function makeOne(
             }),
             background: true,
          });
-         return made.key !== undefined ? made : { why: unread ?? made.why };
+         return made.key !== undefined
+            ? made
+            : { key: undefined, why: unread ?? made.why };
       } catch (error) {
-         return { why: error };
+         return { key: undefined, why: error };
       }
    };
+   const make = () => madeAgain(kept.key, file, makeWith);
    let made = await make();
-   if ("why" in made && made.why instanceof PackageLoadWorkerExitedError) {
+   if (
+      made.key === undefined &&
+      made.why instanceof PackageLoadWorkerExitedError
+   ) {
       logger.warn("A worker exited while it compiled a version: trying again", {
          ...which,
          error: made.why,
       });
       made = await make();
    }
-   if (!("why" in made)) {
-      const { key, file, inputsHash, saves } = made;
-      const untyped = saves.askedTables.filter((table) => table.untyped);
-      return { key, file, made: { inputsHash, untyped } };
+   if (made.key !== undefined) {
+      return { key: made.key, file: made.file, made: madeOf(made) };
    }
    const { why } = made;
    if (isOutOfSpace(why)) return "disk full";
