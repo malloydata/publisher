@@ -17021,7 +17021,12 @@ components:
           type: string
           description: >-
             "sourceName@modelURL", the key the source would have had in
-            `sources`. Always a real sourceID, never a pattern.
+            `sources`. Always a real sourceID, never a pattern. In a run's
+            `metadata.omittedSources` the part after the `@` is the file's
+            path in the package (`people@models/orders.malloy`), where a
+            build plan has its URL. So never compare the two whole: match the
+            name before the `@`, and the plan's URL by its end, `/` and that
+            path.
         reason:
           type: string
           description: >-
@@ -17088,7 +17093,10 @@ components:
             table or a connection that was away, has three entries: its own
             and these two. In a run's `metadata.omittedFiles` it is instead
             the model file's path in the package (`models/orders.malloy`), in
-            one entry, which stands for its companions too.
+            one entry, which stands for its companions too. So never compare
+            it whole with a build plan's `file`, or with what follows the `@`
+            of a plan's sourceID: that URL ends with `/` and this path, for a
+            companion followed by its suffix.
         reason:
           type: string
           description: >-
