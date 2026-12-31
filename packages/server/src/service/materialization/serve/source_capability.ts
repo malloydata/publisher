@@ -66,6 +66,7 @@ import { probeQueries, type ProbeCompiles } from "../text/string_probes";
 import { runBounded } from "../domain/bounded_pool";
 import { type Connection, type ModelDef } from "@malloydata/malloy";
 import { type ModelFacts, versionFact } from "../../model/version_facts";
+import { tablesHeldBy } from "../../model/ir/prepared_query";
 import { queryTableReads } from "../../model/ir/source_reads";
 import {
    type Collation,
@@ -75,6 +76,8 @@ import {
 } from "../domain/collation";
 import { DUCKDB_COLLATE_DEFINITIONS } from "../domain/collation";
 import { collationReaderOf } from "./collation";
+import { readRealColumns } from "../../connections/real_columns";
+import { type RealTables, tellsRealColumns } from "../domain/real_tables";
 import { isExtractBound } from "../../connections/connection_type";
 import {
    BINARY_COLLATION,
@@ -169,6 +172,8 @@ export interface ConnectionCapability {
    readonly defaultCollation?: Collation;
    /** Postgres: its identity. */
    readonly defaultIdentity?: string;
+   /** Where its dialect is asked: which columns of the tables the model reads are real. */
+   readonly realTables?: RealTables;
    /** DuckDB: the instance sets no `default_collation`. */
    readonly noDefaultCollation?: boolean;
    /** DuckDB: no definition the instance holds names a `COLLATE`. */
@@ -568,7 +573,10 @@ async function readWithin(
             io,
             dialect,
             name,
-            () => tablesRead(own, name),
+            () =>
+               collationReaderOf(dialect)?.scope === "dataset"
+                  ? tablesRead(own, name)
+                  : tablesHeldBy(contents, args.modelDef, name),
             args,
             await args.connection(name),
          );
@@ -621,7 +629,7 @@ export async function connectionCapability(
    io: CatalogIO,
    dialect: string,
    name: string,
-   /** The tables whose catalog tells it, where the dialect's does. */
+   /** The tables whose catalog is asked. */
    tables: () => readonly string[],
    args: Pick<CapabilityReadArgs, "onUnread" | "datasetReadLimit" | "host">,
    connection: Connection,
@@ -638,6 +646,7 @@ export async function connectionCapability(
          dialect,
          defaultCollation,
          ...(defaultIdentity !== undefined ? { defaultIdentity } : {}),
+         realTables: await readRealColumns(dialect, tables(), io.rows),
       };
    }
    if (reader?.scope === "instance") {
@@ -652,6 +661,7 @@ export async function connectionCapability(
          noDefaultCollation:
             setting !== undefined && String(setting.c ?? "").trim() === "",
          noCollateDefinitions: defs !== undefined && Number(defs.n ?? 1) === 0,
+         realTables: await readRealColumns(dialect, tables(), io.rows),
       };
    }
    if (reader?.scope === "dataset") {
@@ -689,9 +699,23 @@ export async function connectionCapability(
                datasets: new Map(),
             };
          }),
+         // A proxy may refuse the statement, and is not asked.
+         ...(!host && {
+            realTables: await readRealColumns(dialect, tables(), async (sql) =>
+               io.completeRows(sql).catch((error: unknown) => {
+                  tell({ reason: "read_failed" });
+                  throw error;
+               }),
+            ),
+         }),
       };
    }
-   return { dialect };
+   return tellsRealColumns(dialect)
+      ? {
+           dialect,
+           realTables: await readRealColumns(dialect, tables(), io.rows),
+        }
+      : { dialect };
 }
 
 /**

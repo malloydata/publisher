@@ -253,7 +253,8 @@ describe("a transitive import's serve verdict agrees with the route", () => {
 // source the entry model declares over them: served through the transitive
 // import, as through a direct one. Over a gated stored source, the same
 // chain answers live through the transitive import (the gate cannot be
-// grafted there), and the verdict says `inherited_gate`.
+// grafted there), and the verdict says `inherited_gate`; through a direct one it
+// does so too, since its `where:` compares an aggregate beside the gate.
 describe("a transitive import's verdicts beside other shapes in the model", () => {
    const MIXED_OVER = (p: string) => `
 source: ${p}c10_db is qg_db extend { where: n > 1 }
@@ -343,9 +344,9 @@ ${MIXED_OVER("d")}`,
       );
    });
 
-   it("the gated source answers live through the transitive import, and from its table through a direct one", () => {
+   it("the gated source answers live through either import, for its condition on an aggregate", () => {
       asLive("top gated");
-      fromTable("direct gated");
+      asLive("direct gated");
    });
 
    it("an extension of an extension is served through the transitive import, as through a direct one", () => {
@@ -362,9 +363,9 @@ ${MIXED_OVER("d")}`,
       fromTable("top's own");
    });
 
-   it("over a gated stored source, the chain answers live through the transitive import, and from its table through a direct one", () => {
+   it("over a gated stored source, the chain answers live through either import", () => {
       asLive("top gated two-level");
-      fromTable("direct gated two-level");
+      asLive("direct gated two-level");
    });
 
    it("the stored source the chains read serves, with no model left out", () => {

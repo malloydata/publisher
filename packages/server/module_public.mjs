@@ -125,6 +125,7 @@ export const MODULE_PUBLIC = {
       "connection_type",
       "managed_catalog_scope",
       "query_metadata",
+      "real_columns",
       "types",
       "unreadable_secret",
    ],

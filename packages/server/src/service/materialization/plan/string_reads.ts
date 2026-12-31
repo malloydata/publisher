@@ -10,9 +10,11 @@
 
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import { savedProbe } from "../../model/compile_facts";
+import { tablesHeldBy } from "../../model/ir/prepared_query";
 import { queryTableReads } from "../../model/ir/source_reads";
 import { sourceAt } from "../../model/ir/source_root";
 import { capabilitiesOf } from "../domain/dialect";
+import { tellsRealColumns } from "../domain/real_tables";
 import type { StringReads } from "../domain/string_reads";
 import { stringLeaves } from "../reads/string_leaves";
 import { probeQueries, type ProbeCompiles } from "../text/string_probes";
@@ -23,24 +25,28 @@ export interface ReachingSource {
    /** Its name in that file. */
    name: string;
    source: SourceDef;
+   modelDef: ModelDef;
    /** The sourceIDs of those tables. */
    reached: ReadonlySet<string>;
 }
 
 /**
  * Undefined: its dialect compares every string byte for byte, or nothing tells how
- * it does. With neither probes nor tables, the connection's settings alone tell.
+ * it does, and its database is not asked which columns are real. With neither probes nor tables, the connection's settings alone tell.
  */
 export async function stringReadsOf(
-   { name, source, reached }: ReachingSource,
+   { name, source, modelDef, reached }: ReachingSource,
    compiles: ProbeCompiles,
 ): Promise<StringReads | undefined> {
    const { connection, dialect, sourceID } = source;
    const scope = capabilitiesOf(dialect).stringCollation;
    if (sourceID === undefined) return undefined;
-   if (scope === undefined || scope === "binary") return undefined;
    const own = { sourceID, connection, dialect, reached: [...reached].sort() };
-   if (scope === "instance") return own;
+   const held = { tables: tablesHeldBy(source, modelDef, connection) };
+   if (scope === undefined || scope === "binary") {
+      return tellsRealColumns(dialect) ? { ...own, ...held } : undefined;
+   }
+   if (scope === "instance") return { ...own, ...held };
    if (scope === "dataset") {
       const tables = queryTableReads(source, [{}]);
       if (tables) {
@@ -77,6 +83,7 @@ export async function stringReadsOf(
       .filter((path) => !probed.has(path));
    return {
       ...own,
+      ...(scope === "column" && held),
       probes,
       ...(unprobed.length > 0 && { unprobed }),
    };
@@ -97,7 +104,12 @@ export function reachingSources(
       if (asked?.source.sourceID === undefined) continue;
       const { sourceID } = asked.source;
       const known = found.get(sourceID);
-      const one = known ?? { modelPath, ...asked, reached: new Set() };
+      const one = known ?? {
+         modelPath,
+         ...asked,
+         modelDef,
+         reached: new Set(),
+      };
       for (const id of tables) one.reached.add(id);
       found.set(sourceID, one);
    }

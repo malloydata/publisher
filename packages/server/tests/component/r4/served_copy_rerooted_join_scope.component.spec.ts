@@ -122,6 +122,8 @@ interface Case {
    name: string;
    query: string;
    givens?: Record<string, unknown>;
+   /** Its gate compares an aggregate, which no stored table answers. */
+   live?: true;
 }
 
 const CASES: Case[] = [
@@ -160,11 +162,13 @@ const CASES: Case[] = [
       name: "a gate, one caller",
       query: "run: ranked_orders -> { group_by: order_id; aggregate: order_count; order_by: order_id }",
       givens: { RANKS: [2] },
+      live: true,
    },
    {
       name: "a gate, another caller",
       query: "run: ranked_orders -> { group_by: order_id; aggregate: order_count; order_by: order_id }",
       givens: { RANKS: [3] },
+      live: true,
    },
 ];
 
@@ -221,10 +225,11 @@ describe.skipIf(!POSTGRES_URL)(
       });
 
       for (const c of CASES) {
-         it(`${c.name}: answers from a stored table, equal to live`, () => {
+         it(`${c.name}: answers ${c.live ? "live" : "from a stored table"}, equal to live`, () => {
             expect(sorted(served[c.name].rows)).toEqual(
                sorted(live[c.name].rows),
             );
+            if (c.live) return expect(served[c.name].kind).toBe("live");
             expect(
                [served[c.name].kind, served[c.name].detail],
                c.name,

@@ -159,7 +159,9 @@ source: gated_ext is plain extend {}
       beforeAll(async () => {
          await freshLoadPool();
          restore = withSwitch();
-         const loader = await loadFixture(FILES);
+         const loader = await loadFixture(FILES, {
+            rowsInFiles: ["orders_raw"],
+         });
          dispose = loader.dispose;
          restore();
          restore = withSwitch();
@@ -222,11 +224,10 @@ describe("database parity", () => {
       const served = new Map<string, Outcome>();
       await freshLoadPool();
       const restore = withSwitch();
-      const loader = await loadFixture({
-         ...DATA_FILES,
-         "raw.malloy": RAW_MODEL,
-         ...files,
-      });
+      const loader = await loadFixture(
+         { ...DATA_FILES, "raw.malloy": RAW_MODEL, ...files },
+         { rowsInFiles: ["orders_raw", "customers_raw"] },
+      );
       try {
          for (const q of qs)
             live.set(
@@ -1696,17 +1697,22 @@ source: through_join is duckdb.table('orders_raw') extend {
       });
 
       for (const c of CASES) {
-         const own = c.source !== "by_inherited";
-         it(`answers ${c.kind} ${own ? "from the rollup, each caller's own rows" : "live"}, equal to live`, async () => {
+         // A stored table never answers a gate that computes its field.
+         const fromRollup = ![
+            "by_inherited",
+            "by_computed",
+            "by_truncation",
+         ].includes(c.source);
+         it(`answers ${c.kind} ${fromRollup ? "from the rollup, each caller's own rows" : "live"}, equal to live`, async () => {
             for (const caller of [...c.callers, ...c.callers]) {
                const run = await fixture.run({
                   name: `${c.source} ${caller.name}`,
                   malloy: `run: ${c.source} -> { group_by: category; aggregate: total }`,
                   givens: caller.givens,
                   truthSql: truthByCategory(caller),
-                  ...(own ? {} : { expectLive: true }),
+                  ...(fromRollup ? {} : { expectLive: true }),
                });
-               if (own) expectRollup(run);
+               if (fromRollup) expectRollup(run);
                else expectLive(run);
                expect(
                   rowDifference(run.truth ?? [], run.served),

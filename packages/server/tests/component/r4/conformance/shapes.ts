@@ -132,6 +132,8 @@ export interface Shape {
    issue?: string;
    /** Model files; `@PERSIST(name)` is rendered per variant. The first is the entry. */
    files: Record<string, string>;
+   /** The sources of `raw.malloy` whose rows a data file holds, not SQL (rows_as_files.ts). */
+   rowsInFiles?: readonly string[];
    queries: (ConformanceQuery & { gaps?: GapMap })[];
    variants?: Variant[];
    gaps?: GapMap;
@@ -1226,6 +1228,7 @@ source: orders_b is orders_raw extend {
    {
       name: "givens and access filters",
       about: "A per-caller where: on a persisted source's extend block, and #(access_filter) gates on an extension of it and on a persisted source itself",
+      rowsInFiles: ["orders_raw"],
       files: {
          "m.malloy": `${GIVENS_HEADER}
 import "raw.malloy"

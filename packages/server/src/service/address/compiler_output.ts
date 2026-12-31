@@ -85,24 +85,37 @@ export const COMPILER_OUTPUT = outputs.compilerOutput;
 export const VERSION_OUTPUT = outputs.versionOutput;
 
 /**
- * The `listings` of earlier releases, where nothing else in the file has changed since.
- * A listing is in no model's key, so the models of those releases are still good. None
- * now: the key of a model file changed after 0.32.2 (`changes`), so every earlier
- * release's models are made again.
+ * What earlier releases state where this file differs from theirs in nothing that is in
+ * a model's key: the plan of stored tables of 0.32.3 and later, with their listings. None
+ * before: the key of a model file changed after 0.32.2 (`changes`), so the models of those
+ * releases are made again.
  */
-const EARLIER_LISTINGS: readonly string[] = [];
+const EARLIER: readonly { storedTables: string; listings: string }[] = [
+   {
+      storedTables:
+         "bc3d8792f6fc0da08184b9742e679e985f477abbd386ac8299d2fd7c1027d071",
+      listings:
+         "982c54b8e99214b5f235bc5d37d310ce0a6c7dda63994445335490cb2fee47e8",
+   },
+];
+
+/** The plan of stored tables that this file stated when {@link EARLIER} was written. */
+const STORED_TABLES_OVER_EARLIER =
+   "d957b5a7c9ad574fdbf6d36a93cf41548f6bf1022969f09ef747a027706ca8cc";
 
 /**
  * What a binding's row can hold where its models over stored tables are still good: this
- * release's {@link VERSION_OUTPUT}, and those that differ from it by `listings` alone. Made
- * from what the file states now, so any other change of it takes the earlier ones out.
+ * release's {@link VERSION_OUTPUT}, and those of {@link EARLIER}. Made from what the file
+ * states now, so any other change of it takes the earlier ones out: one of the plan of
+ * stored tables by name, and one of anything else since their rows then hold another value.
  */
 export const outputsOfGoodModels = (now: typeof stated): ReadonlySet<string> =>
-   new Set(
-      [now.listings, ...EARLIER_LISTINGS].map(
-         (listings) => outputsOf({ ...now, listings }).versionOutput,
+   new Set([
+      outputsOf(now).versionOutput,
+      ...(now.storedTables === STORED_TABLES_OVER_EARLIER ? EARLIER : []).map(
+         (earlier) => outputsOf({ ...now, ...earlier }).versionOutput,
       ),
-   );
+   ]);
 
 /** In the key of each model that Publisher writes over stored tables. */
 export const WRITTEN_OUTPUT = outputs.writtenOutput;

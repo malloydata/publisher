@@ -290,6 +290,19 @@ export function keepingLastStrings(
 const isDryRun = (dialect: string) =>
    capabilitiesOf(dialect).stringCollation === "dataset";
 
+/** What each connection said of itself, by its name. */
+export function connectionsAsked({
+   questions,
+   answers,
+}: AskedStrings): Map<string, ConnectionCapability> {
+   const connections = new Map<string, ConnectionCapability>();
+   for (const { key, connection } of questions) {
+      const answer = answers.get(key);
+      if (answer?.of === "connection") connections.set(connection, answer.said);
+   }
+   return connections;
+}
+
 /**
  * How the sources of a model compare strings, by name, as read admission looks it
  * up. What is not in it, a field too, is not known, so it is never taken as alike.
@@ -298,11 +311,10 @@ export function stringCapabilitiesFrom(
    { contents }: Pick<ModelDef, "contents">,
    { questions, answers }: AskedStrings,
 ): StringCapabilities {
-   const connections = new Map<string, ConnectionCapability>();
+   const connections = connectionsAsked({ questions, answers });
    const said = new Map<string, SourceCapability>();
-   for (const { key, connection, sourceID } of questions) {
+   for (const { key, sourceID } of questions) {
       const answer = answers.get(key);
-      if (answer?.of === "connection") connections.set(connection, answer.said);
       if (answer?.of === "source") said.set(sourceID!, answer.said);
    }
    const sources = new Map<string, SourceCapability>();

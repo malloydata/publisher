@@ -396,6 +396,7 @@ it("learns at the bind how the connection compares strings, or at a later one", 
             dialect: "duckdb",
             noDefaultCollation: true,
             noCollateDefinitions: true,
+            realTables: new Map([["orders", expect.arrayContaining(["id"])]]),
          },
       ],
    ];

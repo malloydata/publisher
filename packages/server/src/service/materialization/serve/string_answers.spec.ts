@@ -575,7 +575,13 @@ describe.skipIf(!url)("on Postgres", () => {
       const s = modelDef.contents.s!;
       if (!isSourceDef(s)) throw new Error("no source");
       const strings = await stringReadsOf(
-         { modelPath: "m", name: "s", source: s, reached: new Set(["t"]) },
+         {
+            modelPath: "m",
+            name: "s",
+            source: s,
+            modelDef,
+            reached: new Set(["t"]),
+         },
          { load, givens: {} },
       );
       const asked = stringQuestions([strings!], new Set(["t"]), () => "here");

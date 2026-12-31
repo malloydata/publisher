@@ -396,6 +396,12 @@ export interface ExtractEnvironment {
     */
    entriesAtLoad?: Promise<readonly ExtractManifestEntry[]>;
    /**
+    * The columns that a query carries unchanged (`materialization/reads/access_terms.ts`).
+    * Given, as {@link snapshotsChangingTables} is. Absent, no warning tells what an access
+    * rule over an extract compares.
+    */
+   columnsCarried?(view: PreparedQueryView): PlannedExtract["carries"];
+   /**
     * The schema a published version's input contract holds for a reader's
     * read of an extract's target (docs/inputs.md, §5, F-58), by connection
     * and the target's qualified path. A target whose origin cannot be
@@ -6991,6 +6997,9 @@ export class ExtractBinder {
             originDialect: origin?.dialectName ?? "",
             sql: sql ?? "",
             columns: fieldColumns(compiled?.fields ?? []),
+            ...(compiled?.view && this.env.columnsCarried
+               ? { carries: this.env.columnsCarried(compiled.view) }
+               : {}),
             upstreams: upstreams.map((u) => u.target.declared.toLowerCase()),
             upstreamAddresses: Object.fromEntries(
                upstreams.map((u) => [

@@ -197,11 +197,10 @@ source: orders is orders_raw extend {
       it("a gated v1 rollup: the dry run's path matches what serves", async () => {
          const restore = withSwitch();
          await freshLoadPool();
-         const loader = await loadFixture({
-            ...DATA_FILES,
-            "raw.malloy": RAW_MODEL,
-            "m.malloy": MODEL,
-         });
+         const loader = await loadFixture(
+            { ...DATA_FILES, "raw.malloy": RAW_MODEL, "m.malloy": MODEL },
+            { rowsInFiles: ["orders_raw"] },
+         );
          try {
             const fixture = await loader.bind({ includeRollups: true });
             const verdicts = await fixture.pkg.previewServeVerdicts();

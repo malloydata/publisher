@@ -126,12 +126,12 @@ export type RefusedReason = RefusedSource["reason"];
 /**
  * Which build an entry is, as an incremental run reads it off a bound
  * entry: when it finished, its ledger, its generation, the address it was
- * built at and the upstream columns it recorded.
+ * built at, the upstream columns it recorded and its table's contract.
  */
 export type BoundBuild = Pick<
    ManifestEntry,
    "builtAt" | "ledger" | "generation" | "builtAddress" | "upstreamSchemas"
->;
+> & { contract?: unknown };
 
 /**
  * Malloy-facing build manifest: maps a sourceEntityId to the physical table backing

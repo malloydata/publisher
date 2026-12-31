@@ -21,8 +21,8 @@ contract is [`docs/connections.md`](../../../../../docs/connections.md).
 ## Interface
 
 **Public files:** `connection.ts`, `connection_config.ts`, `connection_type.ts`,
-`managed_catalog_scope.ts`, `query_metadata.ts`, `types/index.ts` and
-`unreadable_secret.ts`.
+`managed_catalog_scope.ts`, `query_metadata.ts`, `real_columns.ts`,
+`types/index.ts` and `unreadable_secret.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 
@@ -41,6 +41,8 @@ Other files are imported from outside only on allowlisted edges.
   on each resolved Malloy connection (`recordConnectionType`,
   `connectionTypeOf`, `remoteConnectionTypeOf`), managed-connection schemas,
   and the extract-bound scope.
+- [`real_columns.ts`](./real_columns.ts): `readRealColumns`, which columns
+  of a table its database says are stored ones.
 - [`query_metadata.ts`](./query_metadata.ts): `mergeQueryMetadata`,
   `queryMetadataViolations` and the query context a statement is tagged with.
 - [`db_utils.ts`](./db_utils.ts): `getSchemasForConnection`,

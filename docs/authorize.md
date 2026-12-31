@@ -285,7 +285,7 @@ is owner } ` compiles — there is once again a field named `org_id` for the gat
 
 A row-level gate proven attributed to its entry point (see
 [materialization.md](materialization.md#access_filter-gated-sources-and-materialization)) is the ONE
-`#(access_filter)` shape eligible for a database `#(materialize)`. Persisting the source changes only where
+`#(access_filter)` shape eligible for a database `#(materialize)`, and its table answers only when the gate, and each other condition of the query, compares [unchanged columns of real tables](materialization.md#what-an-access-rule-may-compare). Persisting the source changes only where
 its rows are read FROM; the gate itself keeps running live, on every query, exactly as described
 above — a materialized entry point is not served frozen with respect to who may see what. What can go
 stale between rebuilds is the row DATA the gate filters on: a row whose access decision changed (say,
@@ -752,6 +752,9 @@ or join. Treat each as a finding a reviewer must clear; a compliance review in C
 | `row-level-gate-negated-membership` | A source-line gate negates a membership test, which an empty given turns into match-all. A second check: the grammar refuses negation at load, so no accepted gate produces it. |
 | `row-level-gate-unchecked` | A source-line gate is nested too deeply for the negation check to finish, so it was not checked. Simplify the condition. |
 | `join-bypass` | An author join from a published source reaches a source with a stricter gate, which the join does not carry ([Gates are edge controls](#gates-are-edge-controls)). |
+| `access-rule-answers-live` | A source with a stored table has an access rule that no stored table answers: it compares a computed value, or a column of a view, of SQL or of a database that is not asked what its tables hold. The source is answered live ([what a rule may compare](materialization.md#what-an-access-rule-may-compare)). Compare an unchanged column of a table, or accept live answers. |
+| `given-may-be-access-rule` | A `where:` of a source with a stored table compares a given with a computed value, such as a cast or a function of a column. The given is not marked `#(secure)` and no gate reads it, so it is taken for a filter and stored tables answer. If the given decides which rows a caller may see, mark it `#(secure)`. |
+| `access-rule-over-extract` | A source over an `#(extract)` has an access rule that should compare a plain, stored column that the extract copies unchanged, or a condition or join beside the rule should. Change what it names before you rely on the rule ([what a rule over an extract may compare](extracts.md#what-an-access-rule-over-an-extract-may-compare)). |
 | `gate-field-through-join-no-freshness` | A stored table is read past a row-level gate whose field reads through a join the table stores, with no freshness window that falls back to live, so the gate sees the joined value as of the build ([row-level-access.md](row-level-access.md)). |
 
 ## Known limitations

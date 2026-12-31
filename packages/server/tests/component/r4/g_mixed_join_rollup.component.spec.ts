@@ -88,7 +88,7 @@ source: flights is duckdb.table('flights_raw') extend {
 
 #(authorize) $ROLE = 'admin'
 #(access_filter) carrier = $CARRIER
-source: locked_flights is duckdb.sql("SELECT * FROM flights_raw") extend {
+source: locked_flights is duckdb.table('flights_raw') extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
   measure: flight_count is count()
@@ -96,7 +96,7 @@ source: locked_flights is duckdb.sql("SELECT * FROM flights_raw") extend {
 
 // A gate through the re-pointed join: never answered from the rollup.
 #(access_filter) crew.base = $BASE
-source: by_crew_base is duckdb.sql("SELECT id, carrier FROM flights_raw") extend {
+source: by_crew_base is duckdb.table('flights_raw') extend {
   primary_key: id
   join_one: crew with id
   measure: flight_count is count()
@@ -105,7 +105,7 @@ source: by_crew_base is duckdb.sql("SELECT id, carrier FROM flights_raw") extend
 // A gate over a measure: denied to every caller, live and served alike, so
 // no rollup is ever reached past it.
 #(access_filter) flight_count > 0
-source: measure_gated is duckdb.sql("SELECT id, carrier FROM flights_raw") extend {
+source: measure_gated is duckdb.table('flights_raw') extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
   measure: flight_count is count()
@@ -114,7 +114,7 @@ source: measure_gated is duckdb.sql("SELECT id, carrier FROM flights_raw") exten
 // A plain own-column gate over a base that re-applies a read-time term:
 // never answered from that base's rollup.
 #(access_filter) carrier = $CARRIER
-source: kinded_flights is duckdb.sql("SELECT id, carrier FROM flights_raw") extend {
+source: kinded_flights is duckdb.table('flights_raw') extend {
   primary_key: id
   join_many: kinded_segments on kinded_segments.flight_id = id
   measure: flight_count is count()
@@ -122,7 +122,7 @@ source: kinded_flights is duckdb.sql("SELECT id, carrier FROM flights_raw") exte
 
 // A gate over a computed dimension: never answered from the rollup.
 #(access_filter) lower_carrier = $CARRIER
-source: computed_flights is duckdb.sql("SELECT id, carrier, distance FROM flights_raw") extend {
+source: computed_flights is duckdb.table('flights_raw') extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
   dimension: lower_carrier is lower(carrier)

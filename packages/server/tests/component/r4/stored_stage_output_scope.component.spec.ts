@@ -5,7 +5,7 @@
  * A stored query-shaped source's stage output that is not a string (a
  * boolean `is_deleted`, `late is region > 'M'`) is a column of its stored
  * table: its build evaluated the stage in the warehouse, as live does. So a
- * row scope, a caller's own filter or a gate that reads one beside a string
+ * row scope or a caller's own filter that reads one beside a string
  * comparison is served, equal to live: `deals is deals_including_deleted
  * extend { where: not is_deleted }`, then `pipeline_now is deals extend {
  * where: is_open }` with `is_open` a null test through a string-keyed join.
@@ -14,7 +14,7 @@
  * collation and `coalesce(x, '')` are served too, equal to live.
  *
  * What a stored table cannot answer as its source does still answers live,
- * equal to live: a stage output of a query-shaped source over the stored one
+ * equal to live: a gate over a computed column, a stage output of a query-shaped source over the stored one
  * that is not stored itself (one with a stage of its own, and one whose query
  * is byte-identical to a stored source's), a stored base declared in a file
  * the model does not import, and a null test through a join whose `on:`
@@ -196,7 +196,8 @@ const CASES: Case[] = [
       query: "run: gated_won -> { aggregate: deal_count }",
       givens: { LATE: false },
       rows: count(1),
-      served: true,
+      // Its query computes `late`, which no stored table answers for a gate.
+      served: false,
    },
    {
       name: "a join to a stored query-shaped source's stage output",

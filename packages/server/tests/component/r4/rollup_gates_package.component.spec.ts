@@ -301,7 +301,7 @@ const CASES: Case[] = [
          "no rows": { REG: "east" },
          "missing given": {},
       },
-      fromRollup: { served: true, caller: "EAST" },
+      fromRollup: { served: false, caller: "EAST" },
    },
    ...ZONES.map((tz) => ({
       name: `a day truncation${tz ? `, ${tz.trim()}` : ""}`,
@@ -313,7 +313,7 @@ const CASES: Case[] = [
          "no rows": { ON_DAY: "2025-06-01 00:00:00" },
          "missing given": {},
       },
-      ...(tz === "" ? { fromRollup: { served: true, caller: "jan 5" } } : {}),
+      ...(tz === "" ? { fromRollup: { served: false, caller: "jan 5" } } : {}),
    })),
    ...ZONES.map((tz) => ({
       name: `a day truncation grouped by the day${tz ? `, ${tz.trim()}` : ""}`,
@@ -481,7 +481,10 @@ describe("P3/P4: rollups past a row-level gate, every caller equal to live", () 
          ["", CASES.filter((c) => !nocase(c))],
          [" COLLATE NOCASE", CASES.filter(nocase)],
       ] as const) {
-         const loader = await loadFixture({ "m.malloy": modelWith(collate) });
+         const loader = await loadFixture(
+            { "m.malloy": modelWith(collate) },
+            { rowsInFiles: ["orders_raw"] },
+         );
          loaders.push(loader);
          for (const c of cases) {
             for (const [caller, givens] of Object.entries(c.callers)) {

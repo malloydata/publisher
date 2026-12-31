@@ -1068,6 +1068,7 @@ export class Package implements LoadGatedPackage {
                ("failed" in stored ? { failed: stored.failed } : { stored })),
             ...(binding.bound && { bound: binding.bound }),
             copies: binding.copies,
+            ...(binding.strings && { strings: binding.strings }),
             readable: (some = paths) => some.every((path) => !errorOf(path)),
             declaredOnSurface: version.listing.declaredOnSurface,
          });

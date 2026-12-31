@@ -274,7 +274,10 @@ describe("L2: a gate over a column stored inexactly is never read from the table
    beforeAll(async () => {
       restore = installSettings({ env: {} }).restore;
       await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": MODEL });
+      loader = await loadFixture(
+         { "m.malloy": MODEL },
+         { rowsInFiles: ["accounts", "accounts_bigint"] },
+      );
       for (const q of QUERIES) {
          for (const caller of Object.keys(CALLERS)) {
             live.set(

@@ -89,6 +89,8 @@ const DECIDED: Record<Flag, DialectName[]> = {
    // A string column's comparison is read only where it can be: BigQuery is
    // byte-exact, DuckDB and Postgres are probed (`serve/admission_lookup.ts`).
    stringCollation: ["duckdb", "postgres", "standardsql"],
+   // Each names its catalog's statement in `connections/real_columns.ts`.
+   realColumns: ["duckdb", "postgres", "snowflake", "standardsql"],
    // A SELECT is described without running it or creating an object only
    // here (simulated materialization reads nothing elsewhere): decided per
    // dialect, never inferred from another capability.

@@ -250,12 +250,13 @@ with the same build, drop and key check.
 
 #### Shared leaves
 
-| Module                    | Responsibility                                                                                |
-| ------------------------- | --------------------------------------------------------------------------------------------- |
-| `warehouse_sql.ts`        | Dispatches dialect-specific SQL text to the dialect rows in `sql/`                            |
-| `run_telemetry.ts`        | Every run and build event and counter (lint rule H7: no other run module imports the metrics) |
-| `build_failure_class.ts`  | Whether retrying a failed build could succeed                                                 |
-| `connection_redaction.ts` | An error message with its connections' credential values removed                              |
+| Module                    | Responsibility                                                                                           |
+| ------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `warehouse_sql.ts`        | Dispatches dialect-specific SQL text to the dialect rows in `sql/`                                       |
+| `run_telemetry.ts`        | Every run and build event and counter (lint rule H7: no other run module imports the metrics)            |
+| `build_failure_class.ts`  | Whether retrying a failed build could succeed                                                            |
+| `real_columns_record.ts`  | Records with a build which columns of the tables it read are stored columns, as read before and after it |
+| `connection_redaction.ts` | An error message with its connections' credential values removed                                         |
 
 ### Subdirectories
 

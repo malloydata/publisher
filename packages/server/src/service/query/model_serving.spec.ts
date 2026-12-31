@@ -129,6 +129,7 @@ function host(
          return makeSnapshot([], {});
       },
       legs: () => legs,
+      storedMayAnswer: async () => true,
       withoutPreaggregateEntries: (m: BuildManifest | undefined) => m,
       assertFilterGivens: () => {},
       resolveQueryMetadata: () => undefined,

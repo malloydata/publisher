@@ -257,7 +257,10 @@ for (const [where, model, cases] of [
             env: {},
          }).restore;
          await freshLoadPool();
-         loader = await loadFixture({ "m.malloy": model });
+         loader = await loadFixture(
+            { "m.malloy": model },
+            { rowsInFiles: ["bin_m_ne", "bin_m_eq", "tz_m_eq"] },
+         );
          for (const c of cases) {
             for (const [i, givens] of c.callers.entries()) {
                live.set(

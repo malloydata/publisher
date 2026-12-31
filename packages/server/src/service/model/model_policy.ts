@@ -96,6 +96,12 @@ export interface ModelPolicy {
    versionId?(): string | undefined;
    /** The version's input contract, which its served copy compiles against. */
    inputContract?(): VersionContract | undefined;
+   /**
+    * The givens that a gate of any file of the package reads. Null: the
+    * package has no such list, so no stored table answers its queries.
+    * Undefined outside a package.
+    */
+   givensOfGates?(): readonly string[] | null | undefined;
 }
 
 /**
@@ -203,6 +209,7 @@ export class PackageModelPolicy {
            reportIncompatible?: (handles: readonly string[]) => void;
            versionId?: () => string | undefined;
            inputContract?: () => VersionContract | undefined;
+           givensOfGates?: () => readonly string[] | null;
         }
       | undefined;
 
@@ -227,6 +234,7 @@ export class PackageModelPolicy {
             live().serving?.reportIncompatible?.(handles),
          versionId: () => live().serving?.versionId?.(),
          inputContract: () => live().serving?.inputContract?.(),
+         givensOfGates: () => live().serving?.givensOfGates?.(),
       });
    }
 
@@ -275,6 +283,8 @@ export class PackageModelPolicy {
       versionId?: () => string | undefined;
       /** The version's input contract, when it is a published one. */
       inputContract?: () => VersionContract | undefined;
+      /** The givens that a gate of any file of the package reads, or null with no such list. */
+      givensOfGates?: () => readonly string[] | null;
    }): void {
       this.serving = resolvers;
    }

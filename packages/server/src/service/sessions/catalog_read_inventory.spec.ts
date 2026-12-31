@@ -131,6 +131,8 @@ const INVENTORY: Record<string, string> = {
    // Stay.
    "service/materialization/run/extract_origin_read.ts":
       "stay: the extract origin's pg_type probe and value read run on the build's own DuckDB attach session, which DuckDB opens itself (unbrokered)",
+   "service/connections/real_columns.ts":
+      "stay: builds catalog SQL and sends it as its caller says: a bind through catalog_io, a build under inMetadataLane",
    "service/materialization/run/warehouse_sql.ts":
       "stay: builds catalog SQL and runs none; each caller has its own verdict",
    "service/materialization/domain/collation.ts":

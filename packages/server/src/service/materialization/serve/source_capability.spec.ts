@@ -121,6 +121,8 @@ describe("a DuckDB connection's capability", () => {
             dialect: "duckdb",
             noDefaultCollation: true,
             noCollateDefinitions: true,
+            // Of the tables that a version's file names, and this model has no file.
+            realTables: new Map(),
          });
          await db.runSQL("CREATE TABLE cap_ci (r VARCHAR COLLATE NOCASE)");
          const after = await readStringCapabilities(m);
@@ -425,7 +427,7 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
 
    it("reads a batch again column by column only on an error one column causes", async () => {
       const [m] = await packageOver(pg as unknown as Connection, 1);
-      // Too many clients: one statement per source, and the two defaults.
+      // Too many clients: one statement per source, the two defaults, and one for its table.
       const busy = failingWith("53300");
       const round = new CapabilityReadRound();
       const caps = await readStringCapabilities({
@@ -434,13 +436,13 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
          round,
       });
       const sources = caps.sources.size;
-      expect(busy.sent).toHaveLength(sources + 2);
+      expect(busy.sent).toHaveLength(sources + 3);
       expect(round.end()).toEqual([
          {
             connection: "pg",
-            statements: sources + 2,
-            failed: sources + 2,
-            codes: { "53300": sources + 2 },
+            statements: sources + 3,
+            failed: sources + 3,
+            codes: { "53300": sources + 3 },
          },
       ]);
       expect(
@@ -457,7 +459,7 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
          ...m,
          connection: async () => uncollatable.connection,
       });
-      expect(uncollatable.sent.length).toBeGreaterThan(sources + 2);
+      expect(uncollatable.sent.length).toBeGreaterThan(sources + 3);
       // A value one column cannot read (division by zero): the same.
       const dataError = failingWith("22012");
       await readStringCapabilities({
@@ -483,7 +485,7 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
             ...m,
             connection: async () => failing.connection,
          });
-         expect(failing.sent).toHaveLength(sources + 2);
+         expect(failing.sent).toHaveLength(sources + 3);
       }
       await pg.runSQL("DROP TABLE IF EXISTS cap_pkg").catch(() => {});
    });

@@ -539,6 +539,12 @@ export interface ModelServingHost {
    modelDef(): ModelDef | undefined;
    /** The version's facts of the model, for a query compiled against it; undefined for any other. */
    factsFor(runnable: QueryMaterializer): ModelFacts | undefined;
+   /** Whether a stored table of `snapshot` may answer, for the access rules on the query. */
+   storedMayAnswer(
+      runnable: QueryMaterializer,
+      bypassesGates: boolean,
+      snapshot: Snapshot,
+   ): Promise<boolean>;
    modelInfo(): Malloy.ModelInfo | undefined;
    dataStyles(): DataStyles;
    sources(): ApiSource[] | undefined;
@@ -1744,13 +1750,17 @@ export class ModelServing {
             { modelPath: this.host.modelPath },
          ),
          async () => {
+            const { governor } = this.host;
+            const { bypassAuthorize } = ctx.privileges;
+            const mayAnswer = await this.host.storedMayAnswer(
+               runnable,
+               bypassAuthorize === true,
+               pinned.snapshot,
+            );
+            if (!mayAnswer) return true;
             // Cheap short-circuit for gate-free models: see
             // `anyAuthorizeNoteIn`.
-            const governor = this.host.governor;
-            if (
-               ctx.privileges.bypassAuthorize ||
-               !governor.hasAnyAuthorizeNote()
-            ) {
+            if (bypassAuthorize || !governor.hasAnyAuthorizeNote()) {
                return false;
             }
             const veto = await governor.rowLevelGateVeto(

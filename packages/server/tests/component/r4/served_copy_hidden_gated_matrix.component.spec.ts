@@ -58,6 +58,8 @@ interface AnsweredRow {
    malloy: string;
    /** The caller's groups. */
    groups: string[];
+   /** Answered live: a condition beside the gate compares a computed value. */
+   live?: true;
 }
 
 /** One scenario: its package, what live refuses and answers, and its own checks. */
@@ -192,6 +194,7 @@ const plainAnswered: AnsweredRow[] = [
       name: "acme, through an extension that reads an internal field",
       malloy: "run: east_orders -> { aggregate: total, n }",
       groups: ["acme"],
+      live: true,
    },
    {
       name: "an ungated source whose own extend reads its private column",
@@ -222,7 +225,7 @@ const timeframeSeedSql = [
 
 /**
  * In its own file, so `orders` inherits: `order_month` an internal timeframe
- * field (the gate reads it), `order_day` a public one that `orders` hides
+ * field, `order_day` a public one that `orders` hides
  * with an `include`, and `org_id` internal (the gate's tenant column).
  */
 const timeframeBase = `##! experimental { access_modifiers }
@@ -234,7 +237,7 @@ source: base is duckdb.table('orders') include { internal: org_id; public: * } e
 `;
 
 /**
- * `orders`: gated over the internal `order_month` and `org_id`; `order_day`
+ * `orders`: gated over the internal `org_id`; `order_day`
  * private through its own head's `include`; `order_hour` a private timeframe
  * field its own `extend` defines (kept as written, computed at read). `wide`:
  * ungated, a private timeframe field through an `include`, and an internal
@@ -245,7 +248,7 @@ import "base.malloy"
 
 given: GROUPS :: string[]
 
-#(access_filter) org_id in $GROUPS and order_month >= @2026-02
+#(access_filter) org_id in $GROUPS
 #(materialize)
 source: orders is base include { private: order_day; internal: org_id, order_month; public: * } extend {
   private dimension: order_hour is ordered_at.hour
@@ -268,7 +271,7 @@ const TIMEFRAME_GROUPS = ["acme", "globex"];
 const timeframeAnswered: AnsweredRow[] = (
    [
       [
-         "a gate over an internal timeframe field",
+         "a gate over an internal field",
          "run: orders -> { aggregate: total, n }",
       ],
       [
@@ -509,7 +512,7 @@ for (const scenario of scenarios) {
 
       scenario.before(get);
 
-      for (const { name, malloy, groups } of scenario.answered) {
+      for (const { name, malloy, groups, live } of scenario.answered) {
          it(`answers ${name} ${scenario.answeredPhrase}`, async () => {
             const run = await fixture.run({
                name,
@@ -518,8 +521,10 @@ for (const scenario of scenarios) {
             });
             expect(run.live.length).toBeGreaterThan(0);
             expect(rowDifference(run.live, run.served)).toBeUndefined();
-            expect(run.servedVia).toBe("served_copy");
-            expect(run.servedFrom).toBe("database");
+            expect(run.servedVia).toBe(live ? undefined : "served_copy");
+            expect(run.servedFrom ?? undefined).toBe(
+               live ? undefined : "database",
+            );
          });
       }
 
