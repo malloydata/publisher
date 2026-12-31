@@ -16,6 +16,7 @@ import type { SourceFailure } from "../materialization/domain/types";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import { CONTRACT_TABLES } from "../../test_helpers/contract_server";
+import { pollUntil } from "../../test_helpers/poll";
 import { contractWithout, editVersion } from "../../test_helpers/left_out";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { compileURL } from "../core/compile_root";
@@ -114,6 +115,9 @@ const CAUSES: Record<string, { text: string; happens(): Promise<void> }> = {
          for (const sql of Object.values(CONTRACT_TABLES)) {
             await (opened as unknown as typeof server.warehouse).runSQL(sql);
          }
+         const isPlanned = async () =>
+            (await planNow()).omittedFiles!.length > 0;
+         expect(await pollUntil(isPlanned, 20_000)).toBe(true);
       },
    },
    "has a text that does not compile": {
@@ -137,11 +141,13 @@ const listed = (cause: string) => [
    },
 ];
 
-/** Until the version is loaded again, the plan in force has the file's sources. */
+/**
+ * Until the version is loaded again, the plan in force has the file's sources. An edit
+ * of the connections has the plan made again at once.
+ */
 const STAYS_IN_PLAN = [
    "reads a table that is away",
    "reads a column that is gone",
-   "reads a connection that is away",
 ];
 
 describe.each(Object.keys(CAUSES))("a file that %s", (cause) => {
@@ -252,7 +258,7 @@ describe.each(Object.keys(CAUSES))("a file that %s", (cause) => {
          expect((await planNow()).omittedFiles).not.toEqual([]);
          for (const isNamed of [false, true]) {
             await expect(instructed(isNamed)).rejects.toThrow(
-               "Instruction references unknown sourceEntityId",
+               /unknown sourceEntityId .* The plan may have changed since it was read\. Read it again/,
             );
          }
          const store = stand.server.store as unknown as ResourceRepository;
