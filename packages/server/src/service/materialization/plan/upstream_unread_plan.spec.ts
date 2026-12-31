@@ -16,7 +16,8 @@ import {
    upstreamTableKey,
 } from "../domain/upstream_schemas";
 import { plannedAddressOf } from "./addressing";
-import { derivePackagePlan, heldMessage } from "./build_plan";
+import { heldMessage } from "../domain/never_live";
+import { derivePackagePlan } from "./build_plan";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 
 const MODEL = `##! experimental.persistence
@@ -398,7 +399,10 @@ describe("a held refusal's message", () => {
       "so its measures are answered live",
    ]) {
       it(`says it is refused in place of "${clause}"`, () => {
-         const held = heldMessage(`X is not built, ${clause}: why.`);
+         const held = heldMessage({
+            reason: "upstream_unread",
+            message: `X is not built, ${clause}: why.`,
+         });
          expect(held).toBe(
             "X is not built, so queries on it are refused until a plan addresses it (its freshness.fallback is refuse): why.",
          );

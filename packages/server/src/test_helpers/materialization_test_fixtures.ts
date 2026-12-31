@@ -360,6 +360,7 @@ export function compiledWith(
       tables: persistTables(sources, gates),
       connectionDigests: { duckdb: "dig" },
       connections,
+      sourceBases: {},
    };
 }
 
@@ -467,6 +468,8 @@ export function makePlanOutcome(
    return {
       plan: makeBuildPlan(),
       tables: {},
+      sourceBases: {},
+      heldRollups: {},
       builds: [],
       connectionDigests: {},
       connectionTypes: {},

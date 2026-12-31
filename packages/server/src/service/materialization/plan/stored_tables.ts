@@ -105,10 +105,8 @@ import { reachingSources, type ReachingSource } from "./string_reads";
 import { storedTableFactsOf } from "./text_addresses";
 import { reachableSourceIDs, SourceMap } from "../text/source_map";
 
-export {
-   type RefusingDeclaration,
-   refusingDeclarations,
-} from "./refusing_declarations";
+export type { RefusingDeclaration } from "../domain/package_plan";
+export { refusingDeclarations } from "./refusing_declarations";
 export { type ReachingSource, stringReadsOf } from "./string_reads";
 
 type FilePlanArgs = Omit<Parameters<typeof modelPlanArgs>[0], "malloyModel">;

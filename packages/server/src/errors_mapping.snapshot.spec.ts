@@ -1,7 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { tableExpiredFinding } from "./service/inputs/binding_check";
+import {
+   tableExpiredFinding,
+   unplannedTableWhy,
+} from "./service/inputs/binding_check";
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
@@ -1020,6 +1023,43 @@ const CASES: Array<[string, () => unknown]> = [
                { environment: "prod", package: "sales" },
                new Date("2026-12-12T00:00:00.000Z"),
             ),
+         ),
+   ],
+   [
+      // A `refuse` table that is planned and not built yet: a retry is advised.
+      "SourceRefusedError load-table-unbuilt stored table",
+      () =>
+         new SourceRefusedError(
+            "orders",
+            tableExpiredFinding(
+               "orders",
+               { environment: "prod", package: "sales" },
+               new Date("2026-12-12T00:00:00.000Z"),
+               undefined,
+               "load-table-unbuilt",
+            ),
+         ),
+   ],
+   [
+      // A `refuse` table that can never be built as its model is written: no retry.
+      "SourceRefusedError load-table-unbuilt never built",
+      () =>
+         new SourceRefusedError(
+            "orders",
+            {
+               ...tableExpiredFinding(
+                  "orders",
+                  { environment: "prod", package: "sales" },
+                  new Date("2026-12-12T00:00:00.000Z"),
+                  undefined,
+                  "load-table-unbuilt",
+               ),
+               why: unplannedTableWhy("reads_given"),
+            },
+            undefined,
+            false,
+            undefined,
+            true,
          ),
    ],
    [

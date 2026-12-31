@@ -310,12 +310,18 @@ describe("computeServeVerdicts", () => {
       expect(verdict.message).not.toContain("answered live");
    });
 
-   it("holds a refuse-declared address refusal even when a base reads it through", () => {
+   it("says that a held refusal is refused, or answered by the table of the stored source it refines, and never live", () => {
       const sourceID = "s@file:///pkg/m.malloy";
-      const verdictOf = (fallback: "refuse" | "live") =>
+      const verdictOf = (
+         fallback: "refuse" | "live",
+         reason: string,
+         base = false,
+      ) =>
          computeServeVerdicts({
             ...facts([]),
-            readThroughBase: () => ({ sourceName: "base", sourceID: "b" }),
+            ...(base && {
+               readThroughBase: () => ({ sourceName: "base", sourceID: "b" }),
+            }),
             plan: {
                graphs: [],
                sources: {},
@@ -325,7 +331,8 @@ describe("computeServeVerdicts", () => {
                      sourceID,
                      modelPath: "m.malloy",
                      tier: "database",
-                     reason: "address_unresolved",
+                     origin: "materialize",
+                     reason,
                      message: "x",
                      freshness: { window: "1d", fallback },
                      ...(fallback === "refuse" ? { neverLive: true } : {}),
@@ -333,15 +340,35 @@ describe("computeServeVerdicts", () => {
                },
             } as unknown as components["schemas"]["BuildPlan"],
          })[0];
-      const held = verdictOf("refuse");
-      expect(held.message).toContain("409 SOURCE_REFUSED");
-      expect(held.message).toBe(
-         "Refused (409 SOURCE_REFUSED, load-table-unbuilt): x",
+      // One that a later plan can clear, and one that only a changed model does.
+      for (const reason of ["address_unresolved", "reads_given"]) {
+         const held = verdictOf("refuse", reason);
+         expect(held.message).toBe(
+            "Refused (409 SOURCE_REFUSED, load-table-unbuilt): x",
+         );
+         expect(held.readsThrough).toBeUndefined();
+         const over = verdictOf("refuse", reason, true);
+         expect(over.message).not.toContain("answered live");
+         expect(over.message).toContain("read the table of `base`");
+         expect(over.readsThrough?.sourceName).toBe("base");
+         const live = verdictOf("live", reason);
+         expect(live.message).toBe(
+            "Not built, so queries on it are answered live: x",
+         );
+         expect(verdictOf("live", reason, true).readsThrough?.sourceName).toBe(
+            "base",
+         );
+      }
+      expect(verdictOf("refuse", "address_unresolved").fixes).toEqual([
+         "Reload the package, or refresh its plan, once what the refusal names is cleared; or drop the annotation if the source is not meant to be materialized.",
+      ]);
+      expect(verdictOf("refuse", "reads_given").fixes).toEqual([
+         'Remove what the refusal names, or set freshness.fallback="live" if its queries may run on the source\'s own database.',
+      ]);
+      // The connection holds no table: the declaration means nothing there.
+      expect(verdictOf("refuse", "connection_cannot_hold_table").message).toBe(
+         "Not built, so queries on it are answered live: x",
       );
-      expect(held.readsThrough).toBeUndefined();
-      const live = verdictOf("live");
-      expect(live.message).not.toContain("SOURCE_REFUSED");
-      expect(live.readsThrough?.sourceName).toBe("base");
    });
 
    it("gives a refused rollup the database tier", () => {
