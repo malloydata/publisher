@@ -49,7 +49,7 @@ export function configuredStorePlaces(root: string): StorePlaces {
    return storePlaces(root, named ? path.resolve(root, named) : root);
 }
 
-/** Proposed names: neither code is signed yet. */
+/** The codes a startup failure names, signed for 0.33.0. */
 type StoreDirectoryCode =
    | "PUBLISHER_STORE_DIRECTORY_UNUSABLE"
    | "PUBLISHER_STORE_NOT_MOVED";
@@ -100,12 +100,28 @@ export function sameFolder(a: string, b: string): boolean {
    }
 }
 
-/** Whether `child` is `parent` or under it, both resolved. */
+/** Where a folder's name is the same in any letter case, on the usual disk. */
+const CASE_IGNORED =
+   process.platform === "darwin" || process.platform === "win32";
+
+/**
+ * Whether `child` is `parent` or under it, both resolved. A folder that does
+ * not exist yet has no spelling on disk to resolve to, so where letter case
+ * is ignored the two are also compared without it: `PUBLISHER_DATA` is
+ * `publisher_data` as soon as a start makes that folder.
+ */
 function isWithin(child: string, parent: string): boolean {
-   const relative = path.relative(real(parent), real(child));
-   // Only `..` itself leads out: a name may begin with two dots.
-   const leadsOut = relative === ".." || relative.startsWith(`..${path.sep}`);
-   return !leadsOut && !path.isAbsolute(relative);
+   const within = (a: string, b: string) => {
+      const relative = path.relative(b, a);
+      // Only `..` itself leads out: a name may begin with two dots.
+      const leadsOut =
+         relative === ".." || relative.startsWith(`..${path.sep}`);
+      return !leadsOut && !path.isAbsolute(relative);
+   };
+   const [a, b] = [real(child), real(parent)];
+   return (
+      within(a, b) || (CASE_IGNORED && within(a.toLowerCase(), b.toLowerCase()))
+   );
 }
 
 /**
