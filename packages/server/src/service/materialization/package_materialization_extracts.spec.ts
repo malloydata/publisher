@@ -388,6 +388,33 @@ describe("a package whose only stored sources are extracts", () => {
    });
 });
 
+describe("a package whose extracts could not be planned", () => {
+   const down = async (): Promise<never> => {
+      throw new Error("connect ECONNREFUSED");
+   };
+
+   it("marks its one plan while no planning has landed, and no longer once one lands", async () => {
+      const m = facade();
+      await m.plan.refreshExtractPlan(down);
+      const marked = m.getBuildPlan();
+      expect(marked.sources).toEqual({});
+      expect(marked.extractsUnplanned).toBe(true);
+      await m.plan.refreshExtractPlan(async () => [extract("orders")]);
+      const whole = m.getBuildPlan();
+      expect(Object.keys(whole.sources)).toEqual(["orders_extract@a.malloy"]);
+      expect(whole).not.toHaveProperty("extractsUnplanned");
+   });
+
+   it("keeps a plan that landed whole and unmarked when a later planning fails", async () => {
+      const m = facade();
+      await m.plan.refreshExtractPlan(async () => [extract("orders")]);
+      await m.plan.refreshExtractPlan(down);
+      const kept = m.getBuildPlan();
+      expect(Object.keys(kept.sources)).toEqual(["orders_extract@a.malloy"]);
+      expect(kept).not.toHaveProperty("extractsUnplanned");
+   });
+});
+
 describe("an extract over a stored table the plan refused", () => {
    it("is refused with a generation bound too, and never reads it", async () => {
       const m = facade();

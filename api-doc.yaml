@@ -4298,7 +4298,12 @@ paths:
         and the sources refused a build. A caller assigns physical names and
         identity per source from it and issues one build call (see
         `CreateMaterializationRequest.buildInstructions`). A package that
-        declares no persist source has an empty plan. When the plan could not
+        declares no persist source has an empty plan. When the package's
+        extracts could not be planned (its version was loaded while a
+        destination of theirs could not be opened), the plan holds the stored
+        tables' part alone and carries `extractsUnplanned`; the read starts no
+        planning, and the plan is whole once a query on an extract, or a run
+        that builds the package, has had them planned. When the plan could not
         be derived at load, the read answers 409 with `reason`
         BUILD_PLAN_UNAVAILABLE: once the cause is fixed, a new version or, for
         a package with no version, a reload has it derived, and retrying the
@@ -16862,6 +16867,33 @@ components:
             as `null` for every index.
           items:
             $ref: "#/components/schemas/IndexUpstreams"
+        extractsUnplanned:
+          type: boolean
+          description: >-
+            Present, and `true`, only when the package's extracts could not be
+            planned, as when the version was loaded while a destination of
+            its extracts could not be opened. The plan then holds the
+            stored tables' part alone. No extract the package declares is in
+            `sources`, `refusedSources` or a graph, and none is named in
+            `omittedSources` or `omittedFiles`, so a plan with this mark says
+            nothing about the package's extracts: keep every copy and anchor
+            of an extract, and build none from this plan. Reading the plan
+            starts no planning, so the answer is the same whoever read it
+            before. A query on an extract of the package, or a run that
+            builds the package, plans the extracts again, one planning at a
+            time and ever less often (from 5 seconds to 60): once a planning
+            lands the plan is whole and the field is absent. A standalone run
+            whose `sourceNames` name an extract, in a package that also
+            stores a table, plans nothing: it answers 400 while the plan is
+            marked. While the planning that a load makes waits on a
+            destination that is slow to answer, the read answers 503
+            BUILD_PLAN_REFRESHING, as before; a read during a planning that a
+            query or a run started answers the marked plan. A dry run whose
+            destination cannot be opened fails, so its `buildPlan` carries
+            the field only where the destination goes away after its compile.
+            Absent otherwise, and on a plan from a Publisher
+            before 0.33.0, which left the extracts out with nothing to say
+            so.
 
     IndexUpstreams:
       type: object
