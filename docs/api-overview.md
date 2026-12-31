@@ -142,7 +142,9 @@ several, keeps the contract file and names it, so that every server judges the v
   as it is, it fails the same way. **On 503** `CONTRACT_UNAVAILABLE`, send it again after
   `Retry-After`. In both cases nothing was changed.
 - **Say who decides.** Set [`inputs.policy`](inputs.md#2-contracts) to `host` on each server, so that
-  a server only reports a break against a contract that it captured itself.
+  a server only reports a break against a contract that it captured itself. A table name that an edit
+  of a connection sent to another table is refused all the same
+  ([inputs.md](inputs.md#when-a-connection-no-longer-fits-a-version)).
 
 ### Query request shapes
 
