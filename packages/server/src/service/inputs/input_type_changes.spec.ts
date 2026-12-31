@@ -273,18 +273,25 @@ describe("the warning", () => {
       expect(JSON.stringify(warning)).not.toContain("abcdef123456");
    });
 
-   it("cuts a long type and says so", () => {
-      const record = (last: string) =>
+   it("cuts a long type to where the two differ, and says so", () => {
+      const record = (first: string, last: string) =>
          table({
             name: "address",
             type: "record",
-            nativeType: `STRUCT(${Array.from({ length: 500 }, (_, i) => `member_${i} INTEGER`).join(", ")}, z ${last})`,
+            nativeType: `STRUCT(a ${first}, ${Array.from({ length: 500 }, (_, i) => `member_${i} INTEGER`).join(", ")}, z ${last})`,
          });
-      const [message] = messages(record("DATE"), record("VARCHAR"));
-      expect(message).toMatch(
-         /"address" \(STRUCT\(member_0 INTEGER, .*… \[cut, \d+ characters\], now STRUCT\(.*… \[cut, \d+ characters\]\)\./,
+      const [atEnd] = messages(record("DATE", "DATE"), record("DATE", "TIME"));
+      expect(atEnd).toMatch(
+         /"address" \(….{0,30}z TIME\) \[cut, \d+ characters\], now ….{0,30}z DATE\) \[cut, \d+ characters\]\)\./,
       );
-      expect(message.length).toBeLessThan(600);
+      const [atStart] = messages(
+         record("DATE", "DATE"),
+         record("TIME", "DATE"),
+      );
+      expect(atStart).toMatch(
+         /"address" \(STRUCT\(a TIME, .*… \[cut, \d+ characters\], now STRUCT\(a DATE, .*… \[cut, \d+ characters\]\)\./,
+      );
+      expect(Math.max(atEnd.length, atStart.length)).toBeLessThan(600);
    });
 
    it("names ten columns and counts the rest", () => {

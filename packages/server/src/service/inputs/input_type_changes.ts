@@ -69,8 +69,10 @@ function columnChanges(input: InputContract, was: InputContract): string[] {
    return withoutSharedNames(input).columns.flatMap((column) => {
       const before = columnBefore(column.name);
       if (!before) return [];
-      const types = typesIfOther([column, before], shapes, dialect)?.map(shown);
-      return types ? [`"${column.name}" (${types[1]}, now ${types[0]})`] : [];
+      const types = typesIfOther([column, before], shapes, dialect);
+      if (!types) return [];
+      const [now, then] = shown(types);
+      return [`"${column.name}" (${then}, now ${now})`];
    });
 }
 
@@ -100,10 +102,18 @@ function finderOf<T extends { name: string }>(columns: readonly T[]) {
    return (name: string) => exact.get(name) ?? folded.get(name.toLowerCase());
 }
 
-function shown(type: string): string {
-   return type.length > TYPE_SHOWN
-      ? `${type.slice(0, TYPE_SHOWN)}… [cut, ${type.length} characters]`
-      : type;
+/** `types`, the two of one column, each long one cut to where they first differ. */
+function shown(types: string[]): string[] {
+   const [a, b] = types;
+   let differs = 0;
+   while (differs < a.length && a[differs] === b[differs]) differs++;
+   // Some of what both begin with says where in the type that is.
+   const from = differs < TYPE_SHOWN / 2 ? 0 : differs - TYPE_SHOWN / 4;
+   return types.map((type) =>
+      type.length > TYPE_SHOWN
+         ? `${from > 0 ? "…" : ""}${type.slice(from, from + TYPE_SHOWN)}${from + TYPE_SHOWN < type.length ? "…" : ""} [cut, ${type.length} characters]`
+         : type,
+   );
 }
 
 /**
