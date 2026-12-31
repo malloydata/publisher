@@ -327,6 +327,37 @@ export function failedInRun(
   return { named: [...named], hidden };
 }
 
+/** A model file that a run went without (`metadata.omittedFiles`). */
+interface OmittedFile {
+  file: string;
+  retryable?: boolean;
+}
+
+/**
+ * What `--wait` says of the model files that a run went without; undefined
+ * when there are none, and from a server that does not list them. No failure
+ * of the run names their sources.
+ */
+export function leftOutText(run: { metadata?: unknown }): string | undefined {
+  const { omittedFiles } = (run.metadata ?? {}) as {
+    omittedFiles?: OmittedFile[];
+  };
+  if (!Array.isArray(omittedFiles) || omittedFiles.length === 0) {
+    return undefined;
+  }
+  const n = omittedFiles.length;
+  const again = omittedFiles.filter((each) => each.retryable === true);
+  return `Left out: ${n} ${n === 1 ? "file" : "files"} (${omittedFiles
+    .map(({ file }) => file)
+    .join(
+      ", ",
+    )}). What they declare was not built; tables built before from the same text go on being used.${
+    again.length > 0
+      ? ` Run it again once what ${again.map(({ file }) => file).join(", ")} reads is back.`
+      : ""
+  }`;
+}
+
 // Each run records metadata.trigger (scheduler | on_demand) so a scheduled
 // rebuild is distinguishable from a manual one; it lives in the free-form
 // metadata object rather than a top-level field.
@@ -394,7 +425,8 @@ export async function getMaterialization(
  * Resolves to the process exit code the caller should set: 0,
  * BUILT_NOT_SERVED_EXIT_CODE, or 1 when the run settled but items in it
  * failed to build, those off the published surface included (read off the
- * run's manifest, so a summary that could not be read still exits 1). A
+ * run's manifest, so a summary that could not be read still exits 1), or the
+ * run went without a model file ({@link leftOutText}). A
  * failed or timed-out build throws instead,
  * and so does a refused one: a package or version bound to a host manifest
  * answers 409 and nothing is built, so the CLI exits 1, `--wait` or not.
@@ -478,6 +510,8 @@ export async function materialize(
     // published surface (counted, never named): a failed build, exit 1. The
     // run's own manifest says so, so this does not wait on the summary: with
     // none, the failures are counted rather than named.
+    const leftOut = leftOutText(current);
+    if (leftOut) logWarning(leftOut);
     {
       const failed = failedInRun(summary, current);
       const plural = (n: number) => (n === 1 ? "item" : "items");
@@ -519,6 +553,7 @@ export async function materialize(
         return 1;
       }
     }
+    if (leftOut) return 1;
     // Only the load failed: not a failure of the build, so its own exit
     // code, distinct from 1.
     if (loadFailed) return BUILT_NOT_SERVED_EXIT_CODE;

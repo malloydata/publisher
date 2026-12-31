@@ -13,6 +13,7 @@
  * ({@link compileRunKeyChecks}); no load reads them.
  */
 
+import type { FileLeftOut } from "../domain/build_file";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { PackagePlan } from "../domain/package_plan";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
@@ -209,6 +210,8 @@ export interface BuildPlanInputs {
    settings: Omit<Settings, "digestShared">;
    /** The load worker's, made for this run. */
    built: BuildModels;
+   /** Absent: none. */
+   leftOut?: readonly FileLeftOut[];
 }
 
 /**

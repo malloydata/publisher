@@ -28,7 +28,10 @@ import {
    formatTimestamp,
    isActiveStatus,
    parseMetadata,
+   failedSourcesOf,
+   omittedFilesOf,
    refusedSourcesOf,
+   type RunRefusal,
    sourcesSummary,
    runColor,
    runLabel,
@@ -58,7 +61,6 @@ export default function MaterializationDetailDialog({
    onClose,
 }: MaterializationDetailDialogProps) {
    const meta = materialization ? parseMetadata(materialization) : {};
-   const refused = materialization ? refusedSourcesOf(materialization) : [];
    const planSources =
       buildPlan.status === "ready"
          ? Object.values(buildPlan.plan?.sources ?? {})
@@ -185,48 +187,28 @@ export default function MaterializationDetailDialog({
                      </Box>
                   )}
 
-                  {refused.length > 0 && (
-                     <Box
-                        sx={{
-                           borderRadius: 2,
-                           p: 2,
-                           mb: 3,
-                           border: "1px solid",
-                           borderColor: "warning.main",
-                        }}
-                     >
-                        <SectionLabel>
-                           <Box component="span" sx={{ color: "warning.main" }}>
-                              Refused sources
-                           </Box>
-                        </SectionLabel>
-                        <Typography
-                           variant="body2"
-                           color="text.secondary"
-                           sx={{ mb: 1 }}
-                        >
-                           Not built, because materializing them would be
-                           unsafe. They serve live until the model changes.
-                        </Typography>
-                        {refused.map((r) => (
-                           <Box key={r.name} sx={{ mt: 1 }}>
-                              <Typography
-                                 variant="body2"
-                                 sx={{ fontFamily: MONO_FONT_FAMILY }}
-                              >
-                                 {r.name}
-                              </Typography>
-                              <Typography
-                                 variant="body2"
-                                 color="text.secondary"
-                                 sx={{ whiteSpace: "pre-wrap" }}
-                              >
-                                 {r.message}
-                              </Typography>
-                           </Box>
-                        ))}
-                     </Box>
-                  )}
+                  <NotBuilt
+                     title="Left-out files"
+                     why="Nothing that these model files declare was built. Tables built before from the same text go on being used."
+                     items={omittedFilesOf(materialization).map(
+                        ({ file, retryable }) => ({
+                           name: file,
+                           message: retryable
+                              ? "It reads a table or a connection that was away. Run it again once that is back."
+                              : "It could not be used. The package's warnings say why.",
+                        }),
+                     )}
+                  />
+                  <NotBuilt
+                     title="Failed sources"
+                     why="Not built by this run."
+                     items={failedSourcesOf(materialization)}
+                  />
+                  <NotBuilt
+                     title="Refused sources"
+                     why="Not built, because materializing them would be unsafe. They serve live until the model changes."
+                     items={refusedSourcesOf(materialization)}
+                  />
 
                   <Box sx={{ mb: 3 }}>
                      <SectionLabel>Build plan</SectionLabel>
@@ -317,6 +299,52 @@ function DetailField({ label, value }: { label: string; value: string }) {
             {label}
          </Typography>
          <Typography variant="body2">{value}</Typography>
+      </Box>
+   );
+}
+
+/** One list of what a run did not build; nothing where `items` is empty. */
+function NotBuilt({
+   title,
+   why,
+   items,
+}: {
+   title: string;
+   why: string;
+   items: RunRefusal[];
+}) {
+   if (items.length === 0) return null;
+   return (
+      <Box
+         sx={{
+            borderRadius: 2,
+            p: 2,
+            mb: 3,
+            border: "1px solid",
+            borderColor: "warning.main",
+         }}
+      >
+         <SectionLabel>
+            <Box component="span" sx={{ color: "warning.main" }}>
+               {title}
+            </Box>
+         </SectionLabel>
+         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+            {why}
+         </Typography>
+         {items.map(({ name, message }) => (
+            <Box key={name} sx={{ mt: 1 }}>
+               <Typography
+                  variant="body2"
+                  sx={{ fontFamily: MONO_FONT_FAMILY }}
+               >
+                  {name}
+               </Typography>
+               <Typography variant="body2" color="text.secondary">
+                  {message}
+               </Typography>
+            </Box>
+         ))}
       </Box>
    );
 }

@@ -33,6 +33,7 @@ import {
 import { plannedModelDefOf } from "../../model/ir/compiled_model";
 import { makeHydrationRuntime } from "../../model/model_runtime";
 import { BuildCancelledError } from "../domain/build_cancelled";
+import type { BuildFile } from "../domain/build_file";
 import type { CompiledBuildPlan } from "../domain/compiled_build_plan";
 import {
    type KeyCheckCompiler,
@@ -131,6 +132,8 @@ export interface BuildModels {
       }
    >;
    addressReads: NonNullable<CompiledBuildPlan["addressReads"]>;
+   /** By path, also of one with no model. Absent: not known. */
+   files?: Record<string, BuildFile>;
 }
 
 /** The build models of `parts`, all of a version's files, with the run's key checks. `addresses`: of each table. */

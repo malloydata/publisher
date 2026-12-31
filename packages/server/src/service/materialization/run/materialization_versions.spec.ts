@@ -332,9 +332,10 @@ async function expectRunsAnsweredAs0320(): Promise<void> {
    for (const { id } of await repo.listMaterializations(ENV_ID, PKG)) {
       const run = (await repo.getMaterializationById(id))!;
       expect(run.mode).not.toBeNull();
-      expect((await runAnswerOf0320(db, id)).metadata).toEqual(
-         toApiRun(run).metadata,
-      );
+      // Which file declares each table: 0.32.0 knows nothing of it, and answers it.
+      const { tableOwners: _, ...answered } =
+         (await runAnswerOf0320(db, id)).metadata ?? {};
+      expect(answered).toEqual(toApiRun(run).metadata!);
    }
 }
 

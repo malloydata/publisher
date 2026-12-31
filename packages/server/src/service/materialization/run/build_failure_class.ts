@@ -62,6 +62,7 @@ import {
 import { MergeKeyNullError } from "./incremental_apply";
 import { InlinedJoinNotUniqueError } from "./inline_uniqueness";
 import { RunNotPlannedError } from "../domain/run_not_planned";
+import type { OmittedInRun } from "./omitted_in_run";
 import type { RefusedSource, SourceFailure } from "../domain/types";
 
 /**
@@ -535,6 +536,8 @@ export class BuildRunFailedError extends Error {
    runFailures?: Record<string, SourceFailure>;
    /** The refused sources `runFailures` does not report, by sourceID. */
    runRefused?: Record<string, RefusedSource>;
+   /** What the run went without ({@link withFailedRunManifest}). */
+   runOmitted?: OmittedInRun;
 
    constructor(message: string, retryable: BuildRetryable) {
       super(message);
@@ -558,6 +561,8 @@ interface FailedRunManifest {
     * `metadata.refusedSources`, as a committed run records them.
     */
    refusedSources?: Record<string, RefusedSource>;
+   /** What the run went without, in its `metadata` as a committed run records it. */
+   omitted?: OmittedInRun;
 }
 
 /** An error a run that built nothing throws, which carries its failures. */
@@ -581,6 +586,7 @@ export function withFailedRunManifest<E extends CarriesRunFailures>(
    } else {
       delete err.runRefused;
    }
+   if (manifest.omitted) err.runOmitted = manifest.omitted;
    return err;
 }
 
@@ -598,6 +604,7 @@ export function failedRunManifestOf(
               refusedSources: err.runRefused as Record<string, RefusedSource>,
            }
          : {}),
+      ...(err.runOmitted ? { omitted: err.runOmitted as OmittedInRun } : {}),
    };
 }
 
