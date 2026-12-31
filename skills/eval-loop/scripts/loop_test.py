@@ -36,7 +36,7 @@ WHY_MISSED = loop_judge.why_missed
 
 def setUpModule() -> None:
     """The judge step asks an agent why a field is missing. No test here starts one."""
-    patch = mock.patch.object(loop_judge, "why_missed", lambda q, fields, *a: (", ".join(f"{x}: NOT-RETURNED" for x in fields), 0.0))
+    patch = mock.patch.object(loop_judge, "why_missed", lambda q, fields, *a: (", ".join(f"{x}: NOT-RETURNED" for x in fields), 0.0, ""))
     patch.start()
     unittest.addModuleCleanup(patch.stop)
 
@@ -349,8 +349,30 @@ class SlippedQuestions(unittest.TestCase):
                 s.host.load("verdict", [{**v, "missed": "s.f: NOT-RETURNED, s.g: NEVER-ASKED"}])
         for found, missing, move in (("s.f, s.h", "s.g", "gained"), ("s.g, s.h", "s.f", "same"), ("s.f, s.g", "s.h", "same"), ("s.g", "s.f, s.h", "lost")):
             after = sent("v1", "loop", found, missing)
-            self.assertEqual(core.moved(after.search_tallies("v0")["b"], after.search_tallies("v1")["b"]), move, found)
+            self.assertEqual(core.moved(after.search_tallies("v0", "v1")["b"], after.search_tallies("v1", "v0")["b"]), move, found)
             self.assertEqual(after.less_often("v0", "v1"), {"b": ["s.h"]} if "s.h" in missing else {})
+
+    def test_two_models_are_compared_on_the_same_tries_and_fields(self):
+        def moved(old, new, base=None, causes=None):
+            """What came back of s.f and s.g for b, by try, before an edit and with it: `-` for a search that failed. With the judge's causes on each side."""
+            s, tries = self.with_searches({"v0": "yyyyyy"[:len(old)]}), range(1, len(old) + 1)
+            s.host.load("verdict", [{"run_id": "r", "model_version": "v0", "question_id": "b", "try_n": n, "outcome": "right", "doubt": False, "missed": (base or {}).get(n)} for n in tries])
+            s.host.load("search_result", [{"run_id": "r", "model_version": v, "question_id": "b", "try_n": n, "search_n": 1, "sent_by": by, "targets": "{}", "returned": None if x == "-" else "[]",
+                                           "found": {"g": "s.g", "f": "s.f"}.get(x, "s.f, s.g"), "missing": {"g": "s.f", "f": "s.g"}.get(x), "causes": (causes or {}).get(n) if by == "loop" else None}
+                                          for v, by, on in (("v0", "agent", old), ("v1", "loop", new)) for n, x in zip(tries, on)])
+            now = loop.State(s.host)
+            return core.moved(now.search_tallies("v0", "v1")["b"], now.search_tallies("v1", "v0")["b"]), now
+        lost, asked = {1: "s.g: NOT-RETURNED"}, {1: "s.g: NOT-RETURNED", 2: "s.g: NOT-RETURNED"}
+        # A search of try 1 failed before the edit, and try 1 lacks s.g with it: only tries 2 and 3 can be compared.
+        self.assertEqual(moved("-22", "f22", causes=lost)[0], "same")
+        # The judge said why an extra try of the first measurement lacked s.g, so an edit that brings it back has gained.
+        self.assertEqual(moved("222f", "2222", base={4: "s.g: NOT-RETURNED"})[0], "gained")
+        # Lost on try 1, back on try 2, where nobody can say whether a search asked for it: nothing is known.
+        way, now = moved("2f2", "f22", causes=lost)
+        self.assertEqual((way, now.to_ask("v0", "v1"), now.less_often("v0", "v1"), now.not_settled("v0", "v1")), ("same", {}, {}, {("b", "s.g"): [1, 2]}))
+        self.assertEqual(moved("2f2", "f22", base={2: "s.g: NOT-RETURNED"}, causes=lost)[0], "same")
+        self.assertEqual(moved("22f", "ff2", causes=asked)[0], "lost")      # lost for sure on two tries: one that may be gained does not make up for it
+        self.assertEqual(moved("222", "f2f", causes=lost)[0], "lost")
 
     def test_small_losses_do_not_add_up_over_edits(self):
         """Its best on any kept model is the measure, not the model just before."""
@@ -1415,7 +1437,7 @@ class WholeRun(unittest.TestCase):
             return {"outcome": "right" if has != (rnd.random() < flaky) else "wrong", "reason": "r", "doubt": False, "doubt_reason": None, "usd": 0.0}
 
         def why_missed(question, fields, *_):
-            return ", ".join(f"{x}: {rnd.choice(('NOT-RETURNED', 'NOT-RETURNED', 'NEVER-ASKED'))}" for x in fields), 0.0
+            return ", ".join(f"{x}: {rnd.choice(('NOT-RETURNED', 'NOT-RETURNED', 'NEVER-ASKED'))}" for x in fields), 0.0, ""
 
         def submit(given):
             (host.where / "in.json").write_text(json.dumps(given))
@@ -1507,25 +1529,27 @@ class WholeRun(unittest.TestCase):
     def test_a_later_search_that_finds_nothing_more_does_not_send_the_searches_for_ever(self):
         """With the edit the first search finds the field, and the second returns nothing that is needed: its row names no field."""
         host = self.sent_again({n: [("look summer", None, "orders.summer"), ("look", None, "orders.summer")] for n in (1, 2, 3)})
-        self.assertIn("saved searches again", loop.cmd_next(host, "improve_quality"))
+        self.assertRegex(loop.cmd_next(host, "improve_quality"), r"saved searches again \(.*\)\. No question was answered again\.\n")
         self.assertEqual([(r["found"], r["missing"]) for r in host.rows("search_result", sent_by="loop", question_id="summer", try_n=1)], [("orders.summer", None), (None, None)])
         self.assertEqual(loop.step(loop.State(host))[0], "compare")
         self.assertIn("kept: gained 2", [loop.cmd_next(host, "improve_quality") for _ in range(2)][1])
 
     def test_a_field_that_came_back_unasked_and_no_longer_does_is_no_loss(self):
         """Before the edit the search for "total spend by customer" and "customer name" had also returned a field that `summer` needs. The edit gains net."""
-        words = [("total spend by customer", "orders.summer", None), ("customer name", None, None)]
+        sent = {n: [("total spend by customer", "orders.summer", None), (name, None, None)] for n, name in ((1, "customer's name"), (2, "customer name"), (3, "customer name"))}
         for why, result, said in (("NEVER-ASKED", "kept: gained 1, lost 0", "came back for net and fewer for none"), ("NOT-RETURNED", "dropped: gained 1, lost 1", "fewer for summer"),
-                                  (None, "kept: gained 1, lost 0", "whether a search asked for it is not known, so it counts neither way: summer (orders.summer)")):
-            host, asked = self.sent_again({n: words for n in (1, 2, 3)}), []
+                                  (None, "kept: gained 1, lost 0", "it is not known whether a search asked for it, so those count neither way: summer (orders.summer)")):
+            host, asked = self.sent_again(sent), []
 
             def why_missed(question, fields, searches, *_):
                 asked.append((question, fields, [t["search_text"] for r in searches for t in json.loads(r["targets"])["search_targets"]]))
-                return (f"{fields[0]}: {why}" if why else None), 0.0
+                return (f"{fields[0]}: {why or 'NEVER-ASKED'}", 0.0, "") if why or asked[-1][2][1] == "customer name" else (None, 0.0, "I am not sure")
             with mock.patch.object(loop_judge, "why_missed", why_missed):
                 loop.cmd_next(host, "improve_quality")
-            self.assertEqual(asked, [("what is summer?", ["orders.summer"], [w[0] for w in words])] * 3)       # nothing else changed without a known cause
-            self.assertEqual([r["causes"] for r in host.rows("search_result", sent_by="loop", question_id="summer")], [None, f"orders.summer: {why}" if why else None] * 3)
+            # Nothing else changed without a known cause. The one reply that could not be read is asked for once more.
+            self.assertCountEqual(asked, [("what is summer?", ["orders.summer"], [w[0] for w in sent[n]]) for n in ((1, 2, 3) if why else (1, 1, 2, 3))])
+            self.assertEqual([r["causes"] for r in host.rows("search_result", sent_by="loop", question_id="summer")], 
+                             [None, f"orders.summer: {why}" if why else None, *[None, f"orders.summer: {why or 'NEVER-ASKED'}"] * 2])
             self.assertEqual(loop.State(host).not_returned().get("summer"), None)
             told = [loop.cmd_next(host, "improve_quality") for _ in range(2)][1]
             self.assertIn(result, told)
@@ -1533,6 +1557,69 @@ class WholeRun(unittest.TestCase):
             now, c = loop.State(host), host.rows("candidate")[0]
             now.hidden, now.questions["summer"]["split"] = now.hidden | {"summer"}, "holdout"
             self.assertNotIn("summer", loop.result_of(now, c)["reason"])
+
+    LIMIT = (None, 0.0, "You've hit your usage limit")
+
+    @staticmethod
+    def replies(cause: str, limit: Any = None):
+        """The judge asked why a field is missing, from the second reply on with `limit` in its place."""
+        n = iter(range(1000))
+        return lambda prompt, *_: limit if limit and next(n) else (
+            {"fields": {x[2:]: {"why": "w", "asked": cause == "NOT-RETURNED"} for x in prompt.split("THE FIELDS:\n")[1].split("\n\n")[0].splitlines()}}, 0.0, "")
+
+    def test_a_limit_while_the_judge_is_asked_why_a_field_went_missing_is_no_cause(self):
+        """In the search stage. What was not asked is asked by the next `next`, and the edit is decided as if nothing had stopped it."""
+        for cause, result in (("NOT-RETURNED", "dropped: gained 1, lost 1"), ("NEVER-ASKED", "kept: gained 1, lost 0")):
+            for limit in (None, self.LIMIT):
+                host = self.sent_again({n: [("customer name", "orders.summer", None)] for n in (1, 2, 3)})
+                with mock.patch.object(loop_judge, "why_missed", WHY_MISSED):
+                    if limit:
+                        with mock.patch.object(loop_judge, "ask_judge", self.replies(cause, limit)), self.assertRaisesRegex(core.Stop, "2 of 3 tries got no verdict: .*usage limit"):
+                            loop.cmd_next(host, "improve_quality")
+                        self.assertEqual(len(host.rows("search_result", sent_by="loop", question_id="summer")), 1)
+                    with mock.patch.object(loop_judge, "ask_judge", self.replies(cause)):
+                        told = [loop.cmd_next(host, "improve_quality") for _ in range(3)][2]
+                self.assertIn(result, told, (cause, limit))
+
+    def test_a_limit_while_a_verdict_is_given_its_causes_saves_no_verdict_without_them(self):
+        """In the answer stage. The edit makes net right, and with it no search returns the field that `plain` got back on every try before."""
+        def answers(questions, *_):
+            steps = loop_agents.steps_of([said("assistant", use("1", "get_context", search_targets=[{"search_text": "look"}])),
+                                          said("user", result("1", json.dumps(host.search({"search_targets": [{"search_text": "look"}]}))))])
+            yield {q: {"status": "ok", "answer_text": host.text(), "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": steps, "why": ""} for q in questions}
+
+        def judge(question, g, answer, *_):
+            return {"outcome": "right" if g["golden_query"].split()[-2] in answer["answer_text"].split() else "wrong", "reason": "r", "doubt": False, "doubt_reason": None, "usd": 0.0}
+        for cause, result_ in (("NOT-RETURNED", "waits"), ("NEVER-ASKED", "kept")):
+            ended = []
+            for limit in (None, self.LIMIT):
+                s = self.open()
+                host = s.host
+                (host.repo / "m.malloy").write_text("orders net other total\n")
+                loop.take_edit(s, "answer", ["net"], {"title": "t", "aims": ["net"]})
+                with mock.patch.object(loop_agents, "answer_all", answers), mock.patch.object(loop_judge, "judge", judge), mock.patch.object(loop_judge, "why_missed", WHY_MISSED):
+                    if limit:
+                        with mock.patch.object(loop_judge, "ask_judge", self.replies(cause, limit)), self.assertRaisesRegex(core.Stop, "of 12 answers got no verdict: .*usage limit"):
+                            for _ in range(5):
+                                loop.cmd_next(host, "improve_quality")
+                        saved = host.rows("verdict", model_version=host.served())
+                        self.assertEqual((sum(not v["missed"] for v in saved if v["question_id"] == "plain"), host.rows("decision")), (0, []))
+                    with mock.patch.object(loop_judge, "ask_judge", self.replies(cause)):
+                        while not host.rows("decision"):
+                            loop.cmd_next(host, "improve_quality")
+                self.assertEqual(host.rows("decision")[0]["result"], result_, host.rows("decision")[0]["reason"])
+                ended.append((host.rows("verdict"), host.rows("decision")[0]["reason"]))
+            self.assertEqual(ended[0], ended[1])
+
+    def test_one_reply_that_cannot_be_read_leaves_a_cause_not_known_and_loses_no_verdict(self):
+        s, n = self.open(), iter(range(1000))
+        v = next(v for v in s.host.rows("verdict") if v["missed"] and v["model_version"] == s.host.served())
+        del s.host.saved["verdict"][tuple(v[k] for k in s.host.schema["verdict"]["key"])]
+        with mock.patch.object(loop_judge, "judge", lambda *_: {k: v[k] for k in ("outcome", "reason", "doubt", "doubt_reason", "usd")}), \
+                mock.patch.object(loop_judge, "why_missed", lambda *_: (next(n), (None, 0.0, "I am not sure"))[1]):
+            loop.judge(loop.State(s.host), v["model_version"])
+        got = next(x for x in s.host.rows("verdict") if all(x[k] == v[k] for k in s.host.schema["verdict"]["key"]))
+        self.assertEqual((got, next(n)), ({**v, "missed": None}, 2))
 
     def test_searches_that_were_sent_and_not_yet_judged_are_sent_again(self):
         """The time was up while the judge was asked about two of three tries: those two are not saved, and the next `next` does them."""
