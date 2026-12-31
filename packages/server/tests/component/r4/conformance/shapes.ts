@@ -1277,12 +1277,15 @@ source: gated is orders_raw -> {
             name: "an access-filtered extension",
             malloy: "run: gated_ext -> { group_by: status; aggregate: total }",
             givens: { REGION: "south", REGIONS: ["south", "west"] },
+            // Text on Snowflake is not known to be stored unchanged, so its rule is applied live.
+            expectOn: { snowflake: "live" },
          },
          {
             // Its own gate: read past it from the table on every tier (G3).
             name: "an access-filtered persisted source",
             malloy: "run: gated -> { group_by: region; aggregate: total }",
             givens: { REGIONS: ["north", "east"] },
+            expectOn: { snowflake: "live" },
          },
          {
             // The same table, another caller: a table is read past its own
@@ -1290,11 +1293,13 @@ source: gated is orders_raw -> {
             name: "an access-filtered persisted source, another caller",
             malloy: "run: gated -> { group_by: region; aggregate: total }",
             givens: { REGIONS: ["west"] },
+            expectOn: { snowflake: "live" },
          },
          {
             name: "an access-filtered extension, another caller",
             malloy: "run: gated_ext -> { group_by: status; aggregate: total }",
             givens: { REGION: "west", REGIONS: ["west"] },
+            expectOn: { snowflake: "live" },
          },
       ],
    },

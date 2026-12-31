@@ -251,8 +251,9 @@ copy](#the-served-copy-materialization-v2), under gated sources). A
   given that is not protected is a filter and is not held to
   this. `given-may-be-access-rule` warns where the `where:` of a source with a table compares one
   with a computed value, since only its author knows whether it decides who may see a row. It
-  does not warn where one is compared with a plain column, not even a column of a view or of a
-  type that is not counted as stored above: mark the given of every rule `#(secure)`. A rule
+  does not warn where one is compared with a plain column, not even a column of a view, of
+  `.sql()` or of a type that is not counted as stored above. Mark the given of every rule
+  `#(secure)`: a query whose rule compares such a column is then answered live. A rule
   over an `#(extract)` has its own section
   ([extracts.md](extracts.md#what-an-access-rule-over-an-extract-may-compare)).
 - **The stored rows must compare as live's**, so that a gate filters the stored rows exactly as

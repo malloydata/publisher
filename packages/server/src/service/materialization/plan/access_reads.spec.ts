@@ -124,6 +124,10 @@ describe("a `where:` over a given that nothing marks", () => {
          "source: s is compose(t, t extend { dimension: more is 1 }) extend { where: category = $G }",
       ],
       [
+         "a computed value by another operator than `=` and `in`",
+         "source: s is t extend { where: upper(category) != $G, id + 1 > $N, upper(category) ~ f'A%' }",
+      ],
+      [
          "a column, beside a computed condition",
          "source: s is t extend { where: category = $G, upper(category) = 'A' }",
       ],
@@ -187,6 +191,11 @@ describe("a `where:` over a given that nothing marks", () => {
       [
          "a computed dimension of a join",
          "source: b is t extend { dimension: k is upper(category) }\nsource: s is t extend { join_one: b on b.id = id where: b.k = $G }",
+         [from("category")],
+      ],
+      [
+         "a computed dimension through a join on a computed value",
+         "source: b is t extend { dimension: k is upper(category) }\nsource: s is t extend { join_one: b on b.category = upper(category) where: b.k = $G }",
          [from("category")],
       ],
       [

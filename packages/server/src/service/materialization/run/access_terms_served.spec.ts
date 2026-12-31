@@ -720,6 +720,13 @@ if (POSTGRES_URL) {
    PACKAGES.push({ db: "ducklake", label: "ducklake", shapes: SHAPES });
 }
 
+/** Of each of {@link MADE}, whether a stored table answered it. */
+const answeredByChance = new Map<Db, boolean[]>(
+   PACKAGES.filter(({ shapes }) => shapes === SHAPES)
+      .filter(({ db }) => db !== "ducklake")
+      .map(({ db }) => [db, []]),
+);
+
 for (const { db, label, shapes } of PACKAGES) {
    describe(`queries with an access term over stored tables (${label})`, () => {
       const engine = db === "postgres" ? "postgres" : "duckdb";
@@ -739,7 +746,6 @@ for (const { db, label, shapes } of PACKAGES) {
       let model: Model;
       /** By source, the codes of the warnings of its access rules. */
       let warned: Map<string, string[]>;
-      const answeredByChance: boolean[] = [];
 
       const files = (): Record<string, string> => {
          const placed: [string, string][] = [
@@ -1042,7 +1048,7 @@ for (const { db, label, shapes } of PACKAGES) {
                (one) => typeof one !== "string" && one.stored,
             );
             if (stored === undefined) {
-               answeredByChance.push(isStored[0]!);
+               answeredByChance.get(db)!.push(isStored[0]!);
                const made = named(one.model, i);
                expect([made, ...totals(served)]).toEqual([
                   made,
@@ -1073,14 +1079,14 @@ for (const { db, label, shapes } of PACKAGES) {
             });
          }, 60_000);
       }
+   });
+}
 
-      it.skipIf(!mine.some(({ stored }) => stored === undefined))(
-         "stored tables answered some of those made by chance, and live others",
-         () => {
-            const count = answeredByChance.filter(Boolean).length;
-            expect(count).toBeGreaterThan(2);
-            expect(answeredByChance.length - count).toBeGreaterThan(2);
-         },
-      );
+for (const [db, answered] of answeredByChance) {
+   it(`stored tables answered some of those made by chance, and live others (${db})`, () => {
+      const count = answered.filter(Boolean).length;
+      expect(answered.length).toBe(MADE.length);
+      expect(count).toBeGreaterThan(10);
+      expect(answered.length - count).toBeGreaterThan(10);
    });
 }
