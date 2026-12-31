@@ -11,6 +11,7 @@ import * as os from "os";
 import * as path from "path";
 import type { Version } from "../../storage/DatabaseInterface";
 import { managedLake } from "../../test_helpers/managed_lake";
+import { recordConnectionType } from "../connections/connection_type";
 import { NO_CHECKS } from "../../test_helpers/held_checks";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { VersionFiles } from "../compile/saves/version_file";
@@ -71,11 +72,16 @@ const connections = [
 let managed = async (): Promise<unknown> => lake.managed;
 const environmentWith = (
    held: Awaited<ReturnType<StartingEnvironment["contractOf"]>>,
+   /** What "pg" is there. */
+   pg?: { config: (typeof connections)[number]; connection: Connection },
 ): StartingEnvironment => {
+   const configured = pg ? [pg.config, connections[1]!] : connections;
    const config = new MalloyConfig({ connections: {} });
    config.wrapConnections(() => ({
       lookupConnection: async (name) =>
-         (name === "credible" ? await managed() : origin) as Connection,
+         (name === "credible"
+            ? await managed()
+            : (pg?.connection ?? origin)) as Connection,
    }));
    return {
       environmentName: "e",
@@ -92,7 +98,7 @@ const environmentWith = (
       keepBound: async () => true,
       isBoundTo: () => {},
       digestShared: async () => ({}) as never,
-      connections: () => connections,
+      connections: () => configured,
       loginOf: () => undefined,
       malloyConfig: () => config,
       configOf: () => undefined,
@@ -100,7 +106,7 @@ const environmentWith = (
       extracts: () => ({
          environmentName: "e",
          ...lake.extracts,
-         connections: () => connections,
+         connections: () => configured,
       }),
    };
 };
@@ -169,6 +175,88 @@ it("captures a version that declares an extract, with no address in what it save
          found: true,
          version: lists,
       });
+   } finally {
+      await pool.shutdown();
+   }
+}, 60_000);
+
+it("keeps apart what two environments' contracts say of what only an extract's query reads", async () => {
+   // One folder of saves, as the environments of a server have. No file reads "pg".
+   const directory = path.join(tmp, "shared");
+   const saying = (dialect: string) => {
+      const config = {
+         name: "pg",
+         type: dialect,
+         ...(dialect === "postgres" && {
+            postgresConnection: { host: "pg.test", databaseName: "sales" },
+         }),
+      } as (typeof connections)[number];
+      const named = new Proxy(origin, {
+         get: (on, key) => {
+            if (key === "dialectName") return dialect;
+            const value: unknown = Reflect.get(on, key, on);
+            return typeof value === "function" ? value.bind(on) : value;
+         },
+      });
+      const contract: VersionContract = {
+         formatVersion: 1,
+         capturedAt: "",
+         holdsExtractInputs: true,
+         inputs: [
+            {
+               connectionName: "pg",
+               handle: "main.src_orders",
+               kind: "table",
+               origin: "inferred",
+               columns: [{ name: "id", type: "number", nativeType: "INTEGER" }],
+               schema: {
+                  type: "table",
+                  name: "pg:main.src_orders",
+                  dialect,
+                  connection: "pg",
+                  tablePath: "main.src_orders",
+                  fields: [
+                     { name: "id", type: "number", numberType: "integer" },
+                     { name: "amount", type: "number", numberType: "float" },
+                  ],
+               },
+            },
+         ],
+      };
+      const connection = recordConnectionType(named, dialect, { config });
+      return { config, connection, contract, dialect };
+   };
+   const environments = [saying("duckdb"), saying("postgres")];
+   const pool = new PackageLoadPool(1);
+   try {
+      const keys: string[] = [];
+      for (const { config, connection, contract } of environments) {
+         const { versions } = await versionsAtStart(
+            environmentWith(
+               { state: "held", contract, skipped: [] },
+               { config, connection },
+            ),
+            directory,
+         );
+         const made = await new VersionMaker(pool).make(
+            await versions[0]!.toMake(),
+         );
+         if (made.key === undefined) throw made.why;
+         keys.push(made.key);
+      }
+      expect(new Set(keys).size).toBe(environments.length);
+      const files = new VersionFiles(directory);
+      for (const [at, { dialect }] of environments.entries()) {
+         expect(await files.get(keys[at]!)).toMatchObject({
+            found: true,
+            version: {
+               dialects: [
+                  { name: "credible", dialect: "duckdb" },
+                  { name: "pg", dialect },
+               ],
+            },
+         });
+      }
    } finally {
       await pool.shutdown();
    }

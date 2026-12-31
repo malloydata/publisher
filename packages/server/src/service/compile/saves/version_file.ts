@@ -44,10 +44,11 @@ export interface VersionFile {
     * Where the version reads each table, for each name that its files, its contract and
     * the queries of its extracts ask for it by. In the order of the connections and names. Not the
     * target of an extract, which has another address in each package. Where a name
-    * leads now is compared with it, so it says where the name led, and no key holds it.
+    * leads now is compared with it, so it says where the name led. The inputs hash
+    * holds all of it: by the inputs, and beside them what only the contract has.
     */
    readAt: { connection: string; asked: string; held: string }[];
-   /** Every connection that the version names, with the dialect it is compiled for. */
+   /** Every connection that the version names, with the dialect it is compiled for. In the inputs hash too. */
    dialects: ConnectionDialect[];
    /**
     * What the package shows of itself that follows from its files and inputs alone:

@@ -229,8 +229,8 @@ describe("a BigQuery table written as a dataset and a table", () => {
          at("p.d.orders"),
       ];
       const files = new VersionFiles(directory);
-      const recorded = async () => {
-         const read = await files.get(written!.key);
+      const recorded = async (key = written!.key) => {
+         const read = await files.get(key);
          if (!read.found) throw new Error(read.reason);
          return read.version;
       };
@@ -238,8 +238,12 @@ describe("a BigQuery table written as a dataset and a table", () => {
       expect(readAt).toEqual(ofFiles);
       expect(dialects).toEqual([{ name: "bq", dialect: "standardsql" }]);
 
-      // Of a contract that holds more: what no file reads, by its own name or by
-      // others, and another place of a name that a file reads, which was not taken.
+      // A contract that holds what the files read, and no more, adds nothing to the key.
+      const key = { ...saves, contentHash: "content" };
+      expect(await writeVersionFile(files, { ...key, contract })).toEqual(
+         written!,
+      );
+
       const [one] = contract.inputs.filter(
          ({ handle }) => handle === "p.d.users",
       );
@@ -249,6 +253,27 @@ describe("a BigQuery table written as a dataset and a table", () => {
          schema: { ...(one!.schema as object), tablePath: handle, name },
          ...(alsoAskedAs && { alsoAskedAs }),
       });
+      // Two contracts that differ only in where a table is that no file reads.
+      const elsewhere = ["p", "q"].map((project) => ({
+         ...contract,
+         inputs: [
+            ...contract.inputs,
+            input(`${project}.x.origin`, "bq:x.origin"),
+         ],
+      }));
+      const keys: string[] = [];
+      for (const contract of elsewhere) {
+         keys.push((await writeVersionFile(files, { ...key, contract }))!.key);
+      }
+      for (const [i, project] of ["p", "q"].entries()) {
+         expect((await recorded(keys[i])).readAt).toEqual([
+            ...ofFiles,
+            at("x.origin", `${project}.x.origin`),
+         ]);
+      }
+
+      // Of a contract that holds more: what no file reads, by its own name or by
+      // others, and another place of a name that a file reads, which was not taken.
       const again = await writeVersionFile(files, {
          ...saves,
          contentHash: "content",
@@ -263,8 +288,10 @@ describe("a BigQuery table written as a dataset and a table", () => {
             ],
          },
       });
-      expect(again).toEqual(written!);
-      expect((await recorded()).readAt).toEqual([
+      // Another contract, so a file of its own: the first one says what it said.
+      expect(again!.key).not.toBe(written!.key);
+      expect((await recorded()).readAt).toEqual(ofFiles);
+      expect((await recorded(again!.key)).readAt).toEqual([
          ...ofFiles,
          at("p.x.a"),
          at("p.x.b.c", "p.x.b"),

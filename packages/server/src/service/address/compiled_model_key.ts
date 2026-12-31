@@ -207,7 +207,8 @@ export interface RewrittenFile {
  * text written in place of a file's own. An extract's query decides that text, and
  * it is compiled over a table that is none of these inputs. `dialects`: those
  * its keys hold of connections that no input is on. `storedTables`: what the plan
- * of its stored tables read beside the inputs.
+ * of its stored tables read beside the inputs. `contractOnly`: what its file says of
+ * tables and connections that only its contract has, as for the query of an extract.
  */
 export function compileInputsHash(
    inputs: readonly CompileInput[],
@@ -215,6 +216,7 @@ export function compileInputsHash(
    others: {
       dialects?: AuthorModelInput["dialects"];
       storedTables?: object;
+      contractOnly?: object;
    } = {},
 ): string {
    return digest([

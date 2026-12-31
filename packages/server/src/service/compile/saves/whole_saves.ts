@@ -410,13 +410,6 @@ function placesOf(
            ]
          : [],
    );
-   const nameOf = ({
-      connection,
-      asked,
-   }: {
-      connection: string;
-      asked: string;
-   }) => JSON.stringify([connection, asked]);
    const named = new Set(given.map(nameOf));
    const others = (contract?.inputs ?? []).flatMap((input) => {
       if (input.kind !== "table") return [];
@@ -432,6 +425,36 @@ function placesOf(
             !isPlaceOfExtract(connection, asked, held),
       )
       .sort((a, b) => (nameOf(a) < nameOf(b) ? -1 : 1));
+}
+
+const nameOf = ({
+   connection,
+   asked,
+}: Pick<VersionFile["readAt"][number], "connection" | "asked">) =>
+   JSON.stringify([connection, asked]);
+
+/**
+ * What `said` holds that neither the job's `inputs` nor `named`, the dialects that its
+ * files name, do. Environments share a version file, and each is told what it says, so
+ * its key holds this too. Undefined: there is none.
+ */
+function onlyInContract(
+   { readAt, dialects }: Pick<VersionFile, "readAt" | "dialects">,
+   inputs: readonly GivenInput[],
+   named: ReadonlyMap<string, string>,
+): Pick<VersionFile, "readAt" | "dialects"> | undefined {
+   const given = new Set(
+      inputs.flatMap((input) =>
+         input.kind === "table" && input.schema
+            ? [nameOf({ connection: input.connection, asked: input.name })]
+            : [],
+      ),
+   );
+   const only = {
+      readAt: readAt.filter((place) => !given.has(nameOf(place))),
+      dialects: dialects.filter((d) => named.get(d.name) !== d.dialect),
+   };
+   return only.readAt.length + only.dialects.length > 0 ? only : undefined;
 }
 
 /**
@@ -489,12 +512,20 @@ export async function writeVersionFile(
    }
    files.sort((a, b) => (a.path < b.path ? -1 : 1));
    const compilerOutput = VERSION_OUTPUT;
+   const named = dialectsNamed({ inputs, connections, dialects });
+   const said = {
+      readAt: placesOf(inputs, contract),
+      // What the contract says stands.
+      dialects: listedDialects(new Map([...named, ...dialectsOf(contract)])),
+   };
+   const contractOnly = onlyInContract(said, inputs, named);
    const inputsHash = compileInputsHash(
       new GivenSchemas(inputs, connections).inputs,
       rewritten,
       {
          ...(dialects.length > 0 && { dialects }),
          ...(storedTables && { storedTables: storedTables.from }),
+         ...(contractOnly && { contractOnly }),
       },
    );
    const key = compiledVersionKey({ contentHash, inputsHash, compilerOutput });
@@ -505,17 +536,11 @@ export async function writeVersionFile(
    });
    const extracts = recordedExtracts(job, inputs);
    const liveCheck = verdictsOf(job, compared);
-   // What the contract says stands.
-   const byConnection = new Map([
-      ...dialectsNamed({ inputs, connections, dialects }),
-      ...dialectsOf(contract),
-   ]);
    const file = await versions.put(key, {
       contentHash,
       compilerOutput,
       files,
-      readAt: placesOf(inputs, contract),
-      dialects: listedDialects(byConnection),
+      ...said,
       ...(listing && { listing }),
       ...(storedTables?.facts && { storedTables: storedTables.facts }),
       ...(refusedSql.length > 0 && { refusedSql }),

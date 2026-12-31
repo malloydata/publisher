@@ -211,8 +211,9 @@ What a caller must know:
 - **The version file says where each table is read** (`readAt`), for each name that asks
   for it, **and the dialect of each connection** (`dialects`). The tables that only an
   extract's own query reads are among them, from the contract; an extract's target is
-  not, for its address is another in each package. Neither list is in a key. A file
-  without them counts as missing.
+  not, for its address is another in each package. Environments share a version file,
+  so its key holds both lists: what the inputs do not say, which only the contract has,
+  is in the inputs hash beside them. A file without the lists counts as missing.
 - **A lost save can get another key.** `madeAgain` (`kept_versions.ts`) then makes the
   version as one that has no file. Where a query asked for the save, its `make` throws
   `LoadedAnewError`: the version is loaded under its new key, and the caller asks again.
