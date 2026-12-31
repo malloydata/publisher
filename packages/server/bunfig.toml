@@ -10,8 +10,11 @@
 # (lock_order_checks.ts). A restored spy left on a shared prototype fails the
 # spec that left it (prototype_leak_checks.ts). An environment that a spec makes
 # by itself holds its packages as a server's does (held_by_default.ts). What a
-# spec waits for in `.rejects` goes on without a pause (rejects_wake.ts).
+# spec waits for in `.rejects` goes on without a pause (rejects_wake.ts). A
+# model provider's key in the shell reaches no spec (no_ambient_providers.ts);
+# that file is first, because another one's imports can load the settings.
 preload = [
+   "./src/test_helpers/no_ambient_providers.ts",
    "./src/test_helpers/duckdb_test_threads.ts",
    "./src/test_helpers/held_by_default.ts",
    "./src/test_helpers/lock_order_checks.ts",
