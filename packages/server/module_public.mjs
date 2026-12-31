@@ -124,6 +124,7 @@ export const MODULE_PUBLIC = {
       "connection",
       "connection_config",
       "connection_type",
+      "destination_overlap",
       "managed_catalog_scope",
       "query_metadata",
       "types",
@@ -296,7 +297,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "retrieval/service.ts -> storage/duckdb/DuckDBConnection": "reorg",
    "routes/admin.ts -> service/server_root/health": "reorg",
    "routes/api.ts -> deprecations/filter_deprecation": "reorg",
-   "routes/api.ts -> service/connections/destination_overlap": "reorg",
    "routes/app_services.ts -> service/server_root/theme_store": "reorg",
    "routes/legacy_package_name.ts -> deprecations/deprecated_usage_metrics":
       "reorg",
@@ -305,8 +305,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "routes/mcp.ts -> mcp/package_scope": "reorg",
    "routes/mcp.ts -> service/server_root/health": "reorg",
    "routes/server-old.ts -> deprecations/deprecated_usage_metrics": "reorg",
-   "service/admin/catalog_admin.ts -> service/connections/destination_overlap":
-      "reorg",
    "service/admin/catalog_admin.ts -> service/connections/gcs_s3_utils":
       "reorg",
    "service/admin/catalog_admin.ts -> service/connections/postgres_conninfo":
@@ -374,8 +372,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "service/environment/environment.ts -> service/connections/connection_digest_peers":
       "reorg",
    "service/environment/environment.ts -> service/connections/connection_public_view":
-      "reorg",
-   "service/environment/environment.ts -> service/connections/destination_overlap":
       "reorg",
    "service/environment/environment.ts -> service/connections/types/ducklake_catalog":
       "reorg",
@@ -668,8 +664,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
       "reorg",
    "service/sessions/sqlserver_sessions.ts -> settings/registry/timeouts":
       "reorg",
-   "service/syncs/sync_schemas.ts -> service/connections/destination_overlap":
-      "reorg",
    "service/syncs/sync_service.ts -> service/connections/connection_public_view":
       "reorg",
    "service/versions/manifest_location.ts -> service/package_sources/azure_blob":
@@ -683,8 +677,6 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "service/versions/version_service.ts -> storage/postgres/catalog_health":
       "reorg",
    "usecases/connections.ts -> service/connections/connection_public_view":
-      "reorg",
-   "usecases/connections.ts -> service/connections/destination_overlap":
       "reorg",
    "usecases/query.ts -> service/compile/annotation_size": "reorg",
    "usecases/query.ts -> service/query/query_target": "reorg",

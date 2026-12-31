@@ -35,6 +35,7 @@ import type {
    FederationDeps,
 } from "./types";
 
+export { catalogHash } from "./ducklake_inlining";
 export type {
    ConnectionType,
    CoreConnectionEntry,

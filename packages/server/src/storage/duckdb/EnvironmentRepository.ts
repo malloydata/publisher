@@ -138,6 +138,7 @@ export class EnvironmentRepository {
             "input_observations",
             "materialization_targets",
             "stored_generation_marks",
+            "schema_claims",
             "materializations",
             "connections",
             "syncs",

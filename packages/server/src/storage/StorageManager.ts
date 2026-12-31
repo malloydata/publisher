@@ -10,6 +10,7 @@ import {
    INTERRUPTED_RUN_ERROR,
    LEASE_EXPIRED_RUN_ERROR,
    Materialization,
+   DestinationPlaceOf,
    ResourceRepository,
 } from "./DatabaseInterface";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
@@ -298,6 +299,8 @@ export class StorageManager {
          // tick can wait for exactly that.
          every?: (ms: number, fn: () => Promise<void>) => () => void;
       } = {},
+      // See createDuckDBRepository.
+      private readonly placeOf?: DestinationPlaceOf,
    ) {}
 
    /** The initialization in progress or done, for close() to wait on. */
@@ -382,7 +385,7 @@ export class StorageManager {
       if (previous) recordOpen(previous);
       this.previousCloseAtOpen = previous;
       const lease = this.leases.policy ?? createRunLeasePolicy();
-      this.repository = createDuckDBRepository(catalog, lease);
+      this.repository = createDuckDBRepository(catalog, lease, this.placeOf);
       // A secret whose row the release before deleted (after a rollback).
       // Not fatal: the store works with one left over.
       await sweepOrphanSecrets(catalog).catch((error: unknown) =>

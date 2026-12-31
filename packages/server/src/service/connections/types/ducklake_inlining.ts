@@ -20,12 +20,14 @@ import type { components } from "../../../api";
 import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
 import { duckDBErrorLogFields } from "../../../duckdb_fatal";
+import type { CatalogHash } from "../../../storage/DatabaseInterface";
 import { runInternalSQL } from "../../duckdb/duckdb_lockdown";
 import { runSQLRows } from "../../duckdb/duckdb_session_setup";
 import {
    connectionStringWithoutApplicationName,
    pgDatabaseTarget,
 } from "../postgres_conninfo";
+import { digest } from "../../address/digest";
 import { quoteIdentifier } from "../../core/quoting";
 import {
    metadataCatalogRef,
@@ -44,31 +46,74 @@ export const DUCKLAKE_DATA_INLINING_ON = "ducklake-data-inlining-on";
  */
 const inliningOn = new Map<string, number>();
 
-/** The catalog database as `host:port/dbname`, so a role, credentials or spelling never makes one database two catalogs. */
+/** The catalog database as `host:port/dbname`, or undefined when `pg` does not name both. */
+function catalogTarget(pg: PostgresConnection): string | undefined {
+   const connectionString = pg.connectionString?.trim();
+   if (connectionString) return pgDatabaseTarget(connectionString);
+   if (!pg.host || !pg.databaseName) return undefined;
+   return `${pg.host.toLowerCase()}:${pg.port ?? 5432}/${pg.databaseName}`;
+}
+
+/** {@link catalogTarget}, so a role, credentials or spelling never makes one database two catalogs; else what `pg` gives instead. */
 export function catalogKey(
    pg: PostgresConnection | undefined,
 ): string | undefined {
    if (!pg) return undefined;
+   const target = catalogTarget(pg);
+   if (target !== undefined) return target;
    const connectionString = pg.connectionString?.trim();
    if (connectionString) {
       // A session's application_name tag must not make one catalog two.
-      return (
-         pgDatabaseTarget(connectionString) ??
-         connectionStringWithoutApplicationName(connectionString)
-      );
+      return connectionStringWithoutApplicationName(connectionString);
    }
    if (!pg.databaseName) return undefined;
    return `${(pg.host ?? "localhost").toLowerCase()}:${pg.port ?? 5432}/${pg.databaseName}`;
 }
 
-/** One DuckLake catalog: its catalog database and metadata schema. */
+/**
+ * The schema of the catalog database a DuckLake catalog keeps its metadata
+ * in when `metadataSchema` is unset: `public`, whatever the catalog role's
+ * `search_path` names (the attach's own default, not the role's; see
+ * implicit_metadata_schema_postgres.spec.ts).
+ */
+export const DEFAULT_METADATA_SCHEMA = "public";
+
+/** The metadata schema a DuckLake catalog uses: its `metadataSchema`, else {@link DEFAULT_METADATA_SCHEMA}. */
+function effectiveMetadataSchema(
+   metadataSchema: string | null | undefined,
+): string {
+   return metadataSchema || DEFAULT_METADATA_SCHEMA;
+}
+
+/** One DuckLake catalog: its catalog database and {@link effectiveMetadataSchema}. */
 export function ducklakeCatalogIdentity(
    config: DucklakeConnection | undefined,
 ): string | undefined {
    const key = catalogKey(config?.catalog?.postgresConnection);
    return key === undefined
       ? undefined
-      : `${key}|${config?.catalog?.metadataSchema ?? ""}`;
+      : `${key}|${effectiveMetadataSchema(config?.catalog?.metadataSchema)}`;
+}
+
+const LAKE_CATALOG_SCHEME = "lakeCatalog/1";
+
+/**
+ * The one maker of a {@link CatalogHash}; undefined when the settings name no
+ * host and database, so no connection string, password included, is hashed.
+ * The store keeps the value, so another formula would lose every claim.
+ */
+export function catalogHash(
+   config: DucklakeConnection | undefined,
+): CatalogHash | undefined {
+   const pg = config?.catalog?.postgresConnection;
+   const target = pg && catalogTarget(pg);
+   return target === undefined
+      ? undefined
+      : (digest([
+           LAKE_CATALOG_SCHEME,
+           target,
+           effectiveMetadataSchema(config?.catalog?.metadataSchema),
+        ]) as CatalogHash);
 }
 
 /**

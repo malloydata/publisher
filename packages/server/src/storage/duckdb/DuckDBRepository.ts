@@ -1,12 +1,16 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { ResourceRepository } from "../DatabaseInterface";
+import type {
+   DestinationPlaceOf,
+   ResourceRepository,
+} from "../DatabaseInterface";
 import { ConnectionRepository } from "./ConnectionRepository";
 import type { CatalogDriver } from "../catalog_driver";
 import { EnvironmentRepository } from "./EnvironmentRepository";
 import { applyEnvironmentChange } from "./environment_change";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
+import { SchemaClaimRepository } from "./SchemaClaimRepository";
 import { SyncRepository } from "./SyncRepository";
 import { MaterializationTargetRepository } from "./MaterializationTargetRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
@@ -29,6 +33,10 @@ export function createDuckDBRepository(
    // The lease a run created through this repository holds; a spec's own
    // clock and owner, otherwise this process's.
    lease?: RunLeasePolicy,
+   // Where a destination builds. Not given, asking throws: passing one unplaced would let a package own its schema.
+   placeOf: DestinationPlaceOf = () => {
+      throw new Error("This store was not told where a destination builds.");
+   },
 ): ResourceRepository {
    const environments = new EnvironmentRepository(db);
    const packages = new PackageRepository(db);
@@ -45,6 +53,7 @@ export function createDuckDBRepository(
    const targets = new MaterializationTargetRepository(db, () =>
       leasePolicy.now(),
    );
+   const schemaClaims = new SchemaClaimRepository(db, placeOf);
    const history = new RunHistoryCache();
 
    /**
@@ -415,5 +424,10 @@ export function createDuckDBRepository(
       listOwingMaterializationTargets: (query) => targets.listOwing(query),
       writeMaterializationTargetHandles: (key, handles) =>
          targets.writeHandles(key, handles),
+      claimSchema: (claim) => schemaClaims.claim(claim),
+      getSchemaOwner: (key) => schemaClaims.owner(key),
+      listOwnedSchemas: (environmentId) => schemaClaims.ownedIn(environmentId),
+      releaseSchema: (key, holder) => schemaClaims.release(key, holder),
+      isDestinationSchema: (key) => schemaClaims.isDestination(key),
    };
 }

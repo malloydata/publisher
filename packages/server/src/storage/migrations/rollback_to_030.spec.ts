@@ -240,6 +240,8 @@ describe("a store of 0.30.x, opened by 0.31.x, by 0.30.x, by 0.31.x again, and b
       await boot();
       expect(await observations()).toEqual(written);
 
+      await upgrade();
+      expect(await observations()).toEqual(written);
       await createDuckDBRepository(db).deleteEnvironment("e1");
       expect(await observations()).toEqual([]);
    });
@@ -483,6 +485,8 @@ describe("version_bindings", () => {
    });
 
    it("goes with its environment", async () => {
+      await upgrade();
+      expect(await kept()).toBe(1);
       await createDuckDBRepository(db).deleteEnvironment("e1");
       expect(await kept()).toBe(0);
    });
@@ -500,7 +504,16 @@ describe("the store's mark", () => {
 
    it("is removed by 0.30.x in a store with no environment too, and set again", async () => {
       await boot();
-      await createDuckDBRepository(db).deleteEnvironment("e1");
+      // This release's own delete reads tables that 0.31.x lacks.
+      for (const table of [
+         "version_input_checks",
+         "version_contracts",
+         "versions",
+         "packages",
+      ]) {
+         await db.run(`DELETE FROM ${table} WHERE environment_id = 'e1'`);
+      }
+      await db.run("DELETE FROM environments WHERE id = 'e1'");
       expect(await db.all("SELECT id FROM environments")).toEqual([]);
       expect(await marks()).toBe(1);
       await boot030();

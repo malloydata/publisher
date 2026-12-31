@@ -55,6 +55,8 @@ const ALLOWED: Array<{ delete: string; why: string }> = [
       "storage/duckdb/VersionRepository.ts :: DELETE FROM versions WHERE environment_id = ?",
       "storage/duckdb/PackageRepository.ts :: DELETE FROM packages WHERE id = ?",
       "storage/duckdb/PackageRepository.ts :: DELETE FROM packages WHERE environment_id = ?",
+      // The delete names the owner it was read with, so it needs no read beside it.
+      "storage/duckdb/SchemaClaimRepository.ts :: DELETE FROM schema_claims WHERE catalog = ? AND schema_name = ? AND environment_id = ? AND package_name = ?",
    ].map((statement) => ({
       delete: statement,
       why: "a single statement that is the whole write; its multi-statement cascades run on tx",
