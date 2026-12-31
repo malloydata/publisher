@@ -31,14 +31,19 @@ let isStoreDown: boolean;
 beforeEach(async () => {
    project = "p";
    isStoreDown = false;
-   stand = await heldServer(undefined, () => ({
-      ...told(project),
-      ...(isStoreDown && {
-         versions: async () => {
-            throw new Error("The store does not answer.");
-         },
+   stand = await heldServer(
+      undefined,
+      () => ({
+         ...told(project),
+         ...(isStoreDown && {
+            versions: async () => {
+               throw new Error("The store does not answer.");
+            },
+         }),
       }),
-   }));
+      undefined,
+      { isNameUnchecked: true },
+   );
 });
 afterEach(() => stand.close());
 
@@ -221,12 +226,10 @@ describe("a lost save that gets another key", () => {
       expect(await rows(stand)).toMatchObject({ rows: ['{"n":1}'] });
 
       // A server that has the old project, over the same saves.
-      const other = await heldServer(
-         undefined,
-         () => told("p"),
-         undefined,
-         stand.directory,
-      );
+      const other = await heldServer(undefined, () => told("p"), undefined, {
+         sharedDirectory: stand.directory,
+         isNameUnchecked: true,
+      });
       try {
          await publishUnderTwoProjects(other);
          expect(await other.restart()).toBe(1);
