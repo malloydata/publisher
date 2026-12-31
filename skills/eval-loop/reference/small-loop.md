@@ -302,6 +302,10 @@ A copy of over a million rows gets no predicted time. A draft server with no man
 how long it took in the log. The run takes the one run most, then the slowest, and so on in turns, up to `top`, and `next` says why it took each.
 With no `loggedMs` it takes those run most.
 
+**Take the log from before the loop's runs.** The loop sends its own queries to the same server: it times queries, and it runs
+goldens and the agents' queries. `workload_from_logs.py` leaves out and counts the queries that carry the loop's own text: the timed
+ones with its always-true filter, and its row counts. The others look like anybody's, so a log that covers a run counts them as people's.
+
 The loop itself reads no log of the questions people asked: a host that keeps them brings its own reader, and its questions become a set as `import.md` says.
 
 **Queries whose givens have no value in the log.** A log may keep the names of a query's givens and not their values. Such a line
@@ -332,7 +336,7 @@ start it with `--watch-env draft`. Then `environment = "draft"` in `loop.toml`, 
 
 ## Setting one up
 
-A person does this once.
+A person does this once. The computer needs Python 3.11 or newer, the `duckdb` command, and Claude Code signed in (`claude`).
 
 1. Put the model's folder in a git checkout with no uncommitted change.
 2. Serve it in watch mode, so that a saved edit is served. The config file names one environment, and the package in
@@ -341,6 +345,9 @@ A person does this once.
 3. Write `DIR/loop.toml`. `scripts/loop_host_local.py` says what it holds.
 4. Import the questions and goldens:
    `python3 loop_host_local.py import-set --loop DIR --set SET --approved-by "the set's owner"`
+
+A package has one set, so put two lists of questions in one file. `import-set` retires each question of the package that the
+file does not hold, and says how many: no run asks it again, and earlier runs still show it. Importing the earlier file brings it back.
 
 The rows hold the goldens of held-out questions. Keep `DIR` out of the folders the conducting agent may read.
 

@@ -101,5 +101,6 @@ python3 <eval-loop>/scripts/loop_host_local.py import-set --loop DIR --set SET -
 ```
 
 It saves the questions and goldens in the loop's rows, runs each query, and lists the ones that do not give the approved value, that do not run, or
-that work something out the model lacks. Run it again after a change. Then tell the person how many lines came, how many became
+that work something out the model lacks. Run it again after a change: a
+question you took out of the file is retired, and one you put back is asked again. A package has one set, so put two lists in one file. Then tell the person how many lines came, how many became
 questions, how many have an approved golden, and what each of the others still needs.

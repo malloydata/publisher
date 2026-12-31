@@ -85,8 +85,12 @@ class Host:
 
     # ---------------------------------------------------------------- rows
     def sql(self, text: str, read_only: bool = False) -> str:
-        p = subprocess.run(["duckdb", *(["-readonly"] if read_only else []), "-json", str(self.db)], input=text,
-                           capture_output=True, text=True)
+        try:
+            p = subprocess.run(["duckdb", *(["-readonly"] if read_only else []), "-json", str(self.db)], input=text,
+                               capture_output=True, text=True)
+        except FileNotFoundError:
+            raise Stop("the `duckdb` command is not installed here, and the loop keeps its rows with it. Install the DuckDB CLI "
+                       "(https://duckdb.org/install), then run this again") from None
         if p.returncode or "Error:" in p.stderr:
             raise Stop(f"the rows in {self.db} could not be read or written: {p.stderr.strip()[-800:]}")
         return p.stdout
@@ -262,7 +266,8 @@ def _literal(v: Any) -> str:
 
 def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
     """Questions and goldens from a set folder's cases.jsonl. A golden that changed is a new version, and the one before it is
-    marked replaced. A verified golden is approved by the person it names, or else the one named here. The query of each new golden is run."""
+    marked replaced. A package has one set: a question of it that the file no longer holds is retired, so no run asks it, and its answers
+    stay. A verified golden is approved by the person it names, or else the one named here. The query of each new golden is run."""
     target = host.settings["target"]
     old: dict[str, list[dict[str, Any]]] = {}
     for g in host.rows("golden"):
@@ -299,17 +304,19 @@ def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
     if never:
         raise Stop(f"nothing was saved. A golden's query uses only what the model has: no join, no extend, no source of its own and no raw table. "
                    f"These do: {names_of(never, held)}")
-    # A row from before the package was part of the id is the same question once more. Its answers stay.
-    bare, ids = {c["qid"] for c in cases}, {q["question_id"] for q in questions}
-    again = [{**q, "status": "retired"} for q in host.rows("question", target=target) if q["status"] == "active" and q["question_id"] in bare]
+    ids = {q["question_id"] for q in questions}
+    gone = [{**q, "status": "retired"} for q in host.rows("question", target=target) if q["status"] == "active" and q["question_id"] not in ids]
     caller = {q["question_id"]: json.loads(q["givens"] or "null") for q in questions}
     checks = audit_all(host, {q: (g["golden_query"], g["golden_value"], caller[q]) for q, g in written.items() if g["golden_query"]})
     for q, c in checks.items():
         written[q]["query_gives"] = gives(c)
-    host.load("question", [*questions, *again])
+    host.load("question", [*questions, *gone])
     host.load("golden", goldens, by_a_person=True)
     current_goldens([g for g in host.rows("golden") if g["question_id"] in ids])
     said = [f"{len(questions)} questions, {len(written)} new or changed goldens.", *told({q: g.get("query_gives") for q, g in written.items()}, held)]
+    if gone:
+        named = names_of((q["question_id"] for q in gone), (q["question_id"] for q in gone if q["split"] != "working"))
+        said += [f"{len(gone)} question(s) of this package are not in this file. They are retired, and no run asks them: {named}. Importing the earlier file brings them back."]
     unsaid = {q: parts for q, g in written.items() if g["golden_query"] and (parts := undecided(g["golden_query"], json.loads(g["logic"] or "[]")))}
     if unsaid:
         said += [f"Nobody has said in `logic` whether this belongs in the model or in the query: {names_of(unsaid, held)}."]

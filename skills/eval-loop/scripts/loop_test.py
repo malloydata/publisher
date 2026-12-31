@@ -969,16 +969,15 @@ class Host(unittest.TestCase):
             a_model(top, {"m.malloy": "orders total\n"})
             host = PlainHost(top, loop_host_local.open_host(top, core.schema()).settings, core.schema())
             old = {"target": order[0], "question_text": "how many?", "split": "working", "status": "active"}
-            host.load("question", [{**old, "question_id": q} for q in ("q1", "of-another-set")])   # from before the package was in the id
+            host.load("question", [{**old, "question_id": "q1"}])       # from before the package was in the id: the set does not hold it
             for target in order * 2:
                 (given / "cases.jsonl").write_text(json.dumps({"qid": "q1", "question": "how many?", "golden": {"value": right[target], "status": "verified"}}))
                 host.settings["target"] = target
                 loop_host_local.import_set(host, given, "the set's owner")
             self.assertEqual({(q["target"], q["question_id"]) for q in host.rows("question") if q["status"] == "active"},
-                             {(order[0], "of-another-set"), ("sales", "sales:q1"), ("sales-eu", "sales-eu:q1")})
+                             {("sales", "sales:q1"), ("sales-eu", "sales-eu:q1")})      # and no import touches the other package's
             self.assertEqual({(g["question_id"], g["version"], g["golden_value"], g["status"]) for g in host.rows("golden")},
                              {(f"{t}:q1", 1, str(v), "approved") for t, v in right.items()})
-            host.load("question", [{**old, "question_id": "of-another-set", "status": "retired"}])
             with (mock.patch.object(loop_agents, "version", lambda: "claude 1"), mock.patch.object(loop_agents, "answer_all", answers),
                   mock.patch.object(loop_judge, "judge", judge)):
                 for target in order:
@@ -990,6 +989,32 @@ class Host(unittest.TestCase):
                     self.assertEqual(judged, [str(right[target])] * core.TRIES)
                     with self.assertRaisesRegex(core.Stop, f"golden of {target}:q1 waits"):   # named as its set names it
                         loop.golden_is_right(host, "q1", "the owner", lambda shown: True)
+
+    def test_a_question_taken_out_of_the_set_is_retired_and_comes_back_with_it(self):
+        given = self.top / "set"
+        given.mkdir()
+
+        def put(*cases):
+            (given / "cases.jsonl").write_text("\n".join(json.dumps({"question": "how many?", "golden": {"value": 1, "status": "verified"}, **c}) for c in cases))
+            return loop_host_local.import_set(self.host, given, "the set's owner")
+
+        def active():
+            return {q["question_id"] for q in self.host.rows("question") if q["status"] == "active"}
+        target = self.host.settings["target"]
+        keep, waits, held = {"qid": "keep"}, {"qid": "waits", "golden": {"value": 2, "status": "proposed"}}, {"qid": "secret", "split": "holdout"}
+        self.assertNotIn("retired", put(keep, waits, held))
+        with self.assertRaisesRegex(core.Stop, "takes them out of it, and imports the set again"):
+            loop.cmd_next(self.host, "measure_quality")
+        said = put(keep)
+        self.assertIn(f"2 question(s) of this package are not in this file. They are retired, and no run asks them: {target}:waits and 1 held out. Importing the earlier", said)
+        self.assertNotIn("secret", said)
+        self.assertEqual(active(), {f"{target}:keep"})
+        self.assertNotIn("retired", put(keep))                          # said once
+        with mock.patch.object(self.host, "problems", lambda: ["reached"]), self.assertRaisesRegex(core.Stop, "reached"):
+            loop.cmd_next(self.host, "measure_quality")                 # nothing in the set stops a run now
+        put(keep, waits, held)
+        self.assertEqual(active(), {f"{target}:{q}" for q in ("keep", "waits", "secret")})
+        self.assertEqual(len(self.host.rows("golden")), 3)              # the same goldens, not new versions
 
     def test_one_question_of_two_callers_has_two_right_answers(self):
         """Each golden is checked, asked and judged as its own caller. A case with no givens is asked as before."""
@@ -1494,6 +1519,13 @@ class WholeRun(unittest.TestCase):
         s.search_results = []
         self.assertEqual(s.not_found(), [])
         self.assertIn("The search stage is skipped", loop.summary(s))
+        first, *rest = s.goldens.values()                  # a golden with only a rubric has no query to run, and is not called broken
+        first.update(golden_value=None, golden_query=None)
+        for g in rest:
+            g.update(golden_query="run: x", query_gives="nothing: it does not run")
+        self.assertIn(f"skipped, by their goldens: 1 with only a rubric, {len(rest)} with no query that runs on this model.", loop.summary(s))
+        rest[0]["query_gives"] = loop_golden.GIVES
+        self.assertIn(f"leaves out {len(rest)} of {len(rest) + 1} questions, by their goldens: 1 with only a rubric", loop.without_fields(s))
 
     def test_a_search_that_is_no_longer_answered_is_not_a_loss(self):
         s = self.open()

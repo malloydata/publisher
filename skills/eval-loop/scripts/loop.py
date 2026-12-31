@@ -580,7 +580,7 @@ def pin(s: State, kind: str) -> str:
     unapproved = [q for q in s.questions if (s.goldens.get(q) or {}).get("status") != "approved"]
     if unapproved:
         raise Stop(f"{len(unapproved)} question(s) have no approved golden: {names_of(unapproved, s.hidden)}. A person "
-                   f"approves or retires them")
+                   f"approves them in the set, or takes them out of it, and imports the set again")
     if s.host.changed([]):
         raise Stop("the model has edits that are not committed, so a dropped edit could not be put back. Commit them first")
     problems = s.host.problems()
@@ -611,8 +611,10 @@ def without_fields(s: State) -> str:
     none = [q for q in s.questions if not (s.goldens[q]["query_gives"] or "nothing").startswith((loop_golden.GIVES, loop_golden.OTHER))]
     if not none:
         return ""
-    return (" The search stage is skipped: no golden has a query that runs on this model." if len(none) == len(s.questions) else
-            f" {len(none)} of {len(s.questions)} goldens have no query that runs on this model, so the search stage leaves those questions out.")
+    rubric = sum(loop_golden.answered(s.goldens[q]) == "only a rubric" for q in none)
+    why = [f"{n} {said}" for n, said in ((rubric, "with only a rubric"), (len(none) - rubric, "with no query that runs on this model")) if n]
+    return ((" The search stage is skipped" if len(none) == len(s.questions) else
+             f" The search stage leaves out {len(none)} of {len(s.questions)} questions") + f", by their goldens: {', '.join(why)}.")
 
 
 def allowed(s: State) -> float:
