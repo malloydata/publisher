@@ -132,6 +132,15 @@ class PerDay(unittest.TestCase):
         self.assertEqual((code, got[0]["count"]), (0, 1.0))
         self.assertIn("7 runs over 7 days, from the timestamps", err)
 
+    def test_the_loop_s_own_timed_queries_and_row_counts_are_left_out_and_counted(self):
+        from boxes import measure_replay
+        text = self.ROW["query"]
+        own = [cold(text, "q1-2-ab12-7") for cold in measure_replay.COLD_FORMS] + ["run: a -> { aggregate: rows__ is count() }"]
+        self.assertNotIn(text, own)
+        code, out, err = self.run_main([{**self.ROW, "query": q, "at": "2026-11-01T10:00:00Z"} for q in [text, *own]])
+        self.assertEqual((code, [(w["query"], w["count"]) for w in out]), (0, [(text, 1)]))
+        self.assertIn("left out 3: sent by the evaluation loop", err)
+
     def test_days_overrides_the_timestamps(self):
         rows = [{**self.ROW, "at": "2026-11-01T10:00:00Z"}] * 14
         code, got, _ = self.run_main(rows, "--days", "7")

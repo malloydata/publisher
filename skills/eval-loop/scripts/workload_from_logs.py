@@ -135,6 +135,11 @@ SUITE_STRETCH = 10
 SUITE_STRETCHES = 8
 
 
+# What the evaluation loop writes into queries of its own: the always-true filter of a timed query (measure_replay.cold_query and
+# cold_source), and the name of its row counts (simulate, reconcile_jobs). Its other queries carry nothing.
+LOOPS_OWN = re.compile(r"'cold-[\w-]+' = 'cold-|\brows__ is count\(\)")
+
+
 def refusal(status: int | None, outcome: str | None) -> str | None:
     """Why a query was left out, from its status and access-record outcome:
     `refused (...)` when the server refused it, `the query failed` when it
@@ -838,6 +843,8 @@ def main(argv: list[str] | None = None) -> int:
         with open(a.publisher_log or a.rows, encoding="utf-8", errors="replace") as f:
             items = list(from_publisher_log(f, a.package, a.environment) if a.publisher_log
                          else from_rows(f, a.package, a.environment, givens))
+    items = [{"skip": "sent by the evaluation loop", "at": it.get("at"), "environment": it.get("environment")}
+             if LOOPS_OWN.search(it.get("query") or "") else it for it in items]
     # Two packages of one name in two environments are two packages: their
     # queries are not one workload.
     envs = sorted({it["environment"] for it in items if it.get("environment")})
