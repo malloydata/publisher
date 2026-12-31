@@ -79,8 +79,8 @@ kept. It keeps at most as many edits as there are working questions, so it alway
 
 1. *Search.* Can an agent find the fields that the golden's query reads? No agent runs. The searches the agents sent
    are sent again on your edit, so this stage can mend `NOT-RETURNED` only. It works on every question with such a field, answered right or wrong, whatever else the try lacked. The
-   score of a question is how many of the needed fields came back, counted on each try, and a field that was `NEVER-ASKED` is in no count. `next`
-   lists those apart: they go to a person, or to an edit of the package's own guidance in the answer stage. An edit is kept when more questions gain than lose.
+   score of a question is how many of the needed fields came back, counted on each try, and a field that was `NEVER-ASKED` is in no count, also when it
+   had come back unasked before the edit. `next` lists those apart: they go to a person, or to an edit of the package's own guidance in the answer stage. An edit is kept when more questions gain than lose.
 2. *Answers.* Every question is answered again three times, first with all the kept search edits together. Finding more is a gain by itself, so they stay when the
    answers stayed the same. They are taken out, all of them, only when the answers got worse: more working questions lost than gained, or a
    held-out question lost. A field that the agents' own searches now miss is named in the reason, and takes nothing out. After that each edit is tested on answers, and has to gain.
@@ -119,9 +119,9 @@ The reason of a decision may say that what the edit wrote **did not come back** 
 Then the edit was not tested there, and writing it better in the same place will not help. Put the rule on a field those
 agents do get back. The reason names some.
 
-**An answer edit must not undo what search found.** When every needed field came back on every try of a question before the edit, over all the searches
-its agents sent, and not with it, the question has lost a field. One try is asked again three more times, as above. When it holds, an edit that the answers
-would keep waits for a person instead. The reason names the question and the field. The end summary says which search misses came with a wrong answer and which with a right one.
+**An answer edit must not undo what search found.** When every needed field came back on every try of a question before the edit, and with it one is
+`NOT-RETURNED`, the question has lost a field. One try is asked again three more times, as above. When it holds, an edit that the answers
+would keep waits for a person instead. A field that is `NEVER-ASKED`, or whose cause is not known, holds nothing back. The reason names the question and the field.
 
 An edit that is not kept is taken out of the files. That is so when it is dropped, and also when it *waits*: the
 result rests on a golden the judge doubts, or on too few verdicts, and a person has to look. Its text is saved. When a later kept edit makes the

@@ -113,8 +113,9 @@ class Host:
         want = {t: list(x["columns"]) for t, x in self.schema.items()}
         if have != want:
             wrong = sorted(t for t in {*have, *want} if have.get(t) != want.get(t))
-            raise Stop(f"the tables {', '.join(wrong)} in {self.db} are not as schema.sql has them. Rows are not converted: "
-                            f"start with a new rows folder")
+            lacks = [f"{t}.{c}" for t in wrong for c in want.get(t, []) if c not in have.get(t, [])]
+            raise Stop(f"the tables {', '.join(wrong)} in {self.db} are not as schema.sql has them"
+                            f"{', and lack ' if lacks else ''}{', '.join(lacks)}. Rows are not converted: start with a new rows folder")
 
     def rows(self, table: str, **where: Any) -> list[dict[str, Any]]:
         cond = " and ".join(f"{k} = {_literal(v)}" for k, v in where.items()) or "true"

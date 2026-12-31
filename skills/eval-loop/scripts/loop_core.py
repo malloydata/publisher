@@ -174,7 +174,12 @@ def lacked(rows: Rows, needs: str | None) -> list[str] | None:
 
 def misses(verdict: Row) -> dict[str, str]:
     """verdict.missed as {field: NEVER-ASKED or NOT-RETURNED}."""
-    return dict(x.split(": ") for x in listed(verdict.get("missed")))
+    return causes_of(verdict.get("missed"))
+
+
+def causes_of(text: str | None) -> dict[str, str]:
+    """"orders.region: NEVER-ASKED, orders.total: NOT-RETURNED", as verdict.missed and search_result.causes hold it."""
+    return dict(x.split(": ") for x in listed(text))
 
 
 def search_said(rows: Rows, needs: str | None, missed: dict[str, str]) -> str:

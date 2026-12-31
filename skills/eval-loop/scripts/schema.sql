@@ -99,7 +99,7 @@ create table transcript_step (     -- [run_id, model_version, question_id, try_n
   is_error      boolean,           -- the tool call failed.
   text          varchar            -- what was said, what was sent (JSON), or what came back. Whole; where the host cuts it, it says so.
 );
-create table search_result (       -- [run_id, model_version, question_id, try_n, search_n, sent_by]  one search request and what came back. 10 columns.
+create table search_result (       -- [run_id, model_version, question_id, try_n, search_n, sent_by]  one search request and what came back. 11 columns.
                                    -- How search did on a try is read from here: missing is null on its first search (found at once), on its last (found later), or never.
                                    -- Stage 1 sends the first measurement's requests again on each edit and reads only this table.
   run_id        varchar,
@@ -111,7 +111,10 @@ create table search_result (       -- [run_id, model_version, question_id, try_n
   targets       varchar,           -- what was asked: the whole request as JSON, so it can be sent again as it was.
   returned      varchar,           -- JSON list of the entities that came back, best first. Null when the search failed.
   found         varchar,           -- the needed fields this search returned.
-  missing       varchar            -- the needed fields the try still lacked after this search. Its last search says what search never returned.
+  missing       varchar,           -- the needed fields the try still lacked after this search. Its last search says what search never returned.
+  causes        varchar            -- sent_by loop, on the try's last search: of the needed fields that came back on this model or on the one the edit was made to, not on
+                                   -- both, whether a search of the try asked for each: "orders.region: NEVER-ASKED" or "orders.total: NOT-RETURNED", as in verdict.missed.
+                                   -- The search stage counts no field that none asked for. Null when there is none or it is not known. Decide.
 );
 create table query_time (          -- [run_id, model_version, query_id, repeat_n]  one timed run of one query. 10 columns.
   run_id        varchar,

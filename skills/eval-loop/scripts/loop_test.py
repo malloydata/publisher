@@ -79,7 +79,7 @@ class OldPython(unittest.TestCase):
 class Schema(unittest.TestCase):
     def test_every_table_is_read_with_its_key(self):
         s = core.schema()
-        self.assertEqual((len(s), sum(len(t["columns"]) for t in s.values())), (14, 152))
+        self.assertEqual((len(s), sum(len(t["columns"]) for t in s.values())), (14, 153))
         for name, t in s.items():
             self.assertLessEqual(set(t["key"]), set(t["columns"]), name)
 
@@ -171,6 +171,7 @@ class DecideAnswers(unittest.TestCase):
 
 class SlippedQuestions(unittest.TestCase):
     """Two recorded runs, stopped where their last edit has been answered and judged and nothing has decided it."""
+    causes: dict[tuple[str, str, int], str | None] = {}
     RUNS = json.loads((pathlib.Path(loop.__file__).parent / "testdata/loop_slips.json").read_text())
 
     def run_of(self, name: str, tries: dict[str, str] | None = None, edits: int | None = None) -> loop.State:
@@ -206,6 +207,7 @@ class SlippedQuestions(unittest.TestCase):
         """What is decided when the extra tries of the questions that slipped went like this."""
         version = s.open["model_version"]
         self.add(s.host, version, outcomes, 4, {"R": "right", "W": "wrong", "N": "not_sure"})
+        self.say_why(s)
         now = loop.State(s.host)
         self.assertEqual(loop.step(now, served=version)[0], "compare")
         loop.compare(now, now.open)
@@ -236,7 +238,9 @@ class SlippedQuestions(unittest.TestCase):
             self.assertEqual(got["right"], got["was"])
 
     def with_searches(self, found: dict[str, str], extra: str = "", b: str = "RRR", a: str = "WWW RRR") -> loop.State:
-        """An edit that mends question a. `found` says for each model on which tries of b its agent's searches returned its field (y or n)."""
+        """An edit that mends question a. `found` says for each model on which tries of b its agent's searches returned its field: y, n (one asked for
+        it), u (none asked for it) or ? (nobody can say)."""
+        self.causes = {("v1", "b", n): {"n": "s.g: NOT-RETURNED", "u": "s.g: NEVER-ASKED"}.get(x) for n, x in enumerate(found.get("v1", "") + extra, 1)}
         own = {"tries": {"a": a, "b": f"RRR {b}", "held-c": "RRR RRR"}, "aims": [["a"]], "doubted": []}
         with mock.patch.dict(self.RUNS, own=own):
             s = self.run_of("own")
@@ -245,7 +249,11 @@ class SlippedQuestions(unittest.TestCase):
                 s.host.load("search_result", [{"run_id": "r", "model_version": v, "question_id": q, "try_n": n, "search_n": 1, "sent_by": "agent", "targets": "{}",
                                                "returned": "[]", "found": "s.f, s.g" if x == "y" else "s.f", "missing": None if x == "y" else "s.g"}
                                               for n, x in enumerate(on + (extra if v == "v1" else ""), 1) if q == "b" or v == "v0" or x == "y"])
+        self.say_why(s)
         return loop.State(s.host)
+
+    def say_why(self, s: loop.State) -> None:
+        s.host.load("verdict", [{**v, "missed": self.causes[k]} for v in s.host.rows("verdict") if (k := (v["model_version"], v["question_id"], v["try_n"])) in self.causes])
 
     def test_an_answer_edit_that_loses_what_search_found_waits_for_a_person(self):
         s = self.with_searches({"v0": "yyy", "v1": "ynn"})
@@ -268,9 +276,24 @@ class SlippedQuestions(unittest.TestCase):
     def test_a_field_lost_on_one_try_is_asked_again_and_only_then_counts(self):
         s = self.with_searches({"v0": "yyy", "v1": "yyn"})
         self.assertEqual(self.asked(s), {"version": "v1", "tries": [("b", 4), ("b", 5), ("b", 6)]})
-        for extra, result in (("yyy", "kept"), ("yny", "waits")):
+        for extra, result in (("yyy", "kept"), ("yny", "waits"), ("yuy", "kept"), ("uu?", "kept")):
             s = self.with_searches({"v0": "yyy", "v1": "yyn"}, extra)
             self.assertEqual(self.after(s, b="RRR")["result"], result, extra)
+
+    def test_a_field_that_no_search_asked_for_holds_no_edit_back(self):
+        """The agents searched for "total spend / revenue" and "customer name". Before the edit the same words had also returned the customer's id."""
+        for found, result, said in (("uuu", "kept", "because no search asked for it: b (s.g)"), ("???", "kept", "and why is not known: b (s.g)"),
+                                    ("nnu", "waits", "every field that 1 question(s) need, as it did on every try before: b (s.g)")):
+            s = self.with_searches({"v0": "yyy", "v1": found})
+            self.assertEqual(self.asked(s), {"candidate": s.open}, found)       # nothing to ask again
+            got = loop.result_of(s, s.open)
+            self.assertEqual((got["result"], got["gained"], got["lost"]), (result, 1, 0), got["reason"])
+            self.assertIn(said, got["reason"])
+        s = self.with_searches({"v0": "yyy", "v1": "nuy"})       # one try that asked for it: that one is asked again
+        self.assertEqual(self.asked(s), {"version": "v1", "tries": [("b", 4), ("b", 5), ("b", 6)]})
+        s = self.with_searches({"v0": "yyy", "v1": "uuu"})
+        s.hidden = s.hidden | {"b"}
+        self.assertIn("no search asked for it: 1 held out. ", loop.result_of(s, s.open)["reason"])
 
     def test_an_edit_with_no_search_loss_is_decided_as_before(self):
         for found in ({}, {"v0": "yyy", "v1": "yyy"}, {"v0": "yyn", "v1": "ynn"}):     # not found on every try before: nothing to lose
@@ -305,7 +328,8 @@ class SlippedQuestions(unittest.TestCase):
         s.host.load("verdict", [{**v, "missed": "s.f: NOT-RETURNED, s.g: NEVER-ASKED" if v["question_id"] == "b" else None} for v in s.host.rows("verdict") if v["model_version"] == "v0"])
         def sent(version, by, found, missing):
             s.host.load("search_result", [{"run_id": "r", "model_version": version, "question_id": "b", "try_n": n, "search_n": 1, "sent_by": by, "targets": "{}",
-                                           "returned": "[]", "found": found, "missing": missing} for n in (1, 2, 3)])
+                                           "returned": "[]", "found": found, "missing": missing,
+                                           "causes": "s.h: NOT-RETURNED" if by == "loop" and "s.h" in missing else None} for n in (1, 2, 3)])
             return loop.State(s.host)
         now = sent("v0", "agent", "s.h", "s.f, s.g")
         self.assertEqual((now.not_returned()["b"], now.search_tallies("v0")["b"]), ({"s.f": 3}, (3, 3, 6)))
@@ -1173,7 +1197,7 @@ class Host(unittest.TestCase):
 
     def test_rows_made_from_another_schema_are_refused(self):
         self.host.sql("alter table question drop column source;")
-        with self.assertRaisesRegex(core.Stop, "question .*not as schema.sql"):
+        with self.assertRaisesRegex(core.Stop, "question .*not as schema.sql has them, and lack question.source. Rows are not converted"):
             loop_host_local.open_host(self.top, core.schema())
 
     def test_a_saved_column_the_scripts_do_not_know_is_not_read_and_one_they_write_by_mistake_stops(self):
@@ -1474,6 +1498,7 @@ class WholeRun(unittest.TestCase):
             del s.host.saved["search_result"][k]
         s.host.load("search_result", [{**key, "try_n": t, "search_n": n, "targets": json.dumps({"search_targets": [{"search_text": text}]}), "found": f, "missing": m}
                                       for t, sent in tries.items() for n, (text, f, m) in enumerate(sent, 1)])
+        s.host.load("verdict", [{**v, "missed": None} for v in s.host.rows("verdict") if v["question_id"] == "summer" and not tries.get(v["try_n"], [("", "", None)])[-1][2]])
         (s.host.repo / "m.malloy").write_text("orders total net summer\n")
         s = loop.State(s.host)
         loop.take_edit(s, "search", ["summer"], {"title": "t", "aims": ["summer"]})
@@ -1486,6 +1511,37 @@ class WholeRun(unittest.TestCase):
         self.assertEqual([(r["found"], r["missing"]) for r in host.rows("search_result", sent_by="loop", question_id="summer", try_n=1)], [("orders.summer", None), (None, None)])
         self.assertEqual(loop.step(loop.State(host))[0], "compare")
         self.assertIn("kept: gained 2", [loop.cmd_next(host, "improve_quality") for _ in range(2)][1])
+
+    def test_a_field_that_came_back_unasked_and_no_longer_does_is_no_loss(self):
+        """Before the edit the search for "total spend by customer" and "customer name" had also returned a field that `summer` needs. The edit gains net."""
+        words = [("total spend by customer", "orders.summer", None), ("customer name", None, None)]
+        for why, result, said in (("NEVER-ASKED", "kept: gained 1, lost 0", "came back for net and fewer for none"), ("NOT-RETURNED", "dropped: gained 1, lost 1", "fewer for summer"),
+                                  (None, "kept: gained 1, lost 0", "whether a search asked for it is not known, so it counts neither way: summer (orders.summer)")):
+            host, asked = self.sent_again({n: words for n in (1, 2, 3)}), []
+
+            def why_missed(question, fields, searches, *_):
+                asked.append((question, fields, [t["search_text"] for r in searches for t in json.loads(r["targets"])["search_targets"]]))
+                return (f"{fields[0]}: {why}" if why else None), 0.0
+            with mock.patch.object(loop_judge, "why_missed", why_missed):
+                loop.cmd_next(host, "improve_quality")
+            self.assertEqual(asked, [("what is summer?", ["orders.summer"], [w[0] for w in words])] * 3)       # nothing else changed without a known cause
+            self.assertEqual([r["causes"] for r in host.rows("search_result", sent_by="loop", question_id="summer")], [None, f"orders.summer: {why}" if why else None] * 3)
+            self.assertEqual(loop.State(host).not_returned().get("summer"), None)
+            told = [loop.cmd_next(host, "improve_quality") for _ in range(2)][1]
+            self.assertIn(result, told)
+            self.assertIn(said, host.rows("decision")[0]["reason"])
+            now, c = loop.State(host), host.rows("candidate")[0]
+            now.hidden, now.questions["summer"]["split"] = now.hidden | {"summer"}, "holdout"
+            self.assertNotIn("summer", loop.result_of(now, c)["reason"])
+
+    def test_searches_that_were_sent_and_not_yet_judged_are_sent_again(self):
+        """The time was up while the judge was asked about two of three tries: those two are not saved, and the next `next` does them."""
+        host = self.sent_again({n: [("customer name", "orders.summer", None)] for n in (1, 2, 3)})
+        with mock.patch.object(loop_agents, "as_they_end", lambda do, items, *_: iter([{x: do(x) for x in list(items)[:1]}])), self.assertRaisesRegex(core.Stop, "2 not searched again yet"):
+            loop.cmd_next(host, "improve_quality")
+        self.assertEqual(loop.step(loop.State(host))[1]["tries"], [("summer", 2), ("summer", 3)])
+        loop.cmd_next(host, "improve_quality")
+        self.assertEqual(loop.step(loop.State(host))[0], "compare")
 
     def test_a_run_that_lacks_a_search_row_sends_that_try_again_once(self):
         """As older code left it: the agent's second search was not sent again, so the third was saved as the second."""

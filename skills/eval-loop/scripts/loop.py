@@ -59,7 +59,7 @@ from typing import Any
 import loop_agents
 import loop_golden
 import loop_judge
-from loop_core import (CAUSES, MIN_JUDGED, MOVED_BY, NONE, FIX_OWNERS, PROOF, SOMETIMES, TRIES, UNSCORED_SHARE, Row, Rows, Stop, Tally, came_back, counted, current_goldens,
+from loop_core import (CAUSES, MIN_JUDGED, MOVED_BY, NONE, FIX_OWNERS, PROOF, SOMETIMES, TRIES, UNSCORED_SHARE, Row, Rows, Stop, Tally, came_back, causes_of, counted, current_goldens,
                         decide_answers, decide_search, golden_content, hide, holds_answer, lacked, last_search, listed, misses, moved, names_of, notes_text,
                         read_line, schema, search_rows, search_said, settled, slipped, stored_id, tally)
 
@@ -262,14 +262,16 @@ class State:
         return self.missing(candidate["model_version"], {**dict.fromkeys(slips, 2 * TRIES), **dict.fromkeys(mend, PROOF)}, TRIES + 1)
 
     # -- does an answer edit lose what search found
-    def agents_found(self, version: str, extra: bool = False) -> dict[str, Tally]:
+    def agents_found(self, version: str, extra: bool = False, asked: bool = False) -> dict[str, Tally]:
         """On how many tries every needed field came back, over all the searches the try's own agent sent. Those of its first
-        three tries or, with `extra`, those of the others. A try that sent no search is not one."""
-        out = dict.fromkeys(self.questions, NONE)
+        three tries or, with `extra`, those of the others. A try that sent no search is not one. With `asked`, a try lacks
+        only the fields that one of its searches asked for, as the judge said."""
+        out, why = dict.fromkeys(self.questions, NONE), self.missed(version, extra)
         for (q, n), rows in self.agents_searches(version).items():
             if (n > TRIES) == extra and all(r["returned"] is not None for r in rows):
                 p, f, of = out[q]
-                out[q] = (p, f + 1, of + 1) if last_search(rows)["missing"] else (p + 1, f, of + 1)
+                left = [x for x in listed(last_search(rows)["missing"]) if not asked or why.get((q, n), {}).get(x) == "NOT-RETURNED"]
+                out[q] = (p, f + 1, of + 1) if left else (p + 1, f, of + 1)
         return out
 
     def agents_searches(self, version: str) -> dict[tuple[str, int], Rows]:
@@ -286,10 +288,10 @@ class State:
         return {k: rows for k, rows in out.items() if any(r["found"] or r["missing"] for r in rows)}
 
     def no_longer_found(self, candidate: Row) -> dict[str, tuple[Tally, Tally]]:
-        """The questions whose fields all came back on every try before this answer edit, and not with it: the tries on both sides."""
+        """The questions whose fields all came back on every try before this answer edit, and with it did not although a search asked: the tries on both sides."""
         if candidate["stage"] != "answer":
             return {}
-        old, new = self.agents_found(candidate["base_model_version"]), self.agents_found(candidate["model_version"])
+        old, new = self.agents_found(candidate["base_model_version"]), self.agents_found(candidate["model_version"], asked=True)
         return {q: (old[q], new[q]) for q in self.questions if old[q][0] == TRIES and slipped(old[q], new[q])}
 
     def search_slips(self, candidate: Row) -> list[str]:
@@ -304,12 +306,20 @@ class State:
         return list(found)
 
     def search_lost(self, candidate: Row) -> dict[str, str]:
-        """The questions that search finds no more with an answer edit, on two tries or again when asked again, each with the fields that did
-        not come back. For the kept search edits together nothing is asked again, so one try is enough to be named."""
-        again, version = self.agents_found(candidate["model_version"], extra=True), candidate["model_version"]
-        lost = [q for q, x in self.no_longer_found(candidate).items() if counted(*x) == "lost" or again[q][1] or self.is_together(candidate)]
-        rows = self.agents_searches(version)
-        return {q: ", ".join(sorted({m for (x, _), rs in rows.items() if x == q for m in listed(last_search(rs)["missing"])})) for q in lost}
+        """The questions that search finds no more with an answer edit, on two tries or again when asked again, each with the fields that were
+        asked for and did not come back. For the kept search edits together nothing is asked again, so one try is enough to be named."""
+        again, fields = self.agents_found(candidate["model_version"], extra=True, asked=True), self.fields_lost(candidate, "NOT-RETURNED")
+        return {q: fields[q] for q, x in self.no_longer_found(candidate).items() if counted(*x) == "lost" or again[q][1] or self.is_together(candidate)}
+
+    def fields_lost(self, candidate: Row, cause: str | None) -> dict[str, str]:
+        """Of the questions whose fields all came back on every try before this answer edit: the fields that a try with it lacks for this
+        cause. None is a cause that is not known."""
+        version, out = candidate["model_version"], dict[str, set[str]]()
+        old, why = self.agents_found(candidate["base_model_version"]), self.missed(version) | self.missed(version, extra=True)
+        for (q, n), rows in self.agents_searches(version).items():
+            if old[q][0] == TRIES and (left := {x for x in lacked(rows, None) or [] if why.get((q, n), {}).get(x) == cause}):
+                out.setdefault(q, set()).update(left)
+        return {q: ", ".join(sorted(xs)) for q, xs in out.items()}
 
     def right(self, version: str) -> set[str]:
         """Right on every try: all of them, so a question with a try that was not scored is not one."""
@@ -428,52 +438,87 @@ class State:
         asked = {q: (g["golden_query"], g["golden_value"], self.givens(q)) for q in questions if (g := self.goldens[q])["golden_query"]}
         return {q: loop_golden.gives(c) for q, c in loop_golden.audit_all(self.host, asked).items()}
 
-    def search_tallies(self, version: str) -> dict[str, Tally]:
-        """The search stage's score: of the needed fields the searches asked for, counted on each saved try, how many came back. A
-        field no search asked for is in no count, before an edit or with it: the same searches cannot find it."""
-        out, unasked = dict[str, Tally](), self.never_asked()
+    def search_tallies(self, version: str, left_out: dict[tuple[str, int], set[str]] | None = None) -> dict[str, Tally]:
+        """The search stage's score: of the needed fields the searches asked for, counted on each saved try, how many came back. What is
+        `left_out`, by default `never_asked`, is in no count, before an edit or with it."""
+        out, skip = dict[str, Tally](), self.never_asked() if left_out is None else left_out
         for (q, n), rows in self.searches(version).items():
             left = lacked(rows, None)
             if left is None:
                 continue   # what one of its searches returned is not known: not a try
-            never = unasked.get((q, n), set())
+            never = skip.get((q, n), set())
             of, f = len(set(listed(self.needs(q, version))) - never), len(set(left) - never)
             p, was, all_ = out.get(q, NONE)
             out[q] = (p + of - f, was + f, all_ + of)
         return out
 
-    def never_asked(self) -> dict[tuple[str, int], set[str]]:
-        """The needed fields that a saved try lacks and that no search asked for, or of which nobody can say whether one did."""
-        base = self.last["base_model_version"]
-        why = self.missed(base)
-        return {k: {x for x in lacked(rows, None) or [] if why.get(k, {}).get(x) != "NOT-RETURNED"} for k, rows in self.searches(base).items()}
+    def causes(self) -> dict[tuple[str, int], dict[str, str]]:
+        """Whether a saved try's searches asked for a needed field, as far as the judge was asked: of those the try lacked when it was
+        measured, and of those that came or went with an edit."""
+        out = {k: dict(why) for k, why in self.missed(self.last["base_model_version"]).items()}
+        for r in self.search_results:
+            if r["sent_by"] == "loop" and r.get("causes"):
+                out.setdefault((r["question_id"], r["try_n"]), {}).update(causes_of(r["causes"]))
+        return out
 
-    def less_often(self, old: str, new: str) -> dict[str, list[str]]:
-        """The needed fields that came back on fewer of the saved tries on `new` than on `old`, by question."""
+    def never_asked(self) -> dict[tuple[str, int], set[str]]:
+        """The needed fields that no search of a saved try asked for, and those the try lacked of which nobody can say whether one did."""
+        why = self.causes()
+        return {k: {x for x in lacked(rows, None) or [] if why.get(k, {}).get(x) != "NOT-RETURNED"} | {x for x, c in why.get(k, {}).items() if c == "NEVER-ASKED"}
+                for k, rows in self.searches(self.last["base_model_version"]).items()}
+
+    def came_or_went(self, old: str, new: str) -> dict[tuple[str, int], set[str]]:
+        """The needed fields that a saved try got back on one of two models only, where that changes on how many of its question's tries the
+        field came back. Not those that no search is known to have asked for."""
         def back(version: str) -> dict[tuple[str, int], set[str]]:
             return {(q, n): set(listed(self.needs(q, version))) - set(left) for (q, n), rows in self.searches(version).items()
                     if (left := lacked(rows, None)) is not None}
-        was, now = back(old), back(new)
-        both, out = was.keys() & now.keys(), dict[str, list[str]]()        # a try whose searches are not known on one side says nothing
-        for q, x in sorted({(k[0], x) for k in both for x in was[k]}):
-            if x in listed(self.needs(q, new)) and sum(x in now[k] for k in both if k[0] == q) < sum(x in was[k] for k in both if k[0] == q):
-                out.setdefault(q, []).append(x)
+        was, now, why, by = back(old), back(new), self.causes(), dict[tuple[str, str], list[tuple[int, int]]]()
+        for q, n in was.keys() & now.keys():        # a try whose searches are not known on one side says nothing
+            for x in (was[q, n] ^ now[q, n]) & set(listed(self.needs(q, old))) & set(listed(self.needs(q, new))):
+                if why.get((q, n), {}).get(x) != "NEVER-ASKED":
+                    by.setdefault((q, x), []).append((n, 1 if x in now[q, n] else -1))
+        out = dict[tuple[str, int], set[str]]()
+        for (q, x), on in by.items():
+            for n, _ in on if sum(way for _, way in on) else []:
+                out.setdefault((q, n), set()).add(x)
+        return out
+
+    def cause_unknown(self, old: str, new: str) -> dict[tuple[str, int], set[str]]:
+        """Those of them of which nobody can say whether a search asked for them."""
+        why = self.causes()
+        return {k: left for k, xs in self.came_or_went(old, new).items() if (left := {x for x in xs if x not in why.get(k, {})})}
+
+    def left_out(self, old: str, new: str) -> dict[tuple[str, int], set[str]]:
+        """What the search stage counts neither way between two models."""
+        out, unknown = self.never_asked(), self.cause_unknown(old, new)
+        return {k: out.get(k, set()) | unknown.get(k, set()) for k in out.keys() | unknown.keys()}
+
+    def less_often(self, old: str, new: str) -> dict[str, list[str]]:
+        """The needed fields a search asked for that came back on fewer of the saved tries on `new` than on `old`, by question."""
+        skip, now, by = self.left_out(old, new), self.searches(new), dict[tuple[str, str], int]()
+        for (q, n), xs in self.came_or_went(old, new).items():
+            for x in xs - skip.get((q, n), set()):
+                by[q, x] = by.get((q, x), 0) + (-1 if x in (lacked(now[q, n], None) or []) else 1)
+        out = dict[str, list[str]]()
+        for q, x in sorted(k for k, more in by.items() if more < 0):
+            out.setdefault(q, []).append(x)
         return out
 
     def sent(self, version: str, qid: str, try_n: int) -> Rows:
         """The searches one try's own agent sent."""
         return [r for r in self.search_results if (r["model_version"], r["question_id"], r["try_n"], r["sent_by"]) == (version, qid, try_n, "agent")]
 
-    def missed(self, version: str) -> dict[tuple[str, int], dict[str, str]]:
-        """Why each needed field of a scored try did not come back, as the judge said: {(question, try): {field: cause}}."""
+    def missed(self, version: str, extra: bool = False) -> dict[tuple[str, int], dict[str, str]]:
+        """Why each needed field of a scored try or, with `extra`, of an extra one did not come back, as the judge said: {(question, try): {field: cause}}."""
         return {(v["question_id"], v["try_n"]): got for v in self.verdicts
-                if v["model_version"] == version and v["question_id"] in self.questions and v["try_n"] <= TRIES and (got := misses(v))}
+                if v["model_version"] == version and v["question_id"] in self.questions and (v["try_n"] > TRIES) == extra and (got := misses(v))}
 
     def not_returned(self) -> dict[str, dict[str, int]]:
         """For each question, the fields that a search asked for and that did not come back on the best model so far, with on how many saved tries."""
-        out, unasked = dict[str, dict[str, int]](), self.never_asked()
+        out, why = dict[str, dict[str, int]](), self.causes()
         for k, rows in self.searches(self.best()).items():
-            for x in set(lacked(rows, None) or []) - unasked.get(k, set()):
+            for x in (x for x in set(lacked(rows, None) or []) if why.get(k, {}).get(x) == "NOT-RETURNED"):
                 on = out.setdefault(k[0], {})
                 on[x] = on.get(x, 0) + 1
         return out
@@ -767,7 +812,22 @@ def search(s: State, version: str, tries: list[tuple[str, int]]) -> str:
         rows += new
     if s.host.served() != version:
         raise Stop("the served model changed while the searches were sent, so they were not saved. Run `next` again")
-    s.host.load("search_result", rows)
+    s.search_results += rows
+    # Whether a search asked for a field that came or went is asked of the judge once, and saved on the row of the try's last search.
+    ask = {k: sorted(xs) for k, xs in s.cause_unknown(next(c["base_model_version"] for c in s.candidates if c["model_version"] == version), version).items() if k in tries}
+    s.host.load("search_result", [r for r in rows if (r["question_id"], r["try_n"]) not in ask])
+    files, waits = s.host.model_files() if ask else {}, set(ask)
+
+    def cause(k: tuple[str, int]) -> str | None:
+        return loop_judge.why_missed(s.asked(k[0]), ask[k], first[k], files, s.run["judge"])[0]
+    for ended in loop_agents.as_they_end(cause, sorted(ask), int(s.host.settings.get("parallel", 4)), s.host) if ask else []:
+        of = {k: [r for r in rows if (r["question_id"], r["try_n"]) == k] for k in ended}
+        for k, why in ended.items():
+            last_search(of[k])["causes"] = why
+        s.host.load("search_result", [r for on in of.values() for r in on])
+        waits -= ended.keys()
+    if waits:
+        raise Stop(time_is_up(len(waits), "searched again"))
     return f"Sent {len(rows)} saved searches again ({len(seen)} different ones). No agent was asked for anything."
 
 
@@ -785,8 +845,9 @@ def together(s: State) -> str:
 
 def compare(s: State, candidate: Row) -> str:
     n, searching = candidate["candidate_n"], candidate["stage"] == "search"
-    read, move = (s.search_tallies, moved) if searching else (s.tallies, counted)
-    base, cand, aims = read(candidate["base_model_version"]), read(candidate["model_version"]), listed(candidate["aims"])
+    old, new, aims = candidate["base_model_version"], candidate["model_version"], listed(candidate["aims"])
+    skip, move = (s.left_out(old, new), moved) if searching else ({}, counted)
+    base, cand = (s.search_tallies(v, skip) if searching else s.tallies(v) for v in (old, new))
     rows, doubts = [], set() if searching else doubted(s, candidate)
     worse = set() if searching else {q for q, t in s.again(candidate).items() if t[1]}
     won = set() if searching else {q for q, x in s.mended(candidate).items() if x in ("gained", "used")}
@@ -807,36 +868,52 @@ def doubted(s: State, candidate: Row) -> set[str]:
     return s.doubts(candidate["model_version"])
 
 
+def named(s: State, fields: dict[str, str]) -> str:
+    """Fields by question, for a reason. A held-out question is only counted."""
+    shown = [f"{q} ({xs})" for q, xs in fields.items() if q not in s.hidden]
+    held = len(fields) - len(shown)
+    return "; ".join([*shown, *([f"{held} held out"] if held else [])])
+
+
 def result_of(s: State, candidate: Row, lucky: tuple[dict[str, Tally], dict[str, str]] | None = None) -> dict[str, Any]:
     """What the rule says of a measured candidate. With `lucky`, as if the extra tries had gone so."""
     split = {q: x["split"] for q, x in s.questions.items()}
     old, new = candidate["base_model_version"], candidate["model_version"]
     if candidate["stage"] == "search":
-        got, fewer = decide_search(split, s.search_tallies(old), s.search_tallies(new)), s.less_often(old, new)
-        named = [f"{', '.join(xs)} for {q}" for q, xs in fewer.items() if q not in s.hidden]
-        held = len(fewer) - len(named)
+        skip = s.left_out(old, new)
+        got, fewer = decide_search(split, s.search_tallies(old, skip), s.search_tallies(new, skip)), s.less_often(old, new)
         if got["result"] == "kept" and fewer:
-            got["reason"] += f". Came back less often than before: {'; '.join([*named, *([f'fields of {held} held out'] if held else [])])}"
+            got["reason"] += f". Came back less often than before: {named(s, {q: ', '.join(xs) for q, xs in fewer.items()})}"
+        unknown = dict[str, set[str]]()
+        for (q, _), xs in sorted(s.cause_unknown(old, new).items()):
+            unknown.setdefault(q, set()).update(xs)
+        if unknown:
+            got["reason"] += (f". Came back on more or fewer tries, and whether a search asked for it is not known, so it counts neither way: "
+                              f"{named(s, {q: ', '.join(sorted(xs)) for q, xs in unknown.items()})}")
         return got
     if s.unusable(new):
         return {"result": "waits", "reason": s.unusable(new), "gained": 0, "lost": 0}
     again, mended = lucky or (s.again(candidate), s.mended(candidate))
     got = decide_answers(split, s.tallies(old), s.tallies(new), listed(candidate["aims"]), s.doubts(new, extra=lucky is None), again, mended,
                          {q: tally(vs) for q, vs in s.on_model(old).items()}, s.is_together(candidate))
-    # `lucky` asks what the answers alone say. An edit that they would keep and that lost what search found is a person's to decide. The kept
-    # search edits together stay all the same: search improved, and answers that are no worse make that a gain. The loss is named.
-    lost = {} if lucky or got["result"] != "kept" else s.search_lost(candidate)
-    if lost:
-        named = [f"{q} ({fields})" for q, fields in lost.items() if q not in s.hidden]
-        held = len(lost) - len(named)
-        named = "; ".join([*named, *([f"{held} held out"] if held else [])])
+    # `lucky` asks what the answers alone say. An edit that they would keep and that lost what a search asked for is a person's to decide. The
+    # kept search edits together stay all the same: search improved, and answers that are no worse make that a gain. The loss is named.
+    if lucky or got["result"] != "kept":
+        return got
+    if lost := s.search_lost(candidate):
         if s.is_together(candidate):
             got["reason"] += (f". For a person to see: the agents' own searches no longer returned, on every try, every field that {len(lost)} question(s) need, "
-                              f"as they did before: {named}. The answers are no worse, so the edits stay")
-            return got
-        got.update(result="waits", reason=(
-            f"the answers would keep it, and search no longer returns every field that {len(lost)} question(s) need, as it did on every try before: "
-            f"{named}. {got['reason']}"))
+                              f"as they did before: {named(s, lost)}. The answers are no worse, so the edits stay")
+        else:
+            got.update(result="waits", reason=(
+                f"the answers would keep it, and search no longer returns every field that {len(lost)} question(s) need, as it did on every try before: "
+                f"{named(s, lost)}. {got['reason']}"))
+    # A field that no search asked for says nothing about the edit, so it holds nothing back.
+    if unasked := s.fields_lost(candidate, "NEVER-ASKED"):
+        got["reason"] += (f". Came back on every try before, and not on every try now, because no search asked for it: {named(s, unasked)}. "
+                          "That does not count against the edit. The search guidance is what mends it")
+    if unknown := s.fields_lost(candidate, None):
+        got["reason"] += f". Came back on every try before, and not on every try now, and why is not known: {named(s, unknown)}. That does not count against the edit"
     return got
 
 

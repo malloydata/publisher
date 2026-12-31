@@ -32,6 +32,9 @@ source: search_result is duckdb.table('data/search_result.parquet') include {
 
     #(doc) The needed fields the try still lacked after this search. Empty when it had them all.
     missing
+
+    #(doc) On the last search of a try sent again for an edit: each needed field that came back only before the edit or only with it, and whether a search of the try asked for it, such as "orders.region: NEVER-ASKED" or "orders.total: NOT-RETURNED". A field that no search asked for does not count for or against the edit. Empty when there is none, or it is not known.
+    causes
 }
 extend {
   dimension:
