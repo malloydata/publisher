@@ -56,15 +56,17 @@ async function savesIn(
    environmentName: string,
    packageName: string,
    amount: string,
+   files: Record<string, string> = FILES,
 ) {
    const folder = path.join(tmp, environmentName);
    fs.mkdirSync(folder);
-   for (const [name, text] of Object.entries(FILES)) {
+   for (const [name, text] of Object.entries(files)) {
       fs.writeFileSync(path.join(folder, name), text);
    }
    const origin = new DuckDBConnection("pg", path.join(folder, "pg.duckdb"));
    try {
       await origin.runSQL(`CREATE TABLE src_orders (id INTEGER, ${amount})`);
+      await origin.runSQL("CREATE TABLE src_people (name VARCHAR)");
       const connectionOf = async (name?: string) =>
          (name === "credible" ? lake.managed : origin) as Connection;
       const binder = new ExtractBinder(
@@ -110,7 +112,7 @@ async function savesIn(
          {
             folder,
             directory,
-            paths: Object.keys(FILES),
+            paths: Object.keys(files),
             inputs: [],
             connections: ["credible", "pg"].map((name) => ({
                name,
@@ -168,4 +170,31 @@ it("saves it again when a column of the origin has another type", async () => {
    const two = await savesIn("four", "sales", "amount INTEGER");
    expect(two.inputs).not.toEqual(one.inputs);
    expect(two.keys).not.toEqual(one.keys);
+});
+
+it("compiles each extract after the definitions of its own file", async () => {
+   const extract = (target: string, fields: string) =>
+      `#(extract) into="credible.${target}" freshness.window="1h"
+query: ${target}_extract is src -> { select: ${fields} }
+`;
+   const { inputs } = await savesIn("five", "sales", "amount DOUBLE", {
+      "orders.malloy": `source: src is pg.table('main.src_orders')
+${extract("orders", "id, amount")}${extract("order_ids", "id")}`,
+      // Another source of the same name.
+      "people.malloy": `source: src is pg.table('main.src_people')
+${extract("people", "name")}`,
+      "reader.malloy": ["orders", "order_ids", "people"]
+         .map((name) => `source: ${name} is credible.table('${name}')\n`)
+         .join(""),
+   });
+   const columns = inputs.flatMap((input) =>
+      input.kind === "table" && input.connection === "credible"
+         ? [[input.name, input.schema?.fields.map((field) => field.name)]]
+         : [],
+   );
+   expect(Object.fromEntries(columns)).toEqual({
+      orders: ["id", "amount"],
+      order_ids: ["id"],
+      people: ["name"],
+   });
 });
