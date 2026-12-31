@@ -8174,9 +8174,9 @@ components:
             What the binding check found when this load held the input to its
             contract (docs/inputs.md, §4); absent when the load checked
             nothing (a load that captured the contract), unless only refused
-            model files read the input. An error refuses the input (`verdict: refused`); a warning
-            refuses nothing. For an input that only refused model files read,
-            that finding comes first.
+            model files read the input. An error refuses the input
+            (`verdict: refused`); a warning refuses nothing. For an input that
+            only refused model files read, that finding comes first.
           items:
             $ref: "#/components/schemas/LoadFinding"
         state:
