@@ -192,7 +192,7 @@ export class VersionPermits {
    withStanding<R extends { connectionName: string; handle: string }>(
       rows: readonly R[],
    ): (R &
-      Partial<Omit<InputStanding, "healed">> & {
+      Partial<Omit<InputStanding, "healed" | "refusesAlways">> & {
          verdict?: "bound" | "refused";
          reason?: "healed";
       })[] {
@@ -205,9 +205,9 @@ export class VersionPermits {
       // As for a source with no access rule: one with a rule is always refused.
       const refuses = this.refuses(false);
       return rows.map((row) => {
-         const { healed, ...stands }: Partial<InputStanding> =
+         const { healed, refusesAlways, ...stands }: Partial<InputStanding> =
             by.get(inputKey(row.connectionName, row.handle)) ?? {};
-         const verdict = !refuses
+         const verdict = !(refuses || refusesAlways)
             ? undefined
             : (
                  {
