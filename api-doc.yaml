@@ -7515,8 +7515,8 @@ components:
             and planned, no table is bound yet, and a build would make one.
             `not_buildable`: it is planned, but a build skips it here for
             `reason` (`connection_cannot_hold_table` or
-            `materialization_off`), so it is answered live until that
-            changes. A source the plan refuses for an upstream it could not
+            `materialization_off`), so it is answered live, or 409 under
+            `refuse`, until that changes. A source the plan refuses for an upstream it could not
             read (`upstream_unread`), or on a read-only dialect (SQL Server),
             whose `connection_cannot_hold_table` is a plan refusal, is
             `refused`.
@@ -8368,7 +8368,8 @@ components:
             type creates no tables), `materialization_off` (a
             `#(materialize)` source, which only the served copy reads, in a
             package none of whose model files has a served copy: every one
-            is a notebook or a report), `served_copy` (a source the served copy
+            is a notebook or a report; answered live, or 409 under `refuse`),
+            `served_copy` (a source the served copy
             reads, `#(materialize)` or `#@ persist`, whose table is bound and
             built, but no model's served copy re-roots it, so its queries are
             answered live; `notServedIn` says where and why),
@@ -10249,9 +10250,11 @@ components:
             names the file. `build-plan-incomplete` (`warn`): the build plan
             leaves out the model files a published version refused, which
             `omittedFiles` lists and `inputFindings` reports, and keeps the
-            rest; or stored tables of one model file, as planning them
-            failed: `model` names it under the same rule, and what it
-            declares `freshness.fallback="refuse"` answers 409
+            rest; or stored tables of one model file, for a reason that
+            `omittedSources` or `omittedFiles` gives (planning them failed,
+            or a check did not finish and is done again with no reload):
+            `model` names that file only when the package publishes it, and
+            what was left out and declares `freshness.fallback="refuse"` answers 409
             `SOURCE_REFUSED`. Neither refuses the package.
             `served-copy-not-served`: the served copy (the author's own
             files, each stored source re-rooted on its table) leaves a
@@ -13286,7 +13289,8 @@ components:
             else twice its window; past only the window it still serves,
             marked stale), `connection_cannot_hold_table` (its connection creates no tables),
             `materialization_off` (only the served copy reads it, and no
-            model file of the package has a served copy), `served_copy` (only the served copy reads
+            model file of the package has a served copy; answered live, or 409
+            under `refuse`), `served_copy` (only the served copy reads
             it, and the served copy does not re-root it), `incompatible` (the
             table no longer matches the column contract its build recorded) or
             `contract_missing` (its build recorded no usable contract). An

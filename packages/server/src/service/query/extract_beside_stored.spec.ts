@@ -44,6 +44,11 @@ source: refusing is raw extend { join_one: plain with id, copy with id, strict w
 
 #(access_filter) category = $who
 source: filtered is beside extend {}
+source: viewed is copy extend {
+   join_one: strict with id
+   #(materialize) freshness.window=1h freshness.fallback=refuse
+   view: mine is { where: category = $who; aggregate: n, s is strict.n }
+}
 source: by_given is raw extend {
    join_one: plain on id = plain.id and plain.category = $who
    join_one: copy on id = copy.id and copy.category = $who
@@ -55,6 +60,9 @@ source: on_plain is plain extend { join_one: copy with id }
 #(authorize) $who = 'a'
 source: gated is beside extend {}
 `;
+
+/** Named as the address of an extract is. */
+const COPIED = "copied__x0123456789abcdef";
 
 const STATES = ["good", "absent", "expired", "lost"] as const;
 type State = (typeof STATES)[number];
@@ -78,7 +86,7 @@ function extractsBeside(
          "CREATE TABLE raw AS SELECT * FROM (VALUES (1, 'a', 1), (2, 'a', 2), (3, 'b', 4)) t(id, category, amount)",
       );
       await database.runSQL(
-         "CREATE TABLE copied AS SELECT * FROM raw WHERE id > 1",
+         `CREATE TABLE ${COPIED} AS SELECT * FROM raw WHERE id > 1`,
       );
       const table = (name: string) =>
          `${database.name}.table("${database.dialectName === "postgres" ? "public." : ""}${name}")`;
@@ -87,7 +95,7 @@ function extractsBeside(
             folder: path.join(root, "one"),
             directory: path.join(root, "saves"),
          },
-         { "base.malloy": model(table("raw"), table("copied")) },
+         { "base.malloy": model(table("raw"), table(COPIED)) },
          database,
       );
    }, 60_000);
@@ -110,7 +118,7 @@ function extractsBeside(
          ),
          {
             build: `build_${++builds}`,
-            extracts: ["copied"],
+            extracts: [COPIED],
             entries: Object.fromEntries(
                bound.map(([name, state]) => [
                   name,
@@ -170,6 +178,18 @@ function extractsBeside(
       });
    }, 120_000);
 
+   it("is no table of the warehouse to a view that must not be computed there", async () => {
+      const served = await serve({ plain: "good", strict: "good" }, ROWS);
+      expect((await ask(served, "run: viewed -> mine")).answer).toBe(
+         'database [{"n":1,"s":1}]',
+      );
+      // The same with its table gone is held.
+      const without = await serve({ plain: "good", strict: "absent" }, ROWS);
+      expect((await ask(without, "run: viewed -> mine")).answer).toStartWith(
+         "409 ",
+      );
+   }, 120_000);
+
    it("does not let a source answer live that refuses to", async () => {
       const query =
          "run: refusing -> { aggregate: p is plain.n, c is copy.n, s is strict.n }";
@@ -208,7 +228,7 @@ function extractsBeside(
          sql: string,
          options: object,
       ) =>
-         /\bcopied\b/.test(sql)
+         sql.includes(COPIED)
             ? Promise.reject(refusal)
             : run(sql, options)) as never);
       try {

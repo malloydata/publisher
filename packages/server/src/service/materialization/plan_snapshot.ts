@@ -404,13 +404,28 @@ function refusingTables(
    for (const one of plan.refusing ?? []) {
       const bySource = "sourceID" in one;
       const key = bySource ? one.sourceID : `${one.modelPath}#${one.name}`;
+      // Refused itself, or stored and never answered live: it is held as that.
+      if (
+         out.has(unaddressedHandle(key)) ||
+         refusesPastBound(planned[key]?.freshness?.fallback)
+      ) {
+         continue;
+      }
+      // For a view or a query that was left out: a table that holds the source's rows.
+      const base = Object.hasOwn(planned, key)
+         ? key
+         : plannedBaseOf(key, planned, plan.sourceBases);
+      const over = base && planned[base]!.sourceEntityId;
+      const built = over !== undefined && Object.hasOwn(named, over);
       out.set(unaddressedHandle(key), {
          sourceName: one.name,
          sourceIDs: bySource ? [one.sourceID] : [],
+         ...(over !== undefined ? { over } : {}),
          ...(!bySource && {
             query: { modelPath: one.modelPath, name: one.name },
          }),
-         built: false,
+         built,
+         ...(built && !held.has(over) ? { withdrawn: true } : {}),
       });
    }
    return out;

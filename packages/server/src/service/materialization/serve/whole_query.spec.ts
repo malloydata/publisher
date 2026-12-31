@@ -203,6 +203,13 @@ describe("which model answers a whole query", () => {
          });
       });
 
+      it("is refused, to be tried again, when a plan left out what the query calls", () => {
+         const left: ReachedTable = { ...refined("good"), ownRefusal: null };
+         expect(chooseForQuery([left], true, false, true)).toEqual({
+            refused: { sourceName: "refined", code: "load-table-unbuilt" },
+         });
+      });
+
       it("is in the state of that table where the table cannot answer", () => {
          expect(chooseForQuery([refined("absent")], true, false, true)).toEqual(
             {

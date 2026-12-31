@@ -295,8 +295,8 @@ source: afar is s extend { where: id > 2 }
          for (const how of HOW) {
             for (const [name, query] of Object.entries(ASKED)) {
                expect(await answer(served, query, how)).toBe(
-                  // `ur` joins `s`, and the first that is held is named.
-                  `409 ${name === "ur" ? "s" : name} load-table-unbuilt`,
+                  // `ur` joins `s` and `refines` is over it: the first that is held is named.
+                  `409 ${name === "br" ? "br" : "s"} load-table-unbuilt`,
                );
             }
             expect(
@@ -341,6 +341,55 @@ source: afar is s extend { where: id > 2 }
          for (const query of Object.values(ASKED)) {
             expect(await answer(served, query, how)).toStartWith("live ");
          }
+      }
+   });
+
+   it("holds a stored source that may answer live for its view that was left out, and not for its table", async () => {
+      const made = await version({
+         "m.malloy": `${HEAD}#(materialize) ${keysOf("live")}
+source: b is raw extend {
+   measure: n is count()
+   #(materialize) ${keysOf("refuse")}
+   view: v is { group_by: category; aggregate: n; order_by: category }
+}
+`,
+      });
+      const { plan } = made.storedTables;
+      const { sources, ...rest } = plan.plan!;
+      const [b, ...views] = Object.values(sources!).sort(
+         (x, y) => x.name.length - y.name.length,
+      );
+      expect([b!.name, ...views.map(({ name }) => name)]).toEqual([
+         "b",
+         "b__v__view",
+      ]);
+      // As the plan is when only the views of the file could not be planned.
+      const without = {
+         ...made,
+         storedTables: {
+            ...made.storedTables,
+            plan: {
+               ...plan,
+               plan: { ...rest, sources: { [b!.sourceID]: b! } },
+               unplanned: {
+                  files: ["m.malloy"],
+                  refusing: [{ sourceID: b!.sourceID, name: "b" }],
+               },
+            },
+         },
+      };
+      const unbuilt = await serve(without, {});
+      const built = await serve(without, { b: `${MORE} LIMIT 1` });
+      for (const how of HOW) {
+         expect(await answer(unbuilt, "run: b -> v", how)).toBe(
+            "409 b load-table-unbuilt",
+         );
+         expect(await answer(built, "run: b -> v", how)).toBe(
+            'database [{"category":"a","n":1}]',
+         );
+         expect(await answer(built, "run: b -> { aggregate: n }", how)).toBe(
+            'database [{"n":1}]',
+         );
       }
    });
 });

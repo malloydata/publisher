@@ -64,8 +64,8 @@ export interface ReachedTable {
    reason?: ServedCopyProblemReason;
    /** Why the plan holds no table for it, so that no build makes one. */
    unplanned?: RefusedReason;
-   /** For one with no table of its own, in the state of the table that it refines: why it has none. */
-   ownRefusal?: RefusedReason;
+   /** For one with no table of its own, in the state of the table that it refines: why it has none, or null where a plan left it out. */
+   ownRefusal?: RefusedReason | null;
    /** Whether the form reads its table. */
    inForm: boolean;
 }
@@ -119,8 +119,8 @@ export function chooseForQuery(
    // One that refines a stored source before that source: the caller is told of the one
    // it queried, never of another with the stored source's definition.
    const inOrder = [
-      ...reached.filter(({ ownRefusal }) => ownRefusal),
-      ...reached.filter(({ ownRefusal }) => !ownRefusal),
+      ...reached.filter(({ ownRefusal }) => ownRefusal !== undefined),
+      ...reached.filter(({ ownRefusal }) => ownRefusal === undefined),
    ];
    const blocked = inOrder.filter((t) => t.refuses && t.state !== "good");
    const final =
@@ -148,13 +148,14 @@ export function chooseForQuery(
       };
    }
    // The table that it refines is good, and does not answer this query.
-   const own = live && reached.find(({ ownRefusal }) => ownRefusal);
+   const own =
+      live && reached.find(({ ownRefusal }) => ownRefusal !== undefined);
    if (own) {
       return refused({
          sourceName: own.sourceName,
          state: "absent",
          refuses: true,
-         unplanned: own.ownRefusal,
+         unplanned: own.ownRefusal ?? undefined,
          inForm: false,
       });
    }
@@ -209,7 +210,7 @@ export function storedTablesReached(
                  code: refusal.code,
                  ...(refusal.unplanned && { unplanned: refusal.unplanned }),
               }),
-         ...(at !== h.address && { ownRefusal: h.refusing?.unplanned }),
+         ...(at !== h.address && { ownRefusal: h.refusing?.unplanned ?? null }),
          inForm: bindings.length > 0 && !leftOut.has(at),
       });
    }

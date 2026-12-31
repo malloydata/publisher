@@ -4649,7 +4649,7 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "The stored table of source orders must be rebuilt: it is past its freshness bound, was built where its connection no longer points, or is not as it was built, and this query reads a source that must not be answered live. Try again after the rebuild.",
+        "message": "The stored table of source orders must be rebuilt: it is past its freshness bound, was built where its connection no longer points, or is no longer there, and this query reads a source that must not be answered live. Try again after the rebuild.",
         "reason": "STORED_TABLE_UNAVAILABLE",
         "retry": "same_target",
         "scope": "all"
@@ -4661,7 +4661,7 @@
       "logs": []
     },
     "mcp": {
-      "message": "The stored table of source orders must be rebuilt: it is past its freshness bound, was built where its connection no longer points, or is not as it was built, and this query reads a source that must not be answered live. Try again after the rebuild.",
+      "message": "The stored table of source orders must be rebuilt: it is past its freshness bound, was built where its connection no longer points, or is no longer there, and this query reads a source that must not be answered live. Try again after the rebuild.",
       "suggestions": [
         "The query is fine, and changing it does not help: a stored table that it reads must be rebuilt first. Tell the user which one, where the message names its source.",
         "Retry the same query after the rebuild."
@@ -4672,7 +4672,7 @@
       "logs": []
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: The stored table of source orders must be rebuilt: it is past its freshness bound, was built where its connection no longer points, or is not as it was built, and this query reads a source that must not be answered live. Try again after the rebuild.",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The stored table of source orders must be rebuilt: it is past its freshness bound, was built where its connection no longer points, or is no longer there, and this query reads a source that must not be answered live. Try again after the rebuild.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."

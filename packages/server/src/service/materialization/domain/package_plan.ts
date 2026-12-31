@@ -110,10 +110,23 @@ export type RefusingDeclaration =
         name: string;
      };
 
+/** A declaration of a stored table, as its file writes it. */
+export interface StoredDeclaration {
+   /** What is held for it: the source, or for a view, a measure or a query the one it is over. */
+   one: RefusingDeclaration;
+   kind: "source" | "view" | "rollup";
+   /** Its own `freshness.fallback`. Absent: the package's default decides. */
+   fallback?: string;
+   /** The view, the measure or the query. */
+   result?: string;
+}
+
 /** The model files with a stored table that could not be planned ({@link PackagePlan.unplanned}). */
 interface Unplanned {
    /** Each one's path in the package. */
    files: string[];
+   /** Those of `files` where a check did not finish, which is done again with no reload. */
+   readAgain?: string[];
    /** What they declare `refuse`, and the plan holds nothing of. */
    refusing: RefusingDeclaration[];
 }
@@ -266,8 +279,8 @@ export interface PackagePlan<Finding = unknown> {
     */
    heldRollups: Record<string, HeldRollup>;
    /**
-    * The files that `plan.omittedSources` and `plan.omittedFiles` left out as planning
-    * their tables failed. Absent: none.
+    * The files that compile and that `plan.omittedSources` and `plan.omittedFiles` left
+    * a table of out. Absent: none.
     */
    unplanned?: Unplanned;
    databaseSourceEligibility: DatabaseSourceEligibility;

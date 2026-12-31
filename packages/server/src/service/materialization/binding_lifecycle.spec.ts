@@ -30,6 +30,7 @@ import { PlanLifecycle } from "./plan_lifecycle";
 import type { BuildPlan } from "./domain/types";
 import { pin } from "./domain/binding";
 import { unaddressedHandle } from "./domain/binding";
+import { storedTablesReached } from "./serve/whole_query";
 import type { SimulatedBuild } from "./simulated_build";
 
 const ADDRESS = "build-orders";
@@ -55,6 +56,7 @@ function recordingSource(answer: () => ObservedColumns) {
 async function lifecycle(
    columns: ObservedColumnsSource,
    planned: BuildPlan = makeBuildPlan(),
+   more: Partial<Parameters<typeof makePlanOutcome>[0]> = {},
 ) {
    const held: { binding?: BindingLifecycle } = {};
    const plan = new PlanLifecycle(
@@ -66,7 +68,7 @@ async function lifecycle(
       },
       () => held.binding?.publish(),
    );
-   await plan.load(okWorkerPlan(makePlanOutcome({ plan: planned })));
+   await plan.load(okWorkerPlan(makePlanOutcome({ plan: planned, ...more })));
    const binding = new BindingLifecycle({
       owner: {
          packageName: () => "pkg",
@@ -131,6 +133,88 @@ describe("a run's own read of the tables it would carry", () => {
       });
       expect(reads).toEqual([`database:run:${ADDRESS}`]);
       expect(held.unread.size).toBe(0);
+   });
+});
+
+describe("a package that is not a saved version, whose plan left a source out", () => {
+   it("holds it where it declares refuse, until a plan has it", async () => {
+      const sourceID = "held@m.malloy";
+      const omitted = makeBuildPlan({
+         omittedSources: [{ sourceID, reason: "upstream_check_incomplete" }],
+      });
+      const heldBy = async (
+         more: Partial<Parameters<typeof makePlanOutcome>[0]>,
+      ) => {
+         const { source } = recordingSource(() => READ);
+         const b = await lifecycle(source, omitted, more);
+         return pin(b.snapshot(), new Date()).store.refused.filter((t) =>
+            t.sourceIDs.includes(sourceID),
+         );
+      };
+      expect(
+         await heldBy({
+            unplanned: {
+               files: ["m.malloy"],
+               readAgain: ["m.malloy"],
+               refusing: [{ sourceID, name: "held" }],
+            },
+         }),
+      ).toMatchObject([
+         {
+            address: unaddressedHandle(sourceID),
+            sourceName: "held",
+            built: false,
+            code: "load-table-unbuilt",
+         },
+      ]);
+      expect(await heldBy({})).toEqual([]);
+   });
+
+   it("holds a stored source for its view under that source's own table", async () => {
+      const planned = makeBuildPlan();
+      const [{ sourceID, sourceEntityId }] = Object.values(planned.sources!);
+      const { source } = recordingSource(() => READ);
+      const b = await lifecycle(source, planned, {
+         unplanned: {
+            files: ["m.malloy"],
+            refusing: [{ sourceID, name: "orders" }],
+         },
+      });
+      const pinned = pin(b.snapshot(), new Date());
+      expect(
+         storedTablesReached(pinned, new Set([sourceID]), new Map()),
+      ).toMatchObject([
+         { sourceName: "orders", state: "absent", ownRefusal: null },
+      ]);
+      expect(pinned.store.refused).toMatchObject([{ over: sourceEntityId }]);
+   });
+
+   it("keeps the reason of one that is refused itself", async () => {
+      const { source } = recordingSource(() => READ);
+      const b = await lifecycle(
+         source,
+         makeBuildPlan({
+            refusedSources: {
+               "gated@m.malloy": {
+                  name: "gated",
+                  sourceID: "gated@m.malloy",
+                  tier: "database",
+                  reason: "access_filter",
+                  message: "a row filter stands on it",
+                  freshness: { fallback: "refuse" },
+               },
+            } as never,
+         }),
+         {
+            unplanned: {
+               files: ["m.malloy"],
+               refusing: [{ sourceID: "gated@m.malloy", name: "gated" }],
+            },
+         },
+      );
+      expect(pin(b.snapshot(), new Date()).store.refused).toMatchObject([
+         { sourceName: "gated", unplanned: "access_filter" },
+      ]);
    });
 });
 

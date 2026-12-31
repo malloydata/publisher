@@ -8,7 +8,7 @@ A `#(materialize)` source, persisted view or named query declared `freshness.fal
 
 Two cases differ. A source on a connection that can hold no table (SQL Server) still answers live, and from this release its warning says `neverLive: false` and its refusal record carries no `neverLive`, where both said `true`. A source that reads an extract's copy is still answered from the copy.
 
-The same holds where a model file's stored tables could not be planned: each source of it that declares `refuse`, itself or for a view, stored query or rollup over it, answers 409 until the file plans, and the package's `warnings` name the file (`build-plan-incomplete`). It ran live, with no warning.
+The same holds for what a build plan leaves out (`omittedSources`, `omittedFiles`), whatever the reason: each source that declares `refuse`, itself or for a view or stored query over it, answers 409 until a plan has it, with a retry advised. A rollup that was left out does so only where the plan does not have its source either. The package's `warnings` name the file (`build-plan-incomplete`). It ran live, with no warning.
 
 A source, view or named query that declares `freshness.fallback="live"`, or no fallback, answers as before.
 

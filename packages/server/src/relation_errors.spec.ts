@@ -12,6 +12,7 @@ import {
    isGone,
    isTableAbsent,
    isTypeRejection,
+   missingTableName,
    startsInputRecheck,
 } from "./relation_errors";
 
@@ -52,6 +53,47 @@ describe("isMissingRelation: a stored read's drift trigger and an input re-check
          "Binder Error: No function matches the given name and argument types 'abs(STRING_LITERAL, INTEGER_LITERAL)'.",
       ]) {
          expect(isMissingRelation(new Error(message))).toBe(false);
+      }
+   });
+});
+
+describe("missingTableName: which table a query failed for the lack of", () => {
+   it.each([
+      [
+         'Catalog Error: Table with name s_1 does not exist!\nDid you mean "other"?\n\nLINE 2: FROM lake.main.s_1',
+         ["s_1"],
+      ],
+      ['relation "public.orders" does not exist', ["public", "orders"]],
+      [
+         "Not found: Table my-proj:sales.orders was not found in location US",
+         ["my-proj", "sales", "orders"],
+      ],
+      [
+         "SQL compilation error:\nObject 'DB.S.ORDERS' does not exist or not authorized.",
+         ["DB", "S", "ORDERS"],
+      ],
+      ["Table 'sales.orders' doesn't exist", ["sales", "orders"]],
+      [
+         "line 1:15: Table 'hive.s.orders' does not exist",
+         ["hive", "s", "orders"],
+      ],
+      ["Invalid object name 'dbo.missing'.", ["dbo", "missing"]],
+      [
+         "[TABLE_OR_VIEW_NOT_FOUND] The table or view `main`.`s`.`orders` cannot be found.",
+         ["main", "s", "orders"],
+      ],
+   ])("%s", (message, name) => {
+      expect(missingTableName(new Error(message))).toEqual(name);
+   });
+
+   it("says nothing where the error names no table", () => {
+      for (const message of [
+         'column "amount" does not exist',
+         'Binder Error: Referenced column "amount" not found\nLINE 1: FROM s_1',
+         "Catalog Error: Scalar Function with name nope_fn does not exist!",
+         "permission denied for table orders",
+      ]) {
+         expect(missingTableName(new Error(message))).toBeUndefined();
       }
    });
 });

@@ -349,8 +349,8 @@ export interface RefusingTable {
    /** Why the plan holds no table for it: no build makes one until a later plan does. */
    readonly unplanned?: RefusedReason;
    /**
-    * With {@link unplanned}: the address of the stored source that it refines, whose
-    * table answers it as it answers a reader of that source that refuses live.
+    * With no table of its own: the address of the stored source that it refines, or
+    * that its view or query is over, whose table answers it as it answers a reader of that source that refuses live.
     */
    readonly over?: string;
    /** For a rollup with no planned table: the measure whose queries it holds (`HeldRollup`). */

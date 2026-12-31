@@ -3942,7 +3942,7 @@ export class ServerStartingError extends ServiceUnavailableError {
 
 /**
  * A query needs a stored table that is past its freshness bound, no longer where its
- * connection or destination points, or gone or altered there, and a source it reads must not be answered
+ * connection or destination points, or gone, and a source it reads must not be answered
  * live. A rebuild repairs it, so a 503 to retry, never a final refusal. It names the
  * source whose table must be rebuilt, and not where that table was. An extract whose
  * destination has moved since its build answers it too, named by its target
@@ -3963,7 +3963,7 @@ export class StoredTableUnavailableError extends ServiceUnavailableError {
       super(
          extract !== undefined
             ? `The table of the extract into ${extract} must be rebuilt: it was built where its storage destination no longer points, and an extract is never answered live. Try again after the rebuild.`
-            : `${of ? `The stored table of source ${of}` : "A stored table that this query reads"} must be rebuilt: it is past its freshness bound, was built where its connection no longer points, or is not as it was built, and this query reads a source that must not be answered live. Try again after the rebuild.`,
+            : `${of ? `The stored table of source ${of}` : "A stored table that this query reads"} must be rebuilt: it is past its freshness bound, was built where its connection no longer points, or is no longer there, and this query reads a source that must not be answered live. Try again after the rebuild.`,
       );
       this.name = "StoredTableUnavailableError";
       if (extract !== undefined) this.extract = extract;

@@ -15,7 +15,7 @@
  *
  * The keying rule: a declaration is identified by its `sourceID`, a stored
  * table by `(sourceEntityId, destination)`, and a name is for display and logs
- * only. A `sourceID` survives import import and re-export, so a source an
+ * only. A `sourceID` survives import and re-export, so a source an
  * `index.malloy` re-exports is one node in every model that can see it.
  *
  * Pure: it reads the compiled IR it is handed and nothing else.

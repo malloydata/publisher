@@ -102,7 +102,7 @@ const VERDICT_REASONS: Readonly<
    materialization_off: {
       unbuildable: true,
       callerMessage:
-         "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live.",
+         "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live, or 409 under `refuse`.",
    },
    stale: {
       callerMessage:
@@ -525,7 +525,7 @@ function verdictFor(
          "materialization_off",
          `${subject} is materialized with #(materialize), which only the ` +
             `served copy reads, and no model file of the package has a ` +
-            `served copy, so its queries are answered live.`,
+            `served copy, so its queries are answered live, or 409 under \`refuse\`.`,
          ["Query it from a model file, not a notebook or a report."],
       );
    }

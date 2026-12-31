@@ -24,8 +24,8 @@ import type {
    ModelGateLines,
    PersistedQueryName,
    PersistedViewName,
-   RefusingDeclaration,
    SourceBase,
+   StoredDeclaration,
    SourceBuild,
 } from "./package_plan";
 import type { MaterializePlan, TablePlan } from "./table_plans";
@@ -210,15 +210,11 @@ export interface CompiledBuildPlan<Finding = unknown> {
     */
    sourceBases: Readonly<Record<string, readonly SourceBase[]>>;
    /**
-    * Each model file with a table that could not be planned, by its path, and which of
-    * those it declares `refuse`: `byDefault`, where the package's default says so and it does not.
-    * Absent: none.
+    * What each model file declares of its own sources and queries, by its path, with the
+    * URL that its sources are declared under.
     */
-   unplannedFiles?: Readonly<
-      Record<
-         string,
-         readonly { one: RefusingDeclaration; byDefault: boolean }[]
-      >
+   storedDeclarations?: Readonly<
+      Record<string, { url: string; declared: readonly StoredDeclaration[] }>
    >;
 }
 

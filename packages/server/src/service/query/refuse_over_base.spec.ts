@@ -20,6 +20,7 @@ import {
    type ServedVersion,
    servedVersion,
 } from "../../test_helpers/saved_version";
+import { logger } from "../../logger";
 import * as simulation from "../core/simulation";
 import { unrecordedAudit } from "../governance/access_record";
 
@@ -106,12 +107,19 @@ afterEach(async () => {
 });
 
 /** A version of `texts` over `rows`, and what its plan refuses, by name. */
-async function version(texts: Record<string, string>, rows: string) {
+async function version(
+   texts: Record<string, string>,
+   rows: string,
+   /** More tables with the rows of `raw`. */
+   also: readonly string[] = [],
+) {
    const at = path.join(root, `v${open.length}`);
    fs.mkdirSync(at);
    const db = new DuckDBConnection("duckdb", path.join(at, "data.duckdb"));
    open.push(db);
-   await db.runSQL(`CREATE TABLE raw AS ${rows}`);
+   for (const name of ["raw", ...also]) {
+      await db.runSQL(`CREATE TABLE ${name} AS ${rows}`);
+   }
    const made = await makeVersion(
       { folder: path.join(at, "files"), directory: path.join(at, "saves") },
       texts,
@@ -433,6 +441,67 @@ source: joins is raw extend { join_one: r is r(least is 0) on id = r.id }
             expect(message).toContain(`The stored table of source ${name} `);
             expect(message).not.toContain(build);
          }
+      }
+   });
+
+   it("answers with the database's error where another table of the query is gone, and logs both", async () => {
+      const { made } = await version(
+         {
+            "b.malloy": `${HEAD}${RAW}${REFUSE}
+source: s is raw extend { measure: n is count() }
+source: other is duckdb.table("other") extend { primary_key: id }
+${REFUSE}
+source: r is s extend {
+   join_one: other on id = other.id
+   dimension: mine is category = $role
+   where: mine
+   measure: others is other.count()
+}
+`,
+         },
+         ROWS,
+         ["other"],
+      );
+      const errors = spyOn(logger, "error").mockImplementation(() => logger);
+      const warnings = spyOn(logger, "warn").mockImplementation(() => logger);
+      const said = (spy: typeof errors, message: string) =>
+         (spy.mock.calls as unknown as [string, { table?: string }][])
+            .filter(([first]) => first === message)
+            .map(([, { table }]) => table);
+      try {
+         for (const how of [undefined, "compiling"] as const) {
+            const build = `beside_${how}`;
+            const served = await servedVersion(
+               made,
+               { s: ROWS },
+               { build, entries: { s: good("refuse") } },
+            );
+            const ask = () =>
+               answer(
+                  served,
+                  "run: r -> { aggregate: others }",
+                  { role: "a" },
+                  how,
+               ).then(String, (error: Error) => error);
+            expect(await ask()).toBe('database [{"others":2}]');
+            await open[0]!.runSQL("ALTER TABLE other RENAME TO moved");
+            const refused = (await ask()) as Error;
+            expect(refused).not.toBeInstanceOf(StoredTableUnavailableError);
+            expect(refused.message).toContain("other");
+            expect(said(errors, "Query execution error").at(-1)).toBe("other");
+            await open[0]!.runSQL("ALTER TABLE moved RENAME TO other");
+            await open[0]!.runSQL(`DROP TABLE s_${build}`);
+            expect(await ask()).toBeInstanceOf(StoredTableUnavailableError);
+            expect(
+               said(
+                  warnings,
+                  "A stored table was gone when a query read it",
+               ).at(-1),
+            ).toBe(`s_${build}`);
+         }
+      } finally {
+         errors.mockRestore();
+         warnings.mockRestore();
       }
    });
 

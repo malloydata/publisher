@@ -361,6 +361,37 @@ export function isMissingRelation(err: unknown): boolean {
    return MISSING_RELATION.some((re) => re.test(message));
 }
 
+/**
+ * The table that a query failed for the lack of ({@link isMissingRelation}), in the
+ * parts of its name that the engine gives. Undefined for a missing column, and where the
+ * engine does not say which: never read from the SQL that some engines quote after it.
+ */
+export function missingTableName(err: unknown): string[] | undefined {
+   const message = errMessage(err);
+   for (const re of MISSING_TABLE) {
+      const name = re.exec(message)?.[1];
+      if (name) return name.replace(/["`[\]]/g, "").split(/[.:]/);
+   }
+   return undefined;
+}
+
+const MISSING_TABLE: readonly RegExp[] = [
+   // DuckDB
+   /Catalog Error: Table with name (.+?) does not exist/,
+   // Postgres
+   /\brelation "([^"]+)" does not exist/,
+   // BigQuery
+   /Not found: Table (\S+)/,
+   // Snowflake
+   /\bObject '([^']+)' does not exist/i,
+   // MySQL, Trino
+   /\bTable '([^']+)' (?:doesn't|does not) exist/i,
+   // SQL Server
+   /Invalid object name '([^']+)'/i,
+   // Databricks
+   /TABLE_OR_VIEW_NOT_FOUND\][^`]*((?:`[^`]+`\.?)+)/,
+];
+
 const MISSING_RELATION: readonly RegExp[] = [
    // DuckDB
    /Binder Error: (Referenced column|Table)/,

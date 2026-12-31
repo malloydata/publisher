@@ -58,6 +58,21 @@ source: s is raw extend { measure: n is count() }
 `;
 
 describe("the steps that a plan saves", () => {
+   it("reach the live source of a rollup that is refused and holds its queries", async () => {
+      expect(
+         await stepsOf({
+            "a.malloy": `source: raw is duckdb.table("raw") extend { primary_key: id }
+source: o is raw extend {
+   where: amount > 0 and now > @2020
+   #(rollup) grain=[category] freshness.window=1h freshness.fallback=refuse
+   measure: total is amount.sum()
+}
+`,
+            "b.malloy": `import "a.malloy"\nsource: ox is o extend { where: id > 0 }\n`,
+         }),
+      ).toEqual({ ox: ["extend o"] });
+   });
+
    it("holds one step for each source that reaches a stored one, across files, and none for the others", async () => {
       expect(
          await stepsOf({

@@ -140,7 +140,7 @@ import {
    type ServedFrom,
    servedFromOf,
 } from "../materialization/serve/leg";
-import { startsInputRecheck } from "../../relation_errors";
+import { missingTableName, startsInputRecheck } from "../../relation_errors";
 import {
    liveRoundsBigIntegersAsPostgres,
    type ResultRows,
@@ -2594,8 +2594,15 @@ export class ModelServing {
          if (
             refinement &&
             !abortSignal?.aborted &&
-            isStoredSchemaError(error)
+            isStoredTableGone(failed, error, args.pinned)
          ) {
+            // The caller is not told what the engine said, so its table is logged.
+            logger.warn("A stored table was gone when a query read it", {
+               code: errorCodeOf(error),
+               packageName: this.host.packageName,
+               modelPath: this.host.modelPath,
+               table: missingTableName(error)?.join("."),
+            });
             const { liveRunnable } = prepared;
             throw new StoredTableUnavailableError(
                await this.nameOfTable(ctx, refinement, liveRunnable),
@@ -2863,6 +2870,7 @@ export class ModelServing {
          logFailure: () =>
             logger.error("Query execution error", {
                code: errorCodeOf(err),
+               table: missingTableName(err)?.join("."),
                packageName: this.host.packageName,
                modelPath: this.host.modelPath,
                // Its length, never its text (see "Query parsing error").
@@ -3583,6 +3591,29 @@ function everyTableOf(answer: Exclude<Answer, { leg: "live" }>): string[] {
       t?.tableId === undefined ? [] : [t.tableId],
    );
    return [...storedTablesOf(answer), ...own];
+}
+
+/** Whether `error` is that a stored table that `answer` reads is not there. */
+function isStoredTableGone(
+   answer: Answer,
+   error: unknown,
+   { snapshot }: Pinned,
+): boolean {
+   const missing = missingTableName(error)?.map((part) => part.toLowerCase());
+   if (answer.leg === "live" || !missing) return false;
+   const read = new Set(everyTableOf(answer));
+   const tables = [
+      ...snapshot.bindings.flatMap((b) =>
+         read.has(b.virtualHandle) ? [b.tablePath] : [],
+      ),
+      ...[...read].flatMap((id) => snapshot.entries[id]?.tableName ?? []),
+   ];
+   return tables.some((table) => {
+      const path = table.replace(/["`]/g, "").toLowerCase().split(/[.:]/);
+      // Each may leave out the database or the schema.
+      const given = Math.min(path.length, missing.length);
+      return path.slice(-given).join(".") === missing.slice(-given).join(".");
+   });
 }
 
 /** Whether a table `answer` reads is lost since the pin. */
