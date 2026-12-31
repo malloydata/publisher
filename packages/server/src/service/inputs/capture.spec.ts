@@ -29,6 +29,7 @@ import {
    type VersionContract,
 } from "./contract";
 import { heldByContract } from "./contract_config";
+import { inputTypeChanges } from "./input_type_changes";
 import { ContractSchemas } from "./contract_schemas";
 import { SchemaSource } from "./schema_source";
 
@@ -867,13 +868,16 @@ describe("a column that only a new path's source reads", () => {
       const at = withTables((s) => {
          s.tablePath = "lake.main.t";
       }).on;
-      const types = (names: string[]): Partial<NativeTypeReader> => ({
+      const types = (
+         names: string[],
+         nativeType = "INTEGER",
+      ): Partial<NativeTypeReader> => ({
          tables: async () => ({
             [upstreamTableKey({
                connectionName: "duckdb",
                table: "lake.main.t",
             })]: {
-               columns: names.map((name) => ({ name, nativeType: "INTEGER" })),
+               columns: names.map((name) => ({ name, nativeType })),
             },
          }),
       });
@@ -882,7 +886,7 @@ describe("a column that only a new path's source reads", () => {
          "source: b is duckdb.table('main.t') extend { accept: amount }";
       const { inputs: held } = await (
          await capture(first, at)
-      ).finish(types(["id"]));
+      ).finish(types(["id"], "INT4"));
       const over = async (names: string[]) =>
          (await capture(first + second, at, contractOf(held))).finish(
             types(names),
@@ -891,7 +895,18 @@ describe("a column that only a new path's source reads", () => {
       expect(missing).toEqual([]);
       expect(inputs).toHaveLength(1);
       expect(inputs[0].columns[0]).toEqual(held[0].columns[0]);
-      expect(inputs[0].columns.map((c) => c.name)).toEqual(["id", "amount"]);
+      expect(inputs[0].columns.map((c) => [c.name, c.nativeType])).toEqual([
+         ["id", "INT4"],
+         ["amount", "INTEGER"],
+      ]);
+      // The next version's types are all this release's: another spelling is no change.
+      const next = await (
+         await capture(first + second, at)
+      ).finish(types(["id", "amount"]));
+      expect(next.inputs[0].columns[0].nativeType).toBe("INTEGER");
+      expect(
+         inputTypeChanges(contractOf(next.inputs), contractOf(inputs), "1.0.0"),
+      ).toEqual([]);
    });
 });
 

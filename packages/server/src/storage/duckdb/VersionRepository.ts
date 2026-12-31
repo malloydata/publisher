@@ -131,6 +131,21 @@ export class VersionRepository {
       return row ? mapRow(row) : null;
    }
 
+   /** The id of the version with the highest `seq` below that of `versionId`. */
+   async getBefore(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<string | null> {
+      const row = await this.db.get<{ version_id: string }>(
+         `SELECT version_id FROM versions
+          WHERE environment_id = ? AND package_name = ? AND seq < (SELECT seq FROM versions WHERE ${KEY})
+          ORDER BY seq DESC LIMIT 1`,
+         [environmentId, packageName, environmentId, packageName, versionId],
+      );
+      return row?.version_id ?? null;
+   }
+
    /** Whether commitPublish of `versionId` would delete any run record. */
    async hasRunRecordsClearedByPublish(
       environmentId: string,

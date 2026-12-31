@@ -35,6 +35,7 @@ import {
 } from "../inputs/kept_contract";
 import { holderForSpecs } from "./holder_for_specs";
 import { inputRefused, unnamedInPublished } from "../inputs/missing_inputs";
+import { inputTypeChanges } from "../inputs/input_type_changes";
 import { packageDataNames, knownForNextLoad } from "../inputs/package_data";
 import { decodeCheckState, encodeCheckState } from "../inputs/check_state";
 import type { InputCheckState } from "../inputs/verdict";
@@ -524,6 +525,7 @@ interface ExhaustedTransientFailure {
 }
 
 type ApiPackage = components["schemas"]["Package"];
+type ApiPackageWarning = components["schemas"]["PackageWarning"];
 type ApiPackageStatus = components["schemas"]["PackageStatus"];
 type ApiPackageStatusEntry = components["schemas"]["PackageStatusEntry"];
 type ApiPackageServingState = components["schemas"]["PackageServingState"];
@@ -6839,6 +6841,46 @@ export class Environment {
          };
       } catch {
          return null;
+      }
+   }
+
+   /**
+    * What a publish of `pkg` warns of the types of its inputs' columns
+    * (`load-input-type-changed`): its contract beside that of the version published last
+    * before it, both as the store keeps them, so no database is read. None for a first
+    * version, or while one of the two has no whole contract. Never rejects, since the
+    * version is published.
+    */
+   public async inputTypeChanges(pkg: Package): Promise<ApiPackageWarning[]> {
+      const store = this.contractStore;
+      const environmentId = this.boundEnvironmentId;
+      const packageName = pkg.getPackageName();
+      const versionId = pkg.getVersionId();
+      if (!store || environmentId === null || !versionId) return [];
+      try {
+         const before = await store.getVersionBefore?.(
+            environmentId,
+            packageName,
+            versionId,
+         );
+         if (!before) return [];
+         const [now, was] = await Promise.all(
+            [versionId, before].map((id) =>
+               store.getWholeVersionContract?.(environmentId, packageName, id),
+            ),
+         );
+         if (!now || !was) return [];
+         return inputTypeChanges(
+            heldContractOf(now).contract,
+            heldContractOf(was).contract,
+            before,
+         );
+      } catch (error) {
+         logger.warn(
+            "Could not compare a new version's input types with the version before it",
+            { packageName, versionId, code: errorCodeOf(error) },
+         );
+         return [];
       }
    }
 

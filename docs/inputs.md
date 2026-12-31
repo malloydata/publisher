@@ -196,6 +196,17 @@ drifted lends its columns no type. A host's contract is completed only by its ho
 `upstreamSchemas`, each load reads the build plan's types live. Releases before 0.30.0 ignore the
 field, and two contracts are compared on `inputs` alone.
 
+**A publish says which types changed** (0.33.0). Its answer has the package warning
+`load-input-type-changed` for each table and `.sql()` text with a column of another type than in the
+version published last before it, whatever the two version numbers are. "Before" is the order in which
+this server received the versions, so on servers that a host fills, two may answer differently. The
+warning names the columns, with both types, a long one cut. Publisher compares the contracts of the
+two versions, by the database's own types where both have them, and reads no database for it. Two
+spellings of one type, such as Postgres's `int4` and `integer`, are no change. A first version has no such warning, and neither has
+one while it or the version before it has no whole contract. A column or a table that only one of
+the two reads is no change of a type. The warning refuses nothing, and is on no other answer: not on
+a dry run, a reload or a read of the package.
+
 **Where a contract lives.** The strict load that captures a contract returns it, in both forms: the
 `contracts.malloy` text and the machine form. Publisher never writes either into the package format.
 
@@ -1497,6 +1508,7 @@ code upper-cased.
 | `load-contract-unreadable` | warn | a later release wrote the version's recorded contract, in a format that this release does not read; cause `contract`. The version is held to what its tables hold when it is loaded, and the recorded contract stays as it is (item 26). Before 0.31.0: any contract that could not be read, whose version compiled live, unchecked | nothing |
 | `load-virtual-type-conflict` | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
 | `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the check's deadline, or its read failed without saying that one table is gone: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), the read was refused (permission denied, or Snowflake's `does not exist or not authorized`, at any level), a schema, dataset, database or catalog is missing, a credential, extension, download or HTTP read failed, a declared input's check file found missing a table the check's own reads had found (0.25.1), or the error is one Publisher does not know; or no check has read an input DuckDB 2.0 may type otherwise since the version was published on 0.29.x or earlier (0.30.0) | nothing: the handle keeps the verdict it had, and such an input is refused, to queries and builds, until one reads it |
+| `load-input-type-changed` | warn | since 0.33.0: a column has another type than in the version published last before this one ([§2](#2-contracts)). A package warning, on the answer to a publish alone; one per table or `.sql()` text, with the columns and both types | nothing |
 | `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, and a gate's own 403. Since 0.25.0 an

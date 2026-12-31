@@ -275,7 +275,7 @@ const EXACT_NATIVE_DIALECTS: ReadonlySet<string> = new Set([
  * synonyms are folded only within a dialect, so across a change of
  * dialect only case and spacing are.
  */
-function sharedDialect(a: unknown, b: unknown): string | undefined {
+export function sharedDialect(a: unknown, b: unknown): string | undefined {
    const x = dialectOf(a);
    return x !== undefined && x === dialectOf(b) ? x : undefined;
 }
