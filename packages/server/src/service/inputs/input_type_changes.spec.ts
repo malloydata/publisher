@@ -121,6 +121,90 @@ describe("a column's type beside the version before", () => {
       }
    });
 
+   it("is none for two spellings of one type on the same dialect", () => {
+      const typed = (nativeType: string, dialect?: string) =>
+         contract({
+            columns: [{ ...integer, nativeType }],
+            schema: { dialect },
+         });
+      for (const [dialect, one, other] of [
+         ["postgres", "varchar", "character varying"],
+         ["postgres", "timestamptz", "timestamp with time zone"],
+         ["postgres", "int4", "integer"],
+         ["snowflake", "TEXT", "VARCHAR"],
+         ["snowflake", "NUMBER(38,0)", "NUMBER"],
+         ["standardsql", "INTEGER", "INT64"],
+         ["duckdb", "INT8", "BIGINT"],
+         ["trino", "timestamp(3)", "timestamp"],
+         ["mysql", "int(11)", "int"],
+         ["databricks", "INT", "INTEGER"],
+         ["sqlserver", "numeric(10,0)", "decimal(10,0)"],
+      ]) {
+         const [a, b] = [typed(one, dialect), typed(other, dialect)];
+         expect([dialect, one, messages(a, b), messages(b, a)]).toEqual([
+            dialect,
+            one,
+            [],
+            [],
+         ]);
+      }
+      // One word is another type on another database.
+      expect(
+         messages(typed("INTEGER", "duckdb"), typed("INT64", "standardsql")),
+      ).toHaveLength(1);
+   });
+
+   it("is a change where a member's name differs by a space alone", () => {
+      const member = (name: string) =>
+         contract({
+            columns: [
+               {
+                  name: "address",
+                  type: "record",
+                  nativeType: `STRUCT("${name}" INTEGER)`,
+               },
+            ],
+            schema: { dialect: "duckdb" },
+         });
+      expect(messages(member("ab"), member("a b"))[0]).toContain(
+         '"address" (STRUCT("a b" INTEGER), now STRUCT("ab" INTEGER))',
+      );
+   });
+
+   it("finds a column by its own name before one that differs in case", () => {
+      const text = { ...integer, name: "ID", nativeType: "VARCHAR" };
+      expect(messages(table(integer), table(text, integer))).toEqual([]);
+      // Two that differ in case alone are neither of them another's.
+      expect(
+         messages(
+            table({ ...integer, name: "Id", nativeType: "DATE" }),
+            table(text, integer),
+         ),
+      ).toEqual([]);
+   });
+
+   it("reads each column a few times, however many a table has", () => {
+      const COUNT = 5_000;
+      for (const nativeType of ["INTEGER", undefined]) {
+         let reads = 0;
+         const wide = (prefix: string) => {
+            const columns = Array.from({ length: COUNT }, (_, i) => ({
+               type: "number",
+               nativeType,
+               get name() {
+                  reads++;
+                  return `${prefix}${i}`;
+               },
+            }));
+            return contract({ columns, schema: { fields: columns } });
+         };
+         for (const prefix of ["c", "C", "other"]) {
+            expect(messages(wide(prefix), wide("c"))).toEqual([]);
+         }
+         expect(reads).toBeLessThan(COUNT * 3 * 40);
+      }
+   });
+
    it("is none for a column, or an input, that only one version reads", () => {
       const other = { name: "note", type: "string", nativeType: "VARCHAR" };
       expect(messages(table(integer, other), table(integer))).toEqual([]);
@@ -187,6 +271,20 @@ describe("the warning", () => {
          });
       const [warning] = inputTypeChanges(at("BIGINT"), at("INTEGER"), "1.0.0");
       expect(JSON.stringify(warning)).not.toContain("abcdef123456");
+   });
+
+   it("cuts a long type and says so", () => {
+      const record = (last: string) =>
+         table({
+            name: "address",
+            type: "record",
+            nativeType: `STRUCT(${Array.from({ length: 500 }, (_, i) => `member_${i} INTEGER`).join(", ")}, z ${last})`,
+         });
+      const [message] = messages(record("DATE"), record("VARCHAR"));
+      expect(message).toMatch(
+         /"address" \(STRUCT\(member_0 INTEGER, .*… \[cut, \d+ characters\], now STRUCT\(.*… \[cut, \d+ characters\]\)\./,
+      );
+      expect(message.length).toBeLessThan(600);
    });
 
    it("names ten columns and counts the rest", () => {

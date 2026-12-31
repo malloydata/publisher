@@ -198,9 +198,11 @@ field, and two contracts are compared on `inputs` alone.
 
 **A publish says which types changed** (0.33.0). Its answer has the package warning
 `load-input-type-changed` for each table and `.sql()` text with a column of another type than in the
-version published last before it, whatever the two version numbers are. It names the columns, with
-both types. Publisher compares the contracts of the two versions, by the database's own types where
-both have them, and reads no database for it. A first version has no such warning, and neither has
+version published last before it, whatever the two version numbers are. "Before" is the order in which
+this server received the versions, so on servers that a host fills, two may answer differently. The
+warning names the columns, with both types, a long one cut. Publisher compares the contracts of the
+two versions, by the database's own types where both have them, and reads no database for it. Two
+spellings of one type, such as Postgres's `int4` and `integer`, are no change. A first version has no such warning, and neither has
 one while it or the version before it has no whole contract. A column or a table that only one of
 the two reads is no change of a type. The warning refuses nothing, and is on no other answer: not on
 a dry run, a reload or a read of the package.

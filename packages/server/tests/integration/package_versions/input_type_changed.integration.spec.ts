@@ -9,11 +9,12 @@
  * other answer does.
  */
 
-import { afterAll, beforeAll, expect, it } from "bun:test";
+import { afterAll, beforeAll, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
+import { VersionRepository } from "../../../src/storage/duckdb/VersionRepository";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 
 const ENV_NAME = "input-type-changed-env";
@@ -117,6 +118,20 @@ it("a publish answers it beside the version published last, whatever its number"
    expect(
       await publish("1.5.0", TEXTS, `/api/v0/projects/${ENV_NAME}`),
    ).toEqual(toText);
+}, 180_000);
+
+it("a comparison that fails does not fail the publish", async () => {
+   const before = spyOn(
+      VersionRepository.prototype,
+      "getBefore",
+   ).mockRejectedValue(new Error("the store is busy"));
+   try {
+      expect(await publish("4.0.0", TEXTS)).toEqual([]);
+      expect(before).toHaveBeenCalled();
+   } finally {
+      before.mockRestore();
+   }
+   expect(await publish("4.0.0", TEXTS)).toHaveLength(1);
 }, 180_000);
 
 it("no other answer has it", async () => {

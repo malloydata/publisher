@@ -8,8 +8,7 @@
  */
 
 import type { components } from "../../api";
-import { columnNamed } from "../materialization/domain/column_diff";
-import { withoutSharedNames } from "./binding_check";
+import { sharedDialect, withoutSharedNames } from "./binding_check";
 import type {
    ContractColumn,
    InputContract,
@@ -17,12 +16,16 @@ import type {
 } from "./contract";
 import { contractField, shapeOf } from "./duckdb_contract_types";
 import { shownInput } from "./missing_inputs";
+import { nativeRelation } from "./native_relation";
 
 /** `PackageWarning.code` of an input whose columns have other types than in the version before. */
 const INPUT_TYPE_CHANGED = "load-input-type-changed";
 
 /** The most columns that one warning names. */
 const COLUMNS_NAMED = 10;
+
+/** The most characters of one type that a warning shows: a record spells all its members. */
+const TYPE_SHOWN = 100;
 
 /**
  * One warning for each input of `now` that `before`, the contract of
@@ -60,34 +63,70 @@ export function inputTypeChanges(
 }
 
 function columnChanges(input: InputContract, was: InputContract): string[] {
-   const columnsBefore = withoutSharedNames(was).columns;
+   const columnBefore = finderOf(withoutSharedNames(was).columns);
+   const dialect = sharedDialect(was.schema, input.schema);
+   const shapes = [shapesOf(input), shapesOf(was)];
    return withoutSharedNames(input).columns.flatMap((column) => {
-      const before = columnNamed(columnsBefore, column.name);
+      const before = columnBefore(column.name);
       if (!before) return [];
-      const types = typesIfOther([input, column], [was, before]);
+      const types = typesIfOther([column, before], shapes, dialect)?.map(shown);
       return types ? [`"${column.name}" (${types[1]}, now ${types[0]})`] : [];
    });
 }
 
+/** The shape that Malloy gives each column of `input`, by its captured schema. */
+function shapesOf({ schema }: InputContract) {
+   const { fields } = (schema ?? {}) as { fields?: unknown };
+   const fieldNamed = finderOf(
+      Array.isArray(fields) ? (fields as { name: string }[]) : [],
+   );
+   return (column: ContractColumn) => {
+      const field = fieldNamed(column.name);
+      return shapeOf(contractField(field && [field], column));
+   };
+}
+
+/**
+ * Finds one of `columns` by its name, else by the only one that differs in case alone, as
+ * `columnNamed` does, but reads `columns` once: a table may have thousands.
+ */
+function finderOf<T extends { name: string }>(columns: readonly T[]) {
+   const exact = new Map(columns.map((column) => [column.name, column]));
+   const folded = new Map<string, T | undefined>();
+   for (const column of columns) {
+      const name = column.name.toLowerCase();
+      folded.set(name, folded.has(name) ? undefined : column);
+   }
+   return (name: string) => exact.get(name) ?? folded.get(name.toLowerCase());
+}
+
+function shown(type: string): string {
+   return type.length > TYPE_SHOWN
+      ? `${type.slice(0, TYPE_SHOWN)}… [cut, ${type.length} characters]`
+      : type;
+}
+
 /**
  * The two types as text, where they are not one. The database's own types say it
- * where both contracts have them. Else Malloy's do, with the members of a record.
+ * where both contracts have them, and two spellings of one type are one: a contract
+ * keeps those of the release that captured it. Else Malloy's types do, with the
+ * members of a record. Each pair is this version's, then the one before's.
  */
 function typesIfOther(
-   ...sides: [InputContract, ContractColumn][]
+   columns: ContractColumn[],
+   shapes: ((column: ContractColumn) => string)[],
+   dialect: string | undefined,
 ): string[] | undefined {
-   const native = sides.map(([, c]) => c.nativeType ?? c.nativeText);
+   const native = columns.map((c) => c.nativeType ?? c.nativeText);
    if (native.every((type) => type !== undefined)) {
-      const [now, before] = native.map((type) =>
-         type.replace(/\s+/g, "").toLowerCase(),
-      );
-      return now === before ? undefined : native;
+      const relation = nativeRelation(native[1], native[0], dialect);
+      return relation === "same" || relation === "remapped"
+         ? undefined
+         : native;
    }
-   const [now, before] = sides.map(([{ schema }, column]) =>
-      shapeOf(contractField((schema as { fields?: unknown })?.fields, column)),
-   );
+   const [now, before] = columns.map((column, i) => shapes[i](column));
    if (now === before) return undefined;
-   const said = sides.map(([, { numberKind, type, nativeType }]) =>
+   const said = columns.map(({ numberKind, type, nativeType }) =>
       type === "sql native" && nativeType ? nativeType : (numberKind ?? type),
    );
    return said[0] === said[1] ? [`another ${said[0]}`, said[1]] : said;

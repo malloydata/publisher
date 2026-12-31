@@ -226,11 +226,24 @@ describe("a publish's answer", () => {
       phase: "load",
    } as unknown as LoadFinding;
 
-   function app(findings: LoadFinding[]) {
+   type Warnings = NonNullable<
+      Awaited<ReturnType<Environment["describePackage"]>>["warnings"]
+   >;
+   const warning = (code: string): Warnings[number] => ({
+      code,
+      severity: "warn",
+      message: code,
+   });
+
+   function app(
+      findings: LoadFinding[],
+      own: Warnings = [],
+      typeChanges: Warnings = [],
+   ) {
       const added = fakeOf<Package>({
          getInputFindings: () => findings,
          inputsAnswer: () => ({}),
-         getPackageMetadata: () => ({ name: PKG }),
+         getPackageMetadata: () => ({ name: PKG, warnings: own }),
       });
       return buildRouteApp({
          packageController: { addPackage: async () => added },
@@ -240,9 +253,10 @@ describe("a publish's answer", () => {
                   describePackage: async () => ({
                      name: PKG,
                      versionId: "1.0.0",
+                     warnings: own,
                   }),
                   contentHashOf: () => undefined,
-                  inputTypeChanges: async () => [],
+                  inputTypeChanges: async () => typeChanges,
                }),
          },
       });
@@ -259,6 +273,19 @@ describe("a publish's answer", () => {
          expect(
             (res.body.inputFindings as LoadFinding[]).map((f) => f.code),
          ).toEqual(["load-model-refused"]);
+      });
+
+      it(`has what the types say beside the package's own warnings, on /${route}`, async () => {
+         const res = await request(
+            app([], [warning("own")], [warning("load-input-type-changed")]),
+         )
+            .post(`${API_PREFIX}/${route}/acme/packages`)
+            .send({ name: PKG, location: "/tmp/sales" })
+            .expect(200);
+         expect((res.body.warnings as Warnings).map((w) => w.code)).toEqual([
+            "own",
+            "load-input-type-changed",
+         ]);
       });
 
       it(`carries none when the load reported none, on /${route}`, async () => {
