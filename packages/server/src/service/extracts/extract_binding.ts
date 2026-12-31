@@ -469,6 +469,12 @@ export interface ExtractEnvironment {
          timeoutMs?: number;
       },
    ): Promise<GeneratedDescription>;
+   /**
+    * Its connections are looked up to read tables of the databases, never for a compile
+    * of the package. Where each extract goes is worked out, and no query of one is
+    * compiled: one that would be refused by itself is not.
+    */
+   placesOnly?: true;
    /** The current generation of destination connections. */
    destinationConfig(): MalloyConfig;
    /**
@@ -5319,6 +5325,7 @@ export class ExtractBinder {
       if (findings.length > 0) {
          throw new ExtractDeclarationError(findings);
       }
+      if (this.env.placesOnly) return scan;
       const describes: Describes = {
          whatIf,
          memo: new Map(),

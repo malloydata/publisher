@@ -19,7 +19,10 @@ import type { VersionRecord } from "../compile/saves/version_record";
 import type { WrittenSave } from "../compile/saves/written_saves";
 import { VersionMaker } from "../compile/saves/version_maker";
 import type { StartingEnvironment } from "../environment/environment";
-import type { ExtractEnvironment } from "../extracts/extract_binding";
+import {
+   ExtractBinder,
+   type ExtractEnvironment,
+} from "../extracts/extract_binding";
 import type { VersionContract } from "../inputs/contract";
 import { asNamed } from "../inputs/contract_config";
 import { withModel } from "../package/load_package";
@@ -617,4 +620,20 @@ query: bad_x is origin.table('main.src') -> { select: not_there }`,
    await stand.restart({ captures: false });
    expect(compiled()).toEqual(before);
    expect(await versions.extractsOf(key)).toEqual(recorded);
+}, 60_000);
+
+it("compiles no query of an extract at a start or a bind that finds every model", async () => {
+   await bound();
+   const compiles = spyOn(
+      ExtractBinder.prototype as unknown as { compile(): Promise<unknown> },
+      "compile",
+   );
+   try {
+      await stand.restart({ captures: false });
+      expect(await stand.held.rebind(NAME)).toBeUndefined();
+      expect(saved()).toEqual([]);
+      expect(compiles).not.toHaveBeenCalled();
+   } finally {
+      compiles.mockRestore();
+   }
 }, 60_000);
