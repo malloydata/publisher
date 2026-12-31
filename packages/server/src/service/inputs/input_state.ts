@@ -188,7 +188,10 @@ function unfinishedFinding(
       code: "load-check-incomplete",
       location: { sourceName },
       message: `The last check of an input of source ${sourceName}, at ${triedAt.toISOString()}, did not finish: ${plainly(why)}.`,
-      why: "The input keeps the state it had. The next check may finish. If the database gave an error, the server's log has it, by connection and time.",
+      why:
+         regexRefusalAdvice(why) === undefined
+            ? "The input keeps the state it had. The next check may finish. If the database gave an error, the server's log has it, by connection and time."
+            : "The input keeps the state it had. No check of it finishes until a new version without that match is published.",
       detail: operatorDetail(input),
    };
 }

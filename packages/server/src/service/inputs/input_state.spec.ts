@@ -164,6 +164,19 @@ describe("a check that did not finish", () => {
       expect(findings[0].message).toContain(said);
    });
 
+   it("says that no check finishes, and not that the next may, where the connection refuses a match", () => {
+      const [finding] = tried(
+         "Connection 'md' refuses `~` in SQL: its database does not accept the setting that makes it match the whole text. Write `regexp_full_match(text, pattern)` for that, or `regexp_matches(text, pattern)` to match any part",
+      );
+      expect(finding.message).toContain("no later check finishes");
+      expect(finding.why).toBe(
+         "The input keeps the state it had. No check of it finishes until a new version without that match is published.",
+      );
+      expect(tried("something odd")[0].why).toContain(
+         "The next check may finish.",
+      );
+   });
+
    it.each([
       'password authentication failed for user "hidden_place"',
       "permission denied for schema hidden_place",
