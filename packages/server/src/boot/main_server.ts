@@ -751,10 +751,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const bearerTokens = configuredBearerTokens();
    const BEARER_AUTH_ON = bearerTokens.length > 0;
    logListenerAuthState(bearerTokens, "the REST, MCP and admin listeners");
-   const mcpApp = buildHost ? null : createMcpApp(appServices, bearerTokens);
+   const mcpApp = buildHost
+      ? null
+      : createMcpApp(appServices, bearerTokens, MCP_HOST);
 
    const app = createMainApp({
       controllers: appServices,
+      bindHost: PUBLISHER_HOST,
       role: settings.get("role"),
       dataAppRuntimePath: dataAppRuntimePath(path.dirname(__filename_esm)),
       // In development the Console is proxied to the Vite dev server instead;

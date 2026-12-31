@@ -15,6 +15,7 @@ import { createProxyMiddleware } from "http-proxy-middleware";
 import * as path from "path";
 import { MAX_OVERLAY_BYTES } from "../constants";
 import { frameAncestorsMiddleware } from "./frame_ancestors";
+import { loopbackHostGuard } from "./host_origin_guard";
 import {
    drainingGuard,
    registerHealthEndpoints,
@@ -31,7 +32,7 @@ import {
 } from "../listener_auth";
 import { loggerMiddleware } from "../logger";
 import { rateLimitMiddleware } from "./rate_limit";
-import type { SettingValue } from "../settings";
+import { settings, type SettingValue } from "../settings";
 import { registerLegacyRoutes } from "./server-old";
 import { isOverlayRoute } from "../service/compile/request_overlay";
 import type { AppServices } from "./app_services";
@@ -75,6 +76,8 @@ export interface MainAppOptions {
     * asks for none. Defaults to `auth.bearerTokens`.
     */
    bearerTokens?: readonly string[];
+   /** The address its listener binds, which decides the Host check. Defaults to `host`. */
+   bindHost?: string;
    /** Leave `/metrics` open while tokens are set. Defaults to `auth.metricsOpen`. */
    metricsOpen?: boolean;
 }
@@ -95,6 +98,11 @@ export function createMainApp(options: MainAppOptions): express.Express {
    // too: a refusal costs less than counting it, and a token of 16 or more
    // characters is not found by guessing.
    const bearerTokens = options.bearerTokens ?? configuredBearerTokens();
+   const hostGuard = loopbackHostGuard(
+      options.bindHost ?? settings.get("host"),
+      bearerTokens,
+   );
+   if (hostGuard) app.use(hostGuard);
    // With tokens set, CORS goes first too, so a 401 carries its headers and
    // the dev Console reads the 401, not an opaque CORS failure. Unset, the
    // order stays as it was.
