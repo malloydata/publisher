@@ -139,6 +139,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "duckdb.threads": "PUBLISHER_DUCKDB_THREADS",
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
    "store.onUnusable": "PUBLISHER_STORE_ON_UNUSABLE",
+   "store.directory": "PUBLISHER_STORE_DIRECTORY",
    "store.backend": "PUBLISHER_STORE_BACKEND",
    "store.postgresUrl": "PUBLISHER_STORE_POSTGRES_URL",
    "store.secretsKey": "PUBLISHER_STORE_SECRETS_KEY",
