@@ -1097,8 +1097,9 @@ function declaresMaterialization(ctx: CompileContext): boolean {
 
 /**
  * Whether `pkg`'s one build plan plans any table, a stored entry or an
- * extract; true while its extracts are still being planned, so the checks
- * run rather than be skipped on a plan not yet known.
+ * extract; true while its extracts are still being planned, and where they
+ * could not be planned, so the checks run rather than be skipped on a plan
+ * not yet known.
  */
 function plansAnyTable(pkg: Package): boolean {
    try {

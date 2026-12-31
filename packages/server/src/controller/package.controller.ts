@@ -537,8 +537,9 @@ export class PackageController {
 
    /**
     * `GET …/build-plan`: the persist build plan of the load; an empty plan
-    * when the package declares no persist source, and 503 when the plan could
-    * not be derived at load.
+    * when the package declares no persist source, 409 when the plan could
+    * not be derived at load, and the stored tables' part marked
+    * `extractsUnplanned` where its extracts could not be planned.
     */
    public async getPackageBuildPlan(
       environmentName: string,
@@ -561,6 +562,8 @@ export class PackageController {
                "Retrying the read does not.",
          );
       }
+      // The read starts no planning: a plan marked `extractsUnplanned` is
+      // answered as it is, whoever read the route before.
       return valueInPackageFolder(pkg.getBuildPlan(), pkg.getPackagePath());
    }
 
@@ -837,7 +840,8 @@ export class PackageController {
                   // being planned throws BuildPlanRefreshingError, to
                   // retry. A plan that could not be derived answers no
                   // plan, never the extracts alone as if they were the
-                  // whole.
+                  // whole. One whose extracts could not be planned is
+                  // answered with its mark, also when it holds nothing else.
                   const plan = pkg.isBuildPlanUnavailable()
                      ? undefined
                      : pkg.getBuildPlan();
