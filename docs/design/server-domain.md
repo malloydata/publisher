@@ -1066,8 +1066,9 @@ What enforces each invariant once B1 lands:
 | SD-I20         | unchanged (the marker's codec)                                                                                                                                                                              |
 | SD-I21, SD-I22 | in-process: a copy's facts and a version's load phase are memory                                                                                                                                            |
 
-**Which 0.27.0 phases are worth doing before storage takes over.** v1's track B lands after v1's step 3: B1
-before 1.0.0 (written beside the old records from 0.33.0, read from 0.34.0; decided 2026-12-28), B4 possibly after it (proposed). So the locks stay the correctness mechanism for at least one more minor. A phase is worth
+**Which 0.27.0 phases are worth doing before storage takes over.** v1's track B lands after v1's step 3. No
+release has B1 yet, and what of it lands before 1.0.0 is open (decided 2026-12-31: 0.33.0 writes no new build records). B4
+comes possibly after 1.0.0 (proposed). So the locks stay the correctness mechanism for at least one more minor. A phase is worth
 doing now when what it builds stays in memory under v1 (v1 keeps in-memory objects as caches of the catalog), or
 when it fixes a race that ships before B1. It becomes moot when B1 replaces what it builds. The maintainer approved these verdicts on 2026-12-16 (SD-Q11); they are the plan.
 
