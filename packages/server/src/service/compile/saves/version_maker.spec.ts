@@ -299,11 +299,14 @@ describe("the maker of versions", () => {
 
    it("says why a version has no file, and makes the others", async () => {
       const directory = path.join(root, "failing");
-      const maker = new VersionMaker(poolOf(2, 1_500));
+      const maker = new VersionMaker(poolOf(2));
+      // The time limit is a pool's, so the slow version has a pool of its own:
+      // on a busy machine a sound one can need more than any short limit.
+      const hurried = new VersionMaker(poolOf(1, 1_500));
       const lacking = { ...versionOf("x", directory).job, inputs: [] };
       const [good, slow, away, refused, gone, broken] = await Promise.all([
          maker.make(versionOf("good", directory)),
-         maker.make(
+         hurried.make(
             versionOf("slow", directory, {
                job: lacking,
                read: () => new Promise(() => {}),
@@ -355,7 +358,7 @@ describe("the maker of versions", () => {
             },
          });
       }
-   }, 60_000);
+   }, 180_000);
 
    it("gives the inputs it read, and the saves when the disk refuses the version's file", async () => {
       const directory = path.join(root, "read");

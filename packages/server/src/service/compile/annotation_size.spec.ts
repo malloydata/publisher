@@ -122,18 +122,34 @@ beforeAll(async () => {
    }
 });
 
+/**
+ * The shortest of three tries, in ms. A refusal that parsed first is slow every
+ * time, while a busy runner slows one try now and then: a single try failed a
+ * macOS gate at 211 ms against 200 for one that a laptop makes in about 17 ms.
+ */
+async function bestOfThree(run: () => unknown): Promise<number> {
+   let best = Infinity;
+   for (let i = 0; i < 3; i++) {
+      const started = performance.now();
+      await run();
+      best = Math.min(best, performance.now() - started);
+   }
+   return best;
+}
+
 async function refusedFast(
    run: () => Promise<unknown>,
    says: string,
 ): Promise<void> {
-   const started = performance.now();
-   const error = await run().then(
-      () => new Error("expected a refusal"),
-      (e: Error) => e,
-   );
-   expect(performance.now() - started).toBeLessThan(fastMs);
-   expect(error).toBeInstanceOf(BadRequestError);
-   expect(error.message).toContain(says);
+   const best = await bestOfThree(async () => {
+      const error = await run().then(
+         () => new Error("expected a refusal"),
+         (e: Error) => e,
+      );
+      expect(error).toBeInstanceOf(BadRequestError);
+      expect(error.message).toContain(says);
+   });
+   expect(best).toBeLessThan(fastMs);
 }
 
 const LONG = `${MAX_ANNOTATION_CHARS} characters`;
@@ -272,20 +288,13 @@ describe("annotationLimitProblem", () => {
       expect(scanned).toBeLessThanOrEqual(2 * text.length);
    });
 
-   // The best of three: a refusal that parsed first is slow every time, while
-   // a runner busy with two other suites slows one try now and then. A single
-   // try failed a macOS gate at 211 ms against 200 for a refusal a laptop
-   // makes in about 17 ms.
-   it("is fast on a megabyte of annotation", () => {
+   it("is fast on a megabyte of annotation", async () => {
       const text = `# ${properties(100_000)}\n`;
-      let best = Infinity;
-      for (let i = 0; i < 3; i++) {
-         const started = performance.now();
+      const best = await bestOfThree(() =>
          expect(() => assertAnnotationsWithinLimits([text])).toThrow(
             BadRequestError,
-         );
-         best = Math.min(best, performance.now() - started);
-      }
+         ),
+      );
       expect(best).toBeLessThan(fastMs);
    });
 });
@@ -393,17 +402,18 @@ describe("routes that take caller Malloy text", () => {
          [BIG_FLAG, LONG],
          [NESTED_FLAGS, TOTAL],
       ]) {
-         const started = performance.now();
-         const result = await handler!({
-            environmentName: "env",
-            packageName: "pkg",
-            modelPath: "m.malloy",
-            source,
-            scope: "file",
+         const best = await bestOfThree(async () => {
+            const result = await handler!({
+               environmentName: "env",
+               packageName: "pkg",
+               modelPath: "m.malloy",
+               source,
+               scope: "file",
+            });
+            expect(result.isError).toBe(true);
+            expect(JSON.stringify(result.content)).toContain(says);
          });
-         expect(performance.now() - started).toBeLessThan(fastMs);
-         expect(result.isError).toBe(true);
-         expect(JSON.stringify(result.content)).toContain(says);
+         expect(best).toBeLessThan(fastMs);
       }
    });
 
