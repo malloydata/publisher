@@ -35,9 +35,10 @@ export interface KeptVersion {
    written?: { key: string; file: VersionFile };
    /**
     * Reads what its making needs. Called once it is its turn, and not when it has a
-    * file. Throws a {@link NotMadeError} where it can name the cause.
+    * file. Throws a {@link NotMadeError} where it can name the cause. `file`: its own,
+    * for a job that is to make the keys in it again.
     */
-   toMake(): Promise<Omit<VersionToMake, "background">>;
+   toMake(file?: VersionFile): Promise<Omit<VersionToMake, "background">>;
 }
 
 /** Why a version is not loaded, in words for a caller. */

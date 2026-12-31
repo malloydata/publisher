@@ -40,6 +40,11 @@ export interface VersionFile {
    listing?: object;
    /** Absent: they were not planned. */
    storedTables?: PlannedTables;
+   /**
+    * The SQL texts that could not be read. Every key in `files` holds them, and no
+    * contract does: a job that makes one of those keys again is given them. Absent: none.
+    */
+   refusedSql?: { connection: string; dialect: string; sql: string }[];
 }
 
 /** A name a file exports, and where what it names is declared. */

@@ -159,6 +159,11 @@ type LoadWith = Omit<
    "listed" | "settled" | "workers" | "hold"
 >;
 
+const fileOf = (version: HeldVersion): VersionFile | undefined =>
+   version.state === "loaded"
+      ? version.record.current.compiled?.version
+      : undefined;
+
 /** The files that a version goes without: their text does not compile. */
 const failedIn = ({ files }: VersionFile): ToRun["leftOut"] =>
    files.flatMap((file) =>
@@ -559,13 +564,15 @@ export class HeldVersions implements VersionHolder {
             throw new Error("Its environment is not registered.");
          }
          const which = { environment, row };
-         return { ...which, write: this.#writerFor(which, true) };
+         const { version: file } = (held.record as VersionRecord).current
+            .compiled!;
+         return { ...which, write: this.#writerFor(which, file, true) };
       };
       return {
          version: toServe(
             held.record as VersionRecord,
             this.given.models,
-            () => this.#makeAgain(name, row),
+            () => this.#makeAgain(name, row, held.record as VersionRecord),
             (...of) => this.#whyRefused(held, ...of),
          ),
          ...(checks &&
@@ -632,9 +639,9 @@ export class HeldVersions implements VersionHolder {
       copies: readonly ManifestEntry[],
       signal = this.#stopped.signal,
    ): Promise<ToRun> {
-      const version = await this.#toMakeAgain(environment, row);
-      const { key, part, contract } = version;
       const { version: file } = (record as VersionRecord).current.compiled!;
+      const version = await this.#toMakeAgain(environment, row, file);
+      const { key, part, contract } = version;
       // One without a version comes here for a simulated build, of what it answers from.
       if (isUnversioned(row)) return { version, file, leftOut: [] };
       const lacks =
@@ -855,6 +862,7 @@ export class HeldVersions implements VersionHolder {
    /** Its contract is read only when a model is to be saved. */
    #writerFor(
       { environment, row }: { environment: StartingEnvironment; row: Version },
+      file: VersionFile | undefined,
       isWaitedFor: boolean,
    ): Parameters<BindAtStart>[0]["write"] {
       const { directory, maker } = this.given;
@@ -864,17 +872,27 @@ export class HeldVersions implements VersionHolder {
             environmentName,
             packageName: row.packageName,
             versionId: row.versionId,
-            toMake: async () => {
-               const version = await this.#toMakeAgain(environment, row);
-               return version.toMake();
-            },
+            toMake: async () =>
+               (await this.#toMakeAgain(environment, row, file)).toMake(),
          },
          { directory, maker, isWaitedFor, signal: this.#stopped.signal },
       );
    }
 
-   /** The version over its contract, or, while it has no whole one, over what it was compiled over. */
+   /**
+    * The version over its contract, or, while it has no whole one, over what it was
+    * compiled over. A job is given what `file`, its own, records.
+    */
    async #toMakeAgain(
+      environment: StartingEnvironment,
+      row: Version,
+      file: VersionFile | undefined,
+   ): Promise<VersionAtStart> {
+      const again = await this.#overItsContract(environment, row);
+      return { ...again, toMake: () => again.toMake(file) };
+   }
+
+   async #overItsContract(
       environment: StartingEnvironment,
       row: Version,
    ): Promise<VersionAtStart> {
@@ -900,13 +918,21 @@ export class HeldVersions implements VersionHolder {
    }
 
    /** Makes what the store lost of the saves of the version that `row` says. */
-   #makeAgain({ environmentName }: VersionName, row: Version): Make {
+   #makeAgain(
+      { environmentName }: VersionName,
+      row: Version,
+      { current }: VersionRecord,
+   ): Make {
       return async () => {
          const environment = this.given.environment(environmentName);
          if (!environment)
             throw new Error("Its environment is not registered.");
          const { maker } = this.given;
-         const version = await this.#toMakeAgain(environment, row);
+         const version = await this.#toMakeAgain(
+            environment,
+            row,
+            current.compiled?.version,
+         );
          // Every version that needs the save waits, so no load of one ends it.
          const made = await outsideLoadSignal(async () =>
             maker.make({
@@ -1373,7 +1399,11 @@ export class HeldVersions implements VersionHolder {
                      land: lands[i],
                      unless: from?.unless,
                      lacked: from ? undefined : lacksOf(entry),
-                     write: this.#writerFor(at, from !== undefined),
+                     write: this.#writerFor(
+                        at,
+                        fileOf(entry.version),
+                        from !== undefined,
+                     ),
                   });
                } else if (at === "unread") {
                   errors[i] = new Error("Its row could not be read.");

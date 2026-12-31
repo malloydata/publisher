@@ -18,6 +18,7 @@ import { errMessage } from "../../utils";
 import { compiledVersionKey } from "../address/compiled_model_key";
 import { VERSION_OUTPUT } from "../address/compiler_output";
 import { type KeptVersion, NotMadeError } from "../compile/saves/kept_versions";
+import type { VersionFile } from "../compile/saves/version_file";
 import {
    readsOfContract,
    type UsableConnection,
@@ -416,7 +417,7 @@ export function atStart(
             compilerOutput: VERSION_OUTPUT,
          }),
       }),
-      toMake: async () => {
+      toMake: async (file) => {
          const folder = await environment.folderOf(row).catch(filesGone);
          const { declaresExtract, jobWith } = await jobIn(environment, row, {
             folder,
@@ -451,7 +452,7 @@ export function atStart(
                   // An address of an earlier release stays as it was.
                   keepsUntyped: keepsUntyped(versionId, { contract: held }),
                }),
-               inputs,
+               inputs: [...inputs, ...refusedIn(file, inputs)],
                connections,
                ...(scanned && { extracts: scanned.extracts }),
             },
@@ -495,6 +496,28 @@ export function atStart(
          return missing;
       },
    };
+}
+
+type JobInputs = VersionToMake["job"]["inputs"];
+
+/** The SQL texts that `file` says were refused, but for those that the contract holds. */
+function refusedIn(file: VersionFile | undefined, held: JobInputs): JobInputs {
+   return (file?.refusedSql ?? [])
+      .filter(
+         ({ connection, sql }) =>
+            !held.some(
+               (input) =>
+                  input.kind === "sql" &&
+                  input.connection === connection &&
+                  input.sql === sql,
+            ),
+      )
+      .map((text) => ({
+         kind: "sql",
+         ...text,
+         schema: null,
+         refused: "it could not be read when the version was made",
+      }));
 }
 
 /** A version whose file was made just now, over `contract` with `inputsHash`. */

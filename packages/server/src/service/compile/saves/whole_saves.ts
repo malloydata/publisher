@@ -397,12 +397,18 @@ export async function writeVersionFile(
       },
    );
    const key = compiledVersionKey({ contentHash, inputsHash, compilerOutput });
+   const refusedSql = inputs.flatMap((input) => {
+      if (input.kind !== "sql" || input.schema !== null) return [];
+      const { connection, dialect, sql } = input;
+      return [{ connection, dialect, sql }];
+   });
    const file = await versions.put(key, {
       contentHash,
       compilerOutput,
       files,
       ...(listing && { listing }),
       ...(storedTables?.facts && { storedTables: storedTables.facts }),
+      ...(refusedSql.length > 0 && { refusedSql }),
    });
    return { key, inputsHash, file };
 }
