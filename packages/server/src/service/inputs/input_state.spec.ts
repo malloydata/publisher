@@ -177,6 +177,14 @@ describe("a check that did not finish", () => {
       );
    });
 
+   it("does not call an error of the SQL a refused login for the words its SQL holds", () => {
+      const [finding] = tried(
+         'Invalid SQL, Binder Error: Referenced column "expired" not found in FROM clause!\nLINE 1: SELECT token, expired FROM t',
+      );
+      expect(finding.message).not.toContain("refused the connection");
+      expect(finding.message).toContain("gave an error");
+   });
+
    it.each([
       'password authentication failed for user "hidden_place"',
       "permission denied for schema hidden_place",

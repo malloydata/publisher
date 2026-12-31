@@ -5,6 +5,7 @@ import {
    DatabaseBusyError,
    databaseBusyMarker,
    type MissingInputAnswer,
+   saysLoginRefused,
 } from "../../errors";
 import { redactSecrets } from "../../redaction";
 import type { FindingDraft } from "./binding_check";
@@ -158,6 +159,58 @@ export function inputRefused(input: RefusedInput): FindingDraft {
          ...(kind === "table" ? { table } : {}),
       },
    } as FindingDraft;
+}
+
+/** Whether the database rejected the connection's login when `input` was read. */
+const isLoginRefused = ({
+   detail,
+   unnamed,
+   isForbidden,
+   holdsCredential,
+}: RefusedInput): boolean =>
+   !unnamed &&
+   !isForbidden &&
+   !holdsCredential &&
+   detail !== undefined &&
+   saysLoginRefused(detail);
+
+/**
+ * Why each of `inputs` refuses a new publish. A login that a database rejected
+ * is said once for its connection, in the place of the first input read through
+ * it, with what the database said of that one: the inputs are not what is
+ * wrong. An input of that connection that failed for another reason keeps its
+ * own finding.
+ */
+export function refusedFindings(
+   inputs: readonly RefusedInput[],
+): FindingDraft[] {
+   const said = new Set<string>();
+   return inputs.flatMap((input) => {
+      if (!isLoginRefused(input)) return [inputRefused(input)];
+      const { connectionName: connection, reason, detail } = input;
+      if (said.has(connection)) return [];
+      said.add(connection);
+      const count = inputs.filter(
+         (other) =>
+            other.connectionName === connection && isLoginRefused(other),
+      ).length;
+      const unread =
+         count === 1
+            ? "The one input that the package reads through it was not read."
+            : `The ${count} inputs that the package reads through it were not read.`;
+      return [
+         {
+            scope: "package",
+            cause: "connection",
+            // That of the first input: no code is new.
+            code: REFUSED[reason].code,
+            severity: "error",
+            message: `Connection ${connection} could not sign in to its database, which rejected its login.`,
+            why: `${unread} Check the credentials of the connection, and publish again. The database said: ${detail}`,
+            detail: { connection },
+         } as FindingDraft,
+      ];
+   });
 }
 
 /** Why a connection that did not open refuses what reads it. */

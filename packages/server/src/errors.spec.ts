@@ -17,6 +17,7 @@ import {
    ConnectionPoolExhaustedError,
    DatabaseBusyError,
    databaseBusyMarker,
+   saysLoginRefused,
    databaseRefusedRead,
    noFreeDatabaseSessionMessage,
    InvalidArgumentError,
@@ -1565,6 +1566,48 @@ describe("snowflakeObjectMissing", () => {
       );
       expect(snowflakeObjectMissing(syntax)).toBeUndefined();
    });
+});
+
+describe("saysLoginRefused", () => {
+   it.each([
+      'password authentication failed for user "reader"',
+      'Error fetching schema for s.orders: password authentication failed for user "reader"',
+      'Invalid SQL, Error: password authentication failed for user "reader"',
+      "Login failed for user 'reader'.",
+      "Error fetching schema for table dbo.orders: 18456: Login failed for user 'reader'.",
+      "Access denied for user 'reader'@'10.0.0.1' (using password: YES)",
+      "Incorrect username or password was specified.",
+      "Authentication token has expired. The user must authenticate again.",
+      "The OAuth access token has expired",
+      "JWT token is invalid.",
+      "invalid_grant: Token has been expired or revoked.",
+      "Invalid access token.",
+      "All configured authentication methods failed",
+      "Authentication failed",
+   ])(
+      "reads a rejected login off the start of the driver's message, of %p",
+      (message) => {
+         expect(saysLoginRefused(message)).toBe(true);
+      },
+   );
+
+   it.each([
+      // The model's own SQL, which the driver quotes after its message.
+      'Invalid SQL, Binder Error: Referenced column "expired" not found in FROM clause!\nCandidate bindings: "token"\n\nLINE 1: SELECT token, expired FROM (SELECT 1 AS token)',
+      "Invalid SQL, Catalog Error: Table with name ordres does not exist!\nDid you mean \"orders\"?\n\nLINE 1: SELECT * FROM ordres WHERE msg = 'login failed'",
+      'Invalid SQL, column "invalid" does not exist\nLINE 1: SELECT token, invalid FROM t',
+      "Invalid SQL, relation \"ordres\" does not exist; the statement was SELECT 'password authentication failed' FROM ordres",
+      // A right on one database, not a login.
+      "Access denied for user 'reader'@'10.0.0.1' to database 'sales'",
+      "permission denied for table orders",
+      "connect ECONNREFUSED 10.1.2.3:5432",
+      "",
+   ])(
+      "is not a login failure where the start does not say so, of %p",
+      (message) => {
+         expect(saysLoginRefused(message)).toBe(false);
+      },
+   );
 });
 
 describe("databaseBusyMarker", () => {

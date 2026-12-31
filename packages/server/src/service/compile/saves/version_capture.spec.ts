@@ -470,6 +470,47 @@ describe("a new publish", () => {
       ]);
    });
 
+   it("is refused once for a connection whose login the database rejected, and still by name for a table that is gone", async () => {
+      const on = reading(async (tablePath, real) =>
+         tablePath === "gone"
+            ? real()
+            : {
+                 schemas: {},
+                 errors: {
+                    [`wh:${tablePath}`]:
+                       'password authentication failed for user "reader"',
+                 },
+              },
+      );
+      const result = await capture(
+         {
+            "t.malloy": "source: s is wh.table('t')\n",
+            "u.malloy": "source: o is wh.table('u')\n",
+            "gone.malloy": "source: g is wh.table('gone')\n",
+         },
+         { on, published: "now" },
+      );
+      if (!("refused" in result)) throw new Error("It was not refused.");
+      expect(result.refused).toMatchObject([
+         {
+            code: "load-table-missing",
+            message:
+               'Table "gone" on connection wh is gone or could not be read.',
+            detail: { connection: "wh", table: "gone" },
+         },
+         {
+            code: "load-table-missing",
+            severity: "error",
+            cause: "connection",
+            message:
+               "Connection wh could not sign in to its database, which rejected its login.",
+            why: 'The 2 inputs that the package reads through it were not read. Check the credentials of the connection, and publish again. The database said: password authentication failed for user "reader"',
+            detail: { connection: "wh" },
+         },
+      ]);
+      expect(result.refused).toHaveLength(2);
+   });
+
    it("is refused for a virtual source that an author wrote", async () => {
       const said = async (more: string) => {
          const text = `##! experimental.virtual_source

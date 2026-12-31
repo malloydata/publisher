@@ -4301,6 +4301,39 @@ function driverMessageOf(message: string): string {
    return driverMessage;
 }
 
+/**
+ * A login that a database, or an SSH tunnel, rejected, in each driver's own
+ * opening words. A reading keeps the driver's message and no error code, and
+ * the message may quote the model's SQL after those words, so only its start
+ * is read: an SQL text that holds `token` and `expired` is no login.
+ */
+const REFUSED_LOGIN = new RegExp(
+   "^(?:\\d+: )?(?:" +
+      [
+         "password authentication failed\\b",
+         "login failed\\b",
+         // Not `… to database 'd'`, which is a right the login lacks.
+         "access denied for user [^\\n]*\\(using password\\b",
+         "incorrect username or password\\b",
+         "authentication failed\\b",
+         "all configured authentication methods failed\\b",
+         "invalid_grant\\b",
+         "invalid (?:access )?(?:token|credentials?|password)\\b",
+         "(?:the )?(?:[a-z]+ ){0,2}(?:token|credentials?|password) (?:has |have |is |are )?(?:been )?(?:expired|invalid)\\b",
+      ].join("|") +
+      ")",
+   "i",
+);
+
+/**
+ * Whether `message`, a schema read's error or a driver's own, starts with a
+ * driver's words for a login it rejected. Where the start does not say so, it
+ * is not a login failure.
+ */
+export function saysLoginRefused(message: string): boolean {
+   return REFUSED_LOGIN.test(driverMessageOf(message).trimStart());
+}
+
 /** The marker `message` carries when its database was busy, or undefined. */
 export function databaseBusyMarker(
    message: string | undefined,

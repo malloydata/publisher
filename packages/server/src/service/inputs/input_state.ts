@@ -10,7 +10,7 @@
  */
 
 import type { components } from "../../api";
-import { databaseBusyMarker } from "../../errors";
+import { databaseBusyMarker, saysLoginRefused } from "../../errors";
 import { isAccessDenied } from "../../relation_errors";
 import { isTransientDatabaseMessage } from "../../transient_database_errors";
 import { findingWording } from "../../finding_wording";
@@ -196,16 +196,13 @@ function unfinishedFinding(
    };
 }
 
-/** By its text, since a reading keeps no error code. It chooses words, nothing else. */
-const REFUSED_LOGIN =
-   /authentication failed|login failed|incorrect username or password|access denied for user(?!.* to database)|\b(credentials?|token|password)\b.{0,80}\b(expired|invalid)/i;
-
 function plainly(why: string): string {
    const write = regexRefusalAdvice(why);
    if (write !== undefined) {
       return `its connection refuses a regular expression match that the input's SQL uses, since its database does not accept the setting that makes it match the whole text, and no later check finishes while the SQL holds it. ${write}, and publish the package again as a new version`;
    }
-   if (REFUSED_LOGIN.test(why)) {
+   // By its text, since a reading keeps no error code. It chooses words, nothing else.
+   if (saysLoginRefused(why)) {
       return "the database refused the connection's login, or its credentials have expired";
    }
    if (isAccessDenied(new Error(why)) || /access denied for user/i.test(why)) {
