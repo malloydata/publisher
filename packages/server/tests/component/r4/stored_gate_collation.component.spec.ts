@@ -400,8 +400,8 @@ describe("a stored table whose gate column the warehouse now compares case-insen
 /**
  * A collated table elsewhere in a DuckDB warehouse: DuckDB tells no column's
  * collation, so a query on an unrelated database rollup that compares text (its
- * own grouping, or a gate) is answered live. One that compares none is served,
- * past a lock too, which compares no string column.
+ * own grouping, or a gate) is answered live. So is one that compares none, since
+ * its source is its author's own SQL, which is not read.
  */
 const UNRELATED_MODEL = `##! experimental { givens access_modifiers }
 given: REGION :: string
@@ -441,7 +441,7 @@ describe("a collated table elsewhere in the warehouse, and an unrelated database
       },
       "a number, past a lock": {
          malloy: "run: lock_plain -> { aggregate: total }",
-         servedBy: "rollup",
+         servedBy: "live",
       },
    };
    const live = new Map<string, Outcome>();
@@ -700,8 +700,8 @@ describe("a given compared with a string literal compares as live does, under a 
       });
    }
 
-   it("m_lock: a lock alone is decided in Publisher, so the source stays served", async () => {
+   it("m_lock: a source that is its author's own SQL answers live, though a lock compares no text", async () => {
       const got = await fixture.run("m.malloy", sel("m_lock"), ROLE_CALLERS[0]);
-      expect("answer" in got && got.answer.via).toBe("served_copy");
+      expect("answer" in got && got.answer.servedBy).toBe("live");
    });
 });

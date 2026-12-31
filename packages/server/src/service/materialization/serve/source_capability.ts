@@ -74,11 +74,18 @@ import {
    PG_COLLATION_IDENTITY,
    postgresJudged,
 } from "../domain/collation";
-import { DUCKDB_COLLATE_DEFINITIONS } from "../domain/collation";
+import {
+   DUCKDB_COLLATIONS_HELD,
+   DUCKDB_TABLES_THAT_COMPUTE,
+} from "../domain/collation";
 import { collationReaderOf } from "./collation";
 import { readRealColumns } from "../../connections/real_columns";
 import { type RealTables, tellsRealColumns } from "../domain/real_tables";
-import { isExtractBound } from "../../connections/connection_type";
+import {
+   boundSessionCollation,
+   identityOf,
+   isExtractBound,
+} from "../../connections/connection_type";
 import {
    BINARY_COLLATION,
    type BigQueryBuildUnread,
@@ -178,6 +185,11 @@ export interface ConnectionCapability {
    readonly noDefaultCollation?: boolean;
    /** DuckDB: no definition the instance holds names a `COLLATE`. */
    readonly noCollateDefinitions?: boolean;
+   /**
+    * DuckDB, where it may use a collation: the tables with a generated column,
+    * by name alone and in lower case. Undefined there: not read.
+    */
+   readonly computingTables?: ReadonlySet<string>;
    /** BigQuery: its catalog, for every table the model reads. */
    readonly catalog?: RecordedBigQuery;
    /**
@@ -355,6 +367,13 @@ export interface DryRunFallbackTold {
    readonly reason: BigQueryFieldGap;
 }
 
+/** Tables of a DuckDB connection that count as collated, since DuckDB could not plan a read of them. */
+export interface UnplannedTables {
+   readonly connectionName: string;
+   /** Their names, or the first of them. */
+   readonly tables: string;
+}
+
 /** What failed in one {@link CapabilityReadRound}, by connection. */
 interface CapabilityReadFailures {
    readonly connection: string;
@@ -487,6 +506,8 @@ interface CapabilityReadArgs extends ProbeCompiles {
     * all judge, why.
     */
    readonly onDryRunFallback?: (fallback: DryRunFallbackTold) => void;
+   /** Told, once per read of a DuckDB connection, the tables it could not plan. */
+   readonly onUnplanned?: (unplanned: UnplannedTables) => void;
    /** `MAX_DATASET_READS`, which a spec lowers. */
    readonly datasetReadLimit?: number;
    /**
@@ -555,15 +576,17 @@ async function readWithin(
       try {
          const dialect = named.find(([, s]) => s.connection === name)?.[1]
             .dialect as string;
-         // An extract-bound connection refuses every statement but a read
-         // of its own extracts, so a catalog read on it can only fail: it is
-         // recorded as those reads failing record it, with nothing sent.
-         if (isExtractBound(await args.connection(name))) {
-            connections.set(name, {
+         const bound = await args.connection(name);
+         if (isExtractBound(bound)) {
+            const { said } = await extractBoundCapability(
                dialect,
-               noDefaultCollation: false,
-               noCollateDefinitions: false,
-            });
+               name,
+               bound,
+               () =>
+                  round.io(name, async () => identityOf(bound) as Connection),
+               args,
+            );
+            connections.set(name, said);
             continue;
          }
          const io = await round.io(name, () => args.connection(name));
@@ -624,6 +647,50 @@ async function readWithin(
    return { connections, sources };
 }
 
+/**
+ * What a package's extract-bound connection says of itself. It refuses every
+ * statement but a read of its own extracts, so nothing is sent through it:
+ * Publisher reads the default collation of the session its statements run on
+ * ({@link boundSessionCollation}), and the `COLLATE` definitions of its
+ * database on its managed connection (`managed`). No table is read, so a
+ * query over it reads its stored tables only where both say that text is
+ * compared by bytes. A read that fails is recorded as not read (`unread`);
+ * a connection of any other dialect is recorded so with nothing sent.
+ */
+export async function extractBoundCapability(
+   dialect: string,
+   name: string,
+   bound: Connection,
+   managed: () => Promise<CatalogIO>,
+   { onUnplanned }: Pick<CapabilityReadArgs, "onUnplanned">,
+): Promise<{ said: ConnectionCapability; unread: boolean }> {
+   if (collationReaderOf(dialect)?.scope !== "instance") {
+      return {
+         said: {
+            dialect,
+            noDefaultCollation: false,
+            noCollateDefinitions: false,
+         },
+         unread: false,
+      };
+   }
+   const setting = await boundSessionCollation(bound).catch(() => undefined);
+   const [defs] = await managed()
+      .then((io) => io.rows(DUCKDB_COLLATIONS_HELD))
+      .catch(() => [undefined]);
+   if (typeof defs?.unplanned === "string" && defs.unplanned !== "") {
+      onUnplanned?.({ connectionName: name, tables: defs.unplanned });
+   }
+   return {
+      said: {
+         dialect,
+         noDefaultCollation: setting !== undefined && setting.trim() === "",
+         noCollateDefinitions: defs !== undefined && Number(defs.n ?? 1) === 0,
+      },
+      unread: setting === undefined || defs === undefined,
+   };
+}
+
 /** A connection's capability by its dialect's reader. */
 export async function connectionCapability(
    io: CatalogIO,
@@ -631,7 +698,10 @@ export async function connectionCapability(
    name: string,
    /** The tables whose catalog is asked. */
    tables: () => readonly string[],
-   args: Pick<CapabilityReadArgs, "onUnread" | "datasetReadLimit" | "host">,
+   args: Pick<
+      CapabilityReadArgs,
+      "onUnread" | "onUnplanned" | "datasetReadLimit" | "host"
+   >,
    connection: Connection,
 ): Promise<ConnectionCapability> {
    const reader = collationReaderOf(dialect);
@@ -654,13 +724,26 @@ export async function connectionCapability(
          .rows("SELECT current_setting('default_collation') AS c")
          .catch(() => [undefined]);
       const [defs] = await io
-         .rows(DUCKDB_COLLATE_DEFINITIONS)
+         .rows(DUCKDB_COLLATIONS_HELD)
          .catch(() => [undefined]);
+      if (typeof defs?.unplanned === "string" && defs.unplanned !== "") {
+         args.onUnplanned?.({ connectionName: name, tables: defs.unplanned });
+      }
+      const noDefaultCollation =
+         setting !== undefined && String(setting.c ?? "").trim() === "";
+      const noCollateDefinitions =
+         defs !== undefined && Number(defs.n ?? 1) === 0;
+      const computing =
+         noDefaultCollation && noCollateDefinitions
+            ? undefined
+            : await io.rows(DUCKDB_TABLES_THAT_COMPUTE).catch(() => undefined);
       return {
          dialect,
-         noDefaultCollation:
-            setting !== undefined && String(setting.c ?? "").trim() === "",
-         noCollateDefinitions: defs !== undefined && Number(defs.n ?? 1) === 0,
+         noDefaultCollation,
+         noCollateDefinitions,
+         ...(computing && {
+            computingTables: new Set(computing.map(({ t }) => String(t))),
+         }),
          realTables: await readRealColumns(dialect, tables(), io.rows),
       };
    }

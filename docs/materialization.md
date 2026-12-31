@@ -275,8 +275,8 @@ copy](#the-served-copy-materialization-v2), under gated sources). A
     A gate over a column the served copy leaves out answers live rather than denying every caller.
   - The stored side is read too, on every table read past a gate or under a scope: a DuckDB
     table answers live, when a gate or scope compares text, if any table, view or macro of its
-    database is defined with a `COLLATE` (its own column altered after the build, or any other), or
-    the definitions cannot be read.
+    database is defined with a `COLLATE` (its own column altered after the build, or any other) or
+    holds text with a collation inside a record, a list or a map, or the definitions cannot be read.
   - A database Postgres table is judged against its source, since it sits in the source's
     own warehouse and its build kept each column's collation. It is read past a gate or under a
     scope when every string the gates and scopes compare, and every stored column they read (by
@@ -2187,8 +2187,15 @@ table below says it is skipped.
 The collation facts are read from the warehouse once per bind (a load, a reload, a publish or a
 rebuild) and kept with the model, so a query looks them up and never reads the warehouse for them. An
 `ALTER … COLLATE` is seen at the next bind. DuckDB does not say how a column compares, so when any
-table, view or macro of a DuckDB database is defined with a `COLLATE`, or its definitions cannot be
-read, a query over that database that compares, groups or sorts text answers live. `govern()` still proves the gate on whatever answers, routed or live.
+table, view or macro of a DuckDB database is defined with a `COLLATE`, a table holds text with a
+collation inside a record, a list or a map, or its definitions cannot be read, a query over that
+database that compares, groups or sorts text answers live. What a build compared counts too: a stored
+view that groups by text, or a source whose own query filters on it, answers live there. Publisher does
+not read an author's SQL (`.sql()`, a raw SQL expression), a view's or a generated column's, so there
+every query over one, or over a table with a generated column, counts as comparing text, a total
+included. Until these facts are read, or when that read failed, any query over a DuckDB database may
+answer live. A table that DuckDB cannot plan a read of counts as using a
+`COLLATE`, and the bind logs its database, schema and name. `govern()` still proves the gate on whatever answers, routed or live.
 
 ### The `name=` view (materialization v2)
 

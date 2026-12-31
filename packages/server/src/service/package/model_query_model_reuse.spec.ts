@@ -33,6 +33,7 @@ import { Model } from "./model";
 import { modelFromFile } from "../../test_helpers/model_from_file";
 import type { Package } from "./package";
 import { installSettings } from "../../test_helpers/settings_env";
+import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import { parsePackageName } from "../core/identity";
 import { QueryPrivileges } from "../query/model_query_request";
 import { heldModel } from "../../test_helpers/spec_environment";
@@ -391,6 +392,7 @@ source: X is duckdb.sql("SELECT 'org1' AS org_id, 1 AS id UNION ALL SELECT 'org2
                modelInfo: modelDefToModelInfo(modelDef),
             });
             model.setServedCopyContext(dir, connMap);
+            await recordModelCapabilities(model);
             model.setServeBindings([
                {
                   kind: "persist",

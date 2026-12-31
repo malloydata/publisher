@@ -30,6 +30,8 @@ import {
 } from "../../errors";
 import { buildPlaceDigest } from "../address/connection_identity";
 import {
+   boundSessionCollation,
+   identityOf,
    managedSchemas,
    recordConnectionType,
 } from "../connections/connection_type";
@@ -492,5 +494,60 @@ describe("an extract's table after its catalog's server got another address", ()
       expect(await read()).toBe(1);
       serve(elsewhere());
       expect(await read()).toBe(LOST);
+   });
+});
+
+describe("the default collation of an extract-bound connection's session", () => {
+   const setting = async (connection: Connection) =>
+      (
+         await connection.runSQL(
+            "SELECT current_setting('default_collation') AS c",
+         )
+      ).rows[0].c;
+
+   it("is read on the destination's session, not on the managed connection or through the view", async () => {
+      const bound = await lookup();
+      const managed = identityOf(bound) as Connection;
+      const sent: string[] = [];
+      const admitted = bound.admit.bind(bound);
+      bound.admit = async (sql, ...rest) => {
+         sent.push(sql);
+         return admitted(sql, ...rest);
+      };
+      expect(await boundSessionCollation(bound)).toBe("");
+      await first.runSQL("SET default_collation = 'nocase'");
+      try {
+         expect(await boundSessionCollation(bound)).toBe("nocase");
+         // The managed connection is another instance, which sets none.
+         expect(await setting(managed)).toBe("");
+      } finally {
+         await first.runSQL("RESET default_collation");
+      }
+      // Publisher's own read: no statement of the view's was judged for it.
+      expect(sent).toEqual([]);
+   });
+
+   it("is not read where the destination does not answer, and for a connection that is not extract-bound", async () => {
+      const down = new Proxy(first, {
+         get: (target, prop) =>
+            prop === "runSQL"
+               ? async () => {
+                    throw new Error("connect ECONNREFUSED");
+                 }
+               : Reflect.get(target, prop, target),
+      });
+      serve(destinationAt(), down);
+      expect(
+         await boundSessionCollation(await lookup()).then(
+            () => "read",
+            () => "not read",
+         ),
+      ).toBe("not read");
+      expect(
+         await boundSessionCollation(first).then(
+            () => "read",
+            () => "not read",
+         ),
+      ).toBe("not read");
    });
 });

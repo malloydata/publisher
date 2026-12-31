@@ -14,6 +14,7 @@ import { testFileURL } from "../../../test_helpers/test_file_url";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Client as PgClient } from "pg";
 import { sharedCatalogIO } from "./collation/catalog_io";
+import { DUCKDB_COLLATIONS_HELD } from "../domain/collation";
 import { inMetadataLane } from "../../sessions/scope";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { recordExtractBoundConnection } from "../../connections/connection_type";
@@ -138,37 +139,144 @@ describe("a DuckDB connection's capability", () => {
 });
 
 describe("an extract-bound connection's capability", () => {
-   it("sends no statement, and records it as reads that failed record it", async () => {
-      const db = new DuckDBConnection("credible", ":memory:");
-      try {
-         const m = await modelOver(
-            db as unknown as Connection,
-            "source: t is credible.sql(\"SELECT 'a' AS r\")",
-         );
-         const sent: string[] = [];
-         const bound = Object.assign(Object.create(db), {
-            runSQL: async (sql: string) => {
-               sent.push(sql);
-               throw new Error("refused");
-            },
-         });
-         recordExtractBoundConnection(bound, db, () => undefined);
+   /**
+    * A model over `credible`, read through a view of it that refuses every
+    * statement; `session` is what the read of its session's default
+    * collation answers, when it has one.
+    */
+   async function boundOver(
+      db: DuckDBConnection,
+      session?: () => Promise<string>,
+   ) {
+      const m = await modelOver(
+         db as unknown as Connection,
+         "source: t is credible.sql(\"SELECT 'a' AS r\")",
+      );
+      const onView: string[] = [];
+      const onManaged: string[] = [];
+      const managed = Object.assign(Object.create(db), {
+         runSQL: async (sql: string, options?: unknown) => {
+            onManaged.push(sql);
+            return db.runSQL(sql, options as never);
+         },
+      });
+      const bound = Object.assign(Object.create(db), {
+         runSQL: async (sql: string) => {
+            onView.push(sql);
+            throw new Error("refused");
+         },
+         ...(session && { sessionCollation: session }),
+      });
+      recordExtractBoundConnection(bound, managed, () => undefined);
+      const read = async () => {
          const round = new CapabilityReadRound();
          const caps = await readStringCapabilities({
             ...m,
             round,
             connection: async () => bound as Connection,
          });
-         expect(round.end()).toEqual([]);
-         expect(sent).toEqual([]);
-         expect(caps.connections.get("credible")).toEqual({
+         round.end();
+         return caps.connections.get("credible");
+      };
+      return { read, onView, onManaged };
+   }
+
+   it("is read by Publisher's own statements, none through the view: the definitions on its managed connection, the default collation on its session", async () => {
+      const db = new DuckDBConnection("credible", ":memory:");
+      try {
+         let asked = 0;
+         const { read, onView, onManaged } = await boundOver(db, async () => {
+            asked++;
+            return "";
+         });
+         expect(await read()).toEqual({
+            dialect: "duckdb",
+            noDefaultCollation: true,
+            noCollateDefinitions: true,
+         });
+         expect(onView).toEqual([]);
+         expect(onManaged).toEqual([DUCKDB_COLLATIONS_HELD]);
+         expect(asked).toBe(1);
+      } finally {
+         await db.close();
+      }
+   });
+
+   it("says that its database may collate once a view, a macro, or a view over a macro names COLLATE", async () => {
+      for (const [what, statements] of [
+         ["a view", ["CREATE VIEW v AS SELECT 'a' COLLATE NOCASE AS s"]],
+         ["a macro", ["CREATE MACRO ci(x) AS x::VARCHAR COLLATE NOCASE"]],
+         [
+            "a view over a macro",
+            [
+               "CREATE MACRO ci(x) AS x::VARCHAR COLLATE NOCASE",
+               "CREATE VIEW v AS SELECT ci('a') AS s",
+            ],
+         ],
+      ] as const) {
+         const db = new DuckDBConnection("credible", ":memory:");
+         try {
+            const { read, onView } = await boundOver(db, async () => "");
+            expect((await read())?.noCollateDefinitions, what).toBe(true);
+            for (const sql of statements) await db.runSQL(sql);
+            expect(await read(), what).toEqual({
+               dialect: "duckdb",
+               noDefaultCollation: true,
+               noCollateDefinitions: false,
+            });
+            expect(onView).toEqual([]);
+         } finally {
+            await db.close();
+         }
+      }
+   });
+
+   it("says that its session may collate where the session sets a default collation", async () => {
+      const db = new DuckDBConnection("credible", ":memory:");
+      try {
+         const { read } = await boundOver(db, async () => "nocase");
+         expect(await read()).toEqual({
             dialect: "duckdb",
             noDefaultCollation: false,
-            noCollateDefinitions: false,
+            noCollateDefinitions: true,
          });
       } finally {
          await db.close();
       }
+   });
+
+   it("records a read that fails as not read, each on its own", async () => {
+      const db = new DuckDBConnection("credible", ":memory:");
+      try {
+         // The session does not answer.
+         const lost = await boundOver(db, async () => {
+            throw new Error("connect ECONNREFUSED");
+         });
+         expect(await lost.read()).toEqual({
+            dialect: "duckdb",
+            noDefaultCollation: false,
+            noCollateDefinitions: true,
+         });
+         // No read of the session is recorded for it.
+         const none = await boundOver(db);
+         expect(await none.read()).toEqual({
+            dialect: "duckdb",
+            noDefaultCollation: false,
+            noCollateDefinitions: true,
+         });
+      } finally {
+         await db.close();
+      }
+      // The managed connection does not answer: its database is closed.
+      const away = new DuckDBConnection("credible", ":memory:");
+      const { read, onView } = await boundOver(away, async () => "");
+      await away.close();
+      expect(await read()).toEqual({
+         dialect: "duckdb",
+         noDefaultCollation: true,
+         noCollateDefinitions: false,
+      });
+      expect(onView).toEqual([]);
    });
 });
 

@@ -12,7 +12,7 @@ import { MOTHERDUCK } from "../../../connections/types/motherduck";
 import { sqlString as dialectString, TablePath } from "../../../core/quoting";
 import {
    type Collation,
-   DUCKDB_COLLATE_DEFINITIONS,
+   DUCKDB_COLLATIONS_HELD,
    duckdbDefaultCollation,
    duckdbTableCollations,
 } from "../../domain/collation";
@@ -241,7 +241,7 @@ export const DUCKDB_SQL: DialectSql = Object.freeze({
    liveCollationReads: (sql: string, columns: readonly string[]) => ({
       statements: [
          "SELECT current_setting('default_collation') AS c",
-         DUCKDB_COLLATE_DEFINITIONS,
+         DUCKDB_COLLATIONS_HELD,
       ],
       judge: ([setting, defs]: Record<string, unknown>[][]) => {
          const binary =

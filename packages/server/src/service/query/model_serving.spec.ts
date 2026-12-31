@@ -196,8 +196,10 @@ const prepared = {
                   type: "table",
                   name: "orders",
                   tablePath: "orders",
-                  connection: "duckdb",
-                  dialect: "duckdb",
+                  // Not DuckDB: a query over one is answered live while
+                  // how its database compares text has not been read.
+                  connection: "pg",
+                  dialect: "postgres",
                   fields: [{ name: "id", type: "number" }],
                },
             },

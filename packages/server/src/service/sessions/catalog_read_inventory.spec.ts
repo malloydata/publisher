@@ -39,6 +39,7 @@ const CATALOG_SQL_HELPERS: Record<string, readonly string[]> = {
       "targetColumnsProbeSql",
    ],
    "service/materialization/domain/collation.ts": [
+      "DUCKDB_TABLES_THAT_COMPUTE",
       "PG_COLLATION_IDENTITY",
       "PG_DEFAULT_COLLATION_FROM",
    ],

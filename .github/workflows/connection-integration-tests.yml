@@ -577,7 +577,7 @@ jobs:
           PUBLISHER_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/malloy_test
         run: |
           cd packages/server
-          bun test --timeout 100000 ./src/service/extracts/describe_extract_postgres.spec.ts ./tests/integration/extracts/extract_build_mark.integration.spec.ts ./tests/integration/extracts/extract_catalog_down.integration.spec.ts ./tests/integration/extracts/extract_access_rules.integration.spec.ts
+          bun test --timeout 100000 ./src/service/extracts/describe_extract_postgres.spec.ts ./tests/integration/extracts/extract_build_mark.integration.spec.ts ./tests/integration/extracts/extract_catalog_down.integration.spec.ts ./tests/integration/extracts/extract_access_rules.integration.spec.ts ./tests/integration/extracts/managed_text_comparison.integration.spec.ts
 
       # An extract from this job's Trino (its tpch and memory catalogs): the
       # describe by PREPARE and DESCRIBE OUTPUT, the staged read's rows read

@@ -25,6 +25,7 @@ import type { Binding } from "../materialization/domain/binding";
 import { compileURL } from "../core/compile_root";
 import { Model } from "./model";
 import { installSettings } from "../../test_helpers/settings_env";
+import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import { QueryPrivileges } from "../query/model_query_request";
 
 /** Puts back the settings the current test installed. */
@@ -113,6 +114,7 @@ async function buildModel(): Promise<Model> {
       modelInfo: modelDefToModelInfo(modelDef),
    });
    model.setServedCopyContext(dir, connMap);
+   await recordModelCapabilities(model);
    model.setServeBindings([BINDING]);
    return model;
 }

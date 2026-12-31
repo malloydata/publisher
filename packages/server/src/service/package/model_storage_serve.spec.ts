@@ -19,6 +19,7 @@ import { Model } from "./model";
 import type { Binding } from "../materialization/domain/binding";
 import { installSettings } from "../../test_helpers/settings_env";
 import { ModelPolicy } from "../model/model_policy";
+import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import { QueryPrivileges } from "../query/model_query_request";
 import {
    type ServedCopyFiles,
@@ -112,6 +113,7 @@ async function buildModel(opts?: {
       ...(opts?.policy ? { policy: opts.policy } : {}),
    });
    model.setServedCopyContext(files.dir, connMap);
+   await recordModelCapabilities(model);
    return model;
 }
 
