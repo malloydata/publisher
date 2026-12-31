@@ -930,6 +930,36 @@ the sources whose tables it reads. Within that graph it sits in a level after ev
 one of them, so a chained extract over an extract on the same connection follows it; an upstream in
 another graph is named in `dependsOn` alone.
 
+When the package's extracts could not be planned, the plan carries `extractsUnplanned: true` and
+holds the stored tables' part alone. That is the case when a published version is loaded, at a
+restart or on its first read, while a destination of its extracts cannot be opened. No extract is
+then in `sources`, in `refusedSources` or in a graph, and a package whose only tables are extracts
+answers an empty plan with the mark. The mark says the plan is silent on the extracts, not that the
+package declares none: keep every extract's copy, and build no extract from that plan. Reading
+`GET …/packages/{packageName}/build-plan` starts no planning, so the answer does not depend on
+who read the route before. A query on an extract of the package, or a run that builds the
+package, plans the extracts again, one planning at a time and ever less often (5 seconds after the
+first, doubling to 60): once the destination opens and a planning lands, the plan is whole and the
+field is absent. A package that nothing queries and no run builds can keep the mark until its
+version is loaded again. Up to 0.32.x the same read answered the plan without its extracts and with no
+mark. A standalone run is not changed: it plans its own extracts before it builds. One case
+plans nothing, as on 0.32.x: a standalone run whose `sourceNames` name an extract, in a package
+that also stores a table, answers 400 while the plan is marked, since the plan does not list the
+name, and trying it again does not end the mark. Run the package without that name, or query the
+extract, first. A `materializationSummary` is not changed: in this state it lists no extract, and
+carries no mark.
+
+A dry run (`POST …/packages?dryRun=true`) of a package whose extract's destination cannot be
+opened fails, and answers no plan. Its `buildPlan` can carry the mark only where the destination
+goes away between the dry run's compile and its planning; it then carries it also for a package
+whose only tables are extracts, where up to 0.32.x the dry run answered no `buildPlan`.
+
+While the planning that a load makes is still waiting on an origin or a destination that is slow
+to answer, the read answers 503 `BUILD_PLAN_REFRESHING` with `Retry-After`, as it did before. A
+read during a planning that a query or a run started answers the marked plan until that planning
+lands, and so does a read of a package whose destination took longer to open than its load
+waits.
+
 A dry-run publish (`POST …/packages?dryRun=true`) answers the plan with the extracts joined, also
 for a package whose only stored sources are extracts. Its `materializationSummary`, and a reload's
 and `GET …/packages/{packageName}/status`'s, list each extract as an item of `kind` `extract` and

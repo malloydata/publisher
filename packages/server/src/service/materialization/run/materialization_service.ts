@@ -33,7 +33,7 @@ import { trackBackgroundWork } from "../../core/background_work";
 import { errorCodeOf } from "../../../error_code";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { leafKey } from "../domain/physical_table";
-import { plansAnyTable } from "../domain/one_plan";
+import { listsAnyTable } from "../domain/one_plan";
 import { resultOfBuildName } from "../domain/table_name";
 import {
    BadRequestError,
@@ -3859,7 +3859,7 @@ export function incompatibleTablesOf(
  * alike, or a persisted view's or query's name as its author wrote it
  * (`r2 -> v`, `mq`; `authorName`), which is read as its build source's name.
  * Refuses (400) any name the package does not declare. Not checked while the
- * plan is unavailable, which the run reports itself, or when it plans
+ * plan is unavailable, which the run reports itself, or when it lists
  * nothing.
  */
 function declaredSourceNames(
@@ -3867,7 +3867,9 @@ function declaredSourceNames(
    plan: BuildPlan | null,
    packageName: string,
 ): string[] {
-   if (!plan || !plansAnyTable(plan)) return [...sourceNames];
+   // By what the plan lists, as before it could be marked: a plan that
+   // leaves out the package's extracts names none of them.
+   if (!plan || !listsAnyTable(plan)) return [...sourceNames];
    /** Each name a caller may write, to the name the run builds by. */
    const named = new Map<string, string>();
    for (const s of Object.values(plan.sources ?? {})) {

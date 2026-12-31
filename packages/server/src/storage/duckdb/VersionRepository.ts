@@ -25,11 +25,12 @@ import {
 } from "./PackageListRepository";
 import { pruneOrphanTargets } from "./MaterializationTargetRepository";
 import {
-   guardedRow,
-   guardRow,
+   forgetContract,
    keepWholeContract,
-   putCaptureRequests,
    nameContract,
+   putCapturedContract,
+   putCaptureRequests,
+   putLocation,
 } from "./VersionContractRepository";
 
 type Row = Record<string, unknown>;
@@ -666,47 +667,23 @@ async function keepPublished(
    contentHash: string,
    options: PublishedContract,
 ): Promise<void> {
-   const now = new Date().toISOString();
    // A later capture does not change the one that the version has. This is none: the
    // version starts from it.
    if (options.wholeContract !== undefined) {
-      await tx.run(
-         `UPDATE version_contracts SET contract = NULL, contract_location = NULL, contract_file = NULL, contract_hash = NULL WHERE ${KEY}`,
-         key,
-      );
+      await forgetContract(tx, key, contentHash);
    }
    // Where the version's host keeps its contract, with the row: a
    // capture left for other content is forgotten with it.
    if (options.contractLocation !== undefined) {
-      const guarded = await guardedRow(tx, key);
-      await tx.run(
-         `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, updated_at)
-          VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
-          ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
-             contract = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract END,
-             content_hash = excluded.content_hash,
-             contract_location = excluded.contract_location,
-             updated_at = excluded.updated_at`,
-         [...key, contentHash, options.contractLocation, now],
-      );
-      if (guarded) await guardRow(tx, key);
+      await putLocation(tx, key, contentHash, options.contractLocation);
    }
    // The contract the publish's load captured, with the row: a crash
    // or a failed write after the commit would otherwise leave the
    // version with none, and its next load would capture the warehouse
    // as it is then as its baseline.
    if (options.capturedContract !== undefined) {
-      const captured = options.capturedContract;
-      await tx.run(
-         `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, updated_at)
-          VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
-          ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
-             contract_location = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract_location END,
-             content_hash = excluded.content_hash,
-             contract = excluded.contract,
-             updated_at = excluded.updated_at`,
-         [...key, contentHash, captured.contract, now],
-      );
+      const { contract } = options.capturedContract;
+      await putCapturedContract(tx, key, contentHash, contract);
    }
    if (options.namedContract !== undefined) {
       await nameContract(tx, key, contentHash, options.namedContract);

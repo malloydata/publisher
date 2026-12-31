@@ -85,7 +85,7 @@ it("is kept as the host wrote it, with its hash, and is the host's", async () =>
    });
 });
 
-it("takes the place of a capture, whose old column stays, and of one named before", async () => {
+it("takes the place of a capture, and of one named before", async () => {
    await publish({
       wholeContract: {
          text: '{"b":2}',
@@ -97,7 +97,7 @@ it("takes the place of a capture, whose old column stays, and of one named befor
    expect(captured.named).toBe(false);
    await name();
    expect(await whole()).toMatchObject({ hash: NAMED.hash, named: true });
-   expect((await old())?.contract).toBe('{"b":2}');
+   expect((await old())?.contract).toBeNull();
    // Naming this server's own capture keeps when it was captured.
    const own = { hash: captured.hash, inputsHash: "inputs-0" };
    await repo.deleteVersionContract(...KEY);

@@ -25,6 +25,14 @@ type BuildPlan = components["schemas"]["BuildPlan"];
 type PersistSourcePlan = components["schemas"]["PersistSourcePlan"];
 type RefusedSource = components["schemas"]["RefusedSource"];
 
+/**
+ * `plan` marked as holding none of the package's extracts, since they could
+ * not be planned (`BuildPlan.extractsUnplanned`). `plan` itself is not changed.
+ */
+export function withExtractsUnplanned(plan: BuildPlan): BuildPlan {
+   return { ...plan, extractsUnplanned: true };
+}
+
 /** `plan` with `planned`'s extracts added; `plan` itself is not changed. */
 export function withExtractPlan(
    plan: BuildPlan,

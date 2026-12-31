@@ -318,8 +318,8 @@ const PLAN_READS: Ratchet = {
          "whether the version's stored tables are its own, to ask for its own runs' tables only",
       ],
       "service/materialization/package_materialization.ts": [
-         39,
-         "10 are of a version that keeps no model in memory, whose plan its bind made; rollup addresses and the table catalog that queries read, what an index reads, when to re-plan, and the annotation errors that fail a load; 6 for good: hands out the plan it owns, and checks its freshness declarations at a load",
+         40,
+         "10 are of a version that keeps no model in memory, whose plan its bind made; rollup addresses and the table catalog that queries read, what an index reads, when to re-plan, and the annotation errors that fail a load; 7 for good: hands out the plan it owns, marked where its extracts could not be planned, and checks its freshness declarations at a load",
       ],
       "service/materialization/serve/serve_verdict.ts": [
          2,
@@ -359,7 +359,8 @@ const PLAN_READS: Ratchet = {
          "plansAnyTable loadVerdictProblems dryRunSummary",
       "service/materialization/binding_lifecycle.ts":
          "databaseTableUnreadWarnings logDecline",
-      "service/materialization/domain/one_plan.ts": "plansAnyTable",
+      "service/materialization/domain/one_plan.ts":
+         "listsAnyTable plansAnyTable",
       "service/materialization/materialization_summary.ts":
          "materializationSummary",
       "service/materialization/package_materialization.ts": `withFreshnessStatus materializationSummary
