@@ -193,7 +193,7 @@ describe("a refused refinement that declares refuse, over a base that may answer
    beforeAll(async () => {
       restore = installSettings({ env: {} }).restore;
       await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": STRICT });
+      loader = await loadFixture({ "m.malloy": STRICT, "raw.csv": RAW });
    }, 300_000);
    afterAll(async () => {
       restore();
@@ -218,6 +218,15 @@ describe("a refused refinement that declares refuse, over a base that may answer
             c,
             JSON.stringify([{ total: totals[i] }]),
          ]);
+         // Under an access rule no stored table answers a computed condition.
+         const computed = await fixture.run(
+            "m.malloy",
+            `${QUERY} + { where: amount + 0 > 0 }`,
+            c,
+         );
+         expect("error" in computed && computed.error).toContain(
+            "Source refined is refused: no stored table of it is built yet.",
+         );
       }
       const verdict = fixture.pkg
          .materialization()
