@@ -134,6 +134,7 @@ import {
    withSessionScope,
 } from "../sessions/scope";
 import { buildSnowflakeConnection } from "./snowflake_connection";
+import "./databricks_driver";
 import { extendBigQueryRequestTimeout } from "./bigquery_request_timeout";
 import { guardBigQueryTruncation } from "./bigquery_truncation";
 import { guardMySQLSessionSetup } from "./mysql_session_guard";

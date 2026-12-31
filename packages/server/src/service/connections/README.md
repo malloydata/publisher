@@ -21,8 +21,8 @@ contract is [`docs/connections.md`](../../../../../docs/connections.md).
 ## Interface
 
 **Public files:** `connection.ts`, `connection_config.ts`, `connection_type.ts`,
-`managed_catalog_scope.ts`, `query_metadata.ts`, `real_columns.ts`,
-`types/index.ts` and `unreadable_secret.ts`.
+`databricks_driver.ts`, `managed_catalog_scope.ts`, `query_metadata.ts`,
+`real_columns.ts`, `types/index.ts` and `unreadable_secret.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 
@@ -43,6 +43,9 @@ Other files are imported from outside only on allowlisted edges.
   and the extract-bound scope.
 - [`real_columns.ts`](./real_columns.ts): `readRealColumns`, which columns
   of a table its database says are stored ones.
+- [`databricks_driver.ts`](./databricks_driver.ts): `databricksDriver`, the
+  driver Malloy's Databricks connection uses, its HTTPS agents set to check
+  the server's certificate.
 - [`query_metadata.ts`](./query_metadata.ts): `mergeQueryMetadata`,
   `queryMetadataViolations` and the query context a statement is tagged with.
 - [`db_utils.ts`](./db_utils.ts): `getSchemasForConnection`,
@@ -98,7 +101,7 @@ also `plan/`, `serve/`), `sessions/`, `syncs/`, `admin/`, `package_sources/`,
 | Build and lifecycle            | [`connection.ts`](./connection.ts)                                                                                                                                                                                                                                                                                                             |
 | Config and type                | [`connection_config.ts`](./connection_config.ts), [`connection_type.ts`](./connection_type.ts), [`connection_public_view.ts`](./connection_public_view.ts)                                                                                                                                                                                     |
 | Per-type registry              | [`types/`](./types/README.md)                                                                                                                                                                                                                                                                                                                  |
-| Driver wrappers                | [`snowflake_connection.ts`](./snowflake_connection.ts), [`sqlserver_connection.ts`](./sqlserver_connection.ts), [`mysql_session_guard.ts`](./mysql_session_guard.ts), [`bigquery_request_timeout.ts`](./bigquery_request_timeout.ts), [`bigquery_truncation.ts`](./bigquery_truncation.ts), [`bigquery_table_get.ts`](./bigquery_table_get.ts) |
+| Driver wrappers                | [`snowflake_connection.ts`](./snowflake_connection.ts), [`sqlserver_connection.ts`](./sqlserver_connection.ts), [`mysql_session_guard.ts`](./mysql_session_guard.ts), [`databricks_driver.ts`](./databricks_driver.ts), [`bigquery_request_timeout.ts`](./bigquery_request_timeout.ts), [`bigquery_truncation.ts`](./bigquery_truncation.ts), [`bigquery_table_get.ts`](./bigquery_table_get.ts) |
 | Credentials and tunnels        | [`postgres_conninfo.ts`](./postgres_conninfo.ts), [`proxy.ts`](./proxy.ts) (SSH), [`gcp_impersonation.ts`](./gcp_impersonation.ts), [`google_credentials.ts`](./google_credentials.ts), [`cloud_storage_secret.ts`](./cloud_storage_secret.ts), [`gcs_s3_utils.ts`](./gcs_s3_utils.ts), [`azure_paths.ts`](./azure_paths.ts)                   |
 | Introspection                  | [`db_utils.ts`](./db_utils.ts), [`introspection_helpers.ts`](./introspection_helpers.ts), [`introspection_sql.ts`](./introspection_sql.ts), [`azure_introspection.ts`](./azure_introspection.ts), [`record_column_type.ts`](./record_column_type.ts)                                                                                           |
 | Destinations and managed scope | [`destination_overlap.ts`](./destination_overlap.ts), [`managed_catalog_scope.ts`](./managed_catalog_scope.ts), [`same_catalog_tables.ts`](./same_catalog_tables.ts)                                                                                                                                                                           |

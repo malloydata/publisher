@@ -123,6 +123,7 @@ export const MODULE_PUBLIC = {
       "connection",
       "connection_config",
       "connection_type",
+      "databricks_driver",
       "managed_catalog_scope",
       "query_metadata",
       "real_columns",
