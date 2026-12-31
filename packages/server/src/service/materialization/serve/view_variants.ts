@@ -130,7 +130,10 @@ interface ViewVariantHost {
     * (`plan/persisted_view.ts`): passed in by the model, since serving never
     * imports the planner.
     */
-   planModelPersistedViews(modelDef: unknown): { plans: PersistedViewPlan[] };
+   planModelPersistedViews(modelDef: unknown): {
+      plans: PersistedViewPlan[];
+      unplanned: PersistedViewPlan[];
+   };
    /** The persisted named queries likewise, for the companion they share. */
    planModelPersistedQueries(modelDef: unknown): {
       plans: PersistedQueryPlan[];
@@ -227,7 +230,7 @@ export abstract class PersistedResultLeg<
 
    constructor(protected readonly host: Host) {}
 
-   /** The leg's plans in a compiled model, as the planner reads them. */
+   /** The leg's plans in a compiled model, as the planner reads them, and the refused with none. */
    protected abstract readPlans(modelDef: ModelDef): Plan[];
 
    setContext(packagePath: string, packageConfig: ModelConnectionInput): void {
@@ -355,7 +358,8 @@ export class PersistedViewServe extends PersistedResultLeg<
    ViewVariantHost
 > {
    protected readPlans(modelDef: ModelDef): PersistedViewPlan[] {
-      return this.host.planModelPersistedViews(modelDef).plans;
+      const { plans, unplanned } = this.host.planModelPersistedViews(modelDef);
+      return [...plans, ...unplanned];
    }
 
    /**

@@ -10,6 +10,9 @@
  * the base and the table a query reports it was served from, and every
  * caller's answer equals live's. A source over the same base across a query
  * hop reads no base by name, so its verdict carries no `readsThrough`.
+ *
+ * Declared `refuse`, it is answered in the same way from that table, and refused
+ * while the table is not there, in a package whose models are compiled in place.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { components } from "../../src/api";
@@ -174,5 +177,51 @@ describe("a refused refinement read through its base's table", () => {
             JSON.stringify(l.answer.rows),
          ]);
       }
+   });
+});
+
+describe("a refused refinement that declares refuse, over a base that may answer live", () => {
+   const STRICT = MODEL.replace(
+      '#(materialize) name="refined"',
+      '#(materialize) name="refined" freshness.window=1h freshness.fallback=refuse',
+   );
+   let restore: () => void = () => {};
+   let loader: Awaited<ReturnType<typeof loadFixture>>;
+
+   beforeAll(async () => {
+      restore = installSettings({ env: {} }).restore;
+      await freshLoadPool();
+      loader = await loadFixture({ "m.malloy": STRICT });
+   }, 300_000);
+   afterAll(async () => {
+      restore();
+      await loader?.dispose();
+      await freshLoadPool();
+   });
+
+   it("is refused until that table is bound, then answered from it, each caller with its own rows", async () => {
+      for (const c of CALLERS) {
+         const before = await loader.run("m.malloy", QUERY, c);
+         expect("error" in before && before.error).toContain(
+            "Source refined is refused: no stored table of it is built yet.",
+         );
+      }
+      const fixture = await loader.bind();
+      const totals = [12, 3];
+      for (const [i, c] of CALLERS.entries()) {
+         const after = await fixture.run("m.malloy", QUERY, c);
+         if ("error" in after) throw new Error(after.error);
+         expect([c, after.answer.servedBy]).toEqual([c, "materialized"]);
+         expect([c, JSON.stringify(after.answer.rows)]).toEqual([
+            c,
+            JSON.stringify([{ total: totals[i] }]),
+         ]);
+      }
+      const verdict = fixture.pkg
+         .materialization()
+         .serveVerdicts()
+         .find((v) => v.sourceName === "refined");
+      expect(verdict?.readsThrough?.sourceName).toBe("base");
+      expect(verdict?.message).not.toContain("answered live");
    });
 });

@@ -97,6 +97,68 @@ export interface RefusedRollup {
    grainDimensions: string[];
 }
 
+/** What declares that it is never answered live, held by its declaration alone. */
+export type RefusingDeclaration =
+   | {
+        sourceID: string;
+        /** The source's name. */
+        name: string;
+        /**
+         * The views, measures and queries over it that it is held for. Absent: it
+         * declares `refuse` itself.
+         */
+        heldFor?: readonly string[];
+     }
+   | {
+        /** The file, in the package, that knows the stored query as `name`. */
+        modelPath: string;
+        name: string;
+     };
+
+/** A declaration of a stored table, as its file writes it. */
+export interface StoredDeclaration {
+   /** What is held for it: the source, or for a view, a measure or a query the one it is over. */
+   one: RefusingDeclaration;
+   kind: "source" | "view" | "rollup";
+   /** Its own `freshness.fallback`. Absent: the package's default decides. */
+   fallback?: string;
+   /** The view, the measure or the query. */
+   result?: string;
+}
+
+/** The model files with a stored table that could not be planned ({@link PackagePlan.unplanned}). */
+interface Unplanned {
+   /** Each one's path in the package. */
+   files: string[];
+   /** Those of `files` where a check did not finish, which is done again with no reload. */
+   readAgain?: string[];
+   /** What they declare `refuse`, and the plan holds nothing of. */
+   refusing: RefusingDeclaration[];
+}
+
+/** One {@link PackagePlan.sourceBases} entry. */
+export interface SourceBase {
+   /** Its sourceID. */
+   base: string;
+   /** `extend`: also a rename, so what is stored of the base holds for the source. */
+   by: "extend" | "query";
+   /**
+    * Its text does not show it, and the compiler alone does, from equal fields. It can be
+    * a sibling, so it may hold the source refused and never lets it answer.
+    */
+   inferred?: true;
+}
+
+/** A refused rollup that holds the queries it would have answered ({@link PackagePlan.heldRollups}). */
+export interface HeldRollup {
+   /**
+    * Where it was refused before a table was planned for it: the measure, by its
+    * source's sourceID. A query that aggregates it is held. For any other, the cover
+    * test of a rollup that is not built picks the queries.
+    */
+   measure?: { baseSourceID: string; name: string };
+}
+
 /**
  * The warning code and subject of each refusal a finding made, by its
  * `refusedSources` key: the record says why, the notice says how the
@@ -211,8 +273,21 @@ export interface PackagePlan<Finding = unknown> {
     * so (`PackageWarning.neverLive: null`). Absent: none.
     */
    neverLiveUnknown?: readonly string[];
+   /** See `CompiledBuildPlan.sourceBases`. */
+   sourceBases: Readonly<Record<string, readonly SourceBase[]>>;
    /** The base and grain of each rollup in `plan.refusedSources`, by sourceID. */
    refusedRollups: Record<string, RefusedRollup>;
+   /**
+    * Those of `plan.refusedSources` that are rollups over a live source and must not be
+    * answered live, by sourceID. One over a stored source is not here: its queries go to
+    * that source, whose own fallback decides.
+    */
+   heldRollups: Record<string, HeldRollup>;
+   /**
+    * The files that compile and that `plan.omittedSources` and `plan.omittedFiles` left
+    * a table of out. Absent: none.
+    */
+   unplanned?: Unplanned;
    databaseSourceEligibility: DatabaseSourceEligibility;
    /**
     * The rollups over a gated base whose gates are grafted on their variant

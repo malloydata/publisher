@@ -18,6 +18,7 @@ import {
    storedHandle,
    underCompilerKeys,
    type RefusingTable,
+   withoutStoredTables,
 } from "./binding";
 import type { FreshnessManifest, ManifestEntry } from "./types";
 
@@ -440,5 +441,45 @@ describe("the pin's stale set and covering refusals", () => {
          code: "load-table-expired",
       });
       expect(store.refusalAt("nothing")).toBeUndefined();
+   });
+
+   it("answers a refusal over a stored source by that source's table, before and after its connection is edited", () => {
+      const over: RefusingTable = {
+         ...refusing("r", false),
+         unplanned: "reads_given",
+         over: "e1",
+      };
+      const planned = (built: boolean, entries = {}) =>
+         makeSnapshot(
+            [],
+            entries as unknown as FreshnessManifest,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            new Map([["r1", { ...over, built }]]),
+         );
+      const refusals = (snapshot: ReturnType<typeof planned>) => {
+         const { store } = pin(snapshot, NOW);
+         return [store.refusalAt("r1"), store.overBase[0] ?? store.refused[0]];
+      };
+      // A build of `e1` answers it, so it is not refused for good.
+      for (const refusal of refusals(planned(false))) {
+         expect(refusal).toMatchObject({
+            sourceName: "r",
+            code: "load-table-unbuilt",
+         });
+         expect(refusal).not.toHaveProperty("unplanned");
+      }
+      const edited = withoutStoredTables(
+         planned(true, { e1: entry("t1") }),
+         new Set(["e1"]),
+      );
+      for (const refusal of refusals(edited)) {
+         expect(refusal).toMatchObject({
+            sourceName: "r",
+            code: "load-table-withdrawn",
+         });
+      }
    });
 });

@@ -129,6 +129,10 @@ export async function makeVersion(
    { folder, directory }: { folder: string; directory: string },
    files: Readonly<Record<string, string>>,
    database: Database,
+   /** The package's own `materialization` block. */
+   materialization: NonNullable<
+      Parameters<typeof makeWholeSaves>[0]["storedTables"]
+   >["materialization"] = null,
 ): Promise<MadeVersion> {
    for (const [name, text] of Object.entries(files)) {
       const file = path.join(folder, name);
@@ -144,7 +148,7 @@ export async function makeVersion(
          connections: [{ name: database.name, dialect: database.dialectName }],
          queriesLimited: false,
          storedTables: {
-            materialization: null,
+            materialization,
             versionScoped: false,
             extractReaderStored: [],
             version: {

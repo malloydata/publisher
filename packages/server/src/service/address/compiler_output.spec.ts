@@ -337,6 +337,16 @@ it("lists versions again after a change of what judges an author's SQL, and comp
    }
 });
 
+it("plans versions again after a change of what is planned, and compiles no model", () => {
+   const now = outputsOf(stated);
+   const other = outputsOf({ ...stated, storedTables: "another" });
+   expect(other.versionOutput).not.toBe(now.versionOutput);
+   expect(other).toMatchObject({
+      compilerOutput: now.compilerOutput,
+      writtenOutput: now.writtenOutput,
+   });
+});
+
 it("counts a row's models as good only where this release wrote them", () => {
    // 0.31.0 to 0.32.2 differ by more than their listings: a model file's key
    // is made another way since (`changes`). An earlier release's `listings`
@@ -347,6 +357,8 @@ it("counts a row's models as good only where this release wrote them", () => {
       changes: stated.changes.slice(0, 1),
       listings:
          "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b",
+      storedTables:
+         "bc3d8792f6fc0da08184b9742e679e985f477abbd386ac8299d2fd7c1027d071",
    });
    if (path.sep === "/") {
       // What 0.31.0 to 0.31.3 write in a binding's row.
