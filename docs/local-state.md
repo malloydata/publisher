@@ -535,6 +535,25 @@ retryable, as before 0.28.0. The crash matrix's resume rows
 (`crash_matrix_resume.integration.spec.ts`) kill a run mid-target, mid-swap, after its last swap,
 while its resume is created, and a second time while the resume builds, on DuckDB and on Postgres.
 
+### A kill after one store write of a run, a bind, a drop or a clean-up
+
+The rows above hold a run at its statuses. These hold a server once one write to the store, or one
+`DROP TABLE`, has returned, kill it there and start it again.
+
+| Step            | Killed once                                                 | What a restart leaves                                                                                                                              | Again                                                            |
+| --------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| A run's claim   | its row holds the package's slot                            | The run `FAILED` (`RUN_INTERRUPTED`), not resumed (`resumeSkipped: nothing_recorded`). The previous build's table answers                          | A new build commits                                              |
+| A run's claim   | it recorded the tables it writes (`writesTables`)           | The same                                                                                                                                           | A new build commits                                              |
+| A run's commit  | its manifest is recorded (`MANIFEST_ROWS_READY`)            | The run `FAILED` (`RUN_INTERRUPTED`), its manifest still on its record. One resume keeps the table the run swapped in, builds nothing, and commits | A new build commits                                              |
+| A run's commit  | it is `MANIFEST_FILE_READY`, before anything is bound again | The run stays committed, nothing is resumed, and its table answers                                                                                 | A new build commits                                              |
+| A host's bind   | the version's row names the manifest                        | The restart binds the manifest from the row, and the table it names answers                                                                        | The same bind answers 200 and changes nothing                    |
+| A host's bind   | the version's binding row is written                        | The same                                                                                                                                           | The same bind answers 200 and changes nothing                    |
+| A caller's drop | the table is dropped (no run's record named it)             | The table is gone, and the package answers live                                                                                                    | The same drop answers 404 `TABLE_NOT_FOUND`; a new build commits |
+| A clean-up      | a package's delete has dropped the first of its two tables  | The package, its version and its run's record stay. The record still names both tables. The source whose table is gone answers live                | The same delete drops the other table and removes the package    |
+
+`crash_matrix_store_writes.integration.spec.ts` asserts each row, on DuckDB and, with a Postgres server, on
+a Postgres warehouse with the catalog on Postgres.
+
 ## Run leases and stops
 
 A run holds a lease in `publisher.db` (`materializations.lease_owner`, `<hostname>:<pid>:<bootId>`, and `lease_expires_at`). Its process renews it every 30 seconds, and it is valid for two minutes. A periodic sweep marks `FAILED` a run whose lease has expired and that no run in this process tracks, which frees its slot without a restart. A process killed mid-run is the case it covers on a store that outlives the process.

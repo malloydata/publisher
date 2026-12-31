@@ -97,6 +97,7 @@ on:
       - "packages/server/tests/integration/materialization/**"
       - "packages/server/tests/integration/crash_matrix.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix_resume.integration.spec.ts"
+      - "packages/server/tests/integration/crash_matrix_store_writes.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix/**"
       # The version routes, run again on a Postgres store (the postgres-store job).
       - "packages/server/tests/integration/package_versions/**"
@@ -250,6 +251,7 @@ on:
       - "packages/server/tests/integration/materialization/**"
       - "packages/server/tests/integration/crash_matrix.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix_resume.integration.spec.ts"
+      - "packages/server/tests/integration/crash_matrix_store_writes.integration.spec.ts"
       - "packages/server/tests/integration/crash_matrix/**"
       # The version routes, run again on a Postgres store (the postgres-store job).
       - "packages/server/tests/integration/package_versions/**"
@@ -817,13 +819,14 @@ jobs:
       # The crash matrix's Postgres rows: a run that dies between its extract
       # and its manifest, whose DuckLake catalog is in Postgres, and two
       # runners repairing and re-sending one build on a Postgres warehouse; and
-      # an interrupted run's resume on a Postgres catalog.
+      # an interrupted run's resume on a Postgres catalog; and a kill after
+      # each store write of a claim, a commit, a bind, a drop and a clean-up.
       - name: Run the crash matrix on Postgres
         env:
           PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/malloy_test
         run: |
           cd packages/server
-          bun test --timeout 900000 --max-workers=1 ./tests/integration/crash_matrix.integration.spec.ts ./tests/integration/crash_matrix_resume.integration.spec.ts
+          bun test --timeout 900000 --max-workers=1 ./tests/integration/crash_matrix.integration.spec.ts ./tests/integration/crash_matrix_resume.integration.spec.ts ./tests/integration/crash_matrix_store_writes.integration.spec.ts
 
   postgres-gated-components:
     name: Postgres-gated components
