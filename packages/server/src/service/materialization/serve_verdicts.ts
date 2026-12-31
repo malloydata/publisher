@@ -1131,8 +1131,6 @@ function refusedReadThrough(
    const refused = buildPlan?.refusedSources?.[v.sourceID];
    if (
       !refused ||
-      // No copy reads a rollup through a base.
-      isRollupOrigin(refused.origin) ||
       v.sourceID in (buildPlan?.sources ?? {}) ||
       v.verdict !== "live" ||
       v.reason !== "refused"

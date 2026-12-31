@@ -10249,7 +10249,10 @@ components:
             names the file. `build-plan-incomplete` (`warn`): the build plan
             leaves out the model files a published version refused, which
             `omittedFiles` lists and `inputFindings` reports, and keeps the
-            rest. Neither refuses the package.
+            rest; or stored tables of one model file, as planning them
+            failed: `model` names it under the same rule, and what it
+            declares `freshness.fallback="refuse"` answers 409
+            `SOURCE_REFUSED`. Neither refuses the package.
             `served-copy-not-served`: the served copy (the author's own
             files, each stored source re-rooted on its table) leaves a
             source as written, so it answers live, or serves it with a

@@ -137,6 +137,8 @@ interface PlanRecord {
    sourceBases: PackagePlan["sourceBases"];
    /** See PackagePlan.heldRollups. */
    heldRollups: PackagePlan["heldRollups"];
+   /** See PackagePlan.unplanned. */
+   unplanned?: PackagePlan["unplanned"];
    /** See PackagePlan.freshnessFacts. */
    freshnessFacts: FreshnessFacts;
    /**
@@ -413,7 +415,6 @@ export class PlanLifecycle {
    get rollupsKeepingGates(): ReadonlySet<string> {
       return this.serving().rollupsKeepingGates;
    }
-   /** The base and grain of each refused rollup, by its sourceID. */
    /** See PackagePlan.sourceBases. */
    get sourceBases(): PackagePlan["sourceBases"] {
       return this.serving().sourceBases;
@@ -424,6 +425,12 @@ export class PlanLifecycle {
       return this.serving().heldRollups;
    }
 
+   /** See PackagePlan.unplanned. */
+   get unplanned(): PackagePlan["unplanned"] {
+      return this.serving().unplanned;
+   }
+
+   /** The base and grain of each refused rollup, by its sourceID. */
    get refusedRollups(): Record<string, RefusedRollup> {
       return this.serving().refusedRollups;
    }
@@ -657,6 +664,7 @@ export class PlanLifecycle {
          withheldKeys: withheldKeysOf(outcome.addresses),
          sourceBases: outcome.sourceBases,
          heldRollups: outcome.heldRollups,
+         unplanned: outcome.unplanned,
          freshnessFacts: outcome.freshnessFacts ?? noFreshnessFacts(),
          unboundAddresses: new Set(),
       };

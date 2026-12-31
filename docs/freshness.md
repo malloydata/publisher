@@ -78,16 +78,26 @@ Three cases differ:
   another): the stored source's table answers it, with the refinement's own filters, fields and
   access rules on top. It never runs live. A query that this table cannot answer gets the 409, and
   while the table is not built, expired or withdrawn, the 409 has that table's code and a retry can
-  clear it. A stored source that is lost answers `503 STORED_TABLE_UNAVAILABLE`, as for the stored
-  source itself. This holds also where the stored source may answer live: the refinement is the one
+  clear it. A stored source that is lost, or whose table is gone when the query
+  runs, answers `503 STORED_TABLE_UNAVAILABLE`. This holds also where the stored source may answer live: the refinement is the one
   that refuses. Where the file's text does not show what the source refines, no table answers it.
 
 A refused `#(rollup)` over a live source whose fallback is `refuse`, its own or the package's, refuses
 the queries it would have answered, from 0.33.0 for every reason but `connection_cannot_hold_table`:
 the queries it covers, or, when it was refused before its table was planned, each query that
-aggregates its measure. Before, it did so for `upstream_unread` and `address_unresolved` alone. One
+aggregates its measure by its name, on its source or through a join, a view or another measure (not
+through a `rename:` of it, nor from a query-shaped source that stands on the whole of its source). Before, it did so for `upstream_unread` and `address_unresolved` alone. One
 over a stored source leaves its queries to that source, whose own fallback decides. The API's
 `RefusedSource.reason` lists every reason.
+
+Two rules hold for all of these from 0.33.0:
+
+- **A good table beside it changes nothing.** A query that is answered from another source's table
+  answers 409 all the same where it would compute a refused view, stored query or rollup measure on
+  the warehouse. A query that no such declaration covers still answers.
+- **A file whose tables could not be planned** (`build-plan-incomplete` in the package's `warnings`)
+  holds each source that declares `refuse`, itself or for a rollup, view or stored query that was
+  left out, until a later plan has it.
 
 ### 2.2 Where a window comes from
 

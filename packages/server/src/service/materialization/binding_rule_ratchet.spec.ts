@@ -294,11 +294,11 @@ const PLAN_READS: Ratchet = {
          "for good: plans the extracts, from the stored plan they are planned beside",
       ],
       "service/materialization/binding_lifecycle.ts": [
-         34,
+         35,
          "the bind matches tables to sources by the plan: compiler keys, connections, columns, freshness, which tables must refuse, and whether anything changed; 2 name the stored views and queries of a version that keeps no model in memory",
       ],
       "service/materialization/bind_version.ts": [
-         16,
+         17,
          "5 name the tables that a manifest has no entry for; the bind of a version from its file hands the plan it makes to the one matching of tables to sources (`plan_snapshot.ts`); the count of `binding_lifecycle.ts` falls when the bind of a loaded model goes",
       ],
       "service/compile/saves/version_file.ts": [
@@ -379,7 +379,8 @@ const PLAN_READS: Ratchet = {
          "withServePaths previewCopies refusedReadThrough",
       "service/materialization/simulated_build.ts": `plannedInstructions simulateTable refusedBeforeRender
          simulateBuildUnmetered`,
-      "service/package/package.ts": "definitionReplanWarnings copiesAsIfBuilt",
+      "service/package/package.ts":
+         "definitionReplanWarnings copiesAsIfBuilt planFailureWarnings",
    },
 };
 

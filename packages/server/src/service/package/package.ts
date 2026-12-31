@@ -5048,7 +5048,8 @@ export class Package implements LoadGatedPackage {
     *  - `build-plan-unavailable` (`error`): there is no plan. `model` is
     *    the file it failed on, when the failure names one.
     *  - `build-plan-incomplete` (`warn`): the plan leaves out the files a
-    *    version refused, in fixed words, since `inputFindings` reports each.
+    *    version refused, in fixed words, since `inputFindings` reports each; or
+    *    tables of the file that `model` names, as planning them failed.
     *
     * None names or quotes what the package does not publish
     * ({@link visiblePlanFailure}).
@@ -5073,8 +5074,32 @@ export class Package implements LoadGatedPackage {
             },
          ];
       }
-      if (this.refusedModelPaths().size === 0) return [];
+      const unplanned = (this.mz.plan.unplanned?.files ?? []).map(
+         (file): ApiPackageWarning => {
+            const { model, text } = this.visiblePlanFailure(
+               `${file}: its stored tables could not be planned`,
+            );
+            return {
+               ...(model !== undefined ? { model } : {}),
+               code: BUILD_PLAN_INCOMPLETE_CODE,
+               message:
+                  "The package's build plan leaves out stored tables of a " +
+                  `model file, and no build makes them: ${text}. Until it ` +
+                  "plans, a source of that file that declares " +
+                  'freshness.fallback="refuse", itself or for a rollup, view ' +
+                  "or query over it, answers 409 SOURCE_REFUSED, and any " +
+                  `other answers live. ${again}`,
+               severity: "warn",
+            };
+         },
+      );
+      // Two that the package does not publish read the same.
+      const failed = [
+         ...new Map(unplanned.map((w) => [w.message, w])).values(),
+      ];
+      if (this.refusedModelPaths().size === 0) return failed;
       return [
+         ...failed,
          {
             code: BUILD_PLAN_INCOMPLETE_CODE,
             message:

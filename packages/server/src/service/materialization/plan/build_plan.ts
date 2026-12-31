@@ -153,6 +153,10 @@ import {
    viewRefusal,
 } from "./persisted_view";
 import { refusedDeclarationsOf } from "./refused_freshness";
+import {
+   kindsUnplanned,
+   ownRefusingDeclarations,
+} from "./refusing_declarations";
 import { basesReaching, declaredBases } from "./source_bases";
 import {
    declaredPersistQueries,
@@ -565,6 +569,8 @@ export interface BuildPlanParts {
    refusedDeclarations: Record<string, RefusedDeclaration>;
    /** See {@link CompiledBuildPlan.sourceBases}: every model's, whatever they reach. */
    sourceBases: Record<string, readonly SourceBase[]>;
+   /** See {@link CompiledBuildPlan.unplannedFiles}. */
+   unplannedFiles: NonNullable<CompiledBuildPlan["unplannedFiles"]>;
    /** See {@link CompiledBuildPlan.addressReads}: every model's. */
    addressReads: Record<string, AddressReads>;
 }
@@ -582,6 +588,7 @@ export function emptyBuildPlanParts(): BuildPlanParts {
       servedThroughFreshness: {},
       refusedDeclarations: {},
       sourceBases: {},
+      unplannedFiles: {},
       addressReads: {},
    };
 }
@@ -613,6 +620,7 @@ export function mergeBuildPlanParts(
    Object.assign(into.servedThroughFreshness, from.servedThroughFreshness);
    Object.assign(into.refusedDeclarations, from.refusedDeclarations);
    Object.assign(into.sourceBases, from.sourceBases);
+   Object.assign(into.unplannedFiles, from.unplannedFiles);
    for (const [sourceID, reads] of Object.entries(from.addressReads)) {
       into.addressReads[sourceID] ??= reads;
    }
@@ -1597,19 +1605,32 @@ export async function collectModelBuildPlan(
       addModelFreshnessFindings(parts, args.malloyModel, args.modelPath);
       await collectFileFindings(parts, args);
    }
+   const omittedBefore = parts.omittedSources.length;
    await collectGeneratedTables(parts, args);
+   const unplanned = kindsUnplanned(parts.omittedSources.slice(omittedBefore));
    const authorDef = modelDefOfModel(args.malloyModel);
    if (isTold) {
       collectPersistLines(parts, args);
       addRefusedDeclarations(parts, authorDef, args.modelPath);
       const href = authorModelHref(args);
+      const isOwnFile = (url: string) => sameFile(url, href, args.folder);
       Object.assign(
          parts.sourceBases,
          declaredBases(authorDef, {
             folder: args.folder ?? args.packagePath,
-            isOwnFile: (url) => sameFile(url, href, args.folder),
+            isOwnFile,
          }),
       );
+      if (unplanned.size > 0) {
+         Object.assign(parts.unplannedFiles, {
+            [args.modelPath]: ownRefusingDeclarations(
+               args.modelPath,
+               authorDef,
+               isOwnFile,
+               unplanned,
+            ),
+         });
+      }
    }
    collectAddressReads(
       parts.addressReads,
@@ -3850,11 +3871,22 @@ export function derivePackagePlan(
       neverLiveUnknown: [...neverLiveUnknown].sort(),
       refusedRollups: refusedRollupsOf(plan, compiled.tables),
       heldRollups,
+      ...unplannedOf(
+         compiled.unplannedFiles,
+         plan,
+         materializationConfig?.freshness?.fallback,
+      ),
       sourceBases: basesReaching(
          compiled.sourceBases,
          new Set([
             ...Object.keys(plannedTables),
             ...Object.keys(plan?.refusedSources ?? {}),
+            ...Object.keys(heldRollups).flatMap((id) => {
+               const rollup =
+                  plannedTables[id]?.rollup ??
+                  compiled.refusedDeclarations?.[id];
+               return rollup?.baseSourceID ?? [];
+            }),
          ]),
       ),
       databaseSourceEligibility: collectDatabaseSourceEligibility(
@@ -3889,6 +3921,35 @@ export function derivePackagePlan(
          ),
       ),
       eligibilityRefused: { ...counts },
+   };
+}
+
+/**
+ * {@link PackagePlan.unplanned}. A source that the plan stores or refuses all the same is
+ * not held by its file: a rollup, a view or a query over it goes with it.
+ */
+function unplannedOf(
+   files: NonNullable<CompiledBuildPlan["unplannedFiles"]> = {},
+   plan: BuildPlan | null,
+   packageFallback: string | null | undefined,
+): Pick<PackagePlan, "unplanned"> {
+   const paths = Object.keys(files).sort();
+   if (paths.length === 0) return {};
+   return {
+      unplanned: {
+         files: paths,
+         refusing: paths.flatMap((modelPath) =>
+            files[modelPath]!.filter(
+               ({ one, byDefault }) =>
+                  (!byDefault || packageFallback === "refuse") &&
+                  !(
+                     "sourceID" in one &&
+                     (plan?.sources?.[one.sourceID] ||
+                        plan?.refusedSources?.[one.sourceID])
+                  ),
+            ).map(({ one }) => one),
+         ),
+      },
    };
 }
 

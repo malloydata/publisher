@@ -24,6 +24,7 @@ import type {
    ModelGateLines,
    PersistedQueryName,
    PersistedViewName,
+   RefusingDeclaration,
    SourceBase,
    SourceBuild,
 } from "./package_plan";
@@ -208,6 +209,17 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * never the whole chain, so that a reader can stop at a source whose table answers.
     */
    sourceBases: Readonly<Record<string, readonly SourceBase[]>>;
+   /**
+    * Each model file with a table that could not be planned, by its path, and which of
+    * those it declares `refuse`: `byDefault`, where the package's default says so and it does not.
+    * Absent: none.
+    */
+   unplannedFiles?: Readonly<
+      Record<
+         string,
+         readonly { one: RefusingDeclaration; byDefault: boolean }[]
+      >
+   >;
 }
 
 /** One {@link CompiledBuildPlan.refusedDeclarations} entry. */

@@ -97,6 +97,27 @@ export interface RefusedRollup {
    grainDimensions: string[];
 }
 
+/** What declares that it is never answered live, held by its declaration alone. */
+export type RefusingDeclaration =
+   | {
+        sourceID: string;
+        /** The source's name. */
+        name: string;
+     }
+   | {
+        /** The file, in the package, that knows the stored query as `name`. */
+        modelPath: string;
+        name: string;
+     };
+
+/** The model files with a stored table that could not be planned ({@link PackagePlan.unplanned}). */
+interface Unplanned {
+   /** Each one's path in the package. */
+   files: string[];
+   /** What they declare `refuse`, and the plan holds nothing of. */
+   refusing: RefusingDeclaration[];
+}
+
 /** One {@link PackagePlan.sourceBases} entry. */
 export interface SourceBase {
    /** Its sourceID. */
@@ -244,6 +265,11 @@ export interface PackagePlan<Finding = unknown> {
     * that source, whose own fallback decides.
     */
    heldRollups: Record<string, HeldRollup>;
+   /**
+    * The files that `plan.omittedSources` and `plan.omittedFiles` left out as planning
+    * their tables failed. Absent: none.
+    */
+   unplanned?: Unplanned;
    databaseSourceEligibility: DatabaseSourceEligibility;
    /**
     * The rollups over a gated base whose gates are grafted on their variant

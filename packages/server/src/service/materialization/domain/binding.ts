@@ -454,10 +454,7 @@ export function withoutStoredTables(
 ): Snapshot {
    const handles = new Map<Handle, HandleEntry>();
    for (const [handle, h] of snapshot.handles) {
-      if (h.kind === "stored" && addresses.has(h.refusing?.over ?? "")) {
-         const refusing = { ...h.refusing!, withdrawn: h.refusing!.built };
-         handles.set(handle, { ...h, refusing });
-      } else if (h.kind !== "stored" || !addresses.has(h.address)) {
+      if (h.kind !== "stored" || !addresses.has(h.address)) {
          handles.set(handle, h);
       } else if (h.refusing) {
          const held = h.entries.length > 0 || h.bindings.length > 0;

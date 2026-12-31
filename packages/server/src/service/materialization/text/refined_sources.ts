@@ -19,6 +19,7 @@ import {
    type DeclarationLookup,
    declaredBaseID,
    declaredStageBase,
+   type FileScopes,
    keptAncestorChainOrDeclared,
 } from "./kept_ancestors";
 import {
@@ -36,6 +37,8 @@ interface DeclarationTexts {
    fileText(url: string): string | undefined;
    /** A declaration `map` does not hold. */
    elsewhere?: DeclarationLookup;
+   /** What the names of each file mean, read once for every source asked of. */
+   scopes?: FileScopes;
 }
 
 /** A compiled source, as the walks here read one. */
@@ -258,25 +261,24 @@ function joinsOf(source: CompiledSource | undefined): CompiledSource[] {
  */
 function baseWritten(
    source: CompiledSource,
-   { map, fileText, elsewhere }: DeclarationTexts,
+   { map, fileText, elsewhere, scopes }: DeclarationTexts,
 ): string | undefined {
    const { url, range } = source.location ?? {};
    if (typeof url !== "string" || !range) return undefined;
-   const same = map.nodes().find((n) => {
-      const at = (n.def as CompiledSource).location;
-      return (
-         n.sourceID !== source.sourceID &&
-         at?.url === url &&
-         at.range?.start.line === range.start.line &&
-         at.range.start.character === range.start.character
-      );
-   });
+   const same = map
+      .declaredAt(url, range.start)
+      .find((n) => n.sourceID !== source.sourceID);
    if (same) return same.sourceID;
    const text = fileText(url);
    const name = text === undefined ? undefined : writtenBaseName(text, range);
    return text === undefined || name === undefined
       ? undefined
-      : declaredBaseID(name, url, text, fileText, (id) =>
-           nodeOf(id, { map, fileText, elsewhere }),
+      : declaredBaseID(
+           name,
+           url,
+           text,
+           fileText,
+           (id) => nodeOf(id, { map, fileText, elsewhere }),
+           scopes,
         );
 }

@@ -41,6 +41,7 @@ import { heldRefused } from "./domain/never_live";
 import type {
    DatabaseSourceEligibility,
    PackagePlan,
+   RefusingDeclaration,
 } from "./domain/package_plan";
 import { pairLeavesOf, type StoredColumn } from "./domain/table_plans";
 import type {
@@ -49,7 +50,6 @@ import type {
    ManifestEntry,
    ObservedColumns,
 } from "./domain/types";
-import type { RefusingDeclaration } from "./plan/refusing_declarations";
 import { servedFreshnessIndex } from "./run/freshness_stamp";
 
 /** What a bind and a snapshot read of a plan, and of the settings with it. */
@@ -67,7 +67,7 @@ export interface PlanInForce {
    sourceBases: PackagePlan["sourceBases"];
    /** See `PackagePlan.heldRollups`. */
    heldRollups: PackagePlan["heldRollups"];
-   /** What must never answer live while the plan itself is not known. */
+   /** What must never answer live while the plan, or its file's part of it, is not known. */
    refusing?: readonly RefusingDeclaration[];
    /** The addresses that an edit of a connection took out of serving. */
    unbound: ReadonlySet<string>;
@@ -371,10 +371,14 @@ function refusingTables(
    // reaches it is refused, never answered live (docs/addressing-design.md §4.1).
    // One that refines a planned source names that source's table, which may answer
    // it. An extract's refusal is the extract binder's.
+   // A refinement comes before what it refines: a query that reaches both is told of
+   // the one it reads.
    const planned = plan.serving?.sources ?? {};
-   for (const [sourceID, refused] of Object.entries(
-      plan.serving?.refusedSources ?? {},
-   )) {
+   const refusedSources = Object.entries(plan.serving?.refusedSources ?? {})
+      .map((one) => ({ one, steps: basesAbove(one[0], plan.sourceBases) }))
+      .sort((a, b) => b.steps - a.steps)
+      .map(({ one }) => one);
+   for (const [sourceID, refused] of refusedSources) {
       const rollup = Object.hasOwn(plan.heldRollups, sourceID)
          ? plan.heldRollups[sourceID]
          : undefined;
@@ -410,6 +414,19 @@ function refusingTables(
       });
    }
    return out;
+}
+
+/** How many steps up the bases of `sourceID` are recorded. */
+function basesAbove(
+   sourceID: string,
+   bases: PlanInForce["sourceBases"],
+): number {
+   const seen = new Set<string>();
+   for (let at: string | undefined = sourceID; at && !seen.has(at); ) {
+      seen.add(at);
+      at = bases[at]?.[0]?.base;
+   }
+   return seen.size;
 }
 
 /**

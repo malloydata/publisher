@@ -34,11 +34,12 @@ export function declaredBases(
 ): SourceBases {
    const map = SourceMap.of(modelDef);
    const fileText = authorFileText(compiledTextReader(modelDef, folder));
+   const scopes = new Map();
    const out: SourceBases = {};
    for (const { sourceID } of map.nodes()) {
       const at = parseSourceID(sourceID);
       if (!at || !isOwnFile(at.url)) continue;
-      const steps = basesOf(sourceID, { map, fileText });
+      const steps = basesOf(sourceID, { map, fileText, scopes });
       if (steps.length > 0) out[sourceID] = steps;
    }
    return out;

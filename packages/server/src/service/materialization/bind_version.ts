@@ -20,7 +20,7 @@ import type { PackageAnnotationFinding } from "../core/annotations/annotation_re
 import { COMPILE_ROOT } from "../core/compile_root";
 import type { BoundTables } from "../extracts/extract_places";
 import type { Snapshot } from "./domain/binding";
-import type { PackagePlan } from "./domain/package_plan";
+import type { PackagePlan, RefusingDeclaration } from "./domain/package_plan";
 import { contractWithoutPassedKeys } from "./domain/column_contract";
 import type { BindDeclineReason } from "./domain/source_decline";
 import {
@@ -31,7 +31,6 @@ import {
 } from "./domain/types";
 import { withheldKeysOf } from "./plan/addressing";
 import { planAtSettings, type Settings } from "./plan/plan_at_settings";
-import type { RefusingDeclaration } from "./plan/refusing_declarations";
 import type { StoredTables } from "./plan/stored_tables";
 import type { ConnectionGuard } from "./serve/bind";
 import {
@@ -445,7 +444,7 @@ function planInForce(
       sourceBases: plan?.sourceBases ?? {},
       heldRollups: plan?.heldRollups ?? {},
       compilerKeys: {},
-      ...(refusing && { refusing }),
+      refusing: refusing ?? plan?.unplanned?.refusing,
       unbound: new Set(),
       guard: { withheld: withheldKeysOf(plan?.addresses), digestShared },
       viewBuilds: () =>

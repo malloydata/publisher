@@ -1983,6 +1983,7 @@ export class BindingLifecycle implements BoundTables {
          asOfBuild: plan.asOfBuild,
          sourceBases: plan.sourceBases,
          heldRollups: plan.heldRollups,
+         refusing: plan.unplanned?.refusing,
          compilerKeys: plan.compilerKeys,
          unbound: plan.unboundAddresses,
          guard: this.connectionGuard(),

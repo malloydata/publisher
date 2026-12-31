@@ -6,16 +6,21 @@
 // `where:`, columns, row filter and gate on top, for the values that the caller
 // sends. A row or a column too many here is one that the caller may not see.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { AccessDeniedError, SourceRefusedError } from "../../errors";
+import {
+   AccessDeniedError,
+   SourceRefusedError,
+   StoredTableUnavailableError,
+} from "../../errors";
 import {
    makeVersion,
    type ServedVersion,
    servedVersion,
 } from "../../test_helpers/saved_version";
+import * as simulation from "../core/simulation";
 import { unrecordedAudit } from "../governance/access_record";
 
 const HEAD = `##! experimental { givens parameters }
@@ -360,6 +365,101 @@ ${HELD}
                `409 r ${code}`,
             );
          }
+      }
+   });
+
+   it("names the refinement that the query reads, of two with no table", async () => {
+      const { made } = await version(
+         {
+            "b.malloy": `${HEAD}${RAW}${REFUSE}
+source: s is raw extend { measure: n is count() }
+${REFUSE}
+source: a_first is s extend { dimension: is_over is amount > $above; where: is_over }
+${REFUSE}
+source: z_last is a_first extend { where: id > 0 }
+`,
+         },
+         ROWS,
+      );
+      const unbuilt = await servedVersion(made, {});
+      for (const how of [undefined, "compiling"] as const) {
+         for (const name of ["a_first", "z_last"]) {
+            expect(
+               await answer(
+                  unbuilt,
+                  `run: ${name} -> { aggregate: n }`,
+                  { role: "a" },
+                  how,
+               ),
+            ).toBe(`409 ${name} load-table-unbuilt`);
+         }
+      }
+   });
+
+   it("is retried, not answered with the database's words, once the base's table is gone", async () => {
+      const { made } = await version(
+         {
+            "b.malloy": `${HEAD}${RAW}${REFUSE}
+source: s is raw extend { measure: n is count() }
+${HELD}
+source: joins is raw extend { join_one: r is r(least is 0) on id = r.id }
+`,
+         },
+         ROWS,
+      );
+      for (const how of [undefined, "compiling"] as const) {
+         const build = `gone_${how}`;
+         const served = await servedVersion(
+            made,
+            { s: ROWS },
+            { build, entries: { s: good("refuse") } },
+         );
+         expect(await answer(served, COUNT, { role: "a" }, how)).toBe(
+            'database [{"n":2}]',
+         );
+         await open[0]!.runSQL(`DROP TABLE s_${build}`);
+         for (const [query, name] of [
+            [COUNT, "r"],
+            ["run: joins -> { aggregate: r.n }", "r"],
+         ] as const) {
+            const refused = await answer(
+               served,
+               query,
+               { role: "a" },
+               how,
+            ).then(String, (error: Error) => error);
+            expect(refused).toBeInstanceOf(StoredTableUnavailableError);
+            const { message } = refused as Error;
+            expect(message).toContain(`The stored table of source ${name} `);
+            expect(message).not.toContain(build);
+         }
+      }
+   });
+
+   it("answers a simulated query over a simulated table of the base, with live rows", async () => {
+      const { made } = await version(
+         {
+            "b.malloy": `${HEAD}${RAW}${REFUSE}
+source: s is raw extend { measure: n is count() }
+${HELD}
+`,
+         },
+         ROWS,
+      );
+      const served = await servedVersion(
+         made,
+         { s: `${ROWS} LIMIT 1` },
+         { entries: { s: good("refuse") } },
+      );
+      const simulated = spyOn(simulation, "simulationActive").mockReturnValue(
+         true,
+      );
+      try {
+         expect(await answer(served, COUNT, { role: "a" })).toBe(
+            'database [{"n":2}]',
+         );
+      } finally {
+         simulated.mockRestore();
       }
    });
 });

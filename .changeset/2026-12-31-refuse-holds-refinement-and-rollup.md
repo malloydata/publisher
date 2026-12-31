@@ -8,8 +8,8 @@ A `#(materialize)` source that can have no table of its own and refines a stored
 
 A `#(rollup)` over a live source that can have no table, and whose fallback is `refuse` (its own, or the package's default), refuses the queries that it would have answered. It used to do so for two reasons alone (`upstream_unread` and `address_unresolved`). A rollup over a stored source leaves its queries to that source.
 
+A `refuse` view, stored query or rollup that can have no table is refused also beside a good one: a query that joins a stored source and is answered from its table answers 409, where it computed that view, query or measure on the warehouse. A refinement whose stored source's table is gone when the query runs answers `503 STORED_TABLE_UNAVAILABLE`, where it answered 400 with the database's text.
+
 Under `freshness.fallback="live"`, the default, every query answers as before.
 
 **What to do.** Before you upgrade, look in each package's `warnings` for a `rollup-not-built` code with `neverLive: true`. For each one over a live source, change what its `reason` names, or go back to `freshness.fallback="live"`.
-
-**Upgrade guide.** Section: authors. Breaking: yes. Situation: a `#(rollup)` over a live source whose table can never be built (its measure reads a given, or its source reads the current time, say) and whose fallback is `refuse`, or a `refuse` source that refines a stored one and can have no table of its own. Before: the queries it would have answered run live. After: they answer `409 SOURCE_REFUSED`; a refinement is answered from the stored source's table while that table can answer. Action: change what the reason names, or go back to `freshness.fallback="live"`, the default. Check: look for `*-not-built` warnings with `neverLive: true` in each package's `warnings`.

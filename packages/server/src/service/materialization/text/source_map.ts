@@ -15,7 +15,7 @@
  *
  * The keying rule: a declaration is identified by its `sourceID`, a stored
  * table by `(sourceEntityId, destination)`, and a name is for display and logs
- * only. A `sourceID` survives import and re-export, so a source an
+ * only. A `sourceID` survives import import and re-export, so a source an
  * `index.malloy` re-exports is one node in every model that can see it.
  *
  * Pure: it reads the compiled IR it is handed and nothing else.
@@ -23,6 +23,7 @@
 
 import { fieldNameOf } from "../../model/ir/fields";
 import { parseSourceID } from "../../core/source_identity";
+import type { TextPosition } from "../../core/text_span";
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
 import { embeddedStructs } from "../../model/ir/sql_embeds";
 import {
@@ -181,6 +182,7 @@ export class SourceMap {
 
    private readonly nodesById = new Map<string, SourceNode>();
    private readonly idsByName = new Map<string, string>();
+   private byPlace: Map<string, SourceNode[]> | undefined;
    /**
     * The definitions a finished walk found no time zone in or beneath
     * (`readsInATimeZone`): sources share their joins and bases, so each is
@@ -326,6 +328,26 @@ export class SourceMap {
       fieldJoins: Map<string, FieldJoinReads | undefined>;
    } {
       return joinedSourceReads(join);
+   }
+
+   /** The nodes whose declaration starts at `start` of the file at `url`. */
+   declaredAt(url: string, start: TextPosition): readonly SourceNode[] {
+      const keyOf = (file: string, { line, character }: TextPosition) =>
+         `${line}:${character}:${file}`;
+      if (!this.byPlace) {
+         this.byPlace = new Map();
+         for (const node of this.nodesById.values()) {
+            const { location } = node.def as {
+               location?: { url?: string; range?: { start: TextPosition } };
+            };
+            if (!location?.url || !location.range) continue;
+            const key = keyOf(location.url, location.range.start);
+            const there = this.byPlace.get(key);
+            if (there) there.push(node);
+            else this.byPlace.set(key, [node]);
+         }
+      }
+      return this.byPlace.get(keyOf(url, start)) ?? [];
    }
 
    /** Every node, declaration order first, then imports the registry holds. */
