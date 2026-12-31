@@ -74,6 +74,7 @@ export async function servedFromFolder({
       folder,
       {
          malloyConfig,
+         dialectNow: () => undefined,
          releaseConnections: async () => {},
       } as never,
       configured?.connections ??

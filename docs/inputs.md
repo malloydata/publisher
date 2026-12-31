@@ -279,6 +279,13 @@ database is refused until it is published again, or the connection is set back: 
 that connection, also with `refuseOnDrift` off. And with `refuseOnDrift` off, any other break is only
 reported for every other source.
 
+A package served with no version has no contract, but it is held to the kind of each connection too:
+a query or a report tile over a source compiled for another kind of database than its connection is
+now answers 409 `SOURCE_REFUSED`, under every setting, until the connection is set back or a reload
+succeeds. A build compiles the models again, for the database as it is now. The kind is read from
+the connection's settings, and nothing is asked of a database. A `publisher` connection is held to
+this while it is open, by the kind of its remote. `/status` does not list these refusals.
+
 A source that is answered from a stored table reads that table, and not what the table was built from.
 Where a break is only reported, the table can be built again over the changed input, and what reads the
 table is not refused for that input.

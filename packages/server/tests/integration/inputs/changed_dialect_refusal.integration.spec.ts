@@ -6,7 +6,8 @@
  * refused until the connection is set back or the version is published again,
  * also where breaks are only reported (docs/inputs.md, §2). Through a real
  * server: a query over REST and MCP, a report's tile, the SQL that a compile
- * shows, and after a restart. What reads another connection answers.
+ * shows, and after a restart. What reads another connection answers. A package with
+ * no version is refused the same, by the settings as they come, until it is set back.
  *
  * Nothing listens where the changed connection leads: what is refused is
  * refused by the settings alone.
@@ -22,6 +23,8 @@ import {
    it,
    setDefaultTimeout,
 } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
 import {
    getFreePort,
    type SpawnedServer,
@@ -33,7 +36,8 @@ import {
 setDefaultTimeout(120_000);
 
 const ENV = "e";
-const PKG = "shop";
+const VERSIONED = "shop";
+const UNVERSIONED = "folder";
 const FILES = {
    "shop.malloy": `source: orders is warehouse.table('orders') extend {
    measure: n is count()
@@ -58,23 +62,28 @@ const duckdb = {
    },
 };
 const ANSWERS = { status: 200, body: { result: '[{"n":1}]' } };
-const REFUSED = {
+const refusedWith = (repair: string) => ({
    status: 409,
    body: {
       reason: "SOURCE_REFUSED",
-      message: expect.stringContaining(
-         "Set the connection back to the kind of database the version was published on, or publish a new version",
-      ),
+      message: expect.stringContaining(repair),
       finding: { code: "load-table-unreadable", cause: "connection" },
    },
-};
+});
 
 describe.each([
-   ["refuseOnDrift is off", { PUBLISHER_REFUSE_ON_DRIFT: "false" }],
-   ["inputs.policy is host", { PUBLISHER_INPUTS_POLICY: "host" }],
-])("a connection of another kind, where %s", (_name, policy) => {
+   ["refuseOnDrift is off", VERSIONED, { PUBLISHER_REFUSE_ON_DRIFT: "false" }],
+   ["inputs.policy is host", VERSIONED, { PUBLISHER_INPUTS_POLICY: "host" }],
+   ["the package has no version", UNVERSIONED, {}],
+])("a connection of another kind, where %s", (_name, PKG, policy) => {
+   const isVersion = PKG === VERSIONED;
+   const REFUSED = refusedWith(
+      isVersion
+         ? "Set the connection back to the kind of database the version was published on, or publish a new version"
+         : "Set the connection back to the kind of database that the package was loaded on, or reload the package",
+   );
    const root = tempDir("changed-dialect-");
-   const source = writeSourcePackage(PKG, FILES);
+   const source = writeSourcePackage(VERSIONED, FILES);
    let postgres: object;
    let server: SpawnedServer;
 
@@ -87,7 +96,7 @@ describe.each([
             environments: [
                {
                   name: ENV,
-                  packages: [{ name: PKG, location: source.dir }],
+                  packages: [{ name: VERSIONED, location: source.dir }],
                   connections: [
                      { name: "warehouse", ...warehouse },
                      { name: "elsewhere", ...duckdb },
@@ -191,9 +200,11 @@ describe.each([
       expect(await query("run: of_other", "report.malloy")).toMatchObject(
          ANSWERS,
       );
-      expect((await refusedSources()).sort()).toEqual(
-         expect.arrayContaining(["by_sql", "orders"]),
-      );
+      if (isVersion) {
+         expect(await refusedSources()).toEqual(
+            expect.arrayContaining(["by_sql", "orders"]),
+         );
+      }
       expect(await ask("/health/readiness?strict=true")).toMatchObject({
          status: 200,
       });
@@ -211,6 +222,17 @@ describe.each([
          },
       };
       await boot(duckdb);
+      if (isVersion) return;
+      const folder = path.join(root.dir, "publisher_data", ENV, PKG);
+      fs.mkdirSync(folder, { recursive: true });
+      for (const [file, text] of Object.entries({
+         ...FILES,
+         "publisher.json": JSON.stringify({ name: PKG }),
+      })) {
+         fs.writeFileSync(path.join(folder, file), text);
+      }
+      const packages = `/api/v0/environments/${ENV}/packages`;
+      expect(await ask(packages, { name: PKG })).toMatchObject({ status: 200 });
    });
    afterAll(async () => {
       await server?.stop();
@@ -218,13 +240,15 @@ describe.each([
       source.cleanup();
    });
 
-   it("refuses what reads it, also after a restart, and answers once it is set back", async () => {
+   it("refuses what reads it, a version also after a restart, and answers once it is set back", async () => {
       await expectAnswers();
       await change(postgres);
       await expectRefused();
-      await server.stop();
-      await boot(postgres);
-      await expectRefused();
+      if (isVersion) {
+         await server.stop();
+         await boot(postgres);
+         await expectRefused();
+      }
       await change(duckdb);
       await expectAnswers();
    });

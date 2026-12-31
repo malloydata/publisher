@@ -479,6 +479,17 @@ export interface ModelServingHost {
     */
    inputVerdicts?(): ReadonlyMap<string, InputVerdict> | undefined;
    /**
+    * Where no permit is asked: what finds, in the caller's form, that a query was
+    * compiled in another dialect than a connection it reads has now. Undefined while
+    * every connection of the model has the dialect it was compiled in. Reads nothing.
+    */
+   changedDialect?():
+      | ((
+           compiled: CompiledQuery,
+           sourceName: string | undefined,
+        ) => SourceRefusedError["finding"] | undefined)
+      | undefined;
+   /**
     * Asks for the permit to run a query that reaches what `compiled` does
     * (inputs/permit.ts), called only once the gates have admitted its caller.
     * `refused` is in the caller's form. Present, it decides in place of
@@ -1481,7 +1492,8 @@ export class ModelServing {
 
    /**
     * Why `runnable`, a query the access rules have admitted, may not run now,
-    * nor its SQL be shown. Undefined when it may, or the host asks for no permit.
+    * nor its SQL be shown. Undefined when it may. Where the host asks for no permit,
+    * only a connection of another dialect refuses it.
     */
    async permitRefusal(
       runnable: QueryMaterializer,
@@ -1507,11 +1519,27 @@ export class ModelServing {
       | ContractRequiredError
       | undefined
    > {
-      if (!this.host.askPermit) return undefined;
-      const compiled = await compiledFormsOf(runnable, live);
+      const { askPermit } = this.host;
+      const changed = askPermit ? undefined : this.host.changedDialect?.();
+      if (!askPermit && !changed) return undefined;
+      const compiled = await compiledFormsOf(
+         runnable,
+         askPermit ? live : runnable,
+      );
       const queried = queriedSourceName(compiled.query, request);
       const named = this.nameForCaller(undefined, queried, privileges);
-      const asked = this.host.askPermit(compiled, {
+      const refusedBy = (finding: SourceRefusedError["finding"]) =>
+         new SourceRefusedError(
+            named,
+            finding,
+            undefined,
+            named === undefined || finding.location?.sourceName !== named,
+         );
+      if (!askPermit) {
+         const finding = changed?.(compiled, named);
+         return finding && refusedBy(finding);
+      }
+      const asked = askPermit(compiled, {
          sourceName: named,
          queried,
          runs,
@@ -1528,12 +1556,7 @@ export class ModelServing {
       if ("waiting" in answer) {
          return new InputCheckPendingError(named, answer.unread);
       }
-      return new SourceRefusedError(
-         named,
-         answer.refused,
-         undefined,
-         named === undefined || answer.refused.location?.sourceName !== named,
-      );
+      return refusedBy(answer.refused);
    }
 
    /**
@@ -1547,19 +1570,19 @@ export class ModelServing {
       live: QueryMaterializer,
       pinned: Pinned,
    ): Promise<void> {
-      if (this.host.askPermit) {
-         const refusal = await this.permitRefusal(runnable, ctx.request, {
-            runs: true,
-            ctx,
-            pinned,
-            live,
-         });
-         if (!refusal) return;
-         if (refusal instanceof SourceRefusedError) {
+      const denied = await this.permitRefusal(runnable, ctx.request, {
+         runs: true,
+         ctx,
+         pinned,
+         live,
+      });
+      if (denied) {
+         if (denied instanceof SourceRefusedError) {
             recordSourceRefused(ctx.request.queryMetadataInput?.queryClass);
          }
-         throw refusal;
+         throw denied;
       }
+      if (this.host.askPermit) return;
       const verdicts = this.host.inputVerdicts?.();
       if (!verdicts) return;
       if (![...verdicts.values()].some((v) => v.verdict === "refused")) return;

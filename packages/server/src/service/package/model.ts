@@ -546,6 +546,16 @@ export class Model {
       this.inputRefusals = reader;
    }
 
+   private changedDialect: ModelServingHost["changedDialect"];
+
+   /** Asks `changed` before SQL of this model runs, or is shown. A permit decides in its place. */
+   public setChangedDialect(
+      changed: NonNullable<ModelServingHost["changedDialect"]>,
+   ): void {
+      this.changedDialect = changed;
+      this.servingMemo = undefined;
+   }
+
    private askPermit: ModelServingHost["askPermit"];
    private onRejection: ModelServingHost["onWarehouseRejection"];
 
@@ -4166,6 +4176,9 @@ export class Model {
             extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ?? [],
          inputVerdicts: () => this.inputRefusals?.(),
          ...(this.askPermit ? { askPermit: this.askPermit } : {}),
+         ...(this.changedDialect
+            ? { changedDialect: this.changedDialect }
+            : {}),
          onWarehouseRejection: (compiled) => this.onRejection?.(compiled),
          sourceChainOf: (struct, modelDef) => sourceChain(struct, modelDef),
          sourcesBuiltOn: (reads) =>

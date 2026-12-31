@@ -7102,6 +7102,7 @@ export class Environment {
             ? undefined
             : decodeVersionFiles(held.row.fileManifest),
          connections: () => this.malloyConfig.malloyConfig,
+         dialectNow: (name) => this.malloyConfig.dialectNow(name),
          dryRun,
          contract,
          needsTypes: asPublished({}, requests ?? null).isNewPublish,
