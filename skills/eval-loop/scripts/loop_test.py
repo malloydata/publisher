@@ -1016,6 +1016,21 @@ class Host(unittest.TestCase):
         self.assertEqual(active(), {f"{target}:{q}" for q in ("keep", "waits", "secret")})
         self.assertEqual(len(self.host.rows("golden")), 3)              # the same goldens, not new versions
 
+    def test_a_set_about_another_package_changes_nothing(self):
+        given = self.top / "set"
+        given.mkdir()
+        self.host.settings.update(target="sales", package="sales-trial")        # a trial copy, served under another name
+        (given / "cases.jsonl").write_text(json.dumps({"qid": "q", "question": "how many?", "golden": {"value": 1, "status": "verified"}}))
+        self.host.load("question", [{"question_id": "sales:mine", "target": "sales", "question_text": "?", "split": "working", "status": "active"}])
+        for wrong, said in (('{"targetPackage": "stock"}', "about the package stock .* this loop is about sales"), ("{", "is not JSON")):
+            (given / "set.json").write_text(wrong)
+            with self.assertRaisesRegex(core.Stop, said):
+                loop_host_local.import_set(self.host, given, "the set's owner")
+            self.assertEqual([(q["question_id"], q["status"]) for q in self.host.rows("question")], [("sales:mine", "active")])
+        for right in ('{"targetPackage": "sales"}', '{"targetPackage": "sales-trial"}', '{"name": "x"}'):
+            (given / "set.json").write_text(right)
+            self.assertIn("1 questions", loop_host_local.import_set(self.host, given, "the set's owner"))
+
     def test_one_question_of_two_callers_has_two_right_answers(self):
         """Each golden is checked, asked and judged as its own caller. A case with no givens is asked as before."""
         given, right = self.top / "set", {"west": 5, "east": 7, "all": 12}
@@ -1328,6 +1343,18 @@ class WholeRun(unittest.TestCase):
         for x in ("secret-q", "101765"):
             self.assertNotIn(x, text)
         self.assertIn("99765", text)   # a working question's golden is shown to the conducting agent
+
+    def test_a_set_that_changes_after_a_run_leaves_its_score_alone(self):
+        host = self.host()
+        host.saved = {t: dict(rows) for t, rows in self.plain.saved.items()}
+        before, rows = loop.cmd_status(host), {q["question_id"]: q for q in host.rows("question")}
+        self.assertIn("Now: 2 of 3 working questions right on every try, 1 of 1 held out.", before)
+        host.load("question", [{**rows[q], "status": "retired"} for q in ("plain", "secret-q")])        # one right, one held out
+        self.assertEqual(loop.cmd_status(host), before)
+        host.load("question", [{**rows["plain"], "question_id": "later"}])
+        host.load("golden", [{**host.rows("golden")[0], "question_id": "later"}])
+        self.assertEqual(loop.cmd_status(host), before)
+        self.assertEqual(set(loop.State(host).questions), {"summer", "net", "later"})                   # what the next run asks
 
     def open(self) -> loop.State:
         """The plain run as it stood after its first measurement, still running."""

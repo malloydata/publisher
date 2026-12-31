@@ -32,7 +32,7 @@ or addresses that must not be committed, write in `set.json` where the original 
 - **`source`** is the file or the log line it came from.
 
 `set.json` holds `name`, `description`, `targetPackage`, and `sourceNote`: where the questions came from, and which of their columns
-became which field.
+became which field. `import-set` stops when `targetPackage` names another package than the loop's.
 
 **Their names will not be yours.** `query` is often the SQL they ran, not the question. `expected` may hold a number, a
 paragraph or both. `user`, `role` or `tenant` may be a given. Put what you cannot place under `sourceFields`, and ask.

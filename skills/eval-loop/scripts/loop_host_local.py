@@ -268,7 +268,15 @@ def import_set(host: Host, set_dir: pathlib.Path, approved_by: str) -> str:
     """Questions and goldens from a set folder's cases.jsonl. A golden that changed is a new version, and the one before it is
     marked replaced. A package has one set: a question of it that the file no longer holds is retired, so no run asks it, and its answers
     stay. A verified golden is approved by the person it names, or else the one named here. The query of each new golden is run."""
-    target = host.settings["target"]
+    target, about = host.settings["target"], set_dir / "set.json"
+    try:
+        package = json.loads(about.read_text()).get("targetPackage") if about.is_file() else None
+    except ValueError as e:
+        raise Stop(f"nothing was saved. {about} is not JSON: {e}") from e
+    if package and package not in (target, host.settings["package"]):       # it would retire every question of this one
+        raise Stop(f"nothing was saved. This set is about the package {package} (`targetPackage` in its set.json), and this loop is about {target}. "
+                   f"Import it with the loop folder of {package}, or name the set of {target}. If {package} is this package under another name, "
+                   f"correct `targetPackage` first")
     old: dict[str, list[dict[str, Any]]] = {}
     for g in host.rows("golden"):
         old.setdefault(g["question_id"], []).append(g)

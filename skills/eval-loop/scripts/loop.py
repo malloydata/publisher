@@ -76,17 +76,23 @@ def now() -> str:
 class State:
     """One run read from the rows, and every question the loop asks of them."""
 
-    def __init__(self, host: Any, kinds: str = ""):
-        """Of the newest run, or the newest whose kind ends in `kinds`."""
+    def __init__(self, host: Any, kinds: str = "", as_asked: bool = False):
+        """Of the newest run, or the newest whose kind ends in `kinds`. With `as_asked`, a run that is over is read with the
+        questions it asked, so its score stays when the set changes after it. The results pages count the same ones."""
         self.host = host
         t = host.settings["target"]
-        self.questions = {q["question_id"]: q for q in host.rows("question", target=t) if q["status"] == "active"}
-        self.goldens = current_goldens([g for g in host.rows("golden") if g["question_id"] in self.questions])
+        every, goldens = {q["question_id"]: q for q in host.rows("question", target=t)}, host.rows("golden")
+        self.questions = {q: x for q, x in every.items() if x["status"] == "active"}
+        self.goldens = current_goldens([g for g in goldens if g["question_id"] in self.questions])
         self.runs = runs = sorted((r for r in host.rows("run", target=t) if r["kind"].endswith(kinds)), key=lambda r: (r["started_at"], r["run_id"]))
         self.last = runs[-1] if runs else None
         self.run = self.last if self.last and self.last["status"] == "running" else None
         for name in ("answer", "verdict", "search_result", "finding", "candidate", "question_change", "decision"):
             setattr(self, name + "s", host.rows(name, run_id=self.last["run_id"]) if self.last else [])
+        asked = {a["question_id"] for a in self.answers}
+        if as_asked and asked and not self.run and self.last["set_version"] != self.set_version():
+            self.questions = {q: x for q, x in every.items() if q in asked}
+            self.goldens = current_goldens([g for g in goldens if g["question_id"] in asked])
         self.read = {self.last["run_id"]: (self.answers, self.search_results)} if self.last else {}
         self.candidates.sort(key=lambda c: c["candidate_n"])
         self.decided = {d["candidate_n"]: d for d in self.decisions}
@@ -911,7 +917,7 @@ def end(s: State, why: str, status: str = "ended") -> str:
             save_decision(s, s.open["candidate_n"], {"result": "dropped", "reason": "the run ended before it was decided"}, None, "script")
     s.host.load("run", [{**s.run, "status": status, "stop_reason": why, "ended_at": now(), "final_model_version": s.answered_best()}])
     kept = "\n\nThe kept edits are in the files, not committed. Leave that to a person." if s.edits("answer", "kept") else ""
-    return (f"The run is over: {why}.\n\n" + summary(State(s.host)) + kept
+    return (f"The run is over: {why}.\n\n" + summary(State(s.host, as_asked=True)) + kept
             + "\n\nWhat to tell a person, and how: the eval-loop skill, reference/reporting.md.")
 
 
@@ -1300,7 +1306,7 @@ def cmd_submit(host: Any, file: pathlib.Path) -> str:
 
 
 def cmd_status(host: Any) -> str:
-    s = State(host)
+    s = State(host, as_asked=True)
     if not s.run:
         return summary(s)
     name = step(s)[0]
