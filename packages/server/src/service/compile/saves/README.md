@@ -198,6 +198,14 @@ What a caller must know:
 - **One object gives the schemas and makes the keys.** Whoever saves makes its
   `ModelKeys` from the `inputs` of the `GivenSchemas` that it compiles over, never
   from another list.
+- **A job that makes a version's keys again is given what they were made from**: the
+  contract's inputs, and from the version file the SQL texts that could not be read
+  (`refusedSql`), which no contract holds. Such a text says its connection's
+  dialect only where neither the contract nor the connection as it is now does. The job still compares
+  the key, and saves nothing over stored tables where it is another.
+- **A lost save can get another key.** `madeAgain` (`kept_versions.ts`) then makes the
+  version as one that has no file. Where a query asked for the save, its `make` throws
+  `LoadedAnewError`: the version is loaded under its new key, and the caller asks again.
 - **`pathOf` goes by the package's folder on disk**, never by how a URL is
   spelled. An import that names a version's own folder (`../1.0.0/base.malloy`) is
   refused in every version: in 1.0.0 for naming its own folder, in 2.0.0 for
