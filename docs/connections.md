@@ -1040,6 +1040,30 @@ does not authenticate either operation, so this is not a new boundary on a bare 
 deployment that gates reads and writes separately should gate connection writes as tightly as it
 gates credential reads.
 
+## Telling which database a table was built in (`targetTag`)
+
+`targetTag` is a host's own name for the database a connection points at. Publisher stores it with
+the connection and returns it on reads, and each build of a stored table on the connection copies it
+to the table's manifest entry as `builtTargetTag`. A host that points a connection at another
+database sends a new `targetTag` with that edit, and can then tell the tables built before it from
+the tables built after it.
+
+```jsonc
+{
+  "name": "warehouse",
+  "type": "postgres",
+  "targetTag": "orders-eu", // yours; each table built on it records it
+  "postgresConnection": { "host": "db.internal", "password": "…" },
+}
+```
+
+Publisher compares it with nothing. It is no part of a stored table's address or of any digest, so
+setting or changing it rebuilds no table and takes none out of serving: what to do about a table
+whose `builtTargetTag` is another is the host's to decide. An update that leaves `targetTag` out
+keeps the stored one, and one that sends it empty clears it. An entry with no `builtTargetTag` says
+nothing about its database: the connection had no tag, the table was built before 0.33.0, or the
+entry is an `#(extract)`'s, whose table is in a storage destination.
+
 ## Telling whether a Publisher still holds the config you sent (`configEtag`)
 
 Because credentials are never returned, a system that distributes the same connection to several

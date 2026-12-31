@@ -264,6 +264,8 @@ export const CONNECTION_CLASSES: ClassTable = Object.freeze({
    managed: "session",
    fingerprint: "metadata",
    configEtag: "metadata",
+   // A host's own name for the database: copied to what is built, never read.
+   targetTag: "metadata",
    queryMetadata: "metadata",
    queryMetadataEnforced: "metadata",
    attributes: ATTRIBUTES,

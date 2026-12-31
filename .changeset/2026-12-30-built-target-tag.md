@@ -1,0 +1,9 @@
+---
+"@malloy-publisher/server": patch
+---
+
+A build says which database it was made in: `targetTag` on a connection, `builtTargetTag` on a manifest entry
+
+A connection takes an optional `targetTag`, a host's own name for the database the connection points at. Each build of a stored table copies it to the table's manifest entry as `builtTargetTag`, and an entry that a run carries without building it keeps the one it had. A host that points a connection at another database can then tell which tables were built where.
+
+Publisher compares the two with nothing. The tag is no part of a stored table's address, so setting or changing it rebuilds no table and takes none out of serving. Both fields are absent unless a host sends the tag, and an `#(extract)`'s entry has none, since its table is in a storage destination. See [Telling which database a table was built in](https://github.com/malloydata/publisher/blob/main/docs/connections.md#telling-which-database-a-table-was-built-in-targettag).

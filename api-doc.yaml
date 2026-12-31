@@ -13836,6 +13836,23 @@ components:
             stale tag is dropped, and its next comparison agrees, where an
             inherited tag would differ from a config that writer itself just sent
             and make it re-push on every poll.
+        targetTag:
+          x-audience: host
+          type: string
+          description: >
+            Optional: the host's own name for the database this connection
+            points at. Each build of a stored table on the connection copies it
+            to the table's manifest entry, as `ManifestEntry.builtTargetTag`,
+            so a host can tell a table built in another database.
+
+            Publisher stores it and returns it as sent, and compares it with
+            nothing: a table whose `builtTargetTag` is another is served and
+            refreshed as before. It is no part of a stored table's address, of
+            `fingerprint` or of any digest, so setting or changing it rebuilds
+            and unbinds nothing. Send a new one with the edit that points the
+            connection at another database: an update that leaves it out keeps
+            the stored one, and one that sends it empty clears it. Not a
+            secret.
         sessionLimit:
           x-audience: host
           type: integer
@@ -19236,6 +19253,20 @@ components:
             no 0.28.0 plan holds, so it binds nothing, and its table is
             rebuilt once. Absent on an extract's entry, whose address scheme
             never moved.
+        builtTargetTag:
+          x-audience: host
+          type: string
+          description: >-
+            The `targetTag` its connection had when the table was built: the
+            host's own name for the database the table was built in. Written by
+            every build of a stored table, a persisted view or query, and a
+            rollup, an incremental refresh included; an entry a run carries
+            without building it keeps the one it had. A host stores and echoes
+            it unchanged. Publisher compares it with nothing. Absent when the
+            connection had no `targetTag`, on an entry a release before 0.33.0
+            wrote, on a simulated entry, and on an extract's entry, whose
+            table is in a storage destination and not in a connection's
+            database: absent means not known.
         builtFrom:
           type: array
           description: >-
