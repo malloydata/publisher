@@ -1029,7 +1029,7 @@ words and, where a client may branch on it, a `code`:
 | `contract_capture_failed` | The build wrote its table but could not read back its column contract. | yes |
 | `schema_incompatible` | An upstream's stored table is not what the build was planned over. | yes |
 | `definition_changed` | The instruction's source no longer compiles to the address it was dispatched for. | no, until the plan is read again |
-| `instruction_unresolved` | No source in the run's plan resolves to the instruction. | no, until the plan is read again |
+| `instruction_unresolved` | No source in the run's plan resolves to the instruction. | no, until the plan is read again; yes where its file was left out for something that was away |
 | `upstream_connection_unproven` | A stored upstream's entry does not prove it was built on this source's connection. | no (yes when only a digest could not be read) |
 | `table_owned_elsewhere` | The build's `name=` is held by a table this package does not own ([whose table it is](#whose-table-it-is)). | no |
 | `table_ownership_unverified` | Who holds the build's `name=` could not be read. | no |
@@ -1181,8 +1181,8 @@ gate, and a refusal fails only that source. An instruction the run's own plan re
 (its plan, judged against the tables the package has bound since the host read its plan, can
 refuse a source the host's did not) is a failure carrying the plan's reason (`refused: true`,
 `refusalReason`); any other instruction no planned source resolves to fails with
-`SourceFailure.code` `instruction_unresolved`, not `retryable`. A run whose every instruction is
-refused fails.
+`SourceFailure.code` `instruction_unresolved`, `retryable` only where its file was left out for
+something that was away. A run whose every instruction is refused fails.
 
 An extension's own `#(materialize)` table is held to the same rule: one whose build over its
 parent's table does not compile, or cannot be written, is refused at plan as

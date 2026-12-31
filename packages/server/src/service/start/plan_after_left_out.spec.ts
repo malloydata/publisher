@@ -16,7 +16,7 @@ import type { SourceFailure } from "../materialization/domain/types";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import { CONTRACT_TABLES } from "../../test_helpers/contract_server";
-import { pollUntil } from "../../test_helpers/poll";
+import { omittedInRun } from "../materialization/run/omitted_in_run";
 import { contractWithout, editVersion } from "../../test_helpers/left_out";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { compileURL } from "../core/compile_root";
@@ -115,9 +115,6 @@ const CAUSES: Record<string, { text: string; happens(): Promise<void> }> = {
          for (const sql of Object.values(CONTRACT_TABLES)) {
             await (opened as unknown as typeof server.warehouse).runSQL(sql);
          }
-         const isPlanned = async () =>
-            (await planNow()).omittedFiles!.length > 0;
-         expect(await pollUntil(isPlanned, 20_000)).toBe(true);
       },
    },
    "has a text that does not compile": {
@@ -170,6 +167,31 @@ describe.each(Object.keys(CAUSES))("a file that %s", (cause) => {
       expect([...new Set(lost.map(fileOf))].sort()).toEqual(files);
 
       await happens();
+      // Until the version is loaded again, the plan has them as before; or, made again
+      // for an edit of the connections, it names each by the same sourceID.
+      const plan = await planNow();
+      if (STAYS_IN_PLAN.includes(cause)) {
+         expect(Object.keys(plan.sources)).toEqual(Object.keys(before.sources));
+      } else if (cause === "reads a connection that is away") {
+         const omitted = plan.omittedSources!;
+         expect(omitted).toEqual(
+            lost.toSorted().map((sourceID) => ({
+               sourceID,
+               reason: "projection_failed",
+            })),
+         );
+         // A host matches on the name, which a run's list keeps too.
+         const names = lost.toSorted().map((id) => before.sources[id]!.name);
+         expect(omitted.map(({ sourceID }) => sourceID.split("@")[0])).toEqual(
+            names,
+         );
+         expect(omittedInRun([], plan).omittedSources).toEqual(
+            names.map((name, i) => ({
+               sourceID: `${name}@${lost.toSorted()[i]!.split("/version/")[1]}`,
+               reason: "projection_failed",
+            })),
+         );
+      }
       for (const isRestarted of [false, true]) {
          if (isRestarted) await stand.restart();
          await stand.server.build();

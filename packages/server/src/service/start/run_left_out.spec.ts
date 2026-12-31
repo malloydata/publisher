@@ -323,8 +323,8 @@ source: with_view is customers extend {
       expect(names).not.toContain("people");
    }, 90_000);
 
-   it("is reclaimed once the file is repaired without it, by one complete run", async () => {
-      await start(FILES);
+   it("leaves the manifest with the first complete run over a repaired file, and the warehouse with its version", async () => {
+      await start(FILES, { scope: "version" });
       await takeAway();
       const { names, manifest } = await build();
       expect(names).toHaveLength(4);
@@ -354,25 +354,38 @@ source: with_view is customers extend {
       const after = await build();
       expect([after.names, after.metadata]).toMatchObject([["wide"], {}]);
       expect(after.metadata).not.toHaveProperty("omittedFiles");
-      expect(
-         await pollUntil(async () => (await there()).length === 0, 20_000),
-      ).toBe(true);
+      // They go with the version, as its other tables do, though its last run lacks them.
+      const { environment } = stand.server;
+      await stand.server.publish({ "wide.malloy": WIDE }, { version: "2.0.0" });
+      await environment.getVersionService()!.setArchived("pkg", "1.0.0", true);
+      await serviceOverEnvironment(
+         store,
+         () => environment,
+      ).reclaimer.reclaimVersionTables("e1", "pkg", "1.0.0");
+      expect(await there()).toEqual([]);
    }, 90_000);
 
    it("rides beside a table that is still fresh and a source that fails, whose run ends as before", async () => {
       const bad = `#(materialize)
 source: bad is warehouse.sql("SELECT CAST(region AS INTEGER) AS n FROM orders") -> { select: n }`;
-      await start({ ...FILES, "bad.malloy": bad });
+      const names = await start({ ...FILES, "bad.malloy": bad });
+      const before = await build({ forceRefresh: false });
       await takeAway();
-      const { status, names, failed, metadata } = await build({
-         forceRefresh: false,
-      });
-      expect(status).toBe("MANIFEST_FILE_READY");
-      expect(names).toHaveLength(4);
-      expect(failed.map(({ sourceName }) => sourceName)).toEqual(["bad"]);
-      expect(metadata).toMatchObject({
-         omittedFiles: [{ file: "people.malloy" }],
-      });
+      // One that fails by itself, beside tables that are all fresh, fails the run.
+      const run = await build({ forceRefresh: false });
+      expect([run.status, before.status]).toEqual(["FAILED", "FAILED"]);
+      // Beside one that is built, it is a failure of its own.
+      const built = await build();
+      expect([built.status, built.names]).toEqual([
+         "MANIFEST_FILE_READY",
+         names,
+      ]);
+      for (const { failed, metadata } of [run, built]) {
+         expect(failed.map(({ sourceName }) => sourceName)).toEqual(["bad"]);
+         expect(metadata).toMatchObject({
+            omittedFiles: [{ file: "people.malloy" }],
+         });
+      }
    }, 90_000);
 
    describe("under a schedule", () => {
