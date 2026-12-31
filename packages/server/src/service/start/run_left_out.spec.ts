@@ -10,6 +10,8 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { DUCKLAKE } from "../connections/types/ducklake";
 import { unrecordedAudit } from "../governance/access_record";
+import { MaterializationScheduler } from "../materialization/run/materialization_scheduler";
+import { pollUntil } from "../../test_helpers/poll";
 import { parsePackageName, VersionRef } from "../core/identity";
 import type { Package } from "../package/package";
 import type {
@@ -22,6 +24,7 @@ import type {
 } from "../../storage/DatabaseInterface";
 import { type FileLake, fileLake } from "../../test_helpers/extract_lake";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
+import { serviceOverEnvironment } from "../../test_helpers/materialization_service_harness";
 import { contractWithout, editVersion } from "../../test_helpers/left_out";
 
 const WIDE = `#(materialize)
@@ -36,6 +39,8 @@ const alter = async (...statements: string[]) => {
    for (const sql of statements) await stand.server.warehouse.runSQL(sql);
    stand.server.forgetSchemas();
 };
+const OTHER = `#(materialize)
+source: other is warehouse.table('orders') -> { select: id }`;
 const breaks = (text: string) => `${text}\nsource: broken is no_such_source`;
 
 /** The last run, and the names of what its manifest holds. */
@@ -266,12 +271,10 @@ source: with_view is customers extend {
    ])(
       "is not kept once its note is removed %s",
       async (_, left) => {
-         const other = `#(materialize)
-source: other is warehouse.table('orders') -> { select: id }`;
          await start({
             "wide.malloy": WIDE,
             "people.malloy": PEOPLE,
-            "other.malloy": other,
+            "other.malloy": OTHER,
          });
          const removed = (text: string) =>
             left(text.replace("#(materialize)\n", ""));
@@ -304,6 +307,147 @@ source: other is warehouse.table('orders') -> { select: id }`;
       expect(names).toEqual(["wide"]);
       expect(JSON.stringify(manifest)).toContain("shared_name");
    }, 90_000);
+
+   it("is not kept under a name that the plan gives a table which the run was not asked for", async () => {
+      const named = (text: string) =>
+         text.replace("#(materialize)", '#(materialize) name="shared_name"');
+      await start({
+         "wide.malloy": WIDE,
+         "people.malloy": named(PEOPLE),
+         "other.malloy": OTHER,
+      });
+      await takeAway();
+      await editVersion(stand, { "wide.malloy": named });
+      const { names } = await build({ sourceNames: ["other"] });
+      expect(names).toContain("other");
+      expect(names).not.toContain("people");
+   }, 90_000);
+
+   it("is reclaimed once the file is repaired without it, by one complete run", async () => {
+      await start(FILES);
+      await takeAway();
+      const { names, manifest } = await build();
+      expect(names).toHaveLength(4);
+      const { entries } = manifest as {
+         entries: Record<string, ManifestEntry>;
+      };
+      const ofPeople = Object.values(entries)
+         .filter(({ sourceName }) => sourceName !== "wide")
+         .map(({ physicalTableName }) => physicalTableName);
+      const there = async () => {
+         const { rows } = await stand.server.warehouse.runSQL(
+            "SELECT table_name FROM information_schema.tables",
+         );
+         const tables = rows.map(
+            (row) => (row as { table_name: string }).table_name,
+         );
+         return ofPeople.filter((name) =>
+            tables.some((table) => name.replaceAll('"', "").endsWith(table)),
+         );
+      };
+      expect(await there()).toEqual(ofPeople);
+      await bringBack();
+      await editVersion(stand, {
+         "people.malloy": () =>
+            "source: people is warehouse.table('customers')",
+      });
+      const after = await build();
+      expect([after.names, after.metadata]).toMatchObject([["wide"], {}]);
+      expect(after.metadata).not.toHaveProperty("omittedFiles");
+      expect(
+         await pollUntil(async () => (await there()).length === 0, 20_000),
+      ).toBe(true);
+   }, 90_000);
+
+   it("rides beside a table that is still fresh and a source that fails, whose run ends as before", async () => {
+      const bad = `#(materialize)
+source: bad is warehouse.sql("SELECT CAST(region AS INTEGER) AS n FROM orders") -> { select: n }`;
+      await start({ ...FILES, "bad.malloy": bad });
+      await takeAway();
+      const { status, names, failed, metadata } = await build({
+         forceRefresh: false,
+      });
+      expect(status).toBe("MANIFEST_FILE_READY");
+      expect(names).toHaveLength(4);
+      expect(failed.map(({ sourceName }) => sourceName)).toEqual(["bad"]);
+      expect(metadata).toMatchObject({
+         omittedFiles: [{ file: "people.malloy" }],
+      });
+   }, 90_000);
+
+   describe("under a schedule", () => {
+      const schedule = "* * * * *";
+      const fires = () => {
+         const { environment } = stand.server;
+         const scheduler = new MaterializationScheduler(
+            { getLoadedEnvironments: () => [environment] } as never,
+            serviceOverEnvironment(store, () => environment),
+            { tickIntervalMs: 60_000, maxFiresPerTick: 10 },
+         );
+         let now = Date.now();
+         return async () => {
+            const before = (await store().listMaterializations("env-1", "pkg"))
+               .length;
+            // The first tick only arms it.
+            for (let i = 0; i < 2; i++) {
+               await scheduler.tick((now += 120_000));
+               const runs = await store().listMaterializations("env-1", "pkg");
+               if (runs.length > before) break;
+            }
+            const [run] = await store().listMaterializations("env-1", "pkg");
+            await pollUntil(
+               async () =>
+                  (await store().getMaterializationById(run!.id))
+                     ?.completedAt != null,
+               60_000,
+            );
+            return last();
+         };
+      };
+
+      it("is kept at each fire, whose run is a success that lists the file", async () => {
+         const names = await start(FILES, { schedule });
+         await takeAway();
+         const fire = fires();
+         const ids = new Set<string>();
+         for (let i = 0; i < 2; i++) {
+            const run = await fire();
+            ids.add(run.id);
+            expect(run.metadata).toMatchObject({
+               trigger: "scheduler",
+               omittedFiles: [
+                  {
+                     file: "people.malloy",
+                     reason: "model_refused",
+                     retryable: true,
+                  },
+               ],
+            });
+            expect([run.status, run.names]).toEqual([
+               "MANIFEST_FILE_READY",
+               names,
+            ]);
+         }
+         expect(ids.size).toBe(2);
+      }, 120_000);
+
+      it("fails each fire where nothing else is stored", async () => {
+         await start({ "people.malloy": TABLES }, { schedule });
+         await editVersion(stand, { "people.malloy": breaks });
+         const fire = fires();
+         const ids = new Set<string>();
+         for (let i = 0; i < 2; i++) {
+            const { id, status, metadata } = await fire();
+            ids.add(id);
+            expect(status).toBe("FAILED");
+            expect(metadata).toMatchObject({
+               trigger: "scheduler",
+               errorRetryable: false,
+            });
+         }
+         expect(ids.size).toBe(2);
+      }, 120_000);
+   });
 
    it("goes on answering another version of the same text", async () => {
       // A run without instructions builds the shared tables of the latest alone.

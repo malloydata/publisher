@@ -15,6 +15,7 @@ import type { components } from "../../api";
 import type { SourceFailure } from "../materialization/domain/types";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
+import { CONTRACT_TABLES } from "../../test_helpers/contract_server";
 import { contractWithout, editVersion } from "../../test_helpers/left_out";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { compileURL } from "../core/compile_root";
@@ -107,6 +108,12 @@ const CAUSES: Record<string, { text: string; happens(): Promise<void> }> = {
          server.environment.updateConnections(
             buildEnvironmentMalloyConfig([duckdb("warehouse")], directory),
          );
+         // The edit opens an empty warehouse: it gets its tables again.
+         const { environment } = server;
+         const opened = await environment.getMalloyConnection("warehouse");
+         for (const sql of Object.values(CONTRACT_TABLES)) {
+            await (opened as unknown as typeof server.warehouse).runSQL(sql);
+         }
       },
    },
    "has a text that does not compile": {
@@ -134,6 +141,7 @@ const listed = (cause: string) => [
 const STAYS_IN_PLAN = [
    "reads a table that is away",
    "reads a column that is gone",
+   "reads a connection that is away",
 ];
 
 describe.each(Object.keys(CAUSES))("a file that %s", (cause) => {

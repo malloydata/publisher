@@ -63,7 +63,11 @@ export interface ContractServer {
    /** Publish `files` as the one version, or as `version`, and wait for its first check. */
    publish(
       files: Record<string, string>,
-      as?: { version?: string; scope?: "version" | "package" },
+      as?: {
+         version?: string;
+         scope?: "version" | "package";
+         schedule?: string;
+      },
    ): Promise<Package>;
    /** The version's copy, loaded when none is. */
    loaded(): Promise<Package>;
@@ -151,13 +155,15 @@ export async function contractServer(
       forgetSchemas() {
          (warehouse as unknown as { schemaCache: object }).schemaCache = {};
       },
-      async publish(files, { version = VERSION, scope } = {}) {
+      async publish(files, { version = VERSION, ...materialization } = {}) {
          const dir = path.join(root, "source");
          writePackageFiles(dir, files, {
             manifest: {
                name: PKG,
                version,
-               ...(scope && { materialization: { scope } }),
+               ...(Object.keys(materialization).length > 0 && {
+                  materialization,
+               }),
             },
          });
          await env.getVersionService()!.publish(
