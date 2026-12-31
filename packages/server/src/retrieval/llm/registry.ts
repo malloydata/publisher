@@ -35,7 +35,7 @@ import type {
 } from "../../settings/retrieval_config";
 import {
    adcAccessToken,
-   vertexEmbedMaxBatch,
+   vertexEmbedLimits,
    VertexChat,
    vertexEmbedChunk,
 } from "./vertex";
@@ -409,7 +409,7 @@ export function createEmbeddingModel(
             "google",
             settings,
             trimSlash(settings.baseUrl ?? GEMINI_BASE_URL),
-            GEMINI_EMBED_MAX_BATCH,
+            { perRequest: GEMINI_EMBED_MAX_BATCH, atOnce: 1 },
             geminiEmbedChunk({
                model: settings.model,
                baseUrl: trimSlash(settings.baseUrl ?? GEMINI_BASE_URL),
@@ -432,7 +432,7 @@ export function createEmbeddingModel(
             "vertex",
             settings,
             VERTEX_ADDRESS,
-            vertexEmbedMaxBatch(settings.model),
+            vertexEmbedLimits(settings.model),
             vertexEmbedChunk({
                model: settings.model,
                projectId,

@@ -26,7 +26,7 @@ export class EmbeddingProvider extends BatchEmbeddingModel {
             documentPrefix: config.documentPrefix ?? "",
          },
          config.baseUrl.replace(/\/+$/, ""),
-         MAX_EMBED_BATCH_SIZE,
+         { perRequest: MAX_EMBED_BATCH_SIZE, atOnce: 1 },
          openAiEmbedChunk({
             baseUrl: config.baseUrl,
             apiKey: config.apiKey,
