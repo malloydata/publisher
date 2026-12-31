@@ -331,6 +331,28 @@ describe("a capture that is not whole", () => {
       ]);
    });
 
+   it("says of one whose database was not reached that its read did not finish", async () => {
+      const refused = "connect ECONNREFUSED 127.0.0.1:1";
+      const answer = (keys: string[]) =>
+         Object.fromEntries(keys.map((key) => [key, refused]));
+      const on = withSchemas({
+         fetchSchemaForTables: async (tables) => ({
+            schemas: {},
+            errors: answer(Object.keys(tables)),
+         }),
+         fetchSchemaForSQLStruct: async () => ({ error: refused }),
+      } as Partial<InfoConnection>);
+      for (const source of [
+         SOURCE,
+         'source: q is duckdb.sql("SELECT 1 AS a")',
+      ]) {
+         const { finish } = await capture(source, on);
+         expect((await finish()).missing).toMatchObject([
+            { reason: "not_finished", detail: refused },
+         ]);
+      }
+   });
+
    it("names a table whose column types were not read now", async () => {
       const { finish } = await capture(SOURCE);
       const key = upstreamTableKey({ connectionName: "duckdb", table: "t" });

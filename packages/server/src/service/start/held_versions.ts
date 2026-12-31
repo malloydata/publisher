@@ -67,11 +67,10 @@ import {
    type WhyRefused,
 } from "../compile/saves/version_to_serve";
 import type { PackageOfVersion } from "../package/package";
-import type { MissingInput } from "../inputs/capture";
+import { isForNow, type MissingInput } from "../inputs/capture";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import { unreadableSecretOf } from "../connections/unreadable_secret";
 import { newlyMissing } from "../inputs/missing_inputs";
-import { isForNow } from "../inputs/read_inputs";
 import type { JudgedBy } from "../inputs/version_permits";
 import {
    skippedInputsForCallers,

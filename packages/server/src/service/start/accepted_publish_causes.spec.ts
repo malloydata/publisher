@@ -83,7 +83,7 @@ const ROWS: Record<string, { cause: causes.PublishCause } & Row> = {
       meanwhile: "refused",
    },
    "a database that does not answer for a schema": {
-      cause: "table_unreadable",
+      cause: "not_finished",
       text: `source: s is warehouse.table('customers')`,
       breaks: () => {
          const { warehouse } = stand.server;

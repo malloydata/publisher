@@ -8,9 +8,8 @@ import {
 } from "../../errors";
 import { redactSecrets } from "../../redaction";
 import type { FindingDraft } from "./binding_check";
-import type { MissingInput, RefusedInput } from "./capture";
+import { isForNow, type MissingInput, type RefusedInput } from "./capture";
 import { hasCredential } from "./embedded_credential";
-import { isForNow } from "./read_inputs";
 
 /**
  * An input as a host or an operator is shown it: a table by its masked path,

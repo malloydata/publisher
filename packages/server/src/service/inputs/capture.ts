@@ -37,10 +37,12 @@ import type {
    SQLSourceDef,
    TableSourceDef,
 } from "@malloydata/malloy";
+import { databaseBusyMarker } from "../../errors";
 import { logger } from "../../logger";
 import { packageLoadTimes } from "../../package_load_metrics";
 import { redactSecrets } from "../../redaction";
 import { isMaybeHidden } from "../../relation_errors";
+import { isTransientDatabaseMessage } from "../../transient_database_errors";
 import { canonicalJson } from "../address/digest";
 import { within } from "../core/deadline";
 import { savedTargetPath } from "../core/saved_target";
@@ -136,6 +138,10 @@ export interface NativeTypeReader {
    tables(tables: UpstreamTable[]): Promise<UpstreamSchemaReadings>;
    output(connectionName: string, selectStr: string): Promise<OutputTypes>;
 }
+
+/** Whether the database had no room, or was not reached, so that a later read may be answered. */
+export const isForNow = (why: string): boolean =>
+   databaseBusyMarker(why) !== undefined || isTransientDatabaseMessage(why);
 
 /** Why an input keeps its capture from being whole. */
 type MissingReason = "table_unreadable" | "sql_refused" | "not_finished";
@@ -766,7 +772,8 @@ export class Capture {
          if (!answer) missing.push(missingInput(from, "not_finished"));
          else if ("refused" in answer) {
             missing.push(
-               answer.unfinished
+               answer.unfinished ||
+                  (!answer.isForbidden && isForNow(answer.refused))
                   ? missingInput(from, "not_finished", answer.refused)
                   : from.kind === "table"
                     ? missingInput(

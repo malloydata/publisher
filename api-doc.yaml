@@ -8139,14 +8139,15 @@ components:
           x-audience: host
           type: string
           description: >-
-            Why. `table_unreadable`: the database gave no columns of the
-            table, since it is not there, the login may not read it, or the
-            database did not answer. `sql_refused`: the same of a SQL text,
-            which the database may not take, or whose output has a column with
-            no name of its own. `not_finished`: the read did not end, or gave
-            the columns and not the database's own types of them, or the
-            connection could not be opened. Treat a value not listed here as
-            unknown.
+            Why. `table_unreadable`: the table is not there, or could not be
+            read, as when the login may not read it. `sql_refused`: the
+            database did not take the SQL text, or a column of its output has
+            no name of its own. `not_finished`: the read did not end, so a
+            later one may succeed: the database was not reached or had no
+            room (from 0.33.0; before, one of the other two), it did not
+            answer in time or did not give its own types of the columns, or
+            the connection could not be opened. Treat a value not listed here
+            as unknown.
     PackageInput:
       type: object
       description: >-
