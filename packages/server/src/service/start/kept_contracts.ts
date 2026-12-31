@@ -182,7 +182,7 @@ async function partOf(
       versionId,
    );
    const hostsHash = "state" in known ? undefined : known.hostsHash;
-   const part = keptPart(requests ?? null, hostsHash);
+   const part = keptPart(row, requests ?? null, hostsHash);
    if (!part) return undefined;
    const { contract, inputsHash, missing } = part;
    return {

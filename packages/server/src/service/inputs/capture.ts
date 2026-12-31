@@ -323,6 +323,9 @@ const HOLDS_CREDENTIAL = `It has a password or a signed link written into it. ${
 const ANOTHER_KIND =
    "Its connection is another kind of database now than the contract says.";
 
+const BECAME_ANOTHER_KIND =
+   "Its connection became another kind of database while the version's inputs were read.";
+
 const AFTER_FINISH =
    "This version's capture is finished, and no compile of it asked for this before.";
 
@@ -385,14 +388,16 @@ export class Capture {
    ) {
       this.file = file;
       const inFile = file && heldByContract(file);
-      const dialects = dialectsOf(file);
+      const inContract = dialectsOf(file);
+      const dialects = new Map(inContract);
       this.#lookup = lookup;
       this.#held = (connection) => {
          const held = inFile?.(connection);
          const { name, dialectName } = connection;
-         // One connection has one dialect in a contract, so nothing is added to it.
-         const isAnotherKind =
-            (dialects.get(name) ?? dialectName) !== dialectName;
+         // One connection has one dialect in a contract, so nothing of another is added.
+         const dialect = dialects.get(name) ?? dialectName;
+         dialects.set(name, dialect);
+         const isAnotherKind = dialect !== dialectName;
          const answer = <S extends TableSourceDef | SQLSourceDef>(
             kind: "table" | "sql",
             asked: string,
@@ -402,7 +407,12 @@ export class Capture {
                kind,
                asked,
                isAnotherKind
-                  ? { refused: ANOTHER_KIND, unfinished: true }
+                  ? {
+                       refused: inContract.has(name)
+                          ? ANOTHER_KIND
+                          : BECAME_ANOTHER_KIND,
+                       unfinished: true,
+                    }
                   : undefined,
             );
          return {

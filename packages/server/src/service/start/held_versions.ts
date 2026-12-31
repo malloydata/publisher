@@ -674,7 +674,6 @@ export class HeldVersions implements VersionHolder {
       const toMake = async () => ({
          packageName,
          job: captured.again,
-         contract: captured.known,
       });
       return { version: { environment, toMake }, file: now, leftOut };
    }

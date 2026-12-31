@@ -9,6 +9,7 @@ import { afterAll, beforeAll, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { logger } from "../../logger";
 import type { Version } from "../../storage/DatabaseInterface";
 import { managedLake } from "../../test_helpers/managed_lake";
 import { recordConnectionType } from "../connections/connection_type";
@@ -26,7 +27,12 @@ import { decodeContract, type VersionContract } from "../inputs/contract";
 import { readUpstreamSchemas } from "../materialization/run/upstream_schema_read";
 import { PackageLoadPool } from "../package/load/package_load_pool";
 import { captureKept } from "./capture_kept";
-import { atStart, decodedContractOf, versionsAtStart } from "./kept_contracts";
+import {
+   atStart,
+   connectionsWith,
+   decodedContractOf,
+   versionsAtStart,
+} from "./kept_contracts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kept-contracts-"));
 const ORIGIN = "pg.table('main.src_orders')";
@@ -261,6 +267,69 @@ it("keeps apart what two environments' contracts say of what only an extract's q
       await pool.shutdown();
    }
 }, 60_000);
+
+it("takes the dialect of a connection with no input from the contract's list", async () => {
+   const contract: VersionContract = {
+      formatVersion: 1,
+      capturedAt: "",
+      inputs: [],
+      connections: [{ name: "pg", dialect: "snowflake" }],
+   };
+   const environment = environmentWith({
+      state: "held",
+      contract,
+      skipped: [],
+   });
+   const { versions } = await versionsAtStart(
+      environment,
+      path.join(tmp, "listed"),
+   );
+   const { job } = await versions[0]!.toMake();
+   const pg = { name: "pg", dialect: "snowflake" };
+   expect(job.connections).toContainEqual(pg);
+   // And a capture over it.
+   expect(connectionsWith(environment, contract)).toContainEqual(pg);
+});
+
+it("says that what was kept of a version's last capture cannot be used", async () => {
+   const requests = JSON.stringify({
+      part: {
+         contract: {
+            formatVersion: 1,
+            capturedAt: "",
+            inputs: [],
+            connections: ["duckdb", "postgres"].map((dialect) => ({
+               name: "pg",
+               dialect,
+            })),
+         },
+         inputsHash: "h",
+         saved: [],
+         missing: [],
+      },
+   });
+   const contracts = {
+      getCaptureRequests: async () => requests,
+   } as unknown as StartingEnvironment["contracts"];
+   const warn = spyOn(logger, "warn");
+   try {
+      const { versions } = await versionsAtStart(
+         { ...environmentWith({ state: "none" }), contracts },
+         path.join(tmp, "dropped"),
+      );
+      expect(versions).toEqual([]);
+      expect(warn.mock.calls as unknown[][]).toContainEqual([
+         expect.stringContaining("the version is captured again"),
+         {
+            packageName: "sales",
+            versionId: "1.0.0",
+            why: 'it gives connection "pg" two kinds of database, duckdb and postgres',
+         },
+      ]);
+   } finally {
+      warn.mockRestore();
+   }
+});
 
 it("says which connection a contract gives two kinds of database, and what cures it", async () => {
    const input = (dialect: string, handle: string) => ({

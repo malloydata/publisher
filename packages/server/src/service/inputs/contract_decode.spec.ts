@@ -215,6 +215,17 @@ describe("the kind of database of a connection", () => {
       );
    });
 
+   it("is said with no more of a long name than its start", () => {
+      const name = "l".repeat(4_000);
+      const [a, b] = ["snowflake", "postgres"].map((dialect) => ({
+         name,
+         dialect,
+      }));
+      expect(() => decodeContractInputs(listing([a, b]))).toThrow(
+         new RegExp(`connection "l{200}…" two kinds of database`),
+      );
+   });
+
    it("is the same in the list and in the inputs", () => {
       const input = tableIn("snowflake", "a");
       expect(() =>

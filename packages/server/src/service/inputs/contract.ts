@@ -655,9 +655,9 @@ export class ContractTypeUncheckedError extends ContractUnreadableError {
 }
 
 /**
- * A contract that gives one connection two dialects: a release before 0.33.0 could
- * complete a contract after the connection became another kind of database. Which of
- * the two the version was compiled for, nothing says.
+ * A contract that gives one connection two dialects, as a host can send or a release
+ * before 0.33.0 may have left. Which of the two the version was compiled for, nothing
+ * says.
  */
 class ContractDialectsError extends ContractUnreadableError {
    constructor(readonly why: string) {
@@ -673,7 +673,7 @@ function checkDialects(contract: VersionContract): void {
       if (first === dialect) continue;
       // Only what reads as a name is quoted back from the contract.
       const which = isHandleText(name)
-         ? `connection ${JSON.stringify(name)}`
+         ? `connection ${JSON.stringify(name.length > MOST_QUOTED ? `${name.slice(0, MOST_QUOTED)}…` : name)}`
          : "a connection";
       const kinds =
          isDialectName(first) && isDialectName(dialect)
@@ -684,6 +684,9 @@ function checkDialects(contract: VersionContract): void {
       );
    }
 }
+
+/** The characters of a connection's name that a message quotes. */
+const MOST_QUOTED = 200;
 
 const isDialectName = (value: unknown): value is string =>
    typeof value === "string" && /^\w{1,64}$/.test(value);

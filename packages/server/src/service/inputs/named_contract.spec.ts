@@ -188,6 +188,36 @@ describe("the file that a request names", () => {
       }
    });
 
+   it("is refused with the name of a connection that it gives two kinds of database", async () => {
+      const input = (dialect: string, handle: string) => ({
+         connectionName: "lake",
+         handle,
+         kind: "table",
+         origin: "inferred",
+         columns: [],
+         schema: {
+            type: "table",
+            name: `lake:${handle}`,
+            dialect,
+            connection: "lake",
+            tablePath: handle,
+            fields: [],
+         },
+      });
+      const inputs = [input("snowflake", "a"), input("postgres", "b")];
+      const schema = { formatVersion: 1, capturedAt: "", inputs };
+      const at = file("two-kinds.json", JSON.stringify({ schema }));
+      const { status, body } = await refusal(() => read({ location: at }));
+      expect(status).toBe(424);
+      expect(body).toMatchObject({
+         reason: "CONTRACT_UNREADABLE",
+         detail: { reason: "format_unsupported" },
+      });
+      expect(body.message).toContain(
+         'it gives connection "lake" two kinds of database, snowflake and postgres.',
+      );
+   });
+
    it("says what a hash looks like when the one sent is of another form", async () => {
       const at = file("same.json", TEXT);
       for (const hash of [HASH.toUpperCase(), "", 7]) {
