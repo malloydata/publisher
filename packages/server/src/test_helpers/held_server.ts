@@ -44,7 +44,17 @@ export async function heldServer(
       sharedDirectory ?? fs.mkdtempSync(path.join(os.tmpdir(), "held-server-"));
    const pool = new PackageLoadPool(1);
    const server = await contractServer(connections);
-   const { held: checks } = await checksOver(server.environment)();
+   const { held: real } = await checksOver(server.environment)();
+   const checks: typeof real = {
+      ...real,
+      // The checks see the environment's own settings, which say nothing of where the
+      // names of a version lead that is made over the connections of `told`.
+      hold: (version, contract, { compiledFor, ...rest } = {}) =>
+         real.hold(version, contract, {
+            ...rest,
+            ...(told().connections ? {} : { compiledFor }),
+         }),
+   };
    const saves = { makeSaves: around((request) => pool.makeSaves(request)) };
    const maker = new VersionMaker(saves);
    const held = new HeldVersions({

@@ -45,6 +45,7 @@ describe("a version's names against the connections as they are now", () => {
       const led = {
          kind: "resolves_elsewhere" as const,
          asked: "d.t",
+         held: "p.d.t",
          now: "q.d.t",
       };
       expect(names.refused).toEqual(new Map([[inputKey("bq", "p.d.t"), led]]));
@@ -87,6 +88,7 @@ describe("a version's names against the connections as they are now", () => {
       expect(names.table("bq", "d.t", never)).toEqual({
          kind: "resolves_elsewhere",
          asked: "d.t",
+         held: "d.t",
          now: "p.d.t",
       });
       expect(names.table("lake", "d.t", never)).toMatchObject({

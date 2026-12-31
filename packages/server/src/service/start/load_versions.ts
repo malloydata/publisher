@@ -395,7 +395,10 @@ export async function loadVersions(
             error,
          );
       }
-      hold(row, contract, { refusedBefore: version.refusedBefore });
+      hold(row, contract, {
+         refusedBefore: version.refusedBefore,
+         compiledFor: record.current.compiled!.version,
+      });
       if (skipped.length > 0) {
          logInputsUnread({ environmentName, packageName, versionId }, skipped);
       }

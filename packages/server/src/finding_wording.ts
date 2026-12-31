@@ -213,6 +213,11 @@ function wordingFor(
             message: `${s.its("input")} could not be checked.`,
             why: "The binding check could not check the table the version's contract is bound to against its declared type, for a reason other than a missing column or a type mismatch, or an extract it reads was refused with no code of its own. A read the database refused (a revoked grant, a table no longer visible) is load-check-incomplete, not this. It is checked again on the next load.",
          };
+      case "load-table-resolves-elsewhere":
+         return {
+            message: `A table name that ${s.it} uses leads to another table now.`,
+            why: "The settings of its connection send the name elsewhere than when the version was published. Set them back, and the version answers again with no reload. Or publish a new version of the package, which reads the table that the name leads to now.",
+         };
       case "load-nothing-servable":
          return {
             message: "Every source of the version is refused.",

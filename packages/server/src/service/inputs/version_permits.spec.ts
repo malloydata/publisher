@@ -110,6 +110,7 @@ async function open(files: Record<string, string>): Promise<void> {
          putInputObservations: async () => {},
       }),
       connections: () => ({
+         edits: () => 0,
          settings: () => ({
             config: {
                name: "lake",

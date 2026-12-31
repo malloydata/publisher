@@ -238,7 +238,10 @@ import {
 } from "../package/package";
 import { applyLoadGates } from "../package/package_load_gates";
 import { readPackageManifest } from "../core/package_manifest";
-import type { ExtractEnvironment } from "../extracts/extract_binding";
+import {
+   destinationMoveBySettings,
+   type ExtractEnvironment,
+} from "../extracts/extract_binding";
 import { PackageSandboxEras } from "./package_sandbox_eras";
 import { unlessAborted } from "../core/unless_aborted";
 import type { BoundTables } from "../extracts/extract_places";
@@ -718,6 +721,9 @@ export type PackageListingOptions = {
    /** `--check` alone: each entry's warnings hold those of its access rules. */
    accessRuleWarnings?: boolean;
 };
+
+/** Of all environments, so that one that replaces another has numbers of its own. */
+let settingsEdits = 0;
 
 /**
  * The connection names an edit changed: added, removed, or with a different
@@ -1420,6 +1426,8 @@ export class Environment {
    private readonly loadsInFlight = new PackageLoadTracker();
    /** What `GET /status` answers from; see {@link describeForStatus}. */
    private readonly statusSnapshot: StatusSnapshot;
+   /** Drawn anew at each edit of a connection or a storage destination: {@link CheckedConnections.edits}. */
+   private settingsEdit = ++settingsEdits;
    /** Bumped by every connection edit that can move content addresses. */
    private connectionGeneration = 0;
    /**
@@ -2283,6 +2291,7 @@ export class Environment {
    public checkedConnections(): CheckedConnections & { names(): string[] } {
       return {
          names: () => this.apiConnections.flatMap(({ name }) => name ?? []),
+         edits: () => this.settingsEdit,
          settings: (connectionName) => {
             const config = this.apiConnections.find(
                ({ name }) => name === connectionName,
@@ -2291,6 +2300,8 @@ export class Environment {
                config && {
                   config,
                   destinations: this.destinations,
+                  movesTo: () =>
+                     destinationMoveBySettings(config, this.destinations),
                   editedAt:
                      this.connectionEdits.get(connectionName) ??
                      this.registeredAt,
@@ -2522,6 +2533,7 @@ export class Environment {
    private applyStorageDestinations(next: ApiConnection[]): void {
       const previous = this.destinations;
       this.destinations = next;
+      this.settingsEdit = ++settingsEdits;
       this.destinationsAuthoritative = true;
       this.warnOnDestinationOverlap();
       this.forgetUnlandedPairs();
@@ -11862,6 +11874,7 @@ export class Environment {
       this.malloyConfig = malloyConfig;
       const previousConnections = this.apiConnections;
       this.apiConnections = malloyConfig.apiConnections;
+      this.settingsEdit = ++settingsEdits;
       for (const name of changedConnectionNames(
          previousConnections,
          this.apiConnections,

@@ -53,6 +53,7 @@ import {
    duckdbFields,
    type Field,
 } from "./duckdb_contract_types";
+import type { LedElsewhere } from "./asked_names";
 import { nativeRelation } from "./native_relation";
 import {
    describedStand,
@@ -141,6 +142,8 @@ export interface BrokenColumn {
 export type Finding =
    | { kind: "connection_removed" }
    | { kind: "dialect_changed"; expected: string; found: string }
+   /** The settings send a name of the table elsewhere (`asked_names.ts`). */
+   | LedElsewhere
    /** The table is gone, or this login may no longer read it. */
    | { kind: "gone" }
    | { kind: "columns"; columns: BrokenColumn[] }

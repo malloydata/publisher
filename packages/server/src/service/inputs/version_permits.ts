@@ -126,7 +126,7 @@ interface Asker {
     * Whether a relation is a table that the query or the run has itself, beside
     * those that the version serves now.
     */
-   isStored?(handle: string): boolean;
+   isStored?(connectionName: string, handle: string): boolean;
    modelPath?: string;
    /** Whether that model file itself has a source of that name. */
    declares?(name: string): boolean;
@@ -311,7 +311,8 @@ export class VersionPermits {
          facts: facts(modelPath),
          connectionOf,
          isStored: (connectionName, handle) =>
-            isOwn?.(handle) === true || isStored(connectionName, handle),
+            isOwn?.(connectionName, handle) === true ||
+            isStored(connectionName, handle),
          // What an access rule decides by is never only reported.
          reportsBreaks: !this.refuses(hasAccessRule(compiled)),
       };

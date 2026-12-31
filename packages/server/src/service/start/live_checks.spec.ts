@@ -146,3 +146,51 @@ it("counts what a capture read, unless the connection was edited meanwhile", asy
    );
    expect(seen()).toEqual(["bound"]);
 });
+
+it("counts each edit of a connection and of a storage destination, and says where the settings move a table", async () => {
+   const catalog = {
+      postgresConnection: {
+         host: "catalog.internal",
+         databaseName: "lake",
+         userName: "publisher",
+      },
+   };
+   const lake = (readableSchemas: string[]) => ({
+      name: "lake",
+      type: "ducklake" as const,
+      managed: true,
+      ducklakeConnection: { catalog, readableSchemas },
+   });
+   const destination = (name: string) => ({
+      name,
+      type: "ducklake" as const,
+      ducklakeConnection: {
+         catalog,
+         storage: { bucketUrl: "gs://managed-tier/lake" },
+         destinationSchema: "publisher_extracts",
+      },
+   });
+   const { edits, settings } = environment.checkedConnections();
+   const seen = [edits()];
+   const placed = () => {
+      seen.push(edits());
+      const move = settings("lake")?.movesTo?.();
+      return move && [move.destination, [...move.schemas].sort()];
+   };
+   const connect = (...schemas: string[]) =>
+      environment.updateConnections(
+         buildEnvironmentMalloyConfig([lake(schemas) as never], root),
+      );
+   connect("hr");
+   expect(placed()).toBeUndefined();
+   environment.setStorageDestinations([destination("one") as never]);
+   expect(placed()).toEqual(["one", ["hr", "main"]]);
+   environment.setStorageDestinations([destination("two") as never]);
+   expect(placed()).toEqual(["two", ["hr", "main"]]);
+   connect();
+   expect(placed()).toEqual(["two", ["main"]]);
+   // The destination's own schema may not be read, so no extract is built there.
+   connect("publisher_extracts");
+   expect(placed()).toBeUndefined();
+   expect(new Set(seen).size).toBe(seen.length);
+});

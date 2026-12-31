@@ -21,10 +21,11 @@ export interface CompiledFor {
 /** A connection by its settings now. `dialect`: undefined where they do not tell it. */
 export type ConnectionNow = ReadsThrough & { dialect?: string };
 
-/** A name that leads elsewhere. `now`: null where it leads to no table. */
+/** A name that leads elsewhere than to `held`. `now`: null where it leads to no table. */
 export interface LedElsewhere {
    kind: "resolves_elsewhere";
    asked: string;
+   held: string;
    now: string | null;
 }
 
@@ -61,6 +62,7 @@ export class AskedNames {
             refused.set(key, {
                kind: "resolves_elsewhere",
                asked,
+               held,
                now: leads.now,
             });
          }
@@ -100,6 +102,11 @@ export class AskedNames {
       const leads = leadsTo(on, handle, handle);
       return typeof leads === "string"
          ? leads
-         : { kind: "resolves_elsewhere", asked: handle, now: leads.now };
+         : {
+              kind: "resolves_elsewhere",
+              asked: handle,
+              held: handle,
+              now: leads.now,
+           };
    }
 }

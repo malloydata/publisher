@@ -76,7 +76,7 @@ export function operatorFinding(
       ...said,
       why: [
          said.why,
-         ...differences(finding),
+         ...differences(input, finding),
          ...notesOfGone(input, finding, capturedBy),
       ].join(" "),
       detail: {
@@ -198,7 +198,7 @@ export function callerFinding(
 }
 
 /** What differs, in the database's own words. */
-function differences(finding: Finding): string[] {
+function differences(input: InputContract, finding: Finding): string[] {
    switch (finding.kind) {
       case "columns":
          return finding.columns.map(
@@ -213,6 +213,16 @@ function differences(finding: Finding): string[] {
          return [
             `The connection was ${finding.expected} and is ${finding.found} now.`,
          ];
+      case "resolves_elsewhere": {
+         const [asked, held, now] = [
+            finding.asked,
+            finding.held,
+            finding.now,
+         ].map((path) => path && redactSecrets(path, "operator"));
+         return [
+            `On connection ${input.connectionName}, ${asked} was read at ${held}, and leads to ${now ?? "no table"} now.`,
+         ];
+      }
       default:
          return [];
    }
@@ -338,6 +348,15 @@ function saidOf(
             fixedBy: "operator",
             message: `A connection that ${reader} reads through was removed.`,
             why: "Add the connection again under the same name, or publish a new version of the package that does not use it.",
+         };
+      case "resolves_elsewhere":
+         return {
+            ...said,
+            cause: "connection",
+            code: "load-table-resolves-elsewhere",
+            fixedBy: "operator",
+            ...findingWording("load-table-resolves-elsewhere", sourceName),
+            message: `A table name that ${reader} uses leads to another table now.`,
          };
       case "dialect_changed":
          return {

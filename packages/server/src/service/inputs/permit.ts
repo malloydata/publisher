@@ -47,7 +47,7 @@ export interface PermitRequest {
    /** When the version was loaded. */
    loadedAt: Date;
    /** `liveReads` of the query that will run. */
-   reads: LiveReads;
+   reads: Omit<LiveReads, "reached">;
    /** The author SQL reached (`sqlReached`). */
    sql: AuthorSqlInventory["byConnection"];
    /**
@@ -57,6 +57,11 @@ export interface PermitRequest {
    facts: readonly AuthorSqlFact[];
    /** Of each connection in `sql` and `facts`, by the settings of the moment it is called. */
    scopes: () => ConnectionScopes | Promise<ConnectionScopes>;
+   /**
+    * A table it reaches whose name leads elsewhere, by the settings of the moment it is
+    * called. It refuses whatever is only reported: nothing says what the other table is.
+    */
+   ledElsewhere?: () => Extract<PermitRefusal, { kind: "input" }> | undefined;
    /** Whether the query will run; a compile that only shows its SQL does not. */
    runs: boolean;
    /** Whether a broken input is reported only, but for one that {@link refusesAlways}. */
@@ -83,10 +88,18 @@ export async function askPermit(
    request: PermitRequest,
 ): Promise<PermitAnswer> {
    const { environmentId, reads, loadedAt, sql, facts, scopes, runs } = request;
-   const { reportsBreaks, asRead } = request;
+   const { reportsBreaks, asRead, ledElsewhere } = request;
+   const led = (): PermitAnswer | undefined => {
+      const refused = ledElsewhere?.();
+      return refused && { refused };
+   };
    const forbidden = async (): Promise<PermitAnswer | undefined> => {
+      // First, since it opens no connection.
+      const elsewhere = led();
+      if (elsewhere) return elsewhere;
       const why = await forbiddenSqlRefusal(facts, sql, await scopes());
-      if (!why) return undefined;
+      // An edit can come while the connections open.
+      if (!why) return led();
       return "away" in why
          ? { waiting: true, unread: "input" }
          : { refused: { kind: "sql", detail: why.refused } };

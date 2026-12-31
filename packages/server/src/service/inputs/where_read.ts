@@ -15,12 +15,12 @@ import { destinationTablePath } from "../materialization/domain/destination_tabl
 import type { ConnectionReads } from "./contract_schemas";
 
 /**
- * A connection as a package reads through it. `movesTo` is there only for a package
- * that is bound for extracts there: another one reads the connection's own tables.
+ * A connection as a package reads through it. With `movesTo`, as one that is bound for
+ * extracts there: another package reads the connection's own tables.
  */
 export type ReadsThrough = Omit<ConnectionReads, "extractAddresses">;
 
-export type Place =
+type Place =
    | { at: string }
    /** The settings lead the name to no table. */
    | { at: null }
@@ -58,13 +58,18 @@ export function whereRead(on: ReadsThrough, asked: string): Place {
    }
 }
 
-/** Whether `on` reads the table that is asked for as `asked` at `held`, where it was read. */
+/**
+ * Whether `on` reads the table that is asked for as `asked` at `held`, where it was read.
+ * `movesTo` is given wherever the connection has a storage destination: a table that was
+ * read in the connection's own catalog is of a package that nothing moves.
+ */
 export function leadsTo(
-   on: ReadsThrough,
+   { movesTo, ...on }: ReadsThrough,
    asked: string,
    held: string,
 ): "there" | "undetermined" | { now: string | null } {
-   const place = whereRead(on, asked);
+   const isOwn = held === inOwnCatalog(on.name, asked);
+   const place = whereRead(isOwn ? on : { ...on, movesTo }, asked);
    if ("undetermined" in place) {
       // The credential's project, before and after: which one it is, nothing says.
       return held === (place.placeholder ?? asked) ? "there" : "undetermined";

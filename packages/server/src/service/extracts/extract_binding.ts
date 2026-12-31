@@ -157,6 +157,8 @@ import {
    connectionConfigOf,
    extractScopeOf,
    isManagedConnection,
+   type HeldConnection,
+   managedReadSchemas,
    managedSchemas,
    managedSchemasOf,
    MAIN_ONLY,
@@ -946,6 +948,41 @@ function destinationFor(
               chosen.ducklakeConnection?.catalog?.metadataSchema || undefined,
         }
       : undefined;
+}
+
+/**
+ * {@link destinationFor}, unless extracts would be built in a schema that the managed
+ * connection's own config has it read (its `main`, the default destination schema, or a
+ * readable schema): they would share it with the database's own tables, whose names a
+ * target's would shadow. The schema destinations write into, which it reads besides, is
+ * theirs alone.
+ */
+function usableDestination(
+   name: string,
+   config: ApiConnection | undefined,
+   destinations: readonly ApiConnection[],
+): ExtractDestination | undefined {
+   const candidate = destinationFor(name, config, destinations);
+   return candidate &&
+      !managedSchemas(config?.ducklakeConnection?.readableSchemas).has(
+         candidate.schema.toLowerCase(),
+      )
+      ? candidate
+      : undefined;
+}
+
+/** `schemas`, lower case, without those that Publisher writes: `publishers` and the destination's. */
+function readableBeside(
+   destination: ExtractDestination | undefined,
+   schemas: Iterable<string>,
+   publishers: Iterable<string>,
+): ReadonlySet<string> {
+   const written = new Set(
+      [...publishers, destination?.schema ?? ""].map((s) => s.toLowerCase()),
+   );
+   return new Set(
+      [...schemas].map((s) => s.toLowerCase()).filter((s) => !written.has(s)),
+   );
 }
 
 /** One extract generation a query read, as the path report names it (`QueryPathExtract`). */
@@ -1839,13 +1876,10 @@ export class ExtractBoundConnection implements Connection, ReadsOwnSession {
     * destination's not at all.
     */
    private readable(): ReadonlySet<string> {
-      const schemas = managedSchemasOf(this.args.managed) ?? MAIN_ONLY;
-      const publisher = publisherSchemasOf(this.args.managed);
-      const extractSchema = this.args.destination?.schema.toLowerCase();
-      return new Set(
-         [...schemas]
-            .map((s) => s.toLowerCase())
-            .filter((s) => s !== extractSchema && !publisher.has(s)),
+      return readableBeside(
+         this.args.destination,
+         managedSchemasOf(this.args.managed) ?? MAIN_ONLY,
+         publisherSchemasOf(this.args.managed),
       );
    }
 
@@ -3803,6 +3837,31 @@ export function destinationMoveOf(
    return connection instanceof ExtractBoundConnection
       ? connection.moves
       : undefined;
+}
+
+/**
+ * How a package that is bound for extracts on the managed connection `config` has its
+ * tables moved, by the settings alone: {@link destinationMoveOf} the connection that
+ * it would read through. Undefined where no extract can be built.
+ */
+export function destinationMoveBySettings(
+   config: ApiConnection,
+   destinations: readonly ApiConnection[],
+): DestinationMove | undefined {
+   const { name, managed } = config;
+   if (!name || managed !== true) return undefined;
+   const destination = usableDestination(name, config, destinations);
+   return (
+      destination && {
+         connection: name,
+         destination: destination.name,
+         schemas: readableBeside(
+            destination,
+            managedReadSchemas(config as HeldConnection),
+            (config as HeldConnection).extractSchemas ?? [],
+         ),
+      }
+   );
 }
 
 /**
@@ -6431,26 +6490,14 @@ export class ExtractBinder {
       if (!isManagedConnection(managed)) {
          return { managed, problem: "extract-into-invalid" };
       }
-      const candidate = destinationFor(
+      const destination = usableDestination(
          name,
          connectionConfigOf(managed) as ApiConnection | undefined,
          this.env.destinations(),
       );
-      // Extracts built in a schema the managed connection's own config has it
-      // read (its `main`, the default destination schema, or a readable
-      // schema) would share it with the database's own tables, whose names a
-      // target's would shadow. The schema destinations write into, which it
-      // reads besides, is theirs alone.
-      const config = connectionConfigOf(managed) as ApiConnection | undefined;
-      const sharedSchema =
-         candidate !== undefined &&
-         [...managedSchemas(config?.ducklakeConnection?.readableSchemas)].some(
-            (s) => s.toLowerCase() === candidate.schema.toLowerCase(),
-         );
-      if (!candidate || sharedSchema) {
-         return { managed, problem: "extract-destination-unconfigured" };
-      }
-      return { managed, destination: candidate };
+      return destination
+         ? { managed, destination }
+         : { managed, problem: "extract-destination-unconfigured" };
    }
 
    /**
