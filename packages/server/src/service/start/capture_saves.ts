@@ -34,7 +34,7 @@ import {
 } from "../package/load/package_load_pool";
 import { Package } from "../package/package";
 import { loadOutcomeOrThrow } from "../package/package_load_gates";
-import { connectionsWith, jobIn } from "./kept_contracts";
+import { connectionsWith, jobIn, type VersionAtStart } from "./kept_contracts";
 import type { HeldChecks } from "./live_checks";
 import type { OpenedOnce } from "./opened_once";
 
@@ -99,6 +99,8 @@ export async function captureSaves(
    | {
         captured: VersionCapture;
         inputsHash: string;
+        /** Its version file. */
+        written: NonNullable<VersionAtStart["written"]>;
         /** Why its models may not be served, each a full text for the author. */
         refusals: readonly string[];
         /** What refuses a publish alone: a load says it as a warning. */
@@ -255,6 +257,7 @@ export async function captureSaves(
    return {
       captured,
       inputsHash: written.inputsHash,
+      written: { key: written.key, file: written.file },
       refusals: listed?.refusals ?? [],
       invalidExplores: listed?.invalidExplores ?? "",
    };

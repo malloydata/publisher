@@ -81,6 +81,7 @@ const made = (versionId: string) =>
    ({
       key: `made ${versionId}`,
       inputsHash: `in ${versionId}`,
+      file: fileOf(versionId, []),
       saves: {
          askedTables: [UNTYPED, { connectionName: "wh", table: "typed" }],
       },
@@ -124,6 +125,38 @@ describe("the versions a start finds", () => {
          "made no contract",
       ]);
       expect(diskFull).toBe(false);
+   });
+
+   it("reads no file that was written just now, unless its row has another's key", async () => {
+      const directory = folder();
+      const mine = await save(directory, "mine", ["a"]);
+      const other = await save(directory, "other", ["b"]);
+      const file = fileOf("mine", ["a"]);
+      const written = { key: mine, file };
+      const same = kept("p", "same", { key: mine, written });
+      const lost = kept("p", "lost", { key: other, written });
+      const { asked, maker } = makerOf(made);
+      const { outcomes } = await makeKeptVersions([same, lost], {
+         directory,
+         maker,
+         workers: 1,
+         listed: NOTHING,
+      });
+      expect(asked).toEqual([]);
+      expect((outcomes.get(same) as { file: VersionFile }).file).toBe(file);
+      expect(outcomes.get(lost)).toEqual({
+         key: other,
+         file: fileOf("other", ["b"]),
+      });
+      // What it lists may have gone since.
+      await new SaveStore(directory).delete(sha256Hex("a"));
+      await makeKeptVersions([kept("p", "gone", { key: mine, written })], {
+         directory,
+         maker,
+         workers: 1,
+         listed: NOTHING,
+      });
+      expect(asked).toEqual(["gone"]);
    });
 
    it("makes as many packages at once as there are workers, a package's versions in turn", async () => {
@@ -187,6 +220,7 @@ describe("the versions a start finds", () => {
       });
       expect(outcomes.get(versions[3]!)).toEqual({
          key: "made good",
+         file: fileOf("good", []),
          made: { inputsHash: "in good", untyped: [UNTYPED] },
       });
       expect(JSON.stringify([...outcomes.values()])).not.toContain("/srv");
@@ -266,11 +300,12 @@ describe("the versions a start finds", () => {
       expect(versions.map((version) => outcomes.get(version))).toEqual([
          {
             key: "made one",
+            file: fileOf("one", []),
             made: { inputsHash: "in one", untyped: [UNTYPED] },
          },
          left,
          left,
-         { key: there },
+         { key: there, file: fileOf("there", ["a"]) },
       ]);
    });
 });
@@ -367,6 +402,7 @@ describe("the files nothing lists", () => {
             exits === 1
                ? {
                     key: "made v",
+                    file: fileOf("v", []),
                     made: { inputsHash: "in v", untyped: [UNTYPED] },
                  }
                : { key: undefined, reason: expect.stringContaining("exited") },

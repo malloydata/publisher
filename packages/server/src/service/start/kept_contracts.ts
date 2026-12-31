@@ -504,16 +504,18 @@ export function madeVersion(
    {
       contract,
       ...made
-   }: Pick<VersionAtStart, "refusedBefore" | "isNamed"> & {
+   }: Pick<VersionAtStart, "refusedBefore" | "isNamed" | "written"> & {
       contract: VersionContract;
+      /** Of the row. Another capture may have kept its own first. */
       inputsHash: string;
    },
 ): VersionAtStart {
-   return atStart(environment, "", row, {
+   const version = atStart(environment, "", row, {
       ...made,
       contract: () => contract,
       skipped: [],
    });
+   return { ...version, written: made.written };
 }
 
 /** What a version's folder and row say of the job that makes its saves. */

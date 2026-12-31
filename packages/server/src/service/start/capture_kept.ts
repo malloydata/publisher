@@ -151,6 +151,7 @@ export async function captureKept(
       version: madeVersion(environment, row, {
          contract: captured.known,
          inputsHash,
+         written: made.written,
          isNamed,
          refusedBefore,
       }),

@@ -129,6 +129,7 @@ export async function captureNew(
       version: madeVersion(environment, row, {
          contract: known,
          inputsHash,
+         written: made.written,
          isNamed: named !== undefined && contract === undefined,
          refusedBefore: new Map(),
       }),
@@ -399,6 +400,7 @@ export async function captureUnversioned(
       version: madeVersion(environment, row, {
          contract: known,
          inputsHash,
+         written: made.written,
          isNamed: false,
          refusedBefore: new Map(),
       }),

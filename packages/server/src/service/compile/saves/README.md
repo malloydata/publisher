@@ -128,7 +128,8 @@ The server answers each version that it holds from these files: `service/start/`
   the store. `makeKeptVersions` makes those that lack a file or a save, on a full
   disk after deleting what nothing lists, and gives a reason fit for callers for
   each that has none. `deleteUnlisted` deletes the files that nothing lists, only
-  while no job makes a save.
+  while no job makes a save. A version file that was written just now (`written`)
+  is not read again.
 
 - [`version_capture.ts`](./version_capture.ts): `captureVersion`, the one compile
   of a version that may read its databases. The load worker makes the saves, a
@@ -149,7 +150,7 @@ The server answers each version that it holds from these files: `service/start/`
   that it names in memory until its work ends.
 
 - [`version_file.ts`](./version_file.ts): `VersionFiles(directory)`, one file for each
-  version: `put(key, version)`, and `get(key)`, which also says whose saves are
+  version: `put(key, version)`, which answers what it read back, and `get(key)`, which also says whose saves are
   `gone`. Its `store` lists and deletes them. `writeVersionFile` (`whole_saves.ts`)
   writes one after its saves, on the main thread, where DuckDB parses the authors'
   SQL. A version with an `unsaved` file gets none, and is made again at the next
