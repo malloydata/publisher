@@ -29,13 +29,12 @@ import {
    type WrittenModel,
 } from "../../materialization";
 import { isSaved } from "./copy_reports";
+import type { Read, ReadInputs } from "./given_schemas";
 import type { WrittenJob, WrittenSave } from "./written_saves";
 import {
    savesAnswerOf,
    writeVersionFile,
    writtenAnswerOf,
-   type Read,
-   type ReadInputs,
    type WholeSaves,
 } from "./whole_saves";
 

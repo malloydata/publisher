@@ -17,6 +17,7 @@ import { managedLake } from "../../../test_helpers/managed_lake";
 import {
    ExtractBinder,
    type ExtractBoundConnection,
+   predictedTargetSchema,
 } from "../../extracts/extract_binding";
 import { savedTargetPath } from "../../core/saved_target";
 import type { GivenInput } from "./given_schemas";
@@ -82,16 +83,25 @@ async function savesIn(
          const inputs: GivenInput[] = [];
          for (const input of missing) {
             if (input.kind !== "table") throw new Error(input.kind);
-            const { schemas, errors } = await (
-               await bound.lookupConnection(input.connection)
-            ).fetchSchemaForTables({ table: input.name }, {});
+            const connection = await bound.lookupConnection(input.connection);
+            if (input.compiled) {
+               const target = await predictedTargetSchema(
+                  connection,
+                  input.name,
+                  input.compiled,
+               );
+               if (!target || "error" in target) throw new Error(target?.error);
+               const { schema } = target;
+               const tablePath = savedTargetPath(input.name);
+               inputs.push({ ...input, schema: { ...schema, tablePath } });
+               continue;
+            }
+            const { schemas, errors } = await connection.fetchSchemaForTables(
+               { table: input.name },
+               {},
+            );
             if (!schemas.table) throw new Error(errors.table);
-            // The binder answers with the path of today's address.
-            const schema = {
-               ...schemas.table,
-               tablePath: savedTargetPath(input.name),
-            };
-            inputs.push({ ...input, schema });
+            inputs.push({ ...input, schema: schemas.table });
          }
          return { inputs, connections: [] };
       };
@@ -109,6 +119,7 @@ async function savesIn(
             queriesLimited: false,
             extracts: {
                bound: await binder.boundFiles(),
+               ...(await binder.ownQueries()),
                rewrites: [...(await binder.rerootedTexts())].map(
                   ([modelPath, source]) => ({ modelPath, source }),
                ),
@@ -141,10 +152,14 @@ it("saves what reads an extract alike everywhere, with no address in it", async 
    for (const { address, saves } of [one, two]) {
       expect(JSON.stringify(saves)).not.toContain(address);
    }
-   // The target alone, as a parse finds it: no file here reads the origin. Whoever
-   // predicts the extract's columns compiles its query, and reads the origin then.
+   // The target alone, as a parse finds it: no file here reads the origin. The job
+   // reads it for the extract's query, which gives the target its columns, in its order.
    expect(one.inputs).toMatchObject([
-      { connection: "credible", name: "orders" },
+      {
+         connection: "credible",
+         name: "orders",
+         schema: { fields: [{ name: "id" }, { name: "amount" }] },
+      },
    ]);
 });
 
