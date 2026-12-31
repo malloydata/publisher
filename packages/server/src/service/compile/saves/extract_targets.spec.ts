@@ -3,11 +3,13 @@
 
 /** The job compiles an extract's own query over what it is given, and asks for the target with it. */
 
-import { expect, it } from "bun:test";
+import { Runtime } from "@malloydata/malloy";
+import { expect, it, spyOn } from "bun:test";
 import type { ExtractOwnQuery } from "../../extracts/own_query";
 import { withExtractTargets } from "./extract_targets";
 import type { GivenInput, ReadInputs } from "./given_schemas";
 import type { MissingInput } from "./model_keys";
+import { runSavesJob } from "./whole_saves";
 
 const own = (target: string, from: string): ExtractOwnQuery => ({
    connection: "credible",
@@ -34,11 +36,15 @@ const columns = (connection: string, name: string) => ({
 });
 
 /** What was asked, and the answer to `ORDERS`. `lacks`: what the contract does not hold. */
-async function answers(queries: ExtractOwnQuery[], lacks: string[] = []) {
+async function answers(
+   queries: ExtractOwnQuery[],
+   lacks: string[] = [],
+   definitions: string[] = [],
+) {
    const asked: MissingInput[] = [];
    const read = withExtractTargets(
       {
-         extracts: { queries },
+         extracts: { definitions, queries },
          inputs: [],
          connections: [{ name: "pg" }, { name: "credible" }],
       },
@@ -54,7 +60,7 @@ async function answers(queries: ExtractOwnQuery[], lacks: string[] = []) {
                const refused = lacks.includes(input.name)
                   ? "not held"
                   : compiled && "error" in compiled
-                    ? compiled.error
+                    ? `<${input.name}> ${compiled.error}`
                     : undefined;
                found.inputs.push(
                   (refused !== undefined
@@ -64,13 +70,27 @@ async function answers(queries: ExtractOwnQuery[], lacks: string[] = []) {
                           schema: columns(connection, input.name),
                        }) as GivenInput,
                );
+            } else {
+               const { dialect, sql: selectStr } = input;
+               const fields = columns(connection, "").fields;
+               found.inputs.push({
+                  ...input,
+                  schema: {
+                     type: "sql_select",
+                     name: "text",
+                     connection,
+                     dialect,
+                     selectStr,
+                     fields,
+                  },
+               });
             }
          }
          return found;
       },
    );
    const { inputs } = await read([ORDERS]);
-   return { asked, inputs, again: () => read([ORDERS]) };
+   return { asked, inputs, read };
 }
 const tablesAsked = (asked: MissingInput[]) =>
    asked.flatMap((one) => (one.kind === "table" ? [one] : []));
@@ -91,9 +111,9 @@ it("asks for a target with its query compiled, and gives the files the target al
 });
 
 it("compiles a target's query once", async () => {
-   const { asked, again } = await answers([own("orders", "pg.table('raw')")]);
+   const { asked, read } = await answers([own("orders", "pg.table('raw')")]);
    const before = asked.length;
-   await again();
+   await read([ORDERS]);
    expect(asked.slice(before)).toHaveLength(1);
 });
 
@@ -139,12 +159,21 @@ it("compiles an extract that another one reads first", async () => {
 });
 
 it("ends where extracts read each other", async () => {
-   const { inputs } = await answers([
+   const { inputs, read } = await answers([
       own("orders", "credible.table('base')"),
       own("base", "credible.table('orders')"),
    ]);
+   const { inputs: others } = await read([table("credible", "base")]);
    expect(inputs).toMatchObject([
-      { refused: expect.stringContaining("reads its own target") },
+      {
+         refused: expect.stringMatching(
+            /^<orders> <base> .* reads its own target/,
+         ),
+      },
+   ]);
+   // The second tells the ring once too, though the first is refused by now.
+   expect(others).toMatchObject([
+      { refused: expect.stringMatching(/^<base> [^<]* reads its own target/) },
    ]);
 });
 
@@ -152,7 +181,10 @@ it("ends where a read gives no answer", async () => {
    const asked: MissingInput[] = [];
    const read = withExtractTargets(
       {
-         extracts: { queries: [own("orders", "pg.table('raw')")] },
+         extracts: {
+            definitions: [],
+            queries: [own("orders", "pg.table('raw')")],
+         },
          inputs: [],
          connections: [{ name: "pg" }],
       },
@@ -166,4 +198,101 @@ it("ends where a read gives no answer", async () => {
       { kind: "connection", connection: "pg" },
       { name: "orders", compiled: { isUnread: true } },
    ]);
+});
+
+it("gives the files each SQL text that a query reads, for it is in every key", async () => {
+   const sql = "SELECT 1 AS id";
+   const { inputs, read } = await answers([
+      own("orders", `pg.sql("""${sql}""")`),
+   ]);
+   expect(inputs).toMatchObject([
+      { kind: "table", name: "orders" },
+      { kind: "sql", connection: "pg", sql },
+   ]);
+   // Once: the files have it now.
+   expect((await read([ORDERS])).inputs).toHaveLength(1);
+});
+
+it("compiles the definitions that extracts share once, and each query after them", async () => {
+   const definitions =
+      "source: s is pg.table('raw') extend { dimension: n is id + 1 }";
+   const after = (target: string, field: string): ExtractOwnQuery => ({
+      ...own(target, ""),
+      text: `query: x is s -> { select: ${field} }`,
+      follows: 0,
+   });
+   const compiles = spyOn(Runtime.prototype, "loadModel");
+   try {
+      const { asked, read } = await answers(
+         [after("orders", "id"), after("more", "n")],
+         [],
+         [definitions],
+      );
+      const first = compiles.mock.calls.length;
+      await read([table("credible", "more")]);
+      expect(compiles).toHaveBeenCalledTimes(first);
+      expect(
+         tablesAsked(asked).map(({ name, compiled }) => [
+            name,
+            compiled && "fields" in compiled
+               ? compiled.fields.map((field) => field.name)
+               : undefined,
+         ]),
+      ).toEqual([
+         ["raw", undefined],
+         ["orders", ["id"]],
+         ["more", ["n"]],
+      ]);
+   } finally {
+      compiles.mockRestore();
+   }
+});
+
+it("refuses each query whose definitions the contract lacks something of", async () => {
+   const { inputs, read } = await answers(
+      ["orders", "more"].map((target) => ({
+         ...own(target, ""),
+         text: "query: x is s -> { select: id }",
+         follows: 0,
+      })),
+      ["raw"],
+      ["source: s is pg.table('raw')"],
+   );
+   const { inputs: others } = await read([table("credible", "more")]);
+   for (const input of [...inputs, ...others]) {
+      expect(input).toMatchObject({
+         schema: null,
+         refused: expect.stringContaining("not held"),
+      });
+   }
+});
+
+it.each([
+   ["no queries", { queries: undefined }],
+   ["a query with no text", { queries: [{ ...own("orders", ""), text: 1 }] }],
+   ["no definitions", { definitions: undefined }],
+   ["a definition that is no text", { definitions: [1] }],
+   [
+      "a query after none of them",
+      { queries: [{ ...own("orders", ""), follows: 0 }] },
+   ],
+])("refuses a job with %s", async (_, wrong) => {
+   const job = {
+      folder: "",
+      directory: "",
+      paths: [],
+      inputs: [],
+      connections: [],
+      queriesLimited: false,
+      extracts: {
+         bound: [],
+         rewrites: [],
+         definitions: [],
+         queries: [],
+         ...wrong,
+      },
+   };
+   await expect(
+      runSavesJob(job, async () => ({ inputs: [], connections: [] })),
+   ).rejects.toThrow("no valid extracts");
 });

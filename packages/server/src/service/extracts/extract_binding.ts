@@ -324,7 +324,7 @@ import {
 import { liveCallOf, type LiveCall } from "./extract_result_metadata";
 import {
    compileOwnQuery,
-   type ExtractOwnQuery,
+   type ExtractOwnQueries,
    failureTextOf,
    ownTextRuntime,
    type OwnQueryCompiled,
@@ -4974,13 +4974,22 @@ export class ExtractBinder {
    }
 
    /** Each extract's own query, for the job that compiles it off this thread. */
-   async ownQueries(): Promise<ExtractOwnQuery[]> {
-      return (await this.current()).declarations.map((d) => ({
-         connection: d.connection,
-         target: d.target.toLowerCase(),
-         text: d.compileText,
-         name: d.compileQueryName,
-      }));
+   async ownQueries(): Promise<ExtractOwnQueries> {
+      const places = new Map<string, number>();
+      const queries = (await this.current()).declarations.map((d) => {
+         const parts = ownTextParts(d);
+         if (parts && !places.has(parts.definitions)) {
+            places.set(parts.definitions, places.size);
+         }
+         return {
+            connection: d.connection,
+            target: d.target.toLowerCase(),
+            text: parts?.query ?? d.compileText,
+            name: d.compileQueryName,
+            ...(parts && { follows: places.get(parts.definitions)! }),
+         };
+      });
+      return { definitions: [...places.keys()], queries };
    }
 
    /** The generated queries that those texts name, with the views they stand for. */

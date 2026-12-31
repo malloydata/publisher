@@ -12,15 +12,22 @@
  * are. An SQL text is the exception, for every text of a version is in every key.
  */
 
+import type {
+   Connection,
+   LookupConnection,
+   ModelDef,
+} from "@malloydata/malloy";
 import {
    compileOwnQuery,
+   type ExtractOwnQueries,
    type ExtractOwnQuery,
    failureTextOf,
-   ownTextRuntime,
+   ownTextModel,
    type OwnQueryCompiled,
    readsOwnTarget,
 } from "../../extracts/own_query";
 import { extractTargetTableOf } from "../../extracts/extract_scan";
+import { modelDefOfModel } from "../../model/ir/compiled_model";
 import {
    GivenSchemas,
    type GivenInput,
@@ -33,24 +40,27 @@ import {
    type MissingInput,
 } from "./model_keys";
 
+type CompileOver = <T>(
+   compile: (schemas: LookupConnection<Connection>) => Promise<T>,
+) => Promise<T>;
 type MissingTable = Extract<MissingInput, { kind: "table" }>;
 
 /**
  * `read`, which is asked for an extract's target only with its query compiled
  * (`MissingInput.compiled`). What the query lacks is read first, and marked
- * `forExtract`. `job`: what is known from the start.
+ * `forExtract`. `inputs` and `connections`: what is known from the start.
  */
 export function withExtractTargets(
    {
       extracts,
       inputs,
       connections,
-   }: ReadInputs & { extracts?: { queries: readonly ExtractOwnQuery[] } },
+   }: ReadInputs & { extracts?: ExtractOwnQueries },
    read: Read<ReadInputs>,
 ): Read<ReadInputs> {
    if (!extracts || extracts.queries.length === 0) return read;
    const targets = new ExtractTargets(
-      extracts.queries,
+      extracts,
       { inputs: [...inputs], connections: [...connections] },
       read,
    );
@@ -61,15 +71,19 @@ class ExtractTargets {
    /** By connection and target. */
    private readonly queries: ReadonlyMap<string, ExtractOwnQuery>;
    private readonly compiled = new Map<ExtractOwnQuery, OwnQueryCompiled>();
+   private readonly definitions: readonly string[];
+   /** The definitions that compiled, by their place: each query that follows them extends them. */
+   private readonly models = new Map<number, ModelDef>();
    /** The SQL texts that a query asked for, until the job has them. */
    private texts: GivenInput[] = [];
 
    constructor(
-      queries: readonly ExtractOwnQuery[],
+      { definitions, queries }: ExtractOwnQueries,
       /** All that was read, for the files or for a query. */
       private readonly known: ReadInputs,
       private readonly ask: Read<ReadInputs>,
    ) {
+      this.definitions = definitions;
       this.queries = new Map(
          queries.map((one) => [nameOf(one.connection, one.target), one]),
       );
@@ -146,14 +160,14 @@ class ExtractTargets {
       within: readonly ExtractOwnQuery[],
    ): Promise<OwnQueryCompiled> {
       const known = this.compiled.get(query);
-      if (known && !("error" in known)) return known;
+      if (known) return known;
       const compiled = await this.compile(query, [...within, query]);
       this.compiled.set(query, compiled);
       return compiled;
    }
 
    private async compile(
-      { text, name }: ExtractOwnQuery,
+      query: ExtractOwnQuery,
       within: readonly ExtractOwnQuery[],
    ): Promise<OwnQueryCompiled> {
       // Each turn puts all that the last one lacked into `known`, or returns.
@@ -161,22 +175,27 @@ class ExtractTargets {
          const { inputs, connections } = this.known;
          // Why it does not compile, in the compiler's words.
          let own: unknown;
+         const given = new GivenSchemas(inputs, connections);
+         // No save is made of it, so no key need hold its dialects.
+         const held = new Set(connections.map(({ name }) => name));
+         const over: CompileOver = (compile) =>
+            given.over(async (schemas) => {
+               try {
+                  return await compile(schemas);
+               } catch (error) {
+                  own = error;
+                  throw error;
+               }
+            }, held);
          try {
-            return await new GivenSchemas(inputs, connections).over(
-               async (over) => {
-                  try {
-                     const model = ownTextRuntime(over).loadModel(text);
-                     const { sql, connectionName, fields } =
-                        await compileOwnQuery(model, name);
-                     return { sql, connectionName, fields };
-                  } catch (error) {
-                     own = error;
-                     throw error;
-                  }
-               },
-               // No save is made of it, so no key need hold its dialects.
-               new Set(connections.map((connection) => connection.name)),
-            );
+            const definitions = await this.definitionsOf(query, over);
+            return await over(async (schemas) => {
+               const { sql, connectionName, fields } = await compileOwnQuery(
+                  ownTextModel(schemas, query.text, definitions),
+                  query.name,
+               );
+               return { sql, connectionName, fields };
+            });
          } catch (error) {
             if (!(error instanceof InputsNotWholeError)) {
                const isUnread =
@@ -206,6 +225,23 @@ class ExtractTargets {
             }
          }
       }
+   }
+
+   /** Kept only once `over` found that they lack nothing: a query that extends them asks for none of it. */
+   private async definitionsOf(
+      { follows }: ExtractOwnQuery,
+      over: CompileOver,
+   ): Promise<ModelDef | undefined> {
+      if (follows === undefined) return undefined;
+      const known = this.models.get(follows);
+      if (known) return known;
+      const model = await over(async (schemas) =>
+         modelDefOfModel(
+            await ownTextModel(schemas, this.definitions[follows]!).getModel(),
+         ),
+      );
+      this.models.set(follows, model);
+      return model;
    }
 
    /** Whether what refused `input` is a read, and not the text of the extract that writes it. */

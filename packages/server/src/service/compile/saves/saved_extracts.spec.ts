@@ -119,7 +119,7 @@ async function savesIn(
             queriesLimited: false,
             extracts: {
                bound: await binder.boundFiles(),
-               queries: await binder.ownQueries(),
+               ...(await binder.ownQueries()),
                rewrites: [...(await binder.rerootedTexts())].map(
                   ([modelPath, source]) => ({ modelPath, source }),
                ),
@@ -153,9 +153,13 @@ it("saves what reads an extract alike everywhere, with no address in it", async 
       expect(JSON.stringify(saves)).not.toContain(address);
    }
    // The target alone, as a parse finds it: no file here reads the origin. The job
-   // reads it for the extract's query, which gives the target its columns.
+   // reads it for the extract's query, which gives the target its columns, in its order.
    expect(one.inputs).toMatchObject([
-      { connection: "credible", name: "orders" },
+      {
+         connection: "credible",
+         name: "orders",
+         schema: { fields: [{ name: "id" }, { name: "amount" }] },
+      },
    ]);
 });
 

@@ -19,7 +19,6 @@ import { ContractLacksInputError } from "../compile/saves/version_reads";
 import type { MissingInput } from "../compile/saves/model_keys";
 import { makeWholeSaves } from "../compile/saves/whole_saves";
 import type { StartingEnvironment } from "../environment/environment";
-import { ExtractBinder } from "../extracts/extract_binding";
 import { Capture, contractText } from "../inputs/capture";
 import { decodeContract, type VersionContract } from "../inputs/contract";
 import { readUpstreamSchemas } from "../materialization/run/upstream_schema_read";
@@ -30,10 +29,10 @@ import { atStart, versionsAtStart } from "./kept_contracts";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kept-contracts-"));
 const ORIGIN = "pg.table('main.src_orders')";
 const FILES = {
-   "copy.malloy": `#(extract) into="credible.orders" freshness.window="1h"
+   "copy.malloy": `#(extract) into="credible.Orders" freshness.window="1h"
 query: orders_extract is ${ORIGIN} -> { select: id, amount }
 `,
-   "reader.malloy": `source: orders is credible.table('orders') extend {
+   "reader.malloy": `source: orders is credible.table('Orders') extend {
   measure: revenue is amount.sum()
 }
 `,
@@ -179,16 +178,10 @@ it("makes what reads an extract from the contract alone, with no address in it",
       (await versionWith({ ...contract, needsTypes: true })).job.storedTables,
    ).not.toHaveProperty("keepsUntyped");
    const asked: MissingInput[] = [];
-   const onMain = spyOn(
-      ExtractBinder.prototype as unknown as { compile(): Promise<unknown> },
-      "compile",
-   );
    const { made } = await makeWholeSaves(job, (missing) => {
       asked.push(...missing);
       return read!(missing);
    });
-   expect(onMain).not.toHaveBeenCalled();
-   onMain.mockRestore();
    // The job compiled the extract's query, over the contract's columns of its origin.
    expect(asked).toContainEqual(
       expect.objectContaining({

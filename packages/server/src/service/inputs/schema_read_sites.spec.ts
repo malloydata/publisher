@@ -118,6 +118,10 @@ const COMPILE_SITES: Record<
          "compiles",
          "the files as written: an extract's outputs, and its live query",
       ],
+   "service/extracts/own_query.ts#ownTextModel _loadModelFromModelDef": [
+      "extends",
+      "the definitions that extracts share, with one extract's query",
+   ],
    "service/extracts/own_query.ts#ownTextRuntime new Runtime": [
       "compiles",
       "an extract's own query: for its target's columns in the job, and for the texts written",

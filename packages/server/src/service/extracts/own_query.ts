@@ -13,6 +13,7 @@ import {
    type Connection,
    type FieldDef,
    type LookupConnection,
+   type ModelDef,
    type ModelMaterializer,
 } from "@malloydata/malloy";
 import "../core/annotations/tag_copies";
@@ -27,9 +28,17 @@ export interface ExtractOwnQuery {
    /** The managed connection it extracts into, and its target there, in lower case. */
    connection: string;
    target: string;
-   /** It compiles on its own, and defines the query as `name`. */
+   /** Defines the query as `name`. It compiles on its own, or after what it `follows`. */
    text: string;
    name: string;
+   /** Which of the `definitions`. Extracts over one source follow the same ones. */
+   follows?: number;
+}
+
+/** A package's extracts' queries, with each text that several may follow held once. */
+export interface ExtractOwnQueries {
+   definitions: readonly string[];
+   queries: readonly ExtractOwnQuery[];
 }
 
 /** What the columns of a target are worked out from. */
@@ -54,6 +63,18 @@ export function ownTextRuntime(
       },
       connections,
    });
+}
+
+/** The model of `text` after `definitions`, a model that is compiled. Without, of `text` alone. */
+export function ownTextModel(
+   connections: LookupConnection<Connection>,
+   text: string,
+   definitions?: ModelDef,
+): ModelMaterializer {
+   const runtime = ownTextRuntime(connections);
+   return definitions
+      ? runtime._loadModelFromModelDef(definitions).extendModel(text)
+      : runtime.loadModel(text);
 }
 
 /** The extract query `name` of `model`. Throws what its compile throws. */

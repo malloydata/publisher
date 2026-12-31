@@ -1002,7 +1002,7 @@ query: q is wh.table('shop.orders') -> { select: id }`;
          job.paths.unshift("cell.malloynb");
          for (const extracts of [
             undefined,
-            { bound: [], rewrites: [], queries: [] },
+            { bound: [], rewrites: [], definitions: [], queries: [] },
          ]) {
             const made = await makeSaves({ ...job, extracts });
             expect(made).toMatchObject([
@@ -1020,7 +1020,7 @@ query: q is wh.table('shop.orders') -> { select: id }`;
          const job = jobOf(folderOf(files));
          const [refused] = await makeSaves(job);
          const bound = [{ modelPath: "i.txt", sha256: sha256Hex(EXTRACT) }];
-         const extracts = { bound, rewrites: [], queries: [] };
+         const extracts = { bound, rewrites: [], definitions: [], queries: [] };
          const [saved] = await makeSaves({ ...job, extracts });
          expect(saved.state).toBe("saved");
          expect(saved.key).not.toBe(refused.key);
@@ -1049,6 +1049,7 @@ query: q is wh.table('shop.orders') -> { select: id }`;
             const extracts = {
                bound,
                rewrites: [{ modelPath, source: "" }],
+               definitions: [],
                queries: [],
             };
             await expect(makeSaves({ ...job, extracts })).rejects.toThrow(
@@ -1133,6 +1134,7 @@ query: q is wh.table('shop.orders') -> { select: id }`;
       const trial = [{ path: "new.malloy", text }];
       const bound = [{ modelPath: "new.malloy", sha256: sha256Hex(text) }];
       const extracts = {
+         definitions: [],
          queries: [],
          bound,
          rewrites: [{ modelPath: "new.malloy", source }],

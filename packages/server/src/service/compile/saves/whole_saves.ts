@@ -278,12 +278,18 @@ function holdsInputs(message: unknown): message is ReadInputs {
 
 function holdsExtracts(extracts: unknown): boolean {
    if (extracts === undefined) return true;
-   const { bound, rewrites, views, queries } = (extracts ??
+   const { bound, rewrites, views, definitions, queries } = (extracts ??
       {}) as Partial<BoundExtracts>;
    return (
       each(bound, ["modelPath", "sha256"]) &&
       each(rewrites, ["modelPath", "source"]) &&
+      Array.isArray(definitions) &&
+      definitions.every((text) => typeof text === "string") &&
       each(queries, ["connection", "target", "text", "name"]) &&
+      queries!.every(
+         ({ follows }) =>
+            follows === undefined || typeof definitions[follows] === "string",
+      ) &&
       (views === undefined || each(views, ["generated", "view"]))
    );
 }
