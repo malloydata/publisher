@@ -999,7 +999,8 @@ Changing anything else in a source (its table, a `where:`, a join, any field, a 
 reads of the one before by the same rule. A data file in the package belongs to its version, so a source
 that reads the package's own `duckdb` connection is also read again when any file of the version differs,
 other than its model text and `publisher.json`. If the source names its files with a wildcard, or reads
-a file under a dot name, `publisher.json` or a model file as data, every new version reads it again. Listing one more given value reads only
+a file under a dot name, `publisher.json` or a model file as data, every new version reads it again. This is known from a path
+written in quotes, not one that SQL puts together (`'publisher.' || 'json'`). Listing one more given value reads only
 that value. A source is read once for each combination of the listed givens it names, so a source that
 names none is read once. A read is also redone when a connection is pointed at another database,
 account or role; a rotated password or token does not count. `--init` keeps stored reads, apart from

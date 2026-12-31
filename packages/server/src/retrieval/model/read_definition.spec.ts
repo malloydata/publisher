@@ -172,6 +172,11 @@ source: deep is duckdb.sql("select 'x' as r") extend { where: r = $other }`,
          [`duckdb.table("publisher.json")`, false],
          [`duckdb.sql("""from read_text('m.malloy')""")`, false],
          [`duckdb.table("**/*.csv") -> { group_by: n }`, false],
+         [`duckdb.sql("""from read_csv($$data/a.csv$$)""")`, false],
+         [`duckdb.sql("""from read_csv($p$**/*.csv$p$)""")`, false],
+         [`duckdb.sql("""select name from publisher.json""")`, false],
+         [`duckdb.sql("""select 1 as n /* m.malloy */""")`, false],
+         [`duckdb.sql("""select 1 as n /* m.malloynb */""")`, false],
       ];
       for (const [text, shared] of reads) {
          it(`${shared ? "is one" : "differs"} for two versions with equal data files, reading ${text}`, async () => {

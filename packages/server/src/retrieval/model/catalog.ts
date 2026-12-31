@@ -1462,15 +1462,23 @@ const OWN_CONNECTION = '"connection":"duckdb"';
 /**
  * What a text of a definition holds when the source may read a file that the
  * digest of the version's data files leaves out: a quoted wildcard, which
- * also matches dot names; a dot name (`.data/x.csv`); and quoted, the
- * manifest or a model file, which a compiled file's own URL is not. A text
- * that only looks like one has the source read again, and nothing worse.
+ * also matches dot names; a dollar quote, whose text is not looked into; a
+ * dot name (`.data/x.csv`); the manifest or a model file. A text that only
+ * looks like one has the source read again, and nothing worse.
+ *
+ * The limit: it finds a path written in quotes, not one that SQL puts
+ * together (`'publisher.' || 'json'`).
  */
 const UNLISTED_READS = [
-   /'[^']*[*?[][^']*'|"[^"]*[*?[][^"]*"/,
+   /'[^'*?[]*[*?[][^']*'|"[^"*?[]*[*?[][^"]*"/,
+   /\$\w*\$/,
    /['"/\\]\.(?!compile-root\b)[^./\\]/,
-   /['"](?:(?!file:\/+(?:[a-z]:\/)?\.compile-root)[^'"])*(?:publisher\.json|\.malloy|\.malloynb)['"]/i,
+   /publisher\.json|\.malloy/i,
 ];
+
+/** The URL a file of the package compiles under: a definition's own, not a read. */
+const COMPILED_URL =
+   /file:\/+(?:[a-z]:\/)?\.compile-root\/.*?\.(?:malloynb|malloy)/gi;
 
 /** See {@link CatalogSource.readDefinition}. */
 export function readDefinitionOf(
@@ -1488,7 +1496,8 @@ export function readDefinitionOf(
             // Left out before anything is named: they are most of a definition.
             if (key === "location" || key === "at") return undefined;
             if (typeof value === "string") {
-               const quoted = key === "tablePath" ? `'${value}'` : value;
+               const read = value.replace(COMPILED_URL, "");
+               const quoted = key === "tablePath" ? `'${read}'` : read;
                readsUnlisted ||= UNLISTED_READS.some((r) => r.test(quoted));
                return named(value).replace(QUERY_SOURCE_NAME, "QuerySource");
             }
