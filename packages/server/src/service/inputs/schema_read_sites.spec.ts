@@ -109,8 +109,6 @@ const COMPILE_SITES: Record<
       "extends",
       "the index's own query for one dimension",
    ],
-   "service/extracts/extract_binding.ts#ExtractBinder.ownTextRuntime new Runtime":
-      ["compiles", "an extract's own query"],
    "service/extracts/extract_binding.ts#ExtractBinder.refinementCompileProblem new Runtime":
       ["compiles", "a refinement over an extract's copy"],
    "service/extracts/extract_binding.ts#ExtractBinder.storageRewriteContext.sourceRoots new Runtime":
@@ -120,6 +118,10 @@ const COMPILE_SITES: Record<
          "compiles",
          "the files as written: an extract's outputs, and its live query",
       ],
+   "service/extracts/own_query.ts#ownTextRuntime new Runtime": [
+      "compiles",
+      "an extract's own query: for its target's columns in the job, and for the texts written",
+   ],
    "service/governance/query_governor.ts#QueryGovernor.buildGraftedMaterializer _loadModelFromModelDef":
       ["extends", "a model with access conditions put in"],
    "service/governance/surface_view.ts#surfaceMaterializer _loadModelFromModelDef":
@@ -256,8 +258,6 @@ const READER_SITES: readonly string[] = [
    "controller/connection.controller.ts#ConnectionController.getConnectionSqlSource describeSelect",
    "service/connections/db_utils.ts#withRecordMembers.readFresh readTableSchemas",
    "service/connections/types/bigquery.ts#listTablesForBigQuery describeTable",
-   // An extract's target: predicted from its query, over the contract.
-   "service/compile/saves/version_reads.ts#extractTarget readTableSchemas",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.copySchema readSqlOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readSqlSchema readSqlOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readTableSchemas readTablesOn",
