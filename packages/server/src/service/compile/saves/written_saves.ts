@@ -27,6 +27,7 @@ import {
    ModelKeys,
    type ParsedTexts,
 } from "./model_keys";
+import { withExtractTargets } from "./extract_targets";
 import { PackageFiles } from "./package_files";
 import { isSaved, reportKeyOf } from "./copy_reports";
 import type { SavedFailure, SavedModel } from "./saved_model";
@@ -72,6 +73,7 @@ export async function makeWrittenSaves(
    }>,
 ): Promise<WrittenSave[]> {
    const parsed: ParsedTexts = new Map();
+   const readWithTargets = withExtractTargets(job, read);
    let maker = new WrittenMaker(job, parsed);
    let asked = "";
    for (;;) {
@@ -80,7 +82,7 @@ export async function makeWrittenSaves(
       const before = asked;
       asked = JSON.stringify(missing);
       if (asked === before) throw new InputsNotWholeError(missing);
-      const { inputs, connections } = await read(missing);
+      const { inputs, connections } = await readWithTargets(missing);
       const names = new Set(connections.map(({ name }) => name));
       job = {
          ...job,

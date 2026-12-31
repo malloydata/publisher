@@ -29,7 +29,7 @@ query checks**. It does not:
 ## Interface
 
 **Public files:** `describe_extract.ts`, `extract_binding.ts`, `extract_places.ts`,
-`extract_scan.ts`, `extract_types.ts`, `glob_re.ts` and `origin_checks.ts`.
+`extract_scan.ts`, `extract_types.ts`, `glob_re.ts`, `origin_checks.ts` and `own_query.ts`.
 
 Other outside imports are recorded ratchet entries (`MODULE_PUBLIC_ALLOWLIST`)
 or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
@@ -42,6 +42,8 @@ or, for materialization, admitted by lint rule R12 (`MZ_MAY_IMPORT_EXTRACTS` in
   `ExtractBoundConnection`, `recordingExtractReads`. Used by
   `package/` (`package.ts`, `model.ts`, `package_load_gates.ts`,
   `load/package_load_pool.ts`), `environment/`, `query/` and `compile/`.
+- [`own_query.ts`](./own_query.ts): an extract's query as plain data, and its compile.
+  Used by the job of `compile/saves/` that makes a version's saves, on the load worker.
 - [`extract_types.ts`](./extract_types.ts): the conversion of an origin
   type to the DuckDB type an extract stores. Used by materialization's build
   (`host.ts`, `run/extract_build.ts`, `run/*_origin_read.ts`).

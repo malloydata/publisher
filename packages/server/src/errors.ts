@@ -2624,6 +2624,9 @@ export class MaterializationEligibilityError extends Error {
     */
    runRefused?: Record<string, object>;
 
+   /** The files that the run went without, for its `metadata`. */
+   runOmitted?: object;
+
    constructor(error: { message: string; reason?: EligibilityRefusalReason }) {
       super(error.message);
       this.name = "MaterializationEligibilityError";
@@ -3415,6 +3418,11 @@ export class SourceRefusedError extends Error {
       readThrough = false,
       /** The input that refused it: for a build's own report, never a caller's. */
       readonly input?: { connectionName: string; handle: string },
+      /**
+       * No build makes the stored table it waits for while its model is as it is, so
+       * no retry is advised. The answer says so in the finding's `why`.
+       */
+      readonly neverBuilt = false,
    ) {
       super(
          extract?.message ??
@@ -3936,8 +3944,8 @@ export class ServerStartingError extends ServiceUnavailableError {
 }
 
 /**
- * A query needs a stored table that is past its freshness bound, or no longer where
- * its connection or destination points, and a source it reads must not be answered
+ * A query needs a stored table that is past its freshness bound, no longer where its
+ * connection or destination points, or gone, and a source it reads must not be answered
  * live. A rebuild repairs it, so a 503 to retry, never a final refusal. It names the
  * source whose table must be rebuilt, and not where that table was. An extract whose
  * destination has moved since its build answers it too, named by its target
@@ -3958,7 +3966,7 @@ export class StoredTableUnavailableError extends ServiceUnavailableError {
       super(
          extract !== undefined
             ? `The table of the extract into ${extract} must be rebuilt: it was built where its storage destination no longer points, and an extract is never answered live. Try again after the rebuild.`
-            : `${of ? `The stored table of source ${of}` : "A stored table that this query reads"} must be rebuilt: it is past its freshness bound, or was built where its connection no longer points, and this query reads a source that must not be answered live. Try again after the rebuild.`,
+            : `${of ? `The stored table of source ${of}` : "A stored table that this query reads"} must be rebuilt: it is past its freshness bound, was built where its connection no longer points, or is no longer there, and this query reads a source that must not be answered live. Try again after the rebuild.`,
       );
       this.name = "StoredTableUnavailableError";
       if (extract !== undefined) this.extract = extract;
@@ -4473,7 +4481,9 @@ export class PackageLoadTimeoutError extends Error {
       super(
          setting === "packageLoad.timeoutMs"
             ? `Package ${packageName} did not load within packageLoad.timeoutMs (${limitMs} ms): it was ${phase} when the deadline passed, so the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]`
-            : `Package ${packageName} did not load: its compile ran past twice packageLoad.jobTimeoutMs (${limitMs} ms in all), so its package-load worker was stopped, the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]`,
+            : phase === "compiling"
+              ? `Package ${packageName} did not load: its compile ran past twice packageLoad.jobTimeoutMs (${limitMs} ms in all), so its package-load worker was stopped, the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]`
+              : `Package ${packageName} did not load: ${phase} ran past twice packageLoad.jobTimeoutMs (${limitMs} ms in all), so its package-load worker was stopped, the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer. [package-load-timeout]`,
       );
       this.name = "PackageLoadTimeoutError";
    }
@@ -5945,7 +5955,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    source_refused: {
       retry: (error) =>
-         error.finding.code === "load-table-unbuilt" ||
+         (error.finding.code === "load-table-unbuilt" && !error.neverBuilt) ||
          error.finding.code === "load-check-incomplete"
             ? "same_target"
             : "none",
@@ -5982,6 +5992,12 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                return [
                   "The query is fine. Do not rewrite it, and do not retry it: DuckDB refuses the SQL the model itself holds in `.sql()`.",
                   "The package's author changes that SQL and publishes a new version. The rest of the package still answers.",
+               ];
+            }
+            if (error.neverBuilt) {
+               return [
+                  "The query is fine. Do not rewrite it, do not retry it, and do not query another source in its place: a source it reads is to be answered only from a stored table, and that table can never be built as its model is written.",
+                  'The package\'s author changes what the message names, or sets freshness.fallback="live" on the source, and publishes a new version. The rest of the package still answers.',
                ];
             }
             const builtTable = STORED_TABLE_SUGGESTIONS[error.finding.code];

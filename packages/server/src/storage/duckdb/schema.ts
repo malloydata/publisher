@@ -15,6 +15,7 @@ import { readCatalogShape } from "../catalog_shape";
 import { settleSecrets } from "../settle_secrets";
 import { clearStaleAfterOlderRelease } from "../store_mark";
 import type { CatalogDriver } from "../catalog_driver";
+import { moveOldContracts } from "./VersionContractRepository";
 import { shapeDifferences, tableShape } from "./schema_shape";
 
 export {
@@ -30,7 +31,8 @@ export {
  * then refuse it unless it holds that schema. Then leave each connection and
  * destination stored once, and every secret as the keys set ask for
  * (settle_secrets.ts). Last, clear what a stay on 0.30.x made stale
- * (store_mark.ts).
+ * (store_mark.ts), and move the contracts of the old column
+ * (VersionContractRepository.ts, moveOldContracts).
  *
  * With `force` (`--init`), every table but the retrieval caches is dropped
  * first, the migration ledger included, so the migrations rebuild the store.
@@ -51,6 +53,7 @@ export async function initializeSchema(
    await migrate(db);
    await settleSecrets(db);
    await clearStaleAfterOlderRelease(db);
+   await moveOldContracts(db);
 }
 
 /**

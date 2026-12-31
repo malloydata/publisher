@@ -329,14 +329,15 @@ describe.skipIf(process.platform === "win32")(
                   sha(path.join(root, ".unusable", moved, "publisher.db.wal")),
                ).toBe(damagedWal);
             }
-            // The package published over the API went with it, files and all.
+            // The package published over the API went with it, files and all,
+            // set aside inside publisher_data: on its own disk.
             expect(
                fs.existsSync(
                   path.join(
                      root,
+                     "publisher_data",
                      ".unusable",
                      moved,
-                     "publisher_data",
                      ENV,
                      "apipkg",
                   ),

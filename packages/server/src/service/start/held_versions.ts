@@ -39,7 +39,7 @@ import {
    captureKept,
    ContractUnreadError,
 } from "./capture_kept";
-import { captureNew, captureUnversioned, refuseRun } from "./capture_new";
+import { captureNew, captureUnversioned, leftOutOfRun } from "./capture_new";
 import {
    heldContractOf,
    unreadError,
@@ -48,11 +48,12 @@ import {
    versionAtStart,
 } from "./kept_contracts";
 import type { HeldChecks } from "./live_checks";
-import { runInputs, type VersionToRun } from "./run_inputs";
+import { runInputs, type ToRun } from "./run_inputs";
 import { Away } from "./away";
 import { OpenedOnce } from "./opened_once";
 import { NotMadeError } from "../compile/saves/kept_versions";
 import type { Make } from "../compile/saves/make_once";
+import { connectionsLacked } from "../compile/saves/version_capture";
 import type { VersionMaker } from "../compile/saves/version_maker";
 import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
 import type { ModelsInMemory } from "../compile/saves/models_in_memory";
@@ -66,11 +67,10 @@ import {
    type WhyRefused,
 } from "../compile/saves/version_to_serve";
 import type { PackageOfVersion } from "../package/package";
-import type { MissingInput } from "../inputs/capture";
+import { isForNow, type MissingInput } from "../inputs/capture";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import { unreadableSecretOf } from "../connections/unreadable_secret";
 import { newlyMissing } from "../inputs/missing_inputs";
-import { isForNow } from "../inputs/read_inputs";
 import type { JudgedBy } from "../inputs/version_permits";
 import {
    skippedInputsForCallers,
@@ -160,8 +160,12 @@ type LoadWith = Omit<
 >;
 
 /** The files that a version goes without: their text does not compile. */
-const failedIn = ({ files }: VersionFile): string[] =>
-   files.flatMap(({ path, state }) => (state === "failed" ? [path] : []));
+const failedIn = ({ files }: VersionFile): ToRun["leftOut"] =>
+   files.flatMap((file) =>
+      file.state === "failed"
+         ? [{ path: file.path, why: file.failed.message, canRetry: false }]
+         : [],
+   );
 
 export class HeldVersions implements VersionHolder {
    readonly #entries = new Map<string, Entry>();
@@ -321,6 +325,11 @@ export class HeldVersions implements VersionHolder {
                : await captureUnversioned(environment, row, {
                     ...unversioned!,
                     ...by,
+                    unopenedBefore:
+                       answersNow &&
+                       connectionsLacked(
+                          answersNow.current.compiled!.version.files,
+                       ),
                  });
             ({ commit } = made);
             const loaded = await this.#load(made.version, {
@@ -614,35 +623,25 @@ export class HeldVersions implements VersionHolder {
    /**
     * The version as it is held, for a run. Where its contract is not whole, the run
     * first reads what that lacks, as a load does: what is held may lack a file for it.
-    * A file that reads what is still not there fails the run, by name, and so does one
-    * that does not compile over what was read now. One that did not compile before is
-    * left out, as the version serves without it: the load reports it.
+    * A file that reads what is still not there is left out, and so is one that does not
+    * compile: the run builds the others (`leftOutOfRun`).
     */
    async #heldForRun(
       environment: StartingEnvironment,
       { row, record }: Held,
       copies: readonly ManifestEntry[],
       signal = this.#stopped.signal,
-   ): Promise<{ version: VersionToRun; file: VersionFile }> {
+   ): Promise<ToRun> {
       const version = await this.#toMakeAgain(environment, row);
       const { key, part, contract } = version;
       const { version: file } = (record as VersionRecord).current.compiled!;
       // One without a version comes here for a simulated build, of what it answers from.
-      if (isUnversioned(row)) return { version, file };
-      const leftOut = failedIn(file);
-      if (leftOut.length > 0) {
-         logger.warn("Not built: files of a version that do not compile", {
-            environmentName: environment.environmentName,
-            packageName: row.packageName,
-            versionId: row.versionId,
-            files: leftOut,
-         });
-      }
+      if (isUnversioned(row)) return { version, file, leftOut: [] };
       const lacks =
          key === undefined ||
          (part?.missing ?? []).length > 0 ||
          file.files.some(({ state }) => state === "refused");
-      if (!lacks) return { version, file };
+      if (!lacks) return { version, file, leftOut: failedIn(file) };
       const { directory, pool } = this.given;
       const { captured, file: now } = await captureForRun(
          environment,
@@ -650,10 +649,10 @@ export class HeldVersions implements VersionHolder {
          contract(),
          { directory, pool, checks: this.given.checks(), signal, copies },
       );
-      refuseRun(environment, row, captured, leftOut);
+      const leftOut = leftOutOfRun(captured);
       const { packageName } = row;
       const toMake = async () => ({ packageName, job: captured.again });
-      return { version: { environment, toMake }, file: now };
+      return { version: { environment, toMake }, file: now, leftOut };
    }
 
    /**
@@ -663,25 +662,29 @@ export class HeldVersions implements VersionHolder {
       environment: StartingEnvironment,
       { row, unconfigured }: Held,
       signal = this.#stopped.signal,
-   ): Promise<{ version: VersionAtStart; file: VersionFile }> {
+   ): Promise<ToRun> {
       const { directory, pool } = this.given;
       await unlessAborted(this.#deleting, signal);
       const now = { ...row, contentHash: crypto.randomUUID() };
       const folder = await environment.folderOf(now);
       // What it read when it was loaded, a run reads as it was then: a reload reads it again.
       const loaded = await environment.contractOf(row);
-      const { version, contract } = await captureUnversioned(environment, now, {
-         folder,
-         known: loaded.state === "held" ? loaded.contract : undefined,
-         unconfiguredBefore: unconfigured,
-         forRun: true,
-         directory,
-         pool,
-         checks: this.given.checks(),
-         signal,
-         isDryRun: true,
-         background: true,
-      });
+      const { version, contract, leftOut, missing } = await captureUnversioned(
+         environment,
+         now,
+         {
+            folder,
+            known: loaded.state === "held" ? loaded.contract : undefined,
+            unconfiguredBefore: unconfigured,
+            forRun: true,
+            directory,
+            pool,
+            checks: this.given.checks(),
+            signal,
+            isDryRun: true,
+            background: true,
+         },
+      );
       const read = await new VersionFiles(directory).get(version.key!);
       if (!read.found) throw new Error(read.reason);
       return {
@@ -690,8 +693,11 @@ export class HeldVersions implements VersionHolder {
             isNamed: false,
             skipped: [],
             refusedBefore: new Map(),
+            // What the files left out read is refused, and the others are planned.
+            ...(leftOut.length > 0 && { part: { missing } }),
          }),
          file: read.version,
+         leftOut,
       };
    }
 
@@ -968,6 +974,13 @@ export class HeldVersions implements VersionHolder {
          },
          missing: version.state === "loaded" ? version.missing : [],
          ...(version.state === "loaded" && {
+            unopened: [
+               ...new Set(
+                  connectionsLacked(
+                     version.record.current.compiled!.version.files,
+                  ),
+               ),
+            ],
             unconfigured: version.unconfigured,
             unreadContract: unreadIn(version),
             isCompiled: version.isCompiled,
@@ -1700,13 +1713,7 @@ function awaitedOf(
          .filter(didNotAnswer)
          .map(({ connectionName }) => connectionName),
       // One that did not open: its files did not get as far as asking for a table.
-      ...files.flatMap((file) =>
-         file.state === "refused"
-            ? file.inputs.flatMap((input) =>
-                 input.kind === "connection" ? input.connection : [],
-              )
-            : [],
-      ),
+      ...connectionsLacked(files),
    ]);
    if (lacking.size === 0) return undefined;
    const names = configured();

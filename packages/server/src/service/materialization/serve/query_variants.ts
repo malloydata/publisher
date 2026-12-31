@@ -87,6 +87,7 @@ interface QueryVariantHost {
    planModelPersistedViews(modelDef: unknown): { plans: PersistedViewPlan[] };
    planModelPersistedQueries(modelDef: unknown): {
       plans: PersistedQueryPlan[];
+      unplanned: PersistedQueryPlan[];
    };
 }
 
@@ -107,7 +108,9 @@ export class PersistedQueryServe extends PersistedResultLeg<
    }
 
    protected readPlans(modelDef: ModelDef): PersistedQueryPlan[] {
-      return this.host.planModelPersistedQueries(modelDef).plans;
+      const { plans, unplanned } =
+         this.host.planModelPersistedQueries(modelDef);
+      return [...plans, ...unplanned];
    }
 
    /**
@@ -324,7 +327,7 @@ export class PersistedQueryServe extends PersistedResultLeg<
          modelPath: this.host.modelPath(),
          companionPlans: () => ({
             views: this.host.planModelPersistedViews(modelDef).plans,
-            queries: this.plans(),
+            queries: this.host.planModelPersistedQueries(modelDef).plans,
          }),
          plan,
          table,

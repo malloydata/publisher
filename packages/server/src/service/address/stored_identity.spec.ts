@@ -287,6 +287,7 @@ describe("storedIdentity/1", () => {
          },
          { ...CONFIGS.postgres, fingerprint: "another-environment-edit" },
          { ...CONFIGS.postgres, configEtag: "e2", resource: "/x" },
+         { ...CONFIGS.postgres, targetTag: "db-b" },
          { ...CONFIGS.postgres, sessionLimit: 9, queryPoolSize: 3 },
          { ...CONFIGS.postgres, buildPoolSize: 2, pooler: "transaction" },
       ];

@@ -29,7 +29,7 @@ import {
    type WrittenGeneration,
    generationsRecordedBy,
    ServingReader,
-   newestServingEntries,
+   newestServingManifest,
    SUPERSEDED_TABLES_KEY,
 } from "../domain/serving_line";
 import {
@@ -469,11 +469,18 @@ export class ManifestCommitter {
     * version's, or the unversioned slot's.
     */
    async mostRecentEntries(
+      ...of: Parameters<ManifestCommitter["mostRecentManifest"]>
+   ): Promise<Record<string, ManifestEntry>> {
+      return (await this.mostRecentManifest(...of)).entries;
+   }
+
+   /** The same entries, with the metadata of the run that committed them. */
+   async mostRecentManifest(
       environmentId: string,
       packageName: string,
       excludeId: string,
       reader: ServingReader = {},
-   ): Promise<Record<string, ManifestEntry>> {
+   ): Promise<ReturnType<typeof newestServingManifest>> {
       const list =
          (await readRunHistory(
             this.repository,
@@ -481,7 +488,7 @@ export class ManifestCommitter {
             packageName,
             reader.owned !== undefined ? { version: reader.owned } : undefined,
          )) ?? [];
-      return newestServingEntries(list, reader, excludeId);
+      return newestServingManifest(list, reader, excludeId);
    }
 
    /** See domain/serving_line.ts, `newestIncrementalEntries`. */
@@ -728,6 +735,9 @@ export class ManifestCommitter {
                // The address it was built at, held to its key below.
                ...(e.builtAddress !== undefined
                   ? { builtAddress: e.builtAddress }
+                  : {}),
+               ...(e.builtTargetTag !== undefined
+                  ? { builtTargetTag: e.builtTargetTag }
                   : {}),
                ...(e.ledger ? { ledger: e.ledger } : {}),
                // How old its rows are, for an extract built over it.
@@ -989,7 +999,8 @@ export function referenceManifestToEntries(
  * `base`, the entry filed at `address`, without the facts that name one
  * build of the table when `ref` names another: its `ledger`, its `builtAt`,
  * its `mergeKeyNotUnique` (a finding of
- * one build of one table), its `builtAddress` and its `generation`. The
+ * one build of one table), its `builtAddress`, its `builtTargetTag` and its
+ * `generation`. The
  * merged entry would otherwise carry one build's boundary beside another's
  * generation, and an extension over it would read that boundary as the build
  * it is (incremental_upstream.ts). Builds are compared by generation at the
@@ -1033,6 +1044,7 @@ function withoutForeignBuild(
    // claimed for a table whose build never supplied it.
    if (otherTable || otherBuild) {
       delete out.builtAddress;
+      delete out.builtTargetTag;
       delete out.generation;
    }
    return out;

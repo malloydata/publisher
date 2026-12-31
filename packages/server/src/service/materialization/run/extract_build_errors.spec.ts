@@ -75,3 +75,24 @@ describe("an extract build that hits a DuckDB INTERNAL or FATAL error", () => {
       );
    });
 });
+
+describe("an extract whose origin lacks the BigQuery dataset in the job's location", () => {
+   it("is not retried, since the same read fails the same way; a missing table still is", () => {
+      const missingDataset = new Error(
+         "Not found: Dataset p:d was not found in location US",
+      );
+      for (const error of [
+         missingDataset,
+         new Error("origin read failed", { cause: missingDataset }),
+      ]) {
+         expect(extractFailureOf(order, error).retryable).toBe(false);
+      }
+      // An earlier build may make the table.
+      expect(
+         extractFailureOf(
+            order,
+            new Error("Not found: Table p:d.t was not found in location US"),
+         ).retryable,
+      ).toBe(true);
+   });
+});

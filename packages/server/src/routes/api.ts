@@ -30,6 +30,7 @@ import type { AppServices } from "./app_services";
 import { accessIdentityOf } from "../service/governance/access_record";
 import {
    loadFindingsAnswer,
+   withInputTypeChanges,
    setPackagePatchDeprecationHeaders,
 } from "../controller/package.controller";
 import {
@@ -669,8 +670,13 @@ function registerPackageRoutes(
             // A publish also answers what the version reads and the contract
             // it captured (docs/inputs.md, §2).
             return {
-               ...(await environment.describePackage(added)),
+               ...(await withInputTypeChanges(
+                  environment,
+                  added,
+                  await environment.describePackage(added),
+               )),
                ...added.inputsAnswer(),
+               ...added.missingInputs(),
                // What the load refused, so a host tells "some files refused"
                // from "nothing servable" (docs/inputs.md, §4, §5).
                ...loadFindingsAnswer(added),

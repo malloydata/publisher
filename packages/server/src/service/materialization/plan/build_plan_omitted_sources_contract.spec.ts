@@ -52,6 +52,7 @@ describe("the BuildPlan.omittedSources contract", () => {
       expect(omitted.properties?.reason?.enum).toBeUndefined();
       expect(Object.keys(omitted.properties ?? {}).sort()).toEqual([
          "reason",
+         "retryable",
          "sourceID",
       ]);
    });
@@ -62,11 +63,13 @@ describe("the BuildPlan.omittedSources contract", () => {
       expect(field?.items?.$ref).toBe("#/components/schemas/OmittedFile");
       const file = schemas.OmittedFile;
       expect(file.required?.sort()).toEqual(["file", "reason"]);
+      expect(file.properties?.retryable?.type).toBe("boolean");
       expect(file.properties?.reason?.type).toBe("string");
       expect(file.properties?.reason?.enum).toBeUndefined();
       expect(Object.keys(file.properties ?? {}).sort()).toEqual([
          "file",
          "reason",
+         "retryable",
       ]);
    });
 

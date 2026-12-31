@@ -189,6 +189,11 @@ export function noCastPhrase(ref: string): string {
    return `no cast reads ${ref} as declared`;
 }
 
+/** The phrase for a time truncation left out for the zone its source's query computed it in. */
+function zonedPhrase(ref: string): string {
+   return `${ref} is a time truncation computed in the time zone of the source's query, and a read of its table would compute it again in another`;
+}
+
 /**
  * A `#(materialize)` re-root's stored computed dimensions, those zoned, and
  * whether its rows are, less the columns it leaves out.
@@ -263,13 +268,17 @@ function leftOutWhyOf(
 export function leftOutDetail(
    subject: RerootSubject,
    columns: readonly string[],
+   /** Those left out for the time zone they were truncated in, and for no type. */
+   zoned: readonly string[] = [],
 ): { detail?: string } {
    if (columns.length === 0) return {};
    return {
       detail: columns
-         .map(
-            (c) =>
-               subject.leftOutWhy.get(c) ?? noCastPhrase(subject.columnRef(c)),
+         .map((c) =>
+            zoned.includes(c)
+               ? zonedPhrase(subject.columnRef(c))
+               : (subject.leftOutWhy.get(c) ??
+                 noCastPhrase(subject.columnRef(c))),
          )
          .join("; "),
    };

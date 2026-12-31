@@ -341,8 +341,9 @@ export class VersionController {
          throw new VersionContractNotFoundError(
             `Version ${row.versionId} of package ${packageName} has no stored contract: no contractLocation that reads is recorded for its content, and this server stored no whole capture of it. A reload with strict=true reads now what it waits for, unless its host named a contract: send the right one as contractLocation, or publish a new version.`,
             missingInputsAnswer(
-               environment.heldVersion(packageName, row.versionId)?.missing ??
-                  [],
+               environment.heldVersion(packageName, row.versionId) ?? {
+                  missing: [],
+               },
             ),
          );
       }

@@ -173,6 +173,21 @@ export class VersionFiles {
       const read = await this.store.get(key);
       if (!read.found) return read;
       const version = read.value as VersionFile;
+      const { storedTables } = version;
+      // Read as "no source has a base", it would let a `refuse` source answer live.
+      if (
+         storedTables &&
+         !("failed" in storedTables) &&
+         !(storedTables.plan as Partial<typeof storedTables.plan>).sourceBases
+      ) {
+         return {
+            found: false,
+            reason: "damaged",
+            error: new Error(
+               "The version file does not say what its sources are written over.",
+            ),
+         };
+      }
       const gone: string[] = [];
       for (const file of version.files) {
          const there =

@@ -1262,13 +1262,16 @@ export class ServedCopyServe {
       pinned: Pinned,
       {
          sourceIDs,
+         live,
       }: {
          sourceIDs: ReadonlySet<string>;
+         /** No table answers the query. */
+         live: boolean;
       },
    ): Promise<WholeQueryChoice> {
       const form = await this.formAt(pinned);
       const reached = storedTablesReached(pinned, sourceIDs, form.leftOut);
-      return chooseForQuery(reached, form.exists, form.unread);
+      return chooseForQuery(reached, form.exists, form.unread, live);
    }
 
    /**
@@ -1513,7 +1516,7 @@ export class ServedCopyServe {
                sourceName,
                sourceID: node.sourceID,
                reason: "column_types",
-               ...leftOutDetail(subject, columnsLeftOut),
+               ...leftOutDetail(subject, columnsLeftOut, zoned.leftOut),
             });
             return undefined;
          }

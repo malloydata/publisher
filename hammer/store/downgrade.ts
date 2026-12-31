@@ -189,6 +189,24 @@ if ((written.boot as { state?: string })?.state !== "ready") {
       `this checkout did not reach ready: ${JSON.stringify(written.boot)}`,
    );
 }
+// Else a comparison of fields that no one answers would pass.
+const runs = (expected?.runControlFields ?? []) as unknown[][];
+if (runs.length === 0 || runs.some(([, , , version]) => version !== "1.0.0")) {
+   failures.push(
+      `this checkout does not answer version 1.0.0 for its runs: ${JSON.stringify(runs)}`,
+   );
+}
+const contracts = Object.entries(
+   (expected?.contracts ?? {}) as Record<string, unknown[]>,
+);
+if (
+   contracts.length === 0 ||
+   contracts.some(([, [status, , hash]]) => status !== 200 || !hash)
+) {
+   failures.push(
+      `this checkout does not answer each version's contract: ${JSON.stringify(contracts)}`,
+   );
+}
 await expectEncrypted("after this checkout wrote it");
 
 if (args.mustRefuse) {

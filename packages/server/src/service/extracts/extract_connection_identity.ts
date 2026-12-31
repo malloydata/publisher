@@ -250,6 +250,7 @@ const NOT_IDENTITY = new Set([
    "withheldFields",
    "fingerprint",
    "configEtag",
+   "targetTag",
    "resource",
    "attributes",
    "queryMetadata",

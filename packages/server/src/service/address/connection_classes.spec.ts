@@ -151,8 +151,9 @@ describe.each(["api-doc.yaml"])(
 );
 
 describe("the field classes", () => {
-   it("class the fingerprint as metadata", () => {
+   it("class the fingerprint and a host's target tag as metadata", () => {
       expect(classOf(CONNECTION_CLASSES, "fingerprint")).toBe("metadata");
+      expect(classOf(CONNECTION_CLASSES, "targetTag")).toBe("metadata");
    });
 
    it("class pool and session-count keys as cost", () => {

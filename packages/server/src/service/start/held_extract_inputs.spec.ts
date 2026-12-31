@@ -480,9 +480,9 @@ it("stay planned after a publish of another version is refused while the table i
    expect({ status, built }).toEqual({ status: "FAILED", built: [] });
    const store = stand.server.store as unknown as ResourceRepository;
    const [run] = await store.listMaterializations("env-1", "pkg");
-   // The origin first, and no word of a copy that was never built.
+   // The file, and the table that its extract reads. No word of a copy that was never built.
    expect(run!.error).toMatch(
-      /m\.malloy reads could not be read \(2 errors\): Table "main\.raw" .* The columns of extract target "orders_x" on connection lake are not known\./s,
+      /m\.malloy: The columns of extract target "orders_x" on connection lake are not known\. .*Table with name raw does not exist/s,
    );
    expect(run!.error).not.toContain('Table "orders_x"');
 }, 90_000);

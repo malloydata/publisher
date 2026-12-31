@@ -90,8 +90,17 @@ import {
    StorageManager,
 } from "../../storage/StorageManager";
 import {
+   configuredStorePlaces,
+   prepareStoreDirectory,
+   refuseStoreNotMoved,
+   sameFolder,
+   STORE_IN_DATA,
+   type StorePlaces,
+} from "../../storage/store_directory";
+import {
    countRecreation,
    hasInterruptedSetAside,
+   UNUSABLE_DIR,
    RECREATABLE,
    recordRecreateRefused,
    recordRecreation,
@@ -100,6 +109,7 @@ import {
    SetAsideJournalError,
    setAsideStore,
    storeIdentity,
+   postgresStoreUnusable,
    StoreUnusableError,
    unusableStoreReason,
    unusableStoreRemedy,
@@ -129,6 +139,7 @@ import {
    type VersionHolder,
 } from "../environment/environment";
 import {
+   BUILTIN_MARKER,
    builtinDirectoryOwner,
    builtinNameTakenWarning,
    isBuiltinEnvironment,
@@ -1065,6 +1076,9 @@ export class EnvironmentStore
     */
    private inPlaceEnvs = new Set<string>();
 
+   /** Where publisher.db is (`store.directory`), and the server root. */
+   private readonly storePlaces: StorePlaces;
+
    /**
     * Does no I/O: the metadata store is opened and the configured
     * environments loaded by {@link start}, which the composition root calls.
@@ -1090,10 +1104,11 @@ export class EnvironmentStore
          this.inPlaceEnvs.add(envName);
       }
 
+      this.storePlaces = configuredStorePlaces(serverRootPath);
       const storageConfig: StorageConfig = {
          type: "duckdb",
          duckdb: {
-            path: path.join(serverRootPath, "publisher.db"),
+            path: path.join(this.storePlaces.directory, "publisher.db"),
          },
          postgresUrl: storePostgresUrl(),
       };
@@ -1932,11 +1947,17 @@ export class EnvironmentStore
     * full disk) is the boot's own failure, as before.
     */
    private async openStore(reInit: boolean): Promise<void> {
-      const root = this.serverRootPath;
+      const places = this.storePlaces;
+      if (prepareStoreDirectory(places).created) {
+         logger.info("Created the store's directory", {
+            code: "store_directory_created",
+            directory: places.directory,
+         });
+      }
       let recovered;
       try {
-         recovered = hasInterruptedSetAside(root)
-            ? await recoverInterruptedSetAside(root)
+         recovered = hasInterruptedSetAside(places)
+            ? await recoverInterruptedSetAside(places)
             : undefined;
       } catch (error) {
          // A journal that cannot be used, or another process finishing it:
@@ -1949,6 +1970,7 @@ export class EnvironmentStore
          throw error;
       }
       if (recovered) recordRecreation(recovered);
+      this.refuseStoreElsewhere();
       try {
          await this.storageManager.initialize(reInit);
          if (!recovered) countRecreation();
@@ -1964,11 +1986,7 @@ export class EnvironmentStore
             // The Postgres catalog refused: setting publisher.db and the
             // package copies aside would move healthy local files and leave
             // the catalog as it is.
-            throw new StoreUnusableError(
-               reason,
-               detail,
-               "The refused store is the Postgres database at store.postgresUrl, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
-            );
+            throw postgresStoreUnusable(reason, detail);
          }
          if (mode === "recreate" && this.storageManager.usesRemoteCatalog()) {
             // A set-aside moves the package copies with publisher.db, and a
@@ -1976,7 +1994,7 @@ export class EnvironmentStore
             throw new StoreUnusableError(
                reason,
                detail,
-               "store.onUnusable=recreate does not set the server root aside with store.backend=postgres: the records in Postgres name the package files under publisher_data/. To recover: move publisher.db and its .wal out of the server root (with store.backend=postgres they hold only what the models rebuild) and start again.",
+               "store.onUnusable=recreate does not set the server root aside with store.backend=postgres: the records in Postgres name the package files under publisher_data/. To recover: move publisher.db and its .wal out of their directory (with store.backend=postgres they hold only what the models rebuild) and start again.",
             );
          }
          if (mode !== "recreate" || !RECREATABLE.has(reason)) {
@@ -1987,10 +2005,10 @@ export class EnvironmentStore
             );
          }
          // After the failed open closed its handle: what failed, as it is now.
-         const failed = storeIdentity(root);
+         const failed = storeIdentity(places);
          let setAside;
          try {
-            setAside = await setAsideStore(root, reason, failed);
+            setAside = await setAsideStore(places, reason, failed);
          } catch (refused) {
             const refusal = setAsideRefusalCode(refused);
             recordRecreateRefused(reason, refusal);
@@ -2002,6 +2020,35 @@ export class EnvironmentStore
          }
          recordRecreation(setAside, detail);
          await this.storageManager.initialize(reInit);
+      }
+   }
+
+   /**
+    * With `store.directory` set: refuse an empty store beside package
+    * folders, and say when a second publisher.db sits unused in the server
+    * root. With the records in Postgres the local file holds only what the
+    * models rebuild, so a missing one says nothing about the packages.
+    */
+   private refuseStoreElsewhere(): void {
+      const places = this.storePlaces;
+      if (sameFolder(places.directory, places.root)) return;
+      if (settings.get("store.backend") === "duckdb") {
+         refuseStoreNotMoved(places, (environmentDir) =>
+            fs.existsSync(path.join(environmentDir, BUILTIN_MARKER)),
+         );
+      }
+      if (
+         fs.existsSync(path.join(places.directory, "publisher.db")) &&
+         fs.existsSync(path.join(places.root, "publisher.db"))
+      ) {
+         logger.warn(
+            "store.directory is set and the server root also holds a publisher.db, which this server does not read or change",
+            {
+               code: "store_also_at_root",
+               directory: places.directory,
+               root: places.root,
+            },
+         );
       }
    }
 
@@ -3370,18 +3417,25 @@ export class EnvironmentStore
          logger.debug(
             `--init: deleting the package copies in ${uploadDocsPath}`,
          );
-         try {
-            await fs.promises.rm(uploadDocsPath, {
-               recursive: true,
-               force: true,
-            });
-         } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "EACCES") {
-               logger.warn(
-                  `Permission denied, skipping cleanup of upload documents path ${uploadDocsPath}`,
-               );
-            } else if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-               throw error;
+         // Entry by entry: a store kept in publisher_data/ (the one this
+         // boot has open) and what a set-aside kept there are not package
+         // copies, and stay.
+         const entries = await fs.promises
+            .readdir(uploadDocsPath)
+            .catch(() => [] as string[]);
+         for (const entry of entries) {
+            if (entry === STORE_IN_DATA || entry === UNUSABLE_DIR) continue;
+            const target = path.join(uploadDocsPath, entry);
+            try {
+               await fs.promises.rm(target, { recursive: true, force: true });
+            } catch (error) {
+               if ((error as NodeJS.ErrnoException).code === "EACCES") {
+                  logger.warn(
+                     `Permission denied, skipping cleanup of upload documents path ${target}`,
+                  );
+               } else if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+                  throw error;
+               }
             }
          }
       } else {
@@ -5437,7 +5491,6 @@ function versionContractStoreOf(
 ): VersionContractStore | undefined {
    return repository.getVersionContract &&
       repository.putCapturedVersionContract &&
-      repository.setVersionContractLocation &&
       repository.deleteVersionContract &&
       repository.getVersionInputChecks &&
       repository.putVersionInputChecks

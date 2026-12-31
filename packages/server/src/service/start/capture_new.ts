@@ -19,9 +19,11 @@ import type {
 } from "../../storage/DatabaseInterface";
 import type { StartingEnvironment } from "../environment/environment";
 import {
+   connectionsNotOpened,
    isRefusedOutright,
    type VersionCapture,
 } from "../compile/saves/version_capture";
+import type { FileLeftOut } from "../materialization";
 import { UNVERSIONED } from "../core/identity";
 import { finishFinding, type FindingDraft } from "../inputs/binding_check";
 import { redactSecrets } from "../../redaction";
@@ -30,6 +32,7 @@ import { withPart } from "../inputs/capture_requests";
 import { keepsUntyped, type VersionContract } from "../inputs/contract";
 import type { ReadContract } from "../inputs/named_contract";
 import {
+   connectionRefused,
    inputRefused,
    newlyMissing,
    throwIfBusy,
@@ -218,49 +221,73 @@ function refuseOutright(
 }
 
 /**
- * Throws for the files that read what could not be read, and names both, and for one
- * that no longer compiles: a run that went on would leave out their tables.
+ * The files that a run goes without, each with why: one that reads what could not be
+ * read, and one whose text does not compile. Throws, for the run to be tried again,
+ * where a database had no room or was not reached: the files are not at fault then.
  */
-export function refuseRun(
-   environment: StartingEnvironment,
-   row: Version,
-   { saves, missing }: Pick<VersionCapture, "saves" | "missing">,
-   /** The files that did not compile before either, which the version goes without. */
-   leftOut: readonly string[] = [],
-): void {
-   const refused = saves.made.filter((file) => file.state === "refused");
-   if (refused.length === 0) {
-      return refuseText(
-         saves.made.filter(({ path }) => !leftOut.includes(path)),
-         [],
-      );
-   }
-   throwIfBusy(missing);
-   const files = refused.map(({ path }) => path);
+export function leftOutOfRun({
+   saves,
+   missing,
+}: Pick<VersionCapture, "saves" | "missing">): FileLeftOut[] {
+   if (saves.made.some(({ state }) => state === "refused"))
+      throwIfBusy(missing);
+   return saves.made.flatMap((file) =>
+      file.state === "failed"
+         ? [
+              {
+                 path: file.path,
+                 why: file.failed.message,
+                 canRetry: false,
+              },
+           ]
+         : file.state === "refused"
+           ? [{ path: file.path, ...whyRefused(file.inputs, missing) }]
+           : [],
+   );
+}
+
+/** What of `asked`, the inputs of a file that has no save, could not be read, and why. */
+function whyRefused(
+   asked: Extract<
+      VersionCapture["saves"]["made"][number],
+      { state: "refused" }
+   >["inputs"],
+   missing: readonly MissingInput[],
+): Pick<FileLeftOut, "why" | "canRetry"> {
    const columns = missing.filter(({ lacks }) => lacks !== "types");
-   const names = refused
-      .flatMap(({ inputs }) => inputs.map(({ connection }) => connection))
-      .filter((name) => !columns.some((c) => c.connectionName === name))
-      .map((name) => JSON.stringify(name));
-   const notOpened = `connection ${[...new Set(names)].sort().join(", ")} is not configured, or cannot be opened.`;
-   if (columns.length === 0) {
-      throw new ModelCompilationError({
-         message: `Nothing is built, since ${files.sort().join(", ")} could not be compiled: ${notOpened}`,
-      });
-   }
+   const of = (input: (typeof asked)[number]) => {
+      const there = columns.filter(
+         (c) => c.connectionName === input.connection,
+      );
+      const text =
+         input.kind === "table"
+            ? input.name
+            : input.kind === "sql"
+              ? input.sql
+              : undefined;
+      const same = there.filter((c) => c.asked === text);
+      return same.length > 0 ? same : there;
+   };
+   const read = [...new Set(asked.flatMap(of))];
    // What an extract reads comes before the target that it writes.
    const findings = [
-      ...columns.filter((c) => !c.isExtractTarget).map(inputRefused),
-      ...columns.filter((c) => c.isExtractTarget).map(targetNotKnown),
+      ...read.filter((c) => !c.isExtractTarget).map(inputRefused),
+      ...read.filter((c) => c.isExtractTarget).map(targetNotKnown),
    ];
-   throw inputsRefused(environment, row, findings, {
-      what: "Nothing is built",
-      since: `what ${files.sort().join(", ")} reads could not be read`,
-      or: names.length > 0 ? ` Also, ${notOpened}` : "",
-      suggestions: [
-         "The findings say what could not be read, and why. Correct that, and run it again.",
-      ],
-   });
+   const names = asked
+      .filter((input) => of(input).length === 0)
+      .map(({ connection }) => JSON.stringify(connection));
+   const why = [
+      ...findings.map(
+         ({ message, code, why }) => `${message} (${code}) ${why}`,
+      ),
+      ...(names.length > 0
+         ? [
+              `Connection ${[...new Set(names)].sort().join(", ")} is not configured, or cannot be opened.`,
+           ]
+         : []),
+   ].join(" ");
+   return { why, canRetry: !read.some(({ isForbidden }) => isForbidden) };
 }
 
 /** Of a run: no copy of the extract need be restored, for its query is what fails. */
@@ -297,6 +324,7 @@ export async function captureUnversioned(
       known: file,
       lackedBefore,
       unconfiguredBefore,
+      unopenedBefore,
       background = false,
       forRun = false,
       ...given
@@ -311,12 +339,20 @@ export async function captureUnversioned(
       lackedBefore?: readonly MissingInput[];
       /** The files of that one which name a connection that is not configured. */
       unconfiguredBefore?: ReadonlyMap<string, string>;
+      /** The connections that did not open for that one. */
+      unopenedBefore?: readonly string[];
       /** It goes behind the loads. */
       background?: boolean;
-      /** A run builds of it, so a file that reads what is not there fails it, by name. */
+      /** A run builds of it, and goes without the files that read what is not there. */
       forRun?: boolean;
    },
-): Promise<NewCapture & { contract: VersionContract }> {
+): Promise<
+   NewCapture & {
+      contract: VersionContract;
+      /** Of a run. */
+      leftOut: FileLeftOut[];
+   }
+> {
    const made = await captureSaves(environment, row, {
       ...given,
       file,
@@ -331,17 +367,25 @@ export async function captureUnversioned(
    const { captured, inputsHash } = made;
    const { saves, missing, known } = captured;
    refuseText(saves.made, made.refusals);
-   if (forRun) refuseRun(environment, row, captured);
-   for (const { path, unconfigured } of lackedBefore || forRun
-      ? saves.made
-      : []) {
+   const leftOut = forRun ? leftOutOfRun(captured) : [];
+   for (const { path, unconfigured } of lackedBefore ? saves.made : []) {
       if (unconfigured && !unconfiguredBefore?.has(path)) {
          throw new ModelCompilationError(unconfigured);
       }
    }
    const more = lackedBefore ? newlyMissing(missing, lackedBefore) : [];
-   throwIfBusy(more);
-   const refused = more.map(inputRefused);
+   const unopened = lackedBefore
+      ? connectionsNotOpened(saves).filter(
+           ({ connectionName }) => !unopenedBefore?.includes(connectionName),
+        )
+      : [];
+   throwIfBusy([...more, ...unopened]);
+   const refused = [
+      ...more.map(inputRefused),
+      ...unopened.map(({ connectionName, detail }) =>
+         connectionRefused(connectionName, detail),
+      ),
+   ];
    if (refused.length > 0) {
       throw inputsRefused(environment, row, refused, {
          what: "The package is not loaded again, and answers as before",
@@ -359,6 +403,7 @@ export async function captureUnversioned(
          refusedBefore: new Map(),
       }),
       contract: known,
+      leftOut,
       missing,
       unconfigured: new Map(
          saves.made.flatMap(({ path, unconfigured }) =>

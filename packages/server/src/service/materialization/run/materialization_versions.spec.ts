@@ -46,6 +46,8 @@ import {
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
 import { heldModel } from "../../../test_helpers/spec_environment";
+import { runAnswerOf0320 } from "../../../test_helpers/run_answer_0320";
+import { toApiRun } from "../../../storage/mappers/run";
 
 // Materializations of published versions, end to end: real versions compiled
 // from real folders, real builds into a DuckDB file every version reaches (the
@@ -309,12 +311,33 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-   for (const environment of environments.splice(0)) {
-      await environment.closeAllConnections().catch(() => undefined);
+   try {
+      await expectRunsAnsweredAs0320();
+   } finally {
+      for (const environment of environments.splice(0)) {
+         await environment.closeAllConnections().catch(() => undefined);
+      }
+      await disposeTempStorage({ db, root });
+      restoreSettings();
    }
-   await disposeTempStorage({ db, root });
-   restoreSettings();
 });
+
+/**
+ * Every run a test here made (auto, with instructions, scheduled; of a version
+ * or of a package with none; built, failed or cancelled) is answered by 0.32.0
+ * as this release answers it: the metadata copies it reads are still written
+ * (#2852).
+ */
+async function expectRunsAnsweredAs0320(): Promise<void> {
+   for (const { id } of await repo.listMaterializations(ENV_ID, PKG)) {
+      const run = (await repo.getMaterializationById(id))!;
+      expect(run.mode).not.toBeNull();
+      // Which file declares each table: 0.32.0 knows nothing of it, and answers it.
+      const { tableOwners: _, ...answered } =
+         (await runAnswerOf0320(db, id)).metadata ?? {};
+      expect(answered).toEqual(toApiRun(run).metadata!);
+   }
+}
 
 describe('scope "version": each version builds and serves its own tables', () => {
    it("builds a version into tables named for it, and records the version on the run", async () => {

@@ -373,18 +373,6 @@ export interface VersionHost<P> {
     */
    discardBindingRecord?(packageName: string, versionId: string): void;
    /**
-    * Record where a host keeps a version's contract, named on a placement of
-    * a version already published or on a manifest bind; read first, so a
-    * location holding no contract is refused and records nothing. Returns
-    * what restores the version's previous location, and whether a copy
-    * compiled against the contract just read.
-    */
-   recordContractLocation?(
-      packageName: string,
-      version: Version,
-      location: string,
-   ): Promise<RecordedContractLocation<P>>;
-   /**
     * A publish of a version new to this server rolled back before its
     * commit (refused, failed or cancelled): forget what its load marked in
     * memory for a version that now has no row, such as being host-owned
@@ -433,18 +421,6 @@ export interface VersionHost<P> {
       packageName: string,
       tx: TransactionQueries,
    ): Promise<void>;
-}
-
-/** What {@link VersionHost.recordContractLocation} recorded. */
-interface RecordedContractLocation<P> {
-   /** Put the version's previous location back. */
-   restore(): Promise<void>;
-   /**
-    * Whether `loaded` compiled against a contract equal to the one at the
-    * location (its inputs; docs/inputs.md, §2), so it may adopt the location
-    * in place rather than load again. False for a copy with no contract.
-    */
-   sameContract(loaded: P): boolean;
 }
 
 interface PublishOptions<P> {

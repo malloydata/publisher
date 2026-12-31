@@ -35,6 +35,8 @@ it serves, so nothing here is deleted under a running server.
       .legacy/<package>-<uuid>/         an unversioned tree held during a first versioned publish
       .install-records/<package>.json   where a package was installed from
       .storage-destinations/<name>.duckdb   a DuckLake destination's local DuckDB file
+    .unusable/<time>/                   what a set-aside moved out of publisher_data/ (store.onUnusable=recreate)
+    .store/                             the store's directory, when store.directory names it (see below)
     logs/                               the built-in logs environment, when logs are on (see below)
       .publisher-builtin                marks the directory as the built-in environment's
       logs.duckdb                       the logs store
@@ -58,6 +60,71 @@ it serves, so nothing here is deleted under a running server.
 | `.storage-destinations/<name>.duckdb`                                                | A storage destination of type DuckLake: the local DuckDB instance that attaches the lake's catalog and data.                                                                                                                                                                                                                                                                                                                                                 | A local session over remote state. The catalog (Postgres) and the data files (object storage) are the truth.                                                                                                                                                                                                                                                                                                           | Yes, when the destination's catalog and data are intact: it is re-attached on use.                                                                                                                                                                                         | Opened on first use.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | No; back up the catalog database and the data bucket.                                                                                                    |
 | DuckDB spill (`duckdb.tempDirectory`; `.tmp` under the working directory when unset) | DuckDB, per instance. A build uses its own directory, removed with the build.                                                                                                                                                                                                                                                                                                                                                                                | None.                                                                                                                                                                                                                                                                                                                                                                                                                  | Yes.                                                                                                                                                                                                                                                                       | Not read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | No.                                                                                                                                                      |
 | A package's own `duckdb` connection                                                  | The package. In memory: it lives in the process.                                                                                                                                                                                                                                                                                                                                                                                                             | None.                                                                                                                                                                                                                                                                                                                                                                                                                  | Not applicable.                                                                                                                                                                                                                                                            | Gone. A table built into it is rebuilt by the next build, and a binding to it is not served until it is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | No.                                                                                                                                                      |
+
+## The store's directory
+
+`publisher.db` is in the server root unless `store.directory` (`PUBLISHER_STORE_DIRECTORY`,
+`--store-directory`) names another directory. That directory then holds `publisher.db`, its `.wal`,
+`.unusable/` (the store set aside, and the journal of a set-aside) and `.unusable.lock`. Everything under
+`publisher_data/` stays in the server root. The setting is for a deployment that keeps the store on a disk of
+its own. Unset, the store is where it was; a set-aside's place changes for every deployment
+([What a set-aside moves, and where](#what-a-set-aside-moves-and-where)).
+
+What a start does with the directory:
+
+- It creates the last folder of the path and nothing above it. A missing parent fails startup with
+  `PUBLISHER_STORE_DIRECTORY_UNUSABLE`, because that is usually a disk that is not mounted. So does a path that
+  is a file, or a folder the server's user cannot write.
+- Inside `publisher_data/` one place is allowed, `publisher_data/.store`. `--initialize-storage`, a set-aside
+  and every scan of `publisher_data/` leave that folder alone. Any other place inside `publisher_data/` fails
+  startup with the same code.
+  The disk decides what is inside: a name it reads as `publisher_data` (another letter case, on a disk that
+  ignores it) is `publisher_data`, and a folder the start made there is removed again. The allowed place is
+  the entry of `publisher_data/` named exactly `.store`, and not a link to another place inside
+  `publisher_data/`; a link to a disk outside it works. One limit: a folder of `publisher_data/` that is also
+  mounted at a path outside it (a bind mount) is not recognized, so do not name such a path.
+- It moves no store. With the setting set and no `publisher.db` in the directory, startup fails with
+  `PUBLISHER_STORE_NOT_MOVED` while the server root holds a `publisher.db`, or `publisher_data/` holds a
+  package folder, named in the config or not: the store that describes this root is somewhere else (the server root, a path that changed, a disk that came back
+  empty), and a start on an empty store would treat those folders as left over. The message names the
+  directory and the move to make. A first start, with neither, creates the store. With
+  `store.backend=postgres` this check does not run: the records are in Postgres.
+- When both the directory and the server root hold a `publisher.db`, the directory's is used, and a warning
+  (`store_also_at_root`) names the other, which is not read or changed.
+
+Both codes are in `initError` on `/status` and in the `PUBLISHER_INIT_FAILED` line.
+
+To turn the setting on for a server that has a store: stop the server, move `publisher.db`, its `.wal` and
+`.unusable/` into the directory, set the setting, and start. To turn it off, move them back first: a start
+with the setting unset, or with its variable lost, opens the server root, and a store that is not there is
+then a new, empty one.
+
+Use a local disk, never a network share: the lock that keeps a second server out is DuckDB's own lock on
+`publisher.db`, and file locks on network storage are not reliable. One server per store: a second server
+that names the same directory is refused on that lock, whichever root it has.
+
+`--check` ignores the setting, as it ignores `store.backend`: it loads in a temporary root of its own.
+
+A release without the setting ignores `PUBLISHER_STORE_DIRECTORY`, and fails its start on
+`--store-directory` or the `store.directory` config key, which it does not know. Started over a root whose
+store is in a directory of its own, it creates an empty store in the server root, removes version folders
+that store has no row for, and its `--initialize-storage` and its set-aside take `publisher_data/.store` like
+any other folder. So set the setting by its variable, and before rolling back to such a release, stop the
+server and move `publisher.db`, its `.wal` and `.unusable/` back into the server root.
+
+### What a set-aside moves, and where
+
+With `store.onUnusable: recreate`, a store that cannot be used is set aside ([migrations.md](migrations.md)).
+Each file stays on its own disk, so a move is a rename and nothing is copied from one disk to another (an
+entry whose rename the disk refuses, as an overlay disk can, is copied in place):
+
+- `publisher.db` and its `.wal` go to `.unusable/<time>/` in the store's directory;
+- every entry of `publisher_data/` goes to `publisher_data/.unusable/<time>/`, but for `.unusable/` itself and
+  `.store/`.
+
+One set-aside is kept, until the next one replaces it: delete it once you have looked at it, since it takes
+the disk space of a whole store and its package copies, and holds what the store held.
+`--initialize-storage` does not remove it.
 
 ## The logs store
 
@@ -535,6 +602,25 @@ retryable, as before 0.28.0. The crash matrix's resume rows
 (`crash_matrix_resume.integration.spec.ts`) kill a run mid-target, mid-swap, after its last swap,
 while its resume is created, and a second time while the resume builds, on DuckDB and on Postgres.
 
+### A kill after one store write of a run, a bind, a drop or a clean-up
+
+The rows above hold a run at its statuses. These hold a server once one write to the store, or one
+`DROP TABLE`, has returned, kill it there and start it again.
+
+| Step            | Killed once                                                 | What a restart leaves                                                                                                                              | Again                                                            |
+| --------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| A run's claim   | its row holds the package's slot                            | The run `FAILED` (`RUN_INTERRUPTED`), not resumed (`resumeSkipped: nothing_recorded`). The previous build's table answers                          | A new build commits                                              |
+| A run's claim   | it recorded the tables it writes (`writesTables`)           | The same                                                                                                                                           | A new build commits                                              |
+| A run's commit  | its manifest is recorded (`MANIFEST_ROWS_READY`)            | The run `FAILED` (`RUN_INTERRUPTED`), its manifest still on its record. One resume keeps the table the run swapped in, builds nothing, and commits | A new build commits                                              |
+| A run's commit  | it is `MANIFEST_FILE_READY`, before anything is bound again | The run stays committed, nothing is resumed, and its table answers                                                                                 | A new build commits                                              |
+| A host's bind   | the version's row names the manifest                        | The restart binds the manifest from the row, and the table it names answers                                                                        | The same bind answers 200 and changes nothing                    |
+| A host's bind   | the version's binding row is written                        | The same                                                                                                                                           | The same bind answers 200 and changes nothing                    |
+| A caller's drop | the table is dropped (no run's record named it)             | The table is gone, and the package answers live                                                                                                    | The same drop answers 404 `TABLE_NOT_FOUND`; a new build commits |
+| A clean-up      | a package's delete has dropped the first of its two tables  | The package, its version and its run's record stay. The record still names both tables. The source whose table is gone answers live                | The same delete drops the other table and removes the package    |
+
+`crash_matrix_store_writes.integration.spec.ts` asserts each row, on DuckDB and, with a Postgres server, on
+a Postgres warehouse with the catalog on Postgres.
+
 ## Run leases and stops
 
 A run holds a lease in `publisher.db` (`materializations.lease_owner`, `<hostname>:<pid>:<bootId>`, and `lease_expires_at`). Its process renews it every 30 seconds, and it is valid for two minutes. A periodic sweep marks `FAILED` a run whose lease has expired and that no run in this process tracks, which frees its slot without a restart. A process killed mid-run is the case it covers on a store that outlives the process.
@@ -738,7 +824,8 @@ credentials.
 
 Stop the server, then copy, as one set:
 
-- `publisher.db` and `publisher.db.wal`;
+- `publisher.db` and `publisher.db.wal`, from the [store's directory](#the-stores-directory) when
+  `store.directory` is set;
 - `publisher_data/`, excluding `.staging/` and the DuckDB spill directory (they are swept on the
   next start, so copying them only copies garbage). `.install-records/`, `.restoring/`, `.retired/`
   (an entry can be the only tree of a package whose delete failed, which the next start puts back),
@@ -754,10 +841,18 @@ Stop the server, then copy, as one set:
 Restore to the **same absolute path**: the catalog records absolute paths, so a root restored
 elsewhere points at folders that are not there.
 
-Before restoring into a root, check `.unusable/in-progress.json`. It is there only when a boot under
+Before restoring into a root, check `.unusable/in-progress.json`, in the store's directory. It is there only when a boot under
 `store.onUnusable: recreate` stopped partway through setting a store aside, and the next boot finishes
-that move whatever the setting is now, so it would set aside the files just restored. Put back what the
-interrupted move left in `.unusable/<time>/` or discard it, then delete the journal, before restoring.
+that move whatever the setting is now. The journal names the files that failed, and a boot moves only those:
+when it finds another `publisher.db` there, such as one just restored, it moves nothing, fails startup and
+names the journal. Put back what the interrupted move left in `.unusable/<time>/` and
+`publisher_data/.unusable/<time>/` or discard it, then delete the journal. A journal written by 0.32 or
+older names no file, and its move is finished over whatever is there, so with one of those delete the journal
+before restoring.
+
+Only `publisher.db` and its `.wal` are recognized this way. Package folders put back alone, with no
+`publisher.db`, are not: the boot tries to finish the move over them (#3557). So delete the journal before
+restoring anything into a root that has one.
 
 A backup of a running server is not a point-in-time copy: the database file and its log are written
 independently, and a version folder placed after the database was copied has no row in the copy. The

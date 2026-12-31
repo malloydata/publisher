@@ -506,7 +506,9 @@ design. Hashes are made only in `packages/server/src/service/address/`, by the r
   ([malloydata/malloy#3216](https://github.com/malloydata/malloy/issues/3216),
   [malloydata/malloy#3330](https://github.com/malloydata/malloy/issues/3330)). Versions that have one still load. Its
   query gets an explanation.
-- **The target of an extract** still compiles from a predicted schema, not from the contract.
+- **The target of an extract** is in no contract. The job that makes a version's saves compiles the extract's query over
+  the contract, and the target has the columns that this gives. The texts written for the files that declare an extract
+  are not in the contract either, and each load writes them again.
 - **Servers share no observations.** One can have seen a break that another has not.
 
 ## 14. What was kept simple, and what to measure

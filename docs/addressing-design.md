@@ -419,7 +419,7 @@ CI when a new field has no class.
 | `session`   | yes             | a field that changes how the session resolves a name: a managed DuckLake connection's `managed`, which sets `search_path` (D32)                                                                                    |
 | `principal` | **never** (D10) | user, role, impersonated service account, auth client                                                                                                                                                              |
 | `cost`      | never           | warehouse, HTTP path, `sessionLimit`, `buildStatementTimeoutMs`, `pooler`, pool sizes and timeouts                                                                                                                 |
-| `metadata`  | never           | `configEtag`, `fingerprint`, `resource`, `withheldFields`, `queryMetadata`                                                                                                                                         |
+| `metadata`  | never           | `configEtag`, `fingerprint`, `targetTag`, `resource`, `withheldFields`, `queryMetadata`                                                                                                                            |
 | `secret`    | never           | passwords, keys, tokens, `setupSQL` (a known gap, as today)                                                                                                                                                        |
 
 - **Session settings a driver pins are not configuration.** Snowflake's `TIMEZONE` and

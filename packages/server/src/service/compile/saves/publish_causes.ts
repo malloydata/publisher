@@ -22,11 +22,11 @@ export const PUBLISH_CAUSES = {
    forbidden: "refused",
    /** A text names a connection that the environment does not have. 0.30.0: refused. */
    unconfigured_connection: "refused",
-   /** The database gives no schema of a table: it is not there, or no answer came. 0.30.0: refused. */
+   /** The database gives no schema of a table: it is not there, or its login may not read it. 0.30.0: refused. */
    table_unreadable: "accepted",
    /** The same of an SQL text, which the database may not take. 0.30.0: refused. */
    sql_refused: "accepted",
-   /** No column types came, or a schema was not read in time. 0.30.0: refused for a schema, taken for a type. */
+   /** No column types came, or no answer for a schema: not in time, or its database was not reached. 0.30.0: refused for a schema, taken for a type. */
    not_finished: "accepted",
    /** It did not open, and its settings do not tell its dialect. 0.30.0: refused, where a schema was to be read on it. */
    connection_not_opened: "accepted",

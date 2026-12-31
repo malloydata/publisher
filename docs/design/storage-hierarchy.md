@@ -28,7 +28,7 @@ contract design of the same release; [part 15](#15-where-this-meets-the-contract
 > save never compiles.
 >
 > A start makes every save that is missing, then reports ready. After ready, only content that is new to the
-> server compiles: one job at a time, on one worker.
+> server compiles: two jobs at once at most, each on a worker.
 
 A "compiled model" is what Malloy makes of one text. For example, `orders.malloy` gives one. The same file rewritten
 to read a stored table gives another.
@@ -132,8 +132,8 @@ when the version file is written.
 ### The version's own key
 
 A version file is found by a hash of the version's content, its **inputs hash** and the compiler output digest. The inputs hash
-covers every schema the version's compiles were given: its contract and, for now, the predicted schema of each extract it
-reads. It is kept in the store beside the contract, so a start finds the version file without reading a model file.
+covers every schema the version's compiles were given: its contract, and the columns that each extract it reads will write,
+which follow from the contract. It is kept in the store beside the contract, so a start finds the version file without reading a model file.
 
 **A start must know which names a caller may reach, and it reads no save.** So the version file also holds, for each model
 file, the names that it exports and where each is declared; for a report, its layout; and the package's warnings, but only
@@ -178,8 +178,8 @@ author's SQL gets its schema, all files of the version compile again.
 | **Records** | one for each version, always                                                                                                                                | main thread, from rows and version files |
 | **Start**   | make what is missing, bind, report ready                                                                                                                    |                                          |
 
-**There is one worker, the load worker.** It compiles: one job at a time after ready, and as many as
-`packageLoad.workers` says before it. That is one by default, and there is no formula. The publishes that a start makes from the
+**There is one kind of worker, the load worker.** It compiles: two jobs at once at most after ready, and as many as
+`packageLoad.workers` says before it, and never more than that after it. That is one by default, and there is no formula. The publishes that a start makes from the
 config file honour the setting for their compiles too. In 0.30.0 they go one after another.
 
 **A save is read on the main thread, in steps,** and other requests get their turn after each step. Reads never use the load

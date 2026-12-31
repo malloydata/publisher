@@ -35,7 +35,7 @@ export interface ExtractColumn {
    duckdbType: string;
 }
 
-/** The extract query compiled at its origin: what a predictor reads. */
+/** The extract query compiled at its origin. */
 export interface CompiledExtractQuery {
    /** The SQL the origin runs. */
    sql: string;
@@ -56,6 +56,12 @@ export interface CompiledExtractQuery {
    /** The query as compiled, which tells the arguments it reads a source with. */
    view?: PreparedQueryView;
 }
+
+/** What a predictor reads of it. */
+export type PredictedFrom = Pick<
+   CompiledExtractQuery,
+   "sql" | "connectionName" | "fields"
+>;
 
 /**
  * A notice the describe reports on one output column: refuses nothing, and
@@ -88,7 +94,7 @@ type ExtractColumnPrediction = (
 /** Predicts an extract's table before its first build. */
 export interface ExtractColumnPredictor {
    predict(
-      query: CompiledExtractQuery,
+      query: PredictedFrom,
       declaration: ExtractDeclaration,
    ): Promise<ExtractColumnPrediction>;
 }

@@ -786,6 +786,33 @@ describe("configEtag", () => {
    });
 });
 
+describe("targetTag", () => {
+   const tagged = {
+      name: "pg",
+      type: "postgres",
+      targetTag: "db-a",
+      postgresConnection: {
+         host: "db.internal",
+         databaseName: "orders",
+         password: SENTINEL,
+      },
+   } as ApiConnection;
+
+   it("is returned rather than withheld", () => {
+      const view = toPublicConnection(tagged);
+      expect(view.targetTag).toBe("db-a");
+      expect(view.withheldFields).toEqual(["postgresConnection.password"]);
+   });
+
+   it("is kept by an update that leaves it out, replaced by one that sends it", () => {
+      const update = (patch: Partial<ApiConnection>) =>
+         mergeConnectionUpdate(tagged, patch).targetTag;
+      expect(update({ sessionLimit: 2 })).toBe("db-a");
+      expect(update({ targetTag: "db-b" })).toBe("db-b");
+      expect(update({ targetTag: "" })).toBe("");
+   });
+});
+
 describe("configEtag survives storage", () => {
    /**
     * The two tests above cover the projection and the merge, which are pure. The claim the docs

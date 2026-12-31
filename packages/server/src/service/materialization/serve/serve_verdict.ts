@@ -19,7 +19,7 @@
 
 import { refusesPastBound } from "../domain/freshness";
 import type { ServeVerdictReason } from "../domain/leg_decline";
-import { heldRefused } from "../domain/never_live";
+import { heldRefused, neverPlanned } from "../domain/never_live";
 import type { components } from "../../../api";
 import { SQL_EMBED_FIX } from "../domain/source_decline";
 import type { Tier } from "../domain/vocabulary";
@@ -102,7 +102,7 @@ const VERDICT_REASONS: Readonly<
    materialization_off: {
       unbuildable: true,
       callerMessage:
-         "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live.",
+         "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live, or 409 under `refuse`.",
    },
    stale: {
       callerMessage:
@@ -349,6 +349,8 @@ export interface ServeVerdictFacts {
     * inline run target, whose reach is not judged).
     */
    persistedViewOf(sourceID: string): PersistedResultOf | undefined;
+   /** `PackagePlan.heldRollups`. Absent: none. */
+   heldRollups?: Readonly<Record<string, unknown>>;
    /**
     * Whether the author's source of this sourceID is declared with
     * `#(materialize)`, for a refused source the plan holds no plan for.
@@ -407,11 +409,11 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          });
          continue;
       }
-      // A held refusal refuses its queries before any served copy reads
-      // them, so it names no read-through base (the binding lifecycle holds
-      // it whether or not one exists).
-      const held = heldRefused(refused);
-      const base = held ? undefined : facts.readThroughBase?.(sourceID);
+      const held = heldRefused(
+         refused,
+         Object.hasOwn(facts.heldRollups ?? {}, sourceID),
+      );
+      const base = facts.readThroughBase?.(sourceID);
       out.push({
          sourceName: refused.name,
          sourceID,
@@ -420,12 +422,12 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          tier: "database",
          verdict: "live",
          reason: "refused",
-         message: held
-            ? `Refused (409 SOURCE_REFUSED, load-table-unbuilt): ${refused.message}`
-            : refusedMessage(refused.message, base?.sourceName),
+         message: refusedMessage(refused.message, held, base?.sourceName),
          fixes: [
             held
-               ? "Reload the package, or refresh its plan, once what the refusal names is cleared; or drop the annotation if the source is not meant to be materialized."
+               ? neverPlanned(refused.reason)
+                  ? 'Remove what the refusal names, or set freshness.fallback="live" if its queries may run on the source\'s own database.'
+                  : "Reload the package, or refresh its plan, once what the refusal names is cleared; or drop the annotation if the source is not meant to be materialized."
                : "Remove what the refusal names, or drop the annotation if the source is not meant to be materialized.",
          ],
          ...(base ? { readsThrough: base } : {}),
@@ -435,13 +437,19 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
 }
 
 /**
- * A refused source's verdict message: answered live, unless the served copy
- * reads it through the stored source it refines, whose table then answers
- * its queries although its own is never built.
+ * A refused source's verdict message: answered live, or refused where it is held
+ * ({@link heldRefused}), unless the served copy reads it through the stored source it
+ * refines, whose table then answers its queries although its own is never built.
  */
-export function refusedMessage(why: string, base: string | undefined): string {
+export function refusedMessage(
+   why: string,
+   held: boolean,
+   base: string | undefined,
+): string {
    return base === undefined
-      ? `Not built, so queries on it are answered live: ${why}`
+      ? held
+         ? `Refused (409 SOURCE_REFUSED, load-table-unbuilt): ${why}`
+         : `Not built, so queries on it are answered live: ${why}`
       : `Not built, so it has no table of its own: ${why} Its queries ` +
            `read the table of \`${base}\`, the stored source it refines, ` +
            `through the served copy.`;
@@ -517,7 +525,7 @@ function verdictFor(
          "materialization_off",
          `${subject} is materialized with #(materialize), which only the ` +
             `served copy reads, and no model file of the package has a ` +
-            `served copy, so its queries are answered live.`,
+            `served copy, so its queries are answered live, or 409 under \`refuse\`.`,
          ["Query it from a model file, not a notebook or a report."],
       );
    }

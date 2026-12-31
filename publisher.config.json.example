@@ -111,6 +111,7 @@
   },
   "store": {
     "onUnusable": "refuse",
+    "directory": null,
     "backend": "duckdb",
     "secretsKey": null,
     "secretsKeyPrevious": null,

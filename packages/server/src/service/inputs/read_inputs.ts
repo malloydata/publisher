@@ -24,11 +24,9 @@
 
 import { trackBackgroundWork } from "../core/background_work";
 import type { Connection } from "@malloydata/malloy";
-import { databaseBusyMarker } from "../../errors";
 import { redactSecrets } from "../../redaction";
 import { readTableColumns } from "../materialization";
 import { isGone } from "../../relation_errors";
-import { isTransientDatabaseMessage } from "../../transient_database_errors";
 import {
    type UpstreamSchemaReading,
    type UpstreamTable,
@@ -50,6 +48,7 @@ import { inMetadataLane } from "../sessions/scope";
 import { within } from "../core/deadline";
 import { runBounded } from "../materialization/domain/bounded_pool";
 import {
+   isForNow,
    malloyColumn,
    type NativeTypeReader,
    type OutputTypes,
@@ -510,10 +509,6 @@ function outputReading(read: Described, input: InputName): Reading | Unlisted {
       ? failed
       : { unlisted: "refused", detail: read.failed };
 }
-
-/** Whether the database had no room, or was not reached, so that a later read may be answered. */
-export const isForNow = (why: string): boolean =>
-   databaseBusyMarker(why) !== undefined || isTransientDatabaseMessage(why);
 
 function failedReading(why: string, kind: InputName["kind"]): Reading {
    return !isForNow(why) && isGone(why, kind)

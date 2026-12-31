@@ -6,7 +6,7 @@
  * write the row first, and only then does the new one answer.
  */
 
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -21,6 +21,8 @@ import {
 } from "../../test_helpers/contract_server";
 import { checksOver, modelsIn } from "../../test_helpers/held_checks";
 import type { StartingEnvironment } from "../environment/environment";
+import { SaveStore } from "../compile/saves/save_store";
+import type { VersionFile } from "../compile/saves/version_file";
 import { VersionMaker } from "../compile/saves/version_maker";
 import { PackageLoadPool } from "../package/load/package_load_pool";
 import { bindAtStart } from "./bind_at_start";
@@ -430,4 +432,38 @@ it("keeps the tables of the manifest before until the row names the new one", as
       manifestPath: files[1],
       manifestDigest: two.manifestDigest!,
    });
+}, 60_000);
+
+it("reads no save of a publish on this thread", async () => {
+   await server.publish(
+      {
+         ...FILES,
+         "index.malloy": `import "orders.malloy"\nexport { orders }`,
+      },
+      { version: "2.0.0" },
+   );
+   const row = (await server.environment.atStart().versions()).find(
+      ({ versionId }) => versionId === "2.0.0",
+   )!;
+   const { held } = await holder();
+   const publish = await published(row);
+   const read = spyOn(SaveStore.prototype, "get");
+   // One of these is read back as it is written, and is the version file.
+   const wrote = spyOn(SaveStore.prototype, "put");
+   try {
+      const one = await held.prepare("e1", row, { publish, signal: signal() });
+      if (one.version.state !== "loaded") throw new Error("not loaded");
+      const { files } = wrote.mock.calls[0]![1] as VersionFile;
+      const keys = files.map(({ key }) => key).sort();
+      expect(keys).toHaveLength(3);
+      // A load worker lists the version from them.
+      const reads = read.mock.calls.map(([key]) => key);
+      expect(reads.filter((key) => keys.includes(key))).toEqual([]);
+      expect(wrote).toHaveBeenCalledTimes(1);
+
+      one.drop();
+   } finally {
+      read.mockRestore();
+      wrote.mockRestore();
+   }
 }, 60_000);

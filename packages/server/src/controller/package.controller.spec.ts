@@ -1348,6 +1348,23 @@ describe("PackageController.getPackageBuildPlan", () => {
       expect(answer.json.reason).toBe("BUILD_PLAN_REFRESHING");
    });
 
+   it("answers the stored tables' part, marked, where the extracts could not be planned, and asks nothing else of the package", async () => {
+      const marked = {
+         graphs: [],
+         sources: { s: {} },
+         extractsUnplanned: true,
+      };
+      // The double has the plan and nothing that plans: a read that started
+      // a planning would call what it lacks, and throw.
+      const controller = controllerServing({
+         getBuildPlan: () => marked,
+         isBuildPlanUnavailable: () => false,
+      });
+      expect(await controller.getPackageBuildPlan("env", "pkg")).toEqual(
+         marked as never,
+      );
+   });
+
    it("hands out the package's one plan, its indexes included", async () => {
       // The empty plan of a package that plans no table is the package's
       // to render (index_upstreams.spec.ts).
@@ -1501,6 +1518,18 @@ describe("PackageController.dryRunPackage", () => {
          controller.dryRunPackage("env", body),
       ).rejects.toBeInstanceOf(FrozenConfigError);
       expect(getEnvironment.called).toBe(false);
+   });
+
+   it("answers the plan with its mark where the extracts could not be planned, also when extracts are all the package stores", async () => {
+      const marked = { graphs: [], sources: {}, extractsUnplanned: true };
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            { ...loadedPackage, getBuildPlan: () => marked },
+            undefined,
+         ),
+      );
+      const answer = await controller.dryRunPackage("env", body);
+      expect(answer.buildPlan).toEqual(marked as never);
    });
 
    it("answers the package as it would load, with the location it came from and no serving state", async () => {

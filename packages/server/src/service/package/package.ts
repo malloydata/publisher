@@ -93,6 +93,7 @@ import {
    extractNotBuilt,
    type ExtractEnvironment,
 } from "../extracts/extract_binding";
+import type { ExtractOwnQueries } from "../extracts/own_query";
 import { OriginChecks } from "../extracts/origin_checks";
 import { SAVED_TARGET_SCHEMA, savedTargetPath } from "../core/saved_target";
 import {
@@ -132,7 +133,10 @@ import {
 import { UnknownConnectionKeys } from "../address/stored_identity";
 import { storedAddressPortOf } from "./stored_address_port";
 import type { VersionFiles } from "../versions/package_content_hash";
-import { droppedEntryWarnings } from "../versions/version_file_hashes";
+import {
+   dataFilesDigest,
+   droppedEntryWarnings,
+} from "../versions/version_file_hashes";
 import {
    readLiveUpstreamTypes,
    readTargetContainers,
@@ -189,6 +193,7 @@ import { splitSourcePath } from "../entities/explore_walk";
 import { components } from "../../api";
 import {
    getPackageLoadPool,
+   wasThrownInWorker,
    type LoadPackageOutcome,
 } from "./load/package_load_pool";
 import type { LoadPackageRequest, WorkflowsRead } from "./load/protocol";
@@ -232,6 +237,7 @@ import {
    SourceRefusedError,
    type SkillSetNotFoundReason,
    type WorkflowNotFoundReason,
+   type MissingInputAnswer,
 } from "../../errors";
 import { applyExtensionSessionSettings } from "../duckdb/duckdb_session_setup";
 import { IdleClose } from "../duckdb/idle_instance";
@@ -280,6 +286,9 @@ import {
 } from "../reports/report_metrics";
 import {
    packageLoadTimes,
+   collectEntitiesDegraded,
+   type EntitiesDegradation,
+   recordEntitiesDegraded,
    recordEntitiesFindings,
    recordIndexUpstreamsUnknown,
    type PackageLoadStatus,
@@ -428,10 +437,12 @@ import { redactSecrets } from "../../redaction";
 import {
    type ListedReport,
    type ListedVersion,
+   type ListingCount,
+   type ListingJob,
    type VersionListing,
    type VersionToList,
 } from "./version_listing";
-import { readPackageMetadata } from "./load/package_metadata";
+import { readPackageMetadata, walkWorkflows } from "./load/package_metadata";
 import { contentShaOf } from "./load/served_content_sha";
 import { unknownUpstreams } from "../materialization";
 import type {
@@ -509,6 +520,8 @@ export interface PackageOfVersion {
    lacksContract?: boolean;
    /** The tables whose types its contract lacks: it warns of them. */
    typesUnread?: readonly UpstreamTable[];
+   /** What could not be read for its contract. */
+   missingInputs?: MissingInputAnswer[];
    /** What else its load reports of its inputs. */
    ofInputs?: readonly FindingDraft[];
    unreadContract?: UnreadContract;
@@ -877,6 +890,16 @@ function findingsOn(
    );
 }
 
+function recordListingCount(count: ListingCount): void {
+   if (count[0] === "discoveryMs") {
+      recordReportDiscoveryDuration(count[1], count[2]);
+   } else if (count[0] === "discovery") recordReportDiscovery(count[1]);
+   else if (count[0] === "entities") recordEntitiesFindings(count[1]);
+   else if (count[0] === "degraded") {
+      for (const kind of count[1]) recordEntitiesDegraded(kind);
+   } else recordIndexUpstreamsUnknown(count[1]);
+}
+
 export class Package implements LoadGatedPackage {
    private readonly environmentName: string;
    private packageName: string;
@@ -961,15 +984,10 @@ export class Package implements LoadGatedPackage {
    private standingFindings: LoadFinding[] = [];
    /** Of each model file of a held version that did not compile, the finding. */
    private refusedFiles: ReadonlyMap<string, LoadFinding> = new Map();
-   /**
-    * The `load-contract-unreadable` finding for the inputs of a handed
-    * contract this release could not decode, which compile live: kept
-    * across a manifest bind, whose check covers only the rest
-    * (docs/inputs.md, §2).
-    */
-   private skippedInputsFinding: LoadFinding | undefined;
    /** The tables whose types this load's own contract lacks ({@link completeInputContract}). */
    private upstreamTypesUnread: readonly UpstreamTable[] = [];
+   /** See {@link missingInputs}. */
+   private missing: MissingInputAnswer[] = [];
    /**
     * Each input's binding (docs/inputs.md, §3): bound, or refused by its
     * binding check, by {@link inputKey}. Undefined when nothing is refused
@@ -2112,8 +2130,8 @@ export class Package implements LoadGatedPackage {
 
    /**
     * What a version shows of itself, and why its models may not be published, over
-    * the models of its saves. Compiles no model file. Without `connections` it uses
-    * none, and leaves out what only they can refuse.
+    * the models of its saves. Compiles no model file. It has each connection's name
+    * and dialect only, and leaves out what only a connection can refuse.
     */
    public static async listVersion({
       environmentName,
@@ -2125,23 +2143,33 @@ export class Package implements LoadGatedPackage {
       stored,
       extractTargets,
       inputs,
-      connections,
       dryRun = false,
-   }: VersionToList): Promise<ListedVersion> {
-      const config = connections ?? Package.toMalloyConfig(dialects);
+      asPublishedBefore,
+   }: VersionToList & {
+      /**
+       * A spec's alone: the package's own connections, over which a publish
+       * listed its version before a load worker did. No caller in the server
+       * gives it.
+       */
+      asPublishedBefore?: MalloyConfig;
+   }): Promise<ListedVersion> {
+      const config = asPublishedBefore ?? Package.toMalloyConfig(dialects);
       const { walked, ...packageMetadata } = await readPackageMetadata(
          folder,
          paths,
          {
             bundledSkillNames: BUNDLED_SKILL_NAMES,
-            walk: Package.walkOf(packageName, folder, true),
+            walk: async (declaration) =>
+               walkWorkflows({
+                  packagePath: folder,
+                  declaration,
+                  bundledSkillNames: BUNDLED_SKILL_NAMES,
+                  withShas: true,
+               }),
          },
       );
       // A start asks it of the listing, for a server may have one at its publish alone.
       const retrieval = packageMetadata.retrieval ?? DEFAULT_PACKAGE_RETRIEVAL;
-      if (connections) {
-         assertRequiredStagesAvailable(retrieval, operatorLlmConfigured());
-      }
       const policy = new PackageModelPolicy();
       const models = new Map<string, Model>();
       const plans = new Map<string, ModelEntitiesPlan>();
@@ -2269,22 +2297,17 @@ export class Package implements LoadGatedPackage {
          }),
       );
       pkg.sourceContentSha = await contentShaOf(folder, paths, walked!);
-      Package.lastWalk = {
-         folder,
-         sourceContentSha: pkg.sourceContentSha,
-         workflowsRead: packageMetadata.workflowsRead!,
-      };
       await yielder.maybeYield();
-      enterLoadPhase("describing the compiled package");
-      const times = packageLoadTimes();
-      times?.modelsReady();
+      const counts: ListingCount[] = [];
+      pkg.listingCounts = counts;
       const { discoveryMs, lintMs } = await pkg.discoverReports("load");
-      times?.add("discovery", discoveryMs);
-      times?.add("lint", lintMs);
       pkg.renderTagWarnings = pkg.surfacedRenderTagWarnings(tagWarnings);
       await yielder.maybeYield();
-      const entities = () => pkg.computeEntities(plans);
-      await (times?.time("entities", entities) ?? entities());
+      const entitiesFrom = performance.now();
+      const degraded: EntitiesDegradation[] = [];
+      await collectEntitiesDegraded(degraded, () => pkg.computeEntities(plans));
+      if (degraded.length > 0) counts.push(["degraded", degraded]);
+      const entitiesMs = performance.now() - entitiesFrom;
       if (stored && "plan" in stored) {
          pkg.tellUnknownUpstreams(
             unknownUpstreams(stored.indexes, stored.plan),
@@ -2326,15 +2349,89 @@ export class Package implements LoadGatedPackage {
             ...(requiresLlm(retrieval) && { needsLlm: LLM_REQUIRED }),
          },
          invalidExplores: pkg.formatInvalidExplores(),
-         refusals: [
-            ...new Set([
-               ...(connections
-                  ? (await pkg.formatAuthorSqlRefusals()).split("\n")
-                  : []),
-               ...refusals,
-            ]),
-         ].filter(Boolean),
+         refusals,
+         retrieval,
+         authorSql: pkg.authorSqlOfModels(),
+         workflowsRead: packageMetadata.workflowsRead!,
+         counts,
+         ms: { discovery: discoveryMs, lint: lintMs, entities: entitiesMs },
       };
+   }
+
+   /**
+    * {@link listVersion} on a package-load worker, over saves that are on disk. What
+    * a setting or a connection decides is judged here, never there. A worker that
+    * fails fails the listing: nothing lists a version on this thread instead.
+    */
+   public static async listOnWorker(
+      job: ListingJob,
+      {
+         connections,
+         signal,
+         background,
+      }: {
+         /** The package's, for a new publish: their settings say what its authors' SQL may read. */
+         connections?: MalloyConfig;
+         signal?: AbortSignal;
+         /** Nobody waits for it (a start's kept version): see {@link MakeSavesJob.background}. */
+         background?: boolean;
+      } = {},
+   ): Promise<Pick<ListedVersion, "listing" | "refusals" | "invalidExplores">> {
+      enterLoadPhase("describing the compiled package");
+      // The models are compiled and saved: what follows is no part of making them ready.
+      const times = packageLoadTimes();
+      times?.modelsReady();
+      const { packageName, folder } = job;
+      const asked = getPackageLoadPool().listVersion(
+         { packageName, signal, background },
+         job,
+      ) as Promise<ListedVersion>;
+      // The pool's own failure (a worker that exited, a pool that stops) is a
+      // 503 to whoever waits, and is left as it is where nobody does, so that a
+      // start tries an exited worker again. What the listing itself threw is
+      // not the pool's: it comes through as it would from this thread.
+      const { listing, refusals, invalidExplores, ...told } = await asked.catch(
+         (error: unknown) =>
+            background || wasThrownInWorker(error)
+               ? Promise.reject(error)
+               : loadOutcomeOrThrow(
+                    Promise.reject<ListedVersion>(error),
+                    signal,
+                 ),
+      );
+      if (connections) {
+         assertRequiredStagesAvailable(told.retrieval, operatorLlmConfigured());
+      }
+      Package.lastWalk = {
+         folder,
+         sourceContentSha: listing.sourceContentSha,
+         workflowsRead: told.workflowsRead,
+      };
+      for (const phase of ["discovery", "lint", "entities"] as const) {
+         times?.add(phase, told.ms[phase]);
+      }
+      told.counts.forEach(recordListingCount);
+      const authorSql = connections
+         ? await Package.authorSqlRefusalText(
+              (name) => connections.connections.lookupConnection(name),
+              told.authorSql,
+           )
+         : "";
+      return {
+         listing,
+         invalidExplores,
+         refusals: [...new Set([...authorSql.split("\n"), ...refusals])].filter(
+            Boolean,
+         ),
+      };
+   }
+
+   /** While a version is listed: what it counts, for the thread that has the metrics. */
+   private listingCounts?: ListingCount[];
+
+   private count(count: ListingCount): void {
+      if (this.listingCounts) this.listingCounts.push(count);
+      else recordListingCount(count);
    }
 
    /**
@@ -2348,8 +2445,7 @@ export class Package implements LoadGatedPackage {
    };
 
    private static walkOf =
-      (packageName: string, folder: string, withShas: boolean) =>
-      (declaration: unknown) =>
+      (packageName: string, folder: string) => (declaration: unknown) =>
          loadOutcomeOrThrow(
             getPackageLoadPool().walkWorkflows(
                { packageName },
@@ -2357,7 +2453,7 @@ export class Package implements LoadGatedPackage {
                   packagePath: folder,
                   declaration,
                   bundledSkillNames: BUNDLED_SKILL_NAMES,
-                  withShas,
+                  withShas: false,
                },
             ),
          );
@@ -2382,6 +2478,7 @@ export class Package implements LoadGatedPackage {
       needsTypes,
       lacksContract,
       typesUnread = [],
+      missingInputs = [],
       ofInputs = [],
       unreadContract,
       permits,
@@ -2405,11 +2502,7 @@ export class Package implements LoadGatedPackage {
                   last?.folder !== folder ||
                   last.sourceContentSha !== sourceContentSha
                ) {
-                  return Package.walkOf(
-                     packageName,
-                     folder,
-                     false,
-                  )(declaration);
+                  return Package.walkOf(packageName, folder)(declaration);
                }
                Package.lastWalk = undefined;
                return { ...last, contentShas: new Map() };
@@ -2466,6 +2559,7 @@ export class Package implements LoadGatedPackage {
       });
       pkg.inputs = contract && { contract };
       pkg.upstreamTypesUnread = typesUnread;
+      pkg.missing = missingInputs;
       pkg.inputReads = version.listing.readers;
       if (permits) pkg.usePermits({ ...permits, facts: version.authorSql });
       pkg.hold(version, packageMetadata);
@@ -2830,6 +2924,11 @@ export class Package implements LoadGatedPackage {
             return shownInputRow({ ...bound, findings: [...own, ...recorded] });
          }),
       };
+   }
+
+   /** What a publish answers of the inputs that it could not read; nothing when it read them all. */
+   public missingInputs(): { missingInputs?: MissingInputAnswer[] } {
+      return this.missing.length > 0 ? { missingInputs: this.missing } : {};
    }
 
    /**
@@ -3523,15 +3622,6 @@ export class Package implements LoadGatedPackage {
             : undefined;
    }
 
-   /**
-    * Whether this copy was handed a contract with inputs it could not
-    * decode, which compile live: such a copy never stands for a contract
-    * read whole (docs/inputs.md, §2).
-    */
-   public leftContractInputsOut(): boolean {
-      return this.skippedInputsFinding !== undefined;
-   }
-
    private compile:
       | LastCompile
       | (ReadOutcome & { result: "unread" })
@@ -3609,6 +3699,13 @@ export class Package implements LoadGatedPackage {
     * whose sources fold its id.
     */
    private versionFiles: VersionFiles | undefined;
+
+   /** See {@link dataFilesDigest}: none for a package that is no published version. */
+   public versionDataFiles(): string | undefined {
+      return this.getVersionId() === undefined
+         ? undefined
+         : dataFilesDigest(this.versionFiles);
+   }
 
    /**
     * The version a load of it is, with its file manifest, for the load's
@@ -4300,7 +4397,7 @@ export class Package implements LoadGatedPackage {
          packageName: this.packageName,
          reasons,
       });
-      if (!this.dryRun) recordIndexUpstreamsUnknown(reasons);
+      if (!this.dryRun) this.count(["upstreams", reasons]);
    }
 
    /** Whether the build plan could not be derived at load, so `getBuildPlan` holds no stored entry. */
@@ -4636,7 +4733,7 @@ export class Package implements LoadGatedPackage {
             reasons: findings.map((f) => f.reason),
          });
          if (!this.dryRun) {
-            recordEntitiesFindings(findings.map((f) => f.reason));
+            this.count(["entities", findings.map((f) => f.reason)]);
          }
       }
       this.entities = Object.freeze(toApiEntities(results));
@@ -5036,7 +5133,8 @@ export class Package implements LoadGatedPackage {
     *  - `build-plan-unavailable` (`error`): there is no plan. `model` is
     *    the file it failed on, when the failure names one.
     *  - `build-plan-incomplete` (`warn`): the plan leaves out the files a
-    *    version refused, in fixed words, since `inputFindings` reports each.
+    *    version refused, in fixed words, since `inputFindings` reports each; or
+    *    tables of the file that `model` names, as planning them failed.
     *
     * None names or quotes what the package does not publish
     * ({@link visiblePlanFailure}).
@@ -5061,8 +5159,34 @@ export class Package implements LoadGatedPackage {
             },
          ];
       }
-      if (this.refusedModelPaths().size === 0) return [];
+      const { files = [], readAgain = [] } = this.mz.plan.unplanned ?? {};
+      const unplanned = files.map((file): ApiPackageWarning => {
+         const passes = readAgain.includes(file);
+         const { model, text } = this.visiblePlanFailure(
+            passes
+               ? `${file}: the server had no free database session to read a table that they read`
+               : `${file}: its stored tables could not be planned`,
+         );
+         return {
+            ...(model !== undefined ? { model } : {}),
+            code: BUILD_PLAN_INCOMPLETE_CODE,
+            message:
+               "The package's build plan leaves out stored tables of a " +
+               `model file, and no build makes them: ${text}. Until it ` +
+               "plans, a source of that file that declares " +
+               'freshness.fallback="refuse", itself or for a rollup, view ' +
+               "or query over it, answers 409 SOURCE_REFUSED, and any " +
+               `other answers live. ${passes ? "The server reads the table again by itself." : again}`,
+            severity: "warn",
+         };
+      });
+      // Two that the package does not publish read the same.
+      const failed = [
+         ...new Map(unplanned.map((w) => [w.message, w])).values(),
+      ];
+      if (this.refusedModelPaths().size === 0) return failed;
       return [
+         ...failed,
          {
             code: BUILD_PLAN_INCOMPLETE_CODE,
             message:
@@ -6394,7 +6518,7 @@ export class Package implements LoadGatedPackage {
       discovery: ReportDiscovery,
       durationMs: number,
    ): void {
-      recordReportDiscoveryDuration(during, durationMs);
+      this.count(["discoveryMs", during, durationMs]);
       if (during === "compile" || this.dryRun) return;
       const findings = [...this.reportWarnings, ...discovery.readerWarnings];
       const summary = summarizeReportDiscovery(
@@ -6411,7 +6535,7 @@ export class Package implements LoadGatedPackage {
             })),
          ],
       );
-      recordReportDiscovery(summary);
+      this.count(["discovery", summary]);
       logger.info("Report discovery", {
          packageName: this.packageName,
          during,
@@ -7442,7 +7566,7 @@ export class Package implements LoadGatedPackage {
          bound: { modelPath: string; sha256: string }[];
          rewrites: { modelPath: string; source: string }[];
          views: ReRootedView[];
-      };
+      } & ExtractOwnQueries;
       connections: Map<string, Connection>;
       readerStored: readonly ExtractReaderStoredSource[];
       /** Ask once the files are compiled. */
@@ -7462,10 +7586,11 @@ export class Package implements LoadGatedPackage {
       );
       try {
          const binder = extractBinderOf(config)!;
-         const [bound, texts, views] = await Promise.all([
+         const [bound, texts, views, own] = await Promise.all([
             binder.boundFiles(),
             binder.rerootedTexts(),
             binder.viewsReRooted(),
+            binder.ownQueries(),
          ]);
          const answering = new Map<string, Connection>();
          for (const { name } of environment.connections?.() ?? []) {
@@ -7484,6 +7609,7 @@ export class Package implements LoadGatedPackage {
                   source,
                })),
                views,
+               ...own,
             },
             connections: answering,
             readerStored: await binder.readerStored(),

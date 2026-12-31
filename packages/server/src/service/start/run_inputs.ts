@@ -11,10 +11,11 @@
 
 import { BadRequestError, PackageLoadTimeoutError } from "../../errors";
 import { logger } from "../../logger";
+import { redactSecrets } from "../../redaction";
 import type { VersionMaker } from "../compile/saves/version_maker";
 import type { VersionFile } from "../compile/saves/version_file";
 import { NotMadeError } from "../compile/saves/kept_versions";
-import type { BuildPlanInputs } from "../materialization";
+import type { BuildPlanInputs, FileLeftOut } from "../materialization";
 import { BuildCancelledError } from "../materialization/domain/build_cancelled";
 import { RunNotPlannedError } from "../materialization/domain/run_not_planned";
 import { PackageLoadWorkerExitedError } from "../package/load/package_load_pool";
@@ -24,21 +25,28 @@ import type { VersionAtStart } from "./kept_contracts";
 import type { VersionName } from "../environment/environment";
 
 /** What a run needs of a {@link VersionAtStart}. */
-export interface VersionToRun extends Pick<VersionAtStart, "environment"> {
+interface VersionToRun extends Pick<VersionAtStart, "environment"> {
    toMake(): Promise<Parameters<VersionMaker["buildModels"]>[0]>;
 }
 
-/** `of`: the version to build and its file, for which a capture may ask the worker too. */
+/** The version to build and its file. `leftOut`: the files that it is built without. */
+export interface ToRun {
+   version: VersionToRun;
+   file: VersionFile;
+   leftOut: readonly FileLeftOut[];
+}
+
+/** `of`: what to build, for which a capture may ask the worker too. */
 export async function runInputs(
    { environmentName, packageName, versionId }: VersionName,
-   of: () => Promise<{ version: VersionToRun; file: VersionFile }>,
+   of: () => Promise<ToRun>,
    {
       maker,
       signal,
    }: { maker: Pick<VersionMaker, "buildModels">; signal?: AbortSignal },
 ): Promise<BuildPlanInputs> {
    const made = async () => {
-      const { version, file } = await of();
+      const { version, file, leftOut } = await of();
       const { storedTables: stored } = file;
       if (!stored)
          throw new Error("The version's file plans no stored tables.");
@@ -46,9 +54,18 @@ export async function runInputs(
       if ("failed" in stored) throw new BadRequestError(stored.failed);
       const job = await version.toMake();
       const built = await maker.buildModels({ ...job, signal });
-      return { environment: version.environment, stored, built };
+      if (leftOut.length > 0) {
+         logger.warn("Not built: files that a run goes without", {
+            environmentName,
+            packageName,
+            versionId,
+            files: leftOut.map(({ path }) => path),
+            why: leftOut.map(({ why }) => redactSecrets(why, "operator")),
+         });
+      }
+      return { environment: version.environment, stored, built, leftOut };
    };
-   const { environment, stored, built } = await made().catch(
+   const { environment, stored, built, leftOut } = await made().catch(
       (error: unknown) => {
          if (signal?.aborted) throw new BuildCancelledError();
          logger.warn("What a run builds could not be planned", {
@@ -71,6 +88,7 @@ export async function runInputs(
          connection: (name) => connections.get(name),
       },
       built,
+      leftOut,
    };
 }
 

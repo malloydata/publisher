@@ -90,6 +90,13 @@ export class RunHistoryCache {
       );
    }
 
+   /** Whether the slot's history is in memory, so that reading it costs nothing. */
+   isKept(environmentId: string, packageName: string): boolean {
+      return (
+         this.slots.get(slotKey(environmentId, packageName))?.runs !== undefined
+      );
+   }
+
    private async runsOf(
       key: string,
       slot: Slot,

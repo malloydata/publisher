@@ -9,7 +9,11 @@ import * as path from "path";
 import { Client } from "pg";
 import { logger, maskedForLog } from "../logger";
 import { installSettings } from "../test_helpers/settings_env";
-import { openSpecDriver, SPEC_BACKEND } from "../test_helpers/spec_catalog";
+import {
+   openSpecDriver,
+   SPEC_BACKEND,
+   notInUtc,
+} from "../test_helpers/spec_catalog";
 import type { CatalogDriver, CatalogQueries } from "./catalog_driver";
 import { createDuckDBRepository } from "./duckdb/DuckDBRepository";
 import { initializeSchema } from "./duckdb/schema";
@@ -145,7 +149,7 @@ beforeEach(async () => {
       await onServer(`CREATE DATABASE ${database}`);
       const url = new URL(process.env.PUBLISHER_TEST_POSTGRES_URL!);
       url.pathname = `/${database}`;
-      postgresUrl = url.toString();
+      postgresUrl = notInUtc(url.toString());
    }
    await start();
    envId = (await repo().createEnvironment({ name: "env", path: "/tmp/e" })).id;

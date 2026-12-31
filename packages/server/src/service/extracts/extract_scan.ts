@@ -105,6 +105,8 @@ import { compileURL, diskFile, isCompileFile } from "../core/compile_root";
 
 /** The route an extract is declared on: `#(extract)`. */
 const EXTRACT_ROUTE = "extract";
+/** The routes of every table that a run builds. */
+const STORED_ROUTES = ["materialize", "rollup", EXTRACT_ROUTE];
 
 /**
  * An `into=` part: a letter or underscore, then letters, digits and
@@ -476,6 +478,15 @@ export function declaresExtract(text: string): boolean {
    if (!EXTRACT_NOTE.test(text)) return false;
    const notes = noteOpenersIn(text);
    return notes === undefined || declaresRoute(notes, EXTRACT_ROUTE);
+}
+
+/** Whether the author's text declares a table that a run builds, of any kind, or does not say. */
+export function declaresStoredTable(text: string): boolean {
+   const notes = noteOpenersIn(text);
+   return (
+      notes === undefined ||
+      STORED_ROUTES.some((route) => declaresRoute(notes, route))
+   );
 }
 
 /**

@@ -180,8 +180,8 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
-    # Near 25 minutes in all when the shards are balanced; one that took many new
-    # specs without a timing was cancelled at 30 while passing.
+    # Near 33 minutes in all when the shards are balanced; one that took many new
+    # specs without a timing was cancelled at 45 while passing.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -232,7 +232,7 @@ jobs:
     name: "Linux: server integration"
     if: inputs.linux && !inputs.skip_tests && !inputs.unit_only
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    timeout-minutes: 40 # Passing runs took 24 to 26.5 minutes in December, and every spec under tests/integration joins it.
     steps:
       - uses: actions/checkout@v4
         with:
@@ -495,9 +495,9 @@ jobs:
           {"os":"macos-latest","shard":3,"of":3,"clients":true,"suites":"server (3/3), SDK, Console, skills, examples, scripts, CLI"}' || '')) }}
     runs-on: ${{ matrix.os }}
     # A macOS server shard has room for a slow machine: one ran past 75 minutes
-    # with its tests still passing. A Windows shard takes up to about 40: the
-    # materialization specs run nearly twice as long there as on Linux, whose
-    # durations place the files, so a fifth shard would not shorten the longest.
+    # with its tests still passing. A Windows shard takes up to about 48: some
+    # specs run nearly twice as long there as on Linux, whose durations place
+    # the files.
     timeout-minutes: ${{ matrix.shard && (matrix.os == 'macos-latest' && 120 || 60) || 30 }}
 
     steps:

@@ -414,6 +414,41 @@ describe("Materialization Commands", () => {
     expect(code).toBe(1);
   });
 
+  test.each([
+    [true, " Run it again once what people.malloy reads is back."],
+    [false, ""],
+  ])(
+    "a run that went without a file exits 1 and names it (retryable: %p)",
+    async (retryable, again) => {
+      const client = hiddenClient(
+        [servedItem],
+        0,
+        { built: 1 },
+        manifestOf(["e-orders"], {}),
+      ) as unknown as { getMaterialization: unknown };
+      client.getMaterialization = mock(() =>
+        Promise.resolve({
+          id: "m1",
+          status: "MANIFEST_FILE_READY",
+          metadata: {
+            autoLoad: "loaded",
+            omittedFiles: [
+              { file: "people.malloy", reason: "model_refused", retryable },
+            ],
+          },
+          manifest: manifestOf(["e-orders"], {}),
+        }),
+      );
+      const { code, text } = await runWarnings(
+        client as unknown as PublisherClient,
+      );
+      expect(code).toBe(1);
+      expect(text).toContain(
+        `Left out: 1 file (people.malloy). What they declare was not built; tables built before from the same text go on being used.${again}`,
+      );
+    },
+  );
+
   test("a failed rebuild that keeps its old table says it is served from the last good build", async () => {
     const { code, text } = await runWarnings(
       hiddenClient(

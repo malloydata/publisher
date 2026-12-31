@@ -196,6 +196,17 @@ drifted lends its columns no type. A host's contract is completed only by its ho
 `upstreamSchemas`, each load reads the build plan's types live. Releases before 0.30.0 ignore the
 field, and two contracts are compared on `inputs` alone.
 
+**A publish says which types changed** (0.33.0). Its answer has the package warning
+`load-input-type-changed` for each table and `.sql()` text with a column of another type than in the
+version published last before it, whatever the two version numbers are. "Before" is the order in which
+this server received the versions, so on servers that a host fills, two may answer differently. The
+warning names the columns, with both types, a long one cut. Publisher compares the contracts of the
+two versions, by the database's own types where both have them, and reads no database for it. Two
+spellings of one type, such as Postgres's `int4` and `integer`, are no change. A first version has no such warning, and neither has
+one while it or the version before it has no whole contract. A column or a table that only one of
+the two reads is no change of a type. The warning refuses nothing, and is on no other answer: not on
+a dry run, a reload or a read of the package.
+
 **Where a contract lives.** The strict load that captures a contract returns it, in both forms: the
 `contracts.malloy` text and the machine form. Publisher never writes either into the package format.
 
@@ -245,11 +256,28 @@ sha256 (64 lower-case hex digits) of the file's exact bytes:
    once, checks the hash and keeps the file, so it needs the location no more, also after a restart.
 
 A 404 with `missingInputs` says what keeps the version from having a whole contract: each input
-with its connection, its table as the model writes it (`sql:` for a SQL text, `table:` for a path that is not shown) and a `reason`. The
+with its connection, its table as the model writes it (`sql:` for a SQL text, `table:` for a path that is not shown) and a `reason`.
+A connection that could not be opened, or is no longer configured, is one entry (from 0.33.0), with
+`connection:` in place of a table: what the version reads on it is not known until it opens. Such
+an entry can stay after the connection has opened, until a capture that reads more is taken. From
+0.33.0 an input whose database was not reached has the reason `not_finished`, which was
+`table_unreadable` for a table and `sql_refused` for a SQL text, and the finding of a reload with
+`strict=true` for it is `load-check-incomplete`, which was `load-table-missing` or `load-sql-refused`. The
 version can answer queries all the same: when only a stored source needs the missing table, that
 source alone is refused. So a 404 here does not mean that the version is down. The list is empty
 when no try to capture the contract has ended since the server started, or when a model file does not
 compile. Ask again later, or run the check of the version's inputs, which tries the capture too.
+
+While a version that was accepted with `strict=false` waits for an input, the server captures the
+version again from time to time. If the database does not give the column types of a stored source's
+table in such a capture, or before a restart that follows it, that source can answer live, or be
+refused with `freshness.fallback=refuse`. It returns to its table when a later try reads the types. A reload of
+the package (`?reload=true`) tries at once.
+
+From 0.33.0 the answer to a publish has the same list, `missingInputs`, when the publish could not
+read some of the package's inputs or could not open one of its connections. It is absent when every
+input was read, and it is not on a dry run, a reload or a read of the package. A strict publish is refused instead, and its findings say
+what could not be read.
 
 The file that a host named is kept and answered as the host wrote it. When it lacks something the
 version reads, as a contract from 0.30.x can, the server adds only that. The route then answers the
@@ -334,7 +362,9 @@ answers the new contract), `captured` when it is the version's own capture, stor
 version no host owns. A host's version (host-owned, or bound to a build manifest) answers `host` or
 404, never a stored capture: its contract is the host's. As for the capture load, a recorded
 location that holds no contract is none, so a version no host owns answers its stored capture of
-this content in its place. That answer describes what is stored, not a copy already loaded: a
+this content in its place. From 0.33.0 a capture does not outlive a file that a host named after it:
+when that file lacks something the version reads and can no longer be read, the answer is 404. A
+`captured` answer describes what is stored, not a copy already loaded: a
 load that cannot use the version's recorded contract is refused, and never compiles live instead
 (item 26), while a copy loaded before keeps the contract it loaded. A read of the location that fails otherwise (a timeout, the network)
 answers 500. A location or capture stored for other content is none. With none, it answers 404
@@ -674,6 +704,10 @@ behind the gateway.
 in the background. Its first load and a `?reload=true` read every table; a save in watch mode reads
 only the tables that no load has read since a connection was last edited, and always the package's
 own data files. A save of a data file that the package reads is such a save, with no model edited.
+When a save or a reload cannot read a table or an SQL text, or cannot open a connection (from 0.32.5),
+it changes nothing, unless the package that answers lacked the same already. That holds for one that
+only a new or edited file reads too. The package answers on as before, `/status` says why with
+`stale: true`, and no other edit of the package is served until a load succeeds.
 
 **The residual, plainly.** Checks read the catalog now and then. Between them, a column whose type
 changed may serve wrong values, and a dropped column fails at the warehouse rather than as a
@@ -909,17 +943,18 @@ when the broken binding is upstream, the input a build reads:
     too much, it is refused, `409 SOURCE_REFUSED`, instead of running live: with
     `load-table-unbuilt` before its first build, `load-table-withdrawn` once its table is taken
     out of serving for drift, an incompatibility or an edit that points its connection elsewhere,
-    and `load-table-expired` past its bound. `refuse` holds this way while the build plan has the
-    table, and also when the table has no address or a table it reads could not be read. A source
-    whose declaration is refused for almost any other reason is answered as if it had no
-    `#(materialize)`, normally live, under `refuse` too
-    ([freshness 2.1](freshness.md#21-the-keys-and-a-tables-states)). Where the fallback applies,
+    and `load-table-expired` past its bound. `refuse` holds this way, from 0.33.0, also for a source,
+    persisted view or named query that can never be built: `load-table-unbuilt`, whose `why` gives
+    the reason code and does not clear by itself. The exceptions are a connection that can hold no
+    table and an extract's reader; and a source that refines a stored one is answered from that one's
+    table while it can answer, never live ([freshness 2.1](freshness.md#21-the-keys-and-a-tables-states)). Where
+    the fallback applies,
     only the declared one counts: a fallback a host's manifest entry still carries is ignored (on
     the bind, the stored-answer retry and a covering rollup, view or query
     alike), as a window or max it carries is. A table
     several sources share takes the strictest fallback: one that declares `refuse` refuses for all
     of them. A `refuse` rollup, persisted view or named query refuses
-    the queries it covers the same way, also when its table has no address: it reads a `virtual()`
+    the queries it covers the same way, a rollup also when its table has no address: it reads a `virtual()`
     source, or the columns of a table it reads, or the type of one it reads, could not be read when the
     package loaded. A persisted view covers only a call on the source that declares it, and a named
     query only a call by its name: the view called on an extension or a renaming of that source, and
@@ -1476,7 +1511,7 @@ code upper-cased.
 | `load-sql-refused` | error | DuckDB says the SQL of a `.sql()` input is itself wrong: a syntax error, or, under a contract captured on DuckDB 1.x, a function it does not have or one that does not take the types it is given (0.30.0). Under a contract captured on DuckDB 2.0, or once a check has read the input on it, the last two are `load-check-incomplete`: the SQL ran there, so the data made it fail, as a CSV with no rows yet does. DuckDB's error can name values, so only the server log carries it. A later check reads it again, since the types an input is read with can come back | the same |
 | `load-table-unreadable` | error | a declared contract's type check failed other than by a missing field or a type mismatch, or an extract the binder refused with no code of its own. Since 0.25.1 a read the database refused (permission denied, or Snowflake's `does not exist or not authorized`) is no longer reported as it: it is `load-check-incomplete` | the same |
 | `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone, an unreachable connection included, is `load-check-incomplete` | the same |
-| `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, so no stored table satisfies its source's contract | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |
+| `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, or (from 0.33.0) can never be built as its model is written, so no stored table satisfies its source's contract; `why` then gives the reason code and says that it does not clear by itself | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-withdrawn` | error | a stored table whose `freshness.fallback` is `refuse` was built here but taken out of serving for drift or an incompatibility (its table no longer holds what its contract records, or could not be read), or because an edit pointed its connection elsewhere and the build plan has not been made again yet; from 0.31.0 also one whose table is good, while the source's text does not compile over it (`why` names the reason, and only a changed model repairs it) | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check, or a read finds it unchanged: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-key-conflict` | error | not sent since 0.31.0, when a query on either of two stored sources with the same SQL, and a build that reads one of them, began to read that source's own table, whatever the bound manifest gives them. Before, a query that could have read one source's table for the other was refused | nothing |
 | `load-table-entry-missing` | warn | a host's manifest is bound to the version and has no entry for a stored table its build plan holds (the table's serve verdict is `awaiting_build`). New in 0.27.1. On `/status` `inputFindings` with the host-only `manifestEntry` naming the source (`sourceName`), its address (`sourceEntityId`), its connection, and a rollup's authored `name=` (`tableName`); `message` and `why` name nothing. Its `detectedAt` on `/status` is the first read that found it, held across the copies a re-check or sweep loads. Clears once a bound manifest holds an entry for it that this server binds, or the manifest is cleared. Never on a standalone server's own run store, which binds what it has built | nothing itself: the source answers by its `freshness.fallback`, live, or `load-table-unbuilt` under `refuse` |
@@ -1493,10 +1528,11 @@ code upper-cased.
 | `load-extract-unchecked` | warn | an extract's own query reads a table the version's contract does not hold: an earlier release published the version, before 0.30.1 or while the table could not be read, or could not store the type of one of its columns, and this server could not read the table since. A package warning, one per extract, gone once the server has read the table. No version published on 0.31.0 gets it. New in 0.30.1 | the extract's builds (`source_refused`) when 0.30.1 or 0.30.2 published the version without the table; nothing for an earlier one, or where the type could not be stored |
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
 | `load-binding-record-passed-over` | warn | a placement's or manifest bind's `bindingRecord` was not applied because the version has no input contract (its host named no `contractLocation`); cause `contract`, its generation in `detail`. The version is held to the contract this server captures for it | nothing |
-| `load-contract-absent` | warn | the version has no whole contract yet: a table or an SQL text that it reads could not be read in full when its contract was recorded, and none came from a host (`detail.reason` `no_location`; `capture_set_aside` is no longer reported); cause `contract`. What reads an input whose columns could not be read does not answer; where only the database's own column types could not be read, or an output column has no name, it answers. They are read again when a query names the version, at a reload and at a check | nothing |
+| `load-contract-absent` | warn | the version has no whole contract yet: a table or an SQL text that it reads could not be read in full, or a connection could not be opened, or is no longer configured, when its contract was recorded, and none came from a host (`detail.reason` `no_location`; `capture_set_aside` is no longer reported); cause `contract`. What reads an input whose columns could not be read does not answer; where only the database's own column types could not be read, or an output column has no name, it answers. They are read again when a query names the version, at a reload and at a check | nothing |
 | `load-contract-unreadable` | warn | a later release wrote the version's recorded contract, in a format that this release does not read; cause `contract`. The version is held to what its tables hold when it is loaded, and the recorded contract stays as it is (item 26). Before 0.31.0: any contract that could not be read, whose version compiled live, unchecked | nothing |
 | `load-virtual-type-conflict` | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
 | `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the check's deadline, or its read failed without saying that one table is gone: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), the read was refused (permission denied, or Snowflake's `does not exist or not authorized`, at any level), a schema, dataset, database or catalog is missing, a credential, extension, download or HTTP read failed, a declared input's check file found missing a table the check's own reads had found (0.25.1), or the error is one Publisher does not know; or no check has read an input DuckDB 2.0 may type otherwise since the version was published on 0.29.x or earlier (0.30.0) | nothing: the handle keeps the verdict it had, and such an input is refused, to queries and builds, until one reads it |
+| `load-input-type-changed` | warn | since 0.33.0: a column has another type than in the version published last before this one ([§2](#2-contracts)). A package warning, on the answer to a publish alone; one per table or `.sql()` text, with the columns and both types | nothing |
 | `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, and a gate's own 403. Since 0.25.0 an

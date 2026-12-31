@@ -23,6 +23,7 @@ import type { PackageAnnotationFinding } from "../../core/annotations/annotation
 import { parseSourceID } from "../../core/source_identity";
 import type { FreshnessLink } from "../domain/freshness_facts";
 import { neverLiveOf } from "../domain/never_live";
+import { settledRefusals } from "./settled_refusals";
 import { finalizeOmissions } from "../domain/omitted_sources";
 import { countRefusal, type PackagePlan } from "../domain/package_plan";
 import { catalogAuthorSqlMessage } from "../domain/source_connection_type";
@@ -86,8 +87,12 @@ export function planAtSettings(stored: StoredTables, settings: Settings): Plan {
       eligibilityRefused: { ...stored.plan.eligibilityRefused },
    };
    const why = new Map<string, string>();
+   const refused = refuseAuthorSql(atItsAddresses(plan), stored, why);
    return judged(
-      refuseAuthorSql(atItsAddresses(plan), stored, why),
+      {
+         ...refused,
+         plan: settledRefusals(refused.plan, refused.heldRollups),
+      },
       stored,
       why,
    );

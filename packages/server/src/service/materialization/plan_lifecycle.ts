@@ -133,6 +133,12 @@ interface PlanRecord {
     * (`withheldKeysOf`): no manifest handed to Malloy holds one.
     */
    withheldKeys: ReadonlySet<string>;
+   /** See PackagePlan.sourceBases. */
+   sourceBases: PackagePlan["sourceBases"];
+   /** See PackagePlan.heldRollups. */
+   heldRollups: PackagePlan["heldRollups"];
+   /** See PackagePlan.unplanned. */
+   unplanned?: PackagePlan["unplanned"];
    /** See PackagePlan.freshnessFacts. */
    freshnessFacts: FreshnessFacts;
    /**
@@ -164,6 +170,8 @@ const EMPTY_RECORD: PlanRecord = {
    connectionDigests: {},
    rollupBases: {},
    withheldKeys: new Set(),
+   sourceBases: {},
+   heldRollups: {},
    freshnessFacts: noFreshnessFacts(),
    unboundAddresses: new Set(),
 };
@@ -407,6 +415,21 @@ export class PlanLifecycle {
    get rollupsKeepingGates(): ReadonlySet<string> {
       return this.serving().rollupsKeepingGates;
    }
+   /** See PackagePlan.sourceBases. */
+   get sourceBases(): PackagePlan["sourceBases"] {
+      return this.serving().sourceBases;
+   }
+
+   /** See PackagePlan.heldRollups. */
+   get heldRollups(): PackagePlan["heldRollups"] {
+      return this.serving().heldRollups;
+   }
+
+   /** See PackagePlan.unplanned. */
+   get unplanned(): PackagePlan["unplanned"] {
+      return this.serving().unplanned;
+   }
+
    /** The base and grain of each refused rollup, by its sourceID. */
    get refusedRollups(): Record<string, RefusedRollup> {
       return this.serving().refusedRollups;
@@ -639,6 +662,9 @@ export class PlanLifecycle {
          connectionDigests: outcome.connectionDigests,
          rollupBases: rollupBasesOf(outcome.tables),
          withheldKeys: withheldKeysOf(outcome.addresses),
+         sourceBases: outcome.sourceBases,
+         heldRollups: outcome.heldRollups,
+         unplanned: outcome.unplanned,
          freshnessFacts: outcome.freshnessFacts ?? noFreshnessFacts(),
          unboundAddresses: new Set(),
       };

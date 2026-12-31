@@ -9,7 +9,9 @@
  * caller that folds history (what a package serves, which tables a run owns,
  * what a reclaim may drop) reads it here, and nothing else lists runs with no
  * limit (run_history_reads.spec.ts); the folds themselves are
- * domain/serving_line.ts's. Effects: reads the store, or its kept copy.
+ * domain/serving_line.ts's. What a package serves is read as the one run that
+ * says so where the store can answer it (`newestServingRun`), and folded from
+ * the history where it cannot. Effects: reads the store, or its kept copy.
  */
 
 import type {
@@ -61,7 +63,7 @@ export async function readRunHistory(
 export function runStoreBindingResolverFor(
    repository: Pick<
       ResourceRepository,
-      "listMaterializations" | "listRunHistory"
+      "listMaterializations" | "listRunHistory" | "newestServingRun"
    >,
    environmentId: string,
 ): (
@@ -69,6 +71,16 @@ export function runStoreBindingResolverFor(
    reader: ServingReader,
 ) => Promise<Record<string, ManifestEntry>> {
    return async (packageName, reader) => {
+      const newest = await repository.newestServingRun?.(
+         environmentId,
+         packageName,
+         reader,
+      );
+      if (newest === null) return {};
+      if (newest) {
+         const entries = newestServingEntries([newest.run], reader);
+         return newest.isAnyActive ? withoutPassedKeyChecks(entries) : entries;
+      }
       const runs = await readRunHistory(
          repository,
          environmentId,

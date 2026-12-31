@@ -15,6 +15,7 @@ import {
    contractServer,
    type ContractServer,
 } from "../../test_helpers/contract_server";
+import { putContractLocation } from "../../test_helpers/contract_location";
 import { checksOver, modelsIn } from "../../test_helpers/held_checks";
 import { sha256Hex } from "../address/digest";
 import { ConnectionPoolExhaustedError } from "../../errors";
@@ -483,11 +484,11 @@ it("does not keep what it captured when its host names a contract meanwhile", as
       () => keepContract(untyped),
    ];
    for (const contractBefore of contracts) {
-      await server.store.setVersionContractLocation(...KEY, null, contentHash);
+      await putContractLocation(server.db, KEY, null, contentHash);
       await contractBefore();
       const { held } = await started({
          duringJob: () =>
-            server.store.setVersionContractLocation(...KEY, file, contentHash),
+            putContractLocation(server.db, KEY, file, contentHash),
       });
       await held.captureWaiting();
       expect(await whole()).toBeNull();
@@ -613,11 +614,7 @@ it.each([
       );
       fs.writeFileSync(file, JSON.stringify({ schema: untyped }));
       await server.store.deleteVersionContract(...KEY);
-      await server.store.setVersionContractLocation(
-         ...KEY,
-         file,
-         row!.contentHash,
-      );
+      await putContractLocation(server.db, KEY, file, row!.contentHash);
       const { held } = await started();
       expect(shown(held)).toMatchObject({ state: "loaded", bound: [] });
       await held.captureWaiting();
