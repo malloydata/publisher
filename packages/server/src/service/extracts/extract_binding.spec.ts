@@ -6141,6 +6141,182 @@ source: over(who::string is 'Other') is s extend {}
          expect((await binder.planExtracts())[0].sql).toBe("");
       });
    }
+
+   it("is built where it copies, by table, one that such a join is on", async () => {
+      expect(
+         await refusedOf({
+            "m.malloy":
+               D +
+               COPY("u", "d -> { select: id }") +
+               JOINED("e", "u") +
+               COPY("t", "credible.table('u') -> { select: id }"),
+         }),
+      ).toEqual({ t: undefined, u: undefined });
+   });
+
+   /** The refusals of `text`, whose live queries read `live`, of the same length, in place of `was`. */
+   const refusedLive = async (text: string, was: string, live: string) => {
+      expect(live).toHaveLength(was.length);
+      const { scan, refusals } = await loadOf({ "m.malloy": text });
+      const texts = scan.texts as Map<string, string>;
+      texts.set("m.malloy", text.replace(was, live));
+      return refusals();
+   };
+
+   it("is refused where only its origin's SQL differs, beside a join of another", async () => {
+      const text = `source: o is pg.sql("SELECT 1::BIGINT AS id")\n${D}${COPY("t", "o -> { select: id }")}${COPY("u", "d -> { select: id }")}${JOINED("e", "u")}`;
+      const same = await refusedLive(text, "SELECT 1", "SELECT 1");
+      expect(same).toEqual({ t: undefined, u: undefined });
+      const { t, u } = await refusedLive(text, "SELECT 1", "SELECT 2");
+      expect(t?.code).toBe("extract-invalid");
+      expect(t?.message).toContain("their SQL is not the same");
+      expect(u).toBeUndefined();
+   });
+
+   for (const joined of ["u", "v", "t"]) {
+      it(`is refused where a caller's gate is two copies up, beside a join on ${joined}`, async () => {
+         const note = `//(authorize) "true"\n`;
+         for (const gated of ["g", "u"]) {
+            const at = (name: string) => (name === gated ? note : "");
+            const text = `${D}${at("g")}source: g is d extend {}\n${at("u")}${COPY("u", "g -> { select: id }")}${COPY("v", "u -> { select: id }")}${COPY("t", "v -> { select: id }")}${JOINED("e", joined)}`;
+            const same = await refusedLive(text, note, note);
+            expect(Object.values(same).filter(Boolean)).toEqual([]);
+            const gate = `#(authorize) "true" \n`;
+            const { t } = await refusedLive(text, note, gate);
+            expect([gated, t?.code]).toEqual([gated, EXTRACT_GATE_REFUSAL]);
+         }
+      });
+   }
+
+   it("compiles its file over copies once for the extracts that copy the same ones", async () => {
+      /** What comparing `n` extracts takes. */
+      const taken = async (n: number, body: (at: number) => string) => {
+         const { refusals } = await loadOf({
+            "m.malloy": `${D}${COPY("u", "d -> { select: id }")}${JOINED("e", "u")}${Array.from({ length: n }, (_, at) => COPY(`t${at}`, body(at))).join("")}`,
+         });
+         const reroots = spyOn(ExtractBinder.prototype, "rerootedFiles");
+         const loads = spyOn(Runtime.prototype, "loadModel");
+         // The labels each copy carries are read apart from the comparison.
+         const labels = spyOn(
+            ExtractBinder.prototype as unknown as {
+               outputsAsWritten(): Promise<undefined>;
+            },
+            "outputsAsWritten",
+         ).mockResolvedValue(undefined);
+         try {
+            const refused = await refusals();
+            expect(Object.keys(refused)).toHaveLength(n + 1);
+            expect(Object.values(refused).filter(Boolean)).toEqual([]);
+            return {
+               reroots: reroots.mock.calls.length,
+               files: loads.mock.calls.filter(
+                  ([from]) => (from as unknown) instanceof URL,
+               ).length,
+            };
+         } finally {
+            reroots.mockRestore();
+            loads.mockRestore();
+            labels.mockRestore();
+         }
+      };
+      for (const from of ["d", "u"]) {
+         const body = (at: number) => `${from} -> { select: id, n is ${at} }`;
+         expect([from, await taken(8, body)]).toEqual([
+            from,
+            await taken(2, body),
+         ]);
+      }
+   }, 60_000);
+
+   describe("keeps its compiles to one plan", () => {
+      const SAME = `source: o is pg.table('main.src_orders')
+${COPY("t", "o -> { select: * }")}${COPY("u", "t -> { select: * }")}${JOINED("e", "t")}`;
+      const binderOver = async (
+         name: string,
+         text: string,
+         connections: Record<string, Connection>,
+      ) => {
+         const binder = new ExtractBinder(
+            {
+               packageName: name,
+               packagePath: writePackage(name, { "m.malloy": text }),
+            },
+            env,
+            async (n) => connections[n ?? ""],
+         );
+         binder.adopt(await binder.scan());
+         return binder;
+      };
+      const planOf = async (binder: ExtractBinder) => {
+         const planned = await binder.planExtracts();
+         expect(planned.map((p) => p.refusal)).toEqual([undefined, undefined]);
+         return planned.map((p) => p.sql).join("\n");
+      };
+
+      it("of one version of a package", async () => {
+         const connections = { credible: managed, pg: origin };
+         const one = await binderOver("versions", SAME, connections);
+         // Another version of the same package, at the same path.
+         const two = await binderOver(
+            "versions",
+            SAME.replace(
+               "o -> { select: * }",
+               "o -> { select: id, n is 4242 }",
+            ),
+            connections,
+         );
+         const [first, second] = await Promise.all([planOf(one), planOf(two)]);
+         expect([first.includes("4242"), second.includes("4242")]).toEqual([
+            false,
+            true,
+         ]);
+         expect([await planOf(one), await planOf(two)]).toEqual([
+            first,
+            second,
+         ]);
+      });
+
+      it("of one environment, whose connection of the same name leads elsewhere", async () => {
+         const other = new DuckDBConnection("pg", ":memory:");
+         try {
+            await other.runSQL(
+               "CREATE TABLE src_orders AS SELECT 2::BIGINT AS id, 'b' AS elsewhere",
+            );
+            const [here, there] = await Promise.all(
+               [origin, other].map((pg) =>
+                  binderOver("environments", SAME, { credible: managed, pg }),
+               ),
+            );
+            const plans = () => Promise.all([planOf(here), planOf(there)]);
+            const plan = await plans();
+            expect(plan.map((sql) => sql.includes("elsewhere"))).toEqual([
+               false,
+               true,
+            ]);
+            expect(await plans()).toEqual(plan);
+         } finally {
+            await other.close();
+         }
+      });
+
+      it("and asks again at the next, after one that failed", async () => {
+         const { binder } = await loadOf({ "m.malloy": SAME });
+         const files = spyOn(
+            ExtractBinder.prototype,
+            "rerootedFiles",
+         ).mockRejectedValue(new Error("connect ECONNREFUSED"));
+         try {
+            const { t, u } = await refusalsOf(binder);
+            expect([t?.undecided, u?.undecided]).toEqual(["build", "build"]);
+         } finally {
+            files.mockRestore();
+         }
+         expect(await refusalsOf(binder)).toEqual({
+            t: undefined,
+            u: undefined,
+         });
+      });
+   });
 });
 
 describe("an extract over a stored source with a parameter default", () => {

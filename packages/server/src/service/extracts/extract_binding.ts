@@ -3383,16 +3383,30 @@ export function connectionsWaitedFor(
    };
 }
 
+/** A scan's files under one runtime: each compiled as written, or with some extracts read from their copies. */
+interface WrittenFiles {
+   runtime: Runtime;
+   /** Each declaring file's model, but one that failed ({@link keptModel}). */
+   files: Map<string, ModelMaterializer>;
+   /** The files that did not compile, or not in time: of these texts alone. */
+   fails: Set<string>;
+}
+
 /** The translations one scan's compiles share ({@link translationScope}). */
 interface ScanTranslations {
    /** Each extract's own text, and the definitions extracts share, by text. */
    ownText: Map<string, ModelMaterializer>;
    /** Each declaring file's model as written, under the scan's connections (extract_live_check.ts). */
-   live?: { runtime: Runtime; files: Map<string, ModelMaterializer> };
-   /** The declaring files whose {@link live} model did not compile, or not in time. */
-   liveFails?: Set<string>;
+   live?: WrittenFiles;
+   /**
+    * The same, over copies ({@link ExtractBinder.filesOverCopies}), by the
+    * extracts left as written. The rest of what they compile from, the texts,
+    * the connections and the addresses of the copies, is the scan's, and no
+    * given has a value in them.
+    */
+   overCopies?: Map<string, Promise<WrittenFiles>>;
    /** One runtime for the scan's declaring files, compiled as written, and each file's model. */
-   asWritten?: { runtime: Runtime; files: Map<string, ModelMaterializer> };
+   asWritten?: WrittenFiles;
 }
 
 /**
@@ -3915,15 +3929,14 @@ function withCopied(
    return own;
 }
 
-/** The re-roots of the extracts whose copies `d` does not read, itself or through another: `d`'s own among them. */
-function rerootsBeside(
-   d: ExtractDeclaration,
+/** The re-roots of every extract but those of `asWritten`. */
+function rerootsBut(
+   asWritten: ReadonlySet<ExtractDeclaration>,
    scan: ExtractScan,
 ): ReadonlySet<TextEdit> {
-   const copied = withCopied(d, scan);
    const out = new Set<TextEdit>();
    for (const e of scan.declarations) {
-      if (e !== d && copied.has(e)) continue;
+      if (asWritten.has(e)) continue;
       if (e.reroot) out.add(e.reroot);
       // The calls of a view target, each put in for its generated query.
       if (e.generatedQuery === undefined) continue;
@@ -5458,7 +5471,9 @@ export class ExtractBinder {
          scan,
          this.liveConnections(scan),
       ));
-      const beside = rerootsBeside(d, scan);
+      // Those it copies, itself or through another.
+      const copied = new Set(withCopied(d, scan));
+      copied.delete(d);
       // The live query compiles in its whole file.
       const inItsFile = scan.declarations.filter(
          (o) => o.modelPath === d.modelPath,
@@ -5492,26 +5507,22 @@ export class ExtractBinder {
             );
             return { sql, connectionName: source.connectionName };
          };
-         const compiles = (files: typeof live) =>
-            newDeadline()
-               .bound(d.queryName, this.writtenModel(files, d).getModel())
-               .then(
-                  () => true,
-                  () => false,
-               );
-         const overCopies = async (
-            only: (edit: TextEdit) => boolean,
-            form?: "as scanned",
-         ) => {
-            deadline = newDeadline();
-            return this.writtenFiles(
-               scan,
-               this.liveConnections(scan),
-               await deadline.bound(
+         const compiles = async (written: WrittenFiles) => {
+            if (written.fails.has(d.modelPath)) return false;
+            try {
+               await newDeadline().bound(
                   d.queryName,
-                  this.rerootedFiles(scan, only, form),
-               ),
-            );
+                  this.writtenModel(written, d).getModel(),
+               );
+               return true;
+            } catch {
+               written.fails.add(d.modelPath);
+               return false;
+            }
+         };
+         const overCopies = (asWritten?: ReadonlySet<ExtractDeclaration>) => {
+            deadline = newDeadline();
+            return this.filesOverCopies(scan, deadline, d.queryName, asWritten);
          };
          // The extract's own text first: one it cannot compile is never
          // built, and a cycle of copies is refused there, where a compile of
@@ -5523,23 +5534,15 @@ export class ExtractBinder {
          // or an extract whose origin does not answer. That says nothing of
          // this one's query, so the file is then compiled as it is served,
          // but for the extracts this one copies. Left to its plan at a load.
-         shared.liveFails ??= new Set();
-         if (
-            beside.size > 0 &&
-            !shared.liveFails.has(d.modelPath) &&
-            !(await compiles(live))
-         ) {
-            shared.liveFails.add(d.modelPath);
-         }
-         if (beside.size > 0 && shared.liveFails.has(d.modelPath)) {
+         if (!(await compiles(live))) {
             if (!building) return undefined;
-            live = await overCopies((e) => beside.has(e));
+            live = await overCopies(copied);
             // Such a join may be on an extract that it copies: then what is
             // built, which reads that one's copy, is compared with the query
             // over that copy. That one is compared with its own live query,
             // and refused with those that copy it ({@link refuseCopies}).
-            if (d.unchained && !(await compiles(live))) {
-               live = await overCopies(() => true, "as scanned");
+            if (copied.size > 0 && !(await compiles(live))) {
+               live = await overCopies();
                stored = await buildOf(d);
             }
          }
@@ -5609,6 +5612,44 @@ export class ExtractBinder {
       }
       this.matchesLive.add(d);
       return undefined;
+   }
+
+   /**
+    * `scan`'s files with each extract read from its copy but those of
+    * `asWritten`; without it every one, each as an extract that copies it
+    * reads it. Made once per set in an operation ({@link translationScope}),
+    * within `deadline`: a failure is not kept, so the next asks again.
+    */
+   private async filesOverCopies(
+      scan: ExtractScan,
+      deadline: DescribeDeadline,
+      what: string,
+      asWritten?: ReadonlySet<ExtractDeclaration>,
+   ): Promise<WrittenFiles> {
+      const kept = (this.translationsOf(scan).overCopies ??= new Map());
+      const key = asWritten
+         ? scan.declarations
+              .flatMap((o, at) => (asWritten.has(o) ? [at] : []))
+              .join()
+         : "every one";
+      let made = kept.get(key);
+      if (!made) {
+         const put = asWritten && rerootsBut(asWritten, scan);
+         made = this.rerootedFiles(
+            scan,
+            put && ((e) => put.has(e)),
+            put ? "carried" : "as scanned",
+         ).then((texts) =>
+            this.writtenFiles(scan, this.liveConnections(scan), texts),
+         );
+         kept.set(key, made);
+      }
+      try {
+         return await deadline.bound(what, made);
+      } catch (error) {
+         if (kept.get(key) === made) kept.delete(key);
+         throw error;
+      }
    }
 
    /**
@@ -7400,7 +7441,7 @@ export class ExtractBinder {
 
    /** `d`'s declaring file's model in `written`, translated once. */
    private writtenModel(
-      { runtime, files }: NonNullable<ScanTranslations["asWritten"]>,
+      { runtime, files }: WrittenFiles,
       d: ExtractDeclaration,
    ): ModelMaterializer {
       return keptModel(files, d.modelPath, () =>
@@ -7413,7 +7454,7 @@ export class ExtractBinder {
       scan: ExtractScan,
       connections: LookupConnection<Connection>,
       texts: readonly { modelPath: string; source: string }[] = [],
-   ): NonNullable<ScanTranslations["asWritten"]> {
+   ): WrittenFiles {
       const root = nodePath.resolve(this.pkg.packagePath);
       return {
          runtime: new Runtime({
@@ -7445,6 +7486,7 @@ export class ExtractBinder {
             cacheManager: new CacheManager(new InMemoryModelCache()),
          }),
          files: new Map(),
+         fails: new Set(),
       };
    }
 }
