@@ -653,14 +653,20 @@ jobs:
       # reloads those modules for every file and made the unit suite slower,
       # not faster.
       #
+      # On macOS the unit specs run as two processes, one after the other, each
+      # with half of the shard's files. One process ran out of threads or memory
+      # near the end of a shard, and Bun crashed there on three runs in a row.
+      #
       # The unit and component suites run in the background into logs that
       # are printed once all three have finished, so the outputs do not
-      # interleave; the step fails if any suite does.
+      # interleave; the step fails if any suite does, and names each process
+      # with its exit code.
       - name: Run unit, component and integration tests
         if: ${{ !cancelled() && matrix.shard && steps.setup.outcome == 'success' }}
         env:
           USERPROFILE: ${{ runner.os == 'Windows' && env.WINDOWS_USERPROFILE || '' }}
           SHARD: ${{ matrix.shard }}/${{ matrix.of }}
+          UNIT_PARTS: ${{ matrix.os == 'macos-latest' && 'unit-1 unit-2' || 'unit' }}
           OLDER_LINE: ${{ inputs.older_line }}
         run: |
           timings=tests/shard-timings.json
@@ -669,11 +675,34 @@ jobs:
           if [ "$OLDER_LINE" != true ]; then
             quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           fi
-          unit_log="$RUNNER_TEMP/server-unit-tests.log"
-          # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
-          bun run --cwd packages/server test:unit --serial $quarantined \
-            --shard="$SHARD" --timings="$timings" \
-            --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/unit.xml" > "$unit_log" 2>&1 &
+          # The shard's unit files in as many processes as $UNIT_PARTS names, in
+          # turn. A part that fails or dies does not stop the next one, and one
+          # that writes no JUnit file failed, whatever its exit code says.
+          unit_exits="$RUNNER_TEMP/server-unit-exits.txt"
+          run_unit_parts() {
+            local parts part status failed=0
+            read -ra parts <<< "$UNIT_PARTS"
+            local at=$(( (${SHARD%/*} - 1) * ${#parts[@]} ))
+            local of=$(( ${SHARD#*/} * ${#parts[@]} ))
+            for part in "${parts[@]}"; do
+              at=$((at + 1))
+              status=0
+              # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
+              bun run --cwd packages/server test:unit --serial $quarantined \
+                --shard="$at/$of" --timings="$timings" \
+                --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/$part.xml" \
+                > "$RUNNER_TEMP/server-$part-tests.log" 2>&1 || status=$?
+              if [ -s "$RUNNER_TEMP/junit/$part.xml" ]; then
+                echo "$part tests exit $status" >> "$unit_exits"
+              else
+                echo "$part tests exit $status, and did not finish: no JUnit file" >> "$unit_exits"
+                failed=1
+              fi
+              [ "$status" -eq 0 ] || failed=1
+            done
+            return "$failed"
+          }
+          run_unit_parts &
           unit_pid=$!
           component_log="$RUNNER_TEMP/server-component-tests.log"
           # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
@@ -702,10 +731,11 @@ jobs:
             python3 -c 'import fcntl, os; fcntl.fcntl(1, fcntl.F_SETFL, fcntl.fcntl(1, fcntl.F_GETFL) & ~os.O_NONBLOCK)'
           fi
           echo "===== Unit tests (ran alongside the integration tests above) ====="
-          cat "$unit_log"
+          cat "$RUNNER_TEMP"/server-unit*-tests.log
           echo "===== Component tests (ran alongside the integration tests above) ====="
           cat "$component_log"
 
+          cat "$unit_exits"
           echo "unit tests exit $unit_status, component tests exit $component_status, integration tests exit $integration_status"
           [ "$unit_status" -eq 0 ] && [ "$component_status" -eq 0 ] && [ "$integration_status" -eq 0 ]
         shell: bash
@@ -715,9 +745,9 @@ jobs:
       - name: Show how far the unit and component tests came
         if: ${{ cancelled() && matrix.shard }}
         run: |
-          for suite in unit component; do
-            echo "===== $suite tests, when they were stopped ====="
-            tail -n 100 "$RUNNER_TEMP/server-$suite-tests.log" || true
+          for log in "$RUNNER_TEMP"/server-unit*-tests.log "$RUNNER_TEMP/server-component-tests.log"; do
+            echo "===== $(basename "$log" .log), when they were stopped ====="
+            tail -n 100 "$log" || true
           done
         shell: bash
 
@@ -727,7 +757,7 @@ jobs:
         if: ${{ always() && steps.setup.outcome == 'success' && !inputs.older_line }}
         with:
           name: cross-${{ matrix.os }}-${{ matrix.shard && format('server-{0}', matrix.shard) || 'clients' }}${{ matrix.shard && matrix.clients && '-clients' || '' }}
-          expect: ${{ matrix.shard && 'unit,component,integration' || '' }}
+          expect: ${{ matrix.shard && (matrix.os == 'macos-latest' && 'unit-1,unit-2,component,integration' || 'unit,component,integration') || '' }}
 
   # The roll-up release-gates.yml marks the commit from: green only when every
   # macOS and Windows job asked for above ran and passed. A failed, cancelled or skipped

@@ -40,6 +40,9 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   skills, examples, scripts, CLI), in a job of their own on Windows and in the last server shard
   on macOS, `Platform: (macos-latest) server (3/3), SDK, Console, skills, examples, scripts, CLI`
   (with two shards the first ran past its 45 minutes and was cancelled while passing).
+  On macOS a shard's unit specs run as two processes in turn, `unit-1` and `unit-2`, because one
+  process ran out of threads or memory near its end and Bun crashed. Each writes its own JUnit file,
+  and one that writes none fails the job by name.
   A roll-up, `Platform: (macOS, Windows)`, needs every job that was asked for
   and fails unless every one passed (a cancelled or skipped job fails it); `release-gates.yml`
   marks the commit from the Windows one alone, so resharding never touches the gate. In one job per OS the
