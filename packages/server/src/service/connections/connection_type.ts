@@ -24,6 +24,7 @@ import {
    type Connection,
 } from "@malloydata/malloy";
 import { assertTestSeam } from "../../test_seam";
+import { TablePath } from "../core/quoting";
 import {
    CONNECTION_TYPE_DIALECTS,
    type DialectedConnectionType,
@@ -329,6 +330,19 @@ export function underBigQueryProject(
          ? project
          : dialect.sqlQuoteIdentifier(project);
    return `${written}.${path}`;
+}
+
+/**
+ * Where a DuckLake connection reads `path`: in its own catalog, which it attaches under
+ * its own name, unless the path names a catalog.
+ */
+export function inOwnCatalog(connectionName: string, path: string): string {
+   const parts = TablePath.parts(path, "duckdb");
+   return parts === undefined ||
+      parts.length > 2 ||
+      (parts.length === 2 && parts[0] === connectionName)
+      ? path
+      : `${connectionName}.${path}`;
 }
 
 const isName = (value: unknown): value is string =>

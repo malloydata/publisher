@@ -146,6 +146,7 @@ import { gcpImpersonationOverlay } from "./gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "./google_credentials";
 import {
    dialectOfConnectionType,
+   inOwnCatalog,
    isManagedConnection,
    managedReadSchemas,
    managedSchemasOf,
@@ -218,7 +219,7 @@ import {
 } from "../duckdb/destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
 import { azureQualifiedPath } from "./azure_paths";
-import { quoteIdentifier, TablePath } from "../core/quoting";
+import { quoteIdentifier } from "../core/quoting";
 import { runSQLBounded } from "../core/bounded_sql";
 import { canonicalJson, sha256Hex, short } from "../address/digest";
 
@@ -1303,15 +1304,7 @@ class DuckLakeConnection extends DuckDBConnection {
     * is it. Decided on the path's parts as DuckDB reads them, quoted or not.
     */
    private pathInCatalog(tablePath: string): string {
-      const parts = TablePath.parts(tablePath, this.dialectName);
-      if (
-         parts === undefined ||
-         parts.length > 2 ||
-         (parts.length === 2 && parts[0] === this.connectionName)
-      ) {
-         return tablePath;
-      }
-      return `${this.connectionName}.${tablePath}`;
+      return inOwnCatalog(this.connectionName, tablePath);
    }
 }
 
