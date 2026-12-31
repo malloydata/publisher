@@ -37,10 +37,11 @@ never from memory. Write for somebody who was not there, in under a page.
 
 The reason says what to look at. When it is a golden, they settle that first. Then, to use the edit:
 
-1. With the kept edits still in the files, they put the saved edit in. The end summary and `status` print the command for each, and
-   the edit's page in the results holds the edit as a file. When git says that it does not apply, a later kept edit changed the
-   same lines, and they make the change by hand from that page.
-2. They commit, and run `next --kind measure_quality`. If the answers are not better, they undo that commit.
+1. They commit the edits the run kept, which are in the files.
+2. They put the saved edit in, and commit it on its own. The end summary and `status` print the command for each, and the edit's page
+   in the results holds the edit as a file. When git says that it does not apply, a later kept edit changed the same lines, and they
+   make the change by hand from that page.
+3. They run `next --kind measure_quality`. If the answers are not better, they undo that one commit. The kept edits stay.
 
 To leave the edit out they do nothing: it is in no file. Put it in for them only when they ask. One listed as "not needed any more"
-asks nothing of them: the edits kept after it mended its questions.
+asks nothing of them: a later kept edit made the same change, or mended its questions.

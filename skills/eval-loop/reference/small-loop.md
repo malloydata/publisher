@@ -124,12 +124,12 @@ its agents sent, and not with it, the question has lost a field. One try is aske
 would keep waits for a person instead. The reason names the question and the field. The end summary says which search misses came with a wrong answer and which with a right one.
 
 An edit that is not kept is taken out of the files. That is so when it is dropped, and also when it *waits*: the
-result rests on a golden the judge doubts, or on too few verdicts, and a person has to look. Its text is saved. When the edits kept after it make
-the questions it was to mend right on every try, it is not needed any more, and the end summary lists it so.
+result rests on a golden the judge doubts, or on too few verdicts, and a person has to look. Its text is saved. When a later kept edit makes the
+same change, or mends questions that were wrong on two or more tries, it is not needed any more, and the end summary lists it so.
 
-**To use an edit that waits,** a person runs the command that the end summary and `status` print, with the kept edits still in the files.
-Then they commit, and run `next --kind measure_quality`. If the answers are not better, they undo that commit. To leave it out they
-do nothing. `reporting.md` has the rest.
+**To use an edit that waits,** a person follows the steps that the end summary and `status` print: commit the kept edits first, then put this
+edit in and commit it on its own, then run `next --kind measure_quality`. If the answers are not better, they undo that one commit, and the kept edits
+stay. To leave it out they do nothing. `reporting.md` has the rest.
 
 When no edit can help in a stage, submit `{"no_edit": "why"}`. It ends that stage. When
 only some questions cannot be helped, because a meaning is not stated, submit `needs_person` for those. It does not count as an edit.

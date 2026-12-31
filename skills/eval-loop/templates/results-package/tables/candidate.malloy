@@ -49,6 +49,10 @@ source: candidate is duckdb.table('data/candidate.parquet') include {
     refreshes_per_day
 }
 extend {
+  dimension:
+    #(doc) The lines the change takes out and puts in, with their file. Two rows of a run with the same are the same edit, handed in again.
+    diff_lines is regexp_replace!string(diff, '(?m)^[ @].*[[:cntrl:]]', '', 'g')
+
   measure:
     #(doc) Number of proposed changes.
     change_count is count()

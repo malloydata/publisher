@@ -68,9 +68,20 @@ class ResultsModel(unittest.TestCase):
             rows = [(1, "search", "a", "m", "kept"), (2, "search", "b", "a", "kept"), (3, "search", "c", "b", "dropped")]
             rows += [(4, "answer", "b", "m", together), (5, "answer", "d", "b", "kept")] if together else []
             host.load_all({"run": [{**cls.runs["cost-bytes"], "run_id": r, "target": r, "kind": "improve_quality", "goal": None, "status": status}],
-                           "candidate": [{"run_id": r, "candidate_n": n, "kind": "edit", "stage": stage, "model_version": to, "base_model_version": of, "title": "t", "diff": "d"}
+                           "candidate": [{"run_id": r, "candidate_n": n, "kind": "edit", "stage": stage, "model_version": to, "base_model_version": of, "title": "t", "diff": f"+{n}"}
                                          for n, stage, to, of, _ in rows],
                            "decision": [{"run_id": r, "candidate_n": n, "result": got} for n, *_, got in rows]})
+        # Two search edits taken out, and the first handed in again alone and kept. A third is dropped on search and kept on answers, on
+        # another model, so with other lines around it. The last two are one edit, which waits the first time.
+        def diff(line, near):
+            return f"diff --git a/m b/m\n--- a/m\n+++ b/m\n@@ -{near} +{near} @@\n near {near}\n+{line}\n"
+        again = [(1, "search", "a", "m", "kept", diff("one", 1)), (2, "search", "ab", "a", "kept", diff("two", 1)), (3, "search", "abc", "ab", "dropped", diff("three", 1)),
+                 (4, "answer", "ab", "m", "dropped", "both"), (5, "answer", "a", "m", "kept", diff("one", 1)), (6, "answer", "ac", "a", "kept", diff("three", 22)),
+                 (7, "answer", "ad", "ac", "waits", diff("four", 1)), (8, "answer", "ae", "ac", "dropped", diff("four", 1))]
+        host.load_all({"run": [{**cls.runs["cost-bytes"], "run_id": "again", "target": "again", "kind": "improve_quality", "goal": None, "status": "ended"}],
+                       "candidate": [{"run_id": "again", "candidate_n": n, "kind": "edit", "stage": stage, "model_version": to, "base_model_version": of, "title": "t", "diff": d}
+                                     for n, stage, to, of, _, d in again],
+                       "decision": [{"run_id": "again", "candidate_n": n, "result": got} for n, *_, got, _ in again]})
         package = cls.tmp / "results"
         shutil.copytree(pathlib.Path(__file__).resolve().parent.parent / "templates" / "results-package", package)
         shutil.copytree(host.where, package / "data")
@@ -98,13 +109,19 @@ class ResultsModel(unittest.TestCase):
 
     def test_each_edit_counts_once_with_what_became_of_it(self):
         want = {"better": "kept", "worse": "taken_out", "asks": "waits", "cut": "taken_out", "going": "undecided"}
-        rows = self.server.rows("run: changes -> { where: kind = 'edit' and not is_search_edits_together; select: run_id, candidate_n, result; order_by: run_id, candidate_n; limit: 100 }")
+        rows = self.server.rows("run: changes -> { where: kind = 'edit' and is_counted; select: run_id, candidate_n, result; order_by: run_id, candidate_n; limit: 100 }")
         for r, (together, _) in self.edits.items():
             self.assertEqual([(x["candidate_n"], x["result"]) for x in rows if x["run_id"] == r],
                              [(1, want[r]), (2, want[r]), (3, "dropped"), *([(5, "kept")] if together else [])], r)
         kept = {x["run_id"]: (x["kept_count"], x["taken_out_count"], x["dropped_count"], x["open_count"]) for x in self.server.rows(
-            "run: changes -> { where: kind = 'edit'; group_by: run_id; aggregate: kept_count, taken_out_count, dropped_count, open_count }")}
+            "run: changes -> { where: kind = 'edit' and run_id != 'again'; group_by: run_id; aggregate: kept_count, taken_out_count, dropped_count, open_count }")}
         self.assertEqual(kept, {"better": (3, 0, 1, 0), "worse": (1, 2, 1, 0), "asks": (1, 0, 1, 2), "cut": (0, 2, 1, 0), "going": (0, 0, 1, 2)})
+
+    def test_an_edit_handed_in_again_counts_once_and_says_nothing_of_the_others(self):
+        rows = self.server.rows("run: changes -> { where: run_id = 'again'; select: candidate_n, result, is_search_edits_together, handed_in_again_as, is_counted; order_by: candidate_n }")
+        self.assertEqual([(x["candidate_n"], x["result"], x["handed_in_again_as"]) for x in rows],
+                         [(1, "taken_out", 5), (2, "taken_out", None), (3, "dropped", 6), (4, "dropped", None), (5, "kept", None), (6, "kept", None), (7, "waits", None), (8, "dropped", None)])
+        self.assertEqual(([x["candidate_n"] for x in rows if x["is_search_edits_together"]], [x["candidate_n"] for x in rows if x["is_counted"]]), ([4], [2, 5, 6, 7, 8]))
 
     def test_the_best_table_is_the_one_that_the_goal_of_the_run_asks_for(self):
         best = {r: n for (r, n), x in self.page.items() if x["is_best_proposed"]}

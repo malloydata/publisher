@@ -268,13 +268,16 @@ class Host:
             return out
 
     def how_to_take(self, run_id: str, numbers: list[int]) -> str:
-        """What a person does to use an edit that waits for them. The saved diff was made with the kept edits before it in the files."""
-        out = [f"To take an edit that waits, a person does this in {self.repo}, with the kept edits still in the files:"]
+        """What a person does to use an edit that waits for them. The kept edits are committed first, so that undoing this one leaves them."""
+        out = [f"To use an edit that waits, a person does this in {self.repo}:",
+               "  1. Commit the edits the run kept, if it kept any:",
+               '     git add -A . && git commit -m "Edits the run kept"',
+               "  2. Put the edit in, and commit it on its own" + (". One at a time, with step 3 between:" if len(numbers) > 1 else ":")]
         for n in numbers:
-            out += [f"""  duckdb -readonly -noheader -list '{self.db}' "select diff from candidate where run_id = '{run_id}' and candidate_n = {n}" | git apply --directory="$(git rev-parse --show-prefix)" -"""]
-        return "\n".join([*out, "Then they commit, and start a run with `next --kind measure_quality`: it says whether the answers are better. If they are not, they "
-                               "undo that commit. When git says that an edit does not apply, a later kept edit changed the same lines: they make the change by "
-                               "hand, from the text on the results page. To leave an edit out, they do nothing: it is in no file."])
+            out += [f"""     duckdb -readonly -noheader -list '{self.db}' "select diff from candidate where run_id = '{run_id}' and candidate_n = {n}" | git apply --index --directory="$(git rev-parse --show-prefix)" - && git commit -m "Candidate {n}\""""]
+        return "\n".join([*out, "  3. Measure: `next --kind measure_quality`. If the answers are not better, undo that one commit: git revert --no-edit HEAD",
+                          "When git says that the edit does not apply, a later kept edit changed the same lines: make the change by hand, from the text on the "
+                          "results page, and commit it on its own. To leave an edit out, do nothing: it is in no file."])
 
     def put_back(self, diff: str) -> None:
         # From a folder inside a checkout `git apply` reads paths from the top, and skips the rest without a word.

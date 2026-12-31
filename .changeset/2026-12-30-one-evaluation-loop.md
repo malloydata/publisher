@@ -17,5 +17,5 @@ One evaluation loop and one skill for it
 - A field that no agent searched for is reported as a gap in the search guidance, and no longer as something to mend in the model. `malloy-phrase-detection` says at its start to search for the count or total a question asks for.
 - Edits that made search find more now stay when the answers stayed the same. They are taken out, together, only when the answers got worse. An edit of the answer stage still has to make more answers right.
 - A dropped search edit leaves its question open for another one, until three in a row are not kept.
-- When an edit waits for a person, the end of the run and the results page say how to put it in the files. The page also holds it as a file.
+- When an edit waits for a person, the end of the run and the results page say how to put it in the files, in a commit of its own, so that undoing it leaves the kept edits. The page also holds it as a file.
 - The loop needs Claude Code 2.1.295 or newer, and names the `claude` it found when that one is too old.

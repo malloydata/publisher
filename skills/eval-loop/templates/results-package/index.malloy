@@ -268,15 +268,24 @@ source: model_change is candidate -> {
   aggregate: candidate_n is max(candidate_n)
 }
 
-// Building block, not published: the change of each run that is its kept search edits, answered together. It makes the same model as
-// the last of them.
+// Building block, not published: the change of each run that is its kept search edits, answered together. It is the first change tested
+// on answers, in a run that kept an edit on search.
 source: search_edits_together is candidate extend {
-  join_one: made is model_change on made.run_id = run_id and made.model_version = model_version
+  join_many: other is candidate on other.run_id = run_id
   join_one: d is decision on d.run_id = run_id and d.candidate_n = candidate_n
 } -> {
-  where: stage = 'search' and diff is not null and d.result = 'kept' and made.candidate_n > candidate_n
+  where: stage = 'search' and diff is not null and d.result = 'kept' and other.stage = 'answer' and other.diff is not null
   group_by: run_id
-  aggregate: together_n is max(made.candidate_n)
+  aggregate: together_n is min(other.candidate_n)
+}
+
+// Building block, not published: the last time each edit of a run was handed in.
+source: last_handed_in is candidate extend {
+  join_one: joint is search_edits_together on joint.run_id = run_id
+} -> {
+  where: kind = 'edit' and diff is not null and (candidate_n = joint.together_n ?? false) = false
+  group_by: run_id, diff_lines
+  aggregate: last_n is max(candidate_n)
 }
 
 #|(doc)
@@ -294,6 +303,7 @@ source: changes is candidate extend {
   internal join_one: shifted is one_try on shifted.run_id = run_id and shifted.candidate_n = candidate_n
   internal join_one: decided_in is runs on decided_in.run_id = d.decided_in_run
   internal join_one: joint is search_edits_together on joint.run_id = run_id
+  internal join_one: latest is last_handed_in on latest.run_id = run_id and latest.diff_lines = diff_lines
   internal join_one: joint_decision is decision on joint_decision.run_id = run_id and joint_decision.candidate_n = joint.together_n
 
   dimension:
@@ -348,8 +358,14 @@ source: changes is candidate extend {
     #(doc) Whether the row proposes something. False when it only records that the agent found no edit to make: then its written_reason says why, and no count or list of changes includes it.
     is_proposal is (title = 'no edit' and diff is null) = false
 
-    #(doc) Whether this is no edit of its own but the kept search edits of the run, tested together on answers. Leave it out to list and count each edit once.
+    #(doc) Whether this is no edit of its own but the kept search edits of the run, tested together on answers.
     is_search_edits_together is (candidate_n = joint.together_n) ?? false
+
+    #(doc) The number of the later change of the run that is this same edit, handed in again, such as one dropped on search and then tested on answers. Empty when there is none, or when this one waits for a person.
+    handed_in_again_as is pick latest.last_n when latest.last_n > candidate_n and not is_search_edits_together and (d.result != 'waits' ?? true) else null
+
+    #(doc) Whether the change counts. Filter on it to list and count each edit once: it leaves out the search edits tested together, and an edit that was handed in again later.
+    is_counted is not is_search_edits_together and handed_in_again_as is null
 
     #(doc) What became of the change: kept, dropped or waits (for a person). An edit kept on search has the result of the test of the search edits together on answers: taken_out when it was kept on search and is not in the model, because the answers got worse or the run ended first. When nothing has been decided: proposed for a stored table, which nobody has picked, built or measured, and undecided for an edit.
     result is
@@ -394,23 +410,23 @@ source: changes is candidate extend {
 
   measure:
     #(doc) Number of changes kept. Each edit counts once.
-    kept_count is count() { where: result = 'kept' and not is_search_edits_together }
+    kept_count is count() { where: result = 'kept' and is_counted }
 
     #(doc) Number of changes dropped, on search, on answers or by a person.
-    dropped_count is count() { where: result = 'dropped' and is_proposal and not is_search_edits_together }
+    dropped_count is count() { where: result = 'dropped' and is_proposal and is_counted }
 
     #(doc) Number of edits kept on search and then taken out.
-    taken_out_count is count() { where: result = 'taken_out' }
+    taken_out_count is count() { where: result = 'taken_out' and is_counted }
 
     #(doc) Number of stored tables that are only proposed: nobody has picked, built or measured them.
     proposed_count is count() { where: result = 'proposed' }
 
     #(doc) Number of changes not decided yet, or waiting for a person. Tables that are only proposed are not counted.
-    open_count is count() { where: (result = 'undecided' or result = 'waits') and not is_search_edits_together }
+    open_count is count() { where: (result = 'undecided' or result = 'waits') and is_counted }
 
   #(doc) Each change once, newest run first: what it is, what was decided, why, and how many questions or queries it gained and lost.
   view: decisions is {
-    where: is_proposal and not is_search_edits_together
+    where: is_proposal and is_counted
     select: run_started_at, run_id, candidate_n, kind, title, result, reason, written_reason, gained, lost, net, holdout_lost
     order_by: run_started_at desc, run_id, candidate_n
     limit: 100

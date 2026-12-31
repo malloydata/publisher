@@ -166,8 +166,8 @@ export const worstFirst = (rows, failed, time) => [...rows].sort((a, b) => faile
 /** What is known of a measured query: 'changed' (its time or its answer), 'same' (both seen to be the same), or else 'unknown'. */
 export const compares = (r) => (['faster', 'slower'].includes(r.move) || r.same_rows === false ? 'changed' : r.move === 'same' && r.same_rows === true ? 'same' : 'unknown')
 
-/** The changes with each edit once: without the row that stands for the search edits, tested together on answers. */
-export const oncePerEdit = (changes) => changes.filter((c) => !c.is_search_edits_together)
+/** The changes with each edit once, as the model counts them. One that was handed in on search first says so. */
+export const oncePerEdit = (changes) => changes.filter((c) => c.is_counted).map((c) => ({ ...c, on_search_first: changes.some((x) => x.run_id === c.run_id && x.handed_in_again_as === c.candidate_n && x.stage === 'search') }))
 
 // ---- values
 

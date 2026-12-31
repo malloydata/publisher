@@ -117,6 +117,8 @@ class DecideAnswers(unittest.TestCase):
         self.assertEqual(both({"a": W3, "b": R3}, {"a": W3, "b": R3}), ["kept", "dropped"])                    # flat
         self.assertEqual(both({"a": W3, "b": R3}, {"a": R3, "b": W3}), ["kept", "dropped"])                    # one up, one down
         self.assertEqual(both({"a": W3, "b": R3}, {"a": W3, "b": W3}), ["dropped", "dropped"])
+        for before, now, result in ((R2, N3, "waits"), (R2, core.NONE, "waits"), (W3, core.NONE, "kept"), (R2, (1, 0, 1), "kept")):
+            self.assertEqual(both({"a": W3, "held": before}, {"a": W3, "held": now})[0], result, (before, now))      # no verdict is not flat
         self.assertEqual(both({"a": W3, "held": R3}, {"a": R3, "held": W3}), ["dropped", "dropped"])
         self.assertEqual(both({"a": W3, "b": R3}, {"a": W3, "b": R2}, again={"b": (2, 1, 3)}), ["dropped", "dropped"])      # a slip, asked again
         self.assertEqual(both({"a": W3, "b": R3}, {"a": W3, "b": R2}, again={"b": R3}), ["kept", "dropped"])
@@ -1693,6 +1695,48 @@ class WholeRun(unittest.TestCase):
             self.assertEqual((s.decided[1]["result"], s.last["status"]), (result, status))
             self.assertEqual("not needed any more: the questions it was to mend are right on every try" in said, result == "dropped")
             self.assertEqual("and candidate_n = 1\" | git apply" in said, result == "waits")       # what the person does with it
+
+    def test_search_edits_together_and_an_edit_of_a_question_that_is_seldom_wrong_wait_on(self):
+        """Three right tries later say nothing of either."""
+        for together, tries in ((True, 3), (False, 1)):
+            s = self.open()
+            base, best = s.run["base_model_version"], self.plain.served()
+            for v in s.host.rows("verdict"):
+                if (v["model_version"], v["question_id"]) == (base, "summer") and v["try_n"] > tries:
+                    s.host.load("verdict", [{**v, "outcome": "right"}])
+            edits = [("search", "m1", "kept")] * together + [("answer", "m1", "waits"), ("answer", best, "kept")]
+            for n, (stage, version, got) in enumerate(edits, 1):
+                loop.save_candidate(s, stage, f"t{n}", f"diff --git a/m b/m\n+{n}\n", ["summer"], version, base)
+                loop.save_decision(s, n, {"result": got, "reason": "why"}, None, "script")
+                s = loop.State(s.host)
+            loop.settle(s)
+            self.assertEqual(loop.State(s.host).decided[1 + together]["result"], "waits", together)
+
+    def test_undoing_an_edit_that_waited_leaves_the_kept_ones(self):
+        """The printed steps, run in a model's folder inside a checkout. Both edits make a new file too."""
+        with tempfile.TemporaryDirectory() as d:
+            top = pathlib.Path(d).resolve()
+            repo = a_model(top, {"m.malloy": "".join(f"line {n}\n" for n in range(20))})
+            host, git = loop_host_local.open_host(top, core.schema()), {**os.environ, **{f"GIT_{w}_{k}": "t@example.com" for w in ("AUTHOR", "COMMITTER") for k in ("NAME", "EMAIL")}}
+            m = repo / "m.malloy"
+            def run(command):
+                subprocess.run(command, shell=True, check=True, cwd=repo, env=git, capture_output=True)
+            m.write_text(m.read_text().replace("line 2\n", "kept\n"))
+            (repo / "kept.malloy").write_text("k\n")
+            kept = loop.diff_of(host.changed([]))
+            m.write_text(m.read_text().replace("line 15\n", "it's \"waited\"\n"))
+            (repo / "waited.malloy").write_text("w\n")
+            host.load("candidate", [{"run_id": "r", "candidate_n": 7, "stage": "answer", "diff": loop.diff_of(host.changed([kept]))}])
+            host.put_back(host.rows("candidate")[0]["diff"])
+            before = {p.name: p.read_text() for p in repo.glob("*.malloy")}
+            add, put = (x.strip() for x in host.how_to_take("r", [7]).splitlines() if x.startswith("     "))
+            run(add)
+            run(put)
+            self.assertIn('it\'s "waited"', m.read_text())
+            self.assertTrue((repo / "waited.malloy").exists())
+            run("git revert --no-edit HEAD")
+            self.assertEqual({p.name: p.read_text() for p in repo.glob("*.malloy")}, before)
+            self.assertIn("kept\n", before["m.malloy"])
 
     def test_a_wrong_answer_is_shown_for_a_question_that_an_edit_broke_and_never_for_a_held_out_one(self):
         s = self.open()

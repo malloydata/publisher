@@ -918,12 +918,13 @@ def lines_of(diff: str) -> set[str]:
 
 def settle(s: State) -> None:
     """A waiting edit asks a person nothing when a later kept edit made it again, line for line, or when the questions it was to
-    mend are right on every try with the edits kept after it. It is not needed any more."""
+    mend, each wrong on enough tries for three to show it, are right on every try with the edits kept after it. It is not needed any more.
+    The search edits together are never mended so: finding more is a gain by itself."""
     for c in s.edits("answer", "waits"):
         later = [k for k in s.edits("answer", "kept") if k["candidate_n"] > c["candidate_n"]]
         again = next((k for k in later if lines_of(c["diff"]) <= lines_of(k["diff"])), None)
         aims, was = set(listed(c["aims"])), s.decided[c["candidate_n"]]
-        mended = bool(later) and not aims <= s.right(c["base_model_version"]) and aims <= s.right(s.answered_best())
+        mended = bool(later) and not s.is_together(c) and aims <= s.can_gain(c["base_model_version"]) & s.right(s.answered_best())
         if again or mended:
             save_decision(s, c["candidate_n"], {**was, "result": "dropped", "reason": "not needed any more: " + (
                 f"candidate {again['candidate_n']} made the same edit later and was kept" if again else

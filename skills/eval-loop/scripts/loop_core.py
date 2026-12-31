@@ -330,7 +330,9 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
     same result stands, a different one waits. The search edits together (`searched`) have gained already, on search. So they are
     kept unless the answers got worse: a held-out question lost, or more working questions lost than gained."""
     both = [q for q in split if comparable(base.get(q, NONE), cand.get(q, NONE))]
-    gone = [q for q in split if q not in both and base.get(q, NONE)[0] == TRIES]
+    # Not known to be as before: one right on every try and now with too few verdicts, or a held-out one that had been right and now has none.
+    gone = [q for q in split if q not in both and (base.get(q, NONE)[0] == TRIES or
+                                                   split[q] != "working" and base.get(q, NONE)[0] and not sum(cand.get(q, NONE)[:2]))]
     again, mended = again or {}, mended or {}
     # One that slipped has a say with too few verdicts to be compared too: its extra tries settled it.
     known = [q for q in split if q in both or q in again]
@@ -376,7 +378,7 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
         if not searched and 2 * len(hit) < len(aimed):
             return {**out, "result": "dropped", "reason": f"{out['reason']}; only {len(hit)} of the {len(aimed)} it aimed at gained, so chance is as likely a cause"}
         if gone:
-            return {**out, "result": "waits", "reason": f"{out['reason']}; {len(gone)} question(s) right on every try before got too few verdicts with it"}
+            return {**out, "result": "waits", "reason": f"{out['reason']}; {len(gone)} question(s) that had been right got too few verdicts with it, so it is not known whether they got worse"}
         if any(t[0] < TRIES for q, t in extra.items() if q not in worse):
             return {**out, "result": "waits", "reason": f"{out['reason']}; a question that slipped got no verdict on one of its {TRIES} extra "
                                                         f"tries, so it is not known whether it got worse"}
