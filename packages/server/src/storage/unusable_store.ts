@@ -657,12 +657,34 @@ export class StoreUnusableError extends Error {
       store: "publisher.db" | "The Postgres store" = "publisher.db",
    ) {
       const code = unusableStoreCode(reason);
+      // The migration runner calls every store publisher.db.
+      const said =
+         store === "publisher.db"
+            ? detail
+            : detail.replaceAll("publisher.db", "the Postgres store");
       super(
-         `${store} cannot be used (${code}): ${explainUnusable(reason)} (${detail}). ${remedy}`,
+         `${store} cannot be used (${code}): ${explainUnusable(reason)} (${said}). ${remedy}`,
       );
       this.name = "StoreUnusableError";
       this.code = code;
    }
+}
+
+/**
+ * The refusal of a store on Postgres that this boot cannot use: setting
+ * publisher.db and the package copies aside would move healthy local files and
+ * leave the catalog as it is, so it is never recreated.
+ */
+export function postgresStoreUnusable(
+   reason: UnusableStoreReason,
+   detail: string,
+): StoreUnusableError {
+   return new StoreUnusableError(
+      reason,
+      detail,
+      "The refused store is the Postgres database at store.postgresUrl, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
+      "The Postgres store",
+   );
 }
 
 /** The refusal code of a set-aside that did not happen, for the log and the remedy. */

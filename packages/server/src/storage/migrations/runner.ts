@@ -359,7 +359,7 @@ async function applying(
          const { code, detail } = error as { code?: unknown; detail?: unknown };
          const named =
             code === DEPENDENTS_STILL_EXIST && typeof detail === "string"
-               ? ` (${redactSecrets(detail, "operator")}). Drop what depends on it, start again, and create it again afterwards`
+               ? ` (${redactSecrets(detail, "operator")}). Drop what depends on it and start again. Create it again afterwards if what it reads is still there`
                : "";
          error.message = `Migration ${label} failed: ${error.message}${named}`;
       }

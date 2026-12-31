@@ -353,8 +353,23 @@ describe("the ledger", () => {
       // The same error, so its code still decides what a caller does with it.
       expect(failure).toBe(refused);
       expect(refused.message).toBe(
-         `Migration ${migrationLabel(drop)} failed: cannot drop table connections because other objects depend on it (view my_report depends on table connections). Drop what depends on it, start again, and create it again afterwards`,
+         `Migration ${migrationLabel(drop)} failed: cannot drop table connections because other objects depend on it (view my_report depends on table connections). Drop what depends on it and start again. Create it again afterwards if what it reads is still there`,
       );
+      // The database's line is redacted like any text an operator reads.
+      const withUrl = Object.assign(new Error("cannot drop table t"), {
+         code: "2BP01",
+         detail:
+            "view v depends on table t at postgres://reader:hunter2secret@db.internal:5432/store",
+      });
+      await expect(
+         migrate(
+            db,
+            [...MIGRATIONS, failing("drop_again", withUrl)],
+            checksumOf,
+         ),
+      ).rejects.toThrow(withUrl);
+      expect(withUrl.message).toContain("view v depends on table t");
+      expect(withUrl.message).not.toContain("hunter2secret");
       // Any other detail may quote a row, and is left out.
       const duplicate = Object.assign(new Error("duplicate key value"), {
          code: "23505",
