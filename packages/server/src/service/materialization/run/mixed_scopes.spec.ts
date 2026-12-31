@@ -650,6 +650,11 @@ describe("versions that declare different scopes", () => {
                { tickIntervalMs: 60_000, maxFiresPerTick: 10 },
             );
             await sched.tick(now);
+            // A run still building would hold back the second tick's, and
+            // hide a due time that fires twice.
+            for (const m of await repo.listMaterializations(ENV_ID, PKG)) {
+               if (!before.has(m.id)) await settled(m.id);
+            }
             await sched.tick(now + 600_000);
             const runs = await Promise.all(
                (await repo.listMaterializations(ENV_ID, PKG))

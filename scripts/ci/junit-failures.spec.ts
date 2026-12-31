@@ -97,10 +97,32 @@ panic(main thread): Trap instruction at address 0x1
       "The last file it started was src/b.spec.ts; 3 more never ran. Failed before that: a > breaks [2.00ms].";
     expect(summarize(found)).toContain(`- **unit-2**: ${far}`);
     expect(annotations(found)).toEqual([
-      `::error title=unit-2%3A did not finish::No JUnit report. ${far}`,
-      "::error title=component%3A did not finish::No JUnit report.",
+      `::error title=unit-2%3A no JUnit report::It did not finish, or ran no test. ${far}`,
+      "::error title=component%3A no JUnit report::It did not finish, or ran no test.",
     ]);
     expect(progress("error: script not found")).toBeUndefined();
+  });
+
+  it("tells a layer that died before its first file from one that had none", () => {
+    const temp = mkdtempSync(join(tmpdir(), "junit-no-file-"));
+    const junit = join(temp, "junit");
+    mkdirSync(junit);
+    writeFileSync(
+      join(temp, "server-unit-1-tests.log"),
+      "--shard=1/6: running 2/12 test files\n\npanic(main thread): Trap\n",
+    );
+    writeFileSync(
+      join(temp, "server-unit-2-tests.log"),
+      "--shard=2/6: running 0/1 test file\n\n 0 pass\n",
+    );
+    const found = collect(junit, ["unit-1", "unit-2"]);
+    expect(annotations(found)).toEqual([
+      "::error title=unit-1%3A no JUnit report::It did not finish, or ran no test. It started no file; 2 never ran.",
+      "::error title=unit-2%3A no JUnit report::It did not finish, or ran no test. It had no file to run.",
+    ]);
+    expect(summarize(found)).toContain(
+      "- **unit-1**: It started no file; 2 never ran.",
+    );
   });
 
   it("emits one ::error per failure with the file and line escaped", () => {

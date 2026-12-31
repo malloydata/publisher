@@ -11,8 +11,9 @@
 // <dir> holds the JUnit files `bun test --reporter=junit --reporter-outfile=…`
 // wrote, one per bun-test process, named `<layer>.xml`. `--expect` names the
 // layers the job was meant to run: a bun that dies before it finishes (a spec
-// that fails to load, a crash, a hang past the job's timeout) writes no file,
-// and that absence is reported rather than read as a pass. Its log, when the job
+// that fails to load, a crash, a hang past the job's timeout), or that has no
+// test to run, writes no file, and that absence is reported rather than read as
+// a pass. Its log, when the job
 // kept one at `<dir>/../server-<layer>-tests.log`, says how far it came: bun
 // prints how many files it runs and each file's name as it starts, but never
 // the names of the files it has not reached. Always exits 0: it reports, the
@@ -91,16 +92,16 @@ export function collect(dir, expect = []) {
   return { layers, missing, reached };
 }
 
-/** How far a `bun test` came, from its log: undefined when it started no file. */
+/** How far a `bun test` came, from its log: undefined when the log does not say. No `last`: it started no file. */
 export function progress(log) {
   // `::group::` in the file; GitHub shows it as `##[group]`.
   const started = [...log.matchAll(/^::group::(\S+\.spec\.tsx?):\r?$/gm)].map(
     (m) => m[1],
   );
-  if (!started.length) return undefined;
-  const files = /^--shard=\S+: running (\d+)\/\d+ test files/m.exec(log)?.[1];
+  const files = /^--shard=\S+: running (\d+)\/\d+ test files?/m.exec(log)?.[1];
+  if (!started.length && !files) return undefined;
   return {
-    last: started.at(-1),
+    ...(started.length && { last: started.at(-1) }),
     ...(files && { neverRan: Number(files) - new Set(started).size }),
     failed: [
       ...new Set([...log.matchAll(/^\(fail\) (.+?)\r?$/gm)].map((m) => m[1])),
@@ -109,10 +110,15 @@ export function progress(log) {
 }
 
 /** What is known of a layer that wrote no report. */
-const howFar = (at) =>
-  at
-    ? ` The last file it started was ${at.last}${at.neverRan === undefined ? "" : `; ${at.neverRan} more never ran`}.${at.failed.length ? ` Failed before that: ${at.failed.slice(0, MAX_LISTED).join("; ")}.` : ""}`
-    : "";
+const howFar = (at) => {
+  if (!at) return "";
+  if (!at.last) {
+    return at.neverRan
+      ? ` It started no file; ${at.neverRan} never ran.`
+      : " It had no file to run.";
+  }
+  return ` The last file it started was ${at.last}${at.neverRan === undefined ? "" : `; ${at.neverRan} more never ran`}.${at.failed.length ? ` Failed before that: ${at.failed.slice(0, MAX_LISTED).join("; ")}.` : ""}`;
+};
 
 const flat = ({ layers }) =>
   layers.flatMap((l) => l.failures.map((f) => ({ ...f, layer: l.layer })));
@@ -136,7 +142,7 @@ export function summarize(found) {
   if (found.missing.length) {
     out.push(
       "",
-      `No JUnit report from: ${found.missing.join(", ")}. That bun-test process did not finish, or its step did not run: a spec that failed to load, a crash, or a hang until the job timed out. Read that step's log.`,
+      `No JUnit report from: ${found.missing.join(", ")}. That bun-test process did not finish (a spec that failed to load, a crash, or a hang until the job timed out), ran no test, or its step did not run. Read that step's log.`,
       ...found.missing.flatMap((layer) =>
         found.reached?.[layer]
           ? [`- **${layer}**:${howFar(found.reached[layer])}`]
@@ -155,7 +161,7 @@ export function annotations(found) {
   const all = flat(found);
   const lines = found.missing.map(
     (layer) =>
-      `::error title=${prop(`${layer}: did not finish`)}::${esc(`No JUnit report.${howFar(found.reached?.[layer])}`)}`,
+      `::error title=${prop(`${layer}: no JUnit report`)}::${esc(`It did not finish, or ran no test.${howFar(found.reached?.[layer])}`)}`,
   );
   const room = Math.max(0, MAX_ANNOTATED - lines.length);
   lines.push(

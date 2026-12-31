@@ -675,9 +675,18 @@ jobs:
           if [ "$OLDER_LINE" != true ]; then
             quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           fi
+          # Says how a process ended, given its layer and exit code. One that
+          # wrote no JUnit file failed, whatever its exit code says.
+          ended() {
+            if [ -s "$RUNNER_TEMP/junit/$1.xml" ]; then
+              echo "$1 tests exit $2"
+              return "$2"
+            fi
+            echo "$1 tests exit $2, with no JUnit file: died before the end, or ran no test"
+            return 1
+          }
           # The shard's unit files in as many processes as $UNIT_PARTS names, in
-          # turn. A part that fails or dies does not stop the next one, and one
-          # that writes no JUnit file failed, whatever its exit code says.
+          # turn. A part that fails or dies does not stop the next one.
           unit_exits="$RUNNER_TEMP/server-unit-exits.txt"
           run_unit_parts() {
             local parts part status failed=0
@@ -692,13 +701,7 @@ jobs:
                 --shard="$at/$of" --timings="$timings" \
                 --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/$part.xml" \
                 > "$RUNNER_TEMP/server-$part-tests.log" 2>&1 || status=$?
-              if [ -s "$RUNNER_TEMP/junit/$part.xml" ]; then
-                echo "$part tests exit $status" >> "$unit_exits"
-              else
-                echo "$part tests exit $status, and did not finish: no JUnit file" >> "$unit_exits"
-                failed=1
-              fi
-              [ "$status" -eq 0 ] || failed=1
+              ended "$part" "$status" >> "$unit_exits" || failed=1
             done
             return "$failed"
           }
@@ -736,7 +739,8 @@ jobs:
           cat "$component_log"
 
           cat "$unit_exits"
-          echo "unit tests exit $unit_status, component tests exit $component_status, integration tests exit $integration_status"
+          ended component "$component_status" || component_status=1
+          ended integration "$integration_status" || integration_status=1
           [ "$unit_status" -eq 0 ] && [ "$component_status" -eq 0 ] && [ "$integration_status" -eq 0 ]
         shell: bash
 
