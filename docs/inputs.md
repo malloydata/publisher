@@ -674,8 +674,9 @@ behind the gateway.
 in the background. Its first load and a `?reload=true` read every table; a save in watch mode reads
 only the tables that no load has read since a connection was last edited, and always the package's
 own data files. A save of a data file that the package reads is such a save, with no model edited.
-A load that cannot read a table or an SQL text, or cannot open a connection (from 0.32.5), where the
-package that answers could, changes nothing: that package answers on, `/status` says why with
+When a save or a reload cannot read a table or an SQL text, or cannot open a connection (from 0.32.5),
+it changes nothing, unless the package that answers lacked the same already. That holds for one that
+only a new or edited file reads too. The package answers on as before, `/status` says why with
 `stale: true`, and no other edit of the package is served until a load succeeds.
 
 **The residual, plainly.** Checks read the catalog now and then. Between them, a column whose type

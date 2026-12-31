@@ -7,24 +7,36 @@
  * to another Publisher, so only an open connection tells its dialect.
  */
 
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { internalErrorToHttpError } from "../../errors";
+import { PackageController } from "../../controller/package.controller";
+import { logger } from "../../logger";
+import { registerExecuteQueryTool } from "../../mcp/tools/execute_query_tool";
+import { registerReloadPackageTool } from "../../mcp/tools/reload_package_tool";
 import { answerTo } from "../../test_helpers/every_query";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import { installSettings } from "../../test_helpers/settings_env";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
+import { testRetrieval } from "../../test_helpers/test_retrieval";
+import { QueryUseCase } from "../../usecases/query";
 import { parsePackageName } from "../core/identity";
 import { withModel } from "../package/load_package";
-import { packageLoadProblems } from "../server_root/environment_store";
+import { QuerySlots } from "../query/query_concurrency";
+import {
+   type EnvironmentStore,
+   packageLoadProblems,
+} from "../server_root/environment_store";
 
 const PKG = "dev";
 const HERE = "source: here is warehouse.sql('SELECT 1 AS id')";
 const THERE = "source: there is far.sql('SELECT 2 AS id')";
 const FILES = { "here.malloy": HERE, "there.malloy": THERE };
 const EDITED = { "here.malloy": `${HERE}\nsource: more is here` };
+/** The other Publisher refuses its text. */
+const WRONG = "source: wrong is far.sql('SELECT nope AS id')";
 const ANSWERS = { rows: ['{"id":2}'] };
 /** What a query of a file hears when the load could not read for it. */
 const FILE_REFUSED = {
@@ -82,6 +94,7 @@ async function answer(request: Request): Promise<Response> {
       const { sqlStatement } = (await request.json()) as {
          sqlStatement: string;
       };
+      if (sqlStatement.includes("nope")) return refuse(400, "no such thing");
       const source = {
          type: "sql_select",
          name: "x",
@@ -199,6 +212,53 @@ it.each(PATHS)(
    60_000,
 );
 
+it("tells an agent whole why reload_package did not load, and answers its queries as before", async () => {
+   type Answer = {
+      isError?: boolean;
+      content: { resource: { text: string } }[];
+   };
+   const tools = new Map<string, (params: object) => Promise<Answer>>();
+   const server = {
+      registerTool: (
+         name: string,
+         _: unknown,
+         run: (params: object) => Promise<Answer>,
+      ) => tools.set(name, run),
+   } as never;
+   const store = {
+      getEnvironment: async () => environment(),
+   } as unknown as EnvironmentStore;
+   const packages = new PackageController(store, testRetrieval(store));
+   registerReloadPackageTool(server, packages);
+   const queries = new QueryUseCase(store, new QuerySlots());
+   registerExecuteQueryTool(server, store, queries);
+   const where = { environmentName: "e1", packageName: PKG };
+   const query = (source: string) =>
+      tools.get("execute_query")!({
+         ...where,
+         modelPath: `${source}.malloy`,
+         query: `run: ${source} -> { select: id }`,
+      });
+
+   await open();
+   connect("");
+   const refused = await refusalOf(reload());
+   const { message } = refused!.json as { message: string };
+   expect(message).toContain("Connection far could not be opened.");
+   expect(message).toContain("HTTP 401");
+   const answer = await tools.get("reload_package")!(where);
+   expect(answer.isError).toBe(true);
+   // As REST has it, to its last word.
+   expect(JSON.stringify(answer)).toContain(
+      JSON.stringify(JSON.stringify(message)).slice(3, -3),
+   );
+   const rowsOf = ({ content }: Answer) =>
+      JSON.parse(content[0].resource.text).rows;
+   expect(rowsOf(await query("here"))).toEqual([{ id: 1 }]);
+   connect("good");
+   expect(rowsOf(await query("there"))).toEqual([{ id: 2 }]);
+}, 60_000);
+
 it("says why a connection does not open with no credential", async () => {
    await open();
    const config = configOf("good");
@@ -209,7 +269,20 @@ it("says why a connection does not open with no credential", async () => {
       throw new Error("no login for postgres://ann:hunter2@db/sales");
    };
    environment().updateConnections(config);
-   const refusal = JSON.stringify(await refusalOf(reload()));
+   const warned = spyOn(logger, "warn");
+   let logged: string;
+   let refusal: string;
+   try {
+      refusal = JSON.stringify(await refusalOf(reload()));
+      logged = JSON.stringify(warned.mock.calls);
+   } finally {
+      warned.mockRestore();
+   }
+   expect(logged).toContain(
+      "A connection that a package reads cannot be opened",
+   );
+   expect(logged).toContain("no login for");
+   expect(logged).not.toContain("hunter2");
    expect(refusal).toContain("Connection far could not be opened.");
    expect(refusal).toContain("no login for");
    expect(refusal + JSON.stringify(problems())).not.toContain("hunter2");
@@ -309,6 +382,35 @@ it.each(REFUSALS)(
       expect(await now()).toBe(before);
       expect(fs.readFileSync(file, "utf8")).toBe(text);
       expect(problems()).toEqual([]);
+   },
+   60_000,
+);
+
+it("says of a new file whose SQL text is refused that, and not that its connection does not open", async () => {
+   await open();
+   write({ "wrong.malloy": WRONG });
+   for (const load of [save, reload]) {
+      expect(await refusalOf(load())).toMatchObject({
+         status: 424,
+         json: { inputFindings: [{ code: "load-sql-refused" }] },
+      });
+      const [{ message }] = problems();
+      expect(message).toContain("(1 error)");
+      expect(message).not.toContain("could not be opened");
+   }
+}, 60_000);
+
+it.each(PATHS)(
+   "keeps a file that answers at %s whose connection is refused, beside one whose SQL text was refused before",
+   async (_, load) => {
+      await open({ ...FILES, "wrong.malloy": WRONG });
+      const before = await now();
+      expect(await ask("there")).toMatchObject(ANSWERS);
+      connect("");
+      expect(await refusalOf(load())).toMatchObject({ status: 424 });
+      expect(await now()).toBe(before);
+      connect("good");
+      expect(await ask("there")).toMatchObject(ANSWERS);
    },
    60_000,
 );
