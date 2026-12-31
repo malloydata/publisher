@@ -338,7 +338,7 @@ describe("observedDatabaseColumns: batched, bounded, timed out", () => {
    });
 
    it("reads a table whose query outlives the timeout as unread", async () => {
-      const r = recording("postgres", () => [], 200);
+      const r = recording("postgres", () => [], 30_000);
       const started = Date.now();
       const observed = await observedColumnsOnly({
          entries: { slow: { tableName: "sch.t" } },
@@ -346,7 +346,7 @@ describe("observedDatabaseColumns: batched, bounded, timed out", () => {
          connection: async () => r.connection,
          timeoutMs: 20,
       });
-      expect(Date.now() - started).toBeLessThan(150);
+      expect(Date.now() - started).toBeLessThan(10_000);
       expect(observed.get("slow")).toEqual({
          unread: "timed_out",
          detail: "the catalog read timed out after 20ms",

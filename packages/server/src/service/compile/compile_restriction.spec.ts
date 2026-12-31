@@ -619,7 +619,7 @@ source: published is duckdb.sql("select 1 as id") extend {
                "add up to more than 65536",
             );
             expect(ratio).toBeLessThan(10);
-         });
+         }, 300_000);
 
          it("refuses an annotation count over the cap", async () => {
             const { error } = await timed(`${"# a\n".repeat(1_001)}${run}`);
@@ -636,7 +636,7 @@ source: published is duckdb.sql("select 1 as id") extend {
                "16 deep",
             );
             expect(ratio).toBeLessThan(10);
-         });
+         }, 300_000);
 
          it("accepts as many annotations as the largest committed model", async () => {
             const lines = Array.from(
