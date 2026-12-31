@@ -19,7 +19,7 @@ import {
 } from "../compile/saves/kept_versions";
 import { copyReportsIn, reportKeyOf } from "../compile/saves/copy_reports";
 import { SaveStore } from "../compile/saves/save_store";
-import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
+import type { VersionFile } from "../compile/saves/version_file";
 import type { VersionMaker } from "../compile/saves/version_maker";
 import type { ContractLacksInputError } from "../compile/saves/version_reads";
 import { VersionRecord } from "../compile/saves/version_record";
@@ -312,7 +312,6 @@ export async function loadVersions(
       workers,
       ...found,
    });
-   const files = new VersionFiles(directory);
    const bound = new Set<string>();
    const finish = async (
       version: VersionAtStart,
@@ -330,7 +329,7 @@ export async function loadVersions(
          const decoded = decodedContractOf(version);
          return "state" in decoded ? decoded : notMade(version, outcome);
       }
-      const { key, made } = outcome;
+      const { key, file, made } = outcome;
       const { part } = version;
       let missing = part?.missing ?? [];
       let lacks: BindLacks | undefined;
@@ -341,11 +340,8 @@ export async function loadVersions(
       const record = new VersionRecord();
       try {
          if (made) missing = await version.keep(made);
-         const read = await files.get(key);
-         if (!read.found) throw new Error(read.reason);
          // Every path to a held version comes by here.
-         const { needsLlm, ...listing } = read.version
-            .listing as VersionListing;
+         const { needsLlm, ...listing } = file.listing as VersionListing;
          const refusals = [
             ...(needsLlm && !operatorLlmConfigured() ? [needsLlm] : []),
             ...listing.refusals,
@@ -363,7 +359,7 @@ export async function loadVersions(
             });
             return { state: "failed", reason, isRefused: true };
          }
-         const refusal = curationRefused(version, read.version);
+         const refusal = curationRefused(version, file);
          if (refusal) {
             const reason = findingLines(refusal.findings);
             logger.error("What a version publishes does not compile", {
@@ -374,13 +370,9 @@ export async function loadVersions(
             });
             return { state: "failed", reason, isRefused: true, refusal };
          }
-         record.compile({ key, version: read.version });
+         record.compile({ key, version: file });
       } catch (error) {
-         return failed(
-            "A version's file could not be read back",
-            UNREADABLE,
-            error,
-         );
+         return failed("A version's file could not be used", UNREADABLE, error);
       }
       try {
          const write = writerOf(version, {

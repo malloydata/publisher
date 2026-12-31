@@ -340,7 +340,7 @@ function idOf(input: GivenInput | MissingInput): string {
 
 /**
  * Writes the file of the version whose saves `made` are, after them, and
- * answers its key and the inputs hash in it, for the version's row: a start cannot
+ * answers it with its key and the inputs hash in it, for the version's row: a start cannot
  * work that out without a compile. Undefined: a file has no save for a reason that may pass, so
  * there is no version file, and the version is made again at the next start.
  */
@@ -357,7 +357,7 @@ export async function writeVersionFile(
       listing,
    }: Omit<WholeSaves, "askedTables" | "diagnostics" | "buildModels"> &
       Pick<VersionFile, "contentHash" | "listing">,
-): Promise<{ key: string; inputsHash: string } | undefined> {
+): Promise<{ key: string; inputsHash: string; file: VersionFile } | undefined> {
    if (made.some(({ save }) => save)) {
       throw new Error(
          "A trial's saves are not in the store: no version has them.",
@@ -394,12 +394,12 @@ export async function writeVersionFile(
       },
    );
    const key = compiledVersionKey({ contentHash, inputsHash, compilerOutput });
-   await versions.put(key, {
+   const file = await versions.put(key, {
       contentHash,
       compilerOutput,
       files,
       ...(listing && { listing }),
       ...(storedTables?.facts && { storedTables: storedTables.facts }),
    });
-   return { key, inputsHash };
+   return { key, inputsHash, file };
 }

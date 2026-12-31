@@ -434,7 +434,7 @@ it("keeps the tables of the manifest before until the row names the new one", as
    });
 }, 60_000);
 
-it("reads no save of a publish on this thread", async () => {
+it("reads neither a save nor the version file of a publish on this thread", async () => {
    await server.publish(
       {
          ...FILES,
@@ -456,9 +456,8 @@ it("reads no save of a publish on this thread", async () => {
       const { files } = wrote.mock.calls[0]![1] as VersionFile;
       const keys = files.map(({ key }) => key).sort();
       expect(keys).toHaveLength(3);
-      // A load worker lists the version from them.
-      const reads = read.mock.calls.map(([key]) => key);
-      expect(reads.filter((key) => keys.includes(key))).toEqual([]);
+      // A load worker lists the version from its saves, and its file goes on as it was written.
+      expect(read).not.toHaveBeenCalled();
       expect(wrote).toHaveBeenCalledTimes(1);
 
       one.drop();

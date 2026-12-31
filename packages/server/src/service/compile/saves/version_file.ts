@@ -161,16 +161,20 @@ export class VersionFiles {
       this.store = new SaveStore(path.join(directory, "versions"));
    }
 
-   async put(key: string, version: VersionFile): Promise<void> {
-      await this.store.put(key, version);
+   /** Answers the file as {@link get} would. */
+   async put(key: string, version: VersionFile): Promise<VersionFile> {
+      return (await this.store.put(key, version)).readBack as VersionFile;
    }
 
    /**
-    * The file of `key`. It looks whether each save is there and reads none.
-    * Throws when the disk does not say.
+    * The file of `key`: `written` when the caller has what {@link put} answered. It
+    * looks whether each save is there and reads none. Throws when the disk does not
+    * say.
     */
-   async get(key: string): Promise<VersionRead> {
-      const read = await this.store.get(key);
+   async get(key: string, written?: VersionFile): Promise<VersionRead> {
+      const read = written
+         ? { found: true as const, value: written }
+         : await this.store.get(key);
       if (!read.found) return read;
       const version = read.value as VersionFile;
       const { storedTables } = version;

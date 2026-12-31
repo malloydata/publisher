@@ -31,6 +31,8 @@ export interface KeptVersion {
    versionId: string;
    /** Of its file, from its row. Absent: the row has no inputs hash, so it is made. */
    key?: string;
+   /** The file that was written of it just now. It is not read again when it is the one of `key`. */
+   written?: { key: string; file: VersionFile };
    /**
     * Reads what its making needs. Called once it is its turn, and not when it has a
     * file. Throws a {@link NotMadeError} where it can name the cause.
@@ -81,6 +83,7 @@ export class NotMadeError extends Error implements NotLoaded {
 type KeptOutcome =
    | {
         key: string;
+        file: VersionFile;
         /** Of one that was made: for its row, and the tables whose types its plan asks for and has not. */
         made?: { inputsHash: string; untyped: readonly AskedTable[] };
      }
@@ -131,8 +134,10 @@ export async function makeKeptVersions(
    };
    const lacking = new Map<string, KeptVersion[]>();
    for (const version of versions) {
-      if (version.key !== undefined && (await isWhole(files, version.key))) {
-         settle(version, { key: version.key });
+      const { key } = version;
+      const file = key && (await wholeFile(files, key, version.written));
+      if (key && file) {
+         settle(version, { key, file });
          continue;
       }
       // Of any environment: packages of one name are often the same files.
@@ -177,14 +182,22 @@ export async function makeKeptVersions(
 const DISK_FULL =
    "The server's disk is full, so its models were not compiled. Free space, or raise the quota, then reload the package or restart the server.";
 
-async function isWhole(files: VersionFiles, key: string): Promise<boolean> {
+/** The file of `key`, when none of its saves is gone. */
+async function wholeFile(
+   files: VersionFiles,
+   key: string,
+   written: KeptVersion["written"],
+): Promise<VersionFile | undefined> {
    try {
-      const read = await files.get(key);
-      return read.found && read.gone.length === 0;
+      const read = await files.get(
+         key,
+         written?.key === key ? written.file : undefined,
+      );
+      return read.found && read.gone.length === 0 ? read.version : undefined;
    } catch (error) {
       // The disk does not say. Making it finds the saves that can be read.
       logger.warn("Could not look for a version's compiled models", { error });
-      return false;
+      return undefined;
    }
 }
 
@@ -227,9 +240,9 @@ async function makeOne(
       made = await make();
    }
    if (!("why" in made)) {
-      const { key, inputsHash, saves } = made;
+      const { key, file, inputsHash, saves } = made;
       const untyped = saves.askedTables.filter((table) => table.untyped);
-      return { key, made: { inputsHash, untyped } };
+      return { key, file, made: { inputsHash, untyped } };
    }
    const { why } = made;
    if (isOutOfSpace(why)) return "disk full";

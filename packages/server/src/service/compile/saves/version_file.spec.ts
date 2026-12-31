@@ -60,7 +60,10 @@ describe("the file of a version", () => {
          found: false,
          reason: "missing",
       });
-      await files.put(key("a"), VERSION);
+      // It answers what it read back, and not what it was given.
+      const written = await files.put(key("a"), VERSION);
+      expect(written).toEqual(VERSION);
+      expect(written).not.toBe(VERSION);
       // A file that does not answer needs no save.
       expect(await files.get(key("a"))).toEqual({
          found: true,

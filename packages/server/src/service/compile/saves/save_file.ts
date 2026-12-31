@@ -52,15 +52,14 @@ export interface Unpacked {
    rawBytes: number;
 }
 
-interface Packed {
+interface Packed extends Unpacked {
    bytes: Uint8Array;
-   rawBytes: number;
 }
 
 /**
  * `value` as the bytes of the save of `key`. They are read back and compared
- * first, with a turn of the event loop after each step. Rejects when `value` cannot
- * be kept exactly.
+ * first, with a turn of the event loop after each step, and what was read is
+ * answered too. Rejects when `value` cannot be kept exactly.
  */
 export function packSave(key: string, value: unknown): Promise<Packed> {
    return inTurns(packing(key, value));
@@ -94,7 +93,7 @@ function* packing(key: string, value: unknown): Generator<void, Packed> {
          `A save does not read back as it was given: ${difference}.`,
       );
    }
-   return { bytes, rawBytes: raw.length };
+   return { bytes, ...read };
 }
 
 /**

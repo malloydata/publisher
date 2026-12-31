@@ -2144,16 +2144,8 @@ export class Package implements LoadGatedPackage {
       extractTargets,
       inputs,
       dryRun = false,
-      asPublishedBefore,
-   }: VersionToList & {
-      /**
-       * A spec's alone: the package's own connections, over which a publish
-       * listed its version before a load worker did. No caller in the server
-       * gives it.
-       */
-      asPublishedBefore?: MalloyConfig;
-   }): Promise<ListedVersion> {
-      const config = asPublishedBefore ?? Package.toMalloyConfig(dialects);
+   }: VersionToList): Promise<ListedVersion> {
+      const config = Package.toMalloyConfig(dialects);
       const { walked, ...packageMetadata } = await readPackageMetadata(
          folder,
          paths,

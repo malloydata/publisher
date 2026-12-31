@@ -56,7 +56,12 @@ export interface VersionToMake
 /** What came of a version. */
 type MadeVersion =
    /** `key`: of its file. `inputsHash`: for its row, where a start finds it again. */
-   | { key: string; inputsHash: string; saves: WholeSaves }
+   | {
+        key: string;
+        inputsHash: string;
+        file: VersionFile;
+        saves: WholeSaves;
+     }
    /**
     * It has no file, so the next start makes it again, from the saves that are
     * there. `why` has the system's `code` when the disk refused, and names the
