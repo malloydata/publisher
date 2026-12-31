@@ -3389,7 +3389,7 @@ interface ScanTranslations {
    ownText: Map<string, ModelMaterializer>;
    /** Each declaring file's model as written, under the scan's connections (extract_live_check.ts). */
    live?: { runtime: Runtime; files: Map<string, ModelMaterializer> };
-   /** The declaring files whose {@link live} model did not compile in time. */
+   /** The declaring files whose {@link live} model did not compile, or not in time. */
    liveFails?: Set<string>;
    /** One runtime for the scan's declaring files, compiled as written, and each file's model. */
    asWritten?: { runtime: Runtime; files: Map<string, ModelMaterializer> };
@@ -3915,15 +3915,15 @@ function withCopied(
    return own;
 }
 
-/** The re-roots of the extracts `d` copies neither itself nor through another. */
-function othersReroots(
+/** The re-roots of the extracts whose copies `d` does not read, itself or through another: `d`'s own among them. */
+function rerootsBeside(
    d: ExtractDeclaration,
    scan: ExtractScan,
 ): ReadonlySet<TextEdit> {
-   const own = withCopied(d, scan);
+   const copied = withCopied(d, scan);
    const out = new Set<TextEdit>();
    for (const e of scan.declarations) {
-      if (own.has(e)) continue;
+      if (e !== d && copied.has(e)) continue;
       if (e.reroot) out.add(e.reroot);
       // The calls of a view target, each put in for its generated query.
       if (e.generatedQuery === undefined) continue;
@@ -5458,60 +5458,90 @@ export class ExtractBinder {
          scan,
          this.liveConnections(scan),
       ));
-      const text = { ...d, ...d.unchained };
-      const others = othersReroots(d, scan);
+      const beside = rerootsBeside(d, scan);
       // The live query compiles in its whole file.
-      const beside = scan.declarations.filter(
+      const inItsFile = scan.declarations.filter(
          (o) => o.modelPath === d.modelPath,
       );
       // In a load or a check, longer than one read's own limit: a read that is
       // given up is then known to be, and its connection not waited for again.
       const newDeadline = () =>
-         waits?.comparison(d, beside) ??
+         waits?.comparison(d, inItsFile) ??
          new DescribeDeadline(DEFAULT_DESCRIBE_TIMEOUT_MS + ALL_SILENT_MS);
       try {
          let deadline = newDeadline();
-         // The extract's own text first: one it cannot compile is never
-         // built, and a cycle of copies is refused there, where a compile of
-         // the whole file would wait on itself. Wrapped as its build wraps it:
-         // Malloy can give a parameter another default there than in a query.
-         const stored = await deadline.bound(
-            d.queryName,
-            this.buildSourceOf(
-               {
-                  compileText: sqlAsWritten(text.compileText),
-                  ...(text.compileQuery !== undefined
-                     ? { compileQuery: sqlAsWritten(text.compileQuery) }
-                     : {}),
-                  compileQueryName: d.compileQueryName,
-               },
-               scan,
-            ),
-         );
-         const storedSql = await deadline.bound(
-            d.queryName,
-            buildSQL(declaredBuild(stored)),
-         );
-         // Another extract of its files whose origin does not answer, or is
-         // gone, says nothing of this one: compiled over that one's copy, as
-         // the served model is. Left to its plan at a load.
-         shared.liveFails ??= new Set();
-         if (others.size > 0 && !shared.liveFails.has(d.modelPath)) {
-            await newDeadline()
-               .bound(d.queryName, this.writtenModel(live, d).getModel())
-               .catch(() => shared.liveFails!.add(d.modelPath));
-         }
-         if (others.size > 0 && shared.liveFails.has(d.modelPath)) {
-            if (!building) return undefined;
+         const buildOf = async (
+            text: Pick<ExtractDeclaration, "compileText" | "compileQuery">,
+         ) => {
+            const source = await deadline.bound(
+               d.queryName,
+               this.buildSourceOf(
+                  {
+                     compileText: sqlAsWritten(text.compileText),
+                     ...(text.compileQuery !== undefined
+                        ? { compileQuery: sqlAsWritten(text.compileQuery) }
+                        : {}),
+                     compileQueryName: d.compileQueryName,
+                  },
+                  scan,
+               ),
+            );
+            const sql = await deadline.bound(
+               d.queryName,
+               buildSQL(declaredBuild(source)),
+            );
+            return { sql, connectionName: source.connectionName };
+         };
+         const compiles = (files: typeof live) =>
+            newDeadline()
+               .bound(d.queryName, this.writtenModel(files, d).getModel())
+               .then(
+                  () => true,
+                  () => false,
+               );
+         const overCopies = async (
+            only: (edit: TextEdit) => boolean,
+            form?: "as scanned",
+         ) => {
             deadline = newDeadline();
-            live = this.writtenFiles(
+            return this.writtenFiles(
                scan,
                this.liveConnections(scan),
                await deadline.bound(
                   d.queryName,
-                  this.rerootedFiles(scan, (e) => others.has(e)),
+                  this.rerootedFiles(scan, only, form),
                ),
             );
+         };
+         // The extract's own text first: one it cannot compile is never
+         // built, and a cycle of copies is refused there, where a compile of
+         // the whole file would wait on itself. Wrapped as its build wraps it:
+         // Malloy can give a parameter another default there than in a query.
+         let stored = await buildOf({ ...d, ...d.unchained });
+         // The rest of its file may compile only over copies: a join of a
+         // target to a table of its destination, or to one of another origin,
+         // or an extract whose origin does not answer. That says nothing of
+         // this one's query, so the file is then compiled as it is served,
+         // but for the extracts this one copies. Left to its plan at a load.
+         shared.liveFails ??= new Set();
+         if (
+            beside.size > 0 &&
+            !shared.liveFails.has(d.modelPath) &&
+            !(await compiles(live))
+         ) {
+            shared.liveFails.add(d.modelPath);
+         }
+         if (beside.size > 0 && shared.liveFails.has(d.modelPath)) {
+            if (!building) return undefined;
+            live = await overCopies((e) => beside.has(e));
+            // Such a join may be on an extract that it copies: then what is
+            // built, which reads that one's copy, is compared with the query
+            // over that copy. That one is compared with its own live query,
+            // and refused with those that copy it ({@link refuseCopies}).
+            if (d.unchained && !(await compiles(live))) {
+               live = await overCopies(() => true, "as scanned");
+               stored = await buildOf(d);
+            }
          }
          // Loading a query starts its compile, so only now.
          // malloy-text: the author's own query expression, re-emitted token for token
@@ -5542,7 +5572,7 @@ export class ExtractBinder {
                `it reads ${stored.connectionName}, and a live query reads ${asks.connectionName}`,
             );
          }
-         if (storedSql !== postgresSQLAsSource(asks.sql)) {
+         if (stored.sql !== postgresSQLAsSource(asks.sql)) {
             return invalid(
                twice
                   ? "their SQL is not the same"
@@ -6612,9 +6642,11 @@ export class ExtractBinder {
       scan: ExtractScan,
       /** The re-roots put in; the others' targets stay as written. */
       only: (edit: TextEdit) => boolean = () => true,
+      /** `as scanned`: each as an extract that copies it reads it ({@link ExtractDeclaration.reroot}), carrying nothing. */
+      form: "carried" | "as scanned" = "carried",
    ): Promise<{ modelPath: string; source: string }[]> {
       if (!translationScope.getStore()?.open) {
-         return inOneOperation(() => this.rerootedFiles(scan, only));
+         return inOneOperation(() => this.rerootedFiles(scan, only, form));
       }
       // What each copy holds, for the checks a query's call of a target is
       // held to and the load's warnings.
@@ -6625,7 +6657,7 @@ export class ExtractBinder {
       const yielder = createEventLoopYielder();
       for (const d of scan.declarations) {
          await yielder.maybeYield();
-         if (!d.reroot) continue;
+         if (!d.reroot || form === "as scanned") continue;
          const text = scan.texts?.get(d.modelPath);
          if (text === undefined) continue;
          const reroot = await this.copyReroot(d, scan, text);

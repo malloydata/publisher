@@ -34,6 +34,7 @@ import { savedTargetPath } from "../core/saved_target";
 import { authorSqlRefusals } from "../duckdb/duckdb_lockdown";
 import { withPinnedExtracts } from "./extract_pin";
 import { makeSnapshot, pin } from "../materialization/domain/binding";
+import { EXTRACT_GATE_REFUSAL } from "../materialization/domain/gate_refusal";
 import type { ManifestEntry } from "../materialization/domain/types";
 
 /** A query's pin over a snapshot holding `entries` as its extract generations. */
@@ -5968,6 +5969,176 @@ describe("an extract compared with its live query", () => {
          expect(extractRefusalWarnings([refused])).toMatchObject([
             { code: "extract-refused", reason: "extract_invalid" },
          ]);
+      });
+   }
+});
+
+describe("an extract beside a join to a table of its destination", () => {
+   beforeAll(async () => {
+      // Read as the package has it, and through its bound connection.
+      await managed.runSQL("CREATE TABLE own_people AS SELECT 1::BIGINT AS id");
+      await destination.runSQL(
+         "CREATE TABLE credible.main.own_people AS SELECT 1::BIGINT AS id",
+      );
+   });
+   afterAll(async () => {
+      await managed.runSQL("DROP TABLE own_people");
+      await destination.runSQL("DROP TABLE credible.main.own_people");
+   });
+
+   const JOINED = (name: string, base: string) =>
+      `source: ${name} is ${base} extend { join_one: c is credible.table('own_people') on id = c.id }\n`;
+   const D = "source: d is pg.table('main.src_orders')\n";
+   const COPY = (table: string, body: string, kind = "source") =>
+      `#(extract) into="credible.${table}"\n${kind}: ${table} is ${body}\n`;
+   const T = COPY("t", "d -> { select: id }");
+   const refusedOf = async (files: Record<string, string>) => {
+      const { refusals } = await loadOf(files);
+      return refusals();
+   };
+
+   for (const [shape, files, tables] of [
+      ["a source target", { "m.malloy": D + T + JOINED("e", "t") }, 1],
+      [
+         "a query target",
+         {
+            "m.malloy":
+               D + COPY("t", "d -> { select: id }", "query") + JOINED("e", "t"),
+         },
+         1,
+      ],
+      [
+         "a view target",
+         {
+            "m.malloy": `source: d is pg.table('main.src_orders') extend {
+  #(extract) into="credible.t"
+  view: v is { select: id }
+}
+${JOINED("e", "d -> v")}`,
+         },
+         1,
+      ],
+      [
+         "two targets",
+         {
+            "m.malloy":
+               D +
+               T +
+               JOINED("e", "t") +
+               COPY("u", "d -> { select: name, id }") +
+               JOINED("f", "u"),
+         },
+         2,
+      ],
+      [
+         "a file it imports",
+         {
+            "a.malloy": D + COPY("u", "d -> { select: id }") + JOINED("f", "u"),
+            "m.malloy": `import "a.malloy"\n${T}`,
+         },
+         2,
+      ],
+      [
+         "a target it copies",
+         {
+            "m.malloy":
+               D +
+               COPY("u", "d -> { select: id, name }") +
+               JOINED("f", "u") +
+               COPY("t", "u -> { select: id }"),
+         },
+         2,
+      ],
+      [
+         "a target it copies, in a file it imports",
+         {
+            "a.malloy":
+               D + COPY("u", "d -> { select: id, name }") + JOINED("f", "u"),
+            "m.malloy": `import "a.malloy"\n${COPY("t", "u -> { select: id }")}${JOINED("e", "t")}`,
+         },
+         2,
+      ],
+   ] as [string, Record<string, string>, number][]) {
+      it(`is built: ${shape}`, async () => {
+         const refused = await refusedOf(files);
+         expect(Object.keys(refused)).toHaveLength(tables);
+         expect(Object.values(refused).filter(Boolean)).toEqual([]);
+      });
+   }
+
+   it("is built over copies of two origins, joined", async () => {
+      second = new DuckDBConnection("pg2", ":memory:");
+      try {
+         await second.runSQL(
+            "CREATE TABLE src_orders AS SELECT 2::BIGINT AS id",
+         );
+         const { refusals } = await loadOf({
+            "m.malloy": `${D}${T}${COPY("u", "pg2.table('main.src_orders') -> { select: id }")}source: e is t extend { join_one: u on id = u.id }\n`,
+         });
+         expect(await refusals()).toEqual({ t: undefined, u: undefined });
+      } finally {
+         await second.close();
+      }
+   });
+
+   it("is refused where only its live query reads a caller's gate", async () => {
+      const NOTE = `//(authorize) "true"\n`;
+      const GATE = `#(authorize) "true" \n`;
+      for (const text of [
+         `${D}${NOTE}source: g is d extend {}\n${COPY("t", "g -> { select: id }")}${JOINED("e", "t")}`,
+         // The gate is on the extract that it copies.
+         `${D}${NOTE}${COPY("u", "d -> { select: id }")}${JOINED("e", "u")}${COPY("t", "u -> { select: id }")}`,
+      ]) {
+         const { scan, refusals } = await loadOf({ "m.malloy": text });
+         expect((await refusals()).t).toBeUndefined();
+         const other = await loadOf({ "m.malloy": text });
+         (other.scan.texts as Map<string, string>).set(
+            "m.malloy",
+            text.replace(NOTE, GATE),
+         );
+         expect((await other.refusals()).t?.code).toBe(EXTRACT_GATE_REFUSAL);
+         expect(scan.declarations.some((d) => d.callerDependent)).toBe(false);
+      }
+   });
+
+   /** `over`'s own default reads another way in a build than in a live query. */
+   const DIFFERS = `##! experimental { parameters }
+${D}source: s(who::string is 'Acme') is d extend { where: name = who }
+source: over(who::string is 'Other') is s extend {}
+`;
+   for (const [what, joined] of [
+      ["alone", ""],
+      ["beside such a join", JOINED("e", "t")],
+   ]) {
+      it(`is refused where it differs from its live query, ${what}`, async () => {
+         const { t } = await refusedOf({
+            "m.malloy": DIFFERS + COPY("t", "over -> { select: id }") + joined,
+         });
+         expect(t?.code).toBe("extract-invalid");
+         expect(t?.message).toContain("their SQL is not the same");
+         expect(t?.undecided).toBeUndefined();
+      });
+
+      it(`is refused with one it copies that differs, ${what}`, async () => {
+         const refused = await refusedOf({
+            "m.malloy":
+               DIFFERS +
+               COPY("t", "over -> { select: id }") +
+               joined +
+               COPY("u", "t -> { select: id }"),
+         });
+         expect([refused.t?.code, refused.u?.code]).toEqual([
+            "extract-invalid",
+            "extract-invalid",
+         ]);
+      });
+
+      it(`is refused where its own query does not compile, ${what}`, async () => {
+         const { binder, refusals } = await loadOf({
+            "m.malloy": D + COPY("t", "d -> { select: id, nosuch }") + joined,
+         });
+         expect((await refusals()).t?.code).toBe("extract-origin-incompatible");
+         expect((await binder.planExtracts())[0].sql).toBe("");
       });
    }
 });

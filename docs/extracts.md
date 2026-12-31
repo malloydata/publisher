@@ -1414,6 +1414,9 @@ the load. Make the change, publish a new version and build it.
 The comparison is of text, not of rows: two queries written differently that return the same rows
 differ too.
 
+Only the extract's own query is compared. The rest of its file may compile only over copies, as a
+source that joins the extract to a table of its destination does: that refuses nothing.
+
 **An extract that could not be compared is not built.** This is so while its database is down or does
 not answer in time, and where a table it reads is missing or may not be read; its warning says which.
 Its readers get its copy, or, where the comparison has to come first, a 503 `BUILD_PLAN_REFRESHING` with
