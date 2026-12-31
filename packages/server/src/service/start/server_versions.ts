@@ -60,7 +60,7 @@ export function holdVersions(
       workers,
       timeoutMs,
    }: {
-      pool: Pick<PackageLoadPool, "makeSaves" | "oneJobAtATime">;
+      pool: Pick<PackageLoadPool, "makeSaves" | "jobsAfterReady">;
       /** How many jobs compile at once before the server is ready. */
       workers: number;
       /** For how long the start waits for what one version reads. */
@@ -141,7 +141,7 @@ export function holdVersions(
       void store.finishedInitialization.then(() => {
          // It ends too when the start failed; then this server serves nothing.
          if (store.getInitError()) return;
-         pool.oneJobAtATime();
+         pool.jobsAfterReady();
          return held.captureWaiting().then(() => held.captureAway(timeoutMs));
       });
    };

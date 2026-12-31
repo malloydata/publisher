@@ -325,6 +325,11 @@ export class HeldVersions implements VersionHolder {
                : await captureUnversioned(environment, row, {
                     ...unversioned!,
                     ...by,
+                    unopenedBefore:
+                       answersNow &&
+                       connectionsLacked(
+                          answersNow.current.compiled!.version.files,
+                       ),
                  });
             ({ commit } = made);
             const loaded = await this.#load(made.version, {

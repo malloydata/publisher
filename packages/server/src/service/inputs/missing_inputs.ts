@@ -84,7 +84,12 @@ export function missingInputsAnswer({
  * Throws, for the caller to try again, when one of `missing` was not read because
  * its database had no room or was not reached: nothing of the package is wrong then.
  */
-export function throwIfBusy(missing: readonly MissingInput[]): void {
+export function throwIfBusy(
+   missing: readonly Pick<
+      MissingInput,
+      "connectionName" | "detail" | "isForbidden"
+   >[],
+): void {
    const waits = missing.filter(
       ({ detail, isForbidden }) => !isForbidden && detail && isForNow(detail),
    );

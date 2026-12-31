@@ -10,7 +10,7 @@ import { ModelRefusedError, ServiceUnavailableError } from "../../errors";
 import { answerTo, everyQuery } from "../../test_helpers/every_query";
 import { heldPackage, savedPackage } from "../../test_helpers/held_package";
 import { makeVersion, servedVersion } from "../../test_helpers/saved_version";
-import { toList } from "../compile/saves/version_to_list";
+import { listingJob, toList } from "../compile/saves/version_to_list";
 import { finishFinding } from "../inputs/binding_check";
 import { recordVerdicts } from "../inputs/binding_record";
 import type { InputState } from "../inputs/checker";
@@ -327,12 +327,17 @@ describe("a package that keeps no model in memory", () => {
          );
          const directory = path.join(root, `${name}-saves`);
          const made = await makeVersion({ folder, directory }, files, duckdb);
-         const { listing } = await Package.listVersion({
-            environmentName: "env",
-            packageName: name,
-            folder,
-            ...toList(directory, made.saves),
-         });
+         const { listing } = await Package.listVersion(
+            toList(
+               listingJob({
+                  environmentName: "env",
+                  packageName: name,
+                  folder,
+                  directory,
+                  saves: made.saves,
+               }),
+            ),
+         );
          const { record } = await servedVersion(
             { ...made, version: { ...made.version, listing } },
             tables,

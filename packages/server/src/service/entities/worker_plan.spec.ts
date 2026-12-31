@@ -18,6 +18,7 @@ import { type Connection } from "@malloydata/malloy";
 import { describe, expect, spyOn, test } from "bun:test";
 import path from "node:path";
 import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { toList } from "../compile/saves/version_to_list";
 import { Package } from "../package/package";
 import {
    GOLDEN_PACKAGES,
@@ -37,7 +38,8 @@ import { toApiEntities } from "./to_api";
 
 /**
  * Load `golden` as a package, through the worker pool, and run `check` on it, and on
- * the package that its listing was made from, which has every model in memory.
+ * a package listed on this thread from the job the worker was given, which has
+ * every model in memory.
  */
 async function withLoadedPackage(
    golden: GoldenPackage,
@@ -72,6 +74,7 @@ async function withLoadedPackage(
          return computeEntities.call(this, plans);
       },
    );
+   const asked = spyOn(Package, "listOnWorker");
    try {
       const pkg = await packageFromFolder({
          environmentName: "entities-spec",
@@ -81,9 +84,16 @@ async function withLoadedPackage(
             ["duckdb", (await lookup.lookupConnection("duckdb")) as Connection],
          ]),
       });
+      // A load worker listed the version, so no package of this thread
+      // computed its entities. The same job, listed here, gives the package
+      // with every model in memory that the checks read.
+      expect(listed).toEqual([]);
+      expect(asked.mock.calls).toHaveLength(1);
+      await Package.listVersion(toList(asked.mock.calls[0]![0]));
       expect(listed).toHaveLength(1);
       await check(listed[0]!, ws.dir, pkg);
    } finally {
+      asked.mockRestore();
       compute.mockRestore();
       await lookup.dispose();
       await ws.cleanup();

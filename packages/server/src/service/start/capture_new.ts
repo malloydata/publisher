@@ -19,6 +19,7 @@ import type {
 } from "../../storage/DatabaseInterface";
 import type { StartingEnvironment } from "../environment/environment";
 import {
+   connectionsNotOpened,
    isRefusedOutright,
    type VersionCapture,
 } from "../compile/saves/version_capture";
@@ -31,6 +32,7 @@ import { withPart } from "../inputs/capture_requests";
 import { keepsUntyped, type VersionContract } from "../inputs/contract";
 import type { ReadContract } from "../inputs/named_contract";
 import {
+   connectionRefused,
    inputRefused,
    newlyMissing,
    throwIfBusy,
@@ -322,6 +324,7 @@ export async function captureUnversioned(
       known: file,
       lackedBefore,
       unconfiguredBefore,
+      unopenedBefore,
       background = false,
       forRun = false,
       ...given
@@ -336,6 +339,8 @@ export async function captureUnversioned(
       lackedBefore?: readonly MissingInput[];
       /** The files of that one which name a connection that is not configured. */
       unconfiguredBefore?: ReadonlyMap<string, string>;
+      /** The connections that did not open for that one. */
+      unopenedBefore?: readonly string[];
       /** It goes behind the loads. */
       background?: boolean;
       /** A run builds of it, and goes without the files that read what is not there. */
@@ -369,8 +374,18 @@ export async function captureUnversioned(
       }
    }
    const more = lackedBefore ? newlyMissing(missing, lackedBefore) : [];
-   throwIfBusy(more);
-   const refused = more.map(inputRefused);
+   const unopened = lackedBefore
+      ? connectionsNotOpened(saves).filter(
+           ({ connectionName }) => !unopenedBefore?.includes(connectionName),
+        )
+      : [];
+   throwIfBusy([...more, ...unopened]);
+   const refused = [
+      ...more.map(inputRefused),
+      ...unopened.map(({ connectionName, detail }) =>
+         connectionRefused(connectionName, detail),
+      ),
+   ];
    if (refused.length > 0) {
       throw inputsRefused(environment, row, refused, {
          what: "The package is not loaded again, and answers as before",
