@@ -16,7 +16,9 @@ never from memory. Write for somebody who was not there, in under a page.
    | no | wrong | mend what search returns first |
 
 3. **What the run changed**: each edit that was kept, what it was meant to mend and what it gained. Then those dropped, with
-   the reason. Then those that wait for a person, and what that person has to decide.
+   the reason. An edit "kept on search, then taken out" is not in the model: with it the answers got worse. When the search edits stayed and no
+   answer changed, say "search found more, answers stayed the same": that is a gain. Then those that wait for a person, what that person has to decide,
+   and how to put the edit in, as the summary prints it.
 4. **What is still wrong.** For each question say what the answer said, what was right, and why, in a sentence. Keep two kinds apart: the
    model or the agent was wrong, or **the test was**: a golden in doubt, a judge that was not sure, a server that failed. The second
    kind says nothing about the model.
@@ -30,3 +32,15 @@ never from memory. Write for somebody who was not there, in under a page.
 - **Use full paths and full web addresses** for the results page and any file.
 - A finding comes with what shows it. An idea is marked as one.
 - For a run about speed, a time before the table is built is a prediction. Say so, pass on "at least", and say what `next` says is not counted.
+
+## An edit that waits for a person
+
+The reason says what to look at. When it is a golden, they settle that first. Then, to use the edit:
+
+1. With the kept edits still in the files, they put the saved edit in. The end summary and `status` print the command for each, and
+   the edit's page in the results holds the edit as a file. When git says that it does not apply, a later kept edit changed the
+   same lines, and they make the change by hand from that page.
+2. They commit, and run `next --kind measure_quality`. If the answers are not better, they undo that commit.
+
+To leave the edit out they do nothing: it is in no file. Put it in for them only when they ask. One listed as "not needed any more"
+asks nothing of them: the edits kept after it mended its questions.

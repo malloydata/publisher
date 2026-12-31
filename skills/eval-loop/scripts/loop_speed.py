@@ -1722,8 +1722,13 @@ def cmd_submit(host: Any, file: pathlib.Path) -> str:
             settle(s, {"keep": "kept", "reject": "dropped"}[what], str(given[what]), str(given.get("picked_by") or "").strip(), decider(given)))
 
 
+NEXT = {"pick": "a person picks tables", "draft": "your draft", "publish": "a person publishes", "go_back": "going back",
+        "pin": "a new run, with `next --kind improve_latency`", "time": "the queries are timed", "propose": "tables are proposed",
+        "confirm": "the published tables are timed", "end": "the run ends"}
+
+
 def cmd_status(host: Any) -> str:
     s = State(host)
     if step(s) == "pin" and s.picked:
         return summary(s) + "\nNext: what was published is timed, with plain `next`."
-    return summary(s) + f"\nNext: { {'pick': 'a person picks tables', 'draft': 'your draft', 'publish': 'a person publishes', 'go_back': 'going back', 'pin': 'a new run, with `next --kind improve_latency`'}.get(step(s), step(s))}."
+    return summary(s) + f"\nNext: {NEXT[step(s)]}."

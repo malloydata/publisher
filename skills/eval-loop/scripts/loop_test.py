@@ -109,6 +109,18 @@ class DecideAnswers(unittest.TestCase):
         got = self.decide({"a": W3, "b": R3}, {"a": R3, "b": R3})
         self.assertEqual((got["result"], got["gained"], got["lost"]), ("kept", 1, 0))
 
+    def test_search_edits_stay_unless_the_answers_got_worse(self):
+        """They gained on search already. The same tries drop an edit of the answer stage, which has to gain."""
+        def both(base, cand, **more):
+            given = split(*(q for q in base if q != "held"), holdout=("held",) if "held" in base else ())
+            return [core.decide_answers(given, base, cand, ["a"], searched=x, **more)["result"] for x in (True, False)]
+        self.assertEqual(both({"a": W3, "b": R3}, {"a": W3, "b": R3}), ["kept", "dropped"])                    # flat
+        self.assertEqual(both({"a": W3, "b": R3}, {"a": R3, "b": W3}), ["kept", "dropped"])                    # one up, one down
+        self.assertEqual(both({"a": W3, "b": R3}, {"a": W3, "b": W3}), ["dropped", "dropped"])
+        self.assertEqual(both({"a": W3, "held": R3}, {"a": R3, "held": W3}), ["dropped", "dropped"])
+        self.assertEqual(both({"a": W3, "b": R3}, {"a": W3, "b": R2}, again={"b": (2, 1, 3)}), ["dropped", "dropped"])      # a slip, asked again
+        self.assertEqual(both({"a": W3, "b": R3}, {"a": W3, "b": R2}, again={"b": R3}), ["kept", "dropped"])
+
     def test_a_tie_is_dropped(self):
         self.assertEqual(self.decide({"a": W3, "b": R3}, {"a": R3, "b": W3})["result"], "dropped")
 
@@ -749,6 +761,15 @@ class AnsweringAgent(unittest.TestCase):
         with mock.patch.object(loop_agents.subprocess, "run", side_effect=loop_agents.subprocess.TimeoutExpired("claude", 1)):
             self.assertEqual(loop_agents.run_claude("p", "m", 1, 1)[0][-1]["subtype"], "timeout")
 
+    def test_a_claude_without_the_option_is_named_and_stops_the_step(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = pathlib.Path(d) / "claude"
+            old.write_text("#!/bin/sh\n[ \"$1\" = --version ] && echo '2.1.27 (Claude Code)' && exit\necho \"error: unknown option '--restricted'\" >&2\nexit 1\n")
+            old.chmod(0o755)
+            with mock.patch.dict(loop_agents.os.environ, PATH=f"{d}:/usr/bin:/bin"), self.assertRaises(core.Stop) as stop:
+                loop_agents.run_claude("p", "m", 5, 1)
+        self.assertIn(f"{old} is claude 2.1.27, which has no option --restricted, so no agent can start. Update it to 2.1.295 or newer", str(stop.exception))
+
     def test_one_that_ends_without_its_query_is_asked_once_for_its_final_answer(self):
         """Whatever it says then stands, with a query or without one. When asking fails, what it said before stands."""
         def turn(text, bad=False, **end):
@@ -1152,6 +1173,14 @@ class Host(unittest.TestCase):
         with mock.patch.dict(host.schema, own_table={"columns": {"a": "varchar"}, "key": ["a"]}):       # a table only the host has
             host.sql("create table own_table (a varchar); insert into own_table values ('x');")
             self.assertEqual(host.rows("own_table"), [{"a": "x"}])
+        # A save cut short after the rows, and before the results page's file: the next command brings the file up to date.
+        page, old = host.where / "run.parquet", (host.where / "run.parquet").read_bytes()
+        with mock.patch.object(pathlib.Path, "replace", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            host.load("run", [{**r, "kind": "improve_quality"}])
+        self.assertEqual((page.read_bytes(), len(list(host.where.glob("saving-*")))), (old, 1))
+        with host.one_at_a_time():
+            self.assertEqual(json.loads(host.sql(f"select kind from '{page}'"))[0]["kind"], "improve_quality")
+        self.assertEqual(list(host.where.glob("saving-*")), [])
         with self.assertRaisesRegex(core.Stop, "run has no column knid"):
             host.load("run", [{**r, "knid": "x"}])
 
@@ -1303,7 +1332,10 @@ class WholeRun(unittest.TestCase):
                     do({"findings": [{"question_id": x[3:], "cause": "UNDEFINED-TERM", "owner": "model", "evidence": "no such field"}
                                      for x in text.splitlines() if x.startswith("## ")]})
                 elif text.startswith("PROPOSE, search"):
-                    if "summer" in model.read_text():
+                    if "Tried so far" not in text:
+                        model.write_text("orders total\n// no help\n")
+                        do({"edit": {"title": "no help", "aims": ["summer"]}})
+                    elif "summer" in model.read_text():
                         do({"no_edit": "net sales have no meaning here"})
                     else:
                         model.write_text("orders total summer\n")
@@ -1324,7 +1356,8 @@ class WholeRun(unittest.TestCase):
         return [(c["stage"], c["title"][:16], *(got[c["candidate_n"]][k] for k in ("result", "gained", "lost"))) for c in host.rows("candidate")]
 
     def test_search_first_then_answers_decide(self):
-        self.assertEqual(self.decisions(self.plain), [("search", "summer", "kept", 1, 0), ("search", "no edit", "dropped", 0, 0),
+        # A dropped search edit leaves its question open for another one.
+        self.assertEqual(self.decisions(self.plain), [("search", "no help", "dropped", 0, 0), ("search", "summer", "kept", 1, 0), ("search", "no edit", "dropped", 0, 0),
                                                       ("answer", "summer", "kept", 1, 0), ("answer", "a note", "dropped", 0, 0),
                                                       ("answer", "no edit", "dropped", 0, 0)])
         self.assertEqual(self.plain.text(), "orders total summer\n")
@@ -1646,6 +1679,34 @@ class WholeRun(unittest.TestCase):
                 loop.end(s, "done")
                 s = loop.State(s.host)
                 self.assertEqual((s.decided[1]["result"], s.last["status"]), (result, status))
+
+    def test_a_waiting_edit_whose_question_a_later_one_mended_is_not_needed_any_more(self):
+        """`summer` is wrong at the start, and right with the edit kept later. `net` stays wrong."""
+        for aims, result, status in ((["summer"], "dropped", "ended"), (["summer", "net"], "waits", "waiting_for_person")):
+            s = self.open()
+            for n, (version, got) in enumerate((("m1", "waits"), (self.plain.served(), "kept")), 1):
+                loop.save_candidate(s, "answer", f"t{n}", f"diff --git a/m b/m\n+{n}\n", aims, version, s.run["base_model_version"])
+                loop.save_decision(s, n, {"result": got, "reason": "why"}, None, "script")
+                s = loop.State(s.host)
+            said = loop.end(s, "done")
+            s = loop.State(s.host)
+            self.assertEqual((s.decided[1]["result"], s.last["status"]), (result, status))
+            self.assertEqual("not needed any more: the questions it was to mend are right on every try" in said, result == "dropped")
+            self.assertEqual("and candidate_n = 1\" | git apply" in said, result == "waits")       # what the person does with it
+
+    def test_a_wrong_answer_is_shown_for_a_question_that_an_edit_broke_and_never_for_a_held_out_one(self):
+        s = self.open()
+        n = loop.save_candidate(s, "answer", "t", "d", ["net"], "m1", s.run["base_model_version"])
+        for q in ("plain", "secret-q"):
+            key = {"run_id": s.run["run_id"], "model_version": "m1", "question_id": q, "try_n": 1}
+            s.host.load_all({"answer": [{**key, "status": "ok", "answer_text": f"said of {q}", "final_query": f"run: {q}"}],
+                             "verdict": [{**key, "outcome": "wrong", "reason": f"judged {q}"}],
+                             "question_change": [{"run_id": key["run_id"], "candidate_n": n, "question_id": q, "move": "lost"}]})
+        s = loop.State(s.host)
+        said = loop.broken(s, s.open)
+        for x in ("plain got worse: what is plain?", "said of plain", "judged plain", "run: plain"):
+            self.assertIn(x, said)
+        self.assertNotIn("secret-q", said)
 
     def take(self, s: loop.State, model: str, **edit: Any) -> str:
         (s.host.repo / "m.malloy").write_text(model)

@@ -2,11 +2,13 @@
 tests (a server and a browser) would see it. A second `const` of one name in app.js did that once. Also the two rules
 that keep a bad sign in sight on the results app's speed pages. Needs Node."""
 import json
+import os
 import pathlib
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 TEMPLATES = pathlib.Path(__file__).resolve().parent.parent / "templates"
 APPS = {"results-package": ("app.js", "lib.js")}
@@ -82,18 +84,10 @@ class AppParses(unittest.TestCase):
         comment = "run: o -> { group_by: a } // { where: b }"
         self.assertTrue(out(comment)[0].endswith("// { where: b }"))
 
-    def test_an_edit_kept_on_search_and_again_on_answers_is_one_edit(self):
-        def row(n, stage, version, result, run="r", base="start"):
-            return {"run_id": run, "candidate_n": n, "stage": stage, "model_version": version, "base_model_version": base, "result": result}
-        def once(*rows):
-            return [tuple(x) for x in self.lib(f"lib.oncePerEdit({json.dumps(rows)}).map((c) => [c.candidate_n, c.result])")]
-        self.assertEqual(once(row(1, "search", "a", "kept"), row(2, "search", "b", "dropped"), row(3, "answer", "a", "kept"), row(4, "answer", "c", "kept")),
-                         [(2, "dropped"), (3, "kept"), (4, "kept")])
-        # A question left to a person names the model it stands on, and is no test of it.
-        self.assertEqual(once(row(5, "answer", "a", "waits", base="a"), row(3, "answer", "a", "kept"), row(1, "search", "a", "kept")), [(5, "waits"), (3, "kept")])
-        # Two kept on search are tested on answers together, and dropped together. Another run's edit is its own.
-        self.assertEqual(once(row(1, "search", "a", "kept"), row(2, "search", "b", "kept"), row(3, "answer", "b", "dropped"), row(1, "search", "b", "kept", "other")),
-                         [(1, "dropped"), (3, "dropped"), (1, "kept")])
+    def test_a_date_is_the_day_that_was_written_wherever_it_is_read(self):
+        with mock.patch.dict(os.environ, TZ="America/Los_Angeles"):
+            days = [self.lib(f"lib.day({v!r})") for v in ("2026-01-31", "2026-01-31T00:00:00.000Z", "2026-01-31 00:00:00", "2026-01-31T02:00:00.000Z")]
+        self.assertEqual(days, ["Jan 31, 2026"] * 3 + ["Jan 30, 2026"])
 
 
 if __name__ == "__main__":

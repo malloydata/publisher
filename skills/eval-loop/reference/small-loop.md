@@ -81,12 +81,16 @@ kept. It keeps at most as many edits as there are working questions, so it alway
    are sent again on your edit, so this stage can mend `NOT-RETURNED` only. It works on every question with such a field, answered right or wrong, whatever else the try lacked. The
    score of a question is how many of the needed fields came back, counted on each try, and a field that was `NEVER-ASKED` is in no count. `next`
    lists those apart: they go to a person, or to an edit of the package's own guidance in the answer stage. An edit is kept when more questions gain than lose.
-2. *Answers.* Every question is answered again three times. Answers decide what the run keeps, the search edits too.
+2. *Answers.* Every question is answered again three times, first with all the kept search edits together. Finding more is a gain by itself, so they stay when the
+   answers stayed the same. They are taken out, all of them, only when the answers got worse: more working questions lost than gained, or a
+   held-out question lost. After that each edit is tested on answers, and has to gain.
    An agent that ran a query and ends its turn without printing it, on any model and any question, is asked once for its
    final answer, with no tools. What it says then stands. `status` says how many had to be asked.
 
 An edit the search stage dropped may be handed in once more in the answer stage: a better description can change an
 answer without changing a search. Save it again and submit it, with no `next` in between, since `next` puts it back.
+
+A dropped edit leaves its question open: `next` lists it again, for another edit, until the stage ends.
 
 An answer edit is kept when all of these hold. A question gains or loses when two or more of its three tries change.
 
@@ -120,7 +124,12 @@ its agents sent, and not with it, the question has lost a field. One try is aske
 would keep waits for a person instead. The reason names the question and the field. The end summary says which search misses came with a wrong answer and which with a right one.
 
 An edit that is not kept is taken out of the files. That is so when it is dropped, and also when it *waits*: the
-result rests on a golden the judge doubts, or on too few verdicts, and a person has to look.
+result rests on a golden the judge doubts, or on too few verdicts, and a person has to look. Its text is saved. When the edits kept after it make
+the questions it was to mend right on every try, it is not needed any more, and the end summary lists it so.
+
+**To use an edit that waits,** a person runs the command that the end summary and `status` print, with the kept edits still in the files.
+Then they commit, and run `next --kind measure_quality`. If the answers are not better, they undo that commit. To leave it out they
+do nothing. `reporting.md` has the rest.
 
 When no edit can help in a stage, submit `{"no_edit": "why"}`. It ends that stage. When
 only some questions cannot be helped, because a meaning is not stated, submit `needs_person` for those. It does not count as an edit.
@@ -336,7 +345,8 @@ start it with `--watch-env draft`. Then `environment = "draft"` in `loop.toml`, 
 
 ## Setting one up
 
-A person does this once. The computer needs Python 3.11 or newer, the `duckdb` command, and Claude Code signed in (`claude`).
+A person does this once. The computer needs Python 3.11 or newer, the `duckdb` command, and Claude Code signed in. The `claude` that comes first on the PATH has to be
+2.1.295 or newer: `claude --version` says which it is, and an older one lacks or does not fully keep `--restricted`, which every agent is started with.
 
 1. Put the model's folder in a git checkout with no uncommitted change.
 2. Serve it in watch mode, so that a saved edit is served. The config file names one environment, and the package in

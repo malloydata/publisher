@@ -62,13 +62,22 @@ class ResultsModel(unittest.TestCase):
             host.load("golden", [{**cls.goldens[0], "question_id": q, "status": "proposed"}], by_a_person=True)
         host.load_all({"run": [*cls.runs.values()], "candidate": cls.candidates, "query_change": [x for rows in cls.changes.values() for x in rows],
                        "query": [{"query_id": f"{r}-{q}", "target": r, "query_text": f"run: s -> {q}", "runs_per_day": n} for r in cls.runs for q, n in QUERIES.items()]})
+        # Two runs with two edits kept on search, which the third row stands for on answers, then an edit of the answer stage.
+        cls.edits = {"better": ("kept", "ended"), "worse": ("dropped", "ended"), "asks": ("waits", "waiting_for_person"), "cut": (None, "failed"), "going": (None, "running")}
+        for r, (together, status) in cls.edits.items():
+            rows = [(1, "search", "a", "m", "kept"), (2, "search", "b", "a", "kept"), (3, "search", "c", "b", "dropped")]
+            rows += [(4, "answer", "b", "m", together), (5, "answer", "d", "b", "kept")] if together else []
+            host.load_all({"run": [{**cls.runs["cost-bytes"], "run_id": r, "target": r, "kind": "improve_quality", "goal": None, "status": status}],
+                           "candidate": [{"run_id": r, "candidate_n": n, "kind": "edit", "stage": stage, "model_version": to, "base_model_version": of, "title": "t", "diff": "d"}
+                                         for n, stage, to, of, _ in rows],
+                           "decision": [{"run_id": r, "candidate_n": n, "result": got} for n, *_, got in rows]})
         package = cls.tmp / "results"
         shutil.copytree(pathlib.Path(__file__).resolve().parent.parent / "templates" / "results-package", package)
         shutil.copytree(host.where, package / "data")
         cls.server = history_server.Served(cls.tmp / "server", package)
         cls.addClassCleanup(cls.server.stop)
         cls.page = {(x["run_id"], x["candidate_n"]): x for x in cls.server.rows(
-            "run: changes -> { select: run_id, candidate_n, is_best_proposed, est_usd_per_day_saved; limit: 100 }")}
+            "run: changes -> { where: kind = 'table'; select: run_id, candidate_n, is_best_proposed, est_usd_per_day_saved; limit: 100 }")}
 
     def saved(self, r: str, n: int) -> float:
         """What a table saves a day, as the loop counts it: the low figure of the range."""
@@ -86,6 +95,16 @@ class ResultsModel(unittest.TestCase):
     def test_a_retired_question_s_golden_does_not_wait_for_approval(self):
         waiting = {x["run_id"]: x["goldens_to_approve"] for x in self.server.rows("run: runs -> { select: run_id, goldens_to_approve }")}
         self.assertEqual({r: n for r, n in waiting.items() if n}, {"faster-bytes": 1})
+
+    def test_each_edit_counts_once_with_what_became_of_it(self):
+        want = {"better": "kept", "worse": "taken_out", "asks": "waits", "cut": "taken_out", "going": "undecided"}
+        rows = self.server.rows("run: changes -> { where: kind = 'edit' and not is_search_edits_together; select: run_id, candidate_n, result; order_by: run_id, candidate_n; limit: 100 }")
+        for r, (together, _) in self.edits.items():
+            self.assertEqual([(x["candidate_n"], x["result"]) for x in rows if x["run_id"] == r],
+                             [(1, want[r]), (2, want[r]), (3, "dropped"), *([(5, "kept")] if together else [])], r)
+        kept = {x["run_id"]: (x["kept_count"], x["taken_out_count"], x["dropped_count"], x["open_count"]) for x in self.server.rows(
+            "run: changes -> { where: kind = 'edit'; group_by: run_id; aggregate: kept_count, taken_out_count, dropped_count, open_count }")}
+        self.assertEqual(kept, {"better": (3, 0, 1, 0), "worse": (1, 2, 1, 0), "asks": (1, 0, 1, 2), "cut": (0, 2, 1, 0), "going": (0, 0, 1, 2)})
 
     def test_the_best_table_is_the_one_that_the_goal_of_the_run_asks_for(self):
         best = {r: n for (r, n), x in self.page.items() if x["is_best_proposed"]}

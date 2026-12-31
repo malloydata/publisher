@@ -319,7 +319,7 @@ def settled(before: Tally, after: Tally) -> str:
 
 def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str, Tally], aims: list[str],
                    doubted: Iterable[str] = (), again: dict[str, Tally] | None = None, mended: dict[str, str] | None = None,
-                   before: dict[str, Tally] | None = None) -> dict[str, Any]:
+                   before: dict[str, Tally] | None = None, searched: bool = False) -> dict[str, Any]:
     """Kept, dropped, or waits for a person. Kept when half or more of the questions it aims at gained, more
     working questions gained than lost, the working questions' right tries rose by MOVED_BY or more in all, and no held-out question was
     lost. `again` holds the extra tries of questions that slipped: one wrong try and the question is lost, all right and
@@ -327,7 +327,8 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
     is decided by those. With no other, `mended` says what PROOF tries on each side showed (`settled`): `gained` counts as a gain, and then right tries in all need only
     not fall. So does `used`: the question was right, by a calculation that every agent wrote again, and with the edit they use the model's. When `unsure` ones are what is missing, a person decides. So does one when all that stands against the edit is a slip on a question that
     was wrong at times on the model before too (`before`: its tries there). When goldens are doubted it is worked out twice, with every question and without the doubted ones: the
-    same result stands, a different one waits."""
+    same result stands, a different one waits. The search edits together (`searched`) have gained already, on search. So they are
+    kept unless the answers got worse: a held-out question lost, or more working questions lost than gained."""
     both = [q for q in split if comparable(base.get(q, NONE), cand.get(q, NONE))]
     gone = [q for q in split if q not in both and base.get(q, NONE)[0] == TRIES]
     again, mended = again or {}, mended or {}
@@ -359,18 +360,20 @@ def decide_answers(split: dict[str, str], base: dict[str, Tally], cand: dict[str
         aimed = {q for q in aimed if base[q][1] >= MOVED_BY} or aimed
         if not aimed:
             return {**out, "result": "waits", "reason": "no question it aimed at could be compared: too few tries were judged"}
+        if searched and len(down) > len(up):
+            return {**out, "result": "dropped"}
         won, used = [q for q in up if q in mended], [q for q in up if mended.get(q) == "used"]
         if used:
             out["reason"] += f"; {', '.join(used)} was right before too, and its agents now use the model's measure, which search had not returned to them"
         if mend := [q for q in won if q not in used]:
             out["reason"] += f"; {', '.join(mend)} was right on all of {PROOF} tries, and wrong on {SOMETIMES} or more of {PROOF} before"
         hit, unsure = aimed & set(up), [q for q in mine if mended.get(q) == "unsure"]
-        if unsure and more >= 0 and len(up) + len(unsure) > len(down) and 2 * len(hit) < len(aimed) <= 2 * (len(hit) + len(unsure)):
+        if unsure and not searched and more >= 0 and len(up) + len(unsure) > len(down) and 2 * len(hit) < len(aimed) <= 2 * (len(hit) + len(unsure)):
             return {**out, "result": "waits", "reason": f"{out['reason']}; {', '.join(unsure)} was not wrong on any try with the edit, but was wrong too seldom "
                                                         "before for that to show it is mended, so a person decides"}
-        if len(up) <= len(down) or more < (0 if won else MOVED_BY):
+        if not searched and (len(up) <= len(down) or more < (0 if won else MOVED_BY)):
             return {**out, "result": "dropped"}
-        if 2 * len(hit) < len(aimed):
+        if not searched and 2 * len(hit) < len(aimed):
             return {**out, "result": "dropped", "reason": f"{out['reason']}; only {len(hit)} of the {len(aimed)} it aimed at gained, so chance is as likely a cause"}
         if gone:
             return {**out, "result": "waits", "reason": f"{out['reason']}; {len(gone)} question(s) right on every try before got too few verdicts with it"}

@@ -10,7 +10,7 @@
 //   #/latency                        each query's time, data read and cost: before, predicted, measured
 // ?target=<package> in the address chooses the package; with none, the one with the newest run.
 import { ask, bytes, code, compares, count, day, facts, failed, h, json, layOut, lit, long, malloy, ms, numbers, oncePerEdit, picker, percent, plainCode, plural, prose, rate, section, share, sum,
-  table, tag, tellApart, testedAgain, text, usd, when, worstFirst } from './lib.js'
+  table, tag, tellApart, text, usd, when, worstFirst } from './lib.js'
 
 // ---- the queries
 
@@ -21,7 +21,7 @@ const RUNS = `run: runs -> {
 const SCORES = 'run: question_results -> score_by_run'
 const SEARCHES = 'run: searches -> search_positions_by_run'
 const CHANGES = `run: changes -> {
-  select: is_proposal, run_id, candidate_n, target, run_started_at, kind, stage, title, result, gained, lost, up_one_try_count, down_one_try_count, holdout_lost, aims, base_model_version, model_version, table_source,
+  select: is_proposal, is_search_edits_together, run_id, candidate_n, target, run_started_at, kind, stage, title, result, gained, lost, up_one_try_count, down_one_try_count, holdout_lost, aims, base_model_version, model_version, table_source,
     stored_bytes, build_bytes, build_ms, measured_build_bytes, measured_build_ms, est_build_usd, est_storage_usd_per_day, refreshes_per_day, est_usd_per_day_saved, predicted_query_count, predicted_faster_count, is_best_proposed, measured_query_count, timed_query_count, measured_faster_count, answered_query_count, predicted_ms_saved_per_day, decided_in_run, decided_by, decided_at,
     reason, written_reason, table_spec
   order_by: run_started_at desc, run_id, candidate_n desc }`
@@ -53,7 +53,7 @@ const TO_START = 'To measure quality, a package needs questions with approved go
 const TO_TIME = 'Run Measure latency: it reads the queries people ran, and times them.'
 const KIND = { measure_quality: 'Measure quality', improve_quality: 'Improve quality', measure_latency: 'Measure latency', improve_latency: 'Improve latency' }
 const STATUS = { running: 'still going', ended: 'finished', waiting_for_person: 'waiting for a person', failed: 'failed' }
-const RESULT = { waits: 'waits for a person', undecided: 'not decided yet' }
+const RESULT = { waits: 'waits for a person', undecided: 'not decided yet', taken_out: 'kept on search, then taken out' }
 const MOVE = { same: 'no change', not_compared: 'not compared', noisy: 'too noisy to tell', cached: 'not compared: the database answered from its cache', not_measured: 'not measured yet' }
 /** What search did for a question. Why it was not measured is said on each try. */
 const SEARCHED = { found: 'every field', sometimes: 'on some tries', missed: 'not every field' }
@@ -65,7 +65,7 @@ const PARTS = { holdout: 'held out' }
 const WHO = { script: 'the keep rule', agent: 'the agent', person: 'a person' }
 const ORIGIN = { log: 'the logs', person: 'a person', import: 'an import' }
 const GOOD = ['kept', 'right', 'gained', 'faster', 'approved'], BAD = ['wrong', 'lost', 'slower', 'failed']
-const PLAIN = ['dropped', 'proposed', 'same', 'not_compared', 'ended', 'retired']
+const PLAIN = ['dropped', 'taken_out', 'proposed', 'same', 'not_compared', 'ended', 'retired']
 /** A stored word as a coloured tag, in plain words. */
 const word = (v, words = {}) => v != null && tag(words[v] ?? v, GOOD.includes(v) ? 'good' : BAD.includes(v) ? 'bad' : PLAIN.includes(v) ? '' : 'watch')
 
@@ -95,11 +95,13 @@ function plainFor(said, questions) {
   return plain(said.replace(new RegExp(` \\(${one}(?:, ${one})*\\)`, 'g'), '').replace(new RegExp(one, 'g'), (id) => `"${text.get(id)}"`))
 }
 const TRIED = /^the last \d+ answer edits were not kept(; candidate \d+ waits for a person)?[.;]?\s*/
-/** The loop counts only the edits it tested on answers. A run's page counts every edit, each once. */
+/** The loop's own count is of edits tested on answers. Every page counts each edit of a run once, as its list of changes does. */
 const withoutTried = (said) => (said ?? '').replace(TRIED, '')
+/** Not one: a row that only says that a person's word is needed. It made no model. */
+const isEdit = (c) => c.kind !== 'table' && (c.model_version ?? c.base_model_version) !== c.base_model_version
 function editsTried(changes) {
-  const edits = oncePerEdit(changes).filter((c) => c.is_proposal && c.kind !== 'table'), n = (x) => edits.filter((c) => c.result === x).length, tried = edits.length - n('waits')
-  return `${plural(tried, 'edit')} tried, ${n('kept')} kept${n('waits') ? `, and ${n('waits')} waiting for a person` : ''}. `
+  const rows = oncePerEdit(changes).filter((c) => c.is_proposal && c.kind !== 'table'), edits = rows.filter(isEdit), n = (x) => edits.filter((c) => c.result === x).length, words = rows.length - edits.length
+  return `${[`${plural(edits.length, 'edit')} tried`, `${n('kept')} kept`, n('taken_out') && `${n('taken_out')} kept on search, then taken out`, n('waits') && `${n('waits')} waiting for a person`].filter(Boolean).join(', ')}. ${words ? `${words === 1 ? 'One fix needs' : `${words} fixes need`} a person's word first. ` : ''}`
 }
 /** The loop's reason, cut after a sentence when it is long. It names queries by id: rows that hold their text turn the ids
  *  into it, and a list of three or more, or one with no text at hand, is counted. */
@@ -193,6 +195,7 @@ function headline(now, was, between) {
   if (!was || was.question_count !== now.question_count) return right
   if (between === 'nothing') return right
   const d = now.right_count - was.right_count
+  if (between === 'edits' && !d && was.search_known_count === now.search_known_count && now.searched_right_count > was.searched_right_count) return `Search found more, answers stayed the same: ${right}`
   if (between === 'model') return d ? `${right}, ${d > 0 ? 'up' : 'down'} from ${was.right_count}. The model changed between the two runs` : right
   return d > 0 ? `Quality improved: ${right}, up from ${was.right_count}` : d < 0 ? `Quality fell: ${right}, down from ${was.right_count}` : `Quality has not changed: ${right}`
 }
@@ -214,18 +217,24 @@ function scoreCard(label, now, was, { since, between }, key, of, more) {
 }
 
 /** Search and answers side by side, for each model of a run. */
-function scoreTable(search, answers, runs) {
+function scoreTable(search, answers, runs, changes) {
   const models = new Map([...search, ...answers].map((r) => [`${r.run_id}\n${r.model_version}`, r]))
-  const rows = [...models.values()].sort((a, b) => cmp(a.run_started_at, b.run_started_at) || cmp(a.run_id, b.run_id) || byModel(a, b))
+  const rows = [...models.values()]
   if (!rows.length) return none('Nothing has been measured yet.')
   // A run that is still going has judged only some tries of the model it is on: a score out of every question would mislead.
   const going = (r) => runs.some((x) => x.run_id === r.run_id && x.status === 'running') && (r.candidate_n == null ? !rows.some((x) => x.run_id === r.run_id && x.candidate_n != null) : r.change_result === 'undecided')
   const bar = (r, s, key) => (s && going(r) ? h('span', { cls: 'muted' }, `${s[key]} so far`) : s ? share(s[key], s.question_count) : h('span', { cls: 'muted' }, 'not measured'))
+  // Two changes can make one model: the last search edit and the search edits together, or an edit handed in on search and again on answers. Its line names both.
+  const alike = (r) => { const mine = changes.filter((c) => c.run_id === r.run_id && c.model_version === r.model_version && c.model_version !== c.base_model_version).sort((a, b) => a.is_search_edits_together - b.is_search_edits_together || b.candidate_n - a.candidate_n); return r.candidate_n == null ? [] : mine }
+  const place = (r) => ({ ...r, candidate_n: alike(r)[0]?.candidate_n ?? r.candidate_n })
+  rows.sort((a, b) => cmp(a.run_started_at, b.run_started_at) || cmp(a.run_id, b.run_id) || byModel(place(a), place(b)))
+  const named = (r) => { const [c, ...others] = alike(r)
+    return [changeLink(c ? { ...c, title: modelName({ ...c, change_title: c.title }) } : { ...r, title: modelName(r) }), others.map((x) => h('div', { cls: 'small muted' }, 'also ', link(`change ${x.candidate_n}`, 'change', x.run_id, x.candidate_n), x.is_search_edits_together ? ', the search edits together' : `, the same edit, tested on ${x.stage === 'search' ? 'search' : 'answers'}`))] }
   return table([
-    { h: 'Model', get: (r) => (r.candidate_n == null ? modelName(r) : changeLink({ ...r, title: modelName(r) })) },
+    { h: 'Model', get: (r) => (r.candidate_n == null ? modelName(r) : named(r)) },
     { h: 'Search', get: (r) => bar(r, searchScore(search, r.run_id, r.model_version), 'found_count') },
     { h: 'Answers', get: (r) => bar(r, answerScore(answers, r.run_id, r.model_version), 'right_count') },
-    { h: 'Result', get: (r) => word(r.change_result, RESULT) }], rows)
+    { h: 'Result', get: (r) => word(alike(r)[0]?.result ?? r.change_result, RESULT) }], rows)
 }
 
 /** The needed fields that did not come back, those no search asked for apart from those search did not return, for each model of a run. */
@@ -248,7 +257,7 @@ function runTable(runs, scores, changes) {
     return !now || r.base_model_version === r.final_model_version ? `${was[key]} of ${was[of]}${r.status === 'running' ? ' so far' : ''}` : was[of] !== now[of] ? `${was[key]} of ${was[of]} to ${now[key]} of ${now[of]}` : `${was[key]} to ${now[key]}, of ${now[of]}`
   }
   const once = oncePerEdit(changes)
-  const counted = (r, from) => ['kept', 'dropped', 'waits', 'undecided', 'proposed'].map((x) => [once.filter((c) => c[from] === r.run_id && c.result === x).length, { waits: 'waiting', undecided: 'not decided' }[x] ?? x]).filter(([n]) => n).map((x) => x.join(' ')).join(', ')
+  const counted = (r, from) => ['kept', 'taken_out', 'dropped', 'waits', 'undecided', 'proposed'].map((x) => [once.filter((c) => c[from] === r.run_id && c.result === x).length, { waits: 'waiting', undecided: 'not decided', taken_out: RESULT.taken_out }[x] ?? x]).filter(([n]) => n).map((x) => x.join(' ')).join(', ')
   const measured = (r) => { const list = changes.filter((c) => c.decided_in_run === r.run_id && c.run_id !== r.run_id); return list.length > 0 && `a stored table measured: ${list.map((c) => ({ waits: 'waits' }[c.result] ?? c.result)).join(', ')}` }
   return table([
     { h: 'Run', get: (r) => [link(runName(r), 'run', r.run_id), r.loop === 'quality' && h('div', { cls: 'small muted' }, [r.search_mode && `${r.search_mode} search`, r.answerer && `answered by ${r.answerer}`].filter(Boolean).join(', '))] },
@@ -271,7 +280,7 @@ const oneTry = (n, moved) => n > 0 && h('div', { cls: 'small muted' }, `${n} ${m
 /** Changes, a line each. Given a reason, a line says under the title why an edit was not kept. */
 const changeTable = (list, why) => (list.length ? table([
   { h: 'Change', get: (c) => [changeLink(c), why && c.kind !== 'table' && ['dropped', 'waits'].includes(c.result) && h('div', { cls: 'small muted' }, why(c))] },
-  { h: 'What it is', fit: true, get: (c) => (c.kind === 'table' ? 'a stored table' : `an edit, tested on ${c.stage === 'search' ? 'search' : 'answers'}${c.again ? ', then again on answers' : ''}`) },
+  { h: 'What it is', fit: true, get: (c) => (c.kind === 'table' ? 'a stored table' : `an edit, tested on ${c.stage === 'search' ? 'search' : 'answers'}${c.result === 'kept' && c.stage === 'search' ? ', then on answers' : ''}`) },
   { h: 'Result', get: (c) => word(c.result, RESULT) },
   { h: 'Better', n: true, get: (c) => [things(c, c.gained), oneTry(c.up_one_try_count, 'rose')] }, { h: 'Worse', n: true, get: (c) => [things(c, c.lost), c.holdout_lost > 0 && `, and ${c.holdout_lost} held out`, oneTry(c.down_one_try_count, 'slipped')] },
   { h: 'Run', get: (c) => onDate(c.run_started_at, 'run', c.run_id) }], list) : none('No change has been proposed yet.'))
@@ -336,7 +345,8 @@ async function overview(page, { target, runs }) {
       const asks = (r) => r.run_id === asking && changes.some((c) => c.run_id === asking && ['proposed', 'waits'].includes(c.result))
       const later = (r) => !asks(r) && runs.slice(0, runs.indexOf(r)).some((x) => x.loop === r.loop && ['ended', 'waiting_for_person'].includes(x.status))
       const aims = (c) => (c.aims ?? '').split(/[,\s]+/).filter(Boolean), said = new Set(), right = (q) => now.some((x) => x.question_id === q && x.result === 'right')
-      const held = changes.filter((c) => c.result === 'waits').filter((c) => {
+      // Search edits wait together, as one.
+      const held = changes.filter((c) => c.result === 'waits' && c.stage !== 'search').filter((c) => {
         const about = aims(c), open = c.kind === 'table' ? c.run_id === asking : !later(from(c)) || (!about.length || about.some((q) => !right(q) && !said.has(q) && !doubted.some((x) => x.question_id === q)))
         if (open) about.forEach((q) => said.add(q))
         return open
@@ -440,15 +450,15 @@ async function run(page, { target, runs }, id) {
     page.append(section('Queries', ['Queries that failed come first, then any a stored table answers, then the slowest. A time is the middle of 3 tries. ', costNote(r)], () => ask(timingsOf(`run_id = ${lit(r.run_id)}`)), (rows) => { say(rows); return [timings(rows, r), notTimed(r, rows)] }))
   } else {
     const searched = () => ask(SEARCHES).then((rows) => rows.filter((x) => x.run_id === r.run_id))
-    const models = () => asked(r)
+    const models = () => asked(r), changes = () => ask(CHANGES).then((rows) => rows.filter((c) => c.run_id === r.run_id))
     page.append(
-      section('Score', 'Search: every needed field came back, on every try. Answers: right on every try.', () => Promise.all([searched(), models()]), ([s, a]) => scoreTable(s, a, runs)),
+      section('Score', 'Search: every needed field came back, on every try. Answers: right on every try.', () => Promise.all([searched(), models(), changes()]), ([s, a, c]) => scoreTable(s, a, runs, c)),
       section('Needed fields that did not come back', ['Asked for, and not returned: a matter of names and descriptions in the model. ', 'Never asked for: a matter of what the agent searches for, or of a model that says nothing of the field.'],
         () => Promise.all([ask(`run: missed_fields -> by_cause + { where: run_id = ${lit(r.run_id)} }`), models()]), ([rows, all]) => missedTable(rows, all)),
       section('Each question', 'Tries right, of the tries judged, on each model. The ones that were ever not right come first. Open one to read its tries.', () => models().then((all) => all.flatMap(({ questions, ...m }) => questions.map((q) => ({ ...m, ...q }))).sort((a, b) => cmp(a.question_id, b.question_id))), questionGrid(r)))
   }
   page.append(section('Changes it proposed or decided', null, () => Promise.all([ask(CHANGES), r.loop === 'quality' ? asked(r).catch(() => []) : []]), ([all, models]) => { const list = all.filter((c) => c.run_id === r.run_id || c.decided_in_run === r.run_id), questions = models.flatMap((m) => m.questions); if (r.kind === 'improve_quality') say([], editsTried(list)); return [
-    changeTable(list.filter((c) => c.is_proposal).map((c) => ({ ...c, again: !!testedAgain(c, list) })), (c) => plainFor((c.reason === c.title && c.written_reason) || c.reason || '', questions).split('; ')[0]),
+    changeTable(oncePerEdit(list).filter((c) => c.is_proposal), (c) => plainFor((c.reason === c.title && c.written_reason) || c.reason || '', questions).split('; ')[0]),
     // Where the agent found no edit to make, its reason is worth reading, and it is not a change.
     list.filter((c) => !c.is_proposal && c.written_reason).map((c) => h('p', {}, `No edit was found to make on ${c.stage === 'search' ? 'search' : 'answers'}. In the agent's words: ${plainFor(c.written_reason, questions)}`))] }))
   if (r.loop === 'quality') page.append(h('section', {},
@@ -617,21 +627,28 @@ async function change(page, { target, runs }, runId, n) {
   if (!c) return page.append(h('h1', {}, 'Changes'), none(list.length ? 'There is no such change.' : 'No change has been proposed yet.'))
   const where = `run_id = ${lit(c.run_id)}, candidate_n = ${Number(c.candidate_n)}`, stored = c.kind === 'table'
   const from = runs.find((r) => r.run_id === c.run_id)
+  const joint = list.find((x) => x.run_id === c.run_id && x.is_search_edits_together)
   const next = c.model_version && runs.filter((r) => r.base_model_version === c.model_version && r.started_at > from.started_at).at(-1)
   const tally = (right, of) => (of ? `${right} of ${of}` : '')
   const noEdit = !stored && c.result === 'waits' && c.base_model_version === (c.model_version ?? c.base_model_version)
   page.append(h('h1', {}, cap(c.title)), h('p', { cls: 'lead' }, word(c.result, RESULT), stored ? ' A stored table.' : noEdit ? ' No edit was made.' : ' An edit to the model. ',
-    !stored && !noEdit && (c.stage === 'search' ? 'It was tested on search alone: do more of the needed fields come back. No agent answered.' : 'It was tested on answers: did the agent get them right.')),
+    !stored && !noEdit && (c.stage === 'search' ? 'It was tested on search alone: do more of the needed fields come back. No agent answered.' : c.is_search_edits_together ? 'It is the edits kept on search, tested together on answers. They stay unless the answers got worse.' : 'It was tested on answers: did the agent get them right.')),
   // A table's reason names queries by id. The rows that hold their text are asked for below in any case.
   section('Why', null, () => ask(stored ? queryChangesOf(c) : questionChangesOf(where)).catch(() => []), (rows) => [
     h('div', {}, c.reason ? reasonOf(stored ? c.reason : plainFor(c.reason, rows), rows) : c.result === 'proposed' ? 'It is only proposed: nobody has picked it, and nothing was built. To act on it, start a run that improves latency. That run asks a person to pick a table.' : c.result === 'undecided' ? 'It has not been decided yet.' : 'No reason was recorded.'),
     c.written_reason && h('p', {}, `In their own words: ${stored ? c.written_reason : plainFor(c.written_reason, rows)}`),
-    c.result === 'dropped' && !stored && h('p', { cls: 'muted' }, 'The model was put back as it was before this change.'),
+    c.stage === 'search' && joint && ['kept', 'taken_out', 'waits'].includes(c.result) && h('p', {}, 'Then the edits kept on search were tested together on answers, as ', link(`change ${joint.candidate_n}`, 'change', joint.run_id, joint.candidate_n), `: ${RESULT[joint.result] ?? joint.result}. `, plain(joint.reason ?? '').split('. ')[0], '.'),
+    c.result === 'taken_out' && !joint && h('p', {}, 'The run ended before the answers were asked, so it was taken out.'),
+    ['dropped', 'taken_out'].includes(c.result) && !stored && h('p', { cls: 'muted' }, 'The model was put back as it was before this change.'),
     next && h('p', {}, 'A later run started from the model with this change: ', link(runName(next), 'run', next.run_id), '.'),
     facts([['Proposed in the run of', onDate(c.run_started_at, 'run', c.run_id)], ['Decided', c.decided_at && onDate(c.decided_at, 'run', c.decided_in_run || c.run_id)], ['Decided by', WHO[c.decided_by] ?? c.decided_by],
       ['Changes model', version(c.base_model_version)], ['Makes model', version(c.model_version)]])]))
   if (noEdit) return page.append(section('What changed', null, async () => null, () => none('No edit was made, so there is nothing to compare.')))
   if (c.result !== 'proposed') page.append(section('What changed', null, () => ask(diffOf(c)), ([{ diff: all }]) => (all ? long(all, diff, 6000) : none('No text of the change was saved.'))))
+  if (c.result === 'waits' && !stored) page.append(section('To use this edit', 'It is saved here, and is not in the model\'s files. A person decides.', () => ask(diffOf(joint && c.stage === 'search' ? joint : c)), ([{ diff: all }]) => all && [h('ol', {},
+    h('li', {}, h('a', { href: URL.createObjectURL(new Blob([all], { type: 'text/plain' })), download: 'edit.diff' }, 'Save it as edit.diff'), '.'),
+    h('li', {}, 'In the model\'s folder, with the edits this run kept in the files, run ', h('code', {}, 'git apply --directory="$(git rev-parse --show-prefix)" edit.diff'), '. When git says that it does not apply, a later edit changed the same lines: make the change by hand, from the text above.'),
+    h('li', {}, 'Commit it, then run Measure quality. If the answers are not better, undo that commit.')), h('p', { cls: 'muted' }, 'To leave it out, do nothing.')]))
   if (stored) {
     page.append(section('What it stores and costs', `Predicted, with what a build took once the server has built it. Costs are estimates.${lowNote(from)}`, async () => c, () => facts([['Stores', c.table_source], ...holds(c.table_spec), ['Size', bytes(c.stored_bytes)], ['One build reads', beside(bytes, c.build_bytes, c.measured_build_bytes)], ['One build takes', beside(ms, c.build_ms, c.measured_build_ms)],
       ['One build costs', usd(c.est_build_usd)], ['Keeping it costs', c.est_storage_usd_per_day == null ? null : `${usd(c.est_storage_usd_per_day)} a day`], ['Predicted to save', c.predicted_ms_saved_per_day == null ? 'not known' : `${saved(c.predicted_ms_saved_per_day)} of query time a day`], ['Built again', c.refreshes_per_day == null ? 'not known' : `${plural(c.refreshes_per_day, 'time')} a day`], ['Saves a day, after builds and storage', usd(c.est_usd_per_day_saved)]])),

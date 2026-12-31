@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -90,6 +91,9 @@ def run_claude(prompt: str, model: str, seconds: int, turns: int, mcp_url: str |
             out, why, how = (e.stdout or b"").decode(errors="replace"), f"stopped after {seconds} s", "timeout"
         except OSError as e:
             raise Stop(f"the claude CLI could not be started: {e}") from e
+    if refused := re.search(r"unknown option '?(--[\w-]+)", why):
+        raise Stop(f"{shutil.which('claude')} is {version()}, which has no option {refused[1]}, so no agent can start. Update it to 2.1.295 or newer, or put a "
+                   f"newer one first on the PATH, then run this again")
     events = []
     for line in out.splitlines():
         try:
@@ -276,7 +280,7 @@ def answer(question: str, at: dict[str, str], model: str, denied: tuple[str, ...
         status = ("cut_off" if end.get("subtype") in ("error_max_turns", "timeout") else "error" if end.get("is_error") or not said or down else
                   "not_counted" if broke else "ok")
         out = {"status": status, "answer_text": "\n\n".join(said), "final_query": final_query(steps), "answer_seconds": seconds,
-               "usd": paid, "steps": steps, "why": "; ".join(broke) if status == "not_counted" else down or str(end.get("result") or end.get("subtype"))[:300],
+               "usd": paid, "steps": steps, "cli": next((f"claude {e['claude_code_version']}" for e in events if e.get("claude_code_version")), None), "why": "; ".join(broke) if status == "not_counted" else down or str(end.get("result") or end.get("subtype"))[:300],
                "refused": bool(status == "error" and end.get("is_error") and REFUSED.search(str(end.get("result"))))}
         if status == "ok" or end.get("subtype") == "timeout":
             break

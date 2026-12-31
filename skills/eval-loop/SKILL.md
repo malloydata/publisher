@@ -50,7 +50,7 @@ it, add it first (`reference/import.md`).
 | **Diagnose** | Why is each question not right on every try, and who owns the fix? | you (`reference/diagnose.md`) |
 | **Propose** | One small edit to the model | you (`reference/improve.md`) |
 | **Compare** | The same questions on the edited model: which gained, which lost | the script |
-| **Decide** | Keep the edit, drop it, or leave it for a person. A dropped edit is taken out of the files | the script |
+| **Decide** | Keep the edit, drop it, or leave it for a person. Edits that made search find more stay unless the answers got worse; any other edit has to make more answers right. A dropped edit is taken out of the files | the script |
 
 After a decision the run goes back to Diagnose or Propose, until nothing is left to mend or three edits in a row are not
 kept. A measure run ends after Score. A run about speed has the same steps over queries in place of questions:

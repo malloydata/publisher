@@ -39,6 +39,7 @@ import io
 import json
 import math
 import pathlib
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -51,6 +52,7 @@ from loop_golden import Fields, audit_all, gives, own_logic, refused, told, unde
 from loop_core import SCHEMA, Stop, current_goldens, golden_content, names_of, schema, stored_id
 from publisher_client import CannotAsk, Package, mcp_call
 
+SAVING = "saving-"      # how the folder of one save starts, among the rows
 NEEDED = ("target", "environment", "package", "model_path", "repo", "publisher", "mcp_url", "answerer", "judge")
 SERVED_WITHIN_S = 90
 SEARCHED_WITHIN_S = 300   # the server builds its search index after a load
@@ -129,25 +131,37 @@ class Host:
         tables = {t: rows for t, rows in tables.items() if rows}
         if "golden" in tables and not by_a_person:
             raise Stop("a run does not write goldens. A person imports them with import-set")
-        with tempfile.TemporaryDirectory(dir=self.where) as tmp:
-            put, pages = [], []
-            for table, rows in tables.items():
-                columns, key = self.schema[table]["columns"], self.schema[table]["key"]
-                unknown = {k for r in rows for k in r} - set(columns)
-                if unknown:
-                    raise Stop(f"{table} has no column {', '.join(sorted(unknown))}")
-                batch = pathlib.Path(tmp) / f"{table}.jsonl"
-                batch.write_text("".join(json.dumps(r) + "\n" for r in rows))
-                types = ", ".join(f"{c}: '{t}'" for c, t in columns.items())
-                put.append(f"create temp table new_{table} as select * from read_json('{batch}', format='newline_delimited', "
-                           f"columns={{{types}}}, maximum_object_size=1073741824);\n"
-                           f"delete from {table} using new_{table} n where {' and '.join(f'{table}.{k} = n.{k}' for k in key)};\n"
-                           f"insert into {table} select * from new_{table};\n")
-                pages.append(f"copy {table} to '{tmp}/{table}.parquet' (format parquet);\n")
-            if put:
-                self.sql(f".bail on\nbegin;\n{''.join(put)}commit;\n{''.join(pages)}")
-            for table in tables:   # what the results page reads
-                (pathlib.Path(tmp) / f"{table}.parquet").replace(self.where / f"{table}.parquet")
+        for table, rows in tables.items():
+            unknown = {k for r in rows for k in r} - set(self.schema[table]["columns"])
+            if unknown:
+                raise Stop(f"{table} has no column {', '.join(sorted(unknown))}")
+        tmp, put, pages = pathlib.Path(tempfile.mkdtemp(prefix=SAVING, dir=self.where)), [], []
+        for table, rows in tables.items():
+            columns, key = self.schema[table]["columns"], self.schema[table]["key"]
+            batch = tmp / f"{table}.jsonl"
+            batch.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            types = ", ".join(f"{c}: '{t}'" for c, t in columns.items())
+            put.append(f"create temp table new_{table} as select * from read_json('{batch}', format='newline_delimited', "
+                       f"columns={{{types}}}, maximum_object_size=1073741824);\n"
+                       f"delete from {table} using new_{table} n where {' and '.join(f'{table}.{k} = n.{k}' for k in key)};\n"
+                       f"insert into {table} select * from new_{table};\n")
+            pages.append(f"copy {table} to '{tmp}/{table}.parquet' (format parquet);\n")
+        if put:
+            self.sql(f".bail on\nbegin;\n{''.join(put)}commit;\n{''.join(pages)}")
+        for table in tables:   # what the results page reads
+            (tmp / f"{table}.parquet").replace(self.where / f"{table}.parquet")
+        shutil.rmtree(tmp)      # not when it was cut short: `rewrite_pages` looks for it
+
+    def rewrite_pages(self) -> None:
+        """A save that was cut short leaves its folder, and may leave the results page's files behind the rows. Bring the files up to date."""
+        left = [p for p in self.where.glob(f"{SAVING}*") if p.is_dir()]
+        if left:
+            new = left[0]
+            self.sql("".join(f"copy {t} to '{new}/{t}.parquet' (format parquet);\n" for t in self.schema))
+            for t in self.schema:
+                (new / f"{t}.parquet").replace(self.where / f"{t}.parquet")
+            for p in left:
+                shutil.rmtree(p)
 
     @contextlib.contextmanager
     def one_at_a_time(self):
@@ -156,6 +170,7 @@ class Host:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as e:
                 raise Stop("another `loop.py` is at work on this loop. Wait for it to end") from e
+            self.rewrite_pages()
             yield
 
     # ---------------------------------------------------------------- the served model
@@ -251,6 +266,15 @@ class Host:
                     except UnicodeDecodeError as e:
                         raise Stop(f"{name} is not a text file. An edit changes the model's text files only") from e
             return out
+
+    def how_to_take(self, run_id: str, numbers: list[int]) -> str:
+        """What a person does to use an edit that waits for them. The saved diff was made with the kept edits before it in the files."""
+        out = [f"To take an edit that waits, a person does this in {self.repo}, with the kept edits still in the files:"]
+        for n in numbers:
+            out += [f"""  duckdb -readonly -noheader -list '{self.db}' "select diff from candidate where run_id = '{run_id}' and candidate_n = {n}" | git apply --directory="$(git rev-parse --show-prefix)" -"""]
+        return "\n".join([*out, "Then they commit, and start a run with `next --kind measure_quality`: it says whether the answers are better. If they are not, they "
+                               "undo that commit. When git says that an edit does not apply, a later kept edit changed the same lines: they make the change by "
+                               "hand, from the text on the results page. To leave an edit out, they do nothing: it is in no file."])
 
     def put_back(self, diff: str) -> None:
         # From a folder inside a checkout `git apply` reads paths from the top, and skips the rest without a word.
