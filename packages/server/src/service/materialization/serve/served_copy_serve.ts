@@ -1516,7 +1516,7 @@ export class ServedCopyServe {
                sourceName,
                sourceID: node.sourceID,
                reason: "column_types",
-               ...leftOutDetail(subject, columnsLeftOut),
+               ...leftOutDetail(subject, columnsLeftOut, zoned.leftOut),
             });
             return undefined;
          }
