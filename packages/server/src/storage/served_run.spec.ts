@@ -312,6 +312,55 @@ describe("what a package serves, read as one run", () => {
       await same("deleted");
    });
 
+   it.each([
+      // When each run was created and completed. Finer than a millisecond is
+      // finer than Publisher writes them.
+      [
+         "created under a millisecond apart",
+         { old: [".000100", ".000500"], new: [".000200", ".000500"] },
+         "new",
+      ],
+      [
+         "completed under a millisecond apart, in two of them",
+         { old: [".000100", ".001100"], new: [".000200", ".000900"] },
+         "old",
+      ],
+      [
+         "created and completed at the same times",
+         { old: [".000100", ".000500"], new: [".000100", ".000500"] },
+         expect.any(String),
+      ],
+   ])("orders two runs %s as the fold does", async (what, runs, wins) => {
+      const minute = "2026-12-01T00:00:00";
+      const name = `times ${what}`;
+      for (const [table, [created, completed]] of Object.entries(runs)) {
+         await db.run(
+            `INSERT INTO materializations (id, environment_id, package_name, status, manifest, completed_at, created_at, updated_at)
+                VALUES (?, ?, ?, 'MANIFEST_FILE_READY', ?, ?, ?, ?)`,
+            [
+               `${name}-${table}`,
+               ENV,
+               name,
+               JSON.stringify({
+                  entries: {
+                     [table]: {
+                        sourceEntityId: table,
+                        physicalTableName: table,
+                     },
+                  },
+               }),
+               `${minute}${completed}Z`,
+               `${minute}${created}Z`,
+               `${minute}${created}Z`,
+            ],
+         );
+      }
+      repo.forgetRunHistory!();
+      const answer = await ask(repo, name, {});
+      expect(answer).toEqual(await ask(folded, name, {}));
+      expect(Object.keys(answer)).toEqual([wins]);
+   });
+
    it("is the history that is in memory, when it is, and no read of the store", async () => {
       await history("kept", random(7));
       for (const reader of READERS) {

@@ -144,7 +144,9 @@ export class MaterializationRepository {
       const { owned, versionId } = reader;
       // `readsRun` and the order of `newestServingEntries`
       // (domain/serving_line.ts), as SQL: served_run.spec.ts holds them to one
-      // answer.
+      // answer. The fold compares completion times in whole milliseconds and this
+      // one in the column's microseconds. That cannot matter: every time in the
+      // table is a JavaScript `Date`, so a whole millisecond.
       const isVersionOwned =
          "(version IS NOT NULL AND scope IS NOT DISTINCT FROM 'version')";
       const [read, readParams] =
