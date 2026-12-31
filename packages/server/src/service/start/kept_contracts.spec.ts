@@ -17,6 +17,7 @@ import { VersionFiles } from "../compile/saves/version_file";
 import { SaveStore } from "../compile/saves/save_store";
 import { ContractLacksInputError } from "../compile/saves/version_reads";
 import type { MissingInput } from "../compile/saves/model_keys";
+import { VersionMaker } from "../compile/saves/version_maker";
 import { makeWholeSaves } from "../compile/saves/whole_saves";
 import type { StartingEnvironment } from "../environment/environment";
 import { Capture, contractText } from "../inputs/capture";
@@ -24,7 +25,7 @@ import { decodeContract, type VersionContract } from "../inputs/contract";
 import { readUpstreamSchemas } from "../materialization/run/upstream_schema_read";
 import { PackageLoadPool } from "../package/load/package_load_pool";
 import { captureKept } from "./capture_kept";
-import { atStart, versionsAtStart } from "./kept_contracts";
+import { atStart, decodedContractOf, versionsAtStart } from "./kept_contracts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kept-contracts-"));
 const ORIGIN = "pg.table('main.src_orders')";
@@ -131,10 +132,92 @@ it("captures a version that declares an extract, with no address in what it save
          ["reader.malloy", "saved"],
       ]);
       expect(JSON.stringify(read.version)).not.toMatch(/orders__x[0-9a-f]/);
+      // The connection that it extracts into has no input.
+      const dialects = [
+         { name: "credible", dialect: "duckdb" },
+         { name: "pg", dialect: "duckdb" },
+      ];
+      expect(version.contract().connections).toEqual(dialects);
+      // The table that only the extract's query reads, and not the extract's target.
+      const lists = {
+         dialects,
+         readAt: [
+            {
+               connection: "pg",
+               asked: "main.src_orders",
+               held: "main.src_orders",
+            },
+         ],
+      };
+      expect(read.version).toMatchObject(lists);
+
+      // A start that makes it from the contract records the same.
+      const elsewhere = path.join(tmp, "captured-again");
+      const { versions } = await versionsAtStart(
+         environmentWith({
+            state: "held",
+            contract: version.contract(),
+            skipped: [],
+         }),
+         elsewhere,
+      );
+      const made = await new VersionMaker(pool).make(
+         await versions[0]!.toMake(),
+      );
+      expect(made.key).toBe(version.key!);
+      expect(await new VersionFiles(elsewhere).get(made.key!)).toMatchObject({
+         found: true,
+         version: lists,
+      });
    } finally {
       await pool.shutdown();
    }
 }, 60_000);
+
+it("says which connection a contract gives two kinds of database, and what cures it", async () => {
+   const input = (dialect: string, handle: string) => ({
+      connectionName: "pg",
+      handle,
+      kind: "table",
+      origin: "inferred",
+      columns: [],
+      schema: {
+         type: "table",
+         name: `pg:${handle}`,
+         dialect,
+         connection: "pg",
+         tablePath: handle,
+         fields: [],
+      },
+   });
+   const file = JSON.stringify({
+      schema: {
+         formatVersion: 1,
+         capturedAt: "",
+         inputs: [input("snowflake", "a"), input("postgres", "b")],
+      },
+   });
+   const contracts = {
+      getWholeVersionContract: async () => ({
+         file,
+         hash: "h",
+         inputsHash: "i",
+         named: false,
+      }),
+   } as unknown as StartingEnvironment["contracts"];
+   const { versions } = await versionsAtStart(
+      { ...environmentWith({ state: "none" }), contracts },
+      path.join(tmp, "two-kinds"),
+   );
+   const reason =
+      'Its input contract could not be read: it gives connection "pg" two kinds of database, snowflake and postgres. Send the right contract file as `contractLocation`, or publish a new version.';
+   expect(decodedContractOf(versions[0]!)).toEqual({
+      state: "contract_unread",
+      reason,
+      unusable: "format_unsupported",
+   });
+   await expect(versions[0]!.toMake()).rejects.toMatchObject({ reason });
+});
 
 it("makes what reads an extract from the contract alone, with no address in it", async () => {
    const capture = new Capture(async () => origin);

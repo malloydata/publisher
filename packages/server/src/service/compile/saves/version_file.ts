@@ -25,6 +25,7 @@ import {
 } from "../../extracts/extract_live_check";
 import { logger } from "../../../logger";
 import { settings } from "../../../settings";
+import type { ConnectionDialect } from "../../inputs/contract";
 import type { GivenInput } from "./given_schemas";
 import type { MissingInput } from "./model_keys";
 import type { BoundExtracts } from "./package_files";
@@ -39,6 +40,15 @@ export interface VersionFile {
    compilerOutput: string;
    /** Every model file, the notebooks among them, in the order of their paths. */
    files: VersionModelFile[];
+   /**
+    * Where the version reads each table, for each name that its files, its contract and
+    * the queries of its extracts ask for it by. In the order of the connections and names. Not the
+    * target of an extract, which has another address in each package. Where a name
+    * leads now is compared with it, so it says where the name led, and no key holds it.
+    */
+   readAt: { connection: string; asked: string; held: string }[];
+   /** Every connection that the version names, with the dialect it is compiled for. */
+   dialects: ConnectionDialect[];
    /**
     * What the package shows of itself that follows from its files and inputs alone:
     * its reports, its warnings, what search reads. `service/package/` writes and
@@ -224,6 +234,10 @@ export class VersionFiles {
          : await this.store.get(key);
       if (!read.found) return read;
       const version = written ?? asHeld(read.value as VersionFile);
+      // Written by a build that did not record them: it is made again.
+      if (!version.readAt || !version.dialects) {
+         return { found: false, reason: "missing" };
+      }
       const { storedTables } = version;
       // Read as "no source has a base", it would let a `refuse` source answer live.
       if (

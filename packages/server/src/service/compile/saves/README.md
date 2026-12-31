@@ -208,6 +208,11 @@ What a caller must know:
   record of the texts or of the targets' columns. The extracts' own queries are in no
   key, so a wrong one shows only where it gives other columns, or fails the job: then
   `madeAgain` makes the version as one that has no file.
+- **The version file says where each table is read** (`readAt`), for each name that asks
+  for it, **and the dialect of each connection** (`dialects`). The tables that only an
+  extract's own query reads are among them, from the contract; an extract's target is
+  not, for its address is another in each package. Neither list is in a key. A file
+  without them counts as missing.
 - **A lost save can get another key.** `madeAgain` (`kept_versions.ts`) then makes the
   version as one that has no file. Where a query asked for the save, its `make` throws
   `LoadedAnewError`: the version is loaded under its new key, and the caller asks again.
@@ -215,8 +220,9 @@ What a caller must know:
 - **An extract's origin is not opened to write its texts.** The extract's query compiles
   over the contract's columns, on a stand-in with the dialect that the contract says
   (`ExtractEnvironment.standIn`). So the texts, and the keys, are the same whether the
-  origin opens or not: they have the query's labels, and a named query's order. A version
-  whose contract lacks what the query reads is not loaded until that is captured.
+  origin opens or not: they have the query's labels, and a named query's order. Where
+  the contract lacks what the query reads, no file with that extract answers until it is
+  captured; the version is not loaded before where the origin's dialect is not known either.
 - **A new shape of `extracts` needs a new key.** Only a job that makes saves falls back
   on a job without the record. A run, and a write over stored tables, fail over a record
   that this release cannot use. So whoever changes the shape changes

@@ -39,6 +39,8 @@ const fileOf = (contentHash: string, texts: string[]): VersionFile => ({
       exports: { sources: [], queries: [] },
       authorSql: [],
    })),
+   readAt: [],
+   dialects: [],
 });
 
 async function save(directory: string, name: string, texts: string[]) {

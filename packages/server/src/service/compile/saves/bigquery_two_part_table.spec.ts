@@ -213,6 +213,65 @@ describe("a BigQuery table written as a dataset and a table", () => {
       });
    });
 
+   it("is recorded with the place where it is read, under the name that asks for it alone", async () => {
+      const directory = path.join(root, "recorded");
+      const usable = { type: "bigquery", bigQueryProject: "p" };
+      const { saves, written } = await madeFrom("recorded", usable);
+      const at = (asked: string, held = asked) => ({
+         connection: "bq",
+         asked,
+         held,
+      });
+      const ofFiles = [
+         at("`p.d.items`"),
+         at("d.users", "p.d.users"),
+         at("e.users", "p.e.users"),
+         at("p.d.orders"),
+      ];
+      const files = new VersionFiles(directory);
+      const recorded = async () => {
+         const read = await files.get(written!.key);
+         if (!read.found) throw new Error(read.reason);
+         return read.version;
+      };
+      const { readAt, dialects } = await recorded();
+      expect(readAt).toEqual(ofFiles);
+      expect(dialects).toEqual([{ name: "bq", dialect: "standardsql" }]);
+
+      // Of a contract that holds more: what no file reads, by its own name or by
+      // others, and another place of a name that a file reads, which was not taken.
+      const [one] = contract.inputs.filter(
+         ({ handle }) => handle === "p.d.users",
+      );
+      const input = (handle: string, name: string, alsoAskedAs?: string[]) => ({
+         ...one!,
+         handle,
+         schema: { ...(one!.schema as object), tablePath: handle, name },
+         ...(alsoAskedAs && { alsoAskedAs }),
+      });
+      const again = await writeVersionFile(files, {
+         ...saves,
+         contentHash: "content",
+         contract: {
+            ...contract,
+            inputs: [
+               ...contract.inputs,
+               input("p.x.a", "bq:p.x.a"),
+               input("p.x.b", "bq:x.b", ["p.x.b.c"]),
+               input("old.d.users", "bq:d.users"),
+               input("p.x.y__x0123456789abcdef", "bq:x.y"),
+            ],
+         },
+      });
+      expect(again).toEqual(written!);
+      expect((await recorded()).readAt).toEqual([
+         ...ofFiles,
+         at("p.x.a"),
+         at("p.x.b.c", "p.x.b"),
+         at("x.b", "p.x.b"),
+      ]);
+   });
+
    it("is not read from a contract that holds it under another project", async () => {
       const failed = madeFrom("another", {
          type: "bigquery",

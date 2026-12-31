@@ -573,6 +573,7 @@ describe("a contract's text", () => {
          capturedAt: "",
          capturedBy: release,
          inputs: first.result.inputs,
+         connections: [{ name: "duckdb", dialect: "duckdb" }],
          upstreamSchemas: first.result.nativeTypes,
       });
       expect((await text()).text).toBe(first.text);
@@ -786,6 +787,10 @@ describe("a capture over a contract that 0.30.0 wrote", () => {
       expect({ ...text, inputs: inOrder(text.inputs) }).toEqual({
          ...file,
          inputs: inOrder(file.inputs),
+         connections: [
+            { name: "bq", dialect: "standardsql" },
+            { name: "db", dialect: "duckdb" },
+         ],
          upstreamSchemas: READ,
       });
       expect(text.capturedBy.publisher).toBe("0.30.0");

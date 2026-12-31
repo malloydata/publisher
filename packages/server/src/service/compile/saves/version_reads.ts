@@ -14,12 +14,8 @@ import {
 import { targetSchemaOfJob } from "../../extracts/extract_binding";
 import { savedTargetPath } from "../../core/saved_target";
 import { extractTargetTableOf } from "../../extracts/extract_scan";
-import type { VersionContract } from "../../inputs/contract";
-import {
-   asNamed,
-   dialectsIn,
-   heldByContract,
-} from "../../inputs/contract_config";
+import { dialectsOf, type VersionContract } from "../../inputs/contract";
+import { asNamed, heldByContract } from "../../inputs/contract_config";
 import { upstreamTableKey } from "../../materialization/domain/upstream_schemas";
 import type {
    GivenConnection,
@@ -91,7 +87,7 @@ type AskedSchema = Exclude<MissingInput, { kind: "connection" }>;
  * No table is read: `read` throws a {@link ContractLacksInputError} for what
  * the contract lacks. A connection that only the contract names is added to
  * `connections`, so that what it held is still compiled.
- * `dialectOf`: the dialect of a connection on which the contract holds nothing;
+ * `dialectOf`: the dialect of a connection of which the contract says none;
  * undefined when it is not known.
  */
 export function readsOfContract(
@@ -101,7 +97,7 @@ export function readsOfContract(
    /** The contract is known to lack some: what reads those is refused, and the rest compiles. */
    { isPart = false }: { isPart?: boolean } = {},
 ): VersionReads {
-   const dialects = dialectsIn(contract);
+   const dialects = dialectsOf(contract);
    const heldFor = heldByContract(contract);
    const typesOf = (connectionName: string, schema: object) => {
       const { tablePath: table } = schema as TableSourceDef;

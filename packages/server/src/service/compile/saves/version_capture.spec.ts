@@ -407,6 +407,52 @@ it("plans the stored tables a second time only where the first plan asks for typ
    expect(stored.askedTables).toEqual([{ connectionName: "wh", table: "t" }]);
 });
 
+it("adds nothing to a contract whose connection is another kind of database now", async () => {
+   const first = await captured({ "t.malloy": BOTH["t.malloy"] });
+   const file = fileOf(first);
+   expect(file.connections).toEqual([{ name: "wh", dialect: "duckdb" }]);
+   const reads: string[] = [];
+   const now = new Proxy(
+      reading((path, real) => (reads.push(path), real())),
+      {
+         get: (on, key) =>
+            key === "dialectName" ? "snowflake" : Reflect.get(on, key, on),
+      },
+   );
+   const files = {
+      "t.malloy": BOTH["t.malloy"],
+      "u.malloy": "source: o is wh.table('u')\n",
+      "sql.malloy": `source: q is wh.sql("SELECT id FROM u")\n`,
+   };
+   const result = await captured(files, { on: now, file });
+   expect(reads).toEqual([]);
+   expect(result.contract).toBeUndefined();
+   expect(result.knownText).toBe(first.contract!);
+   expect(
+      result.missing.map(({ asked, lacks, reason, detail }) => [
+         asked,
+         lacks,
+         reason,
+         detail,
+      ]),
+   ).toEqual(
+      ["SELECT id FROM u", "u"].map((asked) => [
+         asked,
+         "schema",
+         "not_finished",
+         "Its connection is another kind of database now than the contract says.",
+      ]),
+   );
+   expect(statesOf(result)).toMatchObject({
+      "u.malloy": "refused",
+      "sql.malloy": "refused",
+   });
+   // The old kind again: it is completed.
+   const { missing, contract } = await captured(files, { file });
+   expect(missing).toEqual([]);
+   expect(contract).toBeDefined();
+});
+
 it("says which file of its host a contract completes", async () => {
    const { requests } = await captured(BOTH, { namedFile: "hash of it" });
    expect(completedFileHash(requests)).toBe("hash of it");

@@ -23,7 +23,7 @@ import {
 } from "../inputs/contract_location";
 import {
    ContractFormatNewerError,
-   uncheckedTypeIn,
+   unusableIn,
    type SkippedContractInput,
    type UnreadContract,
 } from "../inputs/contract";
@@ -7720,7 +7720,7 @@ export class Environment {
                : unusable === "not_found"
                  ? "nothing is at the location its host recorded"
                  : unusable
-                   ? (uncheckedTypeIn((error as { cause?: unknown }).cause) ??
+                   ? (unusableIn((error as { cause?: unknown }).cause) ??
                      "the file at the location its host recorded is no contract that this release can read")
                    : "the location its host recorded could not be read";
             logger.warn("A version's recorded contract could not be read", {
@@ -7773,7 +7773,7 @@ export class Environment {
                load: {
                   capture: false,
                   unreadable:
-                     uncheckedTypeIn(error) ??
+                     unusableIn(error) ??
                      "the contract this server stored is not one that this release can read",
                },
                ...(error instanceof ContractFormatNewerError

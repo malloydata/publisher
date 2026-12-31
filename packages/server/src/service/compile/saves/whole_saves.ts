@@ -36,6 +36,13 @@ import {
 } from "./extract_targets";
 import { makeSaves, type MadeSave, type SavesJob } from "./make_saves";
 import type { MissingInput, ParsedTexts } from "./model_keys";
+import {
+   dialectsOf,
+   listedDialects,
+   otherPathsOf,
+   type VersionContract,
+} from "../../inputs/contract";
+import { isPlaceOfExtract } from "../../extracts/extract_scan";
 import { type BoundExtracts, PackageFiles } from "./package_files";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import type { BuildModels } from "../../materialization/plan/build_models";
@@ -361,6 +368,72 @@ function idOf(input: GivenInput | MissingInput): string {
    return JSON.stringify([input.kind, input.connection, text]);
 }
 
+/** The dialect of each connection that the files of `saves` name. */
+export function dialectsNamed({
+   inputs,
+   connections,
+   dialects,
+}: Pick<WholeSaves, "inputs" | "connections" | "dialects">): Map<
+   string,
+   string
+> {
+   const known = new GivenSchemas(inputs, connections).dialects;
+   const names = [
+      ...inputs.map((i) => i.connection),
+      ...dialects.map((d) => d.name),
+   ];
+   return new Map(
+      names.flatMap((name) => {
+         const dialect = known.get(name);
+         return dialect ? [[name, dialect] as const] : [];
+      }),
+   );
+}
+
+/**
+ * `VersionFile.readAt`: of the tables that the job was given, and of those that only
+ * `contract` has. The query of an extract is no file's, so the job was not given all
+ * that it reads.
+ */
+function placesOf(
+   inputs: readonly GivenInput[],
+   contract: VersionContract | undefined,
+): VersionFile["readAt"] {
+   const given = inputs.flatMap((input) =>
+      input.kind === "table" && input.schema
+         ? [
+              {
+                 connection: input.connection,
+                 asked: input.name,
+                 held: input.schema.tablePath,
+              },
+           ]
+         : [],
+   );
+   const nameOf = ({
+      connection,
+      asked,
+   }: {
+      connection: string;
+      asked: string;
+   }) => JSON.stringify([connection, asked]);
+   const named = new Set(given.map(nameOf));
+   const others = (contract?.inputs ?? []).flatMap((input) => {
+      if (input.kind !== "table") return [];
+      const { connectionName: connection, handle: held } = input;
+      const paths = otherPathsOf(input);
+      return (paths.length > 0 ? paths : [held])
+         .map((asked) => ({ connection, asked, held }))
+         .filter((place) => !named.has(nameOf(place)));
+   });
+   return [...given, ...others]
+      .filter(
+         ({ connection, asked, held }) =>
+            !isPlaceOfExtract(connection, asked, held),
+      )
+      .sort((a, b) => (nameOf(a) < nameOf(b) ? -1 : 1));
+}
+
 /**
  * Writes the file of the version whose saves `made` are, after them, and
  * answers it with its key and the inputs hash in it, for the version's row: a start cannot
@@ -371,6 +444,7 @@ export async function writeVersionFile(
    versions: VersionFiles,
    {
       contentHash,
+      contract,
       made,
       rewritten,
       inputs,
@@ -384,6 +458,8 @@ export async function writeVersionFile(
       Pick<VersionFile, "contentHash" | "listing"> & {
          /** The job that made them. */
          job?: Pick<SavesJob, "extracts" | "storedTables" | "verdicts">;
+         /** What it was made over, whole or not: it holds what the extracts' own queries read. */
+         contract?: VersionContract;
       },
 ): Promise<{ key: string; inputsHash: string; file: VersionFile } | undefined> {
    if (made.some(({ save }) => save)) {
@@ -429,10 +505,17 @@ export async function writeVersionFile(
    });
    const extracts = recordedExtracts(job, inputs);
    const liveCheck = verdictsOf(job, compared);
+   // What the contract says stands.
+   const byConnection = new Map([
+      ...dialectsNamed({ inputs, connections, dialects }),
+      ...dialectsOf(contract),
+   ]);
    const file = await versions.put(key, {
       contentHash,
       compilerOutput,
       files,
+      readAt: placesOf(inputs, contract),
+      dialects: listedDialects(byConnection),
       ...(listing && { listing }),
       ...(storedTables?.facts && { storedTables: storedTables.facts }),
       ...(refusedSql.length > 0 && { refusedSql }),

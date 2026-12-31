@@ -64,7 +64,8 @@ import {
    ContractUnreadableError,
    skippedInputsForCallers,
    skippedInputsText,
-   uncheckedTypeIn,
+   unusableIn,
+   dialectsOf,
 } from "../inputs/contract";
 import {
    ContractLocationNotAllowedError,
@@ -373,17 +374,23 @@ export function decodedContractOf(
    try {
       return version.contract();
    } catch (error) {
-      if (error instanceof ContractInputsUnreadableError) {
-         return inputsUnread(version, error.skipped);
-      }
-      return contractUnread(
-         uncheckedTypeIn(error) ??
-            (error instanceof ContractUnreadableError
-               ? error.message.replace(/^The contract is unreadable: /, "")
-               : "this release does not know its format"),
-         "format_unsupported",
-      );
+      return error instanceof ContractInputsUnreadableError
+         ? inputsUnread(version, error.skipped)
+         : contractUnread(whyUnusable(error), "format_unsupported");
    }
+}
+
+/** Why the contract that `error` was thrown for cannot be used, as a clause for callers. */
+function whyUnusable(error: unknown): string {
+   if (error instanceof ContractInputsUnreadableError) {
+      return skippedInputsForCallers(error.skipped);
+   }
+   return (
+      unusableIn(error) ??
+      (error instanceof ContractUnreadableError
+         ? error.message.replace(/^The contract is unreadable: /, "")
+         : "this release does not know its format")
+   );
 }
 
 /** What a caller hears of a version with such a contract: 424 where it is to be mended. */
@@ -477,6 +484,7 @@ export function atStart(
             environmentName,
             packageName,
             contentHash,
+            contract: held,
             job: {
                ...jobWith({
                   readerStored,
@@ -727,7 +735,8 @@ function contractToMakeWith(contract: () => VersionContract): VersionContract {
       return contract();
    } catch (cause) {
       const { reason } = contractUnread(
-         "this release does not know its format",
+         whyUnusable(cause),
+         "format_unsupported",
       );
       throw new NotMadeError(reason, { cause });
    }
@@ -756,11 +765,10 @@ export function connectionsWith(
    environment: StartingEnvironment,
    file: VersionContract | undefined,
 ): VersionToMake["job"]["connections"] {
-   const dialects = new Map([[PACKAGE_SANDBOX_CONNECTION, "duckdb"]]);
-   for (const { connectionName, schema } of file?.inputs ?? []) {
-      const { dialect } = (schema ?? {}) as { dialect?: string };
-      if (dialect !== undefined) dialects.set(connectionName, dialect);
-   }
+   const dialects = new Map([
+      [PACKAGE_SANDBOX_CONNECTION, "duckdb"],
+      ...dialectsOf(file),
+   ]);
    const names = new Set([
       ...usableConnections(environment).keys(),
       ...dialects.keys(),

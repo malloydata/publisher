@@ -69,7 +69,9 @@ import {
    type ContractColumn,
    contractColumnOf,
    type ContractRelease,
+   dialectsOf,
    type InputContract,
+   listedDialects,
    type VersionContract,
 } from "./contract";
 import { heldByContract } from "./contract_config";
@@ -254,6 +256,7 @@ export function contractFrom(
    {
       needsTypes,
       over,
+      dialects = new Map(),
    }: {
       /** Published on this release or a later one (`VersionContract.needsTypes`). */
       needsTypes?: boolean;
@@ -263,8 +266,11 @@ export function contractFrom(
        * input read only now is then judged less strictly, never more.
        */
       over?: VersionContract;
+      /** Of each connection that the files name. What `over` and the inputs say stands. */
+      dialects?: ReadonlyMap<string, string>;
    } = {},
 ): VersionContract {
+   const held = dialectsOf({ connections: over?.connections, inputs });
    return {
       ...(over ?? {
          formatVersion: CONTRACT_FORMAT_VERSION,
@@ -272,6 +278,7 @@ export function contractFrom(
          capturedBy,
       }),
       inputs,
+      connections: listedDialects(new Map([...dialects, ...held])),
       upstreamSchemas: nativeTypes,
       ...(needsTypes
          ? { needsTypes: true as const, holdsExtractInputs: true as const }
@@ -312,6 +319,9 @@ interface ReadLimits {
 const NOT_IN_TIME = "It was not read in time.";
 
 const HOLDS_CREDENTIAL = `It has a password or a signed link written into it. ${INSTEAD_OF_CREDENTIAL}`;
+
+const ANOTHER_KIND =
+   "Its connection is another kind of database now than the contract says.";
 
 const AFTER_FINISH =
    "This version's capture is finished, and no compile of it asked for this before.";
@@ -375,16 +385,31 @@ export class Capture {
    ) {
       this.file = file;
       const inFile = file && heldByContract(file);
+      const dialects = dialectsOf(file);
       this.#lookup = lookup;
       this.#held = (connection) => {
          const held = inFile?.(connection);
+         const { name, dialectName } = connection;
+         // One connection has one dialect in a contract, so nothing is added to it.
+         const isAnotherKind =
+            (dialects.get(name) ?? dialectName) !== dialectName;
+         const answer = <S extends TableSourceDef | SQLSourceDef>(
+            kind: "table" | "sql",
+            asked: string,
+         ) =>
+            this.#answer<S>(
+               connection,
+               kind,
+               asked,
+               isAnotherKind
+                  ? { refused: ANOTHER_KIND, unfinished: true }
+                  : undefined,
+            );
          return {
             table: (path) =>
-               held?.table(path) ??
-               this.#answer<TableSourceDef>(connection, "table", path),
+               held?.table(path) ?? answer<TableSourceDef>("table", path),
             sql: async (text) =>
-               (await held?.sql(text)) ??
-               this.#answer<SQLSourceDef>(connection, "sql", text),
+               (await held?.sql(text)) ?? answer<SQLSourceDef>("sql", text),
          };
       };
       this.source = new SchemaSource(lookup, this.#held, this.#onMiss);
@@ -696,20 +721,30 @@ export class Capture {
       return all.sort((a, b) => compare(keyOf(a), keyOf(b)));
    }
 
-   /** The stored answer, or undefined for the caller to read it and store it. */
+   /**
+    * The stored answer, or undefined for the caller to read it and store it. Given
+    * `unread`, that is the answer, and nothing is read.
+    */
    #answer<S extends TableSourceDef | SQLSourceDef>(
       { name: connectionName, dialectName: dialect }: InfoConnection,
       kind: "table" | "sql",
       asked: string,
+      unread?: Extract<Asked["answer"], { refused: string }>,
    ): { schema: S } | { refused: string } | undefined {
       const key = readKey(connectionName, kind, asked);
       const held = this.#asked.get(key);
       if (!held?.answer) {
          if (this.#finished) return { refused: AFTER_FINISH };
          if (!held) {
-            this.#asked.set(key, { connectionName, kind, asked, dialect });
+            this.#asked.set(key, {
+               connectionName,
+               kind,
+               asked,
+               dialect,
+               ...(unread && { answer: unread }),
+            });
          }
-         return undefined;
+         return unread;
       }
       // A copy: a compile adds to the schema it is given.
       return "refused" in held.answer
