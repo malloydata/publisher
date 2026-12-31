@@ -1059,10 +1059,33 @@ the tables built after it.
 
 Publisher compares it with nothing. It is no part of a stored table's address or of any digest, so
 setting or changing it rebuilds no table and takes none out of serving: what to do about a table
-whose `builtTargetTag` is another is the host's to decide. An update that leaves `targetTag` out
-keeps the stored one, and one that sends it empty clears it. An entry with no `builtTargetTag` says
-nothing about its database: the connection had no tag, the table was built before 0.33.0, or the
-entry is an `#(extract)`'s, whose table is in a storage destination.
+whose `builtTargetTag` is another is the host's to decide. An entry with no `builtTargetTag` says
+nothing about its database: the connection had no tag, the table was built before 0.33.0, the entry
+is known only from a run's `referenceManifest`, or it is an `#(extract)`'s, whose table is in a
+storage destination.
+
+**Send `targetTag` with every update of the connection, as you do `configEtag`.** After an upgrade from
+0.32.x, send it again too: 0.32.x keeps a stored tag over any update that leaves it out, so the tag
+may name a database that the connection has left.
+
+An update that sends the tag sets it, and an empty one clears it. An update that leaves it out keeps
+the stored tag, unless the update moves the addresses of the tables stored on the connection: then
+the tag is cleared, since it may name the database before. Examples:
+
+- **Cleared:** another host, port, database, catalog, schema, account, project or bucket. A host or
+  port alone counts, though it may be a pooler in front of the same database.
+- **Kept:** another password, token, key, user, role or warehouse, on a connection whose settings say
+  which database it reads.
+
+Where the settings do not say that, the tag is cleared more often than the database changes. Examples
+are a MotherDuck connection, a Postgres host or URI with no database, and a keyword/value string
+(`host=… dbname=…`): there a new `sessionLimit`, or a `configEtag` that is new or left out, can clear
+the tag, and in a connection string a new password alone.
+
+Publisher cannot see every move, and keeps the tag over one that it does not see. Known ones are a
+MotherDuck token of another organization, an edit to `setupSQL` that attaches or selects another
+database, a `proxy` that leads to another network, and some edits of a DuckLake catalog's or an
+attached database's connection string, where it names no database or several hosts.
 
 ## Telling whether a Publisher still holds the config you sent (`configEtag`)
 

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { changedConnectionNames, movedConnectionNames } from "./environment";
+import { movedConnectionNames } from "../connections/connection_public_view";
+import { changedConnectionNames } from "./environment";
 
 type Connection = Parameters<typeof movedConnectionNames>[0][number];
 

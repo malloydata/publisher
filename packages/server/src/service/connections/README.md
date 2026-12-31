@@ -46,7 +46,7 @@ Other files are imported from outside only on allowlisted edges.
 - [`db_utils.ts`](./db_utils.ts): `getSchemasForConnection`,
   `listTablesForSchema` and the forwarded reads of a `publisher` proxy.
 - [`connection_public_view.ts`](./connection_public_view.ts):
-  `toPublicConnection(s)` and `mergeConnectionUpdate`.
+  `toPublicConnection(s)`, `mergeConnectionUpdate` and `movedConnectionNames`.
 - [`statement_usage.ts`](./statement_usage.ts): `meterStatement` and the
   `statement_usage` record.
 - [`managed_catalog_scope.ts`](./managed_catalog_scope.ts):

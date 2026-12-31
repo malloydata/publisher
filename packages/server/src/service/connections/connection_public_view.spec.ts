@@ -791,7 +791,11 @@ describe("targetTag", () => {
       name: "pg",
       type: "postgres",
       targetTag: "db-a",
-      postgresConnection: { host: "db.internal", password: SENTINEL },
+      postgresConnection: {
+         host: "db.internal",
+         databaseName: "orders",
+         password: SENTINEL,
+      },
    } as ApiConnection;
 
    it("is returned rather than withheld", () => {
@@ -803,7 +807,7 @@ describe("targetTag", () => {
    it("is kept by an update that leaves it out, replaced by one that sends it", () => {
       const update = (patch: Partial<ApiConnection>) =>
          mergeConnectionUpdate(tagged, patch).targetTag;
-      expect(update({ postgresConnection: { host: "db.new" } })).toBe("db-a");
+      expect(update({ sessionLimit: 2 })).toBe("db-a");
       expect(update({ targetTag: "db-b" })).toBe("db-b");
       expect(update({ targetTag: "" })).toBe("");
    });
