@@ -235,9 +235,9 @@ class SlippedQuestions(unittest.TestCase):
             self.assertEqual(got["result"], result, got["reason"])
             self.assertEqual(got["right"], got["was"])
 
-    def with_searches(self, found: dict[str, str], extra: str = "", b: str = "RRR") -> loop.State:
+    def with_searches(self, found: dict[str, str], extra: str = "", b: str = "RRR", a: str = "WWW RRR") -> loop.State:
         """An edit that mends question a. `found` says for each model on which tries of b its agent's searches returned its field (y or n)."""
-        own = {"tries": {"a": "WWW RRR", "b": f"RRR {b}", "held-c": "RRR RRR"}, "aims": [["a"]], "doubted": []}
+        own = {"tries": {"a": a, "b": f"RRR {b}", "held-c": "RRR RRR"}, "aims": [["a"]], "doubted": []}
         with mock.patch.dict(self.RUNS, own=own):
             s = self.run_of("own")
         for q in ("b", "held-c"):
@@ -253,8 +253,17 @@ class SlippedQuestions(unittest.TestCase):
         got = loop.result_of(s, s.open)
         self.assertEqual((got["result"], got["gained"], got["lost"]), ("waits", 1, 0))
         self.assertIn("search no longer returns every field that 1 question(s) need, as it did on every try before: b (s.g)", got["reason"])
-        with mock.patch.object(loop.State, "is_together", lambda s, c: True):       # the kept search edits together are held to it too
-            self.assertEqual(loop.result_of(s, s.open)["result"], "waits")
+
+    def test_the_kept_search_edits_together_come_out_only_when_answers_got_worse(self):
+        """Search improved, so flat answers keep them. A field that the agents' own searches now miss is named, and asks for no extra try."""
+        for answers, found, result in (("RRR RRR", "ynn", "kept"), ("RRR RRR", "yyn", "kept"), ("RRR WWW", "ynn", "dropped"), ("RRR WWW", "yyy", "dropped"), ("RRR RRR", "yyy", "kept")):
+            with mock.patch.object(loop.State, "is_together", lambda s, c: True):
+                s = self.with_searches({"v0": "yyy", "v1": found}, a="WWW WWW", b=answers.split()[1])
+                got = loop.result_of(s, s.open)
+                self.assertEqual(got["result"], result, (answers, found, got["reason"]))
+                self.assertEqual("no longer returned, on every try, every field that 1 question(s) need, as they did before: b (s.g). The answers are no worse" in got["reason"],
+                                 result == "kept" and found != "yyy", got["reason"])
+                self.assertEqual(self.asked(s), {"candidate": s.open})
 
     def test_a_field_lost_on_one_try_is_asked_again_and_only_then_counts(self):
         s = self.with_searches({"v0": "yyy", "v1": "yyn"})

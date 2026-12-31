@@ -1359,11 +1359,12 @@ def copy_said(spec: Row) -> str:
     if spec["kind"] != "extract":
         return ""
     if not spec.get("may"):
-        return (". None of these queries would fail under it: each either does not name it, or is a plain call of it where the server "
+        return (". None of these queries would fail under it: each either does not name it, or is a call of it that the server "
                 "answers from the copy. A query on it is answered from the copy only, never live")
-    return (f". Whether {', '.join(spec['may'])} would still run under it cannot be told before a version with the line is loaded. "
-            f"The server answers a plain call of it, with nothing added, on its own source, on a file that holds the whole of the file "
-            f"declaring it. Anything else it may refuse, and a query on a copy is never answered live. No other query of the run names it")
+    return (f". Whether {', '.join(spec['may'])} would still run under it, and with the same rows, cannot be told before a version with the line is loaded. "
+            f"The server answers a call of it as it is, with a `limit:` added or with a later stage (`-> {{ ... }}`), on its own source, on a file that "
+            f"holds the whole of the file declaring it. Any other refinement, such as a `where:`, it may refuse. A `limit:` on one that has its own can "
+            f"give fewer rows than before. A query on a copy is never answered live. No other query of the run names it")
 
 
 def read_said(s: State, times: dict[str, Rows]) -> str:

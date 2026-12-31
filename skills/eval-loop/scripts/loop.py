@@ -293,18 +293,21 @@ class State:
         return {q: (old[q], new[q]) for q in self.questions if old[q][0] == TRIES and slipped(old[q], new[q])}
 
     def search_slips(self, candidate: Row) -> list[str]:
-        """Those that lost a field on one try only, to ask again. None when they do not decide: the answers alone would not
-        keep the edit, or search has lost another question for sure."""
+        """Those that lost a field on one try only, to ask again. None when they do not decide: for the kept search edits together, when the
+        answers alone would not keep the edit, or when search has lost another question for sure."""
         found = self.no_longer_found(candidate)
         lucky = dict.fromkeys(self.slips(candidate), (TRIES, 0, TRIES)), dict.fromkeys(self.sometimes(candidate), "gained")
+        if self.is_together(candidate):
+            return []
         if any(counted(*x) == "lost" for x in found.values()) or result_of(self, candidate, lucky)["result"] != "kept":
             return []
         return list(found)
 
     def search_lost(self, candidate: Row) -> dict[str, str]:
-        """The questions that search finds no more with an answer edit, on two tries or again when asked again, each with the fields that did not come back."""
+        """The questions that search finds no more with an answer edit, on two tries or again when asked again, each with the fields that did
+        not come back. For the kept search edits together nothing is asked again, so one try is enough to be named."""
         again, version = self.agents_found(candidate["model_version"], extra=True), candidate["model_version"]
-        lost = [q for q, x in self.no_longer_found(candidate).items() if counted(*x) == "lost" or again[q][1]]
+        lost = [q for q, x in self.no_longer_found(candidate).items() if counted(*x) == "lost" or again[q][1] or self.is_together(candidate)]
         rows = self.agents_searches(version)
         return {q: ", ".join(sorted({m for (x, _), rs in rows.items() if x == q for m in listed(last_search(rs)["missing"])})) for q in lost}
 
@@ -820,14 +823,20 @@ def result_of(s: State, candidate: Row, lucky: tuple[dict[str, Tally], dict[str,
     again, mended = lucky or (s.again(candidate), s.mended(candidate))
     got = decide_answers(split, s.tallies(old), s.tallies(new), listed(candidate["aims"]), s.doubts(new, extra=lucky is None), again, mended,
                          {q: tally(vs) for q, vs in s.on_model(old).items()}, s.is_together(candidate))
-    # `lucky` asks what the answers alone say. An edit that they would keep and that lost what search found is a person's to decide.
+    # `lucky` asks what the answers alone say. An edit that they would keep and that lost what search found is a person's to decide. The kept
+    # search edits together stay all the same: search improved, and answers that are no worse make that a gain. The loss is named.
     lost = {} if lucky or got["result"] != "kept" else s.search_lost(candidate)
     if lost:
         named = [f"{q} ({fields})" for q, fields in lost.items() if q not in s.hidden]
         held = len(lost) - len(named)
+        named = "; ".join([*named, *([f"{held} held out"] if held else [])])
+        if s.is_together(candidate):
+            got["reason"] += (f". For a person to see: the agents' own searches no longer returned, on every try, every field that {len(lost)} question(s) need, "
+                              f"as they did before: {named}. The answers are no worse, so the edits stay")
+            return got
         got.update(result="waits", reason=(
             f"the answers would keep it, and search no longer returns every field that {len(lost)} question(s) need, as it did on every try before: "
-            f"{'; '.join([*named, *([f'{held} held out'] if held else [])])}. {got['reason']}"))
+            f"{named}. {got['reason']}"))
     return got
 
 

@@ -501,12 +501,21 @@ def statement_end(text: str, at: int) -> int:
     return n
 
 
+def limits_rows(body: str) -> bool:
+    """Whether a view or a named query may keep only some of its rows: its text has a `limit:`, or takes another view or query by name,
+    which may have one."""
+    outer = re.sub(r"\{[^{}]*\}", " ", body)
+    while outer != (outer := re.sub(r"\{[^{}]*\}", " ", outer)):
+        pass
+    return bool(re.search(r"\b(?:limit|top)\s*:", body) or re.search(r"(?:^\s*\(?|->|\+)\s*[A-Za-z_]\w*\b(?!\s*->)", outer))
+
+
 def model_definitions(repo: pathlib.Path | None) -> dict[str, dict[str, dict[str, Any]]]:
     """The model's named views and queries, read from its .malloy files:
     `views` by `<source>.<name>` and `queries` by name, each with its `file`
     and 1-based `line`, whether its result `nests` (a `nest:` anywhere in its
     body, which Publisher refuses to store: nested_result), whether it
-    `reads_given` (a `$NAME`: reads_given), and for a query its `source`
+    `reads_given` (a `$NAME`: reads_given), whether it `limits` its rows (limits_rows), and for a query its `source`
     (the first name after `is`). An estimate from the text: the dry run is
     Publisher's own word."""
     out: dict[str, dict[str, dict[str, Any]]] = {"views": {}, "queries": {}}
@@ -520,7 +529,7 @@ def model_definitions(repo: pathlib.Path | None) -> dict[str, dict[str, dict[str
             line = text.count("\n", 0, m.start()) + 1
             d = {"file": f.relative_to(repo).as_posix(), "line": line, "name": m.group(2),
                  "nests": bool(NESTS.search(body)), "reads_given": bool(READS_GIVEN.search(body)),
-                 "one_row": groups_by_nothing(body)}
+                 "one_row": groups_by_nothing(body), "limits": limits_rows(body)}
             if m.group(1) == "view":
                 src = source_at(raw, line)
                 if src:
@@ -1481,7 +1490,7 @@ def stored_results(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                     "view": (view.group(2) if form == "view" else query.group(1) if form == "query" else ident),
                     "model_change": form not in ("view", "query"), "stored_result": True,
                     "annotation": annotation, "change": note, **({"location": LAKE} if extract else {}),
-                    **({"file": d["file"], "line": d["line"]} if d else {})}
+                    **({"file": d["file"], "line": d["line"], "limits": d["limits"]} if d else {})}
     obj["result_skips"] = skips
     return list(out.values())
 
@@ -1516,14 +1525,38 @@ def named_elsewhere(repo: pathlib.Path | None, t: dict[str, Any]) -> list[str]:
     return out
 
 
+LIMIT_ONLY = re.compile(r"\+\s*\{\s*limit\s*:\s*\d+\s*;?\s*\}\s*")
+NO_PLAIN_CALL = "it is no call of it on a file that holds the whole of the file declaring it"
+
+
+def not_sure_of(rest: str, name: str, limits: bool) -> str | None:
+    """Why the server may not answer a call from its copy, or not with the rows a live one gives, by what follows the call in the query. None
+    for nothing, a `limit:`, and later stages (`-> { ... }`), which the server compiles over the copy (docs/extracts.md, Refinements)."""
+    limit = LIMIT_ONLY.match(rest)
+    if limit and limits:
+        return "it adds a `limit:` to one that may have its own, and the copy holds only the rows that one keeps"
+    rest = rest[limit.end() if limit else 0:]
+    if re.search(rf"\b(?:{re.escape(name)}\b|timezone\s*:)", rest):
+        return "a later stage names it again or sets a `timezone:`, which the server may refuse on a copy"
+    while stage := re.match(r"->\s*(?=\{)", rest):
+        depth, end = 0, len(rest)
+        for i in range(stage.end(), len(rest)):
+            depth += (rest[i] == "{") - (rest[i] == "}")
+            if not depth:
+                end = i + 1
+                break
+        rest = rest[end:].lstrip()
+    return "it refines it with more than a `limit:`, which the server refuses when the copy does not hold what that needs" if rest else None
+
+
 def copy_calls(rows: list[dict[str, Any]], t: dict[str, Any], family: set[str],
                forms: dict[str, dict[str, str | None]]) -> tuple[dict[str, str], dict[str, str]]:
     """What the server does with each query that names a view or a named query once its result is kept in managed
     storage: those that would fail, and those it cannot be told of, each by query with the reason. A copy is never run
     live, so a query is answered from it or refused (400 EXTRACT_REFINEMENT_REFUSED, extract_reroot_query.ts).
 
-    Only one shape is taken to be answered: the plain call, `run: s -> v` or `run: q`, with nothing added, on the
-    view's own source, on the file that declares it or one that imports that whole file. A named query is also answered
+    What is taken to be answered: a call at the head of the query, `run: s -> v` or `run: q`, as it is, with a `limit:`
+    added, or with later stages (not_sure_of), on the view's own source, on the file that declares it or one that imports that whole file. A named query is also answered
     where it is imported by its own name. Three shapes are known to be refused, each seen on a server: a plain call of
     a view on a file that imports only some names of the declaring file, a call through a source that extends the
     view's own, and a nest. Every other query that names it is one it cannot be told of.
@@ -1539,11 +1572,13 @@ def copy_calls(rows: list[dict[str, Any]], t: dict[str, Any], family: set[str],
             continue
         at, on = r.get("modelPath"), (r.get("shape") or {}).get("sourceName") or r.get("source")
         names = None if at == file else forms.get(at or "", {}).get(file or "", "")        # None: the whole file is there
-        plain = bool(at and file and re.fullmatch(call, code)) and (not view or on == src)
+        head = re.match(rf"{call}\b\s*", code)
+        plain = bool(at and file and head) and (not view or on == src)
+        doubt = not_sure_of(code[head.end():], name, t.get("limits", False)) if head and plain else NO_PLAIN_CALL
         through = re.fullmatch(rf"run\s*:\s*([A-Za-z_]\w*)\s*->\s*{re.escape(name)}", code) if view else None
-        if plain and (names is None or not view and name in [n.strip() for n in names.split(",")]):
+        if not doubt and (names is None or not view and name in [n.strip() for n in names.split(",")]):
             continue
-        if plain and names:
+        if not doubt and names:
             fails[r["qid"]] = (f'it runs on {at}, which takes only some names from {file} (`import {{ {names} }} from`), and that brings '
                                f'the source without the copy. With `import "{posixpath.relpath(file, posixpath.dirname(at) or ".")}"` there, '
                                f"the whole file, the copy would answer it. That is a change to the model, for a person")
@@ -1552,7 +1587,7 @@ def copy_calls(rows: list[dict[str, Any]], t: dict[str, Any], family: set[str],
         elif view and re.search(rf"\bnest\s*:\s*{re.escape(name)}\b", code):
             fails[r["qid"]] = "it nests the view, and a copy answers only a call of it"
         else:
-            unsure[r["qid"]] = "it is no plain call of it on a file that holds the whole of the file declaring it"
+            unsure[r["qid"]] = doubt or NO_PLAIN_CALL
     return fails, unsure
 
 

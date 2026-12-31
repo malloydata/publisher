@@ -82,8 +82,8 @@ kept. It keeps at most as many edits as there are working questions, so it alway
    score of a question is how many of the needed fields came back, counted on each try, and a field that was `NEVER-ASKED` is in no count. `next`
    lists those apart: they go to a person, or to an edit of the package's own guidance in the answer stage. An edit is kept when more questions gain than lose.
 2. *Answers.* Every question is answered again three times, first with all the kept search edits together. Finding more is a gain by itself, so they stay when the
-   answers stayed the same. They are taken out, all of them, when the answers got worse: more working questions lost than gained, or a
-   held-out question lost. They also come out, and wait for a person, when agents' searches lose a field (below). After that each edit is tested on answers, and has to gain.
+   answers stayed the same. They are taken out, all of them, only when the answers got worse: more working questions lost than gained, or a
+   held-out question lost. A field that the agents' own searches now miss is named in the reason, and takes nothing out. After that each edit is tested on answers, and has to gain.
    An agent that ran a query and ends its turn without printing it, on any model and any question, is asked once for its
    final answer, with no tools. What it says then stands. `status` says how many had to be asked.
 
@@ -121,7 +121,7 @@ agents do get back. The reason names some.
 
 **An answer edit must not undo what search found.** When every needed field came back on every try of a question before the edit, over all the searches
 its agents sent, and not with it, the question has lost a field. One try is asked again three more times, as above. When it holds, an edit that the answers
-would keep waits for a person instead, and so do the kept search edits together. The reason names the question and the field. The end summary says which search misses came with a wrong answer and which with a right one.
+would keep waits for a person instead. The reason names the question and the field. The end summary says which search misses came with a wrong answer and which with a right one.
 
 An edit that is not kept is taken out of the files. That is so when it is dropped, and also when it *waits*: the
 result rests on a golden the judge doubts, or on too few verdicts, and a person has to look. Its text is saved. When a later kept edit makes the
@@ -290,19 +290,16 @@ Tell the person that, and that they have to name a dataset. When they set `store
 `store_is_set` says where, and `next` repeats it. Do not choose any of them yourself.
 
 With `store = "managed"`, `next` offers only what one line can keep. A source written on a table, a query that calls
-no view, and a source that is joined with another are named after the list with the reason, as a change to the model
-for a person. A copy is never answered live, so the result of a view or a named query is offered only when none of
-the timed queries is known to fail under its copy. One shape is taken to be answered: the plain call, `run: s -> v` or
-`run: q`, with nothing added, on the view's own source, on the model file that declares it or one that imports that
+no view, and a source joined with another are named after the list with the reason, as a change for a person. A copy is never answered live, so the result of a view or a named query is offered only when none of
+the timed queries is known to fail under its copy. A call is taken to be answered, `run: s -> v` or `run: q`, as it is,
+with a `limit:` or with later stages (`-> { ... }`), on the view's own source, on the model file that declares it or one that imports that
 whole file. Three shapes are known to be refused: a call on a file that imports only some names
 (`import { a } from "m.malloy"`), a call through a source that extends the view's own, and a nest. A view with such a
 query is named after the list with the query and the change that would mend it, such as importing the whole file. So
-is one that the model itself names again, because the server refuses a whole version in which another view refines
-or nests a copied one. Any other query that names it is one `next` cannot tell of: the table is offered, the query is
-named, and nothing says that none would fail. This is read from the model's text, because the server says so itself
-only once a version with the line is loaded. If a query is refused after the publish all the same, the second run says
-go back. A predicted time there is what a small copy took when it was measured, and `next` says where that was
-measured. The first read of a copy after a build or a server start takes longer, and `next` gives that time apart.
+is one that the model names again: the server refuses a whole version in which another view refines
+or nests a copied one. Of any other query that names it, such as one that adds a `where:`, or a `limit:` to a view with its own, `next` cannot tell: the table is offered, the query is
+named, and nothing says that none would fail. This is read from the model's text: the server says so only once a version with the line is loaded. If a query is refused after the publish all the same, the second run says
+go back. A predicted time there is what a small copy took when it was measured, and `next` says where. The first read of a copy after a build or a server start takes longer, and `next` gives that time apart.
 A copy of over a million rows gets no predicted time. A draft server with no managed database cannot check the line:
 `next` and `submit` say so, and the server that builds it has the last word. The queries come from one file, the one
 `scripts/workload_from_logs.py` writes, or one you write: a JSON object on each line,

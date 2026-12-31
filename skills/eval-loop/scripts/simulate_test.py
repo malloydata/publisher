@@ -2196,8 +2196,24 @@ class ManagedStorage(unittest.TestCase):
         self.assertIn("q4, q5: an ad hoc query", left)
         self.assertIn("a copy of items: items is written on a table", left)
 
-    def test_a_copy_is_offered_as_safe_only_for_plain_calls_the_rule_knows(self):
-        """A view or named query kept in managed storage is never run live. Only a plain call, on its own source, on a file
+    def test_what_a_query_adds_to_a_call_decides_whether_its_copy_surely_answers(self):
+        """The server compiles a `limit:` and a later stage over the copy. Anything else it may refuse, and a `limit:` over the view's own may give fewer rows."""
+        own = {"by_season": "{ group_by: season; aggregate: n }", "top": "{ group_by: season; aggregate: n; limit: 10 }", "again": "by_season"}
+        limits = {v: sim.limits_rows(f" {body}\n") for v, body in own.items()}
+        self.assertEqual(limits, {"by_season": False, "top": True, "again": True})
+        self.assertEqual([sim.limits_rows(b) for b in (" items -> { group_by: a }", " items -> top", " items -> { group_by: a } + top", " items -> { nest: k is { group_by: b } } -> { select: a }")],
+                         [False, True, True, False])
+        for view, added, sure in (("by_season", "", True), ("by_season", "+ { limit: 1 }", True), ("by_season", "-> { select: season; limit: 3 }", True),
+                                  ("by_season", "+ { limit: 5; } -> { group_by: a is { x } } -> { select: a }", True), ("top", "", True), ("top", "-> { select: season }", True),
+                                  ("top", "+ { limit: 20 }", False), ("again", "+ { limit: 1 }", False), ("by_season", "+ { where: n > 1 }", False),
+                                  ("by_season", "+ { limit: 1; where: n > 1 }", False), ("by_season", "+ { limit: 1 } + { where: n > 1 }", False),
+                                  ("by_season", "-> { timezone: 'America/Lima'; select: season }", False), ("by_season", "-> other", False)):
+            row = {"qid": "q", "query": f"run: birds -> {view} {added}", "modelPath": "m.malloy", "shape": {"sourceName": "birds"}}
+            got = sim.copy_calls([row], {"view": view, "source": "birds", "file": "m.malloy", "form": "view", "limits": limits[view]}, {"birds"}, {})
+            self.assertEqual((got[0], not got[1]), ({}, sure), (view, added, got))
+
+    def test_a_copy_is_offered_as_safe_only_for_calls_the_rule_knows(self):
+        """A view or named query kept in managed storage is never run live. Only a call, on its own source, on a file
         that holds the whole declaring file, is taken to be answered (copy_calls). One with a query known to be refused is
         left out with the reason, and so is one the model names again. Any other query that names it is in `unsure`."""
         views = "".join(f"  view: {v} is {{ group_by: day; aggregate: n }}\n" for v in ("by_day", "top", "by_cat", "wide", "deep"))
@@ -2227,7 +2243,7 @@ class ManagedStorage(unittest.TestCase):
         self.assertEqual([t["view"] for t in fewer], ["daily"])        # a query that could not be timed counts too
         self.assertIn("items.by_day: q17 would fail under a copy of it: it nests the view", "\n".join(too["result_skips"]))
         self.assertEqual([(t["view"], t["answers"], sorted(t["unsure"])) for t in tables],
-                         [("by_day", ["q1", "q2"], ["q3", "q4", "q5", "q6"]), ("daily", ["q13", "q14"], ["q15"])])
+                         [("by_day", ["q1", "q2"], ["q5", "q6"]), ("daily", ["q13", "q14"], ["q15"])])       # q3 adds a limit and q4 a later stage
         left = "\n".join(obj["result_skips"])
         for said in ('items.top: q7 would fail under a copy of it: it runs on named.malloy, which takes only some names from base.malloy (`import { items, daily } from`)',
                      'With `import "base.malloy"` there', "items.by_cat: the model names it again at base.malloy:10", "cannot be told from the text",
