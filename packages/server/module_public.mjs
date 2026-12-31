@@ -83,6 +83,7 @@ export const MODULE_PUBLIC = {
       "extract_places",
       "glob_re",
       "origin_checks",
+      "own_query",
    ],
    "service/inputs": [
       "contract",

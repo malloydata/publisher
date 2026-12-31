@@ -93,6 +93,7 @@ import {
    extractNotBuilt,
    type ExtractEnvironment,
 } from "../extracts/extract_binding";
+import type { ExtractOwnQueries } from "../extracts/own_query";
 import { OriginChecks } from "../extracts/origin_checks";
 import { SAVED_TARGET_SCHEMA, savedTargetPath } from "../core/saved_target";
 import {
@@ -7481,7 +7482,7 @@ export class Package implements LoadGatedPackage {
          bound: { modelPath: string; sha256: string }[];
          rewrites: { modelPath: string; source: string }[];
          views: ReRootedView[];
-      };
+      } & ExtractOwnQueries;
       connections: Map<string, Connection>;
       readerStored: readonly ExtractReaderStoredSource[];
       /** Ask once the files are compiled. */
@@ -7501,10 +7502,11 @@ export class Package implements LoadGatedPackage {
       );
       try {
          const binder = extractBinderOf(config)!;
-         const [bound, texts, views] = await Promise.all([
+         const [bound, texts, views, own] = await Promise.all([
             binder.boundFiles(),
             binder.rerootedTexts(),
             binder.viewsReRooted(),
+            binder.ownQueries(),
          ]);
          const answering = new Map<string, Connection>();
          for (const { name } of environment.connections?.() ?? []) {
@@ -7523,6 +7525,7 @@ export class Package implements LoadGatedPackage {
                   source,
                })),
                views,
+               ...own,
             },
             connections: answering,
             readerStored: await binder.readerStored(),

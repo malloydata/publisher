@@ -54,6 +54,15 @@ export interface GivenConnection {
    refused?: string;
 }
 
+/** What was read for a job, beside what it was given. */
+export interface ReadInputs {
+   inputs: GivenInput[];
+   connections: GivenConnection[];
+}
+
+/** Reads inputs. What it does not answer counts as refused. */
+export type Read<Answer> = (missing: MissingInput[]) => Promise<Answer>;
+
 const inputId = (kind: string, connection: string, text: string) =>
    JSON.stringify([kind, connection, text]);
 
