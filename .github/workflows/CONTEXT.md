@@ -99,7 +99,9 @@ local action `.github/actions/test-report` closes the job: it uploads those file
 specs in the job summary and as `::error` annotations on the check run, so a log GitHub cut off still
 says which spec failed. `scripts/release/watch-ci.mjs` prints those annotations under each failed
 check. A layer whose bun died before finishing (a spec that failed to load, a crash, a hang until
-the job timeout) writes no file; the summary says so by name. A hang inside one test is named by
+the job timeout) writes no file; the summary says so by name. Where the job kept that layer's log
+(the unit and component suites on macOS and Windows), it also names the last file started, how many
+files never ran and which tests had failed; bun prints no list of the files it has not reached. A hang inside one test is named by
 bun's own per-test timeout (the `--timeout` in each package's `test` script, or bun's 5 s default);
 leave those alone, some are long on purpose. Not covered: the SDK (its script chains several
 `bun test` runs), the example `node --test` runs, and the `bun test` steps of

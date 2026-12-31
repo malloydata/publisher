@@ -12,8 +12,11 @@
 // wrote, one per bun-test process, named `<layer>.xml`. `--expect` names the
 // layers the job was meant to run: a bun that dies before it finishes (a spec
 // that fails to load, a crash, a hang past the job's timeout) writes no file,
-// and that absence is reported rather than read as a pass. Always exits 0: it
-// reports, the test step's own status decides the job.
+// and that absence is reported rather than read as a pass. Its log, when the job
+// kept one at `<dir>/../server-<layer>-tests.log`, says how far it came: bun
+// prints how many files it runs and each file's name as it starts, but never
+// the names of the files it has not reached. Always exits 0: it reports, the
+// test step's own status decides the job.
 
 import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -78,8 +81,38 @@ export function collect(dir, expect = []) {
     ...parseJunit(readFileSync(join(dir, f), "utf8")),
   }));
   const have = new Set(layers.map((l) => l.layer));
-  return { layers, missing: expect.filter((e) => !have.has(e)) };
+  const missing = expect.filter((e) => !have.has(e));
+  const reached = {};
+  for (const layer of missing) {
+    const log = join(dir, "..", `server-${layer}-tests.log`);
+    const at = existsSync(log) && progress(readFileSync(log, "utf8"));
+    if (at) reached[layer] = at;
+  }
+  return { layers, missing, reached };
 }
+
+/** How far a `bun test` came, from its log: undefined when it started no file. */
+export function progress(log) {
+  // `::group::` in the file; GitHub shows it as `##[group]`.
+  const started = [...log.matchAll(/^::group::(\S+\.spec\.tsx?):\r?$/gm)].map(
+    (m) => m[1],
+  );
+  if (!started.length) return undefined;
+  const files = /^--shard=\S+: running (\d+)\/\d+ test files/m.exec(log)?.[1];
+  return {
+    last: started.at(-1),
+    ...(files && { neverRan: Number(files) - new Set(started).size }),
+    failed: [
+      ...new Set([...log.matchAll(/^\(fail\) (.+?)\r?$/gm)].map((m) => m[1])),
+    ],
+  };
+}
+
+/** What is known of a layer that wrote no report. */
+const howFar = (at) =>
+  at
+    ? ` The last file it started was ${at.last}${at.neverRan === undefined ? "" : `; ${at.neverRan} more never ran`}.${at.failed.length ? ` Failed before that: ${at.failed.slice(0, MAX_LISTED).join("; ")}.` : ""}`
+    : "";
 
 const flat = ({ layers }) =>
   layers.flatMap((l) => l.failures.map((f) => ({ ...f, layer: l.layer })));
@@ -104,26 +137,38 @@ export function summarize(found) {
     out.push(
       "",
       `No JUnit report from: ${found.missing.join(", ")}. That bun-test process did not finish, or its step did not run: a spec that failed to load, a crash, or a hang until the job timed out. Read that step's log.`,
+      ...found.missing.flatMap((layer) =>
+        found.reached?.[layer]
+          ? [`- **${layer}**:${howFar(found.reached[layer])}`]
+          : [],
+      ),
     );
   }
   return `${out.join("\n")}\n`;
 }
 
-/** One `::error` workflow command per failure (GitHub keeps them on the check run). */
+/** One `::error` workflow command per layer with no report, then per failure (GitHub keeps them on the check run). */
 export function annotations(found) {
   const esc = (s) =>
     s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
   const prop = (s) => esc(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
   const all = flat(found);
-  const lines = all
-    .slice(0, MAX_ANNOTATED)
-    .map(
-      (f) =>
-        `::error title=${prop(`${f.layer}: failed spec`)}${f.file ? `,file=${prop(f.file)}` : ""}${f.line ? `,line=${f.line}` : ""}::${esc(`${f.name}: ${f.type} ${f.message}`.trim())}`,
-    );
-  if (all.length > MAX_ANNOTATED) {
+  const lines = found.missing.map(
+    (layer) =>
+      `::error title=${prop(`${layer}: did not finish`)}::${esc(`No JUnit report.${howFar(found.reached?.[layer])}`)}`,
+  );
+  const room = Math.max(0, MAX_ANNOTATED - lines.length);
+  lines.push(
+    ...all
+      .slice(0, room)
+      .map(
+        (f) =>
+          `::error title=${prop(`${f.layer}: failed spec`)}${f.file ? `,file=${prop(f.file)}` : ""}${f.line ? `,line=${f.line}` : ""}::${esc(`${f.name}: ${f.type} ${f.message}`.trim())}`,
+      ),
+  );
+  if (all.length > room) {
     lines.push(
-      `::error title=more failed specs::and ${all.length - MAX_ANNOTATED} more; see the job summary and the JUnit artifact`,
+      `::error title=more failed specs::and ${all.length - room} more; see the job summary and the JUnit artifact`,
     );
   }
   return lines;
