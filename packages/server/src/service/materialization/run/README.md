@@ -235,6 +235,7 @@ with the same build, drop and key check.
 | Module                   | Responsibility                                                                                       |
 | ------------------------ | ---------------------------------------------------------------------------------------------------- |
 | `manifest_committer.ts`  | A run's manifest, from commit to serving                                                             |
+| `left_out.ts`            | The model files a run goes without: who declares each table, and the tables kept for them            |
 | `manifest_loader.ts`     | A fetched build manifest split by tier, read from a file, GCS or S3 location within its bound        |
 | `target_checkpoints.ts`  | The run's `materialization_targets` rows: planned, then each phase written before its warehouse step |
 | `target_repair.ts`       | What an interrupted run left in its warehouse, settled from its targets before its reclaim           |

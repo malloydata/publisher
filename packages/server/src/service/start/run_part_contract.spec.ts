@@ -4,17 +4,16 @@
 /**
  * A run of a version whose contract lacks an input that it reads: one that 0.30.x left
  * so, or whose table was away at its load. The run reads what is lacking, and that
- * alone, as a load does, and builds every table. What it cannot read fails it by name.
- * A version with a whole contract reads nothing. The last table says of each kind of file
- * what a run does, and which tables it leaves out and tells of in its log alone.
+ * alone, as a load does, and builds every table. A file that reads what it cannot read is
+ * left out, and named in its log. A version with a whole contract reads nothing. The last
+ * table says of each kind of file what a run does.
  */
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import * as fs from "fs";
-import * as path from "path";
 import { logger } from "../../logger";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
+import { contractWithout, editVersion } from "../../test_helpers/left_out";
 import type { SavesJob } from "../compile/saves/whole_saves";
 
 const KEY = ["env-1", "pkg", "1.0.0"] as const;
@@ -57,27 +56,8 @@ beforeEach(async () => {
 afterEach(() => stand.close());
 
 /** Has the store keep the version's contract as `publisher` left it, without `customers`. */
-async function leftBy(publisher: string, says: object = {}) {
-   const { server } = stand;
-   const contract = await server.contract();
-   const [row] = await server.environment.atStart().versions();
-   const inputs = contract.inputs.filter(
-      ({ handle }) => handle !== "customers",
-   );
-   expect(inputs).toHaveLength(contract.inputs.length - 1);
-   await server.store.deleteVersionContract(...KEY);
-   await server.store.putCapturedVersionContract(...KEY, {
-      contentHash: row!.contentHash,
-      contract: JSON.stringify({
-         ...contract,
-         needsTypes: undefined,
-         holdsExtractInputs: undefined,
-         ...says,
-         capturedBy: { ...contract.capturedBy, publisher },
-         inputs,
-      }),
-   });
-}
+const leftBy = (publisher: string, says: object = {}) =>
+   contractWithout(stand, "customers", publisher, says);
 const alter = async (...statements: string[]) => {
    const { warehouse, forgetSchemas } = stand.server;
    for (const sql of statements) await warehouse.runSQL(sql);
@@ -101,16 +81,13 @@ async function run() {
       said.mockRestore();
    }
 }
-/** What the last run says of its failure. */
-async function lastError() {
-   const store = stand.server.store as unknown as {
-      listMaterializations(
-         ...of: string[]
-      ): Promise<{ error: string | null }[]>;
-   };
-   const [last] = await store.listMaterializations("env-1", "pkg");
-   return last!.error;
-}
+/** The files that the log says the last run went without, each with why. */
+const leftOut = (warned: { mock: { calls: unknown[][] } }) =>
+   warned.mock.calls.flatMap(([message, about]) => {
+      if (message !== "Not built: files that a run goes without") return [];
+      const { files, why } = about as { files: string[]; why: string[] };
+      return files.map((file, i) => [file, why[i]!] as const);
+   });
 const DONE = { status: "MANIFEST_FILE_READY", built: ALL, failures: [] };
 const CUSTOMERS = {
    environmentName: "e1",
@@ -169,58 +146,49 @@ it("goes by what the contract holds, whatever the table has now", async () => {
    }
 }, 90_000);
 
-it("fails by name where what is lacking is still away, and builds everything once it is back", async () => {
+it("builds the others where what is lacking is still away, and everything once it is back", async () => {
    expect(await run()).toMatchObject(DONE);
    await leftBy("0.30.0");
    await alter("ALTER TABLE customers RENAME TO gone");
    for (const isRestarted of [true, false]) {
       if (isRestarted) await stand.restart();
-      const { status, built } = await run();
-      expect([status, built]).toEqual(["FAILED", []]);
-      expect(await lastError()).toContain("customers.malloy");
+      // Its table of the run before is kept.
+      expect(await run()).toMatchObject(DONE);
    }
    await alter("ALTER TABLE gone RENAME TO customers");
    await stand.restart();
    expect(await run()).toMatchObject({ status: DONE.status, built: ALL });
 }, 90_000);
 
-it.each([
-   [
-      "alone",
-      {},
-      'Nothing is built, since there.malloy could not be compiled: connection "other" is not configured, or cannot be opened.',
-   ],
-   [
-      "beside a table that is away",
-      { "customers.malloy": FILES["customers.malloy"] },
-      /customers\.malloy, there\.malloy reads.*Table "customers".* Also, connection "other" is not configured, or cannot be opened\.$/s,
-   ],
-])(
-   "names a connection that the environment does not have, %s",
-   async (_, files, said) => {
-      await stand.close();
-      stand = await heldServer(undefined, undefined, [duckdb("other")]);
-      const { server, directory } = stand;
-      const stored = (name: string, connection: string) =>
-         `#(materialize)
+it("leaves out the files on a connection that the environment does not have", async () => {
+   await stand.close();
+   stand = await heldServer(undefined, undefined, [duckdb("other")]);
+   const { server, directory } = stand;
+   const stored = (name: string, connection: string) =>
+      `#(materialize)
 source: ${name} is ${connection}.sql('SELECT 1 AS id') -> { select: id }`;
-      await server.publish({
-         "here.malloy": stored("here", "warehouse"),
-         "there.malloy": stored("there", "other"),
-         ...files,
-      });
-      await server.store.deleteVersionContract(...KEY);
-      server.environment.updateConnections(
-         buildEnvironmentMalloyConfig([duckdb("warehouse")], directory),
-      );
-      await stand.restart();
-      expect(await run()).toMatchObject({ status: "FAILED", built: [] });
-      const error = await lastError();
-      if (typeof said === "string") expect(error).toBe(said);
-      else expect(error).toMatch(said);
-   },
-   90_000,
-);
+   await server.publish({
+      "here.malloy": stored("here", "warehouse"),
+      "there.malloy": stored("there", "other"),
+      "customers.malloy": FILES["customers.malloy"],
+   });
+   await server.store.deleteVersionContract(...KEY);
+   server.environment.updateConnections(
+      buildEnvironmentMalloyConfig([duckdb("warehouse")], directory),
+   );
+   await alter("ALTER TABLE customers RENAME TO gone");
+   await stand.restart();
+   const warned = spyOn(logger, "warn");
+   expect(await run()).toMatchObject({ ...DONE, built: ["here"] });
+   expect(leftOut(warned)).toEqual([
+      ["customers.malloy", expect.stringContaining('Table "customers"')],
+      [
+         "there.malloy",
+         'Connection "other" is not configured, or cannot be opened.',
+      ],
+   ]);
+   warned.mockRestore();
+}, 90_000);
 
 type Contract = "whole" | "lacks an input";
 type Moment = "as it was loaded" | "after a reload" | "after a restart";
@@ -232,49 +200,29 @@ const BREAKS = {
    "reads a column that is gone": () =>
       alter("ALTER TABLE customers DROP COLUMN region"),
    "has a text that does not compile": async () => {
-      const at = stand.server.environment.atStart();
-      const [row] = await at.versions();
-      const file = path.join(await at.folderOf(row!), "customers.malloy");
-      fs.chmodSync(file, 0o644);
-      fs.writeFileSync(
-         file,
-         FILES["customers.malloy"].replace("region", "no_field"),
-      );
-      // As a compiler that no longer takes it finds it: nothing saved of it is left.
-      fs.rmSync(stand.directory, { recursive: true });
-      fs.mkdirSync(stand.directory);
-      await stand.restart();
+      await editVersion(stand, {
+         "customers.malloy": (text) => text.replace("region", "no_field"),
+      });
    },
 };
-/** What the run that failed says of `customers.malloy`. */
-const AWAY = /customers\.malloy reads could not be read.*Table "customers"/;
-const NO_REGION = /customers\.malloy\nline 3: 'region' is not defined/;
 const MOMENTS: Moment[] = [
    "as it was loaded",
    "after a reload",
    "after a restart",
 ];
 
-/**
- * KNOWN: such a run succeeds, and names `people` in no list. The load says that the file
- * does not compile, and so do `/status` and the build plan's `omittedFiles`.
- */
+/** The run names the file in its log, and `people` in no list. */
 const LEFT_OUT = "left out";
-type Outcome = "all" | "others" | typeof LEFT_OUT | RegExp;
+type Outcome = "all" | "others" | typeof LEFT_OUT;
 
 describe.each(MOMENTS)("a run of a version %s", (moment) => {
    const rows: [keyof typeof BREAKS, Contract, Outcome][] = [
       ["still compiles", "whole", "all"],
       ["still compiles", "lacks an input", "all"],
       ["reads a table that is away", "whole", "others"],
-      ["reads a table that is away", "lacks an input", AWAY],
+      ["reads a table that is away", "lacks an input", LEFT_OUT],
       ["reads a column that is gone", "whole", "others"],
-      [
-         "reads a column that is gone",
-         "lacks an input",
-         // The start has read the table without its column, and has kept that.
-         moment === "after a restart" ? LEFT_OUT : NO_REGION,
-      ],
+      ["reads a column that is gone", "lacks an input", LEFT_OUT],
       ["has a text that does not compile", "whole", LEFT_OUT],
       ["has a text that does not compile", "lacks an input", LEFT_OUT],
    ];
@@ -292,22 +240,12 @@ describe.each(MOMENTS)("a run of a version %s", (moment) => {
          if (moment === "after a restart") await stand.restart();
          const warned = spyOn(logger, "warn");
          const { status, built, failures } = await run();
-         const files = (warned.mock.calls as unknown[][]).flatMap(
-            ([message, about]) =>
-               message === "Not built: files of a version that do not compile"
-                  ? (about as { files: string[] }).files
-                  : [],
-         );
+         const files = leftOut(warned).map(([file]) => file);
          warned.mockRestore();
          expect(files).toEqual(
             outcome === LEFT_OUT ? ["customers.malloy"] : [],
          );
          const reported = failures.map(({ sourceName }) => kindOf(sourceName));
-         if (outcome instanceof RegExp) {
-            expect([status, built, reported]).toEqual(["FAILED", [], []]);
-            expect(await lastError()).toMatch(outcome);
-            return;
-         }
          expect(status).toBe("MANIFEST_FILE_READY");
          expect(built).toEqual(
             outcome === "all" ? ALL : ALL.filter((name) => name !== "people"),

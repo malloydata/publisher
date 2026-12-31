@@ -456,15 +456,29 @@ source: by_customer is warehouse.table('orders') -> { group_by: customer_id; agg
       expect(await tablesOf(first)).toEqual(before);
    }, 120_000);
 
-   it("names the file and the table where one that it reads is not there", async () => {
+   const LOST = `#(materialize)
+source: lost is warehouse.table('nowhere') -> { select: * }
+`;
+   it("goes without a file that reads a table which is not there", async () => {
       const { runLive } = await liveOf({
          "m.malloy": MODEL("amount.sum()"),
-         "n.malloy": "source: lost is warehouse.table('nowhere')\n",
+         "n.malloy": LOST,
       });
+      const { status, manifest } = await runLive();
+      expect(status).toBe("MANIFEST_FILE_READY");
+      expect(
+         Object.values(manifest?.entries ?? {}).map(
+            ({ sourceName }) => sourceName,
+         ),
+      ).toEqual(["by_region"]);
+   }, 120_000);
+
+   it("names the file and the table where no other declares a stored table", async () => {
+      const { runLive } = await liveOf({ "n.malloy": LOST });
       const { status, error, metadata } = await runLive();
       expect(status).toBe("FAILED");
-      expect(error).toStartWith(
-         'Nothing is built, since what n.malloy reads could not be read (1 error): Table "nowhere" on connection warehouse is gone or could not be read.',
+      expect(error).toContain(
+         'n.malloy: Table "nowhere" on connection warehouse is gone or could not be read.',
       );
       expect(metadata).not.toMatchObject({ errorRetryable: true });
    }, 120_000);

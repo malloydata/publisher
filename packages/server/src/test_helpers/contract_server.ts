@@ -82,6 +82,8 @@ export interface ContractServer {
     */
    build(
       packageName?: string,
+      /** What the run is asked for, beside that or in its place. */
+      asked?: object,
    ): Promise<{ status: string; built: string[]; failures: string[] }>;
    close(): Promise<void>;
 }
@@ -199,13 +201,14 @@ export async function contractServer(
             scope,
             versionId,
          ),
-      async build(packageName) {
+      async build(packageName, asked) {
          const { id } = await service.createMaterialization(
             ENV,
             packageName ?? PKG,
             {
                ...(packageName === undefined && { versionId }),
                forceRefresh: true,
+               ...asked,
             } as never,
          );
          let run: Awaited<ReturnType<typeof repo.getMaterializationById>> =

@@ -149,3 +149,18 @@ describe("a run whose columns and metadata disagree", () => {
       expect((await answer(id)).metadata).toEqual(metadata);
    });
 });
+
+it("keeps to itself which file declares each table", async () => {
+   const metadata = { mode: "auto", tableOwners: { a: { file: "m.malloy" } } };
+   const { id } = await repo.createMaterialization(
+      envId,
+      "p",
+      "PENDING",
+      metadata,
+      { version: null },
+   );
+   expect((await answer(id)).metadata).toEqual({ mode: "auto" });
+   expect((await repo.getMaterializationById(id))!.metadata).toMatchObject(
+      metadata,
+   );
+});

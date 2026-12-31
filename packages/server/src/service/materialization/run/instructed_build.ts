@@ -752,7 +752,7 @@ export class InstructedBuild {
       // before, so the run settles CANCELLED here rather than committing a
       // partial manifest that would serve.
       if (run.signal?.aborted) throw new BuildCancelledError();
-      recordUnresolvedInstructions(run, instructions, options.refusedAtPlan);
+      recordUnresolvedInstructions(run, instructions, options);
       const settled = settleRefusals(run);
       const otherFailures = Object.assign(
          {},
@@ -1865,7 +1865,10 @@ export const INSTRUCTION_UNRESOLVED_CODE: SourceFailureCode =
 function recordUnresolvedInstructions(
    run: InstructedRun,
    instructions: BuildInstruction[],
-   refusedAtPlan: InstructedBuildOptions["refusedAtPlan"],
+   {
+      refusedAtPlan,
+      leftOutOf,
+   }: Pick<InstructedBuildOptions, "refusedAtPlan" | "leftOutOf">,
 ): void {
    // Several instructions may name one source (the index applies the last
    // for each sourceID and address, and reports the clash): one the index
@@ -1947,11 +1950,16 @@ function recordUnresolvedInstructions(
          pendingSources.add(refused.sourceID);
          continue;
       }
-      const reason =
-         `No source in the package's build plan resolves the instruction ` +
-         `for '${key}' (table '${instruction.physicalTableName}'), so it was ` +
-         `not built. Read the package's build plan again and instruct the ` +
-         `sources it holds.`;
+      const without = leftOutOf?.(instruction);
+      const reason = without
+         ? `The run goes without the file ${without.path}, which declares ` +
+           `the source of '${key}' (table ` +
+           `'${instruction.physicalTableName}'), so it was not built: ` +
+           without.why
+         : `No source in the package's build plan resolves the instruction ` +
+           `for '${key}' (table '${instruction.physicalTableName}'), so it was ` +
+           `not built. Read the package's build plan again and instruct the ` +
+           `sources it holds.`;
       run.failedReasons.push(reason);
       reportSourceFailed(
          {
