@@ -34,8 +34,6 @@ import {
    virtualTypeConflict,
 } from "../inputs/binding_check";
 import { contractAnswers, contractConfig } from "../inputs/contract_config";
-import type { MissingInput } from "../inputs/capture";
-import { missingInputsAnswer } from "../inputs/missing_inputs";
 import { isToldByChecks } from "../inputs/input_state";
 import { READ_LIVE_UNRECORDED, type OnMiss } from "../inputs/schema_source";
 import { refusedToBuilds } from "../inputs/duckdb_release_reads";
@@ -513,7 +511,7 @@ export interface PackageOfVersion {
    /** The tables whose types its contract lacks: it warns of them. */
    typesUnread?: readonly UpstreamTable[];
    /** What could not be read for its contract. */
-   missing?: readonly MissingInput[];
+   missingInputs?: MissingInputAnswer[];
    /** What else its load reports of its inputs. */
    ofInputs?: readonly FindingDraft[];
    unreadContract?: UnreadContract;
@@ -976,7 +974,7 @@ export class Package implements LoadGatedPackage {
    /** The tables whose types this load's own contract lacks ({@link completeInputContract}). */
    private upstreamTypesUnread: readonly UpstreamTable[] = [];
    /** See {@link missingInputs}. */
-   private missing: readonly MissingInput[] = [];
+   private missing: MissingInputAnswer[] = [];
    /**
     * Each input's binding (docs/inputs.md, §3): bound, or refused by its
     * binding check, by {@link inputKey}. Undefined when nothing is refused
@@ -2389,7 +2387,7 @@ export class Package implements LoadGatedPackage {
       needsTypes,
       lacksContract,
       typesUnread = [],
-      missing = [],
+      missingInputs = [],
       ofInputs = [],
       unreadContract,
       permits,
@@ -2474,7 +2472,7 @@ export class Package implements LoadGatedPackage {
       });
       pkg.inputs = contract && { contract };
       pkg.upstreamTypesUnread = typesUnread;
-      pkg.missing = missing;
+      pkg.missing = missingInputs;
       pkg.inputReads = version.listing.readers;
       if (permits) pkg.usePermits({ ...permits, facts: version.authorSql });
       pkg.hold(version, packageMetadata);
@@ -2843,9 +2841,7 @@ export class Package implements LoadGatedPackage {
 
    /** What a publish answers of the inputs that it could not read; nothing when it read them all. */
    public missingInputs(): { missingInputs?: MissingInputAnswer[] } {
-      return this.missing.length > 0
-         ? { missingInputs: missingInputsAnswer(this.missing) }
-         : {};
+      return this.missing.length > 0 ? { missingInputs: this.missing } : {};
    }
 
    /**

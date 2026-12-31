@@ -34,7 +34,11 @@ import {
    type HeldContract,
 } from "../inputs/kept_contract";
 import { holderForSpecs } from "./holder_for_specs";
-import { inputRefused, unnamedInPublished } from "../inputs/missing_inputs";
+import {
+   inputRefused,
+   missingInputsAnswer,
+   unnamedInPublished,
+} from "../inputs/missing_inputs";
 import { inputTypeChanges } from "../inputs/input_type_changes";
 import { packageDataNames, knownForNextLoad } from "../inputs/package_data";
 import { decodeCheckState, encodeCheckState } from "../inputs/check_state";
@@ -1020,6 +1024,8 @@ export interface HeldVersion {
    isSaved?: boolean;
    /** What a capture could not read: what is stored over these tables is not served. */
    missing: readonly MissingInput[];
+   /** The connections that did not open: the files that read them do not answer. */
+   unopened?: readonly string[];
    /** See `VersionState` in start/load_versions.ts. */
    unconfigured?: ReadonlyMap<string, string>;
    /** What this release could not read of its contract, or that it could read none of it. */
@@ -7084,7 +7090,7 @@ export class Environment {
                     ? { connectionName, table: asked }
                     : [],
               ),
-         missing: held.missing,
+         missingInputs: missingInputsAnswer(held),
          ofInputs: isUnversioned ? [] : unnamedInPublished(held.missing),
          unreadContract: held.unreadContract,
          extracts: {

@@ -461,6 +461,21 @@ function connectionsRefused({ made, connections }: WholeSaves): FindingDraft[] {
    return [...found.values()];
 }
 
+/** The connections that refused files wait for: the files did not get as far as a table. */
+export const connectionsLacked = (
+   files: readonly (
+      | { state: "refused"; inputs: readonly WantedInput[] }
+      | { state: "saved" | "failed" | "unsaved" }
+   )[],
+): string[] =>
+   files.flatMap((file) =>
+      file.state === "refused"
+         ? file.inputs.flatMap(({ kind, connection }) =>
+              kind === "connection" ? connection : [],
+           )
+         : [],
+   );
+
 /** Its compile was cut short, and may not be its text's fault. */
 const notCompiled = (path: string): FindingDraft =>
    ({

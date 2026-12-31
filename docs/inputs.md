@@ -256,14 +256,16 @@ sha256 (64 lower-case hex digits) of the file's exact bytes:
    once, checks the hash and keeps the file, so it needs the location no more, also after a restart.
 
 A 404 with `missingInputs` says what keeps the version from having a whole contract: each input
-with its connection, its table as the model writes it (`sql:` for a SQL text, `table:` for a path that is not shown) and a `reason`. The
+with its connection, its table as the model writes it (`sql:` for a SQL text, `table:` for a path that is not shown) and a `reason`. A connection that
+could not be opened is one entry (from 0.33.0), with `connection:` in place of a table: what the
+version reads on it is not known until it opens. The
 version can answer queries all the same: when only a stored source needs the missing table, that
 source alone is refused. So a 404 here does not mean that the version is down. The list is empty
 when no try to capture the contract has ended since the server started, or when a model file does not
 compile. Ask again later, or run the check of the version's inputs, which tries the capture too.
 
 From 0.33.0 the answer to a publish has the same list, `missingInputs`, when the publish could not
-read some of the package's inputs. It is absent when every input was read, and it is not on a dry
+read some of the package's inputs or could not open one of its connections. It is absent when every input was read, and it is not on a dry
 run, a reload or a read of the package. A strict publish is refused instead, and its findings say
 what could not be read.
 
