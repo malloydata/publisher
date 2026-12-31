@@ -109,6 +109,7 @@ import {
    SetAsideJournalError,
    setAsideStore,
    storeIdentity,
+   postgresStoreUnusable,
    StoreUnusableError,
    unusableStoreReason,
    unusableStoreRemedy,
@@ -1985,11 +1986,7 @@ export class EnvironmentStore
             // The Postgres catalog refused: setting publisher.db and the
             // package copies aside would move healthy local files and leave
             // the catalog as it is.
-            throw new StoreUnusableError(
-               reason,
-               detail,
-               "The refused store is the Postgres database at store.postgresUrl, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
-            );
+            throw postgresStoreUnusable(reason, detail);
          }
          if (mode === "recreate" && this.storageManager.usesRemoteCatalog()) {
             // A set-aside moves the package copies with publisher.db, and a

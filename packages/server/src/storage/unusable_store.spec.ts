@@ -16,6 +16,7 @@ import {
    setAsideStore,
    recoverInterruptedSetAside,
    storeIdentity,
+   postgresStoreUnusable,
    StoreUnusableError,
    heldByAnotherProcess,
    unusableStoreReason,
@@ -799,6 +800,20 @@ describe("what a boot that cannot use its store tells the operator", () => {
       expect(new StoreUnusableError("unreadable", "x", "y").code).toBe(
          "PUBLISHER_STORE_UNREADABLE",
       );
+   });
+
+   it("names the Postgres database, and not publisher.db, when that is the store it refused", () => {
+      const error = postgresStoreUnusable(
+         "too_new",
+         "PUBLISHER_STORE_TOO_NEW: publisher.db was migrated by a newer release; publisher.db is unchanged",
+      );
+      expect(error.code).toBe("PUBLISHER_STORE_TOO_NEW");
+      expect(error.message).toBe(
+         "The Postgres store cannot be used (PUBLISHER_STORE_TOO_NEW): a newer release migrated it past what this release reads (PUBLISHER_STORE_TOO_NEW: the Postgres store was migrated by a newer release; the Postgres store is unchanged). The refused store is the Postgres database at store.postgresUrl, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
+      );
+      expect(error.message).not.toContain("publisher.db");
+      // The error it failed with is kept as it was.
+      expect(error.detail).toContain("publisher.db was migrated");
    });
 
    it("too new: the release that migrated it, recreate, or --initialize-storage", () => {

@@ -20,7 +20,7 @@ import {
 } from "./duckdb_regex_match";
 
 export { isOperatorPair, type OperatorPair } from "./duckdb_operator_order";
-export { regexRewrites } from "./duckdb_regex_match";
+export { regexRefusalAdvice, regexRewrites } from "./duckdb_regex_match";
 
 export type DuckDBOldForm =
    | DuckDBRegexMatch["operator"]
