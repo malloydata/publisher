@@ -242,6 +242,17 @@ function sqlInStrings(sql: string): (string | undefined)[] {
  * What a view or a macro stored in the database holds is not seen
  * (docs/connections.md says so).
  */
+/**
+ * What to write, as {@link regexMatchRefusal}'s refusal of an operator says
+ * it, read off that refusal's text; undefined for any other text.
+ */
+export function regexRefusalAdvice(refusal: string): string | undefined {
+   return REFUSED_OPERATOR.exec(refusal)?.[1];
+}
+
+const REFUSED_OPERATOR =
+   /refuses `[^`]+` in SQL: its database does not accept the setting that makes it match the whole text\. (Write `[^`]+` for that, or `[^`]+` to match any part)/;
+
 export function regexMatchRefusal(connectionName: string) {
    const refuse = (sql: string): void => {
       const match = duckDBRegexMatches(sql).find(

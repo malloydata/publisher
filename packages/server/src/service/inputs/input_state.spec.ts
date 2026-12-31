@@ -151,6 +151,10 @@ describe("a check that did not finish", () => {
       ["Access denied for user 'x'@'h' to database 'd'", "did not let"],
       ["connect ECONNREFUSED 10.1.2.3:5432", "could not be reached"],
       ["something odd about orders", "gave an error"],
+      [
+         "Connection 'md' refuses `~` in SQL: its database does not accept the setting that makes it match the whole text. Write `regexp_full_match(text, pattern)` for that, or `regexp_matches(text, pattern)` to match any part",
+         "Write `regexp_full_match(text, pattern)` for that, or `regexp_matches(text, pattern)` to match any part, and publish the package again as a new version.",
+      ],
    ])("says when and why, of %p", (why, said) => {
       const findings = tried(why);
       expect(findings).toMatchObject([

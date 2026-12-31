@@ -14,6 +14,7 @@ import { databaseBusyMarker } from "../../errors";
 import { isAccessDenied } from "../../relation_errors";
 import { isTransientDatabaseMessage } from "../../transient_database_errors";
 import { findingWording } from "../../finding_wording";
+import { regexRefusalAdvice } from "../duckdb/duckdb_old_sql_forms";
 import { type FindingDraft, remappedWhy } from "./binding_check";
 import type { InputState } from "./checker";
 import type { ContractRelease, InputContract } from "./contract";
@@ -197,6 +198,10 @@ const REFUSED_LOGIN =
    /authentication failed|login failed|incorrect username or password|access denied for user(?!.* to database)|\b(credentials?|token|password)\b.{0,80}\b(expired|invalid)/i;
 
 function plainly(why: string): string {
+   const write = regexRefusalAdvice(why);
+   if (write !== undefined) {
+      return `its connection refuses a regular expression match that the input's SQL uses, since its database does not accept the setting that makes it match the whole text, and no later check finishes while the SQL holds it. ${write}, and publish the package again as a new version`;
+   }
    if (REFUSED_LOGIN.test(why)) {
       return "the database refused the connection's login, or its credentials have expired";
    }
