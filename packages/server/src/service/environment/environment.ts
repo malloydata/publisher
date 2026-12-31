@@ -24,7 +24,6 @@ import {
 import {
    ContractFormatNewerError,
    uncheckedTypeIn,
-   sameContractInputs,
    type SkippedContractInput,
    type UnreadContract,
 } from "../inputs/contract";
@@ -5677,50 +5676,6 @@ export class Environment {
                this.checkBindingRecord(packageName, versionId, record, loaded),
             discardBindingRecord: (packageName, versionId) =>
                this.forgetBindingRecord(packageName, versionId),
-            // Read once, here: the contract a copy loaded already is
-            // compared with (VersionHost.recordContractLocation).
-            recordContractLocation: async (packageName, version, location) => {
-               const contract = await this.readContractLocationFor(location);
-               // With no store to record it in, nothing puts back the
-               // verdicts a load in the request keeps (a bind's load in
-               // place of the copy served): the restore does, here.
-               const storeless =
-                  !this.contractStore || this.boundEnvironmentId === null;
-               const verdictsBefore = this.peekSlot(
-                  packageName,
-                  version.versionId,
-               )?.inputs.lastVerdicts;
-               const restoreRow = await this.recordVersionContractLocation(
-                  packageName,
-                  version,
-                  location,
-                  true,
-               );
-               return {
-                  restore: async () => {
-                     await restoreRow();
-                     if (!storeless) return;
-                     const slot = verdictsBefore
-                        ? this.stateSlot(packageName, version.versionId)
-                        : this.peekSlot(packageName, version.versionId);
-                     if (slot) slot.inputs.lastVerdicts = verdictsBefore;
-                  },
-                  sameContract: (loaded) => {
-                     // Only contracts read whole, on both sides: one that
-                     // left an input out (or a later format) loads, so a
-                     // copy's check never stands in for what it could not
-                     // read, and its warning for one never outlives it.
-                     const own = loaded.getInputContract();
-                     return (
-                        own !== undefined &&
-                        !loaded.leftContractInputsOut() &&
-                        contract.contract !== undefined &&
-                        contract.skipped.length === 0 &&
-                        sameContractInputs(own, contract.contract)
-                     );
-                  },
-               };
-            },
             packageRemoved: (packageName, purgeAttempted) => {
                this.forgetPackageHostMarks(packageName);
                this.clearPackageLoadFailure(packageName);
@@ -6483,75 +6438,6 @@ export class Environment {
       );
       this.bindEntryFoundAt = since;
       return reported;
-   }
-
-   /**
-    * Record where a version's host keeps its input contract, named on a bind
-    * or a reload (docs/inputs.md, §2): read now, so a location that does not
-    * hold a contract is refused, and read in place of capturing at the
-    * version's next load. A server with no store keeps none. Returns what
-    * puts the version's row back as it was, for a caller whose request fails
-    * after the location is recorded.
-    */
-   public async recordVersionContractLocation(
-      packageName: string,
-      version: { versionId: string; contentHash: string },
-      location: string,
-      /** Already checked and read by the caller, which need not be again. */
-      validated = false,
-   ): Promise<() => Promise<void>> {
-      if (!validated) {
-         await this.readContractLocationFor(location);
-      }
-      const store = this.contractStore;
-      const environmentId = this.boundEnvironmentId;
-      if (!store || environmentId === null) return async () => {};
-      const previous = await store.getVersionContract(
-         environmentId,
-         packageName,
-         version.versionId,
-      );
-      // The verdicts kept for the location in force: a load against this
-      // one replaces them, and a restore puts them back with it.
-      const previousVerdicts = this.peekSlot(packageName, version.versionId)
-         ?.inputs.lastVerdicts;
-      await store.setVersionContractLocation(
-         environmentId,
-         packageName,
-         version.versionId,
-         location,
-         version.contentHash,
-      );
-      // Restores only what this request wrote: a row that names another
-      // location now holds a newer write, which is never undone, and a row a
-      // capture filled since keeps its contract.
-      return async () => {
-         const current = await store.getVersionContract(
-            environmentId,
-            packageName,
-            version.versionId,
-         );
-         if (!current || current.contractLocation !== location) return;
-         const slot = previousVerdicts
-            ? this.stateSlot(packageName, version.versionId)
-            : this.peekSlot(packageName, version.versionId);
-         if (slot) slot.inputs.lastVerdicts = previousVerdicts;
-         if (previous === null && current.contract === null) {
-            await store.deleteVersionContract(
-               environmentId,
-               packageName,
-               version.versionId,
-            );
-            return;
-         }
-         await store.setVersionContractLocation(
-            environmentId,
-            packageName,
-            version.versionId,
-            previous?.contractLocation ?? null,
-            previous?.contentHash ?? version.contentHash,
-         );
-      };
    }
 
    /**
