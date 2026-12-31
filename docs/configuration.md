@@ -995,7 +995,11 @@ combination of listed givens. A later build reuses it instead of reading again, 
 edit, a reload or a restart. A stored read is reused while it is not yet due (below) and its source's
 compiled definition is unchanged, apart from docs and line positions. So editing a doc reads nothing.
 Changing anything else in a source (its table, a `where:`, a join, any field, a gate) reads that source's
-`#(index)` dimensions again, and other sources keep theirs. Listing one more given value reads only
+`#(index)` dimensions again, and other sources keep theirs. A new version of the package reuses the
+reads of the one before by the same rule. A data file in the package belongs to its version, so a source
+that reads the package's own `duckdb` connection is also read again when any file of the version differs,
+other than its model text and `publisher.json`. If the source names its files with a wildcard, or reads
+a file under a dot name, `publisher.json` or a model file as data, every new version reads it again. Listing one more given value reads only
 that value. A source is read once for each combination of the listed givens it names, so a source that
 names none is read once. A read is also redone when a connection is pointed at another database,
 account or role; a rotated password or token does not count. `--init` keeps stored reads, apart from

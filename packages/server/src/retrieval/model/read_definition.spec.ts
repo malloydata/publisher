@@ -4,6 +4,8 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Runtime, type ModelDef } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { compileFile, compileURL } from "../../service/core/compile_root";
@@ -12,8 +14,13 @@ import { readDefinitionOf } from "./catalog";
 const PACKAGE = path.resolve("publisher_data", "env", "shop", "1.0.0");
 const AT = { packagePath: PACKAGE, modelPath: "m.malloy" };
 
-/** A model whose file has the URL `url`, with `location` on its source and its field. */
-function model(url: string, location: () => object): ModelDef {
+/** A model whose file has the URL `url`, with `location` on its source and its field, over `connection`. */
+function model(
+   url: string,
+   location: () => object,
+   connection = "duckdb",
+   tablePath = "data/orders.csv",
+): ModelDef {
    const given = `6:region${url.length}:${url}`;
    return {
       givens: { [given]: { name: "region", id: given, location: location() } },
@@ -21,6 +28,8 @@ function model(url: string, location: () => object): ModelDef {
          orders: {
             type: "table",
             name: "orders",
+            connection,
+            tablePath,
             sourceID: `orders@${url}`,
             location: location(),
             fields: [
@@ -51,6 +60,46 @@ describe("the read definition of a source", () => {
       expect(digest).toBe(readDefinitionOf(model(own, at(own)), "orders"));
       expect(digest).not.toBe(
          readDefinitionOf(model(compiled, at(compiled)), "orders"),
+      );
+   });
+
+   // A new version is a new folder. A read of a database is no version's, so it
+   // is kept; a data file in the package is the version's own, so a read of it
+   // is kept only while the version's data files are known and equal.
+   it("is one for all versions that read the same rows", () => {
+      const url = compileURL("m.malloy").href;
+      const at = () => ({ url });
+      const definitionIn = (
+         version: string,
+         connection: string,
+         dataFiles?: string,
+         table?: string,
+      ) =>
+         readDefinitionOf(model(url, at, connection, table), "orders", {
+            dataFiles,
+            packagePath: path.resolve("publisher_data", "env", "shop", version),
+            modelPath: "m.malloy",
+         });
+      expect(definitionIn("1.0.0", "warehouse")).toBeDefined();
+      expect(definitionIn("1.0.1", "warehouse")).toBe(
+         definitionIn("1.0.0", "warehouse")!,
+      );
+      expect(definitionIn("1.0.1", "warehouse", "files b")).toBe(
+         definitionIn("1.0.0", "warehouse", "files a")!,
+      );
+      expect(definitionIn("1.0.1", "duckdb", "files a")).toBe(
+         definitionIn("1.0.0", "duckdb", "files a")!,
+      );
+      expect(definitionIn("1.0.1", "duckdb", "files b")).not.toBe(
+         definitionIn("1.0.0", "duckdb", "files a"),
+      );
+      expect(definitionIn("1.0.1", "duckdb")).not.toBe(
+         definitionIn("1.0.0", "duckdb"),
+      );
+      // The version's file list has no file under a dot name.
+      const hidden = ".data/orders.csv";
+      expect(definitionIn("1.0.1", "duckdb", "files a", hidden)).not.toBe(
+         definitionIn("1.0.0", "duckdb", "files a", hidden),
       );
    });
 
@@ -107,6 +156,63 @@ source: deep is duckdb.sql("select 'x' as r") extend { where: r = $other }`,
             .getModel();
          return model._modelDef;
       };
+
+      // The digest of a version's data files leaves out dot names, the
+      // manifest and model text, so a source that may read one shares nothing.
+      const reads: [text: string, shared: boolean][] = [
+         [`duckdb.table("data/a.csv")`, true],
+         [`duckdb.sql("""select *, 2 * n as m from 'data/a.csv'""")`, true],
+         [`duckdb.table("data/a.csv") -> { group_by: n }`, true],
+         [`duckdb.table("**/*.csv")`, false],
+         [`duckdb.sql("""select * from '**/*.csv'""")`, false],
+         [`duckdb.sql("""select * from '?hid/b.csv'""")`, false],
+         [`duckdb.sql("""select * from '[.]hid/b.csv'""")`, false],
+         [`duckdb.table(".hid/b.csv")`, false],
+         [`duckdb.sql("""from read_json('publisher.json')""")`, false],
+         [`duckdb.table("publisher.json")`, false],
+         [`duckdb.sql("""from read_text('m.malloy')""")`, false],
+         [`duckdb.table("**/*.csv") -> { group_by: n }`, false],
+      ];
+      for (const [text, shared] of reads) {
+         it(`${shared ? "is one" : "differs"} for two versions with equal data files, reading ${text}`, async () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), "read-def-"));
+            const reader = new DuckDBConnection("duckdb", ":memory:", dir);
+            try {
+               for (const [file, body] of Object.entries({
+                  "data/a.csv": "n\n1\n",
+                  ".hid/b.csv": "n\n2\n",
+                  "publisher.json": `{"name":"shop","version":"1.0.0"}`,
+                  "m.malloy": "",
+               })) {
+                  fs.mkdirSync(path.dirname(path.join(dir, file)), {
+                     recursive: true,
+                  });
+                  fs.writeFileSync(path.join(dir, file), body);
+               }
+               const compiledModel = await new Runtime({
+                  connection: reader,
+                  urlReader: {
+                     readURL: async () =>
+                        `source: o is ${text} extend { measure: c is count() * 2 }`,
+                  },
+               })
+                  .loadModel(compileURL("m.malloy"))
+                  .getModel();
+               const [one, two] = ["1.0.0", "1.0.1"].map((version) =>
+                  readDefinitionOf(compiledModel._modelDef, "o", {
+                     packagePath: path.resolve("publisher_data", version),
+                     modelPath: "m.malloy",
+                     dataFiles: "equal",
+                  }),
+               );
+               expect(one).toBeDefined();
+               expect(one === two).toBe(shared);
+            } finally {
+               await reader.close();
+               fs.rmSync(dir, { recursive: true, force: true });
+            }
+         });
+      }
 
       // Stored values are found by this digest, so one that differs from the
       // package's own folder's has them read again after an upgrade.

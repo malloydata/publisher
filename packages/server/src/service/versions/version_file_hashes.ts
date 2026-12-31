@@ -11,7 +11,7 @@
  * none kept, or whose files exceed the caps, folds its id in their place.
  */
 
-import type { FileEntry } from "../address/digest";
+import { digest, type FileEntry } from "../address/digest";
 import { globRe } from "../extracts/glob_re";
 import type { DroppedEntry } from "./normalize_package_tree";
 import type { VersionFiles } from "./package_content_hash";
@@ -133,6 +133,25 @@ export function selectFiles(
       .filter((f) => re.test(f))
       .sort();
    return { entries, refused };
+}
+
+/** A file that holds no rows a source reads: model text, and the manifest, whose version always differs. */
+const NOT_DATA = /\.(malloy|malloynb)$|^publisher\.json$/;
+
+/**
+ * One digest of the files a version holds beside its model text, by path and
+ * content: equal for two versions whose sources read the same rows from them.
+ * Undefined when a file could not be named by its content.
+ */
+export function dataFilesDigest(
+   files: VersionFiles | undefined,
+): string | undefined {
+   if (!files || files.overCaps || files.refused.size > 0) return undefined;
+   const data = [...files.files]
+      .filter(([file]) => !NOT_DATA.test(file))
+      .map(([file, { size, sha256 }]) => [file, size, sha256])
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+   return digest(["package-data-files/1", ...data]);
 }
 
 const FORMAT = 1;
