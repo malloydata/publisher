@@ -268,6 +268,12 @@ source alone is refused. So a 404 here does not mean that the version is down. T
 when no try to capture the contract has ended since the server started, or when a model file does not
 compile. Ask again later, or run the check of the version's inputs, which tries the capture too.
 
+While a version that was accepted with `strict=false` waits for an input, the server captures the
+version again from time to time. If the database does not give the column types of a stored source's
+table in such a capture, or before a restart that follows it, that source can answer live, or be
+refused with `freshness.fallback=refuse`. It returns to its table when a later try reads the types. A reload of
+the package (`?reload=true`) tries at once.
+
 From 0.33.0 the answer to a publish has the same list, `missingInputs`, when the publish could not
 read some of the package's inputs or could not open one of its connections. It is absent when every
 input was read, and it is not on a dry run, a reload or a read of the package. A strict publish is refused instead, and its findings say
