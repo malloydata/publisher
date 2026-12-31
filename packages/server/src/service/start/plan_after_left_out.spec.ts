@@ -1,0 +1,209 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * What the build plan says after a run that went without a file. A host retires a table
+ * whose source is in no list of the plan, so each source that leaves `sources` has to be
+ * covered: by name, or by an `omittedFiles` entry whose `file` is what stands after the
+ * `@` of its sourceID. That holds for a file whose text does not compile, and for one
+ * that reads a table or a connection that is away.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { components } from "../../api";
+import type { SourceFailure } from "../materialization/domain/types";
+import type { ResourceRepository } from "../../storage/DatabaseInterface";
+import { type HeldServer, heldServer } from "../../test_helpers/held_server";
+import { contractWithout, editVersion } from "../../test_helpers/left_out";
+import { buildEnvironmentMalloyConfig } from "../connections/connection";
+import { compileURL } from "../core/compile_root";
+import { parseSourceID } from "../core/source_identity";
+
+type BuildPlan = components["schemas"]["BuildPlan"];
+
+const LOST = "models/people.malloy";
+const duckdb = (name: string) =>
+   ({
+      name,
+      type: "duckdb",
+      duckdbConnection: { setupSQL: "SELECT 1" },
+   }) as never;
+/** One stored table of each kind that a source file declares, over `from`. */
+const declares = (from: string) => `source: customers is ${from} extend {
+   #(rollup) grain=["region"]
+   measure: n is count()
+   #(materialize)
+   view: by_name is { group_by: name }
+}
+#(materialize)
+source: people is customers -> { group_by: region; aggregate: n }`;
+const WIDE = `#(materialize)
+source: wide is warehouse.table('orders') -> { select: * }`;
+
+let stand: HeldServer;
+beforeEach(async () => {
+   stand = await heldServer(undefined, undefined, [duckdb("other")]);
+});
+afterEach(() => stand.close());
+
+const alter = async (sql: string) => {
+   await stand.server.warehouse.runSQL(sql);
+   stand.server.forgetSchemas();
+};
+const planNow = async (): Promise<BuildPlan> =>
+   (await stand.server.loaded()).getBuildPlan();
+const fileOf = (sourceID: string) => parseSourceID(sourceID)!.url;
+/** The sources of `before` that `plan` lost without a word. */
+const silentlyLost = (before: BuildPlan, plan: BuildPlan) => {
+   const named = new Set([
+      ...Object.keys(plan.sources),
+      ...Object.keys(plan.refusedSources ?? {}),
+      ...plan.omittedSources!.map(({ sourceID }) => sourceID),
+   ]);
+   const files = new Set(plan.omittedFiles!.map(({ file }) => file));
+   return Object.keys(before.sources).filter(
+      (id) => !named.has(id) && !files.has(fileOf(id)),
+   );
+};
+const lastRun = async () => {
+   const store = stand.server.store as unknown as ResourceRepository;
+   const [run] = await store.listMaterializations("env-1", "pkg");
+   const { failures = {} } = (run!.manifest ?? {}) as {
+      failures?: Record<string, SourceFailure>;
+   };
+   return { ...run!, failed: Object.values(failures) };
+};
+
+const OVER_TABLE = declares("warehouse.table('customers')");
+const CAUSES: Record<string, { text: string; happens(): Promise<void> }> = {
+   "reads a table that is away": {
+      text: OVER_TABLE,
+      happens: async () => {
+         await contractWithout(stand, "customers");
+         await alter("ALTER TABLE customers RENAME TO gone");
+      },
+   },
+   "reads a column that is gone": {
+      text: OVER_TABLE,
+      happens: async () => {
+         await contractWithout(stand, "customers");
+         await alter("ALTER TABLE customers DROP COLUMN region");
+      },
+   },
+   "reads a connection that is away": {
+      text: declares(
+         "other.sql(\"SELECT 1 AS id, 'a' AS name, 'b' AS region\")",
+      ),
+      happens: async () => {
+         const { server, directory } = stand;
+         await server.store.deleteVersionContract("env-1", "pkg", "1.0.0");
+         server.environment.updateConnections(
+            buildEnvironmentMalloyConfig([duckdb("warehouse")], directory),
+         );
+      },
+   },
+   "has a text that does not compile": {
+      text: OVER_TABLE,
+      happens: () =>
+         editVersion(stand, {
+            [LOST]: (text) => `${text}\nsource: broken is no_such_source`,
+         }),
+   },
+};
+
+describe.each(Object.keys(CAUSES))("a file that %s", (cause) => {
+   const { text, happens } = CAUSES[cause]!;
+
+   it("is named in the plan, with its generated files, just after the run that went without it", async () => {
+      await stand.server.publish({ [LOST]: text, "wide.malloy": WIDE });
+      const before = await planNow();
+      const lost = Object.keys(before.sources).filter(
+         (id) => parseSourceID(id)!.name !== "wide",
+      );
+      const { href } = compileURL(LOST);
+      expect(href).toEndWith("/models/people.malloy");
+      // A host matches on these: the model's path, a dot, and the suffix.
+      const files = [
+         href,
+         `${href}.persist-view.malloy`,
+         `${href}.preaggregate.malloy`,
+      ];
+      expect([...new Set(lost.map(fileOf))].sort()).toEqual(files);
+
+      await happens();
+      for (const isRestarted of [false, true]) {
+         if (isRestarted) await stand.restart();
+         await stand.server.build();
+         const { status, error } = await lastRun();
+         expect([status, error]).toEqual(["MANIFEST_FILE_READY", null]);
+         expect(silentlyLost(before, await planNow())).toEqual([]);
+      }
+      const { sources, omittedFiles } = await planNow();
+      expect(Object.keys(sources).map((id) => parseSourceID(id)!.name)).toEqual(
+         ["wide"],
+      );
+      expect(omittedFiles).toEqual(
+         files.map((file) => ({ file, reason: "model_refused" })),
+      );
+   }, 120_000);
+
+   it.each([
+      ["READY", ["wide"], "MANIFEST_FILE_READY"],
+      ["FAILED", [], "FAILED"],
+   ] as const)(
+      "fails each instruction for a source of it, in a run that ends %s",
+      async (_, others, ends) => {
+         await stand.server.publish({ [LOST]: text, "wide.malloy": WIDE });
+         const { sources } = await planNow();
+         const asked = Object.entries(sources).filter(
+            ([, { name }]) =>
+               name !== "wide" || (others as readonly string[]).includes(name),
+         );
+         const instructed = (isNamed: boolean) =>
+            stand.server.build(undefined, {
+               buildInstructions: asked.map(
+                  ([sourceID, { name, sourceEntityId }], i) => ({
+                     ...(isNamed && { sourceID }),
+                     sourceEntityId,
+                     materializedTableId: name,
+                     physicalTableName: `host_${i}`,
+                     generation: 1,
+                     realization: "COPY",
+                  }),
+               ),
+            });
+         await happens();
+         const lost = asked.filter(([, { name }]) => name !== "wide");
+         // While the plan in force still has them, as a host read it.
+         const isInPlan = Object.keys((await planNow()).sources).some((id) =>
+            lost.some(([sourceID]) => sourceID === id),
+         );
+         expect(isInPlan).toBe(cause !== "has a text that does not compile");
+         for (const isNamed of isInPlan ? [false, true] : []) {
+            await instructed(isNamed);
+            const { status, failed } = await lastRun();
+            expect(status).toBe(ends);
+            expect(
+               failed.map((f) => [f.materializedTableId, f.code]).sort(),
+            ).toEqual(
+               lost
+                  .map(([, { name }]) => [name, "instruction_unresolved"])
+                  .sort(),
+            );
+         }
+         // Once the plan names the file instead, no run starts for what it lost.
+         const { id } = isInPlan ? await lastRun() : { id: undefined };
+         await stand.restart();
+         expect((await planNow()).omittedFiles).not.toEqual([]);
+         for (const isNamed of [false, true]) {
+            await expect(instructed(isNamed)).rejects.toThrow(
+               "Instruction references unknown sourceEntityId",
+            );
+         }
+         const store = stand.server.store as unknown as ResourceRepository;
+         const [last] = await store.listMaterializations("env-1", "pkg");
+         expect(last?.id).toBe(id);
+      },
+      120_000,
+   );
+});

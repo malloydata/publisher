@@ -37,6 +37,7 @@ import { spyOnDuckDB } from "../../test_helpers/duckdb_prototype_spy";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { checkInputs } from "../../test_helpers/holder_for_specs";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
+import { compileURL } from "../core/compile_root";
 import { parsePackageName } from "../core/identity";
 import type { SavesJob } from "../compile/saves/make_saves";
 import type {
@@ -378,6 +379,10 @@ source: by_region is warehouse.table('orders') -> { group_by: region; aggregate:
       const asked = { forceRefresh: true } as never;
       return {
          write,
+         plan: async () =>
+            (
+               await environment.getPackage(parsePackageName("live"), false)
+            ).getBuildPlan(),
          runLive: () =>
             runToSettled(service, store, "e1", "live", 60_000, asked),
          start: () => service.createMaterialization("e1", "live", asked),
@@ -460,7 +465,7 @@ source: by_customer is warehouse.table('orders') -> { group_by: customer_id; agg
 source: lost is warehouse.table('nowhere') -> { select: * }
 `;
    it("goes without a file that reads a table which is not there", async () => {
-      const { runLive } = await liveOf({
+      const { runLive, plan } = await liveOf({
          "m.malloy": MODEL("amount.sum()"),
          "n.malloy": LOST,
       });
@@ -471,6 +476,18 @@ source: lost is warehouse.table('nowhere') -> { select: * }
             ({ sourceName }) => sourceName,
          ),
       ).toEqual(["by_region"]);
+      // The plan read after it says that this file's sources are not in it.
+      const { sources, omittedFiles } = await plan();
+      expect(Object.values(sources).map(({ name }) => name)).toEqual([
+         "by_region",
+      ]);
+      const { href } = compileURL("n.malloy");
+      expect(omittedFiles).toEqual(
+         ["", ".persist-view.malloy", ".preaggregate.malloy"].map((suffix) => ({
+            file: `${href}${suffix}`,
+            reason: "model_refused",
+         })),
+      );
    }, 120_000);
 
    it("names the file and the table where no other declares a stored table", async () => {
