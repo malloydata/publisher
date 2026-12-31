@@ -43,7 +43,7 @@ interface Row {
    strictFalse: "refused" | "accepted";
    /** What a query of the accepted version's file answers while the cause lasts. */
    meanwhile?: Told;
-   /** What that version reports of its inputs meanwhile, though its file answers. */
+   /** What that version reports of its inputs meanwhile. */
    reports?: Record<string, RegExp>;
 }
 
@@ -162,6 +162,9 @@ const ROWS: Record<string, { cause: causes.PublishCause } & Row> = {
       refusal: { status: 424, says: /away/ },
       strictFalse: "accepted",
       meanwhile: "refused",
+      reports: {
+         "load-contract-absent": /connection that could not be opened/,
+      },
    },
    "an output column that has no name": {
       cause: "unnamed_column",
@@ -398,7 +401,7 @@ for (const [what, row] of Object.entries(ROWS)) {
          const undo = await row.breaks?.();
          expect(await publish("2.0.0", row.text, true)).toBeUndefined();
          await stand.restart();
-         expect(await ask("2.0.0", "other.malloy")).toBe("answers");
+         expect(await ask("2.0.0", "other.malloy")).toBe(row.meanwhile!);
          await expectReports(row.reports!);
          undo?.();
       }, 60_000);

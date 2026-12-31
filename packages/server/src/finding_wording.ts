@@ -158,8 +158,8 @@ function wordingFor(
       case "load-contract-absent":
          return {
             message:
-               "The version has no whole input contract yet. What reads a table or an SQL text whose columns could not be read does not answer; where only the database's column types could not be read, it does.",
-            why: "A table or an SQL text that the version reads could not be read in full when its contract was recorded; GET …/contract lists them. They are read again when a query names the version, when the package is reloaded, and when its inputs are checked. A host may also send a whole contract as contractLocation.",
+               "The version has no whole input contract yet. What reads a table or an SQL text whose columns could not be read, or a connection that could not be opened, does not answer; where only the database's column types could not be read, it does.",
+            why: "A table or an SQL text that the version reads could not be read in full, or a connection could not be opened, when its contract was recorded; GET …/contract lists them. They are read again when a query names the version, when the package is reloaded, and when its inputs are checked. A host may also send a whole contract as contractLocation.",
          };
       case "load-binding-record-passed-over":
          return {

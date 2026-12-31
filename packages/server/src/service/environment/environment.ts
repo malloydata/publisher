@@ -7068,6 +7068,7 @@ export class Environment {
       const replaced = isUnversioned
          ? this.packages.get(packageKeyOf(packageName))
          : this.versionService?.cache.peek(packageName, held.row.versionId);
+      const missingInputs = missingInputsAnswer(held);
       const loaded = await Package.ofVersion({
          environmentName: this.environmentName,
          packageName,
@@ -7082,7 +7083,7 @@ export class Environment {
          needsTypes: asPublished({}, requests ?? null).isNewPublish,
          lacksContract:
             !isUnversioned &&
-            (contract === undefined || held.missing.length > 0),
+            (contract === undefined || missingInputs.length > 0),
          typesUnread: isUnversioned
             ? undefined
             : held.missing.flatMap(({ lacks, kind, connectionName, asked }) =>
@@ -7090,7 +7091,7 @@ export class Environment {
                     ? { connectionName, table: asked }
                     : [],
               ),
-         missingInputs: missingInputsAnswer(held),
+         missingInputs,
          ofInputs: isUnversioned ? [] : unnamedInPublished(held.missing),
          unreadContract: held.unreadContract,
          extracts: {
