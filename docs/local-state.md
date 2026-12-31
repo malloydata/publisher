@@ -67,7 +67,8 @@ it serves, so nothing here is deleted under a running server.
 `--store-directory`) names another directory. That directory then holds `publisher.db`, its `.wal`,
 `.unusable/` (the store set aside, and the journal of a set-aside) and `.unusable.lock`. Everything under
 `publisher_data/` stays in the server root. The setting is for a deployment that keeps the store on a disk of
-its own. Unset, nothing changes.
+its own. Unset, the store is where it was; a set-aside's place changes for every deployment
+([What a set-aside moves, and where](#what-a-set-aside-moves-and-where)).
 
 What a start does with the directory:
 
@@ -77,6 +78,11 @@ What a start does with the directory:
 - Inside `publisher_data/` one place is allowed, `publisher_data/.store`. `--initialize-storage`, a set-aside
   and every scan of `publisher_data/` leave that folder alone. Any other place inside `publisher_data/` fails
   startup with the same code.
+  The disk decides what is inside: a name it reads as `publisher_data` (another letter case, on a disk that
+  ignores it) is `publisher_data`, and a folder the start made there is removed again. The allowed place is
+  the entry of `publisher_data/` named exactly `.store`, and not a link to another place inside
+  `publisher_data/`; a link to a disk outside it works. One limit: a folder of `publisher_data/` that is also
+  mounted at a path outside it (a bind mount) is not recognized, so do not name such a path.
 - It moves no store. With the setting set and no `publisher.db` in the directory, startup fails with
   `PUBLISHER_STORE_NOT_MOVED` while the server root holds a `publisher.db`, or `publisher_data/` holds a
   package folder, named in the config or not: the store that describes this root is somewhere else (the server root, a path that changed, a disk that came back

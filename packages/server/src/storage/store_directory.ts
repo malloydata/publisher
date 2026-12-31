@@ -85,43 +85,47 @@ function real(p: string): string {
    }
 }
 
-/** Whether both paths name one folder, whatever link or letter case each was written in. */
+/**
+ * Whether both paths name one folder, whatever link or spelling each was
+ * written in: by the resolved path, or by the disk's own number for the
+ * folder. A disk that gives no number (0, on some Windows disks) says
+ * nothing that way.
+ */
 export function sameFolder(a: string, b: string): boolean {
    if (real(a) === real(b)) return true;
    try {
-      // bigint: an inode above 2^53 does not survive a number.
+      // bigint: a file number above 2^53 is rounded as a number.
       const [x, y] = [
          fs.statSync(a, { bigint: true }),
          fs.statSync(b, { bigint: true }),
       ];
-      return x.dev === y.dev && x.ino === y.ino;
+      return x.ino !== 0n && x.dev === y.dev && x.ino === y.ino;
    } catch {
       return false;
    }
 }
 
-/** Where a folder's name is the same in any letter case, on the usual disk. */
-const CASE_IGNORED =
-   process.platform === "darwin" || process.platform === "win32";
+/** Whether `child` is `parent` or under it, as the two resolved paths are spelled. */
+function isWithin(child: string, parent: string): boolean {
+   const relative = path.relative(real(parent), real(child));
+   // Only `..` itself leads out: a name may begin with two dots.
+   const leadsOut = relative === ".." || relative.startsWith(`..${path.sep}`);
+   return !leadsOut && !path.isAbsolute(relative);
+}
 
 /**
- * Whether `child` is `parent` or under it, both resolved. A folder that does
- * not exist yet has no spelling on disk to resolve to, so where letter case
- * is ignored the two are also compared without it: `PUBLISHER_DATA` is
- * `publisher_data` as soon as a start makes that folder.
+ * Whether the folder `directory`, which exists, is `parent` or under it as
+ * the disk has them: each folder up from it is compared with `parent`
+ * ({@link sameFolder}). Which spellings are one folder is the disk's rule
+ * (letter case, and more than that), and a folder that did not exist had no
+ * spelling to compare, so this is asked again once it is there.
  */
-function isWithin(child: string, parent: string): boolean {
-   const within = (a: string, b: string) => {
-      const relative = path.relative(b, a);
-      // Only `..` itself leads out: a name may begin with two dots.
-      const leadsOut =
-         relative === ".." || relative.startsWith(`..${path.sep}`);
-      return !leadsOut && !path.isAbsolute(relative);
-   };
-   const [a, b] = [real(child), real(parent)];
-   return (
-      within(a, b) || (CASE_IGNORED && within(a.toLowerCase(), b.toLowerCase()))
-   );
+function isWithinOnDisk(directory: string, parent: string): boolean {
+   if (!fs.existsSync(parent)) return false;
+   for (let at = real(directory); ; at = path.dirname(at)) {
+      if (sameFolder(at, parent)) return true;
+      if (path.dirname(at) === at) return false;
+   }
 }
 
 /**
@@ -142,8 +146,10 @@ export function storeIsInData(places: StorePlaces): boolean {
  * folder when only that is missing. Throws {@link StoreDirectoryError} for a
  * missing parent (usually a disk that is not mounted), a path that is not a
  * folder, a folder the server cannot write, and any place inside
- * `publisher_data/` other than {@link STORE_IN_DATA}. A store kept in the
- * server root is not checked: nothing changed for it.
+ * `publisher_data/` other than {@link STORE_IN_DATA}: by its spelling before
+ * anything is created, and by the disk once the folder exists, which removes
+ * a folder this call made there. A store kept in the server root is not
+ * checked: nothing changed for it.
  */
 export function prepareStoreDirectory(places: StorePlaces): {
    created: boolean;
@@ -152,12 +158,12 @@ export function prepareStoreDirectory(places: StorePlaces): {
    if (directory === root || sameFolder(directory, root))
       return { created: false };
    const data = path.join(root, PUBLISHER_DATA_DIR);
-   if (isWithin(directory, data) && !storeIsInData(places)) {
-      throw new StoreDirectoryError(
+   const insideData = () =>
+      new StoreDirectoryError(
          "PUBLISHER_STORE_DIRECTORY_UNUSABLE",
-         `${directory} is inside ${PUBLISHER_DATA_DIR}/, where every folder is an environment's or Publisher's own. The one place for a store there is ${PUBLISHER_DATA_DIR}/${STORE_IN_DATA}; any directory outside ${PUBLISHER_DATA_DIR}/ works too.`,
+         `${directory} is inside ${PUBLISHER_DATA_DIR}/, where every folder is an environment's or Publisher's own. The one place for a store there is ${PUBLISHER_DATA_DIR}/${STORE_IN_DATA}, a folder named exactly that and not a link to another place in ${PUBLISHER_DATA_DIR}/; any directory outside ${PUBLISHER_DATA_DIR}/ works too.`,
       );
-   }
+   if (isWithin(directory, data) && !storeIsInData(places)) throw insideData();
    let created = false;
    const parent = path.dirname(directory);
    // publisher_data is Publisher's own folder, which a first start has not
@@ -179,6 +185,25 @@ export function prepareStoreDirectory(places: StorePlaces): {
             `${directory} could not be created (${(error as NodeJS.ErrnoException).code ?? "error"}). Give the server's user the right to write in ${parent}, or create the folder, and start again.`,
          );
       }
+   }
+   // The folder exists now, so the disk can say where it is: a name it reads
+   // as publisher_data is publisher_data, and a start would reset it. The
+   // reset and a set-aside spare the entry named exactly `.store`, so that
+   // entry, and not a link, is what the allowed place has to be on disk.
+   const allowedOnDisk = () =>
+      storeIsInData(places) &&
+      fs.readdirSync(data).includes(STORE_IN_DATA) &&
+      !fs.lstatSync(path.join(data, STORE_IN_DATA)).isSymbolicLink();
+   if (isWithinOnDisk(directory, data) && !allowedOnDisk()) {
+      if (created) {
+         try {
+            fs.rmdirSync(directory);
+         } catch {
+            // Something was written there since: it stays, and the start
+            // still fails for the place.
+         }
+      }
+      throw insideData();
    }
    if (!fs.statSync(directory).isDirectory()) {
       throw new StoreDirectoryError(

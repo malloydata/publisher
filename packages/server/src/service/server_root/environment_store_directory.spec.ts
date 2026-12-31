@@ -123,6 +123,60 @@ describe("a boot with store.directory set", () => {
       );
    });
 
+   // Which names are one folder is the disk's rule. A first start under
+   // --initialize-storage resets publisher_data/ after the store's directory
+   // is checked: a store that the disk puts there would be deleted open.
+   for (const name of ["PUBLISHER_DATA", "publi\u017fher_data"]) {
+      it(`a first start under --initialize-storage fails for ${name} where the disk reads it as publisher_data, before the reset, and leaves the root empty`, async () => {
+         fs.mkdirSync(path.join(base, "probe", "publisher_data"), {
+            recursive: true,
+         });
+         const same = fs.existsSync(path.join(base, "probe", name));
+
+         const booted = await boot(path.join(root, name), {
+            argv: ["--initialize-storage"],
+         });
+
+         if (!same) {
+            expect(booted.initError).toBeNull();
+            expect(fs.existsSync(path.join(root, name, "publisher.db"))).toBe(
+               true,
+            );
+            return;
+         }
+         expect(booted.isInitialized).toBe(false);
+         expect(booted.initError).toContain(
+            "PUBLISHER_STORE_DIRECTORY_UNUSABLE",
+         );
+         expect(booted.initError).toContain("is inside publisher_data/");
+         expect(fs.readdirSync(root)).toEqual([]);
+      });
+   }
+
+   it.skipIf(process.platform === "win32")(
+      "a start under --initialize-storage fails for a .store that is a link to an environment's folder, before the reset",
+      async () => {
+         const env1 = path.join(root, "publisher_data", "env1");
+         fs.mkdirSync(env1, { recursive: true });
+         fs.writeFileSync(path.join(env1, "kept"), "");
+         fs.symlinkSync(env1, path.join(root, "publisher_data", ".store"));
+
+         const booted = await boot(
+            path.join(root, "publisher_data", ".store"),
+            {
+               argv: ["--initialize-storage"],
+            },
+         );
+
+         expect(booted.isInitialized).toBe(false);
+         expect(booted.initError).toContain(
+            "PUBLISHER_STORE_DIRECTORY_UNUSABLE",
+         );
+         expect(booted.initError).toContain("named exactly");
+         expect(fs.readdirSync(env1)).toEqual(["kept"]);
+      },
+   );
+
    for (const [title, storeAtRoot] of [
       ["a directory that holds no store", false],
       ["a store that was left in the server root", true],
