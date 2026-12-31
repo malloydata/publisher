@@ -51,8 +51,9 @@ That is the default, `store.onUnusable: refuse`. The refusal writes nothing, but
 `PUBLISHER_STORE_SCHEMA_MISMATCH` comes after this release has applied the migrations the store lacked, which
 stay applied. A deployment whose store is a projection an orchestrator rebuilds (a worker pool whose control
 plane places packages again) can set `store.onUnusable: recreate` (`PUBLISHER_STORE_ON_UNUSABLE`). A store too
-new for this release (a rollback), or one DuckDB cannot read, is then set aside under `<root>/.unusable/<time>/`
-(`publisher.db`, its `.wal` and the entries of `publisher_data/`), and the boot starts on an empty store. It
+new for this release (a rollback), or one DuckDB cannot read, is then set aside, each file on its own disk: `publisher.db` and its `.wal` under `.unusable/<time>/` in the
+[store's directory](local-state.md#the-stores-directory) (the server root, unless `store.directory` is set), and
+the entries of `publisher_data/` under `publisher_data/.unusable/<time>/`. The boot starts on an empty store. It
 logs why the store was unusable and where it was set aside (`store_recreated`), and counts
 `publisher_store_recreations_total{reason}`; `publisher_store_set_aside` is how many are there now. The move is
 journalled, so a boot that stops partway is finished by the next. A changed migration or a schema mismatch are refused under either setting: they mean this release

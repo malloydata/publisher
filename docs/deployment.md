@@ -494,6 +494,11 @@ that uid. A new named volume is. One that an earlier image, which ran as root, w
 one-time chown; [`packages/server/README.docker.md`](../packages/server/README.docker.md#the-server-runs-as-a-non-root-user)
 has the command.
 
+To keep the store on a disk of its own, apart from the package copies, mount that disk and name it with
+`PUBLISHER_STORE_DIRECTORY`. Use a local disk, never a network share, and one server per store.
+[The store's directory](local-state.md#the-stores-directory) says what a start checks, how to move an
+existing store there, and what to do before a rollback.
+
 ### Build from source
 
 ```bash
