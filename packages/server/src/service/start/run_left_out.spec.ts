@@ -14,6 +14,7 @@ import { MaterializationScheduler } from "../materialization/run/materialization
 import { pollUntil } from "../../test_helpers/poll";
 import { parsePackageName, VersionRef } from "../core/identity";
 import type { Package } from "../package/package";
+import { internalErrorToHttpError } from "../../errors";
 import type {
    ManifestEntry,
    SourceFailure,
@@ -174,6 +175,28 @@ source: orders_x is warehouse.table('main.customers') -> { select: id }`;
       await stand.restart();
       expect((await build()).names).toContain("orders_x");
    }, 90_000);
+
+   it("fails a run that can be tried again, where it fails for good beside a file whose table is away", async () => {
+      await editVersion(stand, {
+         "extract.malloy": (text) =>
+            text.replace("select: id", "select: n is name::number"),
+         "people.malloy": (text) => text.replace("#(materialize)\n", ""),
+         // Another text, so that no table of it is kept.
+         "wide.malloy": (text) => `${text}\n// edited`,
+      });
+      await contractWithout(stand, "orders");
+      await alter("ALTER TABLE orders RENAME TO gone");
+      await stand.restart();
+      const { status, failed, metadata } = await build();
+      expect(status).toBe("FAILED");
+      expect(failed).toMatchObject([
+         { sourceName: "orders_x", retryable: false },
+      ]);
+      expect(metadata).toMatchObject({
+         errorRetryable: true,
+         omittedFiles: [{ file: "wide.malloy", retryable: true }],
+      });
+   }, 90_000);
 });
 
 describe("a stored table", () => {
@@ -237,6 +260,67 @@ source: with_view is customers extend {
       expect((await build()).names).toEqual(names);
       expect(await ask("people.malloy", COUNT)).toEqual(["database", 1]);
    }, 90_000);
+
+   describe("that declares refuse", () => {
+      const REFUSE = PEOPLE.replace(
+         "#(materialize)",
+         "#(materialize) freshness.window=1h freshness.fallback=refuse",
+      );
+      const READS = `import "people.malloy"
+source: reads is people extend { where: n > 0 }`;
+      const REFUSING = {
+         "wide.malloy": WIDE,
+         "people.malloy": REFUSE,
+         "reads.malloy": READS,
+      };
+      /** What the file and the one that imports it answer: rows, or an error's status and class. */
+      const answers = () =>
+         Promise.all(
+            [
+               ["people.malloy", COUNT],
+               ["reads.malloy", COUNT.replace("people", "reads")],
+            ].map(([file, query]) =>
+               ask(file!, query!).catch(
+                  (error) =>
+                     `${internalErrorToHttpError(error).status} ${error.constructor.name}`,
+               ),
+            ),
+         );
+      const both = (answer: string | unknown[]) => [answer, answer];
+
+      it("is kept while a table that its file reads is away, and answers 503 until the table is back", async () => {
+         const names = await start(REFUSING);
+         expect(await answers()).toEqual(both(["database", 2]));
+         await takeAway();
+         expect(await answers()).toEqual(both("503 ServiceUnavailableError"));
+         expect((await build()).names).toEqual(names);
+         expect(await answers()).toEqual(both("503 ServiceUnavailableError"));
+         await bringBack();
+         expect(await answers()).toEqual(both(["database", 2]));
+      }, 90_000);
+
+      it("answers 409 once its file is back, where no run had built it", async () => {
+         await stand.server.publish(REFUSING);
+         await takeAway();
+         expect((await build()).names).toEqual(["wide"]);
+         expect(await answers()).toEqual(both("503 ServiceUnavailableError"));
+         await bringBack();
+         expect(await answers()).toEqual(both("409 SourceRefusedError"));
+      }, 90_000);
+
+      it("answers 409 once its file is repaired, where a run went without the broken text", async () => {
+         await start(REFUSING);
+         await editVersion(stand, { "people.malloy": breaks });
+         expect((await build()).names).toEqual(["wide"]);
+         expect(await answers()).toEqual(both("409 ModelRefusedError"));
+         await editVersion(stand, {
+            "people.malloy": (text) => text.replace(/\nsource: broken.*/, ""),
+         });
+         expect(await answers()).toEqual(both("409 SourceRefusedError"));
+         await build();
+         expect(await answers()).toEqual(both(["database", 2]));
+      }, 90_000);
+   });
 
    it("is kept by a run of another source", async () => {
       const names = await start(FILES);
