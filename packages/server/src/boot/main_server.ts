@@ -358,7 +358,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       // Asked for at each call: a server that stops ends its pool.
       pool: {
          makeSaves: (request) => getPackageLoadPool().makeSaves(request),
-         oneJobAtATime: () => getPackageLoadPool().oneJobAtATime(),
+         jobsAfterReady: () => getPackageLoadPool().jobsAfterReady(),
       },
       workers: getPackageLoadWorkerCount(),
       timeoutMs: settings.get("packageLoad.timeoutMs"),
