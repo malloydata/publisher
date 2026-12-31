@@ -838,8 +838,12 @@ elsewhere points at folders that are not there.
 
 Before restoring into a root, check `.unusable/in-progress.json`, in the store's directory. It is there only when a boot under
 `store.onUnusable: recreate` stopped partway through setting a store aside, and the next boot finishes
-that move whatever the setting is now, so it would set aside the files just restored. Put back what the
-interrupted move left in `.unusable/<time>/` and `publisher_data/.unusable/<time>/` or discard it, then delete the journal, before restoring.
+that move whatever the setting is now. The journal names the files that failed, and a boot moves only those:
+when it finds another `publisher.db` there, such as one just restored, it moves nothing, fails startup and
+names the journal. Put back what the interrupted move left in `.unusable/<time>/` and
+`publisher_data/.unusable/<time>/` or discard it, then delete the journal. A journal written by 0.32 or
+older names no file, and its move is finished over whatever is there, so with one of those delete the journal
+before restoring.
 
 A backup of a running server is not a point-in-time copy: the database file and its log are written
 independently, and a version folder placed after the database was copied has no row in the copy. The

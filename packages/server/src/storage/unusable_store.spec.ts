@@ -592,6 +592,153 @@ describe("setting the store aside", () => {
          },
       );
 
+      describe("when a store was put back since (#3551)", () => {
+         /** A set-aside that stopped at its first move, with the journal it wrote. */
+         async function stoppedAtTheFirstMove(): Promise<string> {
+            writeStore();
+            const rename = spyOn(fs.promises, "rename");
+            const real = rename.getMockImplementation();
+            rename.mockImplementation(async (from, to) => {
+               if (String(from).endsWith(".tmp")) {
+                  fs.renameSync(from, to);
+                  return;
+               }
+               throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+            });
+            try {
+               await expect(setAside()).rejects.toThrow("no space");
+            } finally {
+               rename.mockImplementation(real as never);
+               rename.mockRestore();
+            }
+            return path.join(unusableRoot(), SET_ASIDE_JOURNAL);
+         }
+
+         it("the journal names the files that failed", async () => {
+            const journal = await stoppedAtTheFirstMove();
+            // Nothing moved, so the files that failed are still in place.
+            const failed = storeIdentity(storePlaces(root));
+
+            expect(JSON.parse(fs.readFileSync(journal, "utf8"))).toEqual({
+               dir: "2026-12-08T10-00-00-000Z",
+               reason: "unreadable",
+               store: failed,
+            });
+         });
+
+         it("finishes the move while the files are still the ones that failed", async () => {
+            await stoppedAtTheFirstMove();
+
+            const recovered = await recoverInterruptedSetAside(
+               storePlaces(root),
+            );
+
+            expect(recovered?.moved).toEqual([
+               "publisher.db",
+               "publisher.db.wal",
+               "publisher_data/env1",
+            ]);
+         });
+
+         it("finishes the move when it stopped after the database: what is left is still what failed", async () => {
+            const journal = await stoppedAtTheFirstMove();
+            const { dir } = JSON.parse(fs.readFileSync(journal, "utf8"));
+            fs.renameSync(
+               path.join(root, "publisher.db"),
+               path.join(unusableRoot(), dir, "publisher.db"),
+            );
+
+            const recovered = await recoverInterruptedSetAside(
+               storePlaces(root),
+            );
+
+            expect(recovered?.moved).toEqual([
+               "publisher.db.wal",
+               "publisher_data/env1",
+            ]);
+         });
+
+         it("finishes the move when only the disk's device number changed, as it can across a restart", async () => {
+            const journal = await stoppedAtTheFirstMove();
+            const written = JSON.parse(fs.readFileSync(journal, "utf8"));
+            // The same files, as a boot would have named them on a disk that
+            // came up under another number.
+            const renumbered = (written.store as string)
+               .split("|")
+               .map((part) => part.replace(/^\d+:/, "999999:"))
+               .join("|");
+            expect(renumbered).not.toBe(written.store);
+            fs.writeFileSync(
+               journal,
+               JSON.stringify({ ...written, store: renumbered }),
+            );
+
+            const recovered = await recoverInterruptedSetAside(
+               storePlaces(root),
+            );
+
+            expect(recovered?.moved).toContain("publisher.db");
+            expect(fs.existsSync(journal)).toBe(false);
+         });
+
+         it("says where everything already moved is, and that this start moved nothing", async () => {
+            await stoppedAtTheFirstMove();
+            fs.rmSync(path.join(root, "publisher.db"));
+            fs.writeFileSync(path.join(root, "publisher.db"), "restored");
+
+            const stopped = recoverInterruptedSetAside(storePlaces(root));
+
+            await expect(stopped).rejects.toThrow("this start moved nothing");
+            await expect(stopped).rejects.toThrow(
+               path.join(dataUnusable(), "2026-12-08T10-00-00-000Z"),
+            );
+            await expect(stopped).rejects.toThrow(
+               path.join(unusableRoot(), "2026-12-08T10-00-00-000Z"),
+            );
+         });
+
+         it("stops, moving nothing, when publisher.db is not the file that failed", async () => {
+            const journal = await stoppedAtTheFirstMove();
+            // An operator put a good store back, from a backup.
+            fs.rmSync(path.join(root, "publisher.db"));
+            fs.rmSync(path.join(root, "publisher.db.wal"));
+            fs.writeFileSync(path.join(root, "publisher.db"), "restored");
+            const before = everything();
+
+            const stopped = recoverInterruptedSetAside(storePlaces(root));
+
+            await expect(stopped).rejects.toBeInstanceOf(SetAsideJournalError);
+            await expect(stopped).rejects.toThrow(
+               "names a publisher.db that is not the one there now",
+            );
+            expect(
+               fs.readFileSync(path.join(root, "publisher.db"), "utf8"),
+            ).toBe("restored");
+            expect(everything()).toEqual(before);
+            expect(fs.existsSync(journal)).toBe(true);
+         });
+
+         it("a journal from a release that named no file keeps that release's rule: the move is finished", async () => {
+            // What 0.32.4 writes: the folder and the reason, nothing else.
+            writeStore();
+            const dir = path.join(unusableRoot(), "2026-12-08T10-00-00-000Z");
+            fs.mkdirSync(dir, { recursive: true });
+            fs.writeFileSync(
+               path.join(unusableRoot(), SET_ASIDE_JOURNAL),
+               JSON.stringify({
+                  dir: path.basename(dir),
+                  reason: "unreadable",
+               }),
+            );
+
+            const recovered = await recoverInterruptedSetAside(
+               storePlaces(root),
+            );
+
+            expect(recovered?.moved).toContain("publisher.db");
+         });
+      });
+
       it("is nothing to do without a journal", async () => {
          writeStore();
 

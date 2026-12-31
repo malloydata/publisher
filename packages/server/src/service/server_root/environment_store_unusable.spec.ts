@@ -302,6 +302,39 @@ describe("a boot that cannot use publisher.db", () => {
       ).toBe(1);
    });
 
+   it("does not move a store that was put back after a recreation stopped half way (#3551)", async () => {
+      // A healthy store, as an operator restores one.
+      await boot();
+      await closeStore();
+      const restored = fs.readFileSync(db);
+      const dir = path.join(root, UNUSABLE_DIR, "2026-12-08T10-00-00-000Z");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "publisher.db"), "the damaged copy");
+      fs.writeFileSync(
+         path.join(root, UNUSABLE_DIR, SET_ASIDE_JOURNAL),
+         JSON.stringify({
+            dir: path.basename(dir),
+            reason: "unreadable",
+            // The files that failed, which are not the ones here now.
+            store: "1:2:16384:1765188000000|absent",
+         }),
+      );
+
+      const booted = await boot();
+
+      expect(booted.isInitialized).toBe(false);
+      expect(booted.initError).toContain(
+         "names a publisher.db that is not the one there now",
+      );
+      expect(fs.readFileSync(db).equals(restored)).toBe(true);
+      expect(fs.readFileSync(path.join(dir, "publisher.db"), "utf8")).toBe(
+         "the damaged copy",
+      );
+      expect(
+         fs.existsSync(path.join(root, UNUSABLE_DIR, SET_ASIDE_JOURNAL)),
+      ).toBe(true);
+   });
+
    it("fails startup on a too-new store by default, pointing at the release that migrated it", async () => {
       await writeTooNewStore();
 

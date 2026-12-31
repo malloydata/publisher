@@ -157,6 +157,12 @@ interface SetAside {
 interface Journal {
    dir: string;
    reason: UnusableStoreReason;
+   /**
+    * {@link storeIdentity} of the files that failed, so that a later boot
+    * moves only those; it is compared without its device numbers. Absent in
+    * a journal an older release wrote.
+    */
+   store?: string;
 }
 
 /**
@@ -337,15 +343,29 @@ export function hasInterruptedSetAside(places: StorePlaces): boolean {
  * finished safely, so the boot stops before any store opens and nothing moves.
  */
 export class SetAsideJournalError extends Error {
+   /**
+    * `setAside` names where what already moved is: the two set-aside
+    * folders when the journal names them, else the two folders that hold
+    * every set-aside.
+    */
    constructor(
       readonly journal: string,
       readonly problem: string,
+      setAside: readonly string[],
    ) {
       super(
-         `An earlier boot started setting publisher.db aside and its journal ${journal} ${problem}, so the move cannot be finished safely; nothing was moved. Look in ${path.dirname(journal)} for the store set aside so far and at the server root for the rest, put publisher.db, its .wal and publisher_data where they belong, and remove the journal.`,
+         `An earlier boot started setting publisher.db aside and its journal ${journal} ${problem}, so the move cannot be finished safely; this start moved nothing. What that boot had moved is in ${setAside.join(" (publisher.db and its .wal) and ")} (the entries of publisher_data); the rest is where it was. Put all of it back where it belongs, or discard it, and remove the journal.`,
       );
       this.name = "SetAsideJournalError";
    }
+}
+
+/** Where a set-aside named `name` is, or every set-aside when no name is known. */
+function setAsideFolders(places: StorePlaces, name = ""): string[] {
+   return [
+      path.join(places.directory, UNUSABLE_DIR, name),
+      path.join(places.root, PUBLISHER_DATA_DIR, UNUSABLE_DIR, name),
+   ];
 }
 
 /**
@@ -365,19 +385,25 @@ async function readJournal(places: StorePlaces): Promise<Journal | undefined> {
       throw new SetAsideJournalError(
          file,
          `cannot be read (${code ?? "error"})`,
+         setAsideFolders(places),
       );
    }
    let parsed: Partial<Journal>;
    try {
       parsed = JSON.parse(text) as Partial<Journal>;
    } catch {
-      throw new SetAsideJournalError(file, "is not valid JSON");
+      throw new SetAsideJournalError(
+         file,
+         "is not valid JSON",
+         setAsideFolders(places),
+      );
    }
    const dir = typeof parsed.dir === "string" ? path.basename(parsed.dir) : "";
    if (!dir || !fs.existsSync(path.join(root, UNUSABLE_DIR, dir))) {
       throw new SetAsideJournalError(
          file,
          "does not name a set-aside folder that exists",
+         setAsideFolders(places),
       );
    }
    return {
@@ -385,6 +411,7 @@ async function readJournal(places: StorePlaces): Promise<Journal | undefined> {
       reason: REASONS.includes(parsed.reason as UnusableStoreReason)
          ? (parsed.reason as UnusableStoreReason)
          : "unreadable",
+      ...(typeof parsed.store === "string" ? { store: parsed.store } : {}),
    };
 }
 
@@ -456,7 +483,7 @@ export async function setAsideStore(
          const name = stamp(now);
          const dir = path.join(places.directory, UNUSABLE_DIR, name);
          await fs.promises.mkdir(dir, { recursive: true });
-         await writeJournal(places, { dir: name, reason });
+         await writeJournal(places, { dir: name, reason, store: failed });
          const moved = await moveStoreInto(places, name);
          await finish(places, name);
          return { reason, dir, dataDir: dataSetAside(places, name), moved };
@@ -467,11 +494,38 @@ export async function setAsideStore(
 }
 
 /**
+ * Stop a journalled move when a file at the store's place is not one the
+ * journal names: someone put a store there since (a restored backup), and
+ * finishing the move would set that store aside. A file that is gone was
+ * moved before the stop. A journal that names no file, which an older
+ * release wrote, is finished as that release would.
+ */
+function refuseReplacedStore(places: StorePlaces, journal: Journal): void {
+   if (journal.store === undefined) return;
+   // Without the device number: a disk can come back under another one
+   // after a restart, and the same file must still be known as itself.
+   const sameFile = (a: string, b: string | undefined) =>
+      a.replace(/^[^:]*:/, "") === b?.replace(/^[^:]*:/, "");
+   const failed = journal.store.split("|");
+   const now = storeIdentity(places).split("|");
+   const replaced = [DB, WAL].filter(
+      (_, i) => now[i] !== "absent" && !sameFile(now[i], failed[i]),
+   );
+   if (replaced.length === 0) return;
+   throw new SetAsideJournalError(
+      path.join(places.directory, UNUSABLE_DIR, SET_ASIDE_JOURNAL),
+      `names a ${replaced.join(" and a ")} that is not the one there now: the store was replaced after the move began (a restored backup, for one)`,
+      setAsideFolders(places, journal.dir),
+   );
+}
+
+/**
  * Finish a set-aside an earlier boot started and did not complete (it
  * stopped between the journal and the last move), before any store opens.
  * Runs whatever `store.onUnusable` now says: the move was decided.
- * Undefined when there is none. A journal that cannot be read, or that names
- * no existing folder, throws {@link SetAsideJournalError}, and nothing moves.
+ * Undefined when there is none. A journal that cannot be read, that names
+ * no existing folder, or that names files other than the ones now at the
+ * store's place, throws {@link SetAsideJournalError}, and nothing moves.
  */
 export async function recoverInterruptedSetAside(
    places: StorePlaces,
@@ -481,6 +535,7 @@ export async function recoverInterruptedSetAside(
       // Read again under the lock: another process may have finished it.
       const journal = await readJournal(places);
       if (!journal) return undefined;
+      refuseReplacedStore(places, journal);
       const moved = await moveStoreInto(places, journal.dir);
       await finish(places, journal.dir);
       return {
