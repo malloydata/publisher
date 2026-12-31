@@ -13865,9 +13865,9 @@ components:
             unless the update points the connection at another database: a
             new host, port, database or project, say, or whatever else moves
             the addresses of the tables stored on it. Then it is cleared,
-            since it may name the database before. docs/connections.md lists by
-            connector type what clears it and what keeps it. Not a secret:
-            every caller who can read the connection reads it.
+            since it may name the database before. docs/connections.md has
+            examples, and the moves that Publisher does not see. Not a
+            secret: every caller who can read the connection reads it.
         sessionLimit:
           x-audience: host
           type: integer

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Which updates of a connection that leave `targetTag` out clear the stored one:
-// the list by connector type in docs/connections.md. Change the two together.
+// by connector type, the rule that docs/connections.md gives with a few examples.
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
@@ -385,6 +385,14 @@ describe("an update that leaves targetTag out", () => {
          );
       });
    }
+
+   it("keeps it over a first password, where no target can be read", () => {
+      // A read then names the password among the withheldFields, which are no setting.
+      const { password: _, ...open } = { ...PG, databaseName: undefined };
+      const stored = { ...connection("postgres", open), targetTag: "db-a" };
+      const patch = connection("postgres", { ...open, password: "p1" });
+      expect(mergeConnectionUpdate(stored, patch).targetTag).toBe("db-a");
+   });
 
    it("clears it where the type is another", () => {
       const stored = { ...connection("postgres", PG), targetTag: "db-a" };

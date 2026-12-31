@@ -1064,31 +1064,28 @@ nothing about its database: the connection had no tag, the table was built befor
 is known only from a run's `referenceManifest`, or it is an `#(extract)`'s, whose table is in a
 storage destination.
 
-**Send the tag with every update of the connection.** An update that sends it empty clears it. One
-that leaves it out keeps the stored tag, unless the update points the connection at another database:
-then the tag is cleared, since it may name the database before. "Another database" is what moves the
-addresses of the tables stored on the connection. By connector type:
+**Send `targetTag` with every update of the connection, as you do `configEtag`.** After an upgrade from
+0.32.x, send it again too: that release keeps a stored tag over any update, so the tag may name a
+database that the connection has left.
 
-| Connection | Clears a tag that is not sent again | Keeps it |
-| --- | --- | --- |
-| Postgres | host, port or database, as fields or in a connection string; a string's `search_path`, `options`, time zone, encoding or date style | user, password, TLS, timeouts, `pooler`, `proxy`, `sessionLimit` |
-| Postgres with a URI that names no database, or a keyword/value string (`host=… dbname=…`) | any change of the string, a new password alone included; any other setting that a read shows | nothing but an update that changes none of these |
-| Postgres with a host and no database | any setting that a read shows: the user, `sessionLimit` or `configEtag` too | password |
-| BigQuery | the data project (that of the key, where none is set); a billing project that differs from it | the key, location, impersonated account, limits |
-| BigQuery with neither a project nor a key | any setting that a read shows: the impersonated account, `sessionLimit` or `configEtag` too | nothing else |
-| Snowflake | account, database, schema | user, role, warehouse, password, private key |
-| Trino | server, port, catalog, schema | user, password |
-| Databricks | host, default catalog, default schema | token, OAuth client, HTTP path, `setupSQL` |
-| MySQL | host, port, database | user, password |
-| SQL Server | server, port, instance, database | user, password, the way it signs in, TLS |
-| DuckDB | an attached database added, removed or renamed, or pointed elsewhere by the rules of its own type | an attached database's credentials, `setupSQL` |
-| MotherDuck | database; any other setting that a read shows, `sessionLimit` and `configEtag` included | token |
-| DuckLake | the catalog's host, port, database or metadata schema; the bucket or its endpoint | the catalog's user and password, the bucket's key |
-| Publisher | the address | token |
+An update that sends the tag sets it, and an empty one clears it. An update that leaves it out keeps
+the stored tag, unless the update moves the addresses of the tables stored on the connection: then
+the tag is cleared, since it may name the database before. Examples:
 
-A new `type` always clears it. So does a host or port alone, which may be a pooler in front of the
-same database. Publisher does not see two moves, and keeps the tag over them: a MotherDuck token of
-another organization, and an edit to `setupSQL` that attaches or selects another database.
+- **Cleared:** another host, port, database, catalog, schema, account, project or bucket. A host or
+  port alone counts, though it may be a pooler in front of the same database.
+- **Kept:** another password, token, key, user, role or warehouse, on a connection whose settings say
+  which database it reads.
+
+Where the settings do not say that, the tag is cleared more often than the database changes. Examples
+are a MotherDuck connection, a Postgres host or URI with no database, and a keyword/value string
+(`host=… dbname=…`): there a new `sessionLimit`, or a `configEtag` that is new or left out, can clear
+the tag, and in a connection string a new password alone.
+
+Publisher cannot see every move, and keeps the tag over one that it does not see. Known ones are a
+MotherDuck token of another organization, an edit to `setupSQL` that attaches or selects another
+database, a `proxy` that leads to another network, and another target in a DuckLake catalog's or an
+attached database's connection string where the string names no database or several hosts.
 
 ## Telling whether a Publisher still holds the config you sent (`configEtag`)
 
