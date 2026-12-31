@@ -44,6 +44,7 @@ import {
    sendRouteError,
    unhandledErrorMiddleware,
 } from "./json_route";
+import { assertNoDryRun } from "./route_params";
 
 const ADMIN_API_PREFIX = "/api/v0";
 
@@ -66,7 +67,7 @@ function sendAdminRefusal(
 }
 
 /**
- * A JSON route: the handler's value is the body with `status`; an admin refusal
+ * A JSON route: a write refuses `dryRun`; the handler's value is the body with `status`; an admin refusal
  * answers its own status with `{code, message, reason}`; anything else maps as
  * every other route's error does.
  */
@@ -81,6 +82,7 @@ function adminRoute(
 ): express.RequestHandler {
    return async (req, res) => {
       try {
+         assertNoDryRun(req);
          if (!catalogs) {
             throw new CatalogAdminError(
                503,

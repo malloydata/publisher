@@ -264,7 +264,8 @@ function unreadableSecrets(
  * has only what its `config` still holds to lose.
  *
  * A write that goes on over a row no start could settle removes what the row
- * still held, which can be the only copy of a secret, so it logs the entry.
+ * still held, which can be the only copy of a secret: the answer is what that
+ * write logs, and undefined for any other. It is not logged here: a dry run asks too.
  */
 export async function refuseLostSecrets(
    q: CatalogQueries,
@@ -272,13 +273,13 @@ export async function refuseLostSecrets(
    id: string,
    entryName: string,
    next: Record<string, unknown>,
-): Promise<void> {
+): Promise<string | undefined> {
    const row = await q.get<EntryRow & { config: unknown; environment: string }>(
       `SELECT t.id, t.type, t.settings, t.secret_ref, t.config, coalesce(e.name, t.environment_id) AS environment
        FROM ${table} t LEFT JOIN environments e ON e.id = t.environment_id WHERE t.id = ?`,
       [id],
    );
-   if (!row) return;
+   if (!row) return undefined;
    const { entries, missing } = await readEntries(q, table, [row]);
    const stored = missing.has(id)
       ? (storedEntry(row.config) ?? {})
@@ -288,12 +289,9 @@ export async function refuseLostSecrets(
       const settled =
          unreadableSecretField(entries.get(id)) === undefined &&
          Object.keys(storedEntry(row.config) ?? { unread: true }).length === 0;
-      if (!settled) {
-         logger.warn(
-            `${entryLabel(table, entryName, row.environment)} is replaced by an update. Its row could not be settled at the start, and what it still held, secrets included, is removed`,
-         );
-      }
-      return;
+      return settled
+         ? undefined
+         : `${entryLabel(table, entryName, row.environment)} is replaced by an update. Its row could not be settled at the start, and what it still held, secrets included, is removed`;
    }
    throw new SecretKeyError(
       `"${entryName}" holds stored secrets this server cannot decrypt with store.secretsKey (PUBLISHER_STORE_SECRETS_KEY) or store.secretsKeyPrevious (PUBLISHER_STORE_SECRETS_KEY_PREVIOUS), and this update would lose them: it must also send ${lost.join(", ")}. The stored entry was not changed. Set the key they were encrypted with, send every one (null for one no longer needed), or delete the entry and create it again.`,
@@ -477,6 +475,19 @@ export async function readSecrets(
 }
 
 /**
+ * `entry` as row `id` of `table` will hold it: an envelope-shaped input is
+ * opened, so none is ever sealed twice. Throws on one that does not open.
+ */
+export function openEntry(
+   table: EntryTable,
+   id: string,
+   entry: Record<string, unknown>,
+   ring: Keyring = keyring(),
+): Record<string, unknown> {
+   return openConfig(entry, { table, rowId: id }, "the entry written", ring);
+}
+
+/**
  * Write an entry over its row, on `q` (the transaction that wrote the row):
  * its settings and its secret, and `{}` as its `config`, so the store holds
  * the entry once. A row with no secret owns none.
@@ -489,9 +500,8 @@ export async function writeSettings(
    now: string,
    ring: Keyring = keyring(),
 ): Promise<void> {
-   // An envelope-shaped input is opened, so none is ever sealed twice.
    const { settings, secrets } = splitSettings(
-      openConfig(entry, { table, rowId: id }, "the entry written", ring),
+      openEntry(table, id, entry, ring),
    );
    const ref = secretRef(table, id);
    await writeSecrets(q, table, [{ id, secrets }], now, ring);

@@ -1,12 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { logger } from "../../logger";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { EnvironmentChange, NamedSettings } from "../DatabaseInterface";
 import {
    deleteSecret,
    type EntryRow,
    joinSettings,
+   openEntry,
    readEntries,
    refuseLostSecrets,
    splitSettings,
@@ -75,6 +77,86 @@ export async function applyEnvironmentChange(
    });
 }
 
+/**
+ * Refuse what {@link applyEnvironmentChange} would refuse of the lists `change`
+ * carries, and write nothing. `environmentId` is null for an environment with
+ * no row.
+ */
+export async function refuseEnvironmentChange(
+   q: CatalogQueries,
+   environmentId: string | null,
+   change: Pick<EnvironmentChange, "connections" | "storageDestinations">,
+): Promise<void> {
+   if (change.connections !== undefined) {
+      await planList(q, "connections", environmentId, change.connections);
+   }
+   if (change.storageDestinations !== undefined) {
+      await planList(
+         q,
+         "storage_destinations",
+         environmentId,
+         change.storageDestinations,
+      );
+   }
+}
+
+/** One entry a list write inserts or updates. */
+interface PlannedEntry {
+   item: NamedSettings;
+   id: string;
+   isNew: boolean;
+   /** What the write logs of a row it replaces unsettled. */
+   notice?: string;
+}
+
+/** What a list write changes, after every refusal it makes: the stored rows, and the entries to write. Writes nothing, and leaves each notice to the write. */
+async function planList(
+   q: CatalogQueries,
+   table: "connections" | "storage_destinations",
+   environmentId: string | null,
+   next: readonly NamedSettings[],
+): Promise<{
+   rows: readonly { id: string; name: string }[];
+   entries: PlannedEntry[];
+}> {
+   const wantedNames = new Set(next.map((item) => item.name));
+   const rows = await q.all<EntryRow & { name: string }>(
+      `SELECT id, name, type, settings, secret_ref FROM ${table} WHERE environment_id = ?`,
+      [environmentId],
+   );
+   // What each kept row stores, as every reader reads it. An entry the store
+   // cannot read whole is marked, so it alone is rewritten when it is sent.
+   const { entries: kept } = await readEntries(
+      q,
+      table,
+      rows.filter((row) => wantedNames.has(row.name)),
+   );
+   const byName = new Map(rows.map((row) => [row.name, row]));
+   const entries: PlannedEntry[] = [];
+   for (const item of next) {
+      const row = byName.get(item.name);
+      if (!row) {
+         const id = newId();
+         openEntry(table, id, item.config);
+         entries.push({ item, id, isNew: true });
+      } else if (
+         row.type !== item.type ||
+         !sameEntry(kept.get(row.id)!, joinedOf(item.config))
+      ) {
+         const notice = await refuseLostSecrets(
+            q,
+            table,
+            row.id,
+            item.name,
+            item.config,
+         );
+         openEntry(table, row.id, item.config);
+         entries.push({ item, id: row.id, isNew: false, notice });
+      }
+   }
+   return { rows, entries };
+}
+
 async function replaceList(
    tx: CatalogQueries,
    table: "connections" | "storage_destinations",
@@ -83,45 +165,28 @@ async function replaceList(
    now: string,
    prune: boolean,
 ): Promise<void> {
+   const { rows, entries } = await planList(tx, table, environmentId, next);
    const wantedNames = new Set(next.map((item) => item.name));
-   const rows = await tx.all<EntryRow & { name: string }>(
-      `SELECT id, name, type, settings, secret_ref FROM ${table} WHERE environment_id = ?`,
-      [environmentId],
-   );
-   // What each kept row stores, as every reader reads it. An entry the store
-   // cannot read whole is marked, so it alone is rewritten when it is sent.
-   const { entries: kept } = await readEntries(
-      tx,
-      table,
-      rows.filter((row) => wantedNames.has(row.name)),
-   );
    for (const row of prune ? rows : []) {
       if (!wantedNames.has(row.name)) {
          await deleteSecret(tx, table, row.id);
          await tx.run(`DELETE FROM ${table} WHERE id = ?`, [row.id]);
       }
    }
-   const byName = new Map(rows.map((row) => [row.name, row]));
-   for (const item of next) {
-      const row = byName.get(item.name);
-      if (!row) {
-         const id = newId();
+   for (const { item, id, isNew, notice } of entries) {
+      if (isNew) {
          await tx.run(
             `INSERT INTO ${table} (id, environment_id, name, type, config, created_at, updated_at) VALUES (?, ?, ?, ?, '{}', ?, ?)`,
             [id, environmentId, item.name, item.type, now, now],
          );
-         await writeSettings(tx, table, id, item.config, now);
-      } else if (
-         row.type !== item.type ||
-         !sameEntry(kept.get(row.id)!, joinedOf(item.config))
-      ) {
-         await refuseLostSecrets(tx, table, row.id, item.name, item.config);
+      } else {
+         if (notice) logger.warn(notice);
          await tx.run(
             `UPDATE ${table} SET type = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?`,
-            [item.type, now, row.id],
+            [item.type, now, id],
          );
-         await writeSettings(tx, table, row.id, item.config, now);
       }
+      await writeSettings(tx, table, id, item.config, now);
    }
 }
 

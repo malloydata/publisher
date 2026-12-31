@@ -129,13 +129,14 @@ export class ConnectionRepository {
 
       await this.db.transaction(async (tx) => {
          if (updates.config !== undefined) {
-            await refuseLostSecrets(
+            const notice = await refuseLostSecrets(
                tx,
                "connections",
                id,
                existing.name,
                updates.config,
             );
+            if (notice) logger.warn(notice);
          }
          await updateRow(
             tx,

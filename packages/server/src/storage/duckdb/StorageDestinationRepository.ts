@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { logger } from "../../logger";
 import { StorageDestination } from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import {
@@ -67,13 +68,14 @@ export class StorageDestinationRepository {
 
       if (existing) {
          await this.db.transaction(async (tx) => {
-            await refuseLostSecrets(
+            const notice = await refuseLostSecrets(
                tx,
                "storage_destinations",
                existing.id,
                existing.name,
                destination.config,
             );
+            if (notice) logger.warn(notice);
             await tx.run(
                `UPDATE storage_destinations
                 SET revision = coalesce(revision, 1) + 1, type = ?, updated_at = ?

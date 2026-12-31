@@ -43,6 +43,16 @@ info:
     (https://github.com/malloydata/publisher/tree/main/examples); the package format is documented in
     docs/packages.md (https://github.com/malloydata/publisher/blob/main/docs/packages.md).
 
+    ## Dry runs
+
+    Three operations take `?dryRun=true`, each described there: `POST /environments`,
+    `PATCH /environments/{environmentName}` and
+    `POST /environments/{environmentName}/packages`. Every other operation that is not a GET
+    refuses it with a 400, `POST /connections/test` and the query operations included, and does
+    nothing, so a caller that believes it is testing never writes. A GET ignores `dryRun`, and
+    one GET acts: reading a package with `?reload=true` reloads it. `dryRun=false` is accepted
+    everywhere.
+
     ## Audience
 
     `x-audience` says who calls an operation, or reads or writes a field. A host is a control plane
@@ -288,6 +298,37 @@ paths:
         A `syncs` list is stored with the environment: see `Environment.syncs`.
         For an environment that exists already, this is an update, and answers
         409 `DESTINATION_IN_USE` as `PATCH` does.
+
+        ## Dry run
+
+        With `?dryRun=true` the request runs the write's checks and stores nothing: no
+        package is downloaded or installed, no row is stored, no connection is opened. It may
+        leave an empty private temp directory on the server. It answers 200 with the
+        environment as the write would leave it, in its public view: `readme` is the one
+        sent, or, when none is sent or the body brings `packages` (whose create stores no
+        `readme`), the one the environment has now;
+        `connections` and `storageDestinations` are the lists the write would keep (a
+        connection listed twice under one name once, a body that carries none leaving the
+        stored list); `packages` is those the environment has now, so none for a name that
+        does not exist yet: the ones the body brings are checked and not listed. A refusal by
+        one of those checks is the write's own, with its status and message: a connection that does not
+        fit its type, a storage destination that is not accepted, a connection that lists a
+        schema a destination builds into, a package with no name or no location, and, for a name
+        that is an update, `DESTINATION_IN_USE` (see `PATCH`). What only
+        the write can find, such as a package that cannot be fetched or a value the store cannot save,
+        is not reported. A name
+        already loaded is an update, and is checked as one. A dry run does not check
+        `syncs`, so a body that carries them is a 400. `dryRun` is `true` or `false`; any
+        other value is a 400.
+        A server from before `dryRun` ignores it and does the real write.
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: >-
+            Run the write's checks and store nothing. See "Dry run" above.
+          schema:
+            type: boolean
       requestBody:
         required: true
         content:
@@ -296,7 +337,7 @@ paths:
               $ref: "#/components/schemas/Environment"
       responses:
         "200":
-          description: Returns the environment created
+          description: Returns the environment created, or with `dryRun=true` the environment the write would create
           content:
             application/json:
               schema:
@@ -386,6 +427,17 @@ paths:
         carries `syncs` is refused with a 400.
         A `storageDestinations` entry that would move a destination published versions read their
         tables in is refused with 409 `DESTINATION_IN_USE`; the rest of the request is applied.
+
+        With `?dryRun=true` the request runs the write's checks and stores
+        nothing, installs nothing and opens no connection; it may leave an empty private temp directory on the server. The
+        body is the one the write takes, so `connections` and `storageDestinations` are whole lists: an entry left out is
+        one the write deletes. To test one connection, use `POST /connections/test`. It answers 200 with the environment as the write would leave
+        it, in its public view (`connections`, `storageDestinations` and `readme` as the write would leave them, and
+        what the body does not carry as it is now, the stored `syncs` included). A refusal by one of those checks, and the
+        404 for an environment that does not exist, is the write's own, the 409 `DESTINATION_IN_USE` included. A value
+        the store cannot save fails only on the write. A dry run does not check `syncs`, so a body that carries
+        them is a 400. `dryRun` is `true` or `false`; any other value is a 400.
+        A server from before `dryRun` ignores it and does the real write.
       parameters:
         - name: environmentName
           in: path
@@ -393,6 +445,13 @@ paths:
           required: true
           schema:
             $ref: "#/components/schemas/IdentifierPattern"
+        - name: dryRun
+          in: query
+          required: false
+          description: >-
+            Run the write's checks and store nothing. See above.
+          schema:
+            type: boolean
       requestBody:
         required: true
         content:
@@ -401,7 +460,7 @@ paths:
               $ref: "#/components/schemas/Environment"
       responses:
         "200":
-          description: Returns the environment updated
+          description: Returns the environment updated, or with `dryRun=true` the environment the write would leave
           content:
             application/json:
               schema:

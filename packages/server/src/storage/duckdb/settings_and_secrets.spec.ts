@@ -4,7 +4,8 @@
 // docs/publisher-v1.md, step 3: connections' and destinations' storage-owned
 // settings beside their config, and their secrets split out.
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { logger } from "../../logger";
 import type { CatalogDriver } from "../catalog_driver";
 import type { ResourceRepository } from "../DatabaseInterface";
 import {
@@ -217,6 +218,32 @@ describe("settings and secrets beside config", () => {
       await repo.updateConnection(created.id, { config: warehouse() });
       expect((await row(created.id))!.secret_ref).toBeNull();
       expect(await secretCount()).toBe(0);
+   });
+
+   it("logs that an update replaces a row it could not settle, once and only then", async () => {
+      const created = await repo.createConnection({
+         environmentId: envId,
+         name: "w",
+         type: "postgres",
+         config: warehouse("hunter2"),
+      });
+      const warned = spyOn(logger, "warn").mockImplementation(() => logger);
+      const replaced = () =>
+         warned.mock.calls.filter(([message]) =>
+            String(message).includes("is replaced by an update"),
+         ).length;
+      try {
+         await repo.updateConnection(created.id, { config: warehouse("a") });
+         expect(replaced()).toBe(0);
+         await db.run("UPDATE connections SET config = ? WHERE id = ?", [
+            '{"left":true}',
+            created.id,
+         ]);
+         await repo.updateConnection(created.id, { config: warehouse("b") });
+         expect(replaced()).toBe(1);
+      } finally {
+         warned.mockRestore();
+      }
    });
 
    it("leaves no secret behind whatever deletes its row", async () => {

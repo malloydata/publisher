@@ -49,6 +49,7 @@ export function emptyRepository(
       deleteFailedFirstPublish: async () => {},
       ensurePackage: async () => {},
       applyEnvironmentChange: async () => {},
+      refuseEnvironmentChange: async () => {},
       getPackageByName: async () => null,
       createPackage: async (data: Record<string, unknown>) => ({
          id: "pkg-id",

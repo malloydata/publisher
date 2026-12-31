@@ -203,6 +203,47 @@ describe("an update that moves a storage destination in use", () => {
       }
    });
 
+   it("answers a dry run as the write, which then applies and stores nothing", async () => {
+      publish([IN_A], READS_A);
+      const body = {
+         name: ENV,
+         readme: "new",
+         storageDestinations: [
+            lake("a", { database: "moved" }),
+            lake("c", { database: "third" }),
+         ],
+      };
+      const stored = async () => {
+         const repository = store.storageManager.getRepository();
+         const row = await repository.getEnvironmentByName(ENV);
+         return {
+            row,
+            destinations: await repository.listStorageDestinations(
+               row?.id as string,
+            ),
+         };
+      };
+      const answerOf = (update: () => Promise<unknown>) =>
+         update().then(
+            () => undefined,
+            (e: Error) => internalErrorToHttpError(e),
+         );
+      const before = await stored();
+      const dry = [
+         await answerOf(() => store.dryRunUpdateEnvironment(ENV, body)),
+         await answerOf(() => store.dryRunAddEnvironment(body)),
+      ];
+      expect(await stored()).toEqual(before);
+      expect(place("a").database).toBe("lake");
+      expect(env.hasStorageDestination("c")).toBe(false);
+
+      const written = await answerOf(() => store.updateEnvironment(ENV, body));
+      expect(written?.status).toBe(409);
+      expect(dry).toEqual([written, written]);
+      // One text answers both, so it cannot say that this request applied anything.
+      expect(JSON.stringify(written)).not.toContain("applied");
+   });
+
    it("is a move by each part of the place", async () => {
       publish([IN_A], READS_A);
       for (const to of [

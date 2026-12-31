@@ -3615,7 +3615,7 @@ export class DestinationInUseError extends Error {
          `${destinationNames.length === 1 ? "Storage destination" : "Storage destinations"} ${names} ` +
             `${destinationNames.length === 1 ? "was" : "were"} not moved (DESTINATION_IN_USE): published versions read their tables there, or could not be shown not to ` +
             `(${affectedVersions.map((v) => `${v.packageName}@${v.versionId}`).join(", ")}). ` +
-            `The rest of the request was applied. Archive those versions, or bind them to ` +
+            `A write applies the rest of the request; only this change is refused. Archive those versions, or bind them to ` +
             `tables in another destination, then send the move again.`,
       );
       this.name = "DestinationInUseError";

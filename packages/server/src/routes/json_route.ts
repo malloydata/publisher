@@ -11,6 +11,7 @@ import {
 } from "../errors";
 import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
+import { assertNoDryRun } from "./route_params";
 
 type RouteHandler = (
    req: express.Request,
@@ -40,6 +41,9 @@ export function disconnectSignal(res: express.Response): AbortSignal {
  * {@link internalErrorToHttpError}. A handler that answers by itself (a 400 for
  * a malformed parameter, a 204) returns nothing and nothing more is sent.
  *
+ * A write refuses `dryRun` before its handler runs, unless it says
+ * `handlesDryRun` (see {@link assertNoDryRun}).
+ *
  * A 4xx is the caller's (a report that does not exist, an ambiguous name), so
  * it is logged once at `warn` with its message, never at `error`; a 5xx once
  * at `error` (see {@link sendRouteError}).
@@ -49,6 +53,8 @@ export function apiRoute(
    {
       status = 200,
       cancelOnDisconnect = false,
+      handlesDryRun = false,
+      refusal = (error) => error,
    }: {
       status?: number;
       /**
@@ -58,14 +64,20 @@ export function apiRoute(
        * nobody is waiting. Any other failure is answered as usual.
        */
       cancelOnDisconnect?: boolean;
+      /** The handler answers `dryRun` itself: it takes it, or records its refusal. */
+      handlesDryRun?: boolean;
+      /** The error to answer in place of the one thrown, for a route whose refusals carry a reason. */
+      refusal?: (error: unknown) => unknown;
    } = {},
 ): express.RequestHandler {
    return async (req, res) => {
       const disconnect = cancelOnDisconnect ? disconnectSignal(res) : undefined;
       try {
+         if (!handlesDryRun) assertNoDryRun(req);
          const result = await handler(req, res, disconnect);
          if (!res.headersSent) res.status(status).json(result);
-      } catch (error) {
+      } catch (thrown) {
+         const error = refusal(thrown);
          // Only the cancel itself: any other failure (a 5xx after the load
          // committed, say) is answered and logged as it always is.
          if (disconnect?.aborted && error === disconnect.reason) {

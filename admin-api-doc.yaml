@@ -23,6 +23,9 @@ info:
     way to turn it on. The live-reload event stream an open dashboard listens to
     stays on the main API.
 
+    **No dry runs.** An operation that is not a GET refuses `?dryRun=true` with a 400
+    and does nothing.
+
     **Configuration, not requests, says where the catalogs are.** The listener
     starts only when `PUBLISHER_ADMIN_PORT` is set. `PUBLISHER_ADMIN_CATALOG_DATABASE`
     is a libpq connection string for the Postgres database holding the catalogs,

@@ -55,6 +55,7 @@ import {
 import type {
    LastCompile,
    NamedVersionContract,
+   PackageListRecord,
    PublishedContract,
    ReadOutcome,
    ResourceRepository,
@@ -177,6 +178,7 @@ import {
 import { isDeepStrictEqual } from "util";
 import { pathToFileURL } from "url";
 import {
+   assembleOverDestinations,
    buildEnvironmentMalloyConfig,
    EnvironmentMalloyConfig,
    InternalConnection,
@@ -564,6 +566,60 @@ const getPackageAdmissionRejectionsCounter = lazyCounter(
 export function resetAdmissionTelemetryForTesting(): void {
    assertTestSeam("resetAdmissionTelemetryForTesting");
    resetInstrumentsForTesting();
+}
+
+/** What {@link Environment.refuseUpdate} leaves for the update to build from. */
+interface CheckedUpdate {
+   /** The destinations the update leaves; absent when the body carried none. */
+   storageDestinations?: ApiConnection[];
+   /** The body's connections, merged over the stored ones; absent when it carried none. */
+   connections?: ApiConnection[];
+   /** The connections to build, assembled over the destinations the update leaves: `connections`, or the stored ones when only the destinations changed their extract schemas. */
+   assembled?: ReturnType<typeof assembleOverDestinations>;
+   /** The moves `storageDestinations` leaves as stored; the write answers it once the rest is applied. */
+   refusal?: DestinationInUseError;
+}
+
+/** The environment folder's README, or "" when it has none that reads. */
+async function readReadme(environmentPath: string): Promise<string> {
+   try {
+      return (
+         await fs.promises.readFile(
+            safeJoinUnderRoot(environmentPath, README_NAME),
+         )
+      ).toString();
+   } catch {
+      return "";
+   }
+}
+
+/** Refuse a readme that is not text, which the file write would fail on as a 500. */
+export function refuseReadme(readme: unknown): void {
+   if (readme !== undefined && typeof readme !== "string") {
+      throw new BadRequestError("An environment's `readme` must be a string");
+   }
+}
+
+/**
+ * An environment in its public view: the one shape a read and a dry run
+ * answer. Credentials stay server-side, and a destination shows its name
+ * and type only, so an orchestrator can see which a worker holds.
+ */
+function environmentView(
+   metadata: ApiEnvironment,
+   connections: ApiConnection[],
+   destinations: ApiConnection[],
+   packages: ApiEnvironment["packages"],
+): ApiEnvironment {
+   return {
+      ...metadata,
+      connections: toPublicConnections(connections),
+      storageDestinations: destinations.map(({ name, type }) => ({
+         name,
+         type,
+      })),
+      packages,
+   };
 }
 
 /**
@@ -1840,71 +1896,49 @@ export class Environment {
          onMoveRefused?: (refusal: DestinationInUseError) => void;
       } = {},
    ) {
+      refuseReadme(payload.readme);
       const payloadConnections = payload.connections;
       if (payloadConnections || payload.storageDestinations !== undefined) {
          await this.runConnectionUpdateExclusive(async () => {
-            // Resolved under the lock so a keep reference reads the previous update's result; refused before anything changes.
-            let nextDestinations =
-               payload.storageDestinations === undefined
-                  ? undefined
-                  : this.resolveStorageDestinations(
-                       payload.storageDestinations,
-                       true,
-                    );
-            let refusal: DestinationInUseError | undefined;
-            if (nextDestinations && options.onMoveRefused) {
-               ({ destinations: nextDestinations, refusal } =
-                  await this.withoutMovesInUse(nextDestinations));
-            }
+            // Refused before anything changes, under the lock so a keep reference reads the previous update's result and a connection add cannot check against the pair this replaces.
+            const checked = await this.refuseUpdate(
+               payload,
+               options.onMoveRefused !== undefined,
+            );
+            const nextDestinations = checked.storageDestinations;
             let nextMalloyConfig:
                | ReturnType<typeof buildEnvironmentMalloyConfig>
                | undefined;
             let nextConnectionsOnly:
                | ReturnType<typeof buildEnvironmentMalloyConfig>
                | undefined;
-            if (payloadConnections) {
+            if (checked.connections) {
                logger.info(
-                  `Updating ${payloadConnections.length} connections for environment ${this.environmentName}`,
+                  `Updating ${checked.connections.length} connections for environment ${this.environmentName}`,
                );
-               // The list replaces the stored one wholesale, but reads carry no
-               // credentials, so an echoed entry arrives without them. Merging
-               // against the stored entry keeps one connection edit in the app
-               // from stripping every other connection's credentials.
-               const mergedConnections = payloadConnections.map((incoming) => {
-                  const stored = this.apiConnections.find(
-                     (existing) => existing.name === incoming.name,
-                  );
-                  return stored
-                     ? mergeConnectionUpdate(stored, incoming)
-                     : incoming;
-               });
                const isUpdateConnectionRequest = true;
                nextMalloyConfig = buildEnvironmentMalloyConfig(
-                  mergedConnections,
+                  checked.connections,
                   this.environmentPath,
                   isUpdateConnectionRequest,
                   {
                      destinations: nextDestinations ?? this.destinations,
                      environmentName: this.environmentName,
+                     assembled: checked.assembled,
                   },
                );
-            } else if (
-               nextDestinations &&
-               !extractSchemasCurrent(this.apiConnections, nextDestinations)
-            ) {
+            } else if (checked.assembled && nextDestinations) {
                // The extract schemas a managed connection reads follow the
                // destinations over its catalog: re-attached with the new ones.
-               nextConnectionsOnly = this.reopenedConnections(nextDestinations);
+               nextConnectionsOnly = this.reopenedConnections(
+                  nextDestinations,
+                  checked.assembled,
+               );
             }
 
-            // Everything that can refuse runs before anything is assigned, and the lock keeps a connection add from checking against the pair this replaces.
             // A candidate that is not adopted leaves the session broker with
             // its connections (registered at build).
             try {
-               refuseListedDestinationSchema(
-                  nextMalloyConfig?.apiConnections ?? this.apiConnections,
-                  nextDestinations ?? this.destinations,
-               );
                await this.writeReadmeThenPersist(payload.readme, () =>
                   options.persist
                      ? options.persist({
@@ -1951,7 +1985,7 @@ export class Environment {
                   },
                );
             }
-            if (refusal) options.onMoveRefused?.(refusal);
+            if (checked.refusal) options.onMoveRefused?.(checked.refusal);
          });
       } else if (payload.readme !== undefined || options.persist) {
          const readme = payload.readme;
@@ -1970,13 +2004,114 @@ export class Environment {
       return this;
    }
 
+   /**
+    * Everything {@link update} refuses over its connection and destination
+    * lists, with nothing built or registered, and the lists it would leave:
+    * the destinations resolved (a body's is refused, not trimmed), the
+    * connections merged over the stored ones and assembled, and the pair
+    * checked against each other. With `holdMovesInUse`, a destination that
+    * published versions read through is left as stored, and `refusal` names
+    * it for the caller to answer. Runs under the connection lock.
+    */
+   private async refuseUpdate(
+      payload: ApiEnvironment,
+      holdMovesInUse: boolean,
+   ): Promise<CheckedUpdate> {
+      let storageDestinations =
+         payload.storageDestinations === undefined
+            ? undefined
+            : this.resolveStorageDestinations(
+                 payload.storageDestinations,
+                 true,
+              );
+      let refusal: DestinationInUseError | undefined;
+      if (storageDestinations && holdMovesInUse) {
+         ({ destinations: storageDestinations, refusal } =
+            await this.withoutMovesInUse(storageDestinations));
+      }
+      const destinations = storageDestinations ?? this.destinations;
+      let connections: ApiConnection[] | undefined;
+      let assembled: CheckedUpdate["assembled"];
+      if (payload.connections) {
+         // The list replaces the stored one wholesale, but reads carry no
+         // credentials, so an echoed entry arrives without them. Merging
+         // against the stored entry keeps one connection edit in the app
+         // from stripping every other connection's credentials.
+         connections = payload.connections.map((incoming) => {
+            const stored = this.apiConnections.find(
+               (existing) => existing.name === incoming.name,
+            );
+            return stored ? mergeConnectionUpdate(stored, incoming) : incoming;
+         });
+         assembled = assembleOverDestinations(
+            connections,
+            destinations,
+            this.environmentPath,
+         );
+      } else if (
+         storageDestinations &&
+         !extractSchemasCurrent(this.apiConnections, storageDestinations)
+      ) {
+         assembled = assembleOverDestinations(
+            this.apiConnections,
+            storageDestinations,
+            this.environmentPath,
+         );
+      }
+      refuseListedDestinationSchema(
+         connections && assembled
+            ? assembled.apiConnections
+            : this.apiConnections,
+         destinations,
+      );
+      return { storageDestinations, connections, assembled, refusal };
+   }
+
+   /** What {@link update} would leave of this environment, in its public view, after every refusal it makes, `refuseChange` standing for the store's own. Changes and registers nothing. */
+   public async previewUpdate(
+      payload: ApiEnvironment,
+      refuseChange: (change: EnvironmentUpdate) => Promise<void>,
+   ): Promise<ApiEnvironment> {
+      refuseReadme(payload.readme);
+      const packages = await this.packageEntries();
+      // Read under the lock that checked them, so the answer is one state.
+      return this.runConnectionUpdateExclusive(async () => {
+         const checked = await this.refuseUpdate(payload, true);
+         const connections = checked.connections
+            ? checked.assembled?.apiConnections
+            : undefined;
+         await refuseChange({
+            ...(connections ? { connections } : {}),
+            ...(checked.storageDestinations
+               ? { storageDestinations: checked.storageDestinations }
+               : {}),
+         });
+         // Last, as the write answers it: after the store's own refusals.
+         if (checked.refusal) throw checked.refusal;
+         return environmentView(
+            {
+               ...this.metadata,
+               ...(payload.readme !== undefined
+                  ? { readme: payload.readme }
+                  : {}),
+            },
+            connections ?? this.apiConnections,
+            checked.storageDestinations ?? this.destinations,
+            packages,
+         );
+      });
+   }
+
    /** The connections as they stand, built again over `destinations`: each attaches afresh, so it sees the schemas its catalog holds now. */
-   private reopenedConnections(destinations: ApiConnection[]) {
+   private reopenedConnections(
+      destinations: ApiConnection[],
+      assembled?: CheckedUpdate["assembled"],
+   ) {
       return buildEnvironmentMalloyConfig(
          this.apiConnections,
          this.environmentPath,
          true,
-         { destinations, environmentName: this.environmentName },
+         { destinations, environmentName: this.environmentName, assembled },
       );
    }
 
@@ -2126,6 +2261,64 @@ export class Environment {
          .filter((entry) => entry.schemas.length > 0);
    }
 
+   /**
+    * Everything {@link create} refuses over its lists, with nothing built or
+    * registered, and what it builds from: the connections assembled over the
+    * destinations as given, and checked against those that are valid (a boot
+    * drops an invalid one with a warning).
+    */
+   private static refuseCreate(
+      connections: ApiConnection[],
+      storageDestinations: ApiConnection[],
+      environmentPath: string,
+   ): {
+      destinations: ApiConnection[];
+      assembled: ReturnType<typeof assembleOverDestinations>;
+   } {
+      const assembled = assembleOverDestinations(
+         connections,
+         storageDestinations,
+         environmentPath,
+      );
+      const destinations = processStorageDestinations(storageDestinations);
+      refuseListedDestinationSchema(assembled.apiConnections, destinations);
+      return { destinations, assembled };
+   }
+
+   /** What {@link create} would leave, in its public view, after every refusal it makes, `refuseChange` standing for the store's own: `packages` are those already stored, since a create installs its own apart, and without a `readme` to write the folder keeps the one it has. Builds and registers nothing. */
+   static async previewCreate(
+      environmentName: string,
+      environmentPath: string,
+      connections: ApiConnection[],
+      storageDestinations: ApiConnection[],
+      refuseChange: (change: EnvironmentUpdate) => Promise<void>,
+      packages: PackageListRecord[],
+      readme?: string,
+   ): Promise<ApiEnvironment> {
+      const checked = Environment.refuseCreate(
+         connections,
+         storageDestinations,
+         environmentPath,
+      );
+      await refuseChange({
+         connections: checked.assembled.apiConnections,
+         storageDestinations: checked.destinations,
+      });
+      return environmentView(
+         {
+            resource: environmentResource(environmentName),
+            name: environmentName,
+            location: environmentPath,
+            readme: readme || (await readReadme(environmentPath)),
+         },
+         checked.assembled.apiConnections,
+         checked.destinations,
+         packages.map((record) =>
+            packageListEntryOf(environmentName, record, false),
+         ),
+      );
+   }
+
    static async create(
       environmentName: string,
       environmentPath: string,
@@ -2139,6 +2332,12 @@ export class Environment {
          );
       }
 
+      const { assembled, destinations } = Environment.refuseCreate(
+         connections,
+         storageDestinations,
+         environmentPath,
+      );
+
       // Before any connection is built: a deleted connection's database a
       // previous run could not move aside must not be opened by one
       // recreated under its name.
@@ -2148,7 +2347,11 @@ export class Environment {
          connections,
          environmentPath,
          false,
-         { destinations: storageDestinations, environmentName },
+         {
+            destinations: storageDestinations,
+            environmentName,
+            assembled,
+         },
       );
 
       logger.info(
@@ -2168,7 +2371,7 @@ export class Environment {
             environmentPath,
             malloyConfig,
             malloyConfig.apiConnections,
-            storageDestinations,
+            destinations,
          );
       } catch (error) {
          // Nobody else holds the config: its connections' broker members
@@ -2195,16 +2398,7 @@ export class Environment {
    }
 
    public async reloadEnvironmentMetadata(): Promise<ApiEnvironment> {
-      let readme = "";
-      try {
-         readme = (
-            await fs.promises.readFile(
-               safeJoinUnderRoot(this.environmentPath, README_NAME),
-            )
-         ).toString();
-      } catch {
-         // No readme.
-      }
+      const readme = await readReadme(this.environmentPath);
       this.metadata = {
          ...this.metadata,
          resource: environmentResource(this.environmentName),
@@ -11955,21 +12149,14 @@ export class Environment {
    public async serialize(
       options: PackageListingOptions = {},
    ): Promise<ApiEnvironment> {
-      return {
-         ...this.metadata,
-         // Credentials stay server-side; listApiConnections() is the internal
-         // view that still carries them.
-         connections: toPublicConnections(this.listApiConnections()),
-         // Name and type only, so an orchestrator can see which destinations
-         // a worker holds.
-         storageDestinations: this.destinations.map(({ name, type }) => ({
-            name,
-            type,
-         })),
-         packages: options.operational
+      return environmentView(
+         this.metadata,
+         this.listApiConnections(),
+         this.destinations,
+         options.operational
             ? await this.listPackages(options)
             : await this.packageEntries(),
-      };
+      );
    }
 
    /**
