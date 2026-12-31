@@ -1065,8 +1065,8 @@ is known only from a run's `referenceManifest`, or it is an `#(extract)`'s, whos
 storage destination.
 
 **Send `targetTag` with every update of the connection, as you do `configEtag`.** After an upgrade from
-0.32.x, send it again too: that release keeps a stored tag over any update, so the tag may name a
-database that the connection has left.
+0.32.x, send it again too: 0.32.x keeps a stored tag over any update that leaves it out, so the tag
+may name a database that the connection has left.
 
 An update that sends the tag sets it, and an empty one clears it. An update that leaves it out keeps
 the stored tag, unless the update moves the addresses of the tables stored on the connection: then
@@ -1084,8 +1084,8 @@ the tag, and in a connection string a new password alone.
 
 Publisher cannot see every move, and keeps the tag over one that it does not see. Known ones are a
 MotherDuck token of another organization, an edit to `setupSQL` that attaches or selects another
-database, a `proxy` that leads to another network, and another target in a DuckLake catalog's or an
-attached database's connection string where the string names no database or several hosts.
+database, a `proxy` that leads to another network, and some edits of a DuckLake catalog's or an
+attached database's connection string, where it names no database or several hosts.
 
 ## Telling whether a Publisher still holds the config you sent (`configEtag`)
 
