@@ -1364,7 +1364,7 @@ class WholeRun(unittest.TestCase):
         rnd, host = random.Random(seed), self.host()
         model = host.repo / "m.malloy"
         model.write_text("orders total other net summer\n")
-        host._git("commit", "-qam", "more fields")
+        host._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "more fields")
         flaky, names = rnd.choice((0, 0.1, 0.3)), ("total", "other", "net", "summer")
 
         def answers(questions, *_):
@@ -1504,7 +1504,7 @@ class WholeRun(unittest.TestCase):
         host.load("decision", [{"run_id": host.rows("run")[0]["run_id"], "candidate_n": 1, "result": "kept", "reason": "r"}])
         with mock.patch.object(loop.State, "undiagnosed", lambda *_: []), mock.patch.object(loop.State, "not_found", lambda _: []):
             self.assertEqual(loop.step(loop.State(host))[0], "together")
-            host._git("commit", "-qam", "by hand")
+            host._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "by hand")
             with self.assertRaisesRegex(core.Stop, "Undo the commit and keep the files"):
                 loop.cmd_next(host, "improve_quality")
         self.assertEqual(len(host.rows("candidate")), 1)
