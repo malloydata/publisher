@@ -58,7 +58,7 @@ source: by_os is duckdb.table('ex') extend {
 }
 `;
 
-describe("struct gates: a gate and givens over struct fields, on the table as live", () => {
+describe("struct gates: a gate over a struct field live, and a view's given over one from the table", () => {
    let fixture: R4Fixture;
    let restore: () => void;
    beforeAll(async () => {
@@ -80,7 +80,7 @@ describe("struct gates: a gate and givens over struct fields, on the table as li
       expect(await fixture.servedCopyProblems()).toEqual([]);
    });
 
-   it("scopes each caller to its own rows from the table, by a struct field", async () => {
+   it("scopes each caller to its own rows by a struct field, live: a rule reads whole columns only", async () => {
       for (const [org, n] of [
          ["acme", 2],
          ["globex", 2],
@@ -93,7 +93,7 @@ describe("struct gates: a gate and givens over struct fields, on the table as li
          });
          expect(rowDifference(run.live, run.served)).toBeUndefined();
          expect(run.served.reduce((t, r) => t + Number(r.n), 0)).toBe(n);
-         expect(run.servedFrom).toBe("database");
+         expect(run.servedFrom).toBeNull();
       }
    });
 

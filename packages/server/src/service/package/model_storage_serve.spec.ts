@@ -18,6 +18,8 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { Model } from "./model";
 import type { Binding } from "../materialization/domain/binding";
 import { installSettings } from "../../test_helpers/settings_env";
+import { ModelPolicy } from "../model/model_policy";
+import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import { QueryPrivileges } from "../query/model_query_request";
 import {
    type ServedCopyFiles,
@@ -67,6 +69,8 @@ async function buildModel(opts?: {
    files?: Record<string, string>;
    /** The model to serve; `m.malloy` by default. */
    entry?: string;
+   /** The package's policy; none by default, as a model outside a package has. */
+   policy?: ModelPolicy;
 }): Promise<Model> {
    const duckdb = new DuckDBConnection("duckdb", ":memory:");
    // DuckDB shares a process-global :memory: db by connection name, so a prior
@@ -106,8 +110,10 @@ async function buildModel(opts?: {
       modelMaterializer: mm as any,
       modelDef,
       modelInfo,
+      ...(opts?.policy ? { policy: opts.policy } : {}),
    });
    model.setServedCopyContext(files.dir, connMap);
+   await recordModelCapabilities(model);
    return model;
 }
 
@@ -123,6 +129,23 @@ async function runTotal(model: Model): Promise<number> {
 }
 
 describe("served copy routing (end-to-end)", () => {
+   it("answers live in a package that has no list of the givens its gates read", async () => {
+      useDefaultSettings();
+      for (const [givensOfGates, total] of [
+         [[], 60],
+         [null, 0],
+      ] as const) {
+         const model = await buildModel({
+            policy: {
+               ...ModelPolicy.standalone(),
+               givensOfGates: () => givensOfGates,
+            },
+         });
+         model.setServeBindings([BINDING]);
+         expect(await runTotal(model)).toBe(total);
+      }
+   });
+
    it("mode=on + a binding routes the query to the materialized table", async () => {
       useDefaultSettings();
       const model = await buildModel();

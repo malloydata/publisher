@@ -257,7 +257,10 @@ export async function* savedFiles(
 
 function holdsPlanned(facts: PlannedTables | undefined): boolean {
    if (facts === undefined || "failed" in facts) return true;
-   return each(facts.strings, ["sourceID", "connection", "dialect"]);
+   return (
+      each(facts.strings, ["sourceID", "connection", "dialect"]) &&
+      each(facts.access, ["modelPath", "source", "sourceID"])
+   );
 }
 
 function holdsBuilds(builds: BuildModels | undefined): boolean {

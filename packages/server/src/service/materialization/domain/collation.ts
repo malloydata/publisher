@@ -453,13 +453,49 @@ export function postgresColumnCollation(
    return judged === "binary" ? BINARY_COLLATION : `postgres:${identity}`;
 }
 
+/** One DuckDB identifier in SQL text made by SQL: the column `c`, its quotes doubled. */
+const quotedByDuckDB = (c: string) => `replace(${c}, '"', '""')`;
+
+/** How many tables {@link DUCKDB_COLLATIONS_HELD} names as `unplanned`. */
+const MAX_UNPLANNED_NAMED = 10;
+
+/**
+ * `nested`: how many tables hold a string inside a record, a list or a map
+ * under a collation. DuckDB leaves that collation out of the table's
+ * definition and of its columns' types, so each such table is planned (no row
+ * is read) and the plan's types say it. A table that cannot be planned counts
+ * too, and is named in `unplanned`, with its database and schema. The plan is
+ * made in a select list over the distinct tables: in a filter, DuckDB would
+ * make it once for each column.
+ */
+const DUCKDB_NESTED_COLLATIONS =
+   'SELECT count(*) FILTER (WHERE failed OR regexp_matches(plan, \'"collation":"[^"]\')) AS nested, ' +
+   `array_to_string((array_agg(name ORDER BY name) FILTER (failed))[:${MAX_UNPLANNED_NAMED}], ', ') AS unplanned ` +
+   "FROM (SELECT name, plan, starts_with(plan, '{\"error\":true') AS failed FROM (SELECT concat_ws('.', d, s, t) AS name, " +
+   'json_serialize_plan(format(\'SELECT * FROM "{}"."{}"."{}" WHERE false\', ' +
+   `${["d", "s", "t"].map(quotedByDuckDB).join(", ")}), optimize := true)::VARCHAR AS plan ` +
+   "FROM (SELECT DISTINCT database_name AS d, schema_name AS s, table_name AS t FROM duckdb_columns() " +
+   "WHERE NOT internal AND data_type <> 'VARCHAR' AND contains(data_type, 'VARCHAR') " +
+   "AND (database_name, schema_name, table_name) IN (SELECT (database_name, schema_name, table_name) FROM duckdb_tables()))))";
+
 /**
  * How many user definitions in the instance name a `COLLATE`: tables, views,
  * and macros (a macro can return a collated value to a view or a query).
  * Attached databases' definitions are listed too.
  */
-export const DUCKDB_COLLATE_DEFINITIONS =
+const DUCKDB_COLLATE_DEFINITIONS =
    "SELECT (SELECT count(*) FROM duckdb_tables() WHERE NOT internal AND regexp_matches(sql, '\\bcollate\\b', 'i')) + (SELECT count(*) FROM duckdb_views() WHERE NOT internal AND regexp_matches(sql, '\\bcollate\\b', 'i')) + (SELECT count(*) FROM duckdb_functions() WHERE NOT internal AND function_type IN ('macro', 'table_macro') AND (macro_definition IS NULL OR regexp_matches(macro_definition, '\\bcollate\\b', 'i'))) AS n";
+
+/**
+ * `n`: {@link DUCKDB_COLLATE_DEFINITIONS}, and the tables that hold a collation
+ * their definition does not name ({@link DUCKDB_NESTED_COLLATIONS}, which
+ * `unplanned` is of too).
+ */
+export const DUCKDB_COLLATIONS_HELD = `SELECT named.n + nested AS n, unplanned FROM (${DUCKDB_COLLATE_DEFINITIONS}) named, (${DUCKDB_NESTED_COLLATIONS})`;
+
+/** `t`: each table of a DuckDB instance that has a generated column, in lower case. */
+export const DUCKDB_TABLES_THAT_COMPUTE =
+   "SELECT DISTINCT lower(table_name) AS t FROM information_schema.columns WHERE is_generated <> 'NEVER'";
 
 /**
  * Why a build's catalog read did not prove its strings byte-exact, when it

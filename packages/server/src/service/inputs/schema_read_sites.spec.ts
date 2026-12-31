@@ -201,6 +201,7 @@ const CATALOG_SQL_FILES = [
    "service/connections/azure_introspection.ts",
    "service/connections/connection.ts",
    "service/connections/gcs_s3_utils.ts",
+   "service/connections/real_columns.ts",
    "service/connections/same_catalog_tables.ts",
    "service/connections/types/databricks.ts",
    "service/connections/types/duckdb.ts",

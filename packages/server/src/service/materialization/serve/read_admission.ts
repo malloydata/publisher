@@ -47,7 +47,11 @@ import type { TableRead } from "../domain/gate_policy";
 import { LegDecline } from "../domain/leg_decline";
 import { gateReadsOfQuery, queryFilterReadsOfQuery } from "../reads/gate_reads";
 import type { GateReads, ProbedTable } from "../reads/gate_reads_types";
-import { type CollationLookup, collationLookup } from "./admission_lookup";
+import {
+   type CollationLookup,
+   collationLookup,
+   mayBeRecollated,
+} from "./admission_lookup";
 import type { LegAnswer, LegKind, QueryFacts } from "./leg";
 import { type ResultReads, resultReadsOfQuery } from "../reads/result_reads";
 import { type QueryWalkSite, reportQueryWalk } from "./query_walks";
@@ -96,6 +100,7 @@ export class ReadAdmission {
    private readonly reads = new Map<string, Promise<GateReads | undefined>>();
    private composite: Promise<boolean> | undefined;
    private access: Promise<boolean> | undefined;
+   private mayDiffer: Promise<boolean> | undefined;
    private readonly gathered = new WeakMap<LegAnswer, Promise<Gathered>>();
    private readonly givens: Record<string, unknown> | undefined;
    private entry: Promise<EntryRef> | undefined;
@@ -454,6 +459,12 @@ export class ReadAdmission {
       // not one).
       const tables = read.filter((t) => t.tier === "database");
       if (tables.length === 0) return { facts: { applies: false }, tables };
+      if (await this.recollated()) {
+         return {
+            facts: { applies: true, reads: "recollated", tables },
+            tables,
+         };
+      }
       let fromStage = 0;
       let orderOnly: number | undefined;
       if (persisted) {
@@ -501,6 +512,12 @@ export class ReadAdmission {
          return { facts: { applies: false }, tables };
       }
       return { facts: { applies: true, reads: "read", tables }, reads, tables };
+   }
+
+   /** See {@link mayBeRecollated}; read once per query. */
+   private recollated(): Promise<boolean> {
+      const { authorRunnable, kept } = this.query;
+      return (this.mayDiffer ??= mayBeRecollated(authorRunnable, kept));
    }
 
    /** `facts` with the answer to `request`, from the probe port. */

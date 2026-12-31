@@ -51,6 +51,7 @@ import {
 } from "../../model/ir/prepared_query";
 import { capabilitiesOf, type Capabilities } from "../domain/dialect";
 import type { GateReads } from "./gate_reads_types";
+import { gateReads, queryFilterReadsOfQuery } from "./gate_reads";
 import { type Reads, RESULT_POLICY, ReadWalk } from "./read_walk";
 
 /** The string reads a query's result depends on, split by what they need. */
@@ -178,4 +179,32 @@ export async function resultReadsOfQuery(
    } catch {
       return undefined;
    }
+}
+
+/**
+ * Whether the answer of a compiled query (the author's), all of it computed
+ * from its source's rows, depends on how a string compares: what a build
+ * computed (a stored view's stages, a stored source's own query, their
+ * filters) counts as the query's own. A gate does not: no build applies one.
+ * True for what cannot be read.
+ */
+export async function comparesAString(
+   runnable: QueryMaterializer,
+): Promise<boolean> {
+   const none: ReadonlySet<string> = new Set();
+   const result = await resultReadsOfQuery(runnable, none, { fromStage: 0 });
+   const filters = await queryFilterReadsOfQuery(runnable, none, {
+      fromStage: 0,
+      namedMeasures: true,
+   });
+   if (!result || !filters) return true;
+   const { modelDef, structRef } = await readPreparedQuery(runnable);
+   const scope = gateReads(
+      resolveStructRefSource(structRef as never, modelDef as never),
+      [],
+      modelDef,
+   );
+   return [result.ordered, result.grouped, filters, scope].some(
+      (reads) => reads.unresolved || !reads.comparesNoString,
+   );
 }

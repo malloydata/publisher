@@ -369,7 +369,7 @@ const PLAN_READS: Ratchet = {
          incrementalCheckWarnings unprovenGenerationWarnings
          lateRowWarnings repeatedJoinOneKeyWarnings
          persistRefusalWarnings asOfBuildWarnings dataInliningWarnings
-         gateJoinFreshnessWarnings nativeSchemaWarnings
+         gateJoinFreshnessWarnings accessWarnings nativeSchemaWarnings
          incrementalPolicyAdvisories persistencePolicyWarnings`,
       "service/materialization/package_warnings.ts": `loadVerdictOfPlan repeatedJoinOneKeyWarnings
          unprovenGenerationWarnings lateRowWarnings

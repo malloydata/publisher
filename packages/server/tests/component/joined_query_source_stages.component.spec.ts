@@ -38,19 +38,21 @@ const ENV = "e1";
 const ENV_ID = "env-1";
 const PKG = "pkg";
 
-const MODEL = `##! experimental { persistence }
-#(materialize) name="jqs_a"
-source: a_tab is warehouse.sql("""
+/** Tables, since an author's SQL over a database with a `COLLATE` counts as comparing text. */
+const SETUP = `CREATE TABLE IF NOT EXISTS a_rows AS
   SELECT id, CAST(name AS VARCHAR) COLLATE NOCASE AS name FROM (VALUES
     (1, 'b'), (2, 'B'), (3, 'a')
-  ) AS t(id, name)
-""") extend { primary_key: id }
-
-source: picks is warehouse.sql("""
+  ) AS t(id, name);
+CREATE TABLE IF NOT EXISTS picks AS
   SELECT id, region, amt FROM (VALUES
     (1, 'North', 5), (2, 'south', 7), (3, 'East', 1)
-  ) AS t(id, region, amt)
-""")
+  ) AS t(id, region, amt)`;
+
+const MODEL = `##! experimental { persistence }
+#(materialize) name="jqs_a"
+source: a_tab is warehouse.table('a_rows') extend { primary_key: id }
+
+source: picks is warehouse.table('picks')
 
 source: q_grouped is picks -> { group_by: id, region }
 source: q_plain is picks -> { group_by: id; aggregate: total is amt.sum() }
@@ -93,7 +95,7 @@ async function fixture(): Promise<Fixture> {
    const warehouse = {
       name: "warehouse",
       type: "duckdb",
-      duckdbConnection: { setupSQL: "SELECT 1" },
+      duckdbConnection: { setupSQL: SETUP },
    };
    const env = await Environment.create(ENV, envPath, [warehouse as never], []);
    await env.addPackage(PKG);

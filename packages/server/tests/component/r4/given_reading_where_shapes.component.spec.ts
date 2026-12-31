@@ -422,7 +422,10 @@ describe("given-reading where: by where it is written, through a real package", 
             ([id]) => nameOf(id) === c.source,
          )?.[1];
          const built = fixture.built.some((b) => b.name === c.source);
-         const warning = fixture.warnings.find((w) => w.subject === c.source);
+         const warning = fixture.warnings.find(
+            (w) =>
+               w.subject === c.source && w.code !== "given-may-be-access-rule",
+         );
          const refused = Object.values(
             fixture.pkg.getBuildPlan()?.refusedSources ?? {},
          ).find((r) => r.name === c.source);

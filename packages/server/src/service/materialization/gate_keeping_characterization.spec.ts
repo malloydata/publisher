@@ -38,7 +38,9 @@ import {
 import { installSettings } from "../../test_helpers/settings_env";
 import { writeTempPackage } from "../../test_helpers/temp_package";
 import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { ModelFacts } from "../model/version_facts";
 import { variantsOf } from "../query/query_serving";
+import { recordStringCapabilities } from "./serve/source_capability";
 import { type LegContext, makeLegs } from "./serve/leg";
 import { routeQuery } from "../query/query_router";
 import { makeSnapshot, pin } from "./domain/binding";
@@ -405,6 +407,24 @@ describe("gate keeping at the router, under an entry-point veto", () => {
       }),
    } as never;
 
+   // What a bind records of the source's database: a DuckDB one that sets no
+   // default collation and holds no `COLLATE`, so it compares text as a
+   // build did.
+   const kept = new ModelFacts();
+   recordStringCapabilities(kept, {
+      connections: new Map([
+         [
+            "duckdb",
+            {
+               dialect: "duckdb",
+               noDefaultCollation: true,
+               noCollateDefinitions: true,
+            },
+         ],
+      ]),
+      sources: new Map(),
+   });
+
    function host(tables: ReturnType<typeof table>[]): Required<LegContext> {
       return {
          servedCopy: {
@@ -477,6 +497,7 @@ describe("gate keeping at the router, under an entry-point veto", () => {
                         queryString: "run: s -> v",
                         givens: undefined,
                         authorRunnable,
+                        kept,
                      },
                      pinned,
                      { modelPath: "m.malloy" },

@@ -4,18 +4,12 @@
 /**
  * A later stage's filter on a number a persisted view's stored stage
  * computed from a string (`l is length(category)`, then `where: l = 5`)
- * reads the stored number: its table holds the value, so the source's
- * string collation decides nothing when the table is read, and the query is
+ * reads the stored number, so over a source that compares bytes the query is
  * served from the view's table, equal to live.
  *
- * Before the fix the result walk followed `l` back across the stored stage
- * into `length(category)` and read `category` as ordered; over a source
- * whose column compares case-insensitively, that sent the query live for no
- * reason.
- *
- * Still judged: a later stage's grouping or comparison of a stored string,
- * and a later stage's value computed, when the table is read, from a stored
- * string. Over the case-insensitive source each stays live.
+ * Over a DuckDB source whose column compares case-insensitively each query
+ * whose view groups by the string, or by a value computed from it, answers
+ * live: the column may have been altered since the view was built.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -27,9 +21,13 @@ import {
    withSwitch,
 } from "../../../src/test_helpers/conformance/package_runner";
 
-const MODEL = `##! experimental { persistence }
-source: raw_nocase is duckdb.sql("""
-  SELECT id, category COLLATE NOCASE AS category FROM (VALUES (1, 'books'),
+/** A model each, so a database each: beside a `COLLATE`, text is answered live. */
+const model = (
+   name: string,
+   collate: string,
+) => `##! experimental { persistence }
+source: ${name} is duckdb.sql("""
+  SELECT id, category${collate} AS category FROM (VALUES (1, 'books'),
     (2, 'Toys'), (3, 'apple'), (4, 'toys'), (5, 'zebra'), (6, 'Books'))
     AS t(id, category)
 """) extend {
@@ -50,7 +48,7 @@ interface Case {
    expected: "view" | "live";
 }
 
-const CASES: Case[] = [
+const NUMBERS: Case[] = [
    {
       name: "an equality filter on a stored length",
       query: "run: raw_nocase -> by_len -> { where: l = 5; select: l, c; order_by: l }",
@@ -66,6 +64,15 @@ const CASES: Case[] = [
       query: "run: raw_nocase -> by_both -> { where: l = 5; select: k, l, c; order_by: c desc, l }",
       expected: "view",
    },
+];
+
+const CASES: Case[] = [
+   ...NUMBERS.map((c) => ({
+      ...c,
+      name: `${c.name}, over bytes`,
+      query: c.query.replace("raw_nocase", "raw_bytes"),
+   })),
+   ...NUMBERS.map((c): Case => ({ ...c, expected: "live" })),
    // A stored case-insensitive string grouped again: its source's collation
    // decides, as before.
    {
@@ -111,32 +118,38 @@ const asText = (a: Answer) =>
 
 describe("a later stage's filter on a number a stored stage computed from a string", () => {
    let restore: (() => void) | undefined;
-   let fixture: LoadedFixture | undefined;
-   // The loaded package's own disposer, kept until the bind returns one, so
-   // a setup query that throws still cleans up its connections and directory.
-   let disposeLoaded: (() => Promise<void>) | undefined;
+   // Each package's latest disposer: a bind returns one in place of the load's.
+   const disposers = new Map<string, () => Promise<void>>();
    const live = new Map<string, Answer>();
    const served = new Map<string, Answer>();
 
    beforeAll(async () => {
       restore = withSwitch();
       await freshLoadPool();
-      const loaded = await loadFixture({ "m.malloy": MODEL });
-      disposeLoaded = loaded.dispose;
       const answer = async (c: Case, run: LoadedFixture["run"]) => {
          const outcome = await run("m.malloy", c.query);
          if ("error" in outcome) throw new Error(`${c.name}: ${outcome.error}`);
          return outcome.answer;
       };
-      for (const c of CASES) live.set(c.name, await answer(c, loaded.run));
-      fixture = await loaded.bind();
-      expect(fixture.buildErrors).toEqual({});
-      for (const c of CASES) served.set(c.name, await answer(c, fixture.run));
+      for (const [name, collate] of [
+         ["raw_bytes", ""],
+         ["raw_nocase", " COLLATE NOCASE"],
+      ] as const) {
+         const cases = CASES.filter((c) => c.query.includes(name));
+         const loaded = await loadFixture({ "m.malloy": model(name, collate) });
+         disposers.set(name, loaded.dispose);
+         for (const c of cases) live.set(c.name, await answer(c, loaded.run));
+         const fixture = await loaded.bind();
+         disposers.set(name, fixture.dispose);
+         expect(fixture.buildErrors).toEqual({});
+         for (const c of cases) {
+            served.set(c.name, await answer(c, fixture.run));
+         }
+      }
    }, 120_000);
 
    afterAll(async () => {
-      if (fixture) await fixture.dispose();
-      else await disposeLoaded?.();
+      for (const dispose of disposers.values()) await dispose();
       restore?.();
       await freshLoadPool();
    });

@@ -64,7 +64,8 @@ const DUCKDB_SHAPES: { query: string; served: boolean }[] = [
    { query: "run: nocase_m -> { group_by: v }", served: false },
    { query: "run: nocase_m -> { group_by: v; aggregate: n }", served: false },
    { query: "run: nocase_m -> { aggregate: d is count(v) }", served: false },
-   { query: "run: nocase_m -> { aggregate: n }", served: true },
+   // Its source is its author's own SQL, which counts as comparing text here.
+   { query: "run: nocase_m -> { aggregate: n }", served: false },
    { query: "run: bytes_m -> { group_by: v }", served: true },
    { query: "run: bytes_m -> { group_by: v; aggregate: n }", served: true },
    { query: "run: bytes_m -> { aggregate: lo is min(v) }", served: true },

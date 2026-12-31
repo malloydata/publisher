@@ -20,6 +20,8 @@ export interface FeatureShape {
    name: string;
    /** Model files; the first is where queries run unless they say otherwise. */
    files: Record<string, string>;
+   /** The sources whose rows a data file holds, not SQL (rows_as_files.ts). */
+   rowsInFiles?: readonly string[];
    queries: GoldenQuery[];
    /** Settings beyond the harness's; see `GoldenCase.env`. */
    env?: Record<string, string>;
@@ -912,7 +914,7 @@ source: wide is orders_raw extend {
          },
       ],
    },
-   { name: "gated sources", ...GATED },
+   { name: "gated sources", rowsInFiles: ["orders_raw"], ...GATED },
    {
       // Texts two readings of Malloy tell apart, where the rewriters read
       // them: non-ASCII names and a `"""` block with a `%{ … }`, each on a

@@ -27,7 +27,12 @@ import {
    inputCheckMode,
 } from "./binding_check";
 import { type AsRead, asReadIn, readsOf } from "./columns_read";
-import { callerFinding, notesOfGone, readerNamed } from "./explanation";
+import {
+   callerFinding,
+   changedSinceLoad,
+   notesOfGone,
+   readerNamed,
+} from "./explanation";
 import type { InputContract } from "./contract";
 import type { VersionKey } from "./held_inputs";
 import type { InputStanding } from "./input_state";
@@ -39,7 +44,7 @@ import {
    type ContractStanding,
 } from "./policy";
 import type { QueryWithGivens } from "./query_reads";
-import { sourcesReached } from "./refusal";
+import { changedDialect, type CompiledQuery, sourcesReached } from "./refusal";
 
 type LoadFinding = components["schemas"]["LoadFinding"];
 type Refused = Extract<PermitAnswer, { refused: unknown }>["refused"];
@@ -47,6 +52,40 @@ type Refused = Extract<PermitAnswer, { refused: unknown }>["refused"];
 export interface JudgedBy {
    contract: ContractStanding;
    hostOwned: boolean;
+}
+
+/**
+ * Why `compiled`, of a package that has no permits, may not run: it reads a connection of
+ * another dialect now than the one it was compiled in. Undefined when it may. It asks
+ * nothing of a database, and passes over a connection whose dialect is not known.
+ */
+export function refusedSinceLoad(
+   compiled: CompiledQuery,
+   {
+      sourceName,
+      dialectNow,
+      ...where
+   }: {
+      environment: string;
+      package: string;
+      /** Undefined where the caller may not see the source. */
+      sourceName: string | undefined;
+      dialectNow(connectionName: string): string | undefined;
+   },
+): LoadFinding | undefined {
+   const changed = changedDialect(compiled, dialectNow);
+   if (!changed) return undefined;
+   logger.warn("Refused to run SQL of another dialect than its connection's", {
+      ...where,
+      sourceName,
+      ...changed,
+   });
+   return finishFinding(
+      changedSinceLoad({ kind: "dialect_changed", ...changed }, sourceName),
+      where,
+      new Date(),
+      "query",
+   );
 }
 
 export interface VersionPermitsParts
@@ -192,7 +231,7 @@ export class VersionPermits {
    withStanding<R extends { connectionName: string; handle: string }>(
       rows: readonly R[],
    ): (R &
-      Partial<Omit<InputStanding, "healed">> & {
+      Partial<Omit<InputStanding, "healed" | "refusesAlways">> & {
          verdict?: "bound" | "refused";
          reason?: "healed";
       })[] {
@@ -205,9 +244,9 @@ export class VersionPermits {
       // As for a source with no access rule: one with a rule is always refused.
       const refuses = this.refuses(false);
       return rows.map((row) => {
-         const { healed, ...stands }: Partial<InputStanding> =
+         const { healed, refusesAlways, ...stands }: Partial<InputStanding> =
             by.get(inputKey(row.connectionName, row.handle)) ?? {};
-         const verdict = !refuses
+         const verdict = !(refuses || refusesAlways)
             ? undefined
             : (
                  {

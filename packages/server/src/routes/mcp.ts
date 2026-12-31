@@ -13,6 +13,8 @@ import {
 import { registerHealthEndpoints } from "../service/server_root/health";
 import { logger } from "../logger";
 import { initializeMcpServer } from "../mcp/server";
+import { settings } from "../settings";
+import { loopbackHostGuard } from "./host_origin_guard";
 import type { McpServices } from "./app_services";
 import type { PackageUrlScope } from "../mcp/package_scope";
 
@@ -38,8 +40,13 @@ export function createMcpApp(
    services: McpServices,
    /** Defaults to `auth.bearerTokens`; empty asks for none. */
    bearerTokens: readonly string[] = configuredBearerTokens(),
+   /** The address its listener binds, which decides the Host check. Defaults to `mcp.host`. */
+   bindHost: string = settings.get("mcp.host"),
 ): express.Express {
    const mcpApp = express();
+   // Ahead of the probes too: strict readiness names packages.
+   const hostGuard = loopbackHostGuard(bindHost, bearerTokens);
+   if (hostGuard) mcpApp.use(hostGuard);
    registerHealthEndpoints(mcpApp, {
       loadProblems: () => services.environmentStore.getLoadProblems(),
       unrecoverable: () => services.environmentStore.getUnrecoverable(),

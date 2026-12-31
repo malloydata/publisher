@@ -104,11 +104,10 @@ describe("a gated inherited-only extension over an ungated stored base", () => {
          env: {},
       }).restore;
       await freshLoadPool();
-      const loader = await loadFixture({
-         ...DATA_FILES,
-         "raw.malloy": RAW_MODEL,
-         "m.malloy": MODEL,
-      });
+      const loader = await loadFixture(
+         { ...DATA_FILES, "raw.malloy": RAW_MODEL, "m.malloy": MODEL },
+         { rowsInFiles: ["orders_raw"] },
+      );
       for (const { query } of LEGS) {
          for (const entry of ["base", ...EXTENSIONS]) {
             for (const [caller, givens] of CALLERS) {

@@ -533,6 +533,27 @@ export function recordExtractBoundConnection<T extends object>(
    return bound;
 }
 
+/** What a package's extract-bound connection reads of the session its statements run on. */
+export interface ReadsOwnSession {
+   /**
+    * That DuckDB session's `default_collation`, empty when it sets none:
+    * Publisher's own read, which the model's scope does not judge. Rejects
+    * when the session cannot be read.
+    */
+   sessionCollation(): Promise<string>;
+}
+
+/**
+ * {@link ReadsOwnSession.sessionCollation} of `connection`. Rejects for a
+ * connection that is not extract-bound, and for one that has no such read.
+ */
+export function boundSessionCollation(connection: object): Promise<string> {
+   const { sessionCollation } = connection as Partial<ReadsOwnSession>;
+   return isExtractBound(connection) && typeof sessionCollation === "function"
+      ? sessionCollation.call(connection)
+      : Promise.reject(new Error("no read of an extract-bound session"));
+}
+
 /**
  * What an extract-bound connection's statements may name; undefined for any
  * other connection, and for one with no destination, which reads through its

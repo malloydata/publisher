@@ -451,8 +451,10 @@ describe("a BigQuery source's string comparison, with a location", () => {
       expect(sent.join("\n")).toContain(
          "`proj`.`region-us`.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS",
       );
-      // Nothing is collated, so no dataset is read table by table.
-      expect(sent.join("\n")).not.toContain("`ds`.INFORMATION_SCHEMA");
+      // Nothing is collated, so no dataset is read for a collation table by table:
+      // only for what is a stored column.
+      const others = sent.filter((sql) => !sql.includes("is_generated"));
+      expect(others.join("\n")).not.toContain("`ds`.INFORMATION_SCHEMA");
    });
 
    it("never proves an .sql() source project-wide: with no dry run it answers live, whatever its project holds", async () => {

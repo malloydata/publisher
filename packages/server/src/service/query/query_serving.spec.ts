@@ -371,9 +371,26 @@ describe("recordingManifest", () => {
    });
 });
 
+const kept = new ModelFacts();
+// What a bind records for the lookups: the author model's capabilities,
+// and each stored table's contract, its strings byte-wise.
+beforeAll(async () => {
+   recordStringCapabilities(
+      kept,
+      await readStringCapabilities({
+         modelDef: (await authorModel.getModel())._modelDef,
+         load: (q) => authorModel.loadQuery(q),
+         connection: async () => authorConnection,
+      }),
+   );
+});
+
 describe("the #(rollup) rollup candidate past an entry-point gate (row 1)", () => {
    const pinned = pinnedOver([binding("rollup")]);
-   const rollupCandidate = (rollupVariants: unknown = {}) =>
+   const rollupCandidate = (
+      rollupVariants: unknown = {},
+      facts: ModelFacts = kept,
+   ) =>
       variantsOf(
          makeLegs(pinned, {
             rollupVariants: rollupVariants as RollupVariantServe,
@@ -382,6 +399,7 @@ describe("the #(rollup) rollup candidate past an entry-point gate (row 1)", () =
             queryString: "run: orders -> { aggregate: total }",
             givens: undefined,
             authorRunnable: author("gated"),
+            kept: facts,
          },
          pinned,
          { modelPath: "m.malloy" },
@@ -405,6 +423,23 @@ describe("the #(rollup) rollup candidate past an entry-point gate (row 1)", () =
       }
    });
 
+   it("answers a total live while how its database compares text is not read", async () => {
+      const { restore } = installSettings({});
+      try {
+         const candidate = rollupCandidate({}, new ModelFacts());
+         await expect(
+            candidate!.keepsContractsFor!({
+               runnable,
+               tablesRead: undefined,
+               gateTablesRead: [{ tier: "database" }],
+               shapeBindings: [],
+            } as never),
+         ).rejects.toThrow("its source may compare it in another way");
+      } finally {
+         restore();
+      }
+   });
+
    it("carries the variant's graft scope into the answer, for govern()", () => {
       const graftScope = { cacheScope: "rollup" } as unknown as GraftScope;
       const answer = answerOf({
@@ -421,19 +456,6 @@ describe("the #(rollup) rollup candidate past an entry-point gate (row 1)", () =
 });
 
 describe("the served copy past an entry-point gate under G3 (gated sources off)", () => {
-   const kept = new ModelFacts();
-   // What a bind records for the lookups: the author model's capabilities,
-   // and each stored table's contract, its strings byte-wise.
-   beforeAll(async () => {
-      recordStringCapabilities(
-         kept,
-         await readStringCapabilities({
-            modelDef: (await authorModel.getModel())._modelDef,
-            load: (q) => authorModel.loadQuery(q),
-            connection: async () => authorConnection,
-         }),
-      );
-   });
    const database = binding("c", {
       kind: "materialize",
       tier: "database",

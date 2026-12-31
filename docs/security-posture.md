@@ -329,9 +329,17 @@ Concretely:
   readiness's package names unless a bearer token is set, and, on an admin-only process, `/metrics`, but only on an IP-literal
   `Host` (a probe or scrape by pod IP); on a name, loopback and listed names included, and on any
   request with one of the headers, the listener's checks apply, because a rebinding page served
-  over plain http sends neither header and its `Host` is a name. The main API and MCP have no Host check, so a
-  rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
+  over plain http sends neither header and its `Host` is a name. The main API and MCP check
+  `Host` only while bound to loopback (the next point). A proxy that rewrites `Host` owns the host check, and a
   browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
+- **A main API or MCP listener bound to loopback answers only a `Host` that is loopback or an IP
+  address.** Any other name gets `403 HOST_NOT_ALLOWED`, on every path. MCP binds loopback by default;
+  the main API does with `--host 127.0.0.1`, and by default binds `0.0.0.0`, where `Host` is not
+  checked and a rebinding page can still reach it. The check is also off while
+  [bearer tokens](#bearer-token-authentication) are set, since such a page has none. A proxy, tunnel
+  or forwarded port on the same machine that passes its caller's `Host` through is refused: have it
+  send `Host: localhost`, or set a bearer token. From a container, use the host's IP address in place
+  of `host.docker.internal`.
 - **A publish can make the server fetch an https URL.** A package `location` that is an `https://` URL of
   a `.zip`, or a `manifestLocation` that is an `https://` URL, makes the server download from any host the
   caller names, so a caller who can publish can reach whatever the server's network can. (A GitHub
@@ -964,11 +972,13 @@ without serving it, leave the store off and send the events to a collector with
 the store off a tool call's record carries no arguments. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false`
 drops tool arguments only.
 
-**9. The main listener has no Host or Origin check.** The admin listener refuses a rebinding or
-cross-origin page (see [the trust boundary](#the-trust-boundary)); the main API and MCP do not. The
+**9. The main API and MCP have no Origin check, and no Host check off loopback.** The admin listener
+refuses a rebinding or cross-origin page (see [the trust boundary](#the-trust-boundary)); the main
+API and MCP refuse a rebinding page only while bound to loopback, which the main API is not by
+default. The
 main API no longer serves copies of admin operations: 0.27.0 removed the storage destination's
 `fileCleanups` and `POST /watch-mode/start` and `/stop`, so the operations an operator uses exist
-only where the guard already is. The main listener is deliberately not guarded today: it serves a
+only where the guard already is. The main listener has no Origin check today: it serves a
 cross-origin development Console (`routes/main_app.ts`). The target is the same guard on every
 listener, each with its own allowed list.
 

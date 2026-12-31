@@ -387,11 +387,10 @@ source: gated is orders_raw extend {
       // The plan (and its eligibility) is computed in a load worker, which
       // reads its settings at spawn.
       await freshLoadPool();
-      const loader = await loadFixture({
-         ...DATA_FILES,
-         "raw.malloy": RAW_MODEL,
-         "m.malloy": GATED,
-      });
+      const loader = await loadFixture(
+         { ...DATA_FILES, "raw.malloy": RAW_MODEL, "m.malloy": GATED },
+         { rowsInFiles: ["orders_raw"] },
+      );
       const live: Row[][] = [];
       for (const REGIONS of CALLERS) {
          const outcome = await loader.run("m.malloy", QUERY, { REGIONS });

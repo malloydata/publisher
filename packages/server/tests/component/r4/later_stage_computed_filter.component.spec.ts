@@ -105,11 +105,13 @@ const CASES: Case[] = [
       query: "run: db_s -> { group_by: value is category, id calculate: r is rank() { partition_by: value order_by: id } } -> { where: r = 1 select: value, id order_by: value }",
       expected: "served",
    },
+   // Under a gate every condition compares stored columns, and this one a window.
    {
       name: "the indexer query through a gate",
       query: indexer("gated_s"),
       givens: { ROLES: ["toys", "zebra"] },
-      expected: "served",
+      expected: "live",
+      declined: /^/,
    },
    {
       name: "a later-stage string comparison on a value computed from a case-insensitive column",
@@ -144,7 +146,10 @@ describe("a later stage's filter on a window function an earlier stage computes"
          [BYTES_MODEL, CASES.filter((c) => !c.query.includes("nocase_s"))],
          [NOCASE_MODEL, CASES.filter((c) => c.query.includes("nocase_s"))],
       ] as const) {
-         const loaded = await loadFixture({ "m.malloy": model });
+         const loaded = await loadFixture(
+            { "m.malloy": model },
+            model === BYTES_MODEL ? { rowsInFiles: ["raw"] } : {},
+         );
          for (const c of cases) live.set(c.name, await answer(c, loaded.run));
          const fixture = await loaded.bind();
          fixtures.push(fixture);
@@ -177,7 +182,7 @@ describe("a later stage's filter on a window function an earlier stage computes"
       });
    }
 
-   it("the gate still scopes the served rows to the caller", () => {
+   it("the gate still scopes the rows to the caller", () => {
       const rows = asText(served.get("the indexer query through a gate")!);
       expect(rows).toEqual([
          { rn: "1", value: "toys" },

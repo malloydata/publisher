@@ -258,10 +258,61 @@
         "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "duckdb",
+            "table": "'data/orders_raw.parquet'"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "b20e4e68950954623c93d8e149ea035dbb3409145bfd2d1d565530a6c2acc907",
+        "sourceEntityId": "cb77f7c98a8b02c55921bb7ea7bc0d3b87292e18f143b208389533c99553f793",
         "sourceID": "gated@<pkg>/m.malloy",
-        "sql": "sha256:39c379d1a9e6f2cd"
+        "sql": "sha256:e65a8708048a8c49",
+        "upstreamSchemas": [
+          {
+            "columns": [
+              {
+                "name": "id",
+                "nativeType": "BIGINT"
+              },
+              {
+                "name": "customer_id",
+                "nativeType": "BIGINT"
+              },
+              {
+                "name": "region",
+                "nativeType": "VARCHAR"
+              },
+              {
+                "name": "status",
+                "nativeType": "VARCHAR"
+              },
+              {
+                "name": "amount",
+                "nativeType": "DOUBLE"
+              },
+              {
+                "name": "discount",
+                "nativeType": "DOUBLE"
+              },
+              {
+                "name": "order_date",
+                "nativeType": "DATE"
+              },
+              {
+                "name": "created_at",
+                "nativeType": "TIMESTAMP"
+              },
+              {
+                "name": "order",
+                "nativeType": "BIGINT"
+              }
+            ],
+            "connectionName": "duckdb",
+            "dialect": "duckdb",
+            "table": "'data/orders_raw.parquet'"
+          }
+        ]
       },
       "scoped@<pkg>/m.malloy": {
         "addressScheme": "publisher-stored/1",
@@ -298,16 +349,67 @@
         "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "duckdb",
+            "table": "'data/orders_raw.parquet'"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "886b8939f32302219519e4c6dc9456be508cc24dbc2baa8c867e81483ac922b2",
+        "sourceEntityId": "f8bd38c3b9e4c7606b73be25e9a1cd0b6553054371dd235e40cc9d4ed9241e6f",
         "sourceID": "scoped@<pkg>/m.malloy",
-        "sql": "sha256:1cc9ebc9265e40b4",
+        "sql": "sha256:89dea03ad19b7d31",
         "strippedTerms": [
           {
             "code": "region = $REGION",
             "givens": [
               "REGION"
             ]
+          }
+        ],
+        "upstreamSchemas": [
+          {
+            "columns": [
+              {
+                "name": "id",
+                "nativeType": "BIGINT"
+              },
+              {
+                "name": "customer_id",
+                "nativeType": "BIGINT"
+              },
+              {
+                "name": "region",
+                "nativeType": "VARCHAR"
+              },
+              {
+                "name": "status",
+                "nativeType": "VARCHAR"
+              },
+              {
+                "name": "amount",
+                "nativeType": "DOUBLE"
+              },
+              {
+                "name": "discount",
+                "nativeType": "DOUBLE"
+              },
+              {
+                "name": "order_date",
+                "nativeType": "DATE"
+              },
+              {
+                "name": "created_at",
+                "nativeType": "TIMESTAMP"
+              },
+              {
+                "name": "order",
+                "nativeType": "BIGINT"
+              }
+            ],
+            "connectionName": "duckdb",
+            "dialect": "duckdb",
+            "table": "'data/orders_raw.parquet'"
           }
         ]
       }

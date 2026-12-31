@@ -20,6 +20,7 @@
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
 import { connectionConfigOf } from "../../connections/connection_type";
+import { databricksDriver } from "../../connections/databricks_driver";
 import { StagedOriginRefusedError } from "./staged_origin_refusal";
 import type { QueryMetadata } from "../../connections/query_metadata";
 
@@ -69,9 +70,7 @@ export type DatabricksConnect = (
 
 /** The driver's own connect, with the credentials as Malloy's connection passes them. */
 const driverConnect: DatabricksConnect = async (config) => {
-   const { DBSQLClient, DBSQLLogger, LogLevel } = await import(
-      "@databricks/sql"
-   );
+   const { DBSQLClient, DBSQLLogger, LogLevel } = databricksDriver;
    const client = new DBSQLClient({
       logger: new DBSQLLogger({ level: LogLevel.error }),
    });

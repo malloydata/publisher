@@ -20,6 +20,7 @@ import type { InputState } from "./checker";
 import type { ContractRelease, InputContract } from "./contract";
 import type { Tolerated } from "./judge";
 import { operatorDetail, operatorFindings } from "./explanation";
+import { refusesAlways } from "./policy";
 
 type InputRow = components["schemas"]["PackageInput"];
 
@@ -36,6 +37,8 @@ export type InputStanding = Pick<
 > & {
    /** Bound now, and refused by a check since the version was loaded. */
    healed?: true;
+   /** Broken in a way that refuses where breaks are only reported, too. */
+   refusesAlways?: true;
 };
 
 /** `state` of `input`, for an operator. */
@@ -51,6 +54,9 @@ export function standingOf(
       overdue: overdue === true,
       ...(checkedAt ? { checkedAt: checkedAt.toISOString() } : {}),
       ...(checkedAt && changedAt ? { changedAt: changedAt.toISOString() } : {}),
+      ...(finding && refusesAlways(finding)
+         ? { refusesAlways: true as const }
+         : {}),
       ...(finding?.kind === "columns"
          ? {
               columns: finding.columns.map(({ name, expected, found }) => ({

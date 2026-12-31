@@ -45,6 +45,7 @@ import type {
    KeyCheck,
    KeyCheckRecord,
 } from "./tier";
+import { recordingRealColumns } from "./real_columns_record";
 import { runKeyCheck } from "./inline_uniqueness";
 import { buildDatabaseDelta } from "./incremental_delta_strategy";
 import {
@@ -138,8 +139,11 @@ export class DatabaseTier {
       await refuseGenerationNotNewer(request);
       try {
          const typed = await withDuckLakeTypes(request);
-         return (
-            (await buildDatabaseDelta(typed)) ?? (await this.buildInFull(typed))
+         return await recordingRealColumns(
+            typed,
+            async () =>
+               (await buildDatabaseDelta(typed)) ??
+               (await this.buildInFull(typed)),
          );
       } catch (err) {
          throw catalogFormatRefusal(err) ?? err;

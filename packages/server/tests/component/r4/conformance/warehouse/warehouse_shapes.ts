@@ -332,7 +332,7 @@ export function renderWarehouseFiles(
    const named = (name: string) => scratch.name(`${tag}_${leaf(name)}`);
    let unnamed = 0;
    const out: Record<string, string> = {
-      "raw.malloy": warehouseRawModel(scratch),
+      "raw.malloy": warehouseRawModel(scratch, shape.rowsInFiles),
    };
    const grainList = (grain: string) =>
       grain
