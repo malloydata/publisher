@@ -845,6 +845,10 @@ names the journal. Put back what the interrupted move left in `.unusable/<time>/
 older names no file, and its move is finished over whatever is there, so with one of those delete the journal
 before restoring.
 
+Only `publisher.db` and its `.wal` are recognized this way. Package folders put back alone, with no
+`publisher.db`, are not: the boot tries to finish the move over them (#3557). So delete the journal before
+restoring anything into a root that has one.
+
 A backup of a running server is not a point-in-time copy: the database file and its log are written
 independently, and a version folder placed after the database was copied has no row in the copy. The
 restart removes such a folder, so the restored root is consistent, but it does not contain what was

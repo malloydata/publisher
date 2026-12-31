@@ -174,6 +174,26 @@ describe("the store's directory", () => {
          });
       }
 
+      // Where letter case is ignored, PUBLISHER_DATA is publisher_data once a
+      // start has made it; before that, nothing on disk says so.
+      describe.skipIf(
+         process.platform !== "darwin" && process.platform !== "win32",
+      )("in another letter case, before publisher_data exists", () => {
+         beforeEach(() =>
+            fs.rmSync(path.join(root, "publisher_data"), { recursive: true }),
+         );
+         for (const inside of ["PUBLISHER_DATA", "Publisher_Data/mine"]) {
+            it(`refuses ${inside} at the first start, creating nothing`, () => {
+               const directory = path.join(root, inside);
+               const error = refusal(() =>
+                  prepareStoreDirectory(storePlaces(root, directory)),
+               );
+               expect(error?.code).toBe("PUBLISHER_STORE_DIRECTORY_UNUSABLE");
+               expect(fs.readdirSync(root)).toEqual([]);
+            });
+         }
+      });
+
       it("refuses a name inside publisher_data that begins with two dots: only .. itself leads out", () => {
          const places = storePlaces(
             root,

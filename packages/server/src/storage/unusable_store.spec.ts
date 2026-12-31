@@ -718,6 +718,41 @@ describe("setting the store aside", () => {
             expect(fs.existsSync(journal)).toBe(true);
          });
 
+         it("stops when the file there has the size and the time of the one that failed, and is another file", async () => {
+            const journal = await stoppedAtTheFirstMove();
+            const db = path.join(root, "publisher.db");
+            // A time that a copy can be given exactly, and the journal a boot
+            // would have written for the file at that time.
+            const at = new Date("2026-12-08T09:00:00Z");
+            fs.utimesSync(db, at, at);
+            const written = JSON.parse(fs.readFileSync(journal, "utf8"));
+            fs.writeFileSync(
+               journal,
+               JSON.stringify({
+                  ...written,
+                  store: storeIdentity(storePlaces(root)),
+               }),
+            );
+            const failed = fs.statSync(db);
+            // Put in place by a rename, while the first still exists, so that
+            // the inode cannot be the same one used again.
+            const copy = path.join(root, "restored");
+            fs.writeFileSync(copy, "DB");
+            fs.utimesSync(copy, at, at);
+            fs.renameSync(copy, db);
+            const restored = fs.statSync(db);
+            expect(restored.size).toBe(failed.size);
+            expect(restored.mtimeMs).toBe(failed.mtimeMs);
+            expect(restored.ino).not.toBe(failed.ino);
+
+            await expect(
+               recoverInterruptedSetAside(storePlaces(root)),
+            ).rejects.toThrow(
+               "names a publisher.db that is not the one there now",
+            );
+            expect(fs.readFileSync(db, "utf8")).toBe("DB");
+         });
+
          it("a journal from a release that named no file keeps that release's rule: the move is finished", async () => {
             // What 0.32.4 writes: the folder and the reason, nothing else.
             writeStore();
