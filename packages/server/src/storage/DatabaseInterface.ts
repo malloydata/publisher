@@ -5,6 +5,7 @@ import type {
    BuildManifestResult,
    MaterializationStatus,
 } from "../service/materialization/domain/types";
+import type { ServingReader } from "../service/materialization/domain/serving_line";
 import type { CatalogQueries } from "./catalog_driver";
 import type { RevisionedWrite } from "./revision";
 import type { ConnectionRecord } from "./records/connection";
@@ -678,6 +679,21 @@ export interface ResourceRepository
          "version" | "includeUnversioned"
       >,
    ): Promise<Materialization[]>;
+   /**
+    * The one run whose manifest says what `reader` serves (`readsRun`, the
+    * newest to commit), and whether a run of the slot, or of the version that
+    * `reader` owns, is active: one statement, which reads one manifest however
+    * long the history is. Null when there is no such run. Undefined when the
+    * history is to be read instead: it is in memory already, or the run's
+    * manifest has no entries, so that an older run decides.
+    */
+   newestServingRun?(
+      environmentId: string,
+      packageName: string,
+      reader: ServingReader,
+   ): Promise<
+      { run: Materialization; isAnyActive: boolean } | null | undefined
+   >;
    /** Every run of an environment, across its packages, newest first. */
    listEnvironmentMaterializations(
       environmentId: string,

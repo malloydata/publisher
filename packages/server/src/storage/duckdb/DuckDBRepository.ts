@@ -337,6 +337,14 @@ export function createDuckDBRepository(
             () => materializations.list(environmentId, packageName),
             options,
          ),
+      newestServingRun: async (environmentId, packageName, reader) =>
+         history.isKept(environmentId, packageName)
+            ? undefined
+            : materializations.newestServingRun(
+                 environmentId,
+                 packageName,
+                 reader,
+              ),
       listEnvironmentMaterializations: (environmentId) =>
          materializations.listByEnvironment(environmentId),
       getLatestScheduledFireAt: (environmentId, packageName, version) =>
