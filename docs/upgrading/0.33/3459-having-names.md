@@ -3,9 +3,9 @@ section: authors
 breaking: yes
 situation: A view or query with a `having:`, or with an aggregate inside a `calculate:`
 before: a name in a `having:` read whichever of the source and the output had it, and an aggregate inside a `having:` or a `calculate:` read the output
-after: Malloy 0.0.443 reads a name outside an aggregate as an output field and a name inside an aggregate as a source field, in a `having:`, and an aggregate inside a `calculate:` reads the source too. Seven forms no longer compile, so a package that holds one does not load, and four forms compile and give a different result with no message
+after: Malloy 0.0.443 reads a name outside an aggregate as an output field and a name inside an aggregate as a source field, in a `having:`, and an aggregate inside a `calculate:` reads the source too. Seven forms no longer compile: a new publish of a package that holds one answers 424, and a version already published still loads but answers 409 for the model file with the form and for every file that imports it. Four forms compile and give a different result with no message
 action: Rewrite each form as [the lists below](#having-names-in-malloy-00443) say. Each rewrite there gives the same rows on 0.32 as on 0.33, so make them before you upgrade. Those rows are what the old form gave on 0.32, except where 0.32's answer was wrong (form 6 and R4) and where you choose to read the source's column (R1 to R3)
-check: Run the 0.33 server in check mode over your config, `npx @malloy-publisher/server@<0.33 version> --check --config <file>`. It compiles every package, prints each refused form as `file:line:col`, binds no port and leaves the server root alone. Then search your models for the four forms that change their result, which no error announces.
+check: Run the 0.33 server in check mode over your config, `npx @malloy-publisher/server@<0.33 version> --check --config <file>`. It compiles every package, prints each refused form as `file:line:col`, binds no port and leaves the server root alone. Then search your models for the four forms that change their result, which no error announces. After the upgrade, read `inputFindings` on `GET /api/v0/status`: a published version with a refused file is listed there with the code `load-model-refused`, not in `loadErrors`. [How to find the file](#having-names-in-malloy-00443) is below.
 rollback: 0.32 reads the old forms as it did. A model rewritten as the lists below say gives the same rows on both.
 ---
 
@@ -22,7 +22,20 @@ rows the old form returned on 0.0.442.
 
 #### Seven forms that no longer compile
 
-A package with a view or a named query in one of these forms does not load until it is rewritten.
+What the 0.33 server does with a package that has a view or a named query in one of these forms:
+
+- **A new publish** is refused with 424, and nothing is published.
+- **A version published before the upgrade** still loads. The model file with the form, and every file
+  that imports it, answers 409 with Malloy's message; the other files answer as before. Rewrite the form
+  and publish a new version, because a published version never changes.
+- **When the refused file breaks the package's `index.malloy`**, which says what the package publishes,
+  the whole version is refused: it answers 422, and `loadErrors` lists it.
+
+To find the published versions with a refused file after the upgrade, read `inputFindings` on
+`GET /api/v0/status`. It names the package and the version, with the code `load-model-refused` for a file
+with the form and `load-import-refused` for a file that imports one, but not the file. Then
+`GET /api/v0/environments/{env}/packages/{pkg}/models` gives each refused file with Malloy's message in its
+`error`. `loadErrors` and `/health/readiness?strict=true` do not report a refused file.
 
 **1. A `having:` names a source field that is not in the output**: a column, a joined field, or a
 dimension that is not grouped.
@@ -79,7 +92,7 @@ run: t2 -> h + { group_by: state }
 ```
 
 - 0.32: ran.
-- 0.33: the view itself is refused, with the error of form 3, so the model does not load.
+- 0.33: the view itself is refused, with the error of form 3, and the model file with it.
 - Write: put the `having:` where the `group_by:` is. Either the view groups
   (`view: h is { group_by: state; aggregate: c; having: c > 1 }`), or the use carries the `having:`
   (`view: h is { aggregate: c }` and `run: t2 -> h + { group_by: state; having: c > 1 }`).
