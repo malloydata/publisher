@@ -944,7 +944,7 @@ which is a breaking minor anyway, so 0.28.0 stays free for the address flip.
 | **0.28.0**                                | nothing of this design's. The release is the **address flip**, from the addressing design ([addressing-design.md](../addressing-design.md)): Address 3 with D6 and D15 (D13 and D14 not taken, 2026-12-17), and then K-E. It is gated on that design's G1–G3. SD-B5 step 2, which was to ride D15 in SD-P9, waits for v1's B1 as well as D15 (SD-Q11)       |
 | **0.29.0**                                | the fence (SD-D3), opt-in and additive (moved from 0.28.x, 2026-12-20; it stays opt-in in 0.29.0, D2 decided 2026-12-20); SD-H6 if delta-planner PR 3 and #2557 have landed, otherwise the first minor after both (SD-H6 moved to the Backlog on 2026-12-19: its dependencies have not landed)                                                              |
 | **0.30.0**                                | not this design's: DuckDB 2.0.1 ([#2500](https://github.com/malloydata/publisher/pull/2500)) and connection secrets sealed at rest. DuckDB 2.0.1 never ships with 0.28.0's address flip, so that rolling back the engine never forces a second cold rebuild. The fence's stored-generation check (W4) made unconditional (D2, decided 2026-12-20) was planned here, moved to 0.31.0 on 2026-12-23, and is planned for **0.32.0** |
-| **The first minor after `/api/v1` ships** | SD-H3 if it missed 0.27.0; SD-H5 if built; SD-K-D3's move of the binding to the VersionSlot, which also needs v1's B3 (its #2745 is planned for 0.31.0). v1's routes ship as 0.32.x patches at the earliest, once the API review is approved (decided 2026-12-23), and its host routes as 0.33.x patches (decided 2026-12-28)                                                                                      |
+| **The first minor after `/api/v1` ships** | SD-H3 if it missed 0.27.0; SD-H5 if built; SD-K-D3's move of the binding to the VersionSlot, which also needs v1's B3 (its #2745 is planned for 0.31.0). v1's routes ship as 0.32.x patches at the earliest, once the API review is approved (decided 2026-12-23), and the release of its host routes is open (2026-12-31) |
 | **The last 0.x minor, at the latest**     | SD-H4 (breaking, v1 only; proposed 2026-12-22, not decided, in place of the first minor after `/api/v1`), once its gate is met                                                                                                                                                                                                                              |
 
 **0.27.0 in waves** (planned; nothing in a wave has merged). A wave starts when what it depends on has merged.
@@ -1066,8 +1066,9 @@ What enforces each invariant once B1 lands:
 | SD-I20         | unchanged (the marker's codec)                                                                                                                                                                              |
 | SD-I21, SD-I22 | in-process: a copy's facts and a version's load phase are memory                                                                                                                                            |
 
-**Which 0.27.0 phases are worth doing before storage takes over.** v1's track B lands after v1's step 3: B1
-before 1.0.0 (written beside the old records from 0.33.0, read from 0.34.0; decided 2026-12-28), B4 possibly after it (proposed). So the locks stay the correctness mechanism for at least one more minor. A phase is worth
+**Which 0.27.0 phases are worth doing before storage takes over.** v1's track B lands after v1's step 3. No
+release has B1 yet, and what of it lands before 1.0.0 is open (decided 2026-12-31: 0.33.0 writes no new build records). B4
+comes possibly after 1.0.0 (proposed). So the locks stay the correctness mechanism for at least one more minor. A phase is worth
 doing now when what it builds stays in memory under v1 (v1 keeps in-memory objects as caches of the catalog), or
 when it fixes a race that ships before B1. It becomes moot when B1 replaces what it builds. The maintainer approved these verdicts on 2026-12-16 (SD-Q11); they are the plan.
 
