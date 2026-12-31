@@ -132,7 +132,10 @@ export interface Shape {
    issue?: string;
    /** Model files; `@PERSIST(name)` is rendered per variant. The first is the entry. */
    files: Record<string, string>;
-   /** The sources of `raw.malloy` whose rows a data file holds, not SQL (rows_as_files.ts). */
+   /**
+    * The sources of `raw.malloy` whose rows a data file holds, not SQL
+    * (rows_as_files.ts). On a warehouse each reads its table by name.
+    */
    rowsInFiles?: readonly string[];
    queries: (ConformanceQuery & { gaps?: GapMap })[];
    variants?: Variant[];
