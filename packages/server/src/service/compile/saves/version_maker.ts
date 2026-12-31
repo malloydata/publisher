@@ -4,7 +4,7 @@
 /**
  * Makes the saves of versions and the file of each, several at once: as many as
  * the load workers' pool runs, `packageLoad.workers` before the server is ready
- * and one from then on. A start asks for what its disk lacks, and a publish for
+ * and two from then on (one where that setting is 1). A start asks for what its disk lacks, and a publish for
  * its own version. One instance serves the whole server.
  *
  * A start asks for its versions in the `background`. Those of one package are made
@@ -12,7 +12,7 @@
  * saves of the earlier one, and no two workers compile the same text. More
  * workers do not help a package with many versions. A version that somebody waits
  * for has no such turn, and waits for a worker only. At worst a text is
- * compiled twice, before the server is ready; after it one job runs at a time.
+ * compiled twice: before the server is ready, or after it by two jobs at once.
  */
 
 import type {

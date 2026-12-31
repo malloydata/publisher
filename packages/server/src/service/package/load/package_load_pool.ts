@@ -516,6 +516,14 @@ export interface LoadPackageJob {
    signal?: AbortSignal;
 }
 
+/**
+ * How many package-load jobs run at once once the server is ready, where
+ * `packageLoad.workers` allows as many. One loads too few versions while a
+ * server restarts, and each further job at once costs the queries it runs
+ * beside and keeps one more worker alive. A constant, with no setting.
+ */
+export const JOBS_AFTER_READY = 2;
+
 /** Saves to make on a worker: a job of the maker (compile/saves/make_saves.ts). */
 export interface MakeSavesJob {
    /** The package's folder. */
@@ -976,12 +984,19 @@ export class PackageLoadPool {
    }
 
    /**
-    * From now on one job runs at a time, for the server is ready and the other
-    * cores are for queries. Jobs that run go on to their end, and the next one
-    * waits for all of them. Every worker but one stops once it has no job.
+    * From now on {@link JOBS_AFTER_READY} jobs run at once, and never more
+    * than the pool's workers, for the server is ready and the other cores are
+    * for queries. Jobs that run go on to their end, and the next one waits
+    * until fewer than that run. Every worker past that number stops once it
+    * has no job; those within it stay, idle, for the next job.
     */
-   oneJobAtATime(): void {
-      this.maxWorkers = 1;
+   jobsAfterReady(): void {
+      const workers = this.maxWorkers;
+      this.maxWorkers = Math.min(JOBS_AFTER_READY, workers);
+      logger.info("Package-load jobs after ready", {
+         jobsAtOnce: this.maxWorkers,
+         workers,
+      });
       this.stopSurplusWorkers();
    }
 
