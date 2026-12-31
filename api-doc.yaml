@@ -8138,7 +8138,8 @@ components:
             for a SQL source, whose text is not shown. `connection:` stands
             for a connection that could not be opened, or is no longer
             configured (from 0.33.0): what the version reads on it is not
-            known until it opens.
+            known until it opens. Such an entry can stay after the connection
+            has opened, until a capture that reads more is taken.
         reason:
           x-audience: host
           type: string

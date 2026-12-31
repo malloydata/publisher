@@ -1727,19 +1727,13 @@ const needsCapture = (version: VersionState): boolean =>
 
 /**
  * Whether a version, captured in part, answers all that it did `before`, and more:
- * another file, or something stored over a table whose types it lacked. One whose
- * connection has opened since is taken too: it says what is in the way now.
+ * another file, or something stored over a table whose types it lacked.
  */
 function answersMore(
    {
       saved,
       missing,
-      unopened,
-   }: {
-      saved: readonly string[];
-      missing: readonly MissingInput[];
-      unopened: readonly string[];
-   },
+   }: { saved: readonly string[]; missing: readonly MissingInput[] },
    before: VersionState,
 ): boolean {
    if (before.state !== "loaded") return true;
@@ -1748,9 +1742,6 @@ function answersMore(
    const now = new Set(saved);
    if (answered.some(({ path }) => !now.has(path))) return false;
    if (now.size > answered.length) return true;
-   if (connectionsLacked(files).some((name) => !unopened.includes(name))) {
-      return true;
-   }
    return (
       missing.length < before.missing.length &&
       newlyMissing(missing, before.missing).length === 0

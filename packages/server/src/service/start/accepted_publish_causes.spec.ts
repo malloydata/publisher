@@ -19,7 +19,6 @@ import {
 import * as fs from "fs";
 import * as path from "path";
 import type { components } from "../../api";
-import { VersionController } from "../../controller/version.controller";
 import { internalErrorToHttpError } from "../../errors";
 import { heldServer, type HeldServer } from "../../test_helpers/held_server";
 import { answerTo } from "../../test_helpers/every_query";
@@ -411,83 +410,31 @@ for (const [what, row] of Object.entries(ROWS)) {
    });
 }
 
-describe("a connection that opens after the publish, whose table is not there", () => {
-   const VERSION = {
-      environmentName: "e1",
-      packageName: "pkg",
-      versionId: "2.0.0",
-   };
-   const NOT_OPENED = {
-      connectionName: "away",
-      handle: "connection:",
-      reason: "not_finished",
-   };
-   let undo: () => void;
-   beforeEach(async () => {
-      undo = await awayDoesNotOpen();
-      const text = "source: s is away.table('gone')";
-      expect(await publish("2.0.0", text, true)).toBeUndefined();
-   });
-   afterEach(() => undo());
-
-   const refusalOf = (run: Promise<unknown>) =>
-      run.then(
+it("names a connection that does not open in what a strict reload answers", async () => {
+   const undo = await awayDoesNotOpen();
+   const text = "source: s is away.table('t')";
+   expect(await publish("2.0.0", text, true)).toBeUndefined();
+   const row = await versions().getVersion("pkg", "2.0.0");
+   const refused = await stand.server.environment
+      .reloadVersionInputs("pkg", row, { strict: true })
+      .then(
          () => undefined,
          (error: Error) => internalErrorToHttpError(error),
       );
-   /** The list of a publish's answer, and that of the contract route. */
-   async function lists(): Promise<unknown[]> {
-      const { loaded } = (await versions().getLoaded("pkg", "2.0.0"))!;
-      const route = new VersionController({
-         getEnvironment: async () => stand.server.environment,
-      } as never).getContract("e1", "pkg", "2.0.0");
-      const { json } = (await refusalOf(route))!;
-      return [
-         loaded.missingInputs().missingInputs,
-         (json as { missingInputs?: unknown }).missingInputs,
-      ];
-   }
-
-   it("is in neither list any more, and its table is, a restart included", async () => {
-      expect(await lists()).toEqual([[NOT_OPENED], [NOT_OPENED]]);
-      await configure(duckdb("away"));
-      stand.server.forgetSchemas();
-      await stand.held.tryNow(VERSION);
-      await stand.held.captureWaiting();
-      const gone = [
-         {
-            connectionName: "away",
-            handle: "gone",
-            reason: "table_unreadable",
-         },
-      ];
-      expect(await lists()).toEqual([gone, gone]);
-      expect(await ask("2.0.0", "good.malloy")).toBe("answers");
-      await stand.restart({ captures: false });
-      expect(await lists()).toEqual([gone, gone]);
-   }, 60_000);
-
-   it("is named by a strict reload while it does not open", async () => {
-      const row = await versions().getVersion("pkg", "2.0.0");
-      const refused = await refusalOf(
-         stand.server.environment.reloadVersionInputs("pkg", row, {
-            strict: true,
-         }),
-      );
-      expect(refused).toMatchObject({
-         status: 424,
-         json: {
-            message:
-               "Version 2.0.0 of package pkg has no whole contract yet: connection away could not be opened.",
-            inputFindings: [
-               {
-                  code: "load-check-incomplete",
-                  severity: "error",
-                  message: "Connection away could not be opened.",
-                  detail: { connection: "away" },
-               },
-            ],
-         },
-      });
-   }, 60_000);
-});
+   expect(refused).toMatchObject({
+      status: 424,
+      json: {
+         message:
+            "Version 2.0.0 of package pkg has no whole contract yet: connection away could not be opened.",
+         inputFindings: [
+            {
+               code: "load-check-incomplete",
+               severity: "error",
+               message: "Connection away could not be opened.",
+               detail: { connection: "away" },
+            },
+         ],
+      },
+   });
+   undo();
+}, 60_000);

@@ -13,10 +13,7 @@ import type { Version } from "../../storage/DatabaseInterface";
 import { compiledVersionKey } from "../address/compiled_model_key";
 import { VERSION_OUTPUT } from "../address/compiler_output";
 import { NotMadeError } from "../compile/saves/kept_versions";
-import {
-   connectionsLacked,
-   type VersionCapture,
-} from "../compile/saves/version_capture";
+import type { VersionCapture } from "../compile/saves/version_capture";
 import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
 import type { StartingEnvironment } from "../environment/environment";
 import type { MissingInput } from "../inputs/capture";
@@ -44,8 +41,6 @@ interface KeptCapture {
    /** Whether the version has a whole contract now. */
    isWhole: boolean;
    missing: readonly MissingInput[];
-   /** The connections that did not open for it. */
-   unopened: readonly string[];
    /** The model files that answer. */
    saved: readonly string[];
    /** Its contract is one of a later release, so it is captured again at each start. */
@@ -161,7 +156,6 @@ export async function captureKept(
       }),
       isWhole: !laterFormat && (contract !== undefined || fileHeldAll),
       missing,
-      unopened: connectionsLacked(captured.saves.made),
       laterFormat,
       saved,
    };

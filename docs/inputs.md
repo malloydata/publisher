@@ -258,7 +258,8 @@ sha256 (64 lower-case hex digits) of the file's exact bytes:
 A 404 with `missingInputs` says what keeps the version from having a whole contract: each input
 with its connection, its table as the model writes it (`sql:` for a SQL text, `table:` for a path that is not shown) and a `reason`.
 A connection that could not be opened, or is no longer configured, is one entry (from 0.33.0), with
-`connection:` in place of a table: what the version reads on it is not known until it opens. From
+`connection:` in place of a table: what the version reads on it is not known until it opens. Such
+an entry can stay after the connection has opened, until a capture that reads more is taken. From
 0.33.0 an input whose database was not reached has the reason `not_finished`, which was
 `table_unreadable` for a table and `sql_refused` for a SQL text, and the finding of a reload with
 `strict=true` for it is `load-check-incomplete`, which was `load-table-missing` or `load-sql-refused`. The
