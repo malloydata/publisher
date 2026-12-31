@@ -633,6 +633,11 @@ describe("versions that declare different scopes", () => {
          await publish(V2, 2, s2, "explicit", "* * * * *");
          const versions = env.getVersionService()!;
          if (latest !== null) await versions.setLatest(PKG, latest);
+         // One start for both passes. The cold pass arms from the first
+         // pass's runs, which are later than it, so its first tick is never
+         // past a minute they crossed (that tick would rightly catch up, and
+         // the second would fire again).
+         const now = Date.now();
          for (const cold of [false, true]) {
             if (cold) await restart();
             const before = new Set(
@@ -644,9 +649,8 @@ describe("versions that declare different scopes", () => {
                service,
                { tickIntervalMs: 60_000, maxFiresPerTick: 10 },
             );
-            const now = Date.now();
             await sched.tick(now);
-            await sched.tick(now + 120_000);
+            await sched.tick(now + 600_000);
             const runs = await Promise.all(
                (await repo.listMaterializations(ENV_ID, PKG))
                   .filter((m) => !before.has(m.id))
