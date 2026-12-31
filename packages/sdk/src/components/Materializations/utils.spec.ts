@@ -129,7 +129,10 @@ describe("runLabel and runColor", () => {
 });
 
 describe("a run that did not build everything", () => {
-   const run = (of: object, status = MaterializationStatus.ManifestFileReady) =>
+   const run = (
+      of: object,
+      status: MaterializationStatus = MaterializationStatus.ManifestFileReady,
+   ) =>
       ({
          status,
          metadata: {
