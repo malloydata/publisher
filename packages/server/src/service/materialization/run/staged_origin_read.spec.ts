@@ -11,8 +11,17 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   type Mock,
+   spyOn,
+} from "bun:test";
 import * as fs from "fs";
+import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { DuckDBStreamStalledError } from "../../../errors";
@@ -63,13 +72,23 @@ async function retryingStall<T>(read: () => Promise<T>): Promise<T> {
    }
 }
 
+/** A disk of 10 GiB with `free` bytes available, as `statfs` reports it. */
+const disk = (free: number) => async () =>
+   ({ bavail: free, bsize: 1, blocks: 10 * 1024 ** 3 }) as never;
+
 describe("an extract's staged origin read", () => {
    let dir: string;
+   /**
+    * The free-space check's disk: ample, so no read here depends on how full
+    * the machine running the spec is.
+    */
+   let statfs: Mock<typeof fsp.statfs>;
    let origin: DuckDBConnection;
    let dest: DuckDBConnection;
    let restoreSettings: () => void;
 
    beforeAll(async () => {
+      statfs = spyOn(fsp, "statfs").mockImplementation(disk(4 * 1024 ** 3));
       // A stalled stream fails in seconds, not at the file's timeout.
       restoreSettings = installSettings({
          env: { PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS: "10000" },
@@ -112,6 +131,7 @@ describe("an extract's staged origin read", () => {
       await dest.close();
       fs.rmSync(dir, { recursive: true, force: true });
       restoreSettings();
+      statfs.mockRestore();
    });
 
    /** Every column of `table`, as text a comparison cannot round. */
@@ -457,8 +477,6 @@ describe("an extract's staged origin read", () => {
    it("stops a stage that would leave its disk under the free-space floor", async () => {
       const staging = await stagingDirectory();
       try {
-         const disk = (free: number) => async () =>
-            ({ bavail: free, bsize: 1, blocks: 10 * 1024 ** 3 }) as never;
          await assertStagingSpace(staging.dir, disk(4 * 1024 ** 3));
          await expect(
             assertStagingSpace(staging.dir, disk(100 * 1024 ** 2)),
@@ -478,6 +496,29 @@ describe("an extract's staged origin read", () => {
             ),
          ).rejects.toThrow("would leave its disk under");
       } finally {
+         await staging.remove();
+      }
+   });
+
+   it("stops a large read whose disk is under the free-space floor", async () => {
+      const staging = await stagingDirectory();
+      statfs.mockImplementation(disk(100 * 1024 ** 2));
+      try {
+         await expect(
+            retryingStall(() =>
+               stageOriginRead(
+                  { connection: origin },
+                  "SELECT i AS id, repeat('x', 200) AS pad FROM range(300000) r(i)",
+                  [
+                     { name: "id", type: "BIGINT" },
+                     { name: "pad", type: "VARCHAR" },
+                  ],
+                  staging.dir,
+               ),
+            ),
+         ).rejects.toThrow("would leave its disk under 1024 MiB free");
+      } finally {
+         statfs.mockImplementation(disk(4 * 1024 ** 3));
          await staging.remove();
       }
    });
