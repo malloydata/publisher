@@ -181,7 +181,7 @@ source: compared_query is query_change extend {
     #(doc) Whether a stored table answered the query with the change in place. The change gets no credit for the time of a query the database answered. False when it was not measured.
     is_answered_by_table is candidate_ms is not null and (with_it.table_calls ?? 0) > 0
 
-    #(doc) What the change did to the query: faster (only when a stored table answered it), slower, same, noisy (its timings spread too far to tell, or moved though no stored table answered it), cached (not compared: no stored table answered it, and the database read nothing on one side only, so that time is its cache's) or not_measured.
+    #(doc) What the change did to the query: faster (only when a stored table answered it), slower, same, noisy (its timings spread too far to tell, or the rounds of timing disagree, or moved though no stored table answered it), cached (not compared: no stored table answered it, and the database read nothing on one side only, so that time is its cache's) or not_measured.
     move is
       pick 'cached' when (candidate_ms is not null and is_answered_by_table = false and ((base_bytes = 0 and candidate_bytes > 0) or (base_bytes > 0 and candidate_bytes = 0))) ?? false
       pick 'noisy' when timed_move = 'faster' and is_answered_by_table = false
@@ -1043,7 +1043,7 @@ source: middle_bytes is query_time -> {
 
 #|(doc)
 Every timed run of a query. One row per query per repeat per model version per run (each
-query is timed three times). Use it for how fast queries are, which are slowest, how much the
+query is timed three times, and up to nine to settle whether a stored table made it faster or slower). Use it for how fast queries are, which are slowest, how much the
 database reads, and whether a stored table answered a query.
 |#
 source: query_timings is query_time extend {
@@ -1081,7 +1081,7 @@ source: query_timings is query_time extend {
     is_now is in_run.is_newest_finished and model_version = in_run.final_model_version
 
   measure:
-    #(doc) How long a query takes, in milliseconds: the middle (median) of its tries, normally three, on one model in one run. Failed tries are left out. This is the time the loop decides on. Group by query_id: over several queries it is the average of their medians.
+    #(doc) How long a query takes, in milliseconds: the middle (median) of its tries, three to nine, on one model in one run. Failed tries are left out. Whether a change made a query faster is settled by rounds of three tries, not by this time: read move. Group by query_id: over several queries it is the average of their medians.
     median_ms is mt.median_ms.avg()
 
     #(doc) The bytes the database reads for one run of a query: the middle (median) of its tries. Failed tries are left out. Group by query_id, as for median_ms.

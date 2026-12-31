@@ -82,8 +82,8 @@ kept. It keeps at most as many edits as there are working questions, so it alway
    score of a question is how many of the needed fields came back, counted on each try, and a field that was `NEVER-ASKED` is in no count. `next`
    lists those apart: they go to a person, or to an edit of the package's own guidance in the answer stage. An edit is kept when more questions gain than lose.
 2. *Answers.* Every question is answered again three times, first with all the kept search edits together. Finding more is a gain by itself, so they stay when the
-   answers stayed the same. They are taken out, all of them, only when the answers got worse: more working questions lost than gained, or a
-   held-out question lost. After that each edit is tested on answers, and has to gain.
+   answers stayed the same. They are taken out, all of them, when the answers got worse: more working questions lost than gained, or a
+   held-out question lost. They also come out, and wait for a person, when agents' searches lose a field (below). After that each edit is tested on answers, and has to gain.
    An agent that ran a query and ends its turn without printing it, on any model and any question, is asked once for its
    final answer, with no tools. What it says then stands. `status` says how many had to be asked.
 
@@ -121,7 +121,7 @@ agents do get back. The reason names some.
 
 **An answer edit must not undo what search found.** When every needed field came back on every try of a question before the edit, over all the searches
 its agents sent, and not with it, the question has lost a field. One try is asked again three more times, as above. When it holds, an edit that the answers
-would keep waits for a person instead. The reason names the question and the field. The end summary says which search misses came with a wrong answer and which with a right one.
+would keep waits for a person instead, and so do the kept search edits together. The reason names the question and the field. The end summary says which search misses came with a wrong answer and which with a right one.
 
 An edit that is not kept is taken out of the files. That is so when it is dropped, and also when it *waits*: the
 result rests on a golden the judge doubts, or on too few verdicts, and a person has to look. Its text is saved. When a later kept edit makes the
@@ -226,24 +226,23 @@ a bill. Pass on what `next` says is not counted. Do not choose a goal or a price
    run `next`. Until then no query uses the table, and the reason a query gives is `NOT_BUILT`, although the package
    status still says `bound`.
 4. **Measure.** After that, `next` starts a second run. It times the same queries on the version before the publish
-   and on the new one, in turns, so a busy hour slows both. Every query is timed once for all the picked tables, and
+   and on the new one, in turns, so a busy hour slows both. One timing serves all the picked tables, and
    `next` says for each table: keep it or go back. The old version has to stay published until this is done.
 
-With the goal `"faster"`, a table is kept when a query it answers got faster by more than the query's own times spread, no query got slower,
+With the goal `"faster"`, a table is kept when a query it answers got clearly faster, no query got slower,
 and every row is the same. The last digits of a decimal number may differ, by up to a billionth of its value: a table
-adds the same numbers in another order. The reason then says so, with the largest difference. Whole numbers, text,
+adds the same numbers in another order. Whole numbers, text,
 dates and the number of rows have to be equal, and so does the order when the query sets one. A query
-that timed out before and has an answer now is a reason to keep the table, but what it saves was not measured, and the
-reason says so. Each picked table gets the credit for the queries it answered, and none for a query that another
+that timed out before and has an answer now is a reason to keep the table, but what it saves was not measured. Each picked table gets the credit for the queries it answered, and none for a query that another
 picked table answered or one that was there before. An older server does not say which stored view answered. The credit
 then goes to the table whose view or named query the query calls by name. When that settles nothing, as for two rollups
-it does not name, the query is a gain for neither and, if it got slower, counts against both. The reason says so, and
-such tables are published one at a time.
-A query that looks slower on the new version is timed again on both, in turns, before it counts. If it is still slower
-and no picked table answered it, no table is dropped for it: nothing in the publish changes how it runs. The tables
-wait for a person, and the reason names the query. A query a table answers that looks faster by less than its times
-spread is timed again the same way. It then counts as faster when every time with the table is under every time
-without it. If not, the table waits for a person, with the times in the reason, and is not sent back. Go back is for a
+it does not name, the query is a gain for neither and, if it got slower, counts against both. Such
+tables are published one at a time.
+One round of three calls on each version settles nothing, since a server can be slow or quick for a minute. A query that looks
+slower, or that a table seems to make faster, is timed again on both, in turns. If the two rounds disagree a third
+is timed, and two of three decide. A gain also counts when every time with the table is under every time
+without it. If nothing settles it, the table waits for a person, with the times in the reason.
+A slower query that no picked table answered drops no table, since the publish does not change how it runs: the tables wait for a person. Go back is for a
 query that fails, returns other rows or got slower, and for a table that makes no query faster. A query that fails on both versions blocks nothing. The reason counts it with the
 others whose rows could not be compared. When rows differed and could not be read again to settle it, the table
 waits for a person. A query can go on without the table: `status` names each one that was predicted to use it
@@ -252,7 +251,7 @@ the next, a person may settle it: submit `{"keep": "what they said", "picked_by"
 `"reject"`. A table that changed rows cannot be kept, nor, with the goal `"faster"`, one that made a query it answered slower. If the data was loaded after the
 table was built, its rows can differ for that reason alone: have it built again, then offer it in a new run.
 
-If it says keep, two things are a person's. The old version is no longer needed for measuring and can be retired. The
+If it says keep, two things are a person's. The old version can be retired. The
 table is not built again by itself: after each data load they run the build of step 3 again, or give the package a schedule.
 
 If it says go back for a table, `next` prints that table's line. Take it out of the model by hand, and have a person
@@ -349,8 +348,8 @@ A person does this once. The computer needs Python 3.11 or newer, the `duckdb` c
 2.1.295 or newer: `claude --version` says which it is, and an older one lacks or does not fully keep `--restricted`, which every agent is started with.
 
 1. Put the model's folder in a git checkout with no uncommitted change.
-2. Serve it in watch mode, so that a saved edit is served. The config file names one environment, and the package in
-   it by the folder's path:
+2. Serve it in watch mode, so that a saved edit is served. Any running Publisher that does so will do. To
+   start one, with a config file that names one environment and, in it, the package by its folder's path:
    `npx @malloy-publisher/server@latest --config publisher.config.json --watch-env ENV --init`
 3. Write `DIR/loop.toml`. `scripts/loop_host_local.py` says what it holds.
 4. Import the questions and goldens:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -22,6 +23,12 @@ class CannotAsk(Exception):
     def __init__(self, why: str, payload: Any = None, status: int | None = None):
         super().__init__(why)
         self.payload, self.status = payload, status
+
+
+# What a server says for a moment while it cannot find an environment it serves. It comes as HTTP 400, like a query's own fault, and
+# says nothing about the query: the same request is answered a moment later.
+AWAY = re.compile(r'Environment \\?"[^"]*" could not be resolved to a path')
+AWAY_S = 2      # how long to wait before asking again
 
 
 def token_headers(url: str) -> dict[str, str]:
@@ -59,6 +66,19 @@ def _json(text: str, url: str) -> Any:
 class Package:
     """One package of one Publisher. Every REST request goes through `send`."""
     send = staticmethod(send)
+    sent_at = 0.0       # when the newest request was sent: a caller that times one leaves out a first one that found no environment
+
+    def _ask(self, url: str, body: Any = None, timeout: float = 60) -> str:
+        """Send it, and once more when the server could not find its environment just then (AWAY). No other refusal is sent again."""
+        for last in (False, True):
+            self.sent_at = time.perf_counter()
+            try:
+                return self.send(url, body, timeout)
+            except CannotAsk as e:
+                if last or not AWAY.search(str(e)):
+                    raise
+            time.sleep(AWAY_S)
+        raise AssertionError("not reached")
 
     def __init__(self, base: str, environment: str, package: str):
         self.base, self.environment, self.package = base.rstrip("/"), environment, package
@@ -67,11 +87,11 @@ class Package:
     def get(self, path: str = "", timeout: int = 60) -> Any:
         """GET a path under the package: `get("/status")`."""
         url = f"{self.base}/{self.path}{path}"
-        return _json(self.send(url, timeout=timeout), url)
+        return _json(self._ask(url, timeout=timeout), url)
 
     def post(self, path: str, body: Any, timeout: int = 180) -> Any:
         url = f"{self.base}/{self.path}{path}"
-        return _json(self.send(url, body, timeout), url)
+        return _json(self._ask(url, body, timeout), url)
 
     def server(self) -> dict[str, Any]:
         """The server's own status: `version`, `loadErrors`, `environments`."""

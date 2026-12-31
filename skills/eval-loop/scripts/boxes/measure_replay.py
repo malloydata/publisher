@@ -80,14 +80,14 @@ def timed_query(base: str, environment: str, package: str, model: str, malloy: s
     server names them, `errorReason`, `errorFindingCode`, and `errorExtract` when an extract refused."""
     out: dict[str, Any] = {"rows": [], "error": None, "roundTripMs": None, "rowsCapped": None,
                            **dict.fromkeys(("executionTimeMs", "servedFrom", "queryCostBytes", "path", "queryCorrelationId"))}
-    t0 = time.perf_counter()
+    server = SignedIn(base, environment, package, sign_in)
     try:
-        got = SignedIn(base, environment, package, sign_in).post(
+        got = server.post(
             f"/models/{urllib.parse.quote(model, safe='')}/query", _body(malloy, givens, version), timeout)
     except publisher_client.CannotAsk as e:
         # A refusal reads `HTTP 403: ...`: the address is the same on every query.
         return {**out, "error": re.sub(r"^(HTTP \d+) from \S+: ", r"\1: ", str(e))[:400], **refusal_of(e)}
-    out["roundTripMs"] = round((time.perf_counter() - t0) * 1000, 1)
+    out["roundTripMs"] = round((time.perf_counter() - server.sent_at) * 1000, 1)
     got = got if isinstance(got, dict) else {}
     try:
         rows = json.loads(got["result"]) if isinstance(got.get("result"), str) else got.get("result")

@@ -52,8 +52,9 @@ RULES THIS FILE KEEPS
 - A picked table gets the credit for the queries it answered, and for no other: none when the server did not say which
   table answered, unless the query calls its view or named query by name. A query that got slower, failed or changed rows
   counts against the table that answered it. With the goal cost a slower query is named and drops nothing: the table is kept when a
-  day costs less with it, its builds counted. A query that looks slower is timed again before it counts. One that is still
-  slower, and that no picked table answered, drops no table: they wait for a person.
+  day costs less with it, its builds counted. A query that looks slower, or that a table seems to make faster, is timed again
+  before it counts, and two of at most three rounds have to agree (query_result). One that is still slower, and that no picked
+  table answered, drops no table: they wait for a person.
 - A run that cannot measure ends or waits, with its reason saved.
 """
 from __future__ import annotations
@@ -82,6 +83,7 @@ import simulate
 from boxes import measure_replay, same_rows, speed_rules
 from loop import Row, Rows, Stop, now
 
+ROUNDS = 3         # how often a query is timed REPEATS times on both versions, at most. Two rounds that agree settle it
 REPEATS = 3
 TOP = 20            # queries timed, unless loop.toml says another number
 OPTIONS = 12        # tables shown to the person. The simulator keeps as many for one source
@@ -251,11 +253,24 @@ def own_failure(got: Row) -> bool:
     return measure_replay.timed_out(got) or str(got["error"]).startswith(("HTTP 4", "HTTP 500", "HTTP 504")) or TOO_BIG in str(got["error"])
 
 
+def round_move(was: list[float], got: list[float], by: str) -> str:
+    """How one round of timing says a query moved. `noisy`: the middle times moved beyond the band and the floor, and the
+    times of the round spread wider than that. `by`: what answered it on the new version, "table" or "live"."""
+    old, new = statistics.median(was), statistics.median(got)
+    way, _ = speed_rules.query_move(old, new, speed_rules.LATENCY_BAND, speed_rules.MIN_DELTA_MS, max(speed_rules.spread(x) or 0 for x in (was, got)), by)
+    return way if way != "within" else "same" if speed_rules.speed(old, new) == "within" else "noisy"
+
+
 def query_result(before: Rows, after: Rows, mine: Any) -> dict[str, Any]:
     """One query on the two versions, timed in turns: how it moved, whether its rows are the same (None: cannot be told),
-    and whether the picked table answered it. `mine` says whether a row's `answered_by` is the picked table. `noisy`: the
-    middle times moved beyond the band and the floor, and the times spread wider than that. Once it was timed again
-    (State.untimed), such a gain is `faster` when every time on the new version is under every time on the old one."""
+    and whether the picked table answered it. `mine` says whether a row's `answered_by` is the picked table.
+
+    A round is REPEATS calls on each version. A server can be slow, or quick, for a minute, and then all calls of a round are:
+    their middle time and their spread do not show it. So `faster` and `slower` need two rounds that say so, of at most
+    ROUNDS, and one round never outweighs another by how far off it is. The rounds are not pooled for that reason. One
+    exception: a gain is `faster` too when, over two rounds or more, every time with the table is under every time without.
+    `open`: one more round is needed to tell (State.untimed asks for it). `noisy`: the rounds do not settle it. `doubt`:
+    and one of them said slower."""
     old, new = middle(before, "ms"), middle(after, "ms")
     hashes = [{r["rows_hash"] for r in side if not r["error"]} for side in (before, after)]
     same = None if any(len(h) != 1 or None in h for h in hashes) else hashes[0] == hashes[1]
@@ -267,25 +282,31 @@ def query_result(before: Rows, after: Rows, mine: Any) -> dict[str, Any]:
     if old is None or new is None or out["broke"]:
         return out
     was, got = ([r["ms"] for r in side if not r["error"]] for side in (before, after))
-    noise = max(speed_rules.spread(x) or 0 for x in (was, got))
     by = "table" if any(r["served_from"] == "stored_table" for r in after) else "live"
-    way, _ = speed_rules.query_move(old, new, speed_rules.LATENCY_BAND, speed_rules.MIN_DELTA_MS, noise, by)
-    quiet = speed_rules.speed(old, new)     # what it would be if its times did not spread
-    if way == "within" and quiet == "faster" and min(len(was), len(got)) >= 2 * REPEATS and max(got) < min(was):
-        way = "faster"
-    if way == "faster" and not out["table"]:      # the publish did not change how it runs, so its times only vary
-        way = "within"
+    full = min(len(was), len(got)) // REPEATS
+    said = [round_move(was[i:i + REPEATS], got[i:i + REPEATS], by) for i in range(0, max(full, 1) * REPEATS, REPEATS)]
+    if not out["table"]:            # the publish did not change how it runs, so its times only vary
+        said = ["noisy" if x == "faster" else x for x in said]
+    apart = out["table"] and len(said) > 1 and max(got) < min(was) and speed_rules.speed(old, new) == "faster"
+    agreed = "faster" if apart else next((x for x in said if said.count(x) > 1), None)
+    if len(said) == 1:
+        more = said[0] == "slower" or out["table"] and (said[0] == "faster" or said[0] == "noisy" and new < old)
+        agreed = None if said[0] in ("faster", "slower") else said[0]
+    else:
+        more = not agreed and len(said) < ROUNDS
+    move = agreed or "noisy"
     out["times"] = f"{ms_said(old)} before ({ms_said(min(was))} to {ms_said(max(was))}), {ms_said(new)} now ({ms_said(min(got))} to {ms_said(max(got))})"
-    return {**out, "move": way if way != "within" else "same" if quiet == "within" else "noisy"}
+    return {**out, "move": move, "open": more, "doubt": move == "noisy" and "slower" in said}
 
 
 def decide(results: dict[str, dict[str, Any]], cost: tuple[Row, Row] | None = None) -> dict[str, Any]:
     """Keep one table or go back, from query_result of every query. The two versions were timed in turns, so what
     differs between them is the publish, and not the day or the warehouse. A query marked `other` was answered by another
-    table of the same publish: it counts for and against that one. A query is called slower only beyond the band, the floor
-    and the spread of its own times, after it was timed again (State.untimed). When no picked table answered it, nothing in the
+    table of the same publish: it counts for and against that one. A query is called slower, or faster, only when two rounds of
+    timing say so (query_result). When no picked table answered a slower one, nothing in the
     publish changed how it runs: it keeps a table from being kept, and the table waits for a person. So does a table whose only
-    gain is still inside the spread of the times after it was timed again: that is not shown, and it is no reason to go back.
+    gain the rounds do not settle, and one that a round called slower for a query it answered while the others did not agree:
+    neither is shown, and it is no reason to go back.
     A query marked `unclear` was answered by a new table the server did not name, maybe this one: slower, it counts against it.
     `cost`: what a day costs without the table and with it, given when the goal is cost. That decides then, and a slower query is
     named and drops nothing. Other rows, or a query that fails, still do. `costed` counts no unclear difference in time as a saving,
@@ -296,8 +317,11 @@ def decide(results: dict[str, dict[str, Any]], cost: tuple[Row, Row] | None = No
     faster, slower = those(lambda r: r["move"] == "faster" and r["table"]), those(lambda r: r["move"] == "slower")
     changed, own = those(lambda r: r["same_rows"] is False), [q for q in slower if results[q]["table"] or results[q].get("unclear")]
     hidden = those(lambda r: r["table"] and r["move"] == "noisy" and r["candidate_ms"] < r["base_ms"])
+    doubt = those(lambda r: r.get("doubt") and (r["table"] or r.get("unclear")))
     unsure = those(lambda r: r.get("unread") or r["table"] and not r.get("late") and (r["same_rows"] is None or r["move"] == "not_measured"))
     late, said = those(lambda r: r.get("late") and r["table"]), lambda qs: ", ".join(qs)
+    split = ("the rounds of timing do not agree on whether the table makes a query slower: "
+             + "; ".join(f"{q} took {results[q]['times']}" for q in doubt) + ". That is no reason to go back, and none to keep it: a person decides")
     spread = ("A query the table answers looks faster, and its times spread too widely to show it, also when timed again: "
               + "; ".join(f"{q} took {results[q]['times']}" for q in hidden) + ". That is no reason to go back: a person decides")
     if refused:
@@ -339,6 +363,8 @@ def decide(results: dict[str, dict[str, Any]], cost: tuple[Row, Row] | None = No
         else:
             result, why = "dropped", "a day does not cost less with it"
         why += f". {said(slower)} got slower" if slower else ""
+    elif doubt:
+        result, why = "waits", split
     elif not faster and not late and hidden:
         result, why = "waits", spread[:1].lower() + spread[1:]
     elif not faster and not late:
@@ -417,7 +443,7 @@ class State:
         """The timings of a run by query, on one model version or on every one it timed. A call the warehouse's cache
         answered counts for nothing beside one that was timed."""
         out: dict[str, Rows] = {}
-        for r in self.host.rows("query_time", run_id=run_id, **({"model_version": model} if model else {})):
+        for r in sorted(self.host.rows("query_time", run_id=run_id, **({"model_version": model} if model else {})), key=lambda r: r["repeat_n"]):
             out.setdefault(r["query_id"], []).append(r)
         for q, rows in out.items():
             ran = {r["model_version"] for r in rows if r["ms"] is not None}
@@ -430,18 +456,18 @@ class State:
 
     def untimed(self) -> dict[str, dict[str, int]]:
         """For each query that is not timed yet, the calls saved so far on each model that still needs one. A model is
-        done after REPEATS calls, or one that failed or that a cache answered: the next one would too. A query that looks
-        slower on the new version after those, or that a table answers and looks faster by less than its times spread, gets
-        as many again on both, in turns, before it counts (`self.most`)."""
+        done after REPEATS calls, or one that failed or that a cache answered: the next one would too. While the rounds a query
+        has do not settle how it moved (query_result's `open`), it gets one more on both, in turns (`self.most`). The other
+        queries are timed in between, so the rounds lie apart in time."""
         ids, rows, self.most = json.loads(self.run["query_ids"]), {}, {}
         for r in sorted(self.host.rows("query_time", run_id=self.run["run_id"]), key=lambda r: r["repeat_n"]):
             rows.setdefault((r["query_id"], r["model_version"]), []).append(r)
         left = {}
         for q in ids:
             sides = [rows.get((q, m), []) for m, _ in self.sides()]
-            first = query_result(*(x[:REPEATS] for x in sides), bool) if len(sides) == 2 and min(map(len, sides)) >= REPEATS else {"move": None}
-            again = first["move"] == "slower" or first["move"] == "noisy" and first["table"] and first["candidate_ms"] < first["base_ms"]
-            self.most[q] = REPEATS * (2 if again else 1)
+            full = min(map(len, sides)) // REPEATS if len(sides) == 2 else 0
+            more = full and query_result(*(x[:full * REPEATS] for x in sides), bool).get("open")
+            self.most[q] = REPEATS * (full + 1 if more else max(full, 1))
             left[q] = {m: len(x) for (m, _), x in zip(self.sides(), sides) if len(x) < self.most[q] and not any(r["error"] for r in x)}
         return {q: x for q, x in left.items() if x}
 

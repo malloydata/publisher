@@ -253,6 +253,8 @@ class SlippedQuestions(unittest.TestCase):
         got = loop.result_of(s, s.open)
         self.assertEqual((got["result"], got["gained"], got["lost"]), ("waits", 1, 0))
         self.assertIn("search no longer returns every field that 1 question(s) need, as it did on every try before: b (s.g)", got["reason"])
+        with mock.patch.object(loop.State, "is_together", lambda s, c: True):       # the kept search edits together are held to it too
+            self.assertEqual(loop.result_of(s, s.open)["result"], "waits")
 
     def test_a_field_lost_on_one_try_is_asked_again_and_only_then_counts(self):
         s = self.with_searches({"v0": "yyy", "v1": "yyn"})
