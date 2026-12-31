@@ -24,6 +24,9 @@ export interface StringReads {
    probes?: { sql: string; fields: string[][] }[];
    /** Fields that no query selects, by path. How they compare is not known. */
    unprobed?: string[][];
-   /** Tables whose columns the catalog tells it of, in place of probes. */
+   /**
+    * Tables that the catalog is asked of: how BigQuery compares their columns, in
+    * place of probes; elsewhere which of their columns are real (`domain/real_tables.ts`).
+    */
    tables?: string[];
 }

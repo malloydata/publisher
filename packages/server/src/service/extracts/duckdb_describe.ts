@@ -37,7 +37,7 @@ import type { ExtractDescribeColumn } from "../model/ir/extract_query_shape";
 import {
    BINARY_COLLATION,
    collationOf,
-   DUCKDB_COLLATE_DEFINITIONS,
+   DUCKDB_COLLATIONS_HELD,
    duckdbDefaultCollation,
    duckdbTableCollations,
 } from "../materialization/domain/collation";
@@ -365,7 +365,7 @@ export async function describeDuckdbColumns(
    const instanceDefault = duckdbDefaultCollation(setting?.c);
    const [defs] = await deadline.bound(
       "the collation read",
-      io.rows(DUCKDB_COLLATE_DEFINITIONS),
+      io.rows(DUCKDB_COLLATIONS_HELD),
    );
    // A COLLATE that could reach a column the table read cannot place.
    const collateReachable =

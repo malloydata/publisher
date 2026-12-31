@@ -39,6 +39,7 @@ import { READ_LIVE_UNRECORDED, type OnMiss } from "../inputs/schema_source";
 import { refusedToBuilds } from "../inputs/duckdb_release_reads";
 import type { LoadInputsResult } from "./load/protocol";
 import {
+   dialectsOf,
    refusalFindingFor,
    refusalOf,
    refusedSourcesOf,
@@ -476,6 +477,7 @@ import {
 import { sha256Hex } from "../address/digest";
 import { parseSourceID } from "../core/source_identity";
 import {
+   refusedSinceLoad,
    columnsBySource,
    VersionPermits,
    type VersionPermitsParts,
@@ -523,6 +525,8 @@ export interface PackageOfVersion {
       VersionPermitsParts,
       "checks" | "version" | "loadedAt" | "judgedBy"
    >;
+   /** The dialect of a connection of its environment now; undefined where nothing tells it. */
+   dialectNow?(connectionName: string): string | undefined;
    /** Its environment's destinations, for a package that declares extracts. */
    extracts?: ExtractEnvironment;
    /** A read or a build found the stored tables at `addresses` altered: bind the version anew. */
@@ -1059,6 +1063,7 @@ export class Package implements LoadGatedPackage {
    public runInputs: PackageToRun["runInputs"];
    /** {@link PackageOfVersion.incompatibleFound}. */
    private incompatibleFound: PackageOfVersion["incompatibleFound"];
+   private dialectNow: PackageOfVersion["dialectNow"];
    private get mz(): PackageMaterialization {
       if (this.held) {
          const { version, errorOf } = this.held;
@@ -1068,6 +1073,7 @@ export class Package implements LoadGatedPackage {
                ("failed" in stored ? { failed: stored.failed } : { stored })),
             ...(binding.bound && { bound: binding.bound }),
             copies: binding.copies,
+            ...(binding.strings && { strings: binding.strings }),
             readable: (some = paths) => some.every((path) => !errorOf(path)),
             declaredOnSurface: version.listing.declaredOnSurface,
          });
@@ -1646,7 +1652,21 @@ export class Package implements LoadGatedPackage {
 
    private askPermitsFor(modelPath: string, model: Model): void {
       const { permits } = this;
-      if (!permits) return;
+      if (!permits) {
+         let compiledIn: ReturnType<typeof dialectsOf> | undefined;
+         model.setChangedDialect?.(() => {
+            compiledIn ??= dialectsOf(model.getModelDef()?.contents);
+            for (const [name, dialects] of compiledIn) {
+               const now = this.dialectNow?.(name);
+               if (now === undefined) continue;
+               if (dialects.size > 1 || !dialects.has(now)) {
+                  return (...of) => this.changedSinceLoad(...of);
+               }
+            }
+            return undefined;
+         });
+         return;
+      }
       model.setAskPermit?.(
          async (compiled, { pinned, ...asker }) => {
             const { queried = "query" } = asker;
@@ -1670,6 +1690,22 @@ export class Package implements LoadGatedPackage {
                (query) => permits.noteRejected(query),
                () => {},
             ),
+      );
+   }
+
+   private changedSinceLoad(
+      compiled: CompiledQuery,
+      sourceName: string | undefined,
+   ): LoadFinding | undefined {
+      const { dialectNow } = this;
+      return (
+         dialectNow &&
+         refusedSinceLoad(compiled, {
+            environment: this.environmentName,
+            package: this.packageName,
+            sourceName,
+            dialectNow,
+         })
       );
    }
 
@@ -2481,6 +2517,7 @@ export class Package implements LoadGatedPackage {
       permits,
       extracts,
       incompatibleFound,
+      dialectNow,
       asIfBuilt,
       overBuilt,
       runInputs,
@@ -2543,6 +2580,7 @@ export class Package implements LoadGatedPackage {
       );
       pkg.dryRun = dryRun;
       pkg.incompatibleFound = incompatibleFound;
+      pkg.dialectNow = dialectNow;
       pkg.asIfBuilt = asIfBuilt;
       pkg.overBuilt = overBuilt;
       pkg.runInputs =
@@ -3996,12 +4034,17 @@ export class Package implements LoadGatedPackage {
       modelDef: unknown,
       how?: { build: boolean },
    ): SourceRefusedError | undefined {
+      const { contents } = (modelDef ?? {}) as Partial<ModelDef>;
+      const changed = this.changedSinceLoad(
+         { query: root, contents, ...how },
+         name,
+      );
+      if (changed) return new SourceRefusedError(name, changed);
       const contract = this.inputs?.contract;
       if (!contract || !this.inputVerdicts) return undefined;
       const refusal = refusalOf(
          root,
-         (modelDef as { contents?: Record<string, unknown> } | undefined)
-            ?.contents,
+         contents,
          refusedToBuilds(
             this.inputVerdicts,
             new Set(

@@ -24,7 +24,7 @@ import { contractKeyName } from "../domain/column_contract";
 import { placedLeafKey } from "../domain/physical_table";
 import {
    collationOf,
-   DUCKDB_COLLATE_DEFINITIONS,
+   DUCKDB_COLLATIONS_HELD,
    type TableCollations,
 } from "../domain/collation";
 import { readTableCollations } from "./database_column_read";
@@ -786,7 +786,7 @@ export function keyCollationReader(
             await first("SELECT current_setting('default_collation') AS c")
          )?.c;
          if (String(c ?? "").trim() !== "") return false;
-         const n = (await first(DUCKDB_COLLATE_DEFINITIONS))?.n;
+         const n = (await first(DUCKDB_COLLATIONS_HELD))?.n;
          return Number(n ?? 1) === 0;
       },
    };

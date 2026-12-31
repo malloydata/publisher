@@ -9,7 +9,7 @@
  * definition it holds.
  */
 
-import { DUCKDB_COLLATE_DEFINITIONS } from "../../domain/collation";
+import { DUCKDB_COLLATIONS_HELD } from "../../domain/collation";
 import type { Collation, CollationReader, CatalogIO } from "./catalog_io";
 import { duckdbLiteral } from "../../../core/quoting";
 
@@ -25,7 +25,7 @@ async function duckdbCollation(io: CatalogIO, sql: string): Promise<Collation> {
       "SELECT current_setting('default_collation') AS c",
    );
    if (String(setting?.c ?? "").trim() !== "") return "unknown";
-   const [defs] = await io.rows(DUCKDB_COLLATE_DEFINITIONS);
+   const [defs] = await io.rows(DUCKDB_COLLATIONS_HELD);
    return Number(defs?.n ?? 1) === 0 ? "binary" : "unknown";
 }
 

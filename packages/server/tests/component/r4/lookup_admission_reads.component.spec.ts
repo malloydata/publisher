@@ -5,8 +5,7 @@
  * A query makes no catalog read and compiles nothing beyond its own to judge
  * a stored answer's string comparisons: what the source compares under was
  * read at the bind, and what the stored table holds was recorded by its
- * build. It walks the IR of its own source, once where the stored table
- * answers and twice where the query runs live. It answers every caller as live does:
+ * build. It walks the IR of its own source once. It answers every caller as live does:
  * a gate over a byte-exact string column is served from the stored table,
  * one over a NOCASE column answers live.
  */
@@ -67,7 +66,10 @@ describe("admission over a stored table", () => {
       }).restore;
       await freshLoadPool();
       for (const [s, collate] of Object.entries(SOURCES)) {
-         const loader = await loadFixture({ "m.malloy": modelOf(s, collate) });
+         const loader = await loadFixture(
+            { "m.malloy": modelOf(s, collate) },
+            collate ? {} : { rowsInFiles: [s] },
+         );
          loaders.push(loader);
          for (const [i, g] of CALLERS.entries()) {
             live.set(`${s}${i}`, await loader.run("m.malloy", query(s), g));
@@ -115,9 +117,9 @@ describe("admission over a stored table", () => {
       expect(spy.seen()).toBeGreaterThan(0);
       expect(spy.decisions()).toBeGreaterThan(0);
       expect(spy.calls).toEqual([]);
-      // Once for a query that the stored table answers, twice for a live one.
+      // Once for each query: the access rule alone keeps the live ones live.
       expect(await metrics.collectCounter("publisher_query_walks_total")).toBe(
-         (1 + 2) * CALLERS.length,
+         (1 + 1) * CALLERS.length,
       );
    });
 });

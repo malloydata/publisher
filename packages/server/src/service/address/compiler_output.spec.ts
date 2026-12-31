@@ -337,31 +337,47 @@ it("lists versions again after a change of what judges an author's SQL, and comp
    }
 });
 
-it("counts a row's models as good only where this release wrote them", () => {
-   // 0.31.0 to 0.32.2 differ by more than their listings: a model file's key
-   // is made another way since (`changes`). An earlier release's `listings`
-   // goes into EARLIER_LISTINGS again once one differs by its listings alone.
-   expect([...outputsOfGoodModels(stated)]).toEqual([VERSION_OUTPUT]);
-   const before = outputsOf({
+it("counts a row's models as good where only the plan of stored tables and the listings have changed since", () => {
+   // What releases from 0.32.3 on state where this release's file differs.
+   const storedTables =
+      "bc3d8792f6fc0da08184b9742e679e985f477abbd386ac8299d2fd7c1027d071";
+   const of0323 = outputsOf({ ...stated, storedTables }).versionOutput;
+   expect([...outputsOfGoodModels(stated)].sort()).toEqual(
+      [VERSION_OUTPUT, of0323].sort(),
+   );
+   // 0.31.0 to 0.32.2 differ by more: a model file's key is made another way
+   // since (`changes`).
+   const before = {
       ...stated,
+      storedTables,
       changes: stated.changes.slice(0, 1),
+   };
+   const of0320 = outputsOf(before);
+   const of031 = outputsOf({
+      ...before,
       listings:
          "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b",
    });
-   if (path.sep === "/") {
-      // What 0.31.0 to 0.31.3 write in a binding's row.
-      expect(before.versionOutput).toBe(
-         "cd3ebfec9bc788e882061ea95e38fe5d69d3103ee49b60df6c7b8ae1ba3ce005",
-      );
+   for (const { versionOutput, compilerOutput } of [of0320, of031]) {
+      expect(outputsOfGoodModels(stated).has(versionOutput)).toBe(false);
+      expect(compilerOutput).not.toBe(COMPILER_OUTPUT);
    }
-   expect(outputsOfGoodModels(stated).has(before.versionOutput)).toBe(false);
-   expect(before.compilerOutput).not.toBe(COMPILER_OUTPUT);
+   // What those releases write in a binding's row. Once more than these two
+   // differ, take the first out, here and in the list.
+   if (path.sep === "/") {
+      expect([of0323, of0320.versionOutput, of031.versionOutput]).toEqual([
+         "178cbee62f94d4886c8ea1d83f8be93d3be6cfe538e066b62ced55361238224c",
+         "f486185e7e390ae581d61f28f595d773c9452abe2fd10a0845ffc6e06912ebea",
+         "cd3ebfec9bc788e882061ea95e38fe5d69d3103ee49b60df6c7b8ae1ba3ce005",
+      ]);
+   }
    for (const change of [
       { changes: [...stated.changes, "Another."] },
       { versions: { ...stated.versions, "@malloydata/malloy": "9.9.9" } },
       { storedTables: "other" },
    ]) {
       const good = outputsOfGoodModels({ ...stated, ...change });
+      expect(good.has(of0323)).toBe(false);
       expect(good.has(VERSION_OUTPUT)).toBe(false);
    }
 });

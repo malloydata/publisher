@@ -2671,7 +2671,7 @@ source: orders is pg.table('public.orders') -> {
       for (const phrase of [
          "Only the copied query part counts: if it reads a given (`$NAME`) or passes through a gated source (`#(access_filter)`, `#(authorize)`, a row-level gate), through its own sources and their extend/derive chains, joins included, the package's load fails (`extract-caller-dependent`)",
          "A gate or a given on the target source itself, or in its extension (written outside the copied `-> { … }` part), does not refuse the extract: it is enforced at query time, per caller, over the copy.",
-         "so an `#(authorize)` or an `#(access_filter)` evaluated over it is as strict as it is live.",
+         "Write a rule that reads a field over [plain, stored columns](#what-an-access-rule-over-an-extract-may-compare); the package warns where one is written another way.",
          "The gates sit on `orders`, outside the copied `-> { … }` part, so the extract is built for no caller and is not refused. They apply per caller over the copy",
       ]) {
          expect(d).toContain(phrase);

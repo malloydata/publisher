@@ -25,6 +25,7 @@ import {
 import { fileURLToPath } from "url";
 import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../../constants";
 import { placeholderGivens } from "../../governance/givens";
+import { protectedGivens } from "../../governance/protected_givens";
 import "../../core/annotations/tag_copies";
 import "../../core/native_type_names";
 import { COMPILER_OUTPUT } from "../../address/compiler_output";
@@ -54,10 +55,13 @@ import type { AuthorModelInput } from "../../address/compiled_model_key";
 import type { IndexedDimension } from "../../materialization/domain/index_upstreams";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import type { BuildModels } from "../../materialization/plan/build_models";
+import type { AccessReads } from "../../materialization/domain/access_reads";
 import type { StringReads } from "../../materialization/domain/string_reads";
 import {
    refusingDeclarations,
    StoredTablesPlanner,
+   accessReadsOf,
+   sourcesOverExtracts,
    stringReadsOf,
    type AskedTable,
    type PlannedFile,
@@ -559,8 +563,11 @@ class Maker {
          dialectOf: (name) => this.given.dialects.get(name) ?? "",
          holdsExtract: (this.job.extracts?.bound.length ?? 0) > 0,
       });
-      const strings = await this.stringReads(planner.reaching);
-      return { ...planned, strings };
+      const reads = await this.readsOfSources(
+         planner.reaching,
+         planned.gateGivens,
+      );
+      return { ...planned, ...reads };
    }
 
    /** What the addresses of the tables are made of, beside the models. */
@@ -585,17 +592,27 @@ class Maker {
    }
 
    /**
-    * One compile for each source, and one for each field of a source where that fails.
-    * An error in them fails no plan: a source that is left out is one of which it is
-    * not known how it compares strings.
+    * How each source compares strings, and what its access rules compare. One compile
+    * for each source and for the gates on one, and one for each field of a source where
+    * that fails. An error in them fails no plan: a source that is left out is one of
+    * which it is not known how it compares strings, and that no warning speaks of.
     */
-   private async stringReads(
+   private async readsOfSources(
       sources: readonly ReachingSource[],
-   ): Promise<StringReads[]> {
-      const found: StringReads[] = [];
+      gateGivens: readonly string[],
+   ): Promise<{ strings: StringReads[]; access: AccessReads[] }> {
+      const strings: StringReads[] = [];
+      const access: AccessReads[] = [];
+      const seen = new Set(sources.map(({ source }) => source.sourceID));
       for (const [path, save] of this.models) {
          const own = sources.filter(({ modelPath }) => modelPath === path);
-         if (own.length === 0) continue;
+         const overExtracts = (
+            this.job.extracts?.bound.length
+               ? sourcesOverExtracts(path, save.model)
+               : []
+         ).filter(({ source: { sourceID } }) => !seen.has(sourceID));
+         for (const { source } of overExtracts) seen.add(source.sourceID);
+         if (own.length + overExtracts.length === 0) continue;
          const asked = this.given.over(
             async (connections) => {
                const { materializer } = this.plannedFile(
@@ -603,13 +620,21 @@ class Maker {
                   save,
                   connections,
                );
+               const compiles = {
+                  load: (query: string) => materializer.loadQuery(query),
+                  givens: placeholderGivens(save.givens),
+                  mustThrow: ofTheMachine,
+               };
+               const guarded = protectedGivens(save.model, gateGivens);
                for (const source of own) {
-                  const reads = await stringReadsOf(source, {
-                     load: (query) => materializer.loadQuery(query),
-                     givens: placeholderGivens(save.givens),
-                     mustThrow: ofTheMachine,
-                  });
-                  if (reads) found.push(reads);
+                  const reads = await stringReadsOf(source, compiles);
+                  if (reads) strings.push(reads);
+               }
+               for (const source of [...own, ...overExtracts]) {
+                  const rules = await accessReadsOf(source, compiles, (given) =>
+                     guarded.has(given),
+                  );
+                  if (rules) access.push(rules);
                }
             },
             await this.keys.dialectsHeldBy(path),
@@ -623,7 +648,9 @@ class Maker {
             );
          });
       }
-      return found.sort((a, b) => byCodepoint(a.sourceID, b.sourceID));
+      const bySource = (a: { sourceID: string }, b: { sourceID: string }) =>
+         byCodepoint(a.sourceID, b.sourceID);
+      return { strings: strings.sort(bySource), access: access.sort(bySource) };
    }
 
    private plannedFile(

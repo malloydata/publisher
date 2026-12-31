@@ -32,8 +32,8 @@ const FILES = {
    "data/docs.csv": `id,org\n10,1\n20,1\n30,1\n`,
    "m.malloy": `##! experimental { givens }
 given: USER :: number
-source: graw is duckdb.sql("SELECT * FROM read_csv_auto('data/grants.csv')")
-source: draw is duckdb.sql("SELECT * FROM read_csv_auto('data/docs.csv')")
+source: graw is duckdb.table('data/grants.csv')
+source: draw is duckdb.table('data/docs.csv')
 
 #(materialize) name="grants"
 source: grants is graw -> { where: expires_at > now; select: doc_id, user_id }

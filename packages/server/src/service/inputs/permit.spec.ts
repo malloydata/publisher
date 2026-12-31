@@ -22,6 +22,16 @@ const STATES: Record<string, InputState> = {
    broken: {
       verdict: { state: "broken", finding: { kind: "gone" } },
    },
+   moved: {
+      verdict: {
+         state: "broken",
+         finding: {
+            kind: "dialect_changed",
+            expected: "duckdb",
+            found: "postgres",
+         },
+      },
+   },
 };
 
 let asked: string[][];
@@ -172,6 +182,31 @@ describe("askPermit", () => {
       expect(
          await ask(["broken"], { reportsBreaks, ...managed }),
       ).toHaveProperty("refused");
+   });
+
+   it("refuses for a connection of another kind, also where breaks are only reported", async () => {
+      for (const reportsBreaks of [false, true]) {
+         for (const inputs of [
+            ["moved"],
+            ["bound", "moved"],
+            ["waiting", "moved"],
+            ["moved", "waiting"],
+         ]) {
+            for (const runs of [true, false]) {
+               expect(await ask(inputs, { reportsBreaks, runs })).toMatchObject(
+                  {
+                     refused: {
+                        kind: "input",
+                        finding: { kind: "dialect_changed" },
+                     },
+                  },
+               );
+            }
+         }
+      }
+      expect(
+         await ask(["broken", "moved"], { reportsBreaks: true }),
+      ).toMatchObject({ refused: { finding: { kind: "dialect_changed" } } });
    });
 
    it("asks the settings first: SQL they do not allow starts no check", async () => {

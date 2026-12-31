@@ -16,7 +16,7 @@
 
 import type { Connection, ModelDef } from "@malloydata/malloy";
 import { digest } from "../../address/digest";
-import { isExtractBound } from "../../connections/connection_type";
+import { identityOf, isExtractBound } from "../../connections/connection_type";
 import { probeSaved } from "../../model/compile_facts";
 import { capabilitiesOf } from "../domain/dialect";
 import { runBounded } from "../domain/bounded_pool";
@@ -25,6 +25,7 @@ import { type CatalogIO, sharedCatalogIO } from "./collation/catalog_io";
 import {
    type CapabilityUnread,
    connectionCapability,
+   extractBoundCapability,
    type ConnectionCapability,
    type DryRunFallbackTold,
    DryRuns,
@@ -34,6 +35,7 @@ import {
    readOnPostgres,
    type SourceCapability,
    type StringCapabilities,
+   type UnplannedTables,
 } from "./source_capability";
 
 /** What one database is asked: of a source, or, with no `sourceID`, of itself. */
@@ -66,6 +68,7 @@ interface Told {
    host?: HostCollationReader;
    onUnread?(unread: CapabilityUnread): void;
    onDryRunFallback?(fallback: DryRunFallbackTold): void;
+   onUnplanned?(unplanned: UnplannedTables): void;
 }
 
 /**
@@ -158,17 +161,21 @@ async function askConnection(
    { connection: name, dialect, tables = [] }: StringQuestion,
    connection: Connection,
    io: CatalogIO,
-   { host, onUnread }: Told,
+   { host, onUnread, onUnplanned }: Told,
 ): Promise<StringAnswer | undefined> {
    if (isExtractBound(connection)) {
       // It refuses every statement but a read of its own extracts.
+      const { said, unread } = await extractBoundCapability(
+         dialect,
+         name,
+         connection,
+         async () => sharedCatalogIO(identityOf(connection) as Connection),
+         { onUnplanned },
+      );
       return {
          of: "connection",
-         said: {
-            dialect,
-            noDefaultCollation: false,
-            noCollateDefinitions: false,
-         },
+         said,
+         ...(unread && { unread: true as const }),
       };
    }
    const isTold = isDryRun(dialect);
@@ -188,6 +195,7 @@ async function askConnection(
       () => tables,
       {
          host,
+         onUnplanned,
          onUnread: (unread) => {
             failed = true;
             onUnread?.(unread);
@@ -290,6 +298,19 @@ export function keepingLastStrings(
 const isDryRun = (dialect: string) =>
    capabilitiesOf(dialect).stringCollation === "dataset";
 
+/** What each connection said of itself, by its name. */
+export function connectionsAsked({
+   questions,
+   answers,
+}: AskedStrings): Map<string, ConnectionCapability> {
+   const connections = new Map<string, ConnectionCapability>();
+   for (const { key, connection } of questions) {
+      const answer = answers.get(key);
+      if (answer?.of === "connection") connections.set(connection, answer.said);
+   }
+   return connections;
+}
+
 /**
  * How the sources of a model compare strings, by name, as read admission looks it
  * up. What is not in it, a field too, is not known, so it is never taken as alike.
@@ -298,11 +319,10 @@ export function stringCapabilitiesFrom(
    { contents }: Pick<ModelDef, "contents">,
    { questions, answers }: AskedStrings,
 ): StringCapabilities {
-   const connections = new Map<string, ConnectionCapability>();
+   const connections = connectionsAsked({ questions, answers });
    const said = new Map<string, SourceCapability>();
-   for (const { key, connection, sourceID } of questions) {
+   for (const { key, sourceID } of questions) {
       const answer = answers.get(key);
-      if (answer?.of === "connection") connections.set(connection, answer.said);
       if (answer?.of === "source") said.set(sourceID!, answer.said);
    }
    const sources = new Map<string, SourceCapability>();

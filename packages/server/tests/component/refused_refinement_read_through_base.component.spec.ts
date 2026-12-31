@@ -23,9 +23,7 @@ import {
 
 const MODEL = `##! experimental { persistence givens }
 given: ORG_ID :: number
-source: raw is duckdb.sql("""SELECT * FROM (VALUES
-  (1, 5.0), (1, 7.0), (2, 3.0)
-) AS t(org_id, amount)""")
+source: raw is duckdb.table('raw.csv')
 
 #(access_filter) org_id = $ORG_ID
 #(materialize) name="base"
@@ -43,6 +41,7 @@ source: rolled is base -> {
 }
 `;
 
+const RAW = "org_id,amount\n1,5.0\n1,7.0\n2,3.0\n";
 const QUERY = "run: refined -> { aggregate: total }";
 const CALLERS = [{ ORG_ID: 1 }, { ORG_ID: 2 }];
 /** A verdict as the wire carries it, a dry run's `servePath` included. */
@@ -61,7 +60,10 @@ describe("a refused refinement read through its base's table", () => {
    beforeAll(async () => {
       restore = installSettings({ env: {} }).restore;
       await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": MODEL });
+      loader = await loadFixture({
+         "m.malloy": MODEL,
+         "raw.csv": RAW,
+      });
       for (const c of CALLERS)
          live.push(await loader.run("m.malloy", QUERY, c));
       previewBefore = await loader.pkg.materialization().previewServeVerdicts();

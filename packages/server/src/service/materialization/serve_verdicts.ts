@@ -61,6 +61,7 @@ import {
    type CopyReport,
    holdsSource,
 } from "./serve/copy_report";
+import type { AskedStrings } from "./serve/string_answers";
 import { byActionability } from "./domain/source_decline";
 import { previewNativeSchema } from "./stored_column_types";
 import { reachableSourceIDs, SourceMap } from "./text/source_map";
@@ -125,6 +126,8 @@ export interface VersionTables {
    declaredOnSurface: readonly string[];
    /** Each model file that reads a bound table. No report: its copy is not made. */
    copies: readonly { modelPath: string; report?: CopyReport }[];
+   /** What its databases said of its sources. Absent: they were not asked. */
+   strings?: AskedStrings;
 }
 
 /** What a version would answer from, were its tables built. Nothing is bound. */

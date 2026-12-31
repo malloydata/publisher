@@ -108,6 +108,7 @@ function conformanceCases(): GoldenCase[] {
             stem: `conformance/${slug(shape.name)}.${variant}`,
             title: `conformance: ${shape.name} [${variant}]`,
             files: { ...DATA_FILES, ...renderFiles(shape, variant) },
+            rowsInFiles: shape.rowsInFiles,
             entry,
             queries: shape.queries.map((q) => ({
                name: q.name,
@@ -127,6 +128,7 @@ function featureCases(): GoldenCase[] {
       stem: `features/${slug(shape.name)}`,
       title: `feature: ${shape.name}`,
       files: { ...DATA_FILES, ...shape.files },
+      rowsInFiles: shape.rowsInFiles,
       entry: Object.keys(shape.files)[0],
       queries: shape.queries,
       env: shape.env,

@@ -40,6 +40,8 @@ const seedSql = [
       (4, 'CC', 400, TIMESTAMP '2026-01-05 23:30:00'),
       (5, 'BB', 500, TIMESTAMP '2026-01-06 12:00:00')
     ) AS t(id, carrier, distance, dep_ts)`,
+   // Under a rule, so a table of its own: a rule over SQL answers live.
+   `CREATE TABLE locked_flights_raw AS SELECT * FROM flights_raw`,
    // Flight 4 has no segments; flight 5's one segment has no miles; segment
    // 17 belongs to no flight.
    `CREATE TABLE segs_raw AS SELECT * FROM (VALUES
@@ -80,7 +82,7 @@ source: flights is duckdb.table('flights_raw') extend {
 #(authorize) $ROLE = 'admin'
 #(access_filter) carrier = $CARRIER
 #(materialize)
-source: locked_flights is duckdb.sql("SELECT id, carrier, distance, dep_ts FROM flights_raw") extend {
+source: locked_flights is duckdb.table('locked_flights_raw') extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
   measure: flight_count is count()

@@ -35,12 +35,14 @@ import {
 import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
 import { compileURL } from "../../core/compile_root";
 import { collectEntryPointGates } from "../../governance/gate_classification";
+import { givensOfGates } from "../../governance/protected_givens";
 import { modelDefOfModel, sourceDefOf } from "../../model/ir/compiled_model";
 import {
    sourceRenamed,
    sourceRunOver,
    structsReachedFrom,
 } from "../../model/ir/source_graph";
+import type { AccessReads } from "../domain/access_reads";
 import { namesExtractAddress } from "../domain/extract_generation";
 import type { IndexFreshnessFact } from "../domain/freshness_facts";
 import type {
@@ -109,6 +111,7 @@ export {
    type RefusingDeclaration,
    refusingDeclarations,
 } from "./refusing_declarations";
+export { accessReadsOf, sourcesOverExtracts } from "./access_reads";
 export { type ReachingSource, stringReadsOf } from "./string_reads";
 
 type FilePlanArgs = Omit<Parameters<typeof modelPlanArgs>[0], "malloyModel">;
@@ -167,6 +170,10 @@ export interface StoredTables {
     * source is not in it.
     */
    strings: StringReads[];
+   /** What the access rules of each source that reaches a stored table compare. */
+   access: AccessReads[];
+   /** The givens that a gate of the package reads, by their declared names, sorted. */
+   gateGivens: string[];
    /** What a gate reads through a join that a table holds. */
    warnings: PackageWarning[];
 }
@@ -398,7 +405,7 @@ export class StoredTablesPlanner {
          /** The version declares an extract. */
          holdsExtract: boolean;
       },
-   ): Promise<Omit<StoredTables, "strings">> {
+   ): Promise<Omit<StoredTables, "strings" | "access">> {
       const { parts, files } = this;
       await this.readAccess();
       const names = [...new Set(parts.builds.map((b) => b.connectionName))];
@@ -531,6 +538,10 @@ export class StoredTablesPlanner {
             ...reads,
             readers,
             primaryKeys: primaryKeysOf(modelDefs, finished.tables),
+            gateGivens:
+               given.holdsExtract || Object.keys(finished.tables).length > 0
+                  ? sortedOnce([...modelDefs.values()].flatMap(givensOfGates))
+                  : [],
             warnings: gateJoinFreshnessWarnings(
                { eligibleEntityIds, refused },
                plan.plan,
@@ -541,6 +552,8 @@ export class StoredTablesPlanner {
       });
    }
 }
+
+const sortedOnce = (names: string[]): string[] => [...new Set(names)].sort();
 
 /** By sourceID, the digest of each table's SQL that a table on another connection has too. */
 function sqlOnTwoConnections(

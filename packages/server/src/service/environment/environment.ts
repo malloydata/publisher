@@ -219,6 +219,7 @@ import {
 import {
    type BindFrom,
    type PackageMaterialization,
+   columnsCarried,
    SimulationCache,
    simulateBuild,
    simulationNoteMessage,
@@ -2808,6 +2809,7 @@ export class Environment {
          placesOf: (packageName, versionId) =>
             this.stateSlot(packageName, versionId).extractPlaces,
          root: this.environmentPath,
+         columnsCarried,
          snapshotsChangingTables,
       };
    }
@@ -7100,6 +7102,7 @@ export class Environment {
             ? undefined
             : decodeVersionFiles(held.row.fileManifest),
          connections: () => this.malloyConfig.malloyConfig,
+         dialectNow: (name) => this.malloyConfig.dialectNow(name),
          dryRun,
          contract,
          needsTypes: asPublished({}, requests ?? null).isNewPublish,

@@ -105,7 +105,9 @@ export function queryGivenUsageIds(prepared: unknown): string[] | undefined {
    return givenUsageIds(preparedQueryView(prepared));
 }
 
-function givenUsageIds({ query }: PreparedQueryView): string[] | undefined {
+function givenUsageIds({
+   query,
+}: Pick<PreparedQueryView, "query">): string[] | undefined {
    const usage = query?.givenUsage;
    if (!Array.isArray(usage)) return undefined;
    return usage
@@ -151,7 +153,7 @@ export function resolveStructRefSource<T = SourceDef>(
 export function structsHeldBy({
    query,
    modelDef,
-}: PreparedQueryView): SourceDef[] {
+}: Pick<PreparedQueryView, "query" | "modelDef">): SourceDef[] {
    const out: SourceDef[] = [];
    const seen = new Set<unknown>();
    const next: unknown[] = [query];
@@ -171,11 +173,28 @@ export function structsHeldBy({
    return out;
 }
 
+/** The tables of `connection` that `node` reads at any depth, as they are named, sorted. */
+export function tablesHeldBy(
+   node: object,
+   modelDef: ModelDef | undefined,
+   connection: string,
+): string[] {
+   const tables = structsHeldBy({ query: { node }, modelDef }).flatMap(
+      (struct) =>
+         struct.type === "table" && struct.connection === connection
+            ? struct.tablePath
+            : [],
+   );
+   return [...new Set(tables)].sort();
+}
+
 /**
  * The givens {@link queryGivenUsageIds} lists for `view`, each by its declared
  * name, or its id where the model does not name it; undefined with no list.
  */
-export function givensUsedBy(view: PreparedQueryView): string[] | undefined {
+export function givensUsedBy(
+   view: Pick<PreparedQueryView, "query" | "modelDef">,
+): string[] | undefined {
    return givenUsageIds(view)?.map(
       (id) => view.modelDef?.givens?.[id]?.name ?? id,
    );
@@ -187,12 +206,28 @@ export function givensUsedBy(view: PreparedQueryView): string[] | undefined {
  * whose name one of those reads. A field no name reaches is not counted; one
  * that only shares a name is.
  */
-export function givensReachedByName({
+export function givensReachedByName(
+   view: Pick<PreparedQueryView, "query" | "modelDef">,
+): string[] {
+   return [...new Set(givensReached(view).values())];
+}
+
+/** {@link givensReachedByName}, by their declared names, as `givens` lists them. */
+export function declaredGivensReached(
+   view: Pick<PreparedQueryView, "query" | "modelDef">,
+): string[] {
+   return [...givensReached(view)].map(
+      ([id, name]) => view.modelDef?.givens?.[id]?.name ?? name,
+   );
+}
+
+/** The names that each given is read by, by its id. */
+function givensReached({
    query,
    modelDef,
-}: PreparedQueryView): string[] {
+}: Pick<PreparedQueryView, "query" | "modelDef">): Map<string, string> {
    const names = new Set<string>();
-   const givens = new Set<string>();
+   const givens = new Map<string, string>();
    for (let before = -1; before < names.size; ) {
       before = names.size;
       const seen = new Set<unknown>();
@@ -204,7 +239,9 @@ export function givensReachedByName({
          }
          seen.add(node);
          const { fields, ...rest } = node as Record<string, unknown>;
-         if (rest.node === "given") givens.add(String(rest.refName));
+         if (rest.node === "given") {
+            givens.set(String(rest.id), String(rest.refName));
+         }
          if (Array.isArray(rest.path)) {
             for (const name of rest.path) names.add(String(name));
          }
@@ -219,7 +256,7 @@ export function givensReachedByName({
          next.push(...Object.values(rest));
       }
    }
-   return [...givens];
+   return givens;
 }
 
 /**

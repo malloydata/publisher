@@ -852,6 +852,8 @@ const ERASED_ARGUMENT_PINS: Record<string, number> = {
    // What a build reads, matched to its refused inputs; no SQL is made of it.
    "service/materialization/run/input_refusals.ts#inputRefusalsOf": 1,
    "service/materialization/run/instructed_build.ts#InstructedBuild.buildInstructedSource": 1,
+   // Which tables a build reads; no SQL is made of it.
+   "service/materialization/run/real_columns_record.ts#recordingRealColumns": 1,
    "service/materialization/serve/read_admission.ts#queryReadsAccess": 2,
    "service/materialization/serve/served_copy_pairs.ts#pairGatesRead.reads": 1,
    "service/materialization/simulated_build.ts#declaredFields": 1,

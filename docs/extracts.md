@@ -100,9 +100,25 @@ source: orders is pg.table('public.orders') -> {
 
 The gates sit on `orders`, outside the copied `-> { … }` part, so the extract is built for no
 caller and is not refused. They apply per caller over the copy: `#(authorize)` admits only an
-analyst, and `#(access_filter)` keeps each caller to their tenants' rows, as strictly as live. The
-same gates inside the copied part, on a source the query reads, would refuse the extract
+analyst, and `#(access_filter)` keeps each caller to their tenants' rows. What a rule may compare
+for that is [below](#what-an-access-rule-over-an-extract-may-compare). The same gates inside the copied part, on a source the query reads, would refuse the extract
 (`extract-caller-dependent`).
+
+### What an access rule over an extract may compare
+
+A gate over an extract, or a `where:` that reads a `#(secure)` given or one a gate reads, is
+applied to the extract's copy. Write it over plain, stored columns of real tables that the
+extract's query selects as they are (renamed, grouped by or joined, too), and compare them by
+value: `=`, `!=`, `<`, `<=`, `>`, `>=`, `in` or a null test. So `tenant = $TENANT`, not
+`lower(tenant) = $TENANT`. Write every other condition and join of the source, and of the
+extract's own query, the same way. The rule for
+[stored tables](materialization.md#what-an-access-rule-may-compare) is the same.
+
+The package warns with `access-rule-over-extract` where one is written another way, naming the
+source and the extract. The warning matters for access control: change what it names before you
+rely on the rule. It covers the conditions and joins that the source and the extract's query
+declare. Hold conditions in measures, views and callers' queries to the same rule, and mark a
+given that decides access `#(secure)`.
 
 ### Joining extracts from two connections
 
@@ -493,8 +509,9 @@ joined source's gate counts, at any depth.
 
 A gate or a given on the target source itself, or in its extension (written outside the copied
 `-> { … }` part), does not refuse the extract: it is enforced at query time, per caller, over the
-copy. The copy holds the same rows the query part selects, so an `#(authorize)` or an
-`#(access_filter)` evaluated over it is as strict as it is live. A stored table's build keeps a
+copy. The copy holds the rows the query part selects. Write a rule that reads a
+field over [plain, stored columns](#what-an-access-rule-over-an-extract-may-compare); the package
+warns where one is written another way. A stored table's build keeps a
 source's own given-reading `where:` and applies it at read; the copied query part reads no given at
 all. Readers' own gates apply when they read the extract.
 

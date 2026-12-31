@@ -37,17 +37,19 @@ import {
    type Row,
 } from "./harness";
 
-const MODEL = `##! experimental { persistence givens access_modifiers }
-given: ORGS :: string[]
-
-source: raw is duckdb.sql("""
+const RAW_ROWS = `
   SELECT * FROM (VALUES
     (1, 'acme', 10.0, 9007199254740993, TIMESTAMPTZ '2026-01-03 10:00:00+00', 'x'),
     (2, 'acme', 20.0, 2, TIMESTAMPTZ '2026-01-04 23:30:00+00', 'y'),
     (3, 'globex', 40.0, 3, TIMESTAMPTZ '2026-02-01 00:00:00+00', 'x'),
     (4, 'initech', 80.0, 4, TIMESTAMPTZ '2026-02-14 12:00:00+00', 'z')
   ) AS t(id, org, amt, big, ts, tag)
-""")
+`;
+
+const MODEL = `##! experimental { persistence givens access_modifiers }
+given: ORGS :: string[]
+
+source: raw is duckdb.sql("""${RAW_ROWS}""")
 
 source: orgs is duckdb.sql("""
   SELECT * FROM (VALUES ('acme', 'east'), ('globex', 'west'), ('initech', 'east'))
@@ -182,7 +184,10 @@ describe("R4: database #(materialize) past its own row-level gate, and its colum
    beforeAll(async () => {
       restore = installSettings({ env: G3_ONLY }).restore;
       await freshLoadPool();
-      const loader = await loadFixture({ "m.malloy": MODEL });
+      const loader = await loadFixture(
+         { "m.malloy": MODEL },
+         { rowsInFiles: ["raw"] },
+      );
       for (const kase of CASES) {
          for (const givens of [ACME, GLOBEX_INITECH, NOBODY]) {
             live.set(
@@ -193,8 +198,13 @@ describe("R4: database #(materialize) past its own row-level gate, and its colum
       }
       pkg = await loader.bind();
       r4 = await buildScenario({
-         files: { "m.malloy": MODEL },
-         seedSql: [],
+         files: {
+            "m.malloy": MODEL.replace(
+               `duckdb.sql("""${RAW_ROWS}""")`,
+               "duckdb.table('raw_rows')",
+            ),
+         },
+         seedSql: [`CREATE TABLE raw_rows AS ${RAW_ROWS}`],
          materialize: true,
       });
    }, 120_000);

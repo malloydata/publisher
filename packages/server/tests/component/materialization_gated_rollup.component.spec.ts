@@ -70,6 +70,14 @@ const plain = (rows: Record<string, unknown>[]) =>
       )
       .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 
+/** A table: a rule over SQL is not answered from a stored one. */
+const ORDERS_RAW = `CREATE TABLE orders_raw AS
+  SELECT id, amt::DOUBLE AS amount, cat AS category, sub AS region, mark FROM (VALUES
+    (1, 'A', 'east', 10.0, 'raw_rows_mark'), (2, 'A', 'west', 20.0, 'raw_rows_mark'),
+    (3, 'B', 'east', 30.0, 'raw_rows_mark'), (4, 'B', 'west', 5.0, 'raw_rows_mark'),
+    (5, 'C', 'west', 12.5, 'raw_rows_mark')
+  ) AS t(id, cat, sub, amt, mark)`;
+
 describe("a gated base's rollup, built and served", () => {
    let root: string;
    let envPath: string;
@@ -90,6 +98,7 @@ describe("a gated base's rollup, built and served", () => {
             duckdbConnection: { setupSQL: "SELECT 1" },
          } as never,
       ]);
+      await (await env.getMalloyConnection("warehouse")).runSQL(ORDERS_RAW);
       await env.addPackage(PKG);
       service = serviceOverEnvironment(
          () => repo,
@@ -182,13 +191,7 @@ describe("a gated base's rollup, built and served", () => {
 given: REGION :: string
 given: CAT :: string
 given: ROLES :: string[]
-source: orders_raw is warehouse.sql("""
-  SELECT id, amt::DOUBLE AS amount, cat AS category, sub AS region, mark FROM (VALUES
-    (1, 'A', 'east', 10.0, 'raw_rows_mark'), (2, 'A', 'west', 20.0, 'raw_rows_mark'),
-    (3, 'B', 'east', 30.0, 'raw_rows_mark'), (4, 'B', 'west', 5.0, 'raw_rows_mark'),
-    (5, 'C', 'west', 12.5, 'raw_rows_mark')
-  ) AS t(id, cat, sub, amt, mark)
-""") extend { primary_key: id }
+source: orders_raw is warehouse.table('orders_raw') extend { primary_key: id }
 
 #(access_filter) region = $REGION
 source: by_region is orders_raw extend {

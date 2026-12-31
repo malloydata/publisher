@@ -5,8 +5,8 @@
 -- ==== source gated_mat
 -- sourceID: gated_mat@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 1194f349a460bf5449e2f98f85d78e2e0b15627ebf0edd4a1c81aaa918283149
--- compiler key: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb
+-- sourceEntityId: 2fb8664ad258cbf11ce27625e74ea633cc6185ef836e29fbc9f91dfdfc7c6f01
+-- compiler key: b20eef795ad813e7a8ff05577d6170215a1c0098037e75e069fec66b94fd9e9a
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -18,21 +18,13 @@ SELECT
    base."order_date" as "order_date",
    base."created_at" as "created_at",
    base."order" as "order"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
+FROM 'data/orders_raw.parquet' as base
 
 -- ==== source locked_mat
 -- sourceID: locked_mat@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 6a3db7d11d658930e8501ef2a78f5c573747731f63c7a6c25e9cce76a4b15af7
--- compiler key: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb
+-- sourceEntityId: c208c901ffe4c7d85f07c98a89b042915b63122ca89acd626f71401eec626bf7
+-- compiler key: b20eef795ad813e7a8ff05577d6170215a1c0098037e75e069fec66b94fd9e9a
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -44,56 +36,32 @@ SELECT
    base."order_date" as "order_date",
    base."created_at" as "created_at",
    base."order" as "order"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
+FROM 'data/orders_raw.parquet' as base
 
 -- ==== source by_column__rollup__region_status__5f704d70
 -- sourceID: by_column__rollup__region_status__5f704d70@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 7cb2ab126c930000b6f75a8f509016485dc210e9adc12299f908a183bdf4e789
--- compiler key: 39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60
+-- sourceEntityId: 84b2b2f8d97db472374cbbd2100d85fcef9d7eff8f24a759e9a075d515d5ce9e
+-- compiler key: 45a0deddb9e26a859f2480ba6c01daba6d2a6dcbc3fa2512ceb3189ea1552c03
 -- build SQL:
 SELECT 
    base."region" as "region",
    base."status" as "status",
    COALESCE(SUM(base."amount"),0) as "total__partial"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
+FROM 'data/orders_raw.parquet' as base
 GROUP BY 1,2
 ORDER BY 3 desc NULLS LAST
 
 -- ==== source by_lock__rollup__status__eb4380b4
 -- sourceID: by_lock__rollup__status__eb4380b4@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 39db575a1f1e5287801446ef8cd9815d356bdfcbefd2e4c0132d4dd1a056b75f
--- compiler key: 938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20
+-- sourceEntityId: f455b01f987bc92a1e8a785c1e771990359ffcd5af0072d5a1abf32b35c8b710
+-- compiler key: 733e68547d37f986b2aefbca1b49c1f3b7c2ae7b10c94f79dba214b6c735295d
 -- build SQL:
 SELECT 
    base."status" as "status",
    COALESCE(SUM(base."amount"),0) as "total__partial"
-FROM (
-  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,
-         region, status,
-         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,
-         CAST(order_date AS DATE) AS order_date,
-         CAST(created_at AS TIMESTAMP) AS created_at,
-         CAST("order" AS BIGINT) AS "order"
-  FROM read_csv('data/orders.csv', header=true, all_varchar=true)
-) as base
+FROM 'data/orders_raw.parquet' as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
 

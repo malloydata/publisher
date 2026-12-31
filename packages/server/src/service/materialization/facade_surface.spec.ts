@@ -266,6 +266,7 @@ const ENTRY_EXPORTS = [
    "./preview_tables:PreviewTables",
    "./preview_tables:fieldsStoredIn",
    "./preview_tables:previewTablesOf",
+   "./reads/access_terms:columnsCarried",
    "./serve_verdicts:CopiesAsIfBuilt",
    "./serve/string_answers:AskedStrings",
    "./serve/string_answers:StringAnswer",

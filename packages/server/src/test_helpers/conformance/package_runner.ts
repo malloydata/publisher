@@ -31,6 +31,7 @@
  * own origin.
  */
 
+import { rowsAsFiles } from "../rows_as_files";
 import { capturedNativeSchema } from "../../service/materialization/run/database_native_types";
 import {
    pairLeafKeyChecksOf,
@@ -373,6 +374,8 @@ export async function loadFixture(
        * sandbox is.
        */
       connections?: { name: string; type: string; [k: string]: unknown }[];
+      /** The sources over `duckdb.sql(...)` whose rows a data file holds (rows_as_files.ts). */
+      rowsInFiles?: readonly string[];
    } = {},
 ): Promise<{
    run: LoadedFixture["run"];
@@ -401,6 +404,11 @@ export async function loadFixture(
    const root = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-conform-"));
    const envPath = path.join(root, "env");
    fs.mkdirSync(envPath, { recursive: true });
+   if (options.rowsInFiles) {
+      const folder = path.join(envPath, "pkg");
+      const texts = files as Record<string, string>;
+      files = await rowsAsFiles(folder, texts, options.rowsInFiles);
+   }
    const format = options.lake ?? "duckdb";
    const strict =
       STRICT_ORIGIN && format === "duckdb" && !("packageDir" in files);
@@ -800,6 +808,8 @@ export class PackageCaseLoadError extends Error {
 interface PackageCase<Q extends CaseQuery, S> {
    /** The package: its files by relative path, or a directory to copy. */
    package: Parameters<typeof loadFixture>[0];
+   /** See {@link loadFixture}. */
+   rowsInFiles?: readonly string[];
    queries: readonly Q[];
    /**
     * Install the case's settings for the load (`undefined`) or for a served
@@ -851,7 +861,7 @@ export async function runPackageCase<Q extends CaseQuery, S>(
       if (c.freshPool) await freshLoadPool();
       let loader: Awaited<ReturnType<typeof loadFixture>>;
       try {
-         loader = await loadFixture(c.package);
+         loader = await loadFixture(c.package, { rowsInFiles: c.rowsInFiles });
       } catch (error) {
          throw new PackageCaseLoadError(error);
       }

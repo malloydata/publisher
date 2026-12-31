@@ -153,3 +153,4 @@ export {
 export { unfinalizedPostgresSQL } from "./domain/collation";
 export { typeDeclaration } from "./serve/served_copy";
 export type { ServedColumn } from "./serve/served_copy";
+export { columnsCarried } from "./reads/access_terms";

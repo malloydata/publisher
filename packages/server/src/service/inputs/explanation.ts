@@ -244,6 +244,18 @@ function malloyType(native: string, dialect: string | undefined): string {
 export const readerNamed = (sourceName: string | undefined): string =>
    sourceName === undefined ? "this query" : `source ${sourceName}`;
 
+/**
+ * What a caller hears of a package with no version whose connection is of another
+ * dialect than it was loaded on: as a version's does, but a reload repairs it.
+ */
+export const changedSinceLoad = (
+   finding: Extract<Finding, { kind: "dialect_changed" }>,
+   sourceName: string | undefined,
+): FindingDraft => ({
+   ...saidOf(finding, sourceName),
+   why: "Set the connection back to the kind of database that the package was loaded on, or reload the package.",
+});
+
 /** What both parts say: what is wrong, how to repair it, and who can. */
 function saidOf(
    finding: Finding,
