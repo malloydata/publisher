@@ -1869,9 +1869,9 @@ These are findings about the model the API and the docs expose, and they stand a
 | `PATCH …/packages/{pkg}` | CLI `update package` and the whole `schedule` subcommand (`commands/schedule.ts:68, 110`); Console description edit (`EditPackageDialog.tsx:42`) and schedule/scope edits (`Materializations.tsx:220, 249`) | none for "edit an installed package's description, schedule or scope"; #1572 was to remove the route and say these come from `publisher.json`, which removes the Console and CLI affordances with it; #1572 was closed, and the route's removal waits in #2142 for the 1.0 window |
 | `GET …/notebooks*` | CLI `list/get notebook` (`commands/notebooks.ts:13, 37`); Console legacy `.malloynb` reader (`MalloynbCells.tsx:28, 57`) | `reports` has no cell runner for `.malloynb`; the cells route is the only one (`:3503-3507`) |
 | `GET …/dashboards/{name}` | Console `legacy/Dashboard.tsx:126`, still a public SDK export (`components/index.ts:29`) | `reports/{path}`, but by path, not by unique basename |
-| `/projects/*` | `@malloydata/db-publisher@0.0.437` (generated against `/projects`, `dbp/package/src/client/api.ts:2022-5404`), but through the **router's** facade, not Publisher's; two eval scripts probe `/projects` for liveness | Publisher could drop its aliases once the router owns the facade and the scripts probe `/status` |
+| `/projects/*` | `@malloydata/db-publisher@0.0.437` (generated against `/projects`, `dbp/package/src/client/api.ts:2022-5404`), but through the **router's** facade, not Publisher's | Publisher could drop its aliases once the router owns the facade |
 | `manifestLocation` on `Package` | CLI `schedule.ts:23` and Console `Materializations.tsx:294`, both to detect "control-plane managed" | `GET P/status.manifestBindingStatus` |
-| inline `Package` fields | the Console's `buildPlan` 404 fallback (`Materializations.tsx:117-123`); eval and compliance scripts fall back to inline `embeddingIndex`/`classification` on 404 | the dedicated routes; the fallbacks exist for older servers |
+| inline `Package` fields | the Console's `buildPlan` 404 fallback (`Materializations.tsx:117-123`); the compliance script falls back to inline `classification` on 404 | the dedicated routes; the fallbacks exist for older servers |
 
 #### 4. Client-side workarounds that reveal gaps
 
@@ -1919,18 +1919,18 @@ U = used (one representative call site), – = unused. Credible column: CP = con
 | `…/connections/{c}/sqlTemporaryTable` POST | – | – | – | R; db-publisher |
 | `…/packages/{p}/connections/{c}/*` (6 ops) | – | – | – | R |
 | `…/packages` GET | U `client.ts:111` | U `Environment.tsx:30` | U | R |
-| `…/packages` POST | U `client.ts:137` | U `AddPackageDialog.tsx:28` | U `build_run_package.py:613` | CP (`WorkerCalls.java:337`, `dryRun :358`) |
+| `…/packages` POST | U `client.ts:137` | U `AddPackageDialog.tsx:28` | U `?dryRun=true` `simulate.py:1690` | CP (`WorkerCalls.java:337`, `dryRun :358`) |
 | `…/packages/{p}` GET | U `client.ts:120` | U `Package.tsx:206` | U `?reload=true` `publisher_client.py:86` | CP (`DataplaneMaterializationClient.java:156, 221`); R |
 | `…/packages/{p}` PATCH (deprecated) | U `packages.ts:65`, `schedule.ts:68, 110` | U `EditPackageDialog.tsx:42`, `Materializations.tsx:220, 249` | – | – (501 stub in the mirror spec) |
-| `…/packages/{p}` DELETE | U `client.ts:177` | U `DeletePackageDialog.tsx:34` | U `build_run_package.py:595` | – |
+| `…/packages/{p}` DELETE | U `client.ts:177` | U `DeletePackageDialog.tsx:34` | – | – |
 | `…/versions` GET | – (not in CLI client) | U `usePackageVersions.ts:48` | – | – |
 | `…/versions/{v}` GET | – | – | – | – |
 | `…/versions/{v}` PATCH | – | U `VersionSwitch.tsx:224` | – | – |
 | `…/versions/{v}` DELETE | – | U `VersionSwitch.tsx:252` | – | CP (`WorkerCalls.java:758`) |
 | `…/versions/{v}/manifest` PUT | – | – | – | CP (`:427`, finalize and drift rebind) |
 | `…/latest` PUT | – | U `VersionSwitch.tsx:204` | – | – |
-| `…/models` GET | U `client.ts:359` | U `Package.tsx:231`, `useEditorCatalog.ts:52` | U `check_findable.py:160` | R |
-| `…/models/{path}` GET | U `client.ts:375` | U `useModelSources.ts:106` | U `check_findable.py:171` | R |
+| `…/models` GET | U `client.ts:359` | U `Package.tsx:231`, `useEditorCatalog.ts:52` | U `publisher_client.py:126` | R |
+| `…/models/{path}` GET | U `client.ts:375` | U `useModelSources.ts:106` | U `publisher_client.py:127` | R |
 | `…/models/{path}` PUT | – | U `documentSession.ts:189`, `Package.tsx:340` | U `skills/malloy-reports/SKILL.md:51` | – |
 | `…/models/{path}/query` POST | – | U `useQueryResult.ts:86` and five more | U `compliance.py:188`, `publisher_client.py` | R; private bypass route |
 | `…/models/{path}/compile` POST | – | U `useCompiledDocument.ts:42` | U | R |
@@ -1940,7 +1940,7 @@ U = used (one representative call site), – = unused. Credible column: CP = con
 | `…/packages/{p}/status` GET | – | – | U `publisher_client.py:83` | – |
 | `…/entities` GET | – | – | U `skills/malloy-compliance-review/SKILL.md:61` | CP (`WorkerCalls.java:299`) |
 | `…/build-plan` GET | – | U `Materializations.tsx:112` | U `skills/malloy-materialization/SKILL.md:90` | CP (`:322`) |
-| `…/embedding-index` GET | – | – | U `check_findable.py:218` | – |
+| `…/embedding-index` GET | – | – | – | – |
 | `…/classification` GET | – | – | U `compliance.py:128` | – |
 | `…/agents` GET (gone, A76) | – | U `Package.tsx:218` | U | R (the old passthrough) |
 | `…/agents/{a}` GET (gone, A76) | – | – | U `skills/malloy-run-agent/SKILL.md:28` | R (the old passthrough) |

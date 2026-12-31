@@ -230,7 +230,7 @@ this recording made. Three things no longer match the scores here:
 ## Corrections made by hand
 
 The recording was trimmed from a longer history (commit 0ae95462a), and the trim deleted rows the
-kept runs still point at. `../scripts/recording-corrections.py` puts them back. It rebuilds each
+kept runs still point at. `recording-corrections.py`, a script of that older checkout, puts them back. It rebuilds each
 row from the quality set of its own checkout with the harness's own code and writes it only when its hash
 equals the one the runs stored, so every restored row is the row the harness wrote. Run it on the
 downloaded app, which still holds its rows as CSV batches, then convert them once into the
