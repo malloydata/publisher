@@ -63,6 +63,7 @@ export function toServe(
                : [],
          ),
       stored: compiled.version.storedTables,
+      liveCheck: compiled.version.liveCheck,
       get binding() {
          return bindingOf(record.current);
       },

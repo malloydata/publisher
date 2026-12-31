@@ -19,6 +19,7 @@ import {
    type AuthorSqlFact,
    type AuthorSqlText,
 } from "../../model/author_sql_facts";
+import type { KeptVerdicts } from "../../extracts/extract_live_check";
 import { logger } from "../../../logger";
 import { settings } from "../../../settings";
 import type { GivenInput } from "./given_schemas";
@@ -53,6 +54,11 @@ export interface VersionFile {
     * package declares none, or an earlier release wrote the file.
     */
    extracts?: RecordedExtracts;
+   /**
+    * Which extracts match their live queries, and why another does not: a load compares
+    * none that is here. Absent: as for `extracts`, or it was not found.
+    */
+   liveCheck?: KeptVerdicts;
    /** Only in what `get` answers: the file has `extracts`. */
    hasExtracts?: true;
 }

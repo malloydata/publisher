@@ -53,6 +53,7 @@ import { reportReadingOf } from "../../reports/report_manifest";
 import { overlayKey } from "../../core/overlay_key";
 import type { AuthorModelInput } from "../../address/compiled_model_key";
 import { digest, sha256Hex } from "../../address/digest";
+import type { KeptVerdicts } from "../../extracts/extract_live_check";
 import { declaresStoredTable } from "../../extracts/extract_scan";
 import type { IndexedDimension } from "../../materialization/domain/index_upstreams";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
@@ -105,6 +106,8 @@ export interface SavesJob {
    queriesLimited: boolean;
    /** Absent: the package's scan bound no extract. One that a file declares is then refused. */
    extracts?: BoundExtracts;
+   /** What was found of them before, for a job that is given none to compare. */
+   verdicts?: KeptVerdicts;
    /**
     * Edited texts, read in place of the package's files or beside them. Nothing is
     * saved then: the answer holds what would be, whole, for every file that an edit

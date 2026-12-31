@@ -490,6 +490,10 @@ export function atStart(
                ],
                connections,
                ...(extracts && { extracts }),
+               ...(recorded &&
+                  file!.version.liveCheck && {
+                     verdicts: file!.version.liveCheck,
+                  }),
             },
             read: recorded
                ? readBeside(

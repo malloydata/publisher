@@ -99,6 +99,7 @@ import {
    extractNotBuilt,
    type ExtractEnvironment,
 } from "../extracts/extract_binding";
+import { type KeptVerdicts, LIVE_CHECK } from "../extracts/extract_live_check";
 import type { ExtractOwnQueries } from "../extracts/own_query";
 import { OriginChecks } from "../extracts/origin_checks";
 import { SAVED_TARGET_SCHEMA, savedTargetPath } from "../core/saved_target";
@@ -2575,6 +2576,8 @@ export class Package implements LoadGatedPackage {
                         extracts: origins.last,
                      },
                   },
+                  undefined,
+                  version.liveCheck,
                ),
             },
             () => isBuilding?.() === true || pkg.servesTablesFromItsSandbox(),
@@ -7638,7 +7641,7 @@ export class Package implements LoadGatedPackage {
             packageName,
             environment: {
                ...withVersionExtracts(
-                  environment,
+                  { ...environment, comparedLater: true },
                   { contract, check: "later" },
                   "error",
                ),
@@ -8031,7 +8034,15 @@ function withVersionExtracts(
    inputs: PackageLoadInputs | undefined,
    /** What a read that the contract lacks gets. */
    onMiss: OnMiss = READ_LIVE_UNRECORDED,
+   /** What its file says of them. */
+   liveCheck?: KeptVerdicts,
 ): ExtractEnvironment {
+   if (liveCheck?.check === LIVE_CHECK) {
+      extracts = {
+         ...extracts,
+         compared: new Map(liveCheck.verdicts.map((each) => [each.id, each])),
+      };
+   }
    if (!inputs) return extracts;
    const { contract } = inputs;
    const version: ExtractEnvironment = {

@@ -108,6 +108,10 @@ under a recorded key, or beside it, makes the key again and compares:
 
 An edit of a connection changes no recorded key.
 
+**The version file also says which extracts match their live queries.** The job that makes the saves compiles both sides,
+after the saves and over the same inputs, so nothing that it reads for that is in a key. A load reads the verdict, and
+compares an extract itself only where the file has none: an earlier release wrote it, or the two could not be compiled.
+
 **A text that Publisher writes from a file** has the same kind of key: a form, or the small model that reads a rollup, a
 stored view or a stored query. Its key covers the kind of text, the key of the file's own model, and each stored table it
 reads. It is made without writing the text, so a start or a bind works out these keys without reading a model.

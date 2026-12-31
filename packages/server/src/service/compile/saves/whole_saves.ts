@@ -28,10 +28,15 @@ import {
    type Read,
    type ReadInputs,
 } from "./given_schemas";
-import { recordedExtracts, withExtractTargets } from "./extract_targets";
+import {
+   type ComparedSides,
+   extractTargetsOf,
+   recordedExtracts,
+   verdictsOf,
+} from "./extract_targets";
 import { makeSaves, type MadeSave, type SavesJob } from "./make_saves";
 import type { MissingInput, ParsedTexts } from "./model_keys";
-import type { BoundExtracts } from "./package_files";
+import { type BoundExtracts, PackageFiles } from "./package_files";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import type { BuildModels } from "../../materialization/plan/build_models";
 import type { AskedTable } from "../../materialization/plan/stored_tables";
@@ -69,6 +74,8 @@ export type WholeSaves = {
    storedTables?: { facts?: PlannedTables; from: object };
    /** The tables whose types that plan asks for, to be read for the version's contract. */
    askedTables: AskedTable[];
+   /** The extracts that were compared with their live queries. */
+   compared?: ComparedSides[];
    /** What their plan reports. The caller logs it. */
    diagnostics: PlanDiagnostic[];
    /** How long that plan took. Absent: none was made. */
@@ -87,7 +94,8 @@ export async function makeWholeSaves(
    read: Read<ReadInputs>,
 ): Promise<WholeSaves> {
    let { inputs, connections } = job;
-   const readWithTargets = withExtractTargets(job, read);
+   const targets = extractTargetsOf(job, read);
+   const readWithTargets = targets?.read ?? read;
    const parsed: ParsedTexts = new Map();
    const rewritten = (job.extracts?.rewrites ?? []).map(
       ({ modelPath, source }) => ({ path: modelPath, hash: sha256Hex(source) }),
@@ -104,8 +112,19 @@ export async function makeWholeSaves(
             planMs,
             buildModels,
          } = answer;
+         const compared =
+            targets &&
+            !job.plansOnly &&
+            (await targets.compare(
+               // Without the texts that the scan wrote.
+               new PackageFiles(job.folder, {
+                  bound: job.extracts!.bound,
+                  rewrites: [],
+               }).urlReader,
+            ));
          return {
             made,
+            ...(compared && { compared }),
             dialects,
             rewritten,
             ...(job.storedTables && {
@@ -218,6 +237,7 @@ export function savesAnswerOf(message: unknown): WholeSaves {
          "code",
          "message",
       ]) ||
+      !each((message as Partial<WholeSaves>).compared ?? [], ["id"]) ||
       !holdsPlanned((message as Partial<WholeSaves>).storedTables?.facts) ||
       !holdsBuilds((message as Partial<WholeSaves>).buildModels)
    ) {
@@ -358,11 +378,12 @@ export async function writeVersionFile(
       dialects,
       storedTables,
       listing,
+      compared = [],
       job = {},
    }: Omit<WholeSaves, "askedTables" | "diagnostics" | "buildModels"> &
       Pick<VersionFile, "contentHash" | "listing"> & {
          /** The job that made them. */
-         job?: Pick<SavesJob, "extracts" | "storedTables">;
+         job?: Pick<SavesJob, "extracts" | "storedTables" | "verdicts">;
       },
 ): Promise<{ key: string; inputsHash: string; file: VersionFile } | undefined> {
    if (made.some(({ save }) => save)) {
@@ -407,6 +428,7 @@ export async function writeVersionFile(
       return [{ connection, dialect, sql }];
    });
    const extracts = recordedExtracts(job, inputs);
+   const liveCheck = verdictsOf(job, compared);
    const file = await versions.put(key, {
       contentHash,
       compilerOutput,
@@ -415,6 +437,7 @@ export async function writeVersionFile(
       ...(storedTables?.facts && { storedTables: storedTables.facts }),
       ...(refusedSql.length > 0 && { refusedSql }),
       ...(extracts && { extracts }),
+      ...(liveCheck && { liveCheck }),
    });
    return { key, inputsHash, file };
 }
