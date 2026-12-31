@@ -63,6 +63,7 @@ import * as arrayQueryIr from "../model/ir/array_query";
 import type { Model } from "../package/model";
 import { QueryPrivileges } from "./model_query_request";
 import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import { listedHere } from "../../test_helpers/listed_here";
 import type { Package } from "../package/package";
 
 /** Two people, each with an array of purchases; a purchase has tags. */
@@ -614,14 +615,18 @@ source: open_a is duckdb.table('people.parquet')
    it("loads the same join where the package governs nothing, without walking the model for joins", async () => {
       // The join walk reads every node; a model that governs nothing has no
       // use for it, so the gate asks governsAccess first (ms2data/service#7795).
+      // A load worker lists the package and judges its gates; the listing is
+      // run here too, where the spy sees the gate's calls.
       const walk = spyOn(arrayQueryIr, "arrayQueryJoins");
       try {
-         const pkg = await load(`
+         const pkg = await listedHere(() =>
+            load(`
 source: other is duckdb.table('people')
 source: open_a is duckdb.table('people') extend {
   dimension: leak is items -> { extend: { join_one: o is other on sku = o.org_id } aggregate: x is o.ssn.max() }
 }
-`);
+`),
+         );
          expect(pkg.getModel("m.malloy")).toBeDefined();
          expect(walk).not.toHaveBeenCalled();
       } finally {
@@ -633,7 +638,8 @@ source: open_a is duckdb.table('people') extend {
       // A governed model is walked, so the spy above sees the gate's calls.
       const walk = spyOn(arrayQueryIr, "arrayQueryJoins");
       try {
-         const pkg = await load(`
+         const pkg = await listedHere(() =>
+            load(`
 #(secure)
 given: ROLES :: string[]
 source: base is duckdb.table('people') extend {
@@ -647,7 +653,8 @@ source: chart is base include { internal: * } extend {
   dimension: pid is id
   dimension: spend is purchases -> { aggregate: t is price.sum() }
 }
-`);
+`),
+         );
          expect(pkg.getModel("m.malloy")).toBeDefined();
          expect(walk).toHaveBeenCalledTimes(1);
       } finally {

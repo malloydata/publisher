@@ -14,12 +14,17 @@ import * as path from "path";
 import { BadRequestError } from "../../errors";
 import { unrecordedAudit } from "../governance/access_record";
 import { Environment } from "../environment/environment";
-import { Model } from "./model";
 import * as loadGates from "./package_load_gates";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { parsePackageName } from "../core/identity";
 import { QueryPrivileges } from "../query/model_query_request";
 import { heldModel } from "../../test_helpers/spec_environment";
+import {
+   listingGatesEntered,
+   restoreListingPool,
+   setListingFaults,
+   useFaultedListingPool,
+} from "../../test_helpers/listing_faults";
 
 const ROWS = `duckdb.sql("select * from (values (1,'org-a'),(2,'org-b')) as t(id, org)")`;
 
@@ -245,31 +250,18 @@ source: bridge is ${ROWS} extend {
    });
 
    describe("while the gates are judging a new listing", () => {
-      let release: (error?: Error) => void;
-      let entered: Promise<void>;
-      let held: ReturnType<typeof spyOn>;
+      // The PATCH loads the package under the new listing, and a load worker
+      // judges the gates as it lists it. Their async step is held inside the
+      // real worker (`listing_faults.ts`) until the test lets it go on or fail.
+      const release = (error?: "throw") =>
+         setListingFaults({ gates: error ?? "pass" });
 
-      // Hold the gates' async step until the test releases it.
-      beforeEach(() => {
-         const prepared = Model.prototype.preparedCellQueries;
-         const gate = new Promise<void>((resolve, reject) => {
-            release = (error) => (error ? reject(error) : resolve());
-         });
-         let enter: () => void = () => {};
-         entered = new Promise((resolve) => (enter = resolve));
-         held = spyOn(
-            Model.prototype,
-            "preparedCellQueries",
-         ).mockImplementation(async function (this: Model) {
-            enter();
-            await gate;
-            return prepared.call(this);
-         });
+      beforeEach(async () => {
+         await useFaultedListingPool();
+         setListingFaults({ gates: "hold" });
       });
 
-      afterEach(() => {
-         held.mockRestore();
-      });
+      afterEach(restoreListingPool);
 
       const OFF_SURFACE = 'No queryable model "hidden.malloy"';
       const queryHidden = async () =>
@@ -296,7 +288,7 @@ source: bridge is ${ROWS} extend {
       it("serves the old listing until they refuse it", async () => {
          const before = await metadata();
          const patch = patchToAll();
-         await entered;
+         await listingGatesEntered();
          expect((await metadata()).queryableSources).not.toBe("all");
          await expect(queryHidden()).rejects.toThrow(OFF_SURFACE);
          release();
@@ -307,9 +299,9 @@ source: bridge is ${ROWS} extend {
       it("keeps the old listing when they throw", async () => {
          const before = await metadata();
          const patch = patchToAll();
-         await entered;
+         await listingGatesEntered();
          await expect(queryHidden()).rejects.toThrow(OFF_SURFACE);
-         release(new Error("boom"));
+         release("throw");
          expect(((await patch) as Error).message).toBe("boom");
          expect(await metadata()).toEqual(before);
          await expect(queryHidden()).rejects.toThrow(OFF_SURFACE);

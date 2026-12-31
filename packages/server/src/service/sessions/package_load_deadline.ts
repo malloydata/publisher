@@ -124,12 +124,14 @@ export function packageLoadDeadlineEpochMs(): number | undefined {
 
 /**
  * What the pool calls when a worker takes the current load's job, from the
- * dispatch's own async context: the load enters `compiling`, a load nobody
+ * dispatch's own async context: the load enters `phase`, a load nobody
  * waits on starts its deadline now, and it returns when the deadline passes
  * (on `performance.now()`), for the job's kill timer. Undefined outside a
  * load.
  */
-export function loadDispatchHandle(): (() => number | undefined) | undefined {
+export function loadDispatchHandle(
+   phase = "compiling",
+): (() => number | undefined) | undefined {
    const load = activeLoad();
    if (!load) return undefined;
    return () => {
@@ -137,7 +139,7 @@ export function loadDispatchHandle(): (() => number | undefined) | undefined {
       // the load is late, not compiling.
       load.expire();
       if (load.committed || load.signal.aborted) return load.deadlineAt;
-      load.phase = "compiling";
+      load.phase = phase;
       load.arm(performance.now());
       return load.deadlineAt;
    };

@@ -29,7 +29,7 @@ import {
    connectionAsConfigured,
 } from "../connections/connection_type";
 import type { VersionToMake } from "../compile/saves/version_maker";
-import { toList } from "../compile/saves/version_to_list";
+import { listingJob } from "../compile/saves/version_to_list";
 import type {
    StartingEnvironment,
    UnusableContract,
@@ -456,14 +456,18 @@ export function atStart(
                ...(scanned && { extracts: scanned.extracts }),
             },
             read,
-            list: async (saves) => {
-               const { listing } = await Package.listVersion({
-                  environmentName,
-                  packageName,
-                  folder,
-                  ...toList(directory, saves),
-                  extractTargets: scanned?.queryTargets,
-               });
+            list: async (saves, at) => {
+               const { listing } = await Package.listOnWorker(
+                  listingJob({
+                     environmentName,
+                     packageName,
+                     folder,
+                     directory,
+                     saves,
+                     targets: scanned?.queryTargets(),
+                  }),
+                  at,
+               );
                return listing;
             },
          };
