@@ -10379,6 +10379,12 @@ components:
             table stores, with no freshness window that falls back to
             live, so a change in the joined source reaches the gate only
             at the next rebuild (`warn`; see docs/row-level-access.md).
+            `freshness-refuse-through-files`: a source is written over one
+            that declares `freshness.fallback="refuse"`, itself or for a
+            rollup of it, in a file that `model` does not import, so a
+            query on `subject` gets a stored table, and 409
+            SOURCE_REFUSED while there is none to read (`warn`; see
+            docs/freshness.md). It does not name what is refused.
             `materialization-table-incompatible`: a bound table
             that no longer matches the column contract its
             build recorded (a column gone, retyped or recollated since,

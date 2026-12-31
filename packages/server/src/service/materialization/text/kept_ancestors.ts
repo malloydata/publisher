@@ -221,6 +221,7 @@ export function keptAncestorChainOrDeclared(
    url: string,
    fileText: (url: string) => string | undefined,
    elsewhere?: DeclarationLookup,
+   scopes?: FileScopes,
 ): LocatedAncestor[] {
    const out: LocatedAncestor[] = [];
    const seen = new Set([sourceID]);
@@ -233,8 +234,12 @@ export function keptAncestorChainOrDeclared(
       // The walk stopped at a recorded hop it does not follow (a query, an
       // unresolved base): only a missing edge is read from the text.
       if (!node || node.base !== undefined) break;
-      const base = declaredTableBase(node.def, tail.url, fileText, (id) =>
-         nodeIn(map, id, elsewhere),
+      const base = declaredTableBase(
+         node.def,
+         tail.url,
+         fileText,
+         (id) => nodeIn(map, id, elsewhere),
+         scopes,
       );
       for (const a of chain) seen.add(a.sourceID);
       if (!base || seen.has(base.sourceID)) break;
@@ -258,14 +263,20 @@ export function declaredStageBase(
    url: string,
    fileText: (url: string) => string | undefined,
    elsewhere?: DeclarationLookup,
+   scopes?: FileScopes,
 ): string | undefined {
    const text = fileText(url);
    const range = locatedIn(def, url);
    if (text === undefined || !range) return undefined;
    const name = declaredStageBaseName(text, range);
    if (name === undefined) return undefined;
-   return declaredBaseID(name, url, text, fileText, (id) =>
-      nodeIn(map, id, elsewhere),
+   return declaredBaseID(
+      name,
+      url,
+      text,
+      fileText,
+      (id) => nodeIn(map, id, elsewhere),
+      scopes,
    );
 }
 
@@ -283,6 +294,7 @@ function declaredTableBase(
    url: string,
    fileText: (url: string) => string | undefined,
    nodeOf: (sourceID: string) => SourceNode | undefined,
+   scopes?: FileScopes,
 ): LocatedAncestor | undefined {
    const own = def as TableDef | undefined;
    if (own?.type !== "table") return undefined;
@@ -291,7 +303,7 @@ function declaredTableBase(
    if (text === undefined || !range) return undefined;
    const name = declaredBaseName(text, range);
    if (name === undefined) return undefined;
-   const parentID = declaredBaseID(name, url, text, fileText, nodeOf);
+   const parentID = declaredBaseID(name, url, text, fileText, nodeOf, scopes);
    const parent = parentID ? nodeOf(parentID) : undefined;
    const base = parent?.def as TableDef | undefined;
    if (

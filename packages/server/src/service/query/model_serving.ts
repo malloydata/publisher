@@ -31,11 +31,10 @@ import type { Permit, Unread } from "../inputs/permit_proof";
 import {
    refusalFindingFor,
    refusalOf,
-   sourceIDsReached,
-   sourcesReached,
    type InputVerdict,
    type CompiledQuery,
 } from "../inputs/refusal";
+import { sourceIDsReached, sourcesReached } from "../model/ir/reached_sources";
 import {
    recordInputCheckWait,
    recordSourceRefused,
@@ -1242,6 +1241,7 @@ export class ModelServing {
             ids,
             sources: sourcesReached(query, contents),
             text: ctx.request.query,
+            saved: pinned.snapshot.saved,
             ...(answer.leg === "served" && {
                ofCopy: true,
                answered: answeredBy(pinned),
@@ -1424,6 +1424,7 @@ export class ModelServing {
                .sourcesBuiltOn?.({
                   ids,
                   sources: [struct],
+                  saved: pinned.snapshot.saved,
                   ...(answer.leg === "served" && {
                      answered: answeredBy(pinned),
                   }),

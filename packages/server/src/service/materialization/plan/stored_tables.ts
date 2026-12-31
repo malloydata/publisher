@@ -33,7 +33,7 @@ import {
    modelAnnotationFactsOf,
 } from "../../core/annotations/annotation_facts";
 import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
-import { compileURL } from "../../core/compile_root";
+import { COMPILE_ROOT, compileURL } from "../../core/compile_root";
 import { collectEntryPointGates } from "../../governance/gate_classification";
 import { givensOfGates } from "../../governance/protected_givens";
 import { modelDefOfModel, sourceDefOf } from "../../model/ir/compiled_model";
@@ -84,6 +84,7 @@ import {
    type FinishedBuildPlan,
 } from "./build_plan";
 import { gateJoinFreshnessWarnings } from "./gate_join_freshness";
+import { refuseThroughFilesWarnings } from "./refuse_through_files";
 import {
    declaredSourceIn,
    indexReaches,
@@ -107,9 +108,9 @@ import { reachingSources, type ReachingSource } from "./string_reads";
 import { storedTableFactsOf } from "./text_addresses";
 import { reachableSourceIDs, SourceMap } from "../text/source_map";
 
-export type { RefusingDeclaration } from "../domain/package_plan";
 export { refusingDeclarations } from "./refusing_declarations";
 export { accessReadsOf, sourcesOverExtracts } from "./access_reads";
+export { basesOfUnplanned } from "./source_bases";
 export { type ReachingSource, stringReadsOf } from "./string_reads";
 
 type FilePlanArgs = Omit<Parameters<typeof modelPlanArgs>[0], "malloyModel">;
@@ -172,7 +173,10 @@ export interface StoredTables {
    access: AccessReads[];
    /** The givens that a gate of the package reads, by their declared names, sorted. */
    gateGivens: string[];
-   /** What a gate reads through a join that a table holds. */
+   /**
+    * What a gate reads through a join that a table holds, and what a `refuse`
+    * declaration holds through files.
+    */
    warnings: PackageWarning[];
 }
 
@@ -540,12 +544,22 @@ export class StoredTablesPlanner {
                given.holdsExtract || Object.keys(finished.tables).length > 0
                   ? sortedOnce([...modelDefs.values()].flatMap(givensOfGates))
                   : [],
-            warnings: gateJoinFreshnessWarnings(
-               { eligibleEntityIds, refused },
-               plan.plan,
-               plan.materializePlans,
-               [...modelDefs].map(([path, def]) => [path, SourceMap.of(def)]),
-            ),
+            warnings: [
+               ...gateJoinFreshnessWarnings(
+                  { eligibleEntityIds, refused },
+                  plan.plan,
+                  plan.materializePlans,
+                  [...modelDefs].map(([path, def]) => [
+                     path,
+                     SourceMap.of(def),
+                  ]),
+               ),
+               ...refuseThroughFilesWarnings(
+                  plan,
+                  modelDefs,
+                  files[0]?.packagePath ?? COMPILE_ROOT,
+               ),
+            ],
          };
       });
    }

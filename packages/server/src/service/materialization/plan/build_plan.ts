@@ -3841,6 +3841,12 @@ export function derivePackagePlan(
    );
    const asOfBuild = asOfBuildOf(refusedPlan, compiled.tables);
    const plan = withAsOfBuild(refusedPlan, asOfBuild);
+   const unplanned = unplannedOf(
+      compiled.storedDeclarations,
+      plan,
+      { ...compiled, tables: plannedTables },
+      materializationConfig?.freshness?.fallback,
+   );
    return {
       plan,
       tables: tablePlanDataOf(compiled.tables),
@@ -3867,17 +3873,15 @@ export function derivePackagePlan(
       neverLiveUnknown: [...neverLiveUnknown].sort(),
       refusedRollups: refusedRollupsOf(plan, compiled.tables),
       heldRollups,
-      ...unplannedOf(
-         compiled.storedDeclarations,
-         plan,
-         { ...compiled, tables: plannedTables },
-         materializationConfig?.freshness?.fallback,
-      ),
+      ...unplanned,
       sourceBases: basesReaching(
          compiled.sourceBases,
          new Set([
             ...Object.keys(plannedTables),
             ...Object.keys(plan?.refusedSources ?? {}),
+            ...(unplanned.unplanned?.refusing ?? []).flatMap((one) =>
+               "sourceID" in one ? one.sourceID : [],
+            ),
             ...Object.keys(heldRollups).flatMap((id) => {
                const rollup =
                   plannedTables[id]?.rollup ??

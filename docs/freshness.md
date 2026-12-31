@@ -90,8 +90,20 @@ through a `rename:` of it, nor from a query-shaped source that stands on the who
 over a stored source leaves its queries to that source, whose own fallback decides. The API's
 `RefusedSource.reason` lists every reason.
 
-Two rules hold for all of these from 0.33.0:
+Three rules hold from 0.33.0:
 
+- **It holds through files.** `a.malloy` declares a stored source with `refuse`, `b.malloy` extends
+  it, and `c.malloy` imports only `b.malloy`. A query in `c.malloy` on what `b.malloy` declares, or
+  on a source written over that, gets the stored source's table or the 409, as in a file that
+  imports `a.malloy`. Before, it could run live. The package's `warnings` carry
+  `freshness-refuse-through-files` for each such source, whether or not the table is there now.
+  Neither the warning nor the 409 names a source that its reader may not see. A file that imports
+  only named queries (`import { q } from "b.malloy"`) has no source to read the table through, so
+  such a query answers 409 there even when the table is good: import the whole file, or the source
+  too. A **stored view or named query** is held only under its own name on its own source:
+  `run: far -> v`, where `far` extends the source that declares the stored view `v`, and a query
+  imported under another name run live, since no table can answer them. To hold those too, put
+  `refuse` on the source itself.
 - **A good table beside it changes nothing.** A query that is answered from another source's table
   answers 409 all the same where it would compute a refused view, stored query or rollup measure on
   the warehouse. A query that no such declaration covers still answers.

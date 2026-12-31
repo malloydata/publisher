@@ -145,14 +145,19 @@ source: s is raw extend { where: id > 0 }
          }
       ).plan;
       const key = "0".repeat(64);
-      await versions.put(key, {
-         ...version,
-         storedTables: { ...version.storedTables, plan } as never,
-      });
-      expect(await versions.get(key)).toMatchObject({
-         found: false,
-         reason: "damaged",
-      });
+      for (const storedTables of [
+         { ...version.storedTables, plan },
+         { failed: "no plan", refusing: [] },
+      ]) {
+         await versions.put(key, {
+            ...version,
+            storedTables: storedTables as never,
+         });
+         expect(await versions.get(key)).toMatchObject({
+            found: false,
+            reason: "damaged",
+         });
+      }
    });
 
    it("is planned again for a version whose file another release wrote, over the models it kept", async () => {

@@ -60,6 +60,7 @@ import type { BuildModels } from "../../materialization/plan/build_models";
 import type { AccessReads } from "../../materialization/domain/access_reads";
 import type { StringReads } from "../../materialization/domain/string_reads";
 import {
+   basesOfUnplanned,
    refusingDeclarations,
    StoredTablesPlanner,
    accessReadsOf,
@@ -552,6 +553,11 @@ class Maker {
                ]
                   .sort(([a], [b]) => byCodepoint(a, b))
                   .map(([, r]) => r),
+               sourceBases: basesOfUnplanned(
+                  this.models,
+                  this.job.folder,
+                  refusing,
+               ),
             },
             askedTables,
             diagnostics,
