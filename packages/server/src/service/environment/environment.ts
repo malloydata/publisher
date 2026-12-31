@@ -34,7 +34,13 @@ import {
    type HeldContract,
 } from "../inputs/kept_contract";
 import { holderForSpecs } from "./holder_for_specs";
-import { inputRefused, unnamedInPublished } from "../inputs/missing_inputs";
+import {
+   connectionRefused,
+   inputRefused,
+   missingInputsAnswer,
+   unnamedInPublished,
+} from "../inputs/missing_inputs";
+import { inputTypeChanges } from "../inputs/input_type_changes";
 import { packageDataNames, knownForNextLoad } from "../inputs/package_data";
 import { decodeCheckState, encodeCheckState } from "../inputs/check_state";
 import type { InputCheckState } from "../inputs/verdict";
@@ -142,7 +148,7 @@ import {
 } from "../package/transient_retry";
 import {
    mergeConnectionUpdate,
-   toPublicConnection,
+   movedConnectionNames,
    toPublicConnections,
 } from "../connections/connection_public_view";
 import { PackageNode, PackageRegistry, type VersionSlot } from "./package_node";
@@ -333,10 +339,6 @@ import {
 import { assertTestSeam } from "../../test_seam";
 import { canonicalJson } from "../address/digest";
 import {
-   storedIdentity,
-   UnknownConnectionKeys,
-} from "../address/stored_identity";
-import {
    connectionIdentity,
    sameDestination,
 } from "../address/connection_identity";
@@ -524,6 +526,7 @@ interface ExhaustedTransientFailure {
 }
 
 type ApiPackage = components["schemas"]["Package"];
+type ApiPackageWarning = components["schemas"]["PackageWarning"];
 type ApiPackageStatus = components["schemas"]["PackageStatus"];
 type ApiPackageStatusEntry = components["schemas"]["PackageStatusEntry"];
 type ApiPackageServingState = components["schemas"]["PackageServingState"];
@@ -720,7 +723,8 @@ export type PackageListingOptions = {
  * connection.ts), so when both sides carry one only the fingerprints are
  * compared: rotating a secret behind a stable fingerprint moves no address and
  * re-derives nothing. Without a fingerprint the stored config is compared
- * whole (secrets included), since a connector's own digest may read any of it.
+ * whole (secrets included), since a connector's own digest may read any of it,
+ * but for its `targetTag`, which nothing derived reads.
  *
  * This assumes the host changes a connection's fingerprint whenever a setting
  * changes what its builds compile to (its project, database or default
@@ -732,7 +736,7 @@ export function changedConnectionNames(
    before: readonly ApiConnection[],
    after: readonly ApiConnection[],
 ): Set<string> {
-   const digestInput = (c: ApiConnection): string =>
+   const digestInput = ({ targetTag: _t, ...c }: ApiConnection): string =>
       c.fingerprint ? `fingerprint:${c.fingerprint}` : JSON.stringify(c);
    const byName = (list: readonly ApiConnection[]) =>
       new Map(list.map((c) => [c.name ?? "", c]));
@@ -754,74 +758,6 @@ export function changedConnectionNames(
    }
    changed.delete("");
    return changed;
-}
-
-/**
- * The connections an edit changed so that a stored table's address on them
- * moves: added, removed, or with another stored identity (its host, database,
- * project or an attached database's name, say). A rotated credential, a
- * changed user, timeout or `fingerprint`, and an edit to `setupSQL` alone
- * move nothing.
- */
-export function movedConnectionNames(
-   before: readonly ApiConnection[],
-   after: readonly ApiConnection[],
-): Set<string> {
-   const identities = (list: readonly ApiConnection[]) =>
-      new Map(list.map((c) => [c.name ?? "", comparedIdentity(c)]));
-   const previous = identities(before);
-   const next = identities(after);
-   const moved = new Set<string>();
-   for (const name of new Set([...previous.keys(), ...next.keys()])) {
-      if (name && previous.get(name) !== next.get(name)) moved.add(name);
-   }
-   return moved;
-}
-
-/** Nothing to say here: the load logs a key it does not know. */
-const quietUnknownKeys = new UnknownConnectionKeys(() => undefined);
-
-/**
- * `config`'s stored identity (address/stored_identity.ts), to compare with
- * another's. One with none of its own is addressed by its driver's digest,
- * which only a constructed connection gives, so it is compared by what its
- * configuration says instead: its identity without `setupSQL`, else what the
- * API shows of it and the connection string no target could be read from.
- */
-function comparedIdentity(config: ApiConnection): string {
-   const { fingerprint: _f, ...shown } = toPublicConnection(config);
-   const withoutSetup = {
-      ...config,
-      ...(config.duckdbConnection
-         ? {
-              duckdbConnection: {
-                 ...config.duckdbConnection,
-                 setupSQL: undefined,
-              },
-           }
-         : {}),
-      ...(config.databricksConnection
-         ? {
-              databricksConnection: {
-                 ...config.databricksConnection,
-                 setupSQL: undefined,
-              },
-           }
-         : {}),
-   };
-   const located = storedIdentity(config, {
-      unknownKeys: quietUnknownKeys,
-      driverDigest: () =>
-         storedIdentity(withoutSetup, {
-            unknownKeys: quietUnknownKeys,
-            driverDigest: () =>
-               canonicalJson([
-                  { ...shown, withheldFields: undefined },
-                  config.postgresConnection?.connectionString ?? null,
-               ]),
-         }),
-   });
-   return canonicalJson([config.type ?? null, located]);
 }
 
 /** A load failure's `#(extract)` declaration findings, as its record carries them. */
@@ -1089,6 +1025,8 @@ export interface HeldVersion {
    isSaved?: boolean;
    /** What a capture could not read: what is stored over these tables is not served. */
    missing: readonly MissingInput[];
+   /** The connections that did not open: the files that read them do not answer. */
+   unopened?: readonly string[];
    /** See `VersionState` in start/load_versions.ts. */
    unconfigured?: ReadonlyMap<string, string>;
    /** What this release could not read of its contract, or that it could read none of it. */
@@ -6695,23 +6633,40 @@ export class Environment {
             package: packageName,
             versionId,
          };
-         const missing =
-            this.heldVersion(packageName, versionId)?.missing ?? [];
+         const { missing = [], unopened = [] } =
+            this.heldVersion(packageName, versionId) ?? {};
+         const refused = [
+            ...missing.map((input) => ({
+               draft: inputRefused(input),
+               detail: input.detail,
+            })),
+            ...unopened.map((name) => {
+               const detail =
+                  "If the connection is configured, the server's log says why it did not open.";
+               return { draft: connectionRefused(name, detail), detail };
+            }),
+         ];
+         const inTheWay = [
+            ...(missing.length > 0 || unopened.length === 0
+               ? [`${missing.length} of its inputs could not be read`]
+               : []),
+            ...unopened.map((name) => `connection ${name} could not be opened`),
+         ];
          throw new InputsRefusedError(
-            missing.map((input) =>
+            refused.map(({ draft, detail }) =>
                finishFinding(
                   {
-                     ...inputRefused(input),
-                     why: `The version has a contract once each input was read.${input.detail ? ` ${input.detail}` : ""}`,
+                     ...draft,
+                     why: `The version has a contract once each input was read.${detail ? ` ${detail}` : ""}`,
                   },
                   where,
                   new Date(),
                ),
             ),
             {
-               message: `Version ${versionId} of package ${packageName} has no whole contract yet: ${missing.length} of its inputs could not be read.`,
+               message: `Version ${versionId} of package ${packageName} has no whole contract yet: ${inTheWay.join(", and ")}.`,
                suggestions: [
-                  "Restore what could not be read, or let the connection's login read it, and send the request again.",
+                  "Restore what could not be read, let the connection's login read it, or correct the connection, and send the request again.",
                ],
             },
          );
@@ -6833,6 +6788,46 @@ export class Environment {
          };
       } catch {
          return null;
+      }
+   }
+
+   /**
+    * What a publish of `pkg` warns of the types of its inputs' columns
+    * (`load-input-type-changed`): its contract beside that of the version published last
+    * before it, both as the store keeps them, so no database is read. None for a first
+    * version, or while one of the two has no whole contract. Never rejects, since the
+    * version is published.
+    */
+   public async inputTypeChanges(pkg: Package): Promise<ApiPackageWarning[]> {
+      const store = this.contractStore;
+      const environmentId = this.boundEnvironmentId;
+      const packageName = pkg.getPackageName();
+      const versionId = pkg.getVersionId();
+      if (!store || environmentId === null || !versionId) return [];
+      try {
+         const before = await store.getVersionBefore?.(
+            environmentId,
+            packageName,
+            versionId,
+         );
+         if (!before) return [];
+         const [now, was] = await Promise.all(
+            [versionId, before].map((id) =>
+               store.getWholeVersionContract?.(environmentId, packageName, id),
+            ),
+         );
+         if (!now || !was) return [];
+         return inputTypeChanges(
+            heldContractOf(now).contract,
+            heldContractOf(was).contract,
+            before,
+         );
+      } catch (error) {
+         logger.warn(
+            "Could not compare a new version's input types with the version before it",
+            { packageName, versionId, code: errorCodeOf(error) },
+         );
+         return [];
       }
    }
 
@@ -7091,6 +7086,7 @@ export class Environment {
       const replaced = isUnversioned
          ? this.packages.get(packageKeyOf(packageName))
          : this.versionService?.cache.peek(packageName, held.row.versionId);
+      const missingInputs = missingInputsAnswer(held);
       const loaded = await Package.ofVersion({
          environmentName: this.environmentName,
          packageName,
@@ -7105,7 +7101,7 @@ export class Environment {
          needsTypes: asPublished({}, requests ?? null).isNewPublish,
          lacksContract:
             !isUnversioned &&
-            (contract === undefined || held.missing.length > 0),
+            (contract === undefined || missingInputs.length > 0),
          typesUnread: isUnversioned
             ? undefined
             : held.missing.flatMap(({ lacks, kind, connectionName, asked }) =>
@@ -7113,6 +7109,7 @@ export class Environment {
                     ? { connectionName, table: asked }
                     : [],
               ),
+         missingInputs,
          ofInputs: isUnversioned ? [] : unnamedInPublished(held.missing),
          unreadContract: held.unreadContract,
          extracts: {

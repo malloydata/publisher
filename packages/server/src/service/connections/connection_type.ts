@@ -341,6 +341,17 @@ export function connectionConfigOf(
    return connection ? configs.get(connection) : undefined;
 }
 
+/**
+ * The `targetTag` of `connection`'s configuration: a host's own name for the
+ * database it points at. Undefined when it has none, or an empty one.
+ */
+export function targetTagOf(connection: object): string | undefined {
+   const tag = (
+      connectionConfigOf(connection) as { targetTag?: unknown } | undefined
+   )?.targetTag;
+   return isName(tag) ? tag : undefined;
+}
+
 /** What a config's connections are read from by name, without a lookup. */
 interface ByName {
    /** {@link connectionConfigNamed}. */

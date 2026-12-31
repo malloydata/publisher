@@ -151,6 +151,8 @@ const INVENTORY: Record<string, string> = {
       "unbrokered: an extract destination's DuckLake catalog, on its DuckDB session",
    "storage/duckdb/schema.ts":
       "unbrokered: Publisher's own store, on its DuckDB client",
+   "storage/duckdb/VersionContractRepository.ts":
+      "unbrokered: Publisher's own store, on its catalog driver's client",
    "storage/migrations/introspect.ts":
       "unbrokered: Publisher's own store, on its catalog driver's client",
    "storage/migrations/runner.ts":

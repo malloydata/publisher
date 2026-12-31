@@ -153,7 +153,8 @@ one, so the host keeps it. [Inputs](inputs.md#2-contracts) has the whole rule; i
 
 1. **Read it once.** After the publish, `GET …/versions/{versionId}/contract` answers `contractFile`,
    the text to store byte for byte, and `contractHash`, the sha256 of its bytes. A 404 with
-   `missingInputs` means that the contract is not whole yet, not that the version is down.
+   `missingInputs` means that the contract is not whole yet, not that the version is down. From
+   0.33.0 the answer to the publish itself has that list when the publish could not read some inputs.
 2. **Name it on every placement, bind and reload:** `contractLocation`, where the file is, and
    `contractHash`. The location must be under the environment's package storage or one of the
    server's [`contractLocationRoots`](configuration.md). A signed `https://` link always needs the

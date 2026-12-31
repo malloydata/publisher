@@ -332,8 +332,10 @@ export function declaredBaseID(
    text: string,
    fileText: (url: string) => string | undefined,
    nodeOf: (sourceID: string) => SourceNode | undefined,
+   /** What is read of each file, kept by a caller that asks of many names. */
+   scopes?: FileScopes,
 ): string | undefined {
-   const bound = fileScope(text, url, fileText)?.bindings.get(name);
+   const bound = fileScope(text, url, fileText, scopes)?.bindings.get(name);
    const id = bound ? mkSourceID(bound.name, bound.file) : undefined;
    return id !== undefined && nodeOf(id) !== undefined ? id : undefined;
 }
@@ -543,6 +545,9 @@ interface FileScope {
    exports: Map<string, Binding>;
 }
 
+/** The {@link FileScope} of each file read so far, by URL: undefined, not proven. */
+export type FileScopes = Map<string, FileScope | undefined>;
+
 /**
  * The {@link FileScope} of the file at `url`. Undefined when it, or a file it
  * imports (transitively), cannot be read or lexed, declares a name in a way
@@ -553,7 +558,7 @@ function fileScope(
    text: string,
    url: string,
    fileText: (url: string) => string | undefined,
-   memo: Map<string, FileScope | undefined> = new Map(),
+   memo: FileScopes = new Map(),
 ): FileScope | undefined {
    if (memo.has(url)) return memo.get(url);
    // A file still being read is an import cycle: not proven.
@@ -567,7 +572,7 @@ function readFileScope(
    text: string,
    url: string,
    fileText: (url: string) => string | undefined,
-   memo: Map<string, FileScope | undefined>,
+   memo: FileScopes,
 ): FileScope | undefined {
    const tokens = lexAll(text);
    const imports = topLevelImports(text, url);

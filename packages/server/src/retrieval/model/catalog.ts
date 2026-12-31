@@ -177,9 +177,13 @@ export interface CatalogSource {
     * columns, and every note except a gate (`#(access_filter)`,
     * `#(authorize)`) left out. A doc edit leaves it unchanged; a change to a table, a `where:`, a
     * join, a dimension or a gate changes it. The value index reuses a stored
-    * read only while it matches. It names each source by its file in the
-    * version's own folder, because the rows of a data file in the package are
-    * the version's too: two versions with one definition share no read.
+    * read only while it matches. A source that reads the package's own
+    * `duckdb` connection also carries the digest of the version's data files,
+    * because their rows are the version's: two versions with one definition
+    * share a read only when those files are equal. Without that digest, or
+    * when it may read a file the digest leaves out, it is
+    * named by its file in the version's own folder, and shares none. Any other
+    * source reads a database that no version owns, so its versions share.
     * Undefined when the model has no compiled
     * definition for the source.
     */
@@ -298,6 +302,8 @@ interface CatalogInput {
    models: readonly CatalogModel[];
    /** The folder the package is served from (see {@link CatalogSource.readDefinition}). */
    packagePath?: string;
+   /** The digest of the version's data files (`dataFilesDigest`), when one is known. */
+   dataFiles?: string;
    /**
     * PROVISIONAL (`retrieval.fcj.unservedCopies`, 3 by default there), 0
     * when absent from this input. Above 0, a
@@ -988,7 +994,11 @@ export function buildCatalog(input: CatalogInput): Catalog {
          e.name,
          input.packagePath === undefined
             ? undefined
-            : { packagePath: input.packagePath, modelPath: e.modelPath },
+            : {
+                 packagePath: input.packagePath,
+                 modelPath: e.modelPath,
+                 dataFiles: input.dataFiles,
+              },
       );
       const readGivens = readGivensOf(model?.modelDef, e.name);
       const hasAuthorize =
@@ -1314,6 +1324,7 @@ export async function withCatalogInput<R>(
                return model ? [{ modelPath, model }] : [];
             }),
             pkg.getPackagePath?.(),
+            pkg.versionDataFiles?.(),
          ),
       ),
    );
@@ -1323,6 +1334,7 @@ function catalogInputOf(
    pkgIndex: PackageIndex,
    read: readonly { modelPath: string; model: ReadModel }[],
    packagePath: string | undefined,
+   dataFiles: string | undefined,
 ): CatalogInput {
    const models: CatalogModel[] = [];
    // Every deny-all source, exported or not. `pkgIndex.droppedSources` lists
@@ -1384,6 +1396,7 @@ function catalogInputOf(
       denyAllSources,
       models,
       ...(packagePath ? { packagePath } : {}),
+      ...(dataFiles ? { dataFiles } : {}),
    };
 }
 
@@ -1440,38 +1453,77 @@ function withNamedKeys(
    );
 }
 
+/**
+ * How a definition's JSON says that it reads the package's own connection:
+ * no environment connection can have the name (connection_config.ts).
+ */
+const OWN_CONNECTION = '"connection":"duckdb"';
+
+/**
+ * What a text of a definition holds when the source may read a file that the
+ * digest of the version's data files leaves out: a quoted wildcard, which
+ * also matches dot names; a dollar quote, whose text is not looked into; a
+ * dot name (`.data/x.csv`); the manifest or a model file. A text that only
+ * looks like one has the source read again, and nothing worse.
+ *
+ * The limit: it finds a path written in quotes, not one that SQL puts
+ * together (`'publisher.' || 'json'`).
+ */
+const UNLISTED_READS = [
+   /'[^'*?[]*[*?[][^']*'|"[^"*?[]*[*?[][^"]*"/,
+   /\$\w*\$/,
+   /['"/\\]\.(?!compile-root\b)[^./\\]/,
+   /publisher\.json|\.malloy/i,
+];
+
+/** The URL a file of the package compiles under: a definition's own, not a read. */
+const COMPILED_URL =
+   /file:\/+(?:[a-z]:\/)?\.compile-root\/.*?\.(?:malloynb|malloy)/gi;
+
 /** See {@link CatalogSource.readDefinition}. */
 export function readDefinitionOf(
    modelDef: ModelDef | undefined,
    name: string,
-   at?: { packagePath: string; modelPath: string },
+   at?: { packagePath: string; modelPath: string; dataFiles?: string },
 ): string | undefined {
    const compiled = compiledSource(modelDef, name);
    if (!compiled) return undefined;
-   const named = at
-      ? packageFolderNamer(at.packagePath, at.modelPath)
-      : (text: string) => text;
-   const text = JSON.stringify(
-      [compiled, modelDef?.givens ?? null],
-      (key, value: unknown) => {
-         // Left out before anything is named: they are most of a definition.
-         if (key === "location" || key === "at") return undefined;
-         if (typeof value === "string")
-            return named(value).replace(QUERY_SOURCE_NAME, "QuerySource");
-         if (!Array.isArray(value)) return withNamedKeys(value, named);
-         const kept = value.filter((v) => !isOtherNote(v));
-         // Fields by name: their order decides nothing a read returns, and
-         // a warehouse can list a table's columns in a different order on
-         // the next schema fetch.
-         return key === "fields"
-            ? kept
-                 .map((f) => (isTableColumn(f) ? { name: f.name } : f))
-                 .sort((a, b) => compareFieldNames(a, b))
-            : kept;
-      },
-   );
+   let readsUnlisted = false;
+   const written = (named: (text: string) => string) =>
+      JSON.stringify(
+         [compiled, modelDef?.givens ?? null],
+         (key, value: unknown) => {
+            // Left out before anything is named: they are most of a definition.
+            if (key === "location" || key === "at") return undefined;
+            if (typeof value === "string") {
+               const read = value.replace(COMPILED_URL, "");
+               const quoted = key === "tablePath" ? `'${read}'` : read;
+               readsUnlisted ||= UNLISTED_READS.some((r) => r.test(quoted));
+               return named(value).replace(QUERY_SOURCE_NAME, "QuerySource");
+            }
+            if (!Array.isArray(value)) return withNamedKeys(value, named);
+            const kept = value.filter((v) => !isOtherNote(v));
+            // Fields by name: their order decides nothing a read returns, and
+            // a warehouse can list a table's columns in a different order on
+            // the next schema fetch.
+            return key === "fields"
+               ? kept
+                    .map((f) => (isTableColumn(f) ? { name: f.name } : f))
+                    .sort((a, b) => compareFieldNames(a, b))
+               : kept;
+         },
+      );
+   const plain = written((text) => text);
+   const readsOwnFiles = at !== undefined && plain.includes(OWN_CONNECTION);
+   const dataFiles = readsUnlisted ? undefined : at?.dataFiles;
+   const text =
+      readsOwnFiles && !dataFiles
+         ? written(packageFolderNamer(at.packagePath, at.modelPath))
+         : plain;
    // Its own JSON, kept: a stored value read's key, its replacer scrubbing what moves on every compile.
-   return sha256Hex(text);
+   return sha256Hex(
+      `${text}${readsOwnFiles && dataFiles ? `\n${dataFiles}` : ""}`,
+   );
 }
 
 const SCALAR_GIVEN_TYPES = new Set([

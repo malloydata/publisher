@@ -29,6 +29,7 @@ import {
    type VersionContract,
 } from "./contract";
 import { heldByContract } from "./contract_config";
+import { inputTypeChanges } from "./input_type_changes";
 import { ContractSchemas } from "./contract_schemas";
 import { SchemaSource } from "./schema_source";
 
@@ -328,6 +329,28 @@ describe("a capture that is not whole", () => {
       expect((await finish()).missing).toMatchObject([
          { reason: "table_unreadable", detail: "no session free" },
       ]);
+   });
+
+   it("says of one whose database was not reached that its read did not finish", async () => {
+      const refused = "connect ECONNREFUSED 127.0.0.1:1";
+      const answer = (keys: string[]) =>
+         Object.fromEntries(keys.map((key) => [key, refused]));
+      const on = withSchemas({
+         fetchSchemaForTables: async (tables) => ({
+            schemas: {},
+            errors: answer(Object.keys(tables)),
+         }),
+         fetchSchemaForSQLStruct: async () => ({ error: refused }),
+      } as Partial<InfoConnection>);
+      for (const source of [
+         SOURCE,
+         'source: q is duckdb.sql("SELECT 1 AS a")',
+      ]) {
+         const { finish } = await capture(source, on);
+         expect((await finish()).missing).toMatchObject([
+            { reason: "not_finished", detail: refused },
+         ]);
+      }
    });
 
    it("names a table whose column types were not read now", async () => {
@@ -867,13 +890,16 @@ describe("a column that only a new path's source reads", () => {
       const at = withTables((s) => {
          s.tablePath = "lake.main.t";
       }).on;
-      const types = (names: string[]): Partial<NativeTypeReader> => ({
+      const types = (
+         names: string[],
+         nativeType = "INTEGER",
+      ): Partial<NativeTypeReader> => ({
          tables: async () => ({
             [upstreamTableKey({
                connectionName: "duckdb",
                table: "lake.main.t",
             })]: {
-               columns: names.map((name) => ({ name, nativeType: "INTEGER" })),
+               columns: names.map((name) => ({ name, nativeType })),
             },
          }),
       });
@@ -882,7 +908,7 @@ describe("a column that only a new path's source reads", () => {
          "source: b is duckdb.table('main.t') extend { accept: amount }";
       const { inputs: held } = await (
          await capture(first, at)
-      ).finish(types(["id"]));
+      ).finish(types(["id"], "INT4"));
       const over = async (names: string[]) =>
          (await capture(first + second, at, contractOf(held))).finish(
             types(names),
@@ -891,7 +917,18 @@ describe("a column that only a new path's source reads", () => {
       expect(missing).toEqual([]);
       expect(inputs).toHaveLength(1);
       expect(inputs[0].columns[0]).toEqual(held[0].columns[0]);
-      expect(inputs[0].columns.map((c) => c.name)).toEqual(["id", "amount"]);
+      expect(inputs[0].columns.map((c) => [c.name, c.nativeType])).toEqual([
+         ["id", "INT4"],
+         ["amount", "INTEGER"],
+      ]);
+      // The next version's types are all this release's: another spelling is no change.
+      const next = await (
+         await capture(first + second, at)
+      ).finish(types(["id", "amount"]));
+      expect(next.inputs[0].columns[0].nativeType).toBe("INTEGER");
+      expect(
+         inputTypeChanges(contractOf(next.inputs), contractOf(inputs), "1.0.0"),
+      ).toEqual([]);
    });
 });
 

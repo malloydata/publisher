@@ -94,6 +94,7 @@ import {
    extractNotBuilt,
    type ExtractEnvironment,
 } from "../extracts/extract_binding";
+import type { ExtractOwnQueries } from "../extracts/own_query";
 import { OriginChecks } from "../extracts/origin_checks";
 import { SAVED_TARGET_SCHEMA, savedTargetPath } from "../core/saved_target";
 import {
@@ -133,7 +134,10 @@ import {
 import { UnknownConnectionKeys } from "../address/stored_identity";
 import { storedAddressPortOf } from "./stored_address_port";
 import type { VersionFiles } from "../versions/package_content_hash";
-import { droppedEntryWarnings } from "../versions/version_file_hashes";
+import {
+   dataFilesDigest,
+   droppedEntryWarnings,
+} from "../versions/version_file_hashes";
 import {
    readLiveUpstreamTypes,
    readTargetContainers,
@@ -233,6 +237,7 @@ import {
    SourceRefusedError,
    type SkillSetNotFoundReason,
    type WorkflowNotFoundReason,
+   type MissingInputAnswer,
 } from "../../errors";
 import { applyExtensionSessionSettings } from "../duckdb/duckdb_session_setup";
 import { IdleClose } from "../duckdb/idle_instance";
@@ -510,6 +515,8 @@ export interface PackageOfVersion {
    lacksContract?: boolean;
    /** The tables whose types its contract lacks: it warns of them. */
    typesUnread?: readonly UpstreamTable[];
+   /** What could not be read for its contract. */
+   missingInputs?: MissingInputAnswer[];
    /** What else its load reports of its inputs. */
    ofInputs?: readonly FindingDraft[];
    unreadContract?: UnreadContract;
@@ -971,6 +978,8 @@ export class Package implements LoadGatedPackage {
    private skippedInputsFinding: LoadFinding | undefined;
    /** The tables whose types this load's own contract lacks ({@link completeInputContract}). */
    private upstreamTypesUnread: readonly UpstreamTable[] = [];
+   /** See {@link missingInputs}. */
+   private missing: MissingInputAnswer[] = [];
    /**
     * Each input's binding (docs/inputs.md, §3): bound, or refused by its
     * binding check, by {@link inputKey}. Undefined when nothing is refused
@@ -2383,6 +2392,7 @@ export class Package implements LoadGatedPackage {
       needsTypes,
       lacksContract,
       typesUnread = [],
+      missingInputs = [],
       ofInputs = [],
       unreadContract,
       permits,
@@ -2467,6 +2477,7 @@ export class Package implements LoadGatedPackage {
       });
       pkg.inputs = contract && { contract };
       pkg.upstreamTypesUnread = typesUnread;
+      pkg.missing = missingInputs;
       pkg.inputReads = version.listing.readers;
       if (permits) pkg.usePermits({ ...permits, facts: version.authorSql });
       pkg.hold(version, packageMetadata);
@@ -2845,6 +2856,11 @@ export class Package implements LoadGatedPackage {
             return shownInputRow({ ...bound, findings: [...own, ...recorded] });
          }),
       };
+   }
+
+   /** What a publish answers of the inputs that it could not read; nothing when it read them all. */
+   public missingInputs(): { missingInputs?: MissingInputAnswer[] } {
+      return this.missing.length > 0 ? { missingInputs: this.missing } : {};
    }
 
    /**
@@ -3661,6 +3677,13 @@ export class Package implements LoadGatedPackage {
     * whose sources fold its id.
     */
    private versionFiles: VersionFiles | undefined;
+
+   /** See {@link dataFilesDigest}: none for a package that is no published version. */
+   public versionDataFiles(): string | undefined {
+      return this.getVersionId() === undefined
+         ? undefined
+         : dataFilesDigest(this.versionFiles);
+   }
 
    /**
     * The version a load of it is, with its file manifest, for the load's
@@ -5088,7 +5111,8 @@ export class Package implements LoadGatedPackage {
     *  - `build-plan-unavailable` (`error`): there is no plan. `model` is
     *    the file it failed on, when the failure names one.
     *  - `build-plan-incomplete` (`warn`): the plan leaves out the files a
-    *    version refused, in fixed words, since `inputFindings` reports each.
+    *    version refused, in fixed words, since `inputFindings` reports each; or
+    *    tables of the file that `model` names, as planning them failed.
     *
     * None names or quotes what the package does not publish
     * ({@link visiblePlanFailure}).
@@ -5113,8 +5137,34 @@ export class Package implements LoadGatedPackage {
             },
          ];
       }
-      if (this.refusedModelPaths().size === 0) return [];
+      const { files = [], readAgain = [] } = this.mz.plan.unplanned ?? {};
+      const unplanned = files.map((file): ApiPackageWarning => {
+         const passes = readAgain.includes(file);
+         const { model, text } = this.visiblePlanFailure(
+            passes
+               ? `${file}: the server had no free database session to read a table that they read`
+               : `${file}: its stored tables could not be planned`,
+         );
+         return {
+            ...(model !== undefined ? { model } : {}),
+            code: BUILD_PLAN_INCOMPLETE_CODE,
+            message:
+               "The package's build plan leaves out stored tables of a " +
+               `model file, and no build makes them: ${text}. Until it ` +
+               "plans, a source of that file that declares " +
+               'freshness.fallback="refuse", itself or for a rollup, view ' +
+               "or query over it, answers 409 SOURCE_REFUSED, and any " +
+               `other answers live. ${passes ? "The server reads the table again by itself." : again}`,
+            severity: "warn",
+         };
+      });
+      // Two that the package does not publish read the same.
+      const failed = [
+         ...new Map(unplanned.map((w) => [w.message, w])).values(),
+      ];
+      if (this.refusedModelPaths().size === 0) return failed;
       return [
+         ...failed,
          {
             code: BUILD_PLAN_INCOMPLETE_CODE,
             message:
@@ -7494,7 +7544,7 @@ export class Package implements LoadGatedPackage {
          bound: { modelPath: string; sha256: string }[];
          rewrites: { modelPath: string; source: string }[];
          views: ReRootedView[];
-      };
+      } & ExtractOwnQueries;
       connections: Map<string, Connection>;
       readerStored: readonly ExtractReaderStoredSource[];
       /** Ask once the files are compiled. */
@@ -7514,10 +7564,11 @@ export class Package implements LoadGatedPackage {
       );
       try {
          const binder = extractBinderOf(config)!;
-         const [bound, texts, views] = await Promise.all([
+         const [bound, texts, views, own] = await Promise.all([
             binder.boundFiles(),
             binder.rerootedTexts(),
             binder.viewsReRooted(),
+            binder.ownQueries(),
          ]);
          const answering = new Map<string, Connection>();
          for (const { name } of environment.connections?.() ?? []) {
@@ -7536,6 +7587,7 @@ export class Package implements LoadGatedPackage {
                   source,
                })),
                views,
+               ...own,
             },
             connections: answering,
             readerStored: await binder.readerStored(),

@@ -25,7 +25,10 @@ import {
    GivenSchemas,
    type GivenConnection,
    type GivenInput,
+   type Read,
+   type ReadInputs,
 } from "./given_schemas";
+import { withExtractTargets } from "./extract_targets";
 import { makeSaves, type MadeSave, type SavesJob } from "./make_saves";
 import type { MissingInput, ParsedTexts } from "./model_keys";
 import type { BoundExtracts } from "./package_files";
@@ -56,14 +59,6 @@ export type { SavesJob };
  */
 export const MOST_READS = 20;
 
-export interface ReadInputs {
-   inputs: GivenInput[];
-   connections: GivenConnection[];
-}
-
-/** Reads inputs. What it does not answer counts as refused. */
-export type Read<Answer> = (missing: MissingInput[]) => Promise<Answer>;
-
 export type WholeSaves = {
    made: MadeSave[];
    /** The files that compiled from the text an extract scan wrote. */
@@ -92,6 +87,7 @@ export async function makeWholeSaves(
    read: Read<ReadInputs>,
 ): Promise<WholeSaves> {
    let { inputs, connections } = job;
+   const readWithTargets = withExtractTargets(job, read);
    const parsed: ParsedTexts = new Map();
    const rewritten = (job.extracts?.rewrites ?? []).map(
       ({ modelPath, source }) => ({ path: modelPath, hash: sha256Hex(source) }),
@@ -129,7 +125,7 @@ export async function makeWholeSaves(
       const { missing } = answer;
       const found =
          reads < MOST_READS
-            ? await read(missing)
+            ? await readWithTargets(missing)
             : { inputs: [], connections: [] };
       const answered = new Set(
          [
@@ -282,11 +278,18 @@ function holdsInputs(message: unknown): message is ReadInputs {
 
 function holdsExtracts(extracts: unknown): boolean {
    if (extracts === undefined) return true;
-   const { bound, rewrites, views } = (extracts ??
+   const { bound, rewrites, views, definitions, queries } = (extracts ??
       {}) as Partial<BoundExtracts>;
    return (
       each(bound, ["modelPath", "sha256"]) &&
       each(rewrites, ["modelPath", "source"]) &&
+      Array.isArray(definitions) &&
+      definitions.every((text) => typeof text === "string") &&
+      each(queries, ["connection", "target", "text", "name"]) &&
+      queries!.every(
+         ({ follows }) =>
+            follows === undefined || typeof definitions[follows] === "string",
+      ) &&
       (views === undefined || each(views, ["generated", "view"]))
    );
 }

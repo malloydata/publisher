@@ -90,6 +90,8 @@ entries it covers, sorted, through the extract's `globRe`.
 
 - the stored address's package files;
 - the extract's package-file identity;
+- `package-data-files/1` (`dataFilesDigest`), the version's files other than model text and `publisher.json`, which a stored
+  value read's key carries for a source over the package's own connection;
 - the skill catalog's per-file `sha256:` digests (the same sha256 of the same bytes).
 
 ### 3. The connection's stored identity: `storedIdentity/1`, `service/address/stored_identity.ts`

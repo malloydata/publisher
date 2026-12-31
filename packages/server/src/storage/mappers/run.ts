@@ -11,10 +11,33 @@ import type {
 } from "../DatabaseInterface";
 
 /**
- * A run as the API answers it. The record keeps the version a run built for
- * the server's own use, but the wire Materialization has no `version` field:
- * the version goes out in `metadata.versionId`. So it is left off here, for
- * every package, with versioning on or off.
+ * A run's `metadata` as the API answers it: the stored one, with the run's
+ * control fields taken from their columns (#2852). The stored copies are for
+ * 0.32.x, which answers from them after a rollback.
+ *
+ * A column that holds nothing adds nothing and takes nothing away. The copy of
+ * an older run agrees with its columns: `trigger`, `mode` and `scope` were
+ * filled from it when the store was opened (migrations 0027 and 0036). No
+ * migration fills `version` (0013), but every release since 0.11.0, which added
+ * it, writes both when it creates a run. The release that stops writing the
+ * copies relies on this.
+ */
+function apiMetadata(run: Materialization): Materialization["metadata"] {
+   const recorded = Object.entries({
+      mode: run.mode,
+      trigger: run.trigger,
+      versionId: run.version,
+      scope: run.scope,
+   }).filter(([, value]) => value != null);
+   return recorded.length === 0
+      ? run.metadata
+      : { ...run.metadata, ...Object.fromEntries(recorded) };
+}
+
+/**
+ * A run as the API answers it. The wire Materialization has no `version`,
+ * `trigger`, `mode` or `scope` field: they go out in `metadata`, the version
+ * as `versionId`, for every package, with versioning on or off.
  */
 export function toApiRun(
    run: Materialization,
@@ -30,7 +53,6 @@ export function toApiRun(
 > {
    // The lease is the server's own bookkeeping, not a field of the resource;
    // the revision is v1's ETag, which v0's Materialization does not declare.
-   // The control fields go out in `metadata`, as the version does.
    const {
       version: _version,
       trigger: _trigger,
@@ -41,7 +63,7 @@ export function toApiRun(
       revision: _revision,
       ...wire
    } = run;
-   return wire;
+   return { ...wire, metadata: apiMetadata(run) };
 }
 
 /**

@@ -10,6 +10,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { ServiceUnavailableError } from "../../errors";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
+import { moveOldContracts } from "../../storage/duckdb/VersionContractRepository";
 import type {
    ResourceRepository,
    VersionContractStore,
@@ -179,6 +180,7 @@ describe("a published package's list entry", () => {
       await db.run(
          "UPDATE version_contracts SET contract = 'not json', contract_file = 'not json'",
       );
+      await moveOldContracts(db);
       const env = await newEnvironment();
       await expect(load(env)).rejects.toThrow("could not be read");
       expect(await entry(env)).toEqual(before);

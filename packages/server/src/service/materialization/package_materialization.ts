@@ -39,6 +39,7 @@ import {
    type TargetContainerReadings,
 } from "./domain/target_containers";
 import { containersToRead, containerWarnings } from "./plan/container_warnings";
+import { withExtractsUnplanned } from "./plan/extract_plan";
 import type { Connection, MalloyConfig, ModelDef } from "@malloydata/malloy";
 import { components } from "../../api";
 import { callerVisibleText } from "../../package_relative_text";
@@ -518,6 +519,8 @@ export class PackageMaterialization {
     * rendered against it. A package that plans nothing answers an empty
     * plan, its indexes listed all the same. While the extracts are still
     * being planned, a BuildPlanRefreshingError (extract_plan_state.ts).
+    * Where they could not be planned, the stored entries alone, marked
+    * `extractsUnplanned`.
     *
     * Code that must skip extracts says so: with `{ mechanism: "stored" }`,
     * the stored entries alone, the plan as the load derived it before its
@@ -529,9 +532,11 @@ export class PackageMaterialization {
    getBuildPlan(only: StoredEntriesOnly): BuildPlan | null;
    getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null {
       if (only?.mechanism === "stored") return this.plan.buildPlan;
-      return this.withIndexUpstreams(
+      const plan = this.withIndexUpstreams(
          this.plan.servedBuildPlan(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
       );
+      // No plan of its extracts is not a package without extracts.
+      return this.plan.extractPlanFailed ? withExtractsUnplanned(plan) : plan;
    }
 
    /**

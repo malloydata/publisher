@@ -221,6 +221,13 @@ describe("an extract's connection identity", () => {
       expect(stamped("fp-1")).toBe(name(CONFIGS.postgres));
    });
 
+   it("ignores a host's targetTag, on a type with no identity of its own too", () => {
+      const unknown = { name: "x", type: "newdb" } as unknown as ApiConnection;
+      for (const config of [CONFIGS.postgres, unknown]) {
+         expect(name({ ...config, targetTag: "db-b" })).toBe(name(config));
+      }
+   });
+
    it("keeps the name when the principal changes: user, role, service account", () => {
       const sf = CONFIGS.snowflake;
       expect(

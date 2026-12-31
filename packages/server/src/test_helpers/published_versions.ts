@@ -298,6 +298,7 @@ export function publishedVersions() {
          ...(binder && {
             extracts: {
                bound: await binder.boundFiles(),
+               ...(await binder.ownQueries()),
                rewrites: [...(await binder.rerootedTexts())].map(
                   ([modelPath, source]) => ({ modelPath, source }),
                ),

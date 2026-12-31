@@ -38,6 +38,7 @@ What it does not do:
 `duckdb_release_reads.ts`, `embedded_texts.ts`, `input_state.ts`, `kept_contract.ts`, `live_checks.ts`,
 `missing_inputs.ts`, `model_reads.ts`, `package_data.ts`, `permit.ts`, `permit_proof.ts`,
 `named_contract.ts`, `read_inputs.ts`, `release.ts`, `schema_reader.ts`, `schema_source.ts`, `uncached_schema_read.ts`,
+`input_type_changes.ts`,
 `untyped_reads.ts` and `version_permits.ts`.
 
 The other outside imports below are ratchet entries in
@@ -134,6 +135,9 @@ The other outside imports below are ratchet entries in
 - [`uncached_schema_read.ts`](./uncached_schema_read.ts): used by
   `package/load/package_load_pool.ts`, `extracts/extract_binding.ts` and
   `materialization/run/live_upstream_types.ts`.
+- [`input_type_changes.ts`](./input_type_changes.ts): `inputTypeChanges`, what a publish
+  says of the columns whose type is another than in the version before. Pure.
+  Used by `environment/`.
 - [`untyped_reads.ts`](./untyped_reads.ts): the table columns whose type no
   database gives, over which nothing is stored. Pure. Used by `package/`,
   `extracts/` and `materialization/`.

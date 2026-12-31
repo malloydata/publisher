@@ -33,6 +33,7 @@ import {
 import { readKey } from "../../model/ir/column_reads";
 import { requestsText } from "../../inputs/capture_requests";
 import type { ReRootedView } from "../../extracts/extract_scan";
+import type { ExtractOwnQueries } from "../../extracts/own_query";
 import type { FindingDraft } from "../../inputs/binding_check";
 import {
    type Capture,
@@ -57,6 +58,7 @@ import {
    withListed,
 } from "../../inputs/read_inputs";
 import {
+   connectionRefused,
    inputRefused,
    throwIfBusy,
    NOT_FINISHED,
@@ -69,6 +71,7 @@ interface BoundExtractTexts {
    boundFiles(): Promise<{ modelPath: string; sha256: string }[]>;
    viewsReRooted(): Promise<ReRootedView[]>;
    rerootedTexts(): Promise<ReadonlyMap<string, string>>;
+   ownQueries(): Promise<ExtractOwnQueries>;
 }
 
 interface SavesPool {
@@ -127,6 +130,7 @@ export async function savesOver(
                extracts.boundFiles(),
                extracts.rerootedTexts(),
                extracts.viewsReRooted(),
+               extracts.ownQueries(),
             ]),
             ms,
             () => undefined,
@@ -146,6 +150,7 @@ export async function savesOver(
                source,
             })),
             views: bound[2],
+            ...bound[3],
          },
       }),
    };
@@ -461,6 +466,21 @@ function connectionsRefused({ made, connections }: WholeSaves): FindingDraft[] {
    return [...found.values()];
 }
 
+/** The connections that refused files wait for: the files did not get as far as a table. */
+export const connectionsLacked = (
+   files: readonly (
+      | { state: "refused"; inputs: readonly WantedInput[] }
+      | { state: "saved" | "failed" | "unsaved" }
+   )[],
+): string[] =>
+   files.flatMap((file) =>
+      file.state === "refused"
+         ? file.inputs.flatMap(({ kind, connection }) =>
+              kind === "connection" ? connection : [],
+           )
+         : [],
+   );
+
 /** Its compile was cut short, and may not be its text's fault. */
 const notCompiled = (path: string): FindingDraft =>
    ({
@@ -471,17 +491,6 @@ const notCompiled = (path: string): FindingDraft =>
       message: `The compile of model file ${path} did not finish.`,
       why: "A publish compiles every model file. Publish again.",
       location: { sourceName: path },
-   }) as FindingDraft;
-
-const connectionRefused = (connection: string, why: string): FindingDraft =>
-   ({
-      scope: "package",
-      cause: "connection",
-      code: NOT_FINISHED.code,
-      severity: "error",
-      message: `Connection ${connection} could not be opened.`,
-      why: `${NOT_FINISHED.why} ${why}`,
-      detail: { connection },
    }) as FindingDraft;
 
 const virtualSourceRefused = (path: string, source: string): FindingDraft =>

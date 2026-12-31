@@ -83,6 +83,7 @@ export const MODULE_PUBLIC = {
       "extract_places",
       "glob_re",
       "origin_checks",
+      "own_query",
    ],
    "service/inputs": [
       "contract",
@@ -103,6 +104,7 @@ export const MODULE_PUBLIC = {
       "schema_reader",
       "schema_source",
       "uncached_schema_read",
+      "input_type_changes",
       "untyped_reads",
       "live_checks",
       "version_permits",

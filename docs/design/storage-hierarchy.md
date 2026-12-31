@@ -132,8 +132,8 @@ when the version file is written.
 ### The version's own key
 
 A version file is found by a hash of the version's content, its **inputs hash** and the compiler output digest. The inputs hash
-covers every schema the version's compiles were given: its contract and, for now, the predicted schema of each extract it
-reads. It is kept in the store beside the contract, so a start finds the version file without reading a model file.
+covers every schema the version's compiles were given: its contract, and the columns that each extract it reads will write,
+which follow from the contract. It is kept in the store beside the contract, so a start finds the version file without reading a model file.
 
 **A start must know which names a caller may reach, and it reads no save.** So the version file also holds, for each model
 file, the names that it exports and where each is declared; for a report, its layout; and the package's warnings, but only

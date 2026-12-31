@@ -225,10 +225,10 @@ describe("PersistedViewServe (database)", () => {
          facts: () => undefined,
          modelMaterializer: () => f.materializer,
          catalog: () => f.catalog,
-         planModelPersistedViews: (m) =>
-            f.views.plans().length > 0 && m
-               ? { plans: f.views.plans() }
-               : { plans: [] },
+         planModelPersistedViews: (m) => ({
+            plans: m ? f.views.plans() : [],
+            unplanned: [],
+         }),
          planModelPersistedQueries: () => ({ plans: [] }),
       });
       const warn = sinon.stub(logger, "warn");

@@ -12,6 +12,7 @@ import type {
    WholeVersionContract,
 } from "../DatabaseInterface";
 import { createDuckDBRepository } from "./DuckDBRepository";
+import { moveOldContracts } from "./VersionContractRepository";
 
 const KEY = ["env-1", "sales", "1.0.0"] as const;
 const WHERE = "environment_id = ? AND package_name = ? AND version_id = ?";
@@ -60,10 +61,21 @@ const whole = () => repo.getWholeVersionContract(...KEY);
 const keep = (contract: WholeVersionContract, contentHash = "content-1") =>
    repo.keepWholeVersionContract(...KEY, contentHash, contract);
 
+/** What a release before 0.31.0 writes, and the open after it. */
+const writtenBefore0310 = async (change: string) => {
+   await db.run(`UPDATE version_contracts SET ${change} WHERE ${WHERE}`, [
+      ...KEY,
+   ]);
+   await moveOldContracts(db);
+};
+
 describe("a version's whole contract", () => {
-   it("is written with the version, where 0.30.x reads it too", async () => {
+   it("is written with the version, and not in the old column", async () => {
       await publish({ wholeContract: FIRST });
       expect(await whole()).toEqual(KEPT);
+      expect(
+         await db.get("SELECT contract FROM version_contracts", []),
+      ).toEqual({ contract: null });
       expect(await repo.getVersionContract(...KEY)).toEqual({
          contentHash: "content-1",
          contract: FIRST.text,
@@ -105,16 +117,16 @@ describe("a version's whole contract", () => {
       expect(await repo.getVersionContract(...KEY)).toBeNull();
    });
 
-   it("goes beside the text that a 0.30.x server or a host's location left", async () => {
-      const old = '{ "b": 2 }';
-      await publish({ capturedContract: { contract: old } });
+   it("takes the place of a contract that is not whole", async () => {
+      await publish({ capturedContract: { contract: '{ "b": 2 }' } });
       expect(await keep(FIRST)).toEqual(KEPT);
       expect(await whole()).toEqual(KEPT);
-      // What 0.30.x reads after a server goes back to it.
-      expect((await repo.getVersionContract(...KEY))?.contract).toBe(old);
+      expect((await repo.getVersionContract(...KEY))?.contract).toBe(
+         FIRST.text,
+      );
    });
 
-   it("leaves the old text's column empty for a version with a location", async () => {
+   it("goes beside the location that a version has", async () => {
       await publish({ contractLocation: "/roots/c.json" });
       expect(await keep(FIRST)).toEqual(KEPT);
       expect(await repo.getVersionContract(...KEY)).toEqual({
@@ -140,10 +152,7 @@ describe("a version's whole contract", () => {
       await repo.putCaptureRequests(...KEY, "content-2", "[2]");
       expect(await requests()).toBe("[1]");
       // A 0.30.x server writes the row, so nothing of them counts.
-      await db.run(
-         `UPDATE version_contracts SET contract = '{"c":3}' WHERE ${WHERE}`,
-         [...KEY],
-      );
+      await writtenBefore0310(`contract = '{"c":3}'`);
       expect(await requests()).toBeNull();
       await repo.putCaptureRequests(...KEY, "content-1", "[3]");
       expect(await requests()).toBe("[3]");
@@ -219,12 +228,10 @@ describe("a version's whole contract", () => {
 
    it("does not bring back a contract that a 0.30.x server wrote over", async () => {
       await publish({ wholeContract: FIRST });
-      await db.run(
-         `UPDATE version_contracts SET contract = '{"c":3}' WHERE ${WHERE}`,
-         [...KEY],
-      );
+      await writtenBefore0310(`contract = '{"c":3}'`);
       await repo.putCaptureRequests(...KEY, "content-1", "[1]");
       expect(await whole()).toBeNull();
+      expect((await repo.getVersionContract(...KEY))?.contract).toBe('{"c":3}');
    });
 
    it("may be the text a 0.30.x server captured, as it is", async () => {

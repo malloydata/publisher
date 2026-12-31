@@ -29,6 +29,7 @@ import {
    unboundExtractMessage,
    withViewsNamed,
 } from "../../extracts/extract_scan";
+import type { ExtractOwnQueries } from "../../extracts/own_query";
 import { dataStylesForFile } from "../../model/data_styles";
 import { notebookTexts } from "./model_keys";
 
@@ -60,9 +61,10 @@ function namesFile(url: URL): boolean {
  * What the scan of a package's extracts found, as a load takes it: the files it
  * read, each with the digest of its text (`boundExtractFiles`), and the texts it
  * writes for those that declare or read an extract. Their own text would compile
- * the extract's query live.
+ * the extract's query live. With them, each extract's own query (`ownQueries`): the
+ * job compiles it for the columns of its target.
  */
-export interface BoundExtracts {
+export interface BoundExtracts extends ExtractOwnQueries {
    bound: { modelPath: string; sha256: string }[];
    rewrites: { modelPath: string; source: string }[];
    /** The queries that only those texts have, which no message may name. */
@@ -85,7 +87,10 @@ export class PackageFiles {
     */
    constructor(
       private readonly folder: string,
-      extracts: BoundExtracts = { bound: [], rewrites: [] },
+      extracts: Omit<BoundExtracts, keyof ExtractOwnQueries> = {
+         bound: [],
+         rewrites: [],
+      },
       edited: readonly { path: string; text: string }[] = [],
    ) {
       this.edited = new Map(

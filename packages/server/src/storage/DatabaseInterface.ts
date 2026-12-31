@@ -57,7 +57,10 @@ export type {
  */
 export interface StoredVersionContract {
    contentHash: string | null;
-   /** The machine form, JSON. */
+   /**
+    * The machine form, JSON. Null where the version's host named the file that
+    * is kept, or keeps one while the version's own is whole.
+    */
    contract: string | null;
    contractLocation: string | null;
 }
@@ -173,6 +176,15 @@ export interface VersionContractStore {
       versionId: string,
    ): Promise<KeptVersionContract | null>;
    /**
+    * The id of the version with the highest `seq` below that of `versionId`, archived
+    * or not; null for a first version.
+    */
+   getVersionBefore?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<string | null>;
+   /**
     * Which contract the version has, whole or not, and where. The same text as
     * long as that stays, also where a capture's requests change.
     */
@@ -216,9 +228,8 @@ export interface VersionContractStore {
    ): Promise<boolean>;
    /**
     * Record the file that the version's host named, in place of any contract
-    * it had, with its location. The old column stays as it is: it is what a
-    * 0.30.x server captured or was given. False, and nothing written, when
-    * the version is gone or no longer has `contentHash`.
+    * it had, with its location. False, and nothing written, when the version
+    * is gone or no longer has `contentHash`.
     */
    nameVersionContract?(
       environmentId: string,
@@ -842,8 +853,8 @@ export interface Materialization {
    /**
     * What started the run (`materializations.trigger`): `on_demand`,
     * `scheduler`, and so on. The run's control fields are read from their
-    * columns; `metadata` still carries a copy for the release before, which
-    * reads it there (#2852). Null on a run that recorded none.
+    * columns, by the API too; `metadata` still carries a copy for 0.32.x,
+    * whose API answers from it (#2852). Null on a run that recorded none.
     */
    trigger: string | null;
    /** `auto` (its own tables) or `orchestrated` (a host's instructions). */

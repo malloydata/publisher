@@ -25,6 +25,21 @@ export const SPEC_BACKEND: SpecBackend =
 
 let opened = 0;
 
+/**
+ * `url`, whose sessions are as on a server that is not in UTC, half an hour off
+ * the hour, unless the driver sets the zone itself: every storage spec then
+ * reads a time that is written in the session's zone as another one (#2847).
+ */
+export function notInUtc(url: string): string {
+   const away = new URL(url);
+   const options = away.searchParams.get("options");
+   away.searchParams.set(
+      "options",
+      [options, "-c TimeZone=America/St_Johns"].filter(Boolean).join(" "),
+   );
+   return away.href;
+}
+
 async function onServer(url: string, statement: string): Promise<void> {
    const client = new Client({ connectionString: url });
    await client.connect();
@@ -56,7 +71,7 @@ export async function openSpecDriver(): Promise<{
    }
    const schema = `spec_${process.pid}_${Date.now()}_${opened++}`;
    await onServer(url, `CREATE SCHEMA "${schema}"`);
-   const db = new PostgresCatalogDriver(url, {
+   const db = new PostgresCatalogDriver(notInUtc(url), {
       maxConnections: 1,
       searchPath: schema,
    });

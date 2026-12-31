@@ -475,10 +475,10 @@ jobs:
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 30
     # The catalog database of the dlt lifecycle test below (npx only); the other leg never connects to it.
-    # From AWS's mirror, as connection-integration-tests.yml pulls it: Docker Hub rate-limits GitHub's runners.
+    # From Google's Docker Hub mirror, as connection-integration-tests.yml pulls it: Docker Hub rate-limits GitHub's runners.
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:16
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_PASSWORD: dev
         ports:

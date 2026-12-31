@@ -99,6 +99,7 @@ import type { KeyCheckKind } from "../../../materialization_metrics";
 import { withSpan } from "../../../telemetry";
 import { errMessage } from "../../../utils";
 import { TablePath, UnquotableIdentifierError } from "../../core/quoting";
+import { targetTagOf } from "../../connections/connection_type";
 import { DatabaseTier } from "./database_build_strategy";
 import { ALREADY_BUILT, alreadyBuilt } from "./already_built";
 import { generationPastResumed, keptByResume, RESUMED } from "./run_resume";
@@ -1128,6 +1129,7 @@ export class InstructedBuild {
          run,
          sourceEntityId,
          withRollupUpstreamReuse(run, persistSource, sourceEntityId, built),
+         connection,
       );
       // A build answered "already built" from its record keeps the key
       // checks its build recorded: checked now, they would describe today's
@@ -2864,7 +2866,8 @@ export function withInstructedGeneration(
  * which build it is: that is its generation), `builtAddress`, the
  * content address it was built at (a bind declines it filed under any other,
  * `address_moved`), with the scheme it was computed under
- * (`addressScheme`), and in `builtFrom` each
+ * (`addressScheme`), in `builtTargetTag` the `targetTag` of the connection
+ * it was built on, and in `builtFrom` each
  * stored table a build read that its SQL did not already name (a rollup
  * built over its base's table, `readFrom`).
  */
@@ -2872,6 +2875,7 @@ function withBuiltProvenance(
    run: InstructedRun,
    address: string,
    entry: ManifestEntry,
+   connection: MalloyConnection,
 ): ManifestEntry {
    const builtFrom = [...(entry.builtFrom ?? [])];
    for (const upstream of run.readFrom?.get(address) ?? []) {
@@ -2892,8 +2896,16 @@ function withBuiltProvenance(
       });
    }
    const { builtFrom: _unset, ...rest } = entry;
+   // An entry taken from an earlier build's record keeps what that build
+   // wrote. One read back from its table's stamp has no such record, and its
+   // table was found through this connection.
+   const isRecorded =
+      (entry.reused === ALREADY_BUILT || entry.reused === RESUMED) &&
+      !run.readBackAddresses?.has(address);
+   const targetTag = isRecorded ? undefined : targetTagOf(connection);
    return {
       ...rest,
+      ...(targetTag !== undefined ? { builtTargetTag: targetTag } : {}),
       // An entry a re-sent instruction, or a resume, did not build keeps
       // when its build finished.
       builtAt:

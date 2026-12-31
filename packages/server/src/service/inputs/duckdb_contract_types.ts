@@ -108,7 +108,7 @@ function renamed(field: Field, names: Names): Field {
 }
 
 /** `field`'s type and its members', by name, as text; its own name left out. */
-function shapeOf(field: Field, top = true): string {
+export function shapeOf(field: Field, top = true): string {
    return JSON.stringify([
       top ? null : field.name,
       field.type,

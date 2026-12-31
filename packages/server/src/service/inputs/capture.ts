@@ -37,16 +37,19 @@ import type {
    SQLSourceDef,
    TableSourceDef,
 } from "@malloydata/malloy";
+import { databaseBusyMarker } from "../../errors";
 import { logger } from "../../logger";
 import { packageLoadTimes } from "../../package_load_metrics";
 import { redactSecrets } from "../../redaction";
 import { isMaybeHidden } from "../../relation_errors";
+import { isTransientDatabaseMessage } from "../../transient_database_errors";
 import { canonicalJson } from "../address/digest";
 import { within } from "../core/deadline";
 import { savedTargetPath } from "../core/saved_target";
 import {
    copiedTargetSchema,
    predictedTargetSchema,
+   targetSchemaOfJob,
 } from "../extracts/extract_binding";
 import { extractTargetTableOf } from "../extracts/extract_scan";
 import { runBounded } from "../materialization/domain/bounded_pool";
@@ -57,6 +60,7 @@ import {
    type UpstreamTable,
    upstreamTableKey,
 } from "../materialization/domain/upstream_schemas";
+import type { OwnQueryCompiled } from "../extracts/own_query";
 import { inputKey, readKey } from "../model/ir/column_reads";
 import { hasCredential, INSTEAD_OF_CREDENTIAL } from "./embedded_credential";
 import {
@@ -91,7 +95,13 @@ import {
 
 /** What a compile in the load worker asks for (`compile/saves/`, which imports this directory). */
 type WantedInput = { connection: string } & (
-   | { kind: "table"; dialect: string; name: string }
+   | {
+        kind: "table";
+        dialect: string;
+        name: string;
+        /** Of an extract's target: its query, which the job compiled. */
+        compiled?: OwnQueryCompiled;
+     }
    | { kind: "sql"; dialect: string; sql: string }
    /** Its dialect. */
    | { kind: "connection" }
@@ -136,6 +146,10 @@ export interface NativeTypeReader {
    tables(tables: UpstreamTable[]): Promise<UpstreamSchemaReadings>;
    output(connectionName: string, selectStr: string): Promise<OutputTypes>;
 }
+
+/** Whether the database had no room, or was not reached, so that a later read may be answered. */
+export const isForNow = (why: string): boolean =>
+   databaseBusyMarker(why) !== undefined || isTransientDatabaseMessage(why);
 
 /** Why an input keeps its capture from being whole. */
 type MissingReason = "table_unreadable" | "sql_refused" | "not_finished";
@@ -480,7 +494,12 @@ export class Capture {
             ? { schema: read.structDef }
             : { refused: redactSecrets(read.error) };
       }
-      const target = await this.#target(connection, input.name);
+      const target = await this.#target(
+         connection,
+         input.name,
+         () => targetSchemaOfJob(connection, input.name, input.compiled),
+         input.compiled !== undefined && "isUnread" in input.compiled,
+      );
       if (target) {
          return "error" in target
             ? { refused: redactSecrets(target.error) }
@@ -535,11 +554,15 @@ export class Capture {
    }
 
    /** What `path` gives when an extract of the version writes it. */
-   async #target(connection: InfoConnection, path: string) {
-      const of = { isUnanswered: false };
-      const target = await this.#ofTarget.run(of, () =>
-         predictedTargetSchema(connection, path),
-      );
+   async #target(
+      connection: InfoConnection,
+      path: string,
+      /** By default its query compiles here, as the texts written for the files need. */
+      columns = () => predictedTargetSchema(connection, path),
+      isUnanswered = false,
+   ) {
+      const of = { isUnanswered };
+      const target = await this.#ofTarget.run(of, columns);
       if (target && "error" in target && of.isUnanswered) {
          const copied = await this.#copyOf(connection, path);
          if (copied) return copied;
@@ -766,7 +789,8 @@ export class Capture {
          if (!answer) missing.push(missingInput(from, "not_finished"));
          else if ("refused" in answer) {
             missing.push(
-               answer.unfinished
+               answer.unfinished ||
+                  (!answer.isForbidden && isForNow(answer.refused))
                   ? missingInput(from, "not_finished", answer.refused)
                   : from.kind === "table"
                     ? missingInput(

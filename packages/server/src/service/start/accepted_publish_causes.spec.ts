@@ -43,7 +43,7 @@ interface Row {
    strictFalse: "refused" | "accepted";
    /** What a query of the accepted version's file answers while the cause lasts. */
    meanwhile?: Told;
-   /** What that version reports of its inputs meanwhile, though its file answers. */
+   /** What that version reports of its inputs meanwhile. */
    reports?: Record<string, RegExp>;
 }
 
@@ -83,7 +83,7 @@ const ROWS: Record<string, { cause: causes.PublishCause } & Row> = {
       meanwhile: "refused",
    },
    "a database that does not answer for a schema": {
-      cause: "table_unreadable",
+      cause: "not_finished",
       text: `source: s is warehouse.table('customers')`,
       breaks: () => {
          const { warehouse } = stand.server;
@@ -140,28 +140,14 @@ const ROWS: Record<string, { cause: causes.PublishCause } & Row> = {
    "a connection that does not open": {
       cause: "connection_not_opened",
       text: `source: s is away.table('t')`,
-      // Nothing listens there, and only an open connection tells its dialect.
-      breaks: async () => {
-         const { restore } = installSettings({
-            env: {
-               PUBLISHER_ALLOW_PROXY_CONNECTIONS: "true",
-               PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-            },
-         });
-         await configure({
-            name: "away",
-            type: "publisher",
-            publisherConnection: {
-               connectionUri:
-                  "http://127.0.0.1:1/api/v0/environments/e/connections/c",
-            },
-         });
-         return restore;
-      },
+      breaks: () => awayDoesNotOpen(),
       mends: () => configure(duckdb("away")),
       refusal: { status: 424, says: /away/ },
       strictFalse: "accepted",
       meanwhile: "refused",
+      reports: {
+         "load-contract-absent": /connection that could not be opened/,
+      },
    },
    "an output column that has no name": {
       cause: "unnamed_column",
@@ -244,6 +230,25 @@ async function configure(connection: ApiConnection) {
       name: environment.getEnvironmentName(),
       connections: [...others, connection],
    });
+}
+
+/** Nothing listens where `away` leads, and only an open connection tells its dialect. */
+async function awayDoesNotOpen(): Promise<() => void> {
+   const { restore } = installSettings({
+      env: {
+         PUBLISHER_ALLOW_PROXY_CONNECTIONS: "true",
+         PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
+      },
+   });
+   await configure({
+      name: "away",
+      type: "publisher",
+      publisherConnection: {
+         connectionUri:
+            "http://127.0.0.1:1/api/v0/environments/e/connections/c",
+      },
+   });
+   return restore;
 }
 
 type Reader = ReturnType<typeof inputReads.nativeTypes>;
@@ -398,9 +403,38 @@ for (const [what, row] of Object.entries(ROWS)) {
          const undo = await row.breaks?.();
          expect(await publish("2.0.0", row.text, true)).toBeUndefined();
          await stand.restart();
-         expect(await ask("2.0.0", "other.malloy")).toBe("answers");
+         expect(await ask("2.0.0", "other.malloy")).toBe(row.meanwhile!);
          await expectReports(row.reports!);
          undo?.();
       }, 60_000);
    });
 }
+
+it("names a connection that does not open in what a strict reload answers", async () => {
+   const undo = await awayDoesNotOpen();
+   const text = "source: s is away.table('t')";
+   expect(await publish("2.0.0", text, true)).toBeUndefined();
+   const row = await versions().getVersion("pkg", "2.0.0");
+   const refused = await stand.server.environment
+      .reloadVersionInputs("pkg", row, { strict: true })
+      .then(
+         () => undefined,
+         (error: Error) => internalErrorToHttpError(error),
+      );
+   expect(refused).toMatchObject({
+      status: 424,
+      json: {
+         message:
+            "Version 2.0.0 of package pkg has no whole contract yet: connection away could not be opened.",
+         inputFindings: [
+            {
+               code: "load-check-incomplete",
+               severity: "error",
+               message: "Connection away could not be opened.",
+               detail: { connection: "away" },
+            },
+         ],
+      },
+   });
+   undo();
+}, 60_000);
