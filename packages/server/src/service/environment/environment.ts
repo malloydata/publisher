@@ -143,7 +143,7 @@ import {
 } from "../package/transient_retry";
 import {
    mergeConnectionUpdate,
-   toPublicConnection,
+   movedConnectionNames,
    toPublicConnections,
 } from "../connections/connection_public_view";
 import { PackageNode, PackageRegistry, type VersionSlot } from "./package_node";
@@ -333,10 +333,6 @@ import {
 } from "../materialization/domain/serving_line";
 import { assertTestSeam } from "../../test_seam";
 import { canonicalJson } from "../address/digest";
-import {
-   storedIdentity,
-   UnknownConnectionKeys,
-} from "../address/stored_identity";
 import {
    connectionIdentity,
    sameDestination,
@@ -757,79 +753,6 @@ export function changedConnectionNames(
    }
    changed.delete("");
    return changed;
-}
-
-/**
- * The connections an edit changed so that a stored table's address on them
- * moves: added, removed, or with another stored identity (its host, database,
- * project or an attached database's name, say). A rotated credential, a
- * changed user, timeout, `fingerprint` or `targetTag`, and an edit to
- * `setupSQL` alone
- * move nothing.
- */
-export function movedConnectionNames(
-   before: readonly ApiConnection[],
-   after: readonly ApiConnection[],
-): Set<string> {
-   const identities = (list: readonly ApiConnection[]) =>
-      new Map(list.map((c) => [c.name ?? "", comparedIdentity(c)]));
-   const previous = identities(before);
-   const next = identities(after);
-   const moved = new Set<string>();
-   for (const name of new Set([...previous.keys(), ...next.keys()])) {
-      if (name && previous.get(name) !== next.get(name)) moved.add(name);
-   }
-   return moved;
-}
-
-/** Nothing to say here: the load logs a key it does not know. */
-const quietUnknownKeys = new UnknownConnectionKeys(() => undefined);
-
-/**
- * `config`'s stored identity (address/stored_identity.ts), to compare with
- * another's. One with none of its own is addressed by its driver's digest,
- * which only a constructed connection gives, so it is compared by what its
- * configuration says instead: its identity without `setupSQL`, else what the
- * API shows of it and the connection string no target could be read from.
- */
-function comparedIdentity(config: ApiConnection): string {
-   const {
-      fingerprint: _f,
-      targetTag: _t,
-      ...shown
-   } = toPublicConnection(config);
-   const withoutSetup = {
-      ...config,
-      ...(config.duckdbConnection
-         ? {
-              duckdbConnection: {
-                 ...config.duckdbConnection,
-                 setupSQL: undefined,
-              },
-           }
-         : {}),
-      ...(config.databricksConnection
-         ? {
-              databricksConnection: {
-                 ...config.databricksConnection,
-                 setupSQL: undefined,
-              },
-           }
-         : {}),
-   };
-   const located = storedIdentity(config, {
-      unknownKeys: quietUnknownKeys,
-      driverDigest: () =>
-         storedIdentity(withoutSetup, {
-            unknownKeys: quietUnknownKeys,
-            driverDigest: () =>
-               canonicalJson([
-                  { ...shown, withheldFields: undefined },
-                  config.postgresConnection?.connectionString ?? null,
-               ]),
-         }),
-   });
-   return canonicalJson([config.type ?? null, located]);
 }
 
 /** A load failure's `#(extract)` declaration findings, as its record carries them. */

@@ -1059,10 +1059,36 @@ the tables built after it.
 
 Publisher compares it with nothing. It is no part of a stored table's address or of any digest, so
 setting or changing it rebuilds no table and takes none out of serving: what to do about a table
-whose `builtTargetTag` is another is the host's to decide. An update that leaves `targetTag` out
-keeps the stored one, and one that sends it empty clears it. An entry with no `builtTargetTag` says
-nothing about its database: the connection had no tag, the table was built before 0.33.0, or the
-entry is an `#(extract)`'s, whose table is in a storage destination.
+whose `builtTargetTag` is another is the host's to decide. An entry with no `builtTargetTag` says
+nothing about its database: the connection had no tag, the table was built before 0.33.0, the entry
+is known only from a run's `referenceManifest`, or it is an `#(extract)`'s, whose table is in a
+storage destination.
+
+**Send the tag with every update of the connection.** An update that sends it empty clears it. One
+that leaves it out keeps the stored tag, unless the update points the connection at another database:
+then the tag is cleared, since it may name the database before. "Another database" is what moves the
+addresses of the tables stored on the connection. By connector type:
+
+| Connection | Clears a tag that is not sent again | Keeps it |
+| --- | --- | --- |
+| Postgres | host, port or database, as fields or in a connection string; a string's `search_path`, `options`, time zone, encoding or date style | user, password, TLS, timeouts, `pooler`, `proxy`, `sessionLimit` |
+| Postgres with a URI that names no database, or a keyword/value string (`host=… dbname=…`) | any change of the string, a new password alone included; any other setting that a read shows | nothing but an update that changes none of these |
+| Postgres with a host and no database | any setting that a read shows: the user, `sessionLimit` or `configEtag` too | password |
+| BigQuery | the data project (that of the key, where none is set); a billing project that differs from it | the key, location, impersonated account, limits |
+| BigQuery with neither a project nor a key | any setting that a read shows: the impersonated account, `sessionLimit` or `configEtag` too | nothing else |
+| Snowflake | account, database, schema | user, role, warehouse, password, private key |
+| Trino | server, port, catalog, schema | user, password |
+| Databricks | host, default catalog, default schema | token, OAuth client, HTTP path, `setupSQL` |
+| MySQL | host, port, database | user, password |
+| SQL Server | server, port, instance, database | user, password, the way it signs in, TLS |
+| DuckDB | an attached database added, removed or renamed, or pointed elsewhere by the rules of its own type | an attached database's credentials, `setupSQL` |
+| MotherDuck | database; any other setting that a read shows, `sessionLimit` and `configEtag` included | token |
+| DuckLake | the catalog's host, port, database or metadata schema; the bucket or its endpoint | the catalog's user and password, the bucket's key |
+| Publisher | the address | token |
+
+A new `type` always clears it. So does a host or port alone, which may be a pooler in front of the
+same database. Publisher does not see two moves, and keeps the tag over them: a MotherDuck token of
+another organization, and an edit to `setupSQL` that attaches or selects another database.
 
 ## Telling whether a Publisher still holds the config you sent (`configEtag`)
 
