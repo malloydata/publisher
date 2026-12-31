@@ -166,8 +166,12 @@ async function asBuilt({
    };
 }
 
-/** The file says of a plan that leaves out nothing that its lists are empty. */
-const withLists = ({ plan, ...data }: PackagePlan) => ({
+/**
+ * The file says of a plan that leaves out nothing that its lists are empty. A table with
+ * no address of its own is left out of the file's plan where it is bound, which refuses
+ * or omits it there: `unplanned` does not name its file, and no run reads that.
+ */
+const withLists = ({ plan, unplanned: _, ...data }: PackagePlan) => ({
    ...data,
    plan: plan && { omittedSources: [], omittedFiles: [], ...plan },
 });

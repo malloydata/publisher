@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { sha256Hex } from "../../service/address/digest";
+import { putContractLocation } from "../../test_helpers/contract_location";
 import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import type { CatalogDriver } from "../catalog_driver";
 import type {
@@ -100,7 +101,7 @@ describe("a version's whole contract", () => {
       });
       expect(await whole()).toEqual(KEPT);
       for (const location of ["/roots/c.json", null]) {
-         await repo.setVersionContractLocation(...KEY, location, "content-1");
+         await putContractLocation(db, KEY, location, "content-1");
          expect(await whole()).toEqual(KEPT);
          expect((await repo.getVersionContract(...KEY))?.contractLocation).toBe(
             location,
@@ -142,7 +143,7 @@ describe("a version's whole contract", () => {
       expect(await requests()).toBe("[1]");
       expect(await whole()).toBeNull();
       // Today's writes to the row keep them, and give no whole contract.
-      await repo.setVersionContractLocation(...KEY, "/roots/c", "content-1");
+      await putContractLocation(db, KEY, "/roots/c", "content-1");
       await repo.putCapturedVersionContract(...KEY, {
          contentHash: "content-1",
          contract: "{}",
@@ -206,7 +207,7 @@ describe("a version's whole contract", () => {
       const requestsOver = (over: string) =>
          repo.putCaptureRequests(...KEY, "content-1", "[1]", over);
       const none = await mark();
-      await repo.setVersionContractLocation(...KEY, "/roots/c", "content-1");
+      await putContractLocation(db, KEY, "/roots/c", "content-1");
       expect(await keepOver(none)).toBeNull();
       expect(await requestsOver(none)).toBe(false);
       expect(await whole()).toBeNull();

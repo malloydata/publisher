@@ -37,6 +37,7 @@ import { spyOnDuckDB } from "../../test_helpers/duckdb_prototype_spy";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { checkInputs } from "../../test_helpers/holder_for_specs";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
+import { compileURL } from "../core/compile_root";
 import { parsePackageName } from "../core/identity";
 import type { SavesJob } from "../compile/saves/make_saves";
 import type {
@@ -378,6 +379,10 @@ source: by_region is warehouse.table('orders') -> { group_by: region; aggregate:
       const asked = { forceRefresh: true } as never;
       return {
          write,
+         plan: async () =>
+            (
+               await environment.getPackage(parsePackageName("live"), false)
+            ).getBuildPlan(),
          runLive: () =>
             runToSettled(service, store, "e1", "live", 60_000, asked),
          start: () => service.createMaterialization("e1", "live", asked),
@@ -456,17 +461,48 @@ source: by_customer is warehouse.table('orders') -> { group_by: customer_id; agg
       expect(await tablesOf(first)).toEqual(before);
    }, 120_000);
 
-   it("names the file and the table where one that it reads is not there", async () => {
-      const { runLive } = await liveOf({
+   const LOST = `#(materialize)
+source: lost is warehouse.table('nowhere') -> { select: * }
+`;
+   it("goes without a file that reads a table which is not there", async () => {
+      const { runLive, plan } = await liveOf({
          "m.malloy": MODEL("amount.sum()"),
-         "n.malloy": "source: lost is warehouse.table('nowhere')\n",
+         "n.malloy": LOST,
       });
+      const { status, manifest } = await runLive();
+      expect(status).toBe("MANIFEST_FILE_READY");
+      expect(
+         Object.values(manifest?.entries ?? {}).map(
+            ({ sourceName }) => sourceName,
+         ),
+      ).toEqual(["by_region"]);
+      // The plan read after it says that this file's sources are not in it.
+      const { sources, omittedFiles } = await plan();
+      expect(Object.values(sources).map(({ name }) => name)).toEqual([
+         "by_region",
+      ]);
+      const { href } = compileURL("n.malloy");
+      expect(omittedFiles).toEqual(
+         ["", ".persist-view.malloy", ".preaggregate.malloy"].map((suffix) => ({
+            file: `${href}${suffix}`,
+            reason: "model_refused",
+         })),
+      );
+   }, 120_000);
+
+   it("names the file and the table where no other declares a stored table", async () => {
+      const { runLive } = await liveOf({ "n.malloy": LOST });
       const { status, error, metadata } = await runLive();
       expect(status).toBe("FAILED");
-      expect(error).toStartWith(
-         'Nothing is built, since what n.malloy reads could not be read (1 error): Table "nowhere" on connection warehouse is gone or could not be read.',
+      expect(error).toContain(
+         'n.malloy: Table "nowhere" on connection warehouse is gone or could not be read.',
       );
-      expect(metadata).not.toMatchObject({ errorRetryable: true });
+      expect(metadata).toMatchObject({
+         errorRetryable: true,
+         omittedFiles: [
+            { file: "n.malloy", reason: "model_refused", retryable: true },
+         ],
+      });
    }, 120_000);
 
    for (const [what, limits, said] of [

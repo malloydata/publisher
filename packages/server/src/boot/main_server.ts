@@ -139,6 +139,7 @@ import {
 } from "../service/package/package_memory_governor";
 import { ResourceSampler } from "../service/server_root/resource_sampler";
 import { RootDiskSampler } from "../storage/root_disk_metrics";
+import { configuredStorePlaces } from "../storage/store_directory";
 import { ThemeStore } from "../service/server_root/theme_store";
 import { holdVersions } from "../service/start/server_versions";
 import { createAdminApp, resolveAdminAllowedHosts } from "../routes/admin";
@@ -519,7 +520,11 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    environmentStore.setResourceSampler(resourceSampler);
    // Not stopped when a shutdown begins: scrapes go on through the drain, and
    // its unref'd timer holds no exit.
-   new RootDiskSampler(SERVER_ROOT).start();
+   new RootDiskSampler(
+      SERVER_ROOT,
+      {},
+      configuredStorePlaces(SERVER_ROOT).directory,
+   ).start();
    setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
    setCatalogReachableProbe(() =>
       environmentStore.storageManager.catalogReachable(),

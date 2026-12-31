@@ -34,7 +34,6 @@ import { setupIdentity } from "./service/duckdb/duckdb_lockdown";
 import { computeSqlFingerprint } from "./service/entities/dim_index_entity_id";
 import { extractTextDigest } from "./service/extracts/extract_scan";
 import { generatedTableName } from "./service/extracts/storage_rewrite";
-import { sameContractInputs } from "./service/inputs/contract";
 import { loadFindingId } from "./service/inputs/binding_check";
 import { contractDigest } from "./service/address/contract_digest";
 import { parseContract } from "./service/materialization/domain/column_contract";
@@ -279,15 +278,6 @@ const PINS: [string, () => unknown | Promise<unknown>, unknown][] = [
       "stored upstream query key",
       () => queryKey({ b: 1, a: [2] }),
       "cCmwMdAepl1sykiya1Cc1JErPz92vPIZNAcvjEHlxHM=",
-   ],
-   [
-      "contract inputs compare",
-      () =>
-         sameContractInputs(
-            { inputs: { b: 1, a: { d: 2, c: 3 } } } as never,
-            { inputs: { a: { c: 3, d: 2 }, b: 1 } } as never,
-         ),
-      true,
    ],
    [
       "local package fingerprint",

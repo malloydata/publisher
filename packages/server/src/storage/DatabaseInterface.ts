@@ -156,14 +156,6 @@ export interface VersionContractStore {
          contract: string;
       },
    ): Promise<void>;
-   setVersionContractLocation(
-      environmentId: string,
-      packageName: string,
-      versionId: string,
-      location: string | null,
-      /** The version's content hash the location is for; null for any. */
-      contentHash: string | null,
-   ): Promise<void>;
    deleteVersionContract(
       environmentId: string,
       packageName: string,

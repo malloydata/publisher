@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { contractFileOf } from "../../service/address/contract_file";
 import { contractRowGuard } from "../../service/address/contract_row_guard";
+import { putContractLocation } from "../../test_helpers/contract_location";
 import { emptyOldContracts } from "../../test_helpers/empty_old_contracts";
 import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import {
@@ -433,7 +434,7 @@ describe("a store that a later release dropped the old column from", () => {
       expect(await repo.getWholeVersionContract(...KEY)).toMatchObject(
          captured,
       );
-      await repo.setVersionContractLocation(...KEY, "/roots/c", "content-1");
+      await putContractLocation(db, KEY, "/roots/c", "content-1");
       expect(await repo.getWholeVersionContract(...KEY)).toMatchObject(
          captured,
       );

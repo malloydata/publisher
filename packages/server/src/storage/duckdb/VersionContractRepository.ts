@@ -553,24 +553,6 @@ export class VersionContractRepository {
       );
    }
 
-   /** See {@link putLocation}. */
-   setLocation(
-      environmentId: string,
-      packageName: string,
-      versionId: string,
-      location: string | null,
-      contentHash: string | null,
-   ): Promise<void> {
-      return this.db.transaction((tx) =>
-         putLocation(
-            tx,
-            [environmentId, packageName, versionId],
-            contentHash,
-            location,
-         ),
-      );
-   }
-
    async delete(
       environmentId: string,
       packageName: string,

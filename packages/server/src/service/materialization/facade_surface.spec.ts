@@ -241,6 +241,7 @@ const ENTRY_EXPORTS = [
    "./domain/binding:WrittenSaves",
    "./plan/addressing:withheldKeysOf",
    "./plan/build_models:BuildModels",
+   "./domain/build_file:FileLeftOut",
    "./plan/build_plan_compile:BuildPlanInputs",
    "./plan/container_warnings:containerWarnings",
    "./plan/container_warnings:containersToRead",

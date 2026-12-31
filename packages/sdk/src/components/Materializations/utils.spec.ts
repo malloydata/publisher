@@ -10,6 +10,8 @@ import {
    isActiveStatus,
    isTerminalStatus,
    parseMetadata,
+   failedSourcesOf,
+   omittedFilesOf,
    refusedSourcesOf,
    runColor,
    runLabel,
@@ -123,6 +125,52 @@ describe("runLabel and runColor", () => {
          expect(runLabel(m)).toBe("Done");
          expect(runColor(m)).toBe("success");
       }
+   });
+});
+
+describe("a run that did not build everything", () => {
+   const run = (
+      of: object,
+      status: MaterializationStatus = MaterializationStatus.ManifestFileReady,
+   ) =>
+      ({
+         status,
+         metadata: {
+            omittedFiles: [
+               { file: "a.malloy", reason: "model_refused", retryable: true },
+            ],
+         },
+         manifest: {
+            entries: {},
+            failures: {
+               x: { sourceEntityId: "x", sourceName: "wide", reason: "boom" },
+               y: { sourceEntityId: "y", reason: "gated", refused: true },
+            },
+         },
+         ...of,
+      }) as unknown as Materialization;
+
+   it("says how many files and sources were left out, a refused one aside, as a warning", () => {
+      expect(runLabel(run({}))).toBe("Built, 2 left out");
+      expect(runColor(run({}))).toBe("warning");
+      expect(runLabel(run({ metadata: null }))).toBe("Built, 1 left out");
+      expect(runLabel(run({ manifest: null }))).toBe("Built, 1 left out");
+   });
+
+   it("keeps the label of a run that failed", () => {
+      const failed = run({}, MaterializationStatus.Failed);
+      expect(runLabel(failed)).toBe("Failed");
+      expect(runColor(failed)).toBe("error");
+   });
+
+   it("lists the files, and the sources that failed", () => {
+      expect(omittedFilesOf(run({})).map(({ file }) => file)).toEqual([
+         "a.malloy",
+      ]);
+      expect(failedSourcesOf(run({}))).toEqual([
+         { name: "wide", message: "boom" },
+      ]);
+      expect(omittedFilesOf(run({ metadata: null }))).toEqual([]);
    });
 });
 

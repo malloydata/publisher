@@ -93,8 +93,6 @@ export const UNIMPORTED_EXPORTS = {
       "named in service/logs/README.md",
    "service/materialization/domain/binding.ts#HandleEntry":
       "named in service/materialization/domain/README.md",
-   "service/materialization/domain/binding.ts#PinnedStore":
-      "named in service/materialization/domain/README.md",
    "service/materialization/domain/index_upstreams.ts#INDEX_UPSTREAMS_UNKNOWN":
       "read only as a type (`typeof`)",
    "service/materialization/domain/types.ts#SOURCE_FAILURE_CODES":

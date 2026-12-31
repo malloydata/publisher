@@ -29,7 +29,7 @@ import {
    type WrittenGeneration,
    generationsRecordedBy,
    ServingReader,
-   newestServingEntries,
+   newestServingManifest,
    SUPERSEDED_TABLES_KEY,
 } from "../domain/serving_line";
 import {
@@ -469,11 +469,18 @@ export class ManifestCommitter {
     * version's, or the unversioned slot's.
     */
    async mostRecentEntries(
+      ...of: Parameters<ManifestCommitter["mostRecentManifest"]>
+   ): Promise<Record<string, ManifestEntry>> {
+      return (await this.mostRecentManifest(...of)).entries;
+   }
+
+   /** The same entries, with the metadata of the run that committed them. */
+   async mostRecentManifest(
       environmentId: string,
       packageName: string,
       excludeId: string,
       reader: ServingReader = {},
-   ): Promise<Record<string, ManifestEntry>> {
+   ): Promise<ReturnType<typeof newestServingManifest>> {
       const list =
          (await readRunHistory(
             this.repository,
@@ -481,7 +488,7 @@ export class ManifestCommitter {
             packageName,
             reader.owned !== undefined ? { version: reader.owned } : undefined,
          )) ?? [];
-      return newestServingEntries(list, reader, excludeId);
+      return newestServingManifest(list, reader, excludeId);
    }
 
    /** See domain/serving_line.ts, `newestIncrementalEntries`. */

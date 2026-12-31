@@ -5,6 +5,7 @@
 // "storage/mappers/*, at the controller edge only").
 
 import type { components } from "../../api";
+import { TABLE_OWNERS_KEY } from "../../service/materialization/domain/serving_line";
 import type {
    Materialization,
    MaterializationTarget,
@@ -21,6 +22,8 @@ import type {
  * migration fills `version` (0013), but every release since 0.11.0, which added
  * it, writes both when it creates a run. The release that stops writing the
  * copies relies on this.
+ *
+ * Which file declares each table is for the server alone, and is left out.
  */
 function apiMetadata(run: Materialization): Materialization["metadata"] {
    const recorded = Object.entries({
@@ -29,9 +32,9 @@ function apiMetadata(run: Materialization): Materialization["metadata"] {
       versionId: run.version,
       scope: run.scope,
    }).filter(([, value]) => value != null);
-   return recorded.length === 0
-      ? run.metadata
-      : { ...run.metadata, ...Object.fromEntries(recorded) };
+   if (!run.metadata && recorded.length === 0) return run.metadata;
+   const { [TABLE_OWNERS_KEY]: _, ...metadata } = run.metadata ?? {};
+   return { ...metadata, ...Object.fromEntries(recorded) };
 }
 
 /**

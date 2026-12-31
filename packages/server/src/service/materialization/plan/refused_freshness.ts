@@ -70,9 +70,9 @@ export function refusedDeclarationsOf(
             ),
          );
       }
-      for (const [sourceID, freshness] of rollupsOf(map, node, at.name)) {
-         if (!freshness || !wanted.has(sourceID)) continue;
-         out[sourceID] = { freshness, baseSourceID: node.sourceID };
+      for (const [sourceID, one] of rollupsOf(map, node, at.name)) {
+         if (!one || !wanted.has(sourceID)) continue;
+         out[sourceID] = { ...one, baseSourceID: node.sourceID };
       }
    }
    for (const query of declaredPersistQueries(modelDef)) {
@@ -110,7 +110,7 @@ function rollupsOf(
    map: SourceMap,
    node: SourceNode,
    baseName: string,
-): Map<string, DeclaredFreshness | undefined> {
+): Map<string, Pick<RefusedDeclaration, "freshness" | "measure"> | undefined> {
    const { declarations } = rollupDeclarationsOf(
       map,
       node.def as Parameters<typeof rollupDeclarationsOf>[1],
@@ -121,7 +121,7 @@ function rollupsOf(
       const key = JSON.stringify([[...decl.grain].sort(), decl.namespace]);
       tables.set(key, [...(tables.get(key) ?? []), decl]);
    }
-   const out = new Map<string, DeclaredFreshness | undefined>();
+   const out: ReturnType<typeof rollupsOf> = new Map();
    const disagree = new Set<string>();
    for (const table of tables.values()) {
       const merged = mergeRollupFreshness(table.map((d) => d.freshness));
@@ -139,11 +139,16 @@ function rollupsOf(
          if (
             !freshness ||
             (out.has(sourceID) &&
-               out.get(sourceID)?.fallback !== freshness.fallback)
+               out.get(sourceID)?.freshness.fallback !== freshness.fallback)
          ) {
             disagree.add(sourceID);
          }
-         out.set(sourceID, disagree.has(sourceID) ? undefined : freshness);
+         out.set(
+            sourceID,
+            !freshness || disagree.has(sourceID)
+               ? undefined
+               : { freshness, ...(measure !== undefined ? { measure } : {}) },
+         );
       }
    }
    return out;

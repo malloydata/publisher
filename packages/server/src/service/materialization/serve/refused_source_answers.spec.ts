@@ -1,10 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// `RefusedSource.neverLive` states the declared policy, not what a query on
-// the refused source gets. api-doc.yaml says what decides that: whether the
-// plan still holds the table, and otherwise what the source reads without it,
-// but for the few reasons that refuse with no table in the plan.
+// What a query on a refused source gets. api-doc.yaml says what decides that:
+// whether the plan still holds the table, and otherwise the entry's own
+// fallback, but for the few reasons that are answered whatever it is.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
@@ -22,13 +21,66 @@ import {
 import { unrecordedAudit } from "../../governance/access_record";
 import { packageFromFolder } from "../../../test_helpers/package_from_folder";
 import type { Package } from "../../package/package";
-import { heldRefused } from "../domain/never_live";
+import { heldRefused, neverPlanned } from "../domain/never_live";
+import { settledRefusals } from "../plan/settled_refusals";
+import { persistRefusalWarnings } from "../package_warnings";
+import { unplannedTableWhy } from "../../inputs/binding_check";
 
 type Reason = components["schemas"]["RefusedSource"]["reason"];
 
 usePackageLoadPool();
 
-describe("the reasons that refuse with no table in the plan", () => {
+/**
+ * What a query on a source, view or named query refused for each reason gets when it
+ * is declared `refuse`: `held`, 409 until its model changes; `held until planned`, 409
+ * until a later plan addresses it; `answered`, as if it were not declared.
+ */
+const UNDER_REFUSE: Record<Reason, "held" | "held until planned" | "answered"> =
+   {
+      connection_cannot_hold_table: "answered",
+      extract_finding: "answered",
+      extract_reader_stored: "answered",
+      address_unresolved: "held until planned",
+      upstream_unread: "held until planned",
+      access_filter: "held",
+      authorize: "held",
+      bound_invocation_unkeyable: "held",
+      build_name_collision: "held",
+      column_name_case_collision: "held",
+      container_not_found: "held",
+      cross_connection_location: "held",
+      current_time: "held",
+      dot_directory: "held",
+      empty_storage: "held",
+      env_reference: "held",
+      free_parameter: "held",
+      generated_build_failed: "held",
+      given_where_over_unstored_field: "held",
+      hidden_field: "held",
+      incremental_unsupported: "held",
+      inherited_persist: "held",
+      inherited_where_with_given: "held",
+      inline_unsupported: "held",
+      join_not_in_grain: "held",
+      managed_author_sql: "held",
+      managed_build_destination_ambiguous: "held",
+      materialization_off: "held",
+      merge_key_scope_unresolved: "held",
+      multi_line_annotation: "held",
+      needs_qualified_name: "held",
+      nested_result: "held",
+      no_stored_columns: "held",
+      partial_name_collision: "held",
+      reads_given: "held",
+      run_target_unsupported: "held",
+      stored_join_cycle: "held",
+      table_name_collision: "held",
+      time_zone: "held",
+      unreadable_measure: "held",
+      upstream_table_unusable: "held",
+   };
+
+describe("each refusal reason, under refuse and under live", () => {
    const { enum: reasons, description } = parse(
       readFileSync(
          resolve(import.meta.dir, "../../../../../../api-doc.yaml"),
@@ -39,31 +91,111 @@ describe("the reasons that refuse with no table in the plan", () => {
       description: string;
    };
 
-   /** The reasons api-doc.yaml lists after `label`, up to the full stop. */
-   function listed(label: string): Reason[] {
+   /** The reasons api-doc.yaml lists between `from` and the next full stop. */
+   function listed(from: string): Reason[] {
       const text = description.replace(/\s+/g, " ");
-      const from = text.indexOf(`${label}: `);
-      expect(from).toBeGreaterThanOrEqual(0);
-      const list = text.slice(from + label.length, text.indexOf(". ", from));
+      const at = text.indexOf(from);
+      expect(at).toBeGreaterThanOrEqual(0);
+      const list = text.slice(at + from.length, text.indexOf(". ", at));
       return [...list.matchAll(/`([a-z_]+)`/g)].map(([, r]) => r as Reason);
    }
 
-   const held = (reason: Reason, fallback: "live" | "refuse") =>
+   const held = (
+      reason: Reason,
+      fallback: "live" | "refuse",
+      origin = "materialize",
+   ) =>
       heldRefused({
          tier: "database",
          reason,
+         origin,
          freshness: { fallback },
       });
 
-   it("are the ones api-doc.yaml lists, and only under refuse", () => {
+   for (const [reason, answer] of Object.entries(UNDER_REFUSE) as [
+      Reason,
+      string,
+   ][]) {
+      it(`${reason} is ${answer} under refuse, and answered under live`, () => {
+         for (const origin of ["materialize", "view", "query"]) {
+            expect(held(reason, "refuse", origin)).toBe(answer !== "answered");
+            expect(held(reason, "live", origin)).toBe(false);
+         }
+         // One refused before it is planned says its policy with `neverLive` alone.
+         expect(heldRefused({ reason, neverLive: true })).toBe(
+            answer !== "answered",
+         );
+         expect(heldRefused({ reason })).toBe(false);
+         // A rollup is held for what a later plan can clear, and for nothing else.
+         expect(held(reason, "refuse", "rollup")).toBe(
+            answer === "held until planned",
+         );
+         if (answer === "answered") return;
+         expect(neverPlanned(reason)).toBe(answer === "held");
+         const why = unplannedTableWhy(reason);
+         expect(why).toContain(`no build is planned for it (${reason}): `);
+         expect(why).toContain("This does not clear by itself.");
+      });
+   }
+
+   it("are all in the table, and api-doc.yaml names those that differ", () => {
+      expect(Object.keys(UNDER_REFUSE).sort()).toEqual([...reasons].sort());
+      const those = (...answers: string[]) =>
+         reasons.filter((r) => answers.includes(UNDER_REFUSE[r])).sort();
+      expect(
+         [
+            ...listed("Two reasons are answered whatever the fallback"),
+            ...listed("Always refused:"),
+         ].sort(),
+      ).toEqual(those("answered"));
       expect(
          listed(
-            "Refused when this entry's `freshness.fallback` is `refuse`",
+            "A later plan can clear two with no change to the model:",
          ).sort(),
-      ).toEqual(reasons.filter((r) => held(r, "refuse")).sort());
-      expect(reasons.filter((r) => held(r, "live"))).toEqual([]);
-      // The extract binder's, which refuses an extract's readers itself.
-      expect(listed("Always refused")).toEqual(["extract_finding"]);
+      ).toEqual(those("held until planned"));
+   });
+
+   it("says never live of no source that its connection makes answer live, in its record and in its warning", () => {
+      const refused = (reason: Reason) => ({
+         name: reason,
+         modelPath: "m.malloy",
+         tier: "database" as const,
+         origin: "materialize" as const,
+         reason,
+         message: "as its finding says.",
+         freshness: { fallback: "refuse" as const },
+         neverLive: true as const,
+      });
+      const plan = settledRefusals(
+         {
+            refusedSources: {
+               a: refused("connection_cannot_hold_table"),
+               b: refused("reads_given"),
+            },
+         } as never,
+         {},
+      ) as { refusedSources: Record<string, { neverLive?: true }> };
+      expect("neverLive" in plan.refusedSources.a).toBe(false);
+      expect(plan.refusedSources.b.neverLive).toBe(true);
+      expect(
+         persistRefusalWarnings(plan as never, {}, {}).map((w) => [
+            w.reason,
+            w.neverLive,
+         ]),
+      ).toEqual([
+         ["connection_cannot_hold_table", false],
+         ["reads_given", true],
+      ]);
+   });
+
+   it("an extract's own refusal is its binder's, whatever its reason", () => {
+      expect(
+         heldRefused({
+            tier: "extract",
+            reason: "reads_given",
+            freshness: { fallback: "refuse" },
+         }),
+      ).toBe(false);
    });
 });
 
@@ -147,6 +279,117 @@ source: s is lake.table('t') -> { group_by: k }
          ]);
          expect(await answers("live", versionId)).toBe("live");
       }
+   });
+
+   /** A source, a view and a named query whose result reads a given, so that no table can hold it. */
+   const neverBuilt = (fallback: string) => {
+      const keys = `freshness.window="1h" freshness.fallback="${fallback}"`;
+      return `##! experimental { persistence composite_sources givens }
+given: role :: string is 'a'
+#(materialize) ${keys}
+source: g is lake.table('t') extend { where: k = $role } -> { group_by: k }
+source: vs is lake.table('t') extend {
+  #(materialize) ${keys}
+  view: v is { where: k = $role; group_by: k }
+}
+#(materialize) ${keys}
+query: q is lake.table('t') -> { where: k = $role; group_by: k }
+source: plain is lake.table('t') extend {}
+`;
+   };
+   const NEVER_BUILT_QUERIES = [
+      "run: g -> { group_by: k }",
+      "run: vs -> v",
+      "run: q",
+      // Neither covered by the view, nor declared.
+      "run: vs -> { group_by: k }",
+      "run: plain -> { group_by: k }",
+   ];
+
+   it("is a 409 for a source, a view and a query that can never be built, in a published version and in a package with none", async () => {
+      const answers = async (fallback: string, versionId?: string) => {
+         const pkg = await load(
+            { "m.malloy": neverBuilt(fallback) },
+            versionId,
+         );
+         expect(planned(pkg)).toEqual([]);
+         return Promise.all(
+            NEVER_BUILT_QUERIES.map((query) =>
+               answerOf(pkg, "m.malloy", query),
+            ),
+         );
+      };
+      for (const versionId of ["1.0.0", undefined]) {
+         expect(await answers("refuse", versionId)).toEqual([
+            ["g", "load-table-unbuilt"],
+            ["vs", "load-table-unbuilt"],
+            // A named query is not called on a source.
+            [undefined, "load-table-unbuilt"],
+            "live",
+            "live",
+         ]);
+         expect(await answers("live", versionId)).toEqual(
+            Array(5).fill("live"),
+         );
+      }
+   });
+
+   it("is announced by the package's warnings and its summary, which say what a query gets", async () => {
+      const told = async (fallback: string) => {
+         const pkg = await load({ "m.malloy": neverBuilt(fallback) });
+         const warnings = (pkg.getPackageMetadata().warnings ?? [])
+            .filter((w) => w.code?.endsWith("-not-built"))
+            .map((w) => [w.code, w.reason, w.neverLive]);
+         const items = (
+            pkg.materialization().materializationSummary()?.items ?? []
+         ).map(({ state, reason, serves, message, fixes }) => ({
+            state,
+            reason,
+            serves,
+            refused: message?.startsWith(
+               "Refused (409 SOURCE_REFUSED, load-table-unbuilt): ",
+            ),
+            live: message?.startsWith(
+               "Not built, so queries on it are answered live: ",
+            ),
+            fixes,
+         }));
+         return { warnings, items };
+      };
+      const refuse = await told("refuse");
+      expect(refuse.warnings).toEqual([
+         ["materialize-not-built", "reads_given", true],
+         ["materialize-view-not-built", "reads_given", true],
+         ["materialize-query-not-built", "reads_given", true],
+      ]);
+      expect(refuse.items).toEqual(
+         Array(3).fill({
+            state: "refused",
+            reason: "reads_given",
+            serves: "not_judged",
+            refused: true,
+            live: false,
+            fixes: [
+               'Remove what the refusal names, or set freshness.fallback="live" if its queries may run on the source\'s own database.',
+            ],
+         }),
+      );
+      const live = await told("live");
+      expect(live.warnings).toEqual(
+         refuse.warnings.map(([code, reason]) => [code, reason, false]),
+      );
+      expect(live.items).toEqual(
+         Array(3).fill({
+            state: "refused",
+            reason: "reads_given",
+            serves: "not_judged",
+            refused: false,
+            live: true,
+            fixes: [
+               "Remove what the refusal names, or drop the annotation if the source is not meant to be materialized.",
+            ],
+         }),
+      );
    });
 
    /** A rollup, a stored view and a stored query, none with an address: no query reads the join, whose table has none. */

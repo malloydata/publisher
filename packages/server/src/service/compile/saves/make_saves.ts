@@ -51,6 +51,8 @@ import { readReportTagOfText } from "../../reports/report";
 import { reportReadingOf } from "../../reports/report_manifest";
 import { overlayKey } from "../../core/overlay_key";
 import type { AuthorModelInput } from "../../address/compiled_model_key";
+import { digest, sha256Hex } from "../../address/digest";
+import { declaresStoredTable } from "../../extracts/extract_scan";
 import type { IndexedDimension } from "../../materialization/domain/index_upstreams";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import type { BuildModels } from "../../materialization/plan/build_models";
@@ -511,7 +513,12 @@ class Maker {
          }
          return {
             ...(forBuilds
-               ? { buildModels: await planner.buildModels(this.addressed(job)) }
+               ? {
+                    buildModels: {
+                       ...(await planner.buildModels(this.addressed(job))),
+                       files: await this.buildFiles(),
+                    },
+                 }
                : { storedTables: await this.factsOf(planner, job) }),
             askedTables,
             diagnostics,
@@ -546,6 +553,25 @@ class Maker {
             diagnostics,
          };
       }
+   }
+
+   /** What each model file says as written, for a run to know its tables' files by. */
+   private async buildFiles(): Promise<NonNullable<BuildModels["files"]>> {
+      const files: NonNullable<BuildModels["files"]> = {};
+      for (const path of this.job.paths) {
+         if (!path.endsWith(MODEL_FILE_SUFFIX)) continue;
+         const texts: [path: string, hash: string][] = [];
+         for (const reached of await this.keys.reachedBy(path)) {
+            const text = await this.files.authorTextOf(reached);
+            texts.push([reached, sha256Hex(text ?? "")]);
+         }
+         const own = await this.files.authorTextOf(path);
+         files[path] = {
+            texts: digest(["author-texts", ...texts.sort()]),
+            storesTables: own !== undefined && declaresStoredTable(own),
+         };
+      }
+      return files;
    }
 
    private async factsOf(
