@@ -156,7 +156,7 @@ export function neverPlanned(reason: RefusedReason): boolean {
    return under === "answered" || !under.clears;
 }
 
-/** The reasons that hold a refused rollup, each cleared by a later plan. */
+/** The reasons that hold a refused rollup, whatever its base, each cleared by a later plan. */
 const HOLDS_ROLLUP: ReadonlySet<string> = new Set([
    "address_unresolved",
    "upstream_unread",
@@ -166,23 +166,26 @@ const HOLDS_ROLLUP: ReadonlySet<string> = new Set([
  * Whether `refused`, a refused source, view or named query, is held refused (409
  * SOURCE_REFUSED, `load-table-unbuilt`) rather than answered as if nothing were
  * declared: its fallback is `refuse`, and {@link UNDER_REFUSE} holds its reason. One
- * whose freshness the plan could not read is not held. A refused rollup is, for the
- * two reasons above alone, and its own fallback decides.
+ * whose freshness the plan could not read is not held. A refused rollup is for the
+ * two reasons above, and where the plan holds it (`PackagePlan.heldRollups`).
  */
-export function heldRefused(refused: {
-   reason: string;
-   tier?: string;
-   origin?: string;
-   extractFinding?: unknown;
-   freshness?: { fallback?: string | null } | null;
-   neverLive?: boolean;
-}): boolean {
+export function heldRefused(
+   refused: {
+      reason: string;
+      tier?: string;
+      origin?: string;
+      extractFinding?: unknown;
+      freshness?: { fallback?: string | null } | null;
+      neverLive?: boolean;
+   },
+   isHeldRollup = false,
+): boolean {
    if (refused.tier === "extract" || refused.extractFinding !== undefined) {
       return false;
    }
    const declared = neverLiveOf(refused.freshness).neverLive === true;
    if (refused.origin === "rollup") {
-      return declared && HOLDS_ROLLUP.has(refused.reason);
+      return isHeldRollup || (declared && HOLDS_ROLLUP.has(refused.reason));
    }
    const under = UNDER_REFUSE[refused.reason as RefusedReason];
    // A reason of another release is held too: `refuse` never runs live.

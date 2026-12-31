@@ -27,6 +27,7 @@ import { collectEntryPointGates } from "../governance/gate_classification";
 import { structsReachedFrom } from "../model/ir/source_graph";
 import { keepsGatesWhenReadExact } from "./domain/admission";
 import type { TableRead } from "./domain/gate_policy";
+import { heldRefused } from "./domain/never_live";
 import { type Binding, pin, type Snapshot } from "./domain/binding";
 import type { FreshnessManifest } from "./domain/types";
 import type { PlanLifecycle } from "./plan_lifecycle";
@@ -53,7 +54,6 @@ import {
    type ServedCopyOutcome,
    type ServeVerdict,
 } from "./serve/serve_verdict";
-import { heldRefused } from "./domain/never_live";
 import type { ServedCopyProblem } from "./serve/served_copy_types";
 import {
    basesReadThrough,
@@ -374,6 +374,7 @@ export class ServeVerdicts {
             : [...ids].some((id) => sourceIDNamed(id, sourceName));
       const verdicts = computeServeVerdicts({
          plan: buildPlan,
+         heldRollups: plan.heldRollups,
          reachable: (sourceID, sourceName) =>
             index?.reached === undefined ||
             reads(index.reached, sourceID, sourceName),
@@ -1130,17 +1131,23 @@ function refusedReadThrough(
    const refused = buildPlan?.refusedSources?.[v.sourceID];
    if (
       !refused ||
+      // No copy reads a rollup through a base.
+      isRollupOrigin(refused.origin) ||
       v.sourceID in (buildPlan?.sources ?? {}) ||
       v.verdict !== "live" ||
       v.reason !== "refused"
    ) {
       return v;
    }
-   const base = heldRefused(refused) ? undefined : readThrough(v.sourceID);
+   const base = readThrough(v.sourceID);
    const { readsThrough: _bind, ...rest } = v;
    return {
       ...rest,
-      message: refusedMessage(refused, base?.sourceName),
+      message: refusedMessage(
+         refused.message,
+         heldRefused(refused),
+         base?.sourceName,
+      ),
       ...(base ? { readsThrough: base } : {}),
    };
 }

@@ -67,17 +67,27 @@ source reads (`upstream_unread`), or could not work out the stored table's addre
 (`address_unresolved`; for some sources, such as one that reads a `virtual()` source, that needs a
 change to the model).
 
-Two cases differ:
+Three cases differ:
 
 - **The connection can hold no table** (`connection_cannot_hold_table`; SQL Server): the source
   answers live under `refuse` too, since the declaration means nothing there. Its warning says
   `neverLive: false` from 0.33.0, so that the field and the answer agree.
 - **The source reads an extract's copy** (`extract_reader_stored`): its queries run over the copy,
   never the origin.
+- **The source refines a stored one** (`source: refined is stored extend { … }`, in the same file or
+  another): the stored source's table answers it, with the refinement's own filters, fields and
+  access rules on top. It never runs live. A query that this table cannot answer gets the 409, and
+  while the table is not built, expired or withdrawn, the 409 has that table's code and a retry can
+  clear it. A stored source that is lost answers `503 STORED_TABLE_UNAVAILABLE`, as for the stored
+  source itself. This holds also where the stored source may answer live: the refinement is the one
+  that refuses. Where the file's text does not show what the source refines, no table answers it.
 
-A refused `#(rollup)` declared `refuse` refuses the queries it covers for `upstream_unread` and
-`address_unresolved` alone; for any other reason they are answered as if it were not declared. The
-API's `RefusedSource.reason` lists every reason.
+A refused `#(rollup)` over a live source whose fallback is `refuse`, its own or the package's, refuses
+the queries it would have answered, from 0.33.0 for every reason but `connection_cannot_hold_table`:
+the queries it covers, or, when it was refused before its table was planned, each query that
+aggregates its measure. Before, it did so for `upstream_unread` and `address_unresolved` alone. One
+over a stored source leaves its queries to that source, whose own fallback decides. The API's
+`RefusedSource.reason` lists every reason.
 
 ### 2.2 Where a window comes from
 

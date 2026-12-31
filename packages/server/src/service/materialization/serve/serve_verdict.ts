@@ -349,6 +349,8 @@ export interface ServeVerdictFacts {
     * inline run target, whose reach is not judged).
     */
    persistedViewOf(sourceID: string): PersistedResultOf | undefined;
+   /** `PackagePlan.heldRollups`. Absent: none. */
+   heldRollups?: Readonly<Record<string, unknown>>;
    /**
     * Whether the author's source of this sourceID is declared with
     * `#(materialize)`, for a refused source the plan holds no plan for.
@@ -407,11 +409,11 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          });
          continue;
       }
-      const held = heldRefused(refused);
-      // A held refusal refuses its queries before any served copy reads
-      // them, so it names no read-through base (the binding lifecycle holds
-      // it whether or not one exists).
-      const base = held ? undefined : facts.readThroughBase?.(sourceID);
+      const held = heldRefused(
+         refused,
+         Object.hasOwn(facts.heldRollups ?? {}, sourceID),
+      );
+      const base = facts.readThroughBase?.(sourceID);
       out.push({
          sourceName: refused.name,
          sourceID,
@@ -420,7 +422,7 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          tier: "database",
          verdict: "live",
          reason: "refused",
-         message: refusedMessage(refused, base?.sourceName),
+         message: refusedMessage(refused.message, held, base?.sourceName),
          fixes: [
             held
                ? neverPlanned(refused.reason)
@@ -435,20 +437,19 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
 }
 
 /**
- * A refused source's verdict message: refused where it is held ({@link heldRefused}).
- * Otherwise answered live, unless the served copy reads it through the stored source
- * it refines, whose table then answers its queries although its own is never built.
+ * A refused source's verdict message: answered live, or refused where it is held
+ * ({@link heldRefused}), unless the served copy reads it through the stored source it
+ * refines, whose table then answers its queries although its own is never built.
  */
 export function refusedMessage(
-   refused: Parameters<typeof heldRefused>[0] & { message: string },
+   why: string,
+   held: boolean,
    base: string | undefined,
 ): string {
-   const { message: why } = refused;
-   if (heldRefused(refused)) {
-      return `Refused (409 SOURCE_REFUSED, load-table-unbuilt): ${why}`;
-   }
    return base === undefined
-      ? `Not built, so queries on it are answered live: ${why}`
+      ? held
+         ? `Refused (409 SOURCE_REFUSED, load-table-unbuilt): ${why}`
+         : `Not built, so queries on it are answered live: ${why}`
       : `Not built, so it has no table of its own: ${why} Its queries ` +
            `read the table of \`${base}\`, the stored source it refines, ` +
            `through the served copy.`;

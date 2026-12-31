@@ -63,6 +63,10 @@ export interface PlanInForce {
    materializePlans: PackagePlan["materializePlans"];
    asOfBuild: NonNullable<PackagePlan["asOfBuild"]>;
    compilerKeys: PackagePlan["compilerKeys"];
+   /** See `PackagePlan.sourceBases`. */
+   sourceBases: PackagePlan["sourceBases"];
+   /** See `PackagePlan.heldRollups`. */
+   heldRollups: PackagePlan["heldRollups"];
    /** What must never answer live while the plan itself is not known. */
    refusing?: readonly RefusingDeclaration[];
    /** The addresses that an edit of a connection took out of serving. */
@@ -365,19 +369,32 @@ function refusingTables(
    // A refused source, view or named query declared `refuse` has no table and
    // no address: it is held under a handle of its own, unbuilt, so a query that
    // reaches it is refused, never answered live (docs/addressing-design.md §4.1).
-   // An extract's refusal is the extract binder's.
+   // One that refines a planned source names that source's table, which may answer
+   // it. An extract's refusal is the extract binder's.
    const planned = plan.serving?.sources ?? {};
    for (const [sourceID, refused] of Object.entries(
       plan.serving?.refusedSources ?? {},
    )) {
-      if (Object.hasOwn(planned, sourceID) || !heldRefused(refused)) {
+      const rollup = Object.hasOwn(plan.heldRollups, sourceID)
+         ? plan.heldRollups[sourceID]
+         : undefined;
+      if (
+         Object.hasOwn(planned, sourceID) ||
+         !heldRefused(refused, rollup !== undefined)
+      ) {
          continue;
       }
+      const base = plannedBaseOf(sourceID, planned, plan.sourceBases);
+      const over = base && planned[base]!.sourceEntityId;
+      const built = over !== undefined && Object.hasOwn(named, over);
       out.set(unaddressedHandle(sourceID), {
          sourceName: refused.name,
          sourceIDs: [sourceID],
-         built: false,
+         built,
+         ...(built && !held.has(over) ? { withdrawn: true } : {}),
          unplanned: refused.reason,
+         ...(over !== undefined ? { over } : {}),
+         ...(rollup?.measure ? { measure: rollup.measure } : {}),
       });
    }
    for (const one of plan.refusing ?? []) {
@@ -393,6 +410,25 @@ function refusingTables(
       });
    }
    return out;
+}
+
+/**
+ * The nearest source with a planned table that `sourceID` refines, past refused ones and
+ * those that store nothing. Its table is to answer for `sourceID`, so a base that is only
+ * inferred ends the walk: it can be another source with the same fields.
+ */
+function plannedBaseOf(
+   sourceID: string,
+   planned: NonNullable<BuildPlan["sources"]>,
+   bases: PlanInForce["sourceBases"],
+): string | undefined {
+   const seen = new Set<string>();
+   for (let at: string | undefined = sourceID; at && !seen.has(at); ) {
+      seen.add(at);
+      at = bases[at]?.find((s) => s.by === "extend" && !s.inferred)?.base;
+      if (at && planned[at] && !planned[at].extract) return at;
+   }
+   return undefined;
 }
 
 /**

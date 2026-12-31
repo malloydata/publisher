@@ -191,6 +191,7 @@ One row per file, grouped by what it serves.
 | `freshness_checks.ts`                  | freshness         | The freshness checks over a derived plan; an index's resolved freshness                                                                 |
 | `plan_layers.ts`                       | freshness         | Layered freshness and query metadata a plan entry resolves                                                                              |
 | `refused_freshness.ts`                 | freshness         | What a declaration refused before it was planned writes of its freshness                                                                |
+| `source_bases.ts`                      | package plan      | What each source is written over, one step up, for the sources whose chain reaches a stored one                                         |
 | `gate_join_freshness.ts`               | freshness         | Warns when a gate reads through a join a table bakes in, with no freshness bound                                                        |
 | `incremental_declaration.ts`           | incremental       | The incremental keys of a declaration and the columns a delta writes                                                                    |
 | `incremental_policy.ts`                | incremental       | The gate and advisory findings for an incremental declaration                                                                           |

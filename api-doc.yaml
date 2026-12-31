@@ -17042,9 +17042,10 @@ components:
             refuses a live answer, derived from that policy and never from
             its kind: a source declared `refuse`, and an extract (`#(extract) into=`), which resolves to `refuse`.
             From 0.33.0 queries on such a source, view or named query answer
-            409 `SOURCE_REFUSED`, but for the reasons that `reason` says are
-            answered whatever the fallback; for a rollup, `reason` says what
-            decides that. From 0.33.0 it is absent with
+            409 `SOURCE_REFUSED`, but for one that a stored source it refines
+            answers from its table, and but for the reasons that `reason`
+            says are answered whatever the fallback; for a rollup, `reason`
+            says what decides that. From 0.33.0 it is absent with
             `connection_cannot_hold_table`, which answers live. A rollup over
             a stored base takes its base's. Absent means false, except where
             the package's `*-not-built` warning says `null`: not known.
@@ -17156,10 +17157,12 @@ components:
             by the stored source or extract it reads, which may itself refuse.
             Under `refuse` a source, a persisted view or a named query answers
             409 `SOURCE_REFUSED` (`load-table-unbuilt`), whose `why` gives
-            this reason.
+            this reason. One that refines a stored source is answered from
+            that source's table while the table can answer, never live. A
+            rollup over a live source refuses the queries that it would have
+            answered; one over a stored source leaves them to that source.
             Releases before 0.33.0 refused only for `address_unresolved` and
-            `upstream_unread`, and answered the others live. A rollup still
-            refuses for those two reasons alone.
+            `upstream_unread`, and answered the others live.
 
 
             Two reasons are answered whatever the fallback, as if the

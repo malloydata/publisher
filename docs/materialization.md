@@ -277,9 +277,9 @@ carrying its message, under its mechanism's not-built code: `materialize-not-bui
 it from the message, and `neverLive`: `true` when the declaration's `freshness.fallback` is `refuse`,
 `false` when it may be answered live, and `null` when that is not known, because its freshness could
 not be resolved (it reads an extract whose table could not be read, say). From 0.33.0 `true` also means that queries on the source, view or named query answer 409
-`SOURCE_REFUSED` until it has a table. Two
+`SOURCE_REFUSED` until it has a table (one that refines a stored source is answered from that source's table while it can answer). Two
 reasons are answered all the same: `connection_cannot_hold_table`, live, whose warning says `neverLive: false` from 0.33.0, and `extract_reader_stored`, from the
-extract's copy. For a rollup the reason decides (`RefusedSource.reason` in the API reference). The warning for a table a published
+extract's copy. A rollup over a live source refuses the queries it would have answered, and one over a stored source leaves them to that source (`RefusedSource.reason` in the API reference). The warning for a table a published
 version's plan keeps although no run can build it (its target schema is missing, say) carries it too.
 
 #### A gate reached through a join is never frozen
@@ -1061,7 +1061,7 @@ Fix the annotation each line names, then publish or reload. What fails the load:
 - A route Malloy reads with its payload glued on, such as `#(extract)into="credible.orders"`, `#(materialize)name="t"`, `#(rollup)grain=["day"]` or `#(column)compare="exact"`, which Malloy routes nowhere (`materialization-near-miss`, whose fix is a space after the route).
 - A misspelled route or directive: `#(materialise)`, `#(Materialize)`, `#(extrct)`, `#(colum)`, `#@persist`, `#@ persits`, `# persist`, `#(persist)` (`materialization-near-miss`).
 
-**A valid annotation Publisher cannot build is refused alone.** An annotation that is right, but asks for what this environment, dialect, capacity or governance cannot give (a gate, a free parameter or given, a read-only dialect, author SQL on a managed DuckLake connection, an incremental source on a dialect without a bounded range, a hidden field in a rollup), refuses that item only: it is not built, its queries are answered live with live's rows (or, for a source, view or named query declared `freshness.fallback="refuse"`, answer 409 `SOURCE_REFUSED`, from 0.33.0), the rest of the package loads and serves, and the package carries a warning with severity `warn` saying why.
+**A valid annotation Publisher cannot build is refused alone.** An annotation that is right, but asks for what this environment, dialect, capacity or governance cannot give (a gate, a free parameter or given, a read-only dialect, author SQL on a managed DuckLake connection, an incremental source on a dialect without a bounded range, a hidden field in a rollup), refuses that item only: it is not built, its queries are answered live with live's rows (or, for one declared `freshness.fallback="refuse"`, answer 409 `SOURCE_REFUSED`, from 0.33.0), the rest of the package loads and serves, and the package carries a warning with severity `warn` saying why.
 
 The code says which outcome it is:
 

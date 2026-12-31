@@ -97,6 +97,29 @@ export interface RefusedRollup {
    grainDimensions: string[];
 }
 
+/** One {@link PackagePlan.sourceBases} entry. */
+export interface SourceBase {
+   /** Its sourceID. */
+   base: string;
+   /** `extend`: also a rename, so what is stored of the base holds for the source. */
+   by: "extend" | "query";
+   /**
+    * Its text does not show it, and the compiler alone does, from equal fields. It can be
+    * a sibling, so it may hold the source refused and never lets it answer.
+    */
+   inferred?: true;
+}
+
+/** A refused rollup that holds the queries it would have answered ({@link PackagePlan.heldRollups}). */
+export interface HeldRollup {
+   /**
+    * Where it was refused before a table was planned for it: the measure, by its
+    * source's sourceID. A query that aggregates it is held. For any other, the cover
+    * test of a rollup that is not built picks the queries.
+    */
+   measure?: { baseSourceID: string; name: string };
+}
+
 /**
  * The warning code and subject of each refusal a finding made, by its
  * `refusedSources` key: the record says why, the notice says how the
@@ -211,8 +234,16 @@ export interface PackagePlan<Finding = unknown> {
     * so (`PackageWarning.neverLive: null`). Absent: none.
     */
    neverLiveUnknown?: readonly string[];
+   /** See `CompiledBuildPlan.sourceBases`. */
+   sourceBases: Readonly<Record<string, readonly SourceBase[]>>;
    /** The base and grain of each rollup in `plan.refusedSources`, by sourceID. */
    refusedRollups: Record<string, RefusedRollup>;
+   /**
+    * Those of `plan.refusedSources` that are rollups over a live source and must not be
+    * answered live, by sourceID. One over a stored source is not here: its queries go to
+    * that source, whose own fallback decides.
+    */
+   heldRollups: Record<string, HeldRollup>;
    databaseSourceEligibility: DatabaseSourceEligibility;
    /**
     * The rollups over a gated base whose gates are grafted on their variant

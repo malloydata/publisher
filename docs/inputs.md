@@ -934,7 +934,8 @@ when the broken binding is upstream, the input a build reads:
     and `load-table-expired` past its bound. `refuse` holds this way, from 0.33.0, also for a source,
     persisted view or named query that can never be built: `load-table-unbuilt`, whose `why` gives
     the reason code and does not clear by itself. The exceptions are a connection that can hold no
-    table and an extract's reader ([freshness 2.1](freshness.md#21-the-keys-and-a-tables-states)). Where
+    table and an extract's reader; and a source that refines a stored one is answered from that one's
+    table while it can answer, never live ([freshness 2.1](freshness.md#21-the-keys-and-a-tables-states)). Where
     the fallback applies,
     only the declared one counts: a fallback a host's manifest entry still carries is ignored (on
     the bind, the stored-answer retry and a covering rollup, view or query

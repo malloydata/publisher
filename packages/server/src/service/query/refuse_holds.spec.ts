@@ -4,8 +4,9 @@
 // `freshness.fallback="refuse"` holds for a source, a persisted view and a named
 // query whose table can never be built as the model is written: 409
 // SOURCE_REFUSED with load-table-unbuilt, never a live answer
-// (docs/freshness.md, 2.1). Under `live`, and for a source that declares
-// nothing, nothing changes.
+// (docs/freshness.md, 2.1). A source that refines a stored one is answered from
+// that one's table, or refused as that table is. Under `live`, and for a source
+// that declares nothing, nothing changes.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    afterEach,
@@ -40,9 +41,10 @@ import {
 type Fallback = "refuse" | "live";
 
 /**
- * `strict` is stored. The others that declare a table can have none: their
- * result reads a given, or a row filter stands on what they read. `refined` has
- * none of its own either, and refines `strict`.
+ * `strict` and `lenient` are stored, and `lenient` may always answer live. The
+ * others that declare a table can have none: their result reads a given, or a
+ * row filter stands on what they read. `refined` and `over_lenient` have none of
+ * their own either, and each refines a stored source.
  */
 const files = (fallback: Fallback) => {
    const keys = `freshness.window=1h freshness.fallback=${fallback}`;
@@ -54,6 +56,10 @@ source: raw is duckdb.table("raw")
 source: strict is raw extend { primary_key: id; measure: n is count() }
 #(materialize) ${keys}
 source: refined is strict extend { where: category = $role }
+#(materialize) freshness.window=1h
+source: lenient is raw extend { primary_key: id; measure: n is count(); where: amount > 0 }
+#(materialize) ${keys}
+source: over_lenient is lenient extend { where: category = $role }
 #(materialize) ${keys}
 source: by_role is raw -> { where: category = $role; group_by: category; aggregate: n is count() }
 source: views is raw extend {
@@ -139,37 +145,44 @@ afterEach(async () => {
 
 let builds = 0;
 
-/** A version of `files(fallback)` with the table of `strict` in `state`. */
+/** A version of `files(fallback)` with the tables of `strict` and `lenient` each in its state. */
 async function serve(
    fallback: Fallback,
-   state: State = "good",
+   strict: State = "good",
+   lenient: State = strict,
 ): Promise<ServedVersion> {
    const made = await makeVersion(
       { folder: path.join(root, "one"), directory: path.join(root, "saves") },
       files(fallback),
       duckdb,
    );
+   const states = { strict, lenient };
+   const bound = (["strict", "lenient"] as const).filter(
+      (name) => states[name] !== "absent",
+   );
    const served = await servedVersion(
       made,
       // Fewer rows than `raw`, so that an answer says where it is from.
-      state === "absent" ? {} : { strict: "SELECT * FROM raw LIMIT 1" },
+      Object.fromEntries(
+         bound.map((name) => [name, "SELECT * FROM raw LIMIT 1"]),
+      ),
       {
          build: `build_${++builds}`,
-         entries:
-            state === "absent"
-               ? {}
-               : {
-                    strict: {
-                       dataAsOf:
-                          state === "expired"
-                             ? "2020-01-01T00:00:00.000Z"
-                             : new Date().toISOString(),
-                       freshnessFallback: fallback,
-                    },
-                 },
+         entries: Object.fromEntries(
+            bound.map((name) => [
+               name,
+               {
+                  dataAsOf:
+                     states[name] === "expired"
+                        ? "2020-01-01T00:00:00.000Z"
+                        : new Date().toISOString(),
+                  freshnessFallback: name === "strict" ? fallback : "live",
+               },
+            ]),
+         ),
       },
    );
-   if (state === "lost") served.lose("strict");
+   for (const name of bound) if (states[name] === "lost") served.lose(name);
    return served;
 }
 
@@ -329,28 +342,56 @@ describe("a table that is planned and not built yet, declared refuse", () => {
 
 describe("a source with no table of its own that refines a stored one, declared refuse", () => {
    const QUERY = "run: refined -> { aggregate: n }";
-
-   it("never runs live, whatever the state of the table of the source it refines", async () => {
-      for (const state of STATES) {
+   // The table of `strict`, and what a query on `refined` gets.
+   const ANSWERS: Record<State, string> = {
+      good: 'database [{"n":1}]',
+      absent: "409 refined load-table-unbuilt",
+      expired: "409 refined load-table-expired",
+      lost: "503",
+   };
+   for (const state of STATES) {
+      it(`${state}: ${ANSWERS[state]}, and never live`, async () => {
          const served = await serve("refuse", state);
          for (const how of HOW) {
-            expect(await answer(served, QUERY, how)).not.toStartWith("live");
+            expect(await answer(served, QUERY, how)).toBe(ANSWERS[state]);
+         }
+      });
+   }
+
+   it("is answered live under live while the table cannot answer", async () => {
+      for (const state of ["absent", "expired", "lost"] as const) {
+         const served = await serve("live", state);
+         for (const how of HOW) {
+            expect(await answer(served, QUERY, how)).toBe('live [{"n":2}]');
          }
       }
    });
+});
 
-   // The plan's next row (R16b) holds it under the handle of the source it
-   // refines, so that this table answers it.
-   it("is refused under its own name while the table of the source it refines is good", async () => {
-      const served = await serve("refuse", "good");
-      for (const how of HOW) {
-         expect(await answer(served, QUERY, how)).toBe(
-            "409 refined load-table-unbuilt",
-         );
-      }
-   });
+describe("a refuse source with no table of its own that refines a stored source that may answer live", () => {
+   const QUERY = "run: over_lenient -> { aggregate: n }";
+   const ANSWERS: Record<State, string> = {
+      good: 'database [{"n":1}]',
+      absent: "409 over_lenient load-table-unbuilt",
+      expired: "409 over_lenient load-table-expired",
+      lost: "503",
+   };
+   for (const state of STATES) {
+      it(`${state}: ${ANSWERS[state]}, and never live`, async () => {
+         const served = await serve("refuse", "good", state);
+         for (const how of HOW) {
+            expect(await answer(served, QUERY, how)).toBe(ANSWERS[state]);
+            // The stored source itself may answer live.
+            if (state !== "good") {
+               expect(
+                  await answer(served, "run: lenient -> { aggregate: n }", how),
+               ).toBe('live [{"n":3}]');
+            }
+         }
+      });
+   }
 
-   it("is answered live under live while no table can answer", async () => {
+   it("is answered live under live while the table cannot answer", async () => {
       for (const state of ["absent", "expired", "lost"] as const) {
          const served = await serve("live", state);
          for (const how of HOW) {

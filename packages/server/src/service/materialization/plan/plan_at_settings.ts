@@ -89,7 +89,10 @@ export function planAtSettings(stored: StoredTables, settings: Settings): Plan {
    const why = new Map<string, string>();
    const refused = refuseAuthorSql(atItsAddresses(plan), stored, why);
    return judged(
-      { ...refused, plan: settledRefusals(refused.plan) },
+      {
+         ...refused,
+         plan: settledRefusals(refused.plan, refused.heldRollups),
+      },
       stored,
       why,
    );

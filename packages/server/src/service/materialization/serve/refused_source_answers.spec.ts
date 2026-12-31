@@ -166,12 +166,15 @@ describe("each refusal reason, under refuse and under live", () => {
          freshness: { fallback: "refuse" as const },
          neverLive: true as const,
       });
-      const plan = settledRefusals({
-         refusedSources: {
-            a: refused("connection_cannot_hold_table"),
-            b: refused("reads_given"),
-         },
-      } as never) as { refusedSources: Record<string, { neverLive?: true }> };
+      const plan = settledRefusals(
+         {
+            refusedSources: {
+               a: refused("connection_cannot_hold_table"),
+               b: refused("reads_given"),
+            },
+         } as never,
+         {},
+      ) as { refusedSources: Record<string, { neverLive?: true }> };
       expect("neverLive" in plan.refusedSources.a).toBe(false);
       expect(plan.refusedSources.b.neverLive).toBe(true);
       expect(

@@ -348,6 +348,13 @@ export interface RefusingTable {
    readonly withdrawn?: boolean;
    /** Why the plan holds no table for it: no build makes one until a later plan does. */
    readonly unplanned?: RefusedReason;
+   /**
+    * With {@link unplanned}: the address of the stored source that it refines, whose
+    * table answers it as it answers a reader of that source that refuses live.
+    */
+   readonly over?: string;
+   /** For a rollup with no planned table: the measure whose queries it holds (`HeldRollup`). */
+   readonly measure?: { readonly baseSourceID: string; readonly name: string };
 }
 
 /** How a package's tables came to be, as the summary names it. */
@@ -447,7 +454,10 @@ export function withoutStoredTables(
 ): Snapshot {
    const handles = new Map<Handle, HandleEntry>();
    for (const [handle, h] of snapshot.handles) {
-      if (h.kind !== "stored" || !addresses.has(h.address)) {
+      if (h.kind === "stored" && addresses.has(h.refusing?.over ?? "")) {
+         const refusing = { ...h.refusing!, withdrawn: h.refusing!.built };
+         handles.set(handle, { ...h, refusing });
+      } else if (h.kind !== "stored" || !addresses.has(h.address)) {
          handles.set(handle, h);
       } else if (h.refusing) {
          const held = h.entries.length > 0 || h.bindings.length > 0;
@@ -494,6 +504,11 @@ export function extractEntriesOf(
  */
 export function unaddressedHandle(sourceID: string): string {
    return `unaddressed:${sourceID}`;
+}
+
+/** The address whose table answers `address`: its own, or the one it refines ({@link RefusingTable.over}). */
+export function tableAddress(snapshot: Snapshot, address: string): string {
+   return refusingAt(snapshot, address)?.over ?? address;
 }
 
 /** The refusing table at `address` ({@link HandleEntry}), if it is one. */
@@ -622,6 +637,11 @@ export interface PinnedStore {
     * table does not serve it ({@link refusalAt}).
     */
    refusalAt(address: string): TableRefusal | undefined;
+   /**
+    * The refused sources that a stored source they refine answers at the pin
+    * ({@link RefusingTable.over}): refused all the same where no table answers.
+    */
+   readonly overBase: readonly RefusedHandle[];
    /** {@link Snapshot.lost}, as it was at the pin. */
    lost(address: string): boolean;
    /**
@@ -792,11 +812,13 @@ export function storeFacts(
       at(handle) {
          const h = snapshot.handles.get(handle);
          if (h?.kind !== "stored") return undefined;
-         const tables: Candidate<never>[] = h.bindings.map((b) => ({
-            age: () => stateOf(b),
-         }));
-         if (h.entries[0] !== undefined) {
-            tables.push({ age: () => entryStateOf(h.address)! });
+         const at = tableAddress(snapshot, h.address);
+         const table = snapshot.handles.get(storedHandle(at));
+         const tables: Candidate<never>[] = (table?.bindings ?? []).map(
+            (b) => ({ age: () => stateOf(b) }),
+         );
+         if (table?.entries[0] !== undefined) {
+            tables.push({ age: () => entryStateOf(at)! });
          }
          const refusing =
             h.refusing ??
@@ -857,7 +879,14 @@ function pinStore(
          seen.add(address);
          const r = resolve(address);
          if (r.state === "refused") {
-            refused!.push({ ...table, address, code: r.code });
+            // One that refines a stored source waits for that source's table.
+            const { unplanned, ...rest } = table;
+            refused!.push({
+               ...rest,
+               ...(unplanned && !table.over ? { unplanned } : {}),
+               address,
+               code: r.code,
+            });
          }
       };
       for (const h of snapshot.handles.values()) {
@@ -888,6 +917,19 @@ function pinStore(
       get refused() {
          return refusedHandles();
       },
+      get overBase() {
+         return [...snapshot.handles.values()].flatMap((h) =>
+            h.kind === "stored" &&
+            h.refusing?.over &&
+            resolve(h.address).state === "bind"
+               ? {
+                    ...h.refusing,
+                    address: h.address,
+                    code: "load-table-unbuilt" as const,
+                 }
+               : [],
+         );
+      },
       get stale() {
          if (!stale) {
             stale = new Set();
@@ -903,10 +945,10 @@ function pinStore(
       refusalAt(address: string) {
          return refusalAt(snapshot, address);
       },
-      lost,
+      lost: (address: string) => lost(tableAddress(snapshot, address)),
       unread: (address: string) =>
          snapshot.manifestUnread === true &&
-         !address.startsWith(unaddressedHandle("")),
+         !tableAddress(snapshot, address).startsWith(unaddressedHandle("")),
       get relations() {
          relations ??= relationMapOf(snapshot, resolve);
          return relations;
@@ -935,9 +977,10 @@ function refusalAt(
    snapshot: Snapshot,
    address: string,
 ): TableRefusal | undefined {
-   const entry = snapshot.entries[address];
-   const binding = snapshot.bindings.find((b) => b.virtualHandle === address);
    const planned = refusingAt(snapshot, address);
+   const at = planned?.over ?? address;
+   const entry = snapshot.entries[at];
+   const binding = snapshot.bindings.find((b) => b.virtualHandle === at);
    const fallback = entry?.freshnessFallback ?? binding?.freshnessFallback;
    if (!planned && !refusesPastBound(fallback)) return undefined;
    const sourceName = planned?.sourceName ?? binding?.sourceName;
@@ -946,7 +989,10 @@ function refusalAt(
       code: planned
          ? refusedCode(planned, entry !== undefined || binding !== undefined)
          : "load-table-expired",
-      ...(planned?.unplanned ? { unplanned: planned.unplanned } : {}),
+      // One that refines a stored source waits for that source's table.
+      ...(planned?.unplanned && !planned.over
+         ? { unplanned: planned.unplanned }
+         : {}),
    };
 }
 
@@ -967,9 +1013,11 @@ function relationMapOf(
    for (const h of snapshot.handles.values()) {
       if (h.kind !== "stored") continue;
       const r = resolve(h.address);
-      const table =
-         h.entries[0]?.tableName ?? h.bindings[0]?.tablePath ?? h.address;
-      const connection = h.bindings[0]?.connectionName ?? "";
+      const at = tableAddress(snapshot, h.address);
+      const base = snapshot.handles.get(storedHandle(at));
+      const { entries, bindings } = base?.kind === "stored" ? base : h;
+      const table = entries[0]?.tableName ?? bindings[0]?.tablePath ?? at;
+      const connection = bindings[0]?.connectionName ?? "";
       const entry: RelationEntry =
          r.state === "bind"
             ? { kind: "table", table, connection }

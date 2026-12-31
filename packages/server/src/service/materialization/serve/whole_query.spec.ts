@@ -178,6 +178,46 @@ describe("which model answers a whole query", () => {
             unavailable: lost!,
          });
       });
+
+      /** One that refines a stored source, in the state of that source's table. */
+      const refined = (state: State): ReachedTable => ({
+         ...reach(state, "good")[0]!,
+         sourceName: "refined",
+         ownRefusal: "reads_given",
+      });
+
+      it("is answered by the good table of the stored source that it refines", () => {
+         expect(chooseForQuery([refined("good")], true)).toEqual({
+            model: "form",
+            because: [],
+         });
+      });
+
+      it("is refused, with its own reason, when the query would run live beside that good table", () => {
+         expect(chooseForQuery([refined("good")], true, false, true)).toEqual({
+            refused: {
+               sourceName: "refined",
+               code: "load-table-unbuilt",
+               unplanned: "reads_given",
+            },
+         });
+      });
+
+      it("is in the state of that table where the table cannot answer", () => {
+         expect(chooseForQuery([refined("absent")], true, false, true)).toEqual(
+            {
+               refused: { sourceName: "refined", code: "load-table-unbuilt" },
+            },
+         );
+         expect(
+            chooseForQuery([refined("expired")], true, false, true),
+         ).toEqual({
+            refused: { sourceName: "refined", code: "load-table-expired" },
+         });
+         expect(chooseForQuery([refined("lost")], true, false, true)).toEqual({
+            unavailable: refined("lost"),
+         });
+      });
    });
 
    it("is the base model where the query reaches none of the form's tables", () => {

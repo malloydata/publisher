@@ -21,7 +21,13 @@ import {
    declaredStageBase,
    keptAncestorChainOrDeclared,
 } from "./kept_ancestors";
-import { namesWritten, writtenBaseName } from "./declaration_text";
+import {
+   declarationSpans,
+   namesWritten,
+   writtenBaseName,
+} from "./declaration_text";
+import type { SourceBase } from "../domain/package_plan";
+import { textAt } from "../../core/text_span";
 import { detachedNode, type SourceMap } from "./source_map";
 
 /** Where a model's declarations and their text are read. */
@@ -32,7 +38,7 @@ interface DeclarationTexts {
    elsewhere?: DeclarationLookup;
 }
 
-/** A compiled source, as {@link sourcesBuiltOn} reads one. */
+/** A compiled source, as the walks here read one. */
 interface CompiledSource {
    sourceID?: unknown;
    as?: unknown;
@@ -108,6 +114,45 @@ export function sourcesBuiltOn(
       }
    }
    return out;
+}
+
+/**
+ * What `sourceID` is written over, one step up, where its own file's model and text are
+ * read (`CompiledBuildPlan.sourceBases`). The base that Malloy records or the text names;
+ * without either, and unless the text shows that there is none, the inferred one.
+ */
+export function basesOf(
+   sourceID: string,
+   texts: DeclarationTexts,
+): SourceBase[] {
+   const node = texts.map.node(sourceID);
+   if (!node) return [];
+   const { base, def } = node;
+   const by = base?.hop === "query" ? "query" : "extend";
+   // Of these hops, Malloy records all but an extension of a table-backed source.
+   const isRecorded =
+      base?.hop !== "extends" || typeof def.extends === "string";
+   const shown =
+      (isRecorded ? base?.sourceID : undefined) ??
+      baseWritten(def as CompiledSource, texts);
+   if (shown !== undefined) return [{ base: shown, by }];
+   const inferred = texts.map.queryInputSourceID(sourceID) ?? base?.sourceID;
+   return inferred === undefined || isOverTable(def as CompiledSource, texts)
+      ? []
+      : [{ base: inferred, by, inferred: true }];
+}
+
+/** Whether the text of `source` begins with a connection's table or SQL, and so names no source. */
+function isOverTable(
+   { location: { url, range } = {} }: CompiledSource,
+   { fileText }: DeclarationTexts,
+): boolean {
+   const text = typeof url === "string" ? fileText(url) : undefined;
+   const written = text && range ? textAt(text, range) : undefined;
+   return (
+      written !== undefined &&
+      declarationSpans(written)?.connectionBased === true
+   );
 }
 
 function nodeOf(sourceID: string, { map, elsewhere }: DeclarationTexts) {

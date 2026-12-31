@@ -442,6 +442,8 @@ function planInForce(
            : { eligibleEntityIds: new Set(), refused: {} },
       materializePlans: plan?.materializePlans ?? {},
       asOfBuild: plan?.asOfBuild ?? {},
+      sourceBases: plan?.sourceBases ?? {},
+      heldRollups: plan?.heldRollups ?? {},
       compilerKeys: {},
       ...(refusing && { refusing }),
       unbound: new Set(),

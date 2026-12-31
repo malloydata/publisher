@@ -43,6 +43,8 @@ export function boundOverPlan(
       eligibility: plan.databaseSourceEligibility,
       materializePlans: plan.materializePlans,
       asOfBuild: plan.asOfBuild ?? {},
+      sourceBases: plan.sourceBases,
+      heldRollups: plan.heldRollups,
       compilerKeys: {},
       unbound: new Set(),
       guard: { withheld: new Set() },

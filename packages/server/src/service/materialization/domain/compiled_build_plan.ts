@@ -24,6 +24,7 @@ import type {
    ModelGateLines,
    PersistedQueryName,
    PersistedViewName,
+   SourceBase,
    SourceBuild,
 } from "./package_plan";
 import type { MaterializePlan, TablePlan } from "./table_plans";
@@ -201,6 +202,12 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * not known.
     */
    refusedDeclarations?: Readonly<Record<string, RefusedDeclaration>>;
+   /**
+    * What each source is written over, one step up, by sourceID: for the sources
+    * whose chain reaches one that the plan stores or refuses. One step at a time and
+    * never the whole chain, so that a reader can stop at a source whose table answers.
+    */
+   sourceBases: Readonly<Record<string, readonly SourceBase[]>>;
 }
 
 /** One {@link CompiledBuildPlan.refusedDeclarations} entry. */
@@ -208,6 +215,8 @@ export interface RefusedDeclaration {
    freshness: DeclaredFreshness;
    /** A rollup's base, whose table's freshness it follows when it has one. */
    baseSourceID?: string;
+   /** The measure that a rollup's refusal names. */
+   measure?: string;
 }
 
 /** One {@link CompiledBuildPlan.servedThroughFreshness} entry. */

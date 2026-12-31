@@ -9,7 +9,9 @@
  * query does; the access record says the query was refused. Under `live`, and
  * for what declares nothing, every query is answered as before. Under simulated
  * materialization a planned table answers, and one that can never be built is
- * refused all the same.
+ * refused all the same. A source with no table of its own that refines a stored one
+ * is refused while that one's table is not there, and answered from it once it is; a
+ * refused rollup over a live source holds the queries that aggregate its measure.
  */
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -23,6 +25,7 @@ import {
    setDefaultTimeout,
 } from "bun:test";
 import {
+   pollUntil,
    singlePackageConfig,
    spawnServer,
    type SpawnedServer,
@@ -55,6 +58,14 @@ source: views is raw extend {
 query: mine_q is raw -> { where: category = $role; group_by: category; aggregate: m is amount.max() }
 #(materialize) ${keys}
 source: stored is raw extend { primary_key: id; measure: n is count() }
+#(materialize) ${keys}
+source: refined is stored extend { dimension: is_mine is category = $role; where: is_mine }
+source: rolled is raw extend {
+   where: id < 100 and now > @2020
+   measure: n is count()
+   #(rollup) grain=[category] ${keys}
+   measure: total is amount.sum()
+}
 source: plain is raw extend { measure: n is count() }
 `;
 };
@@ -64,12 +75,15 @@ const NEVER_BUILT: [query: string, rows: unknown][] = [
    ["run: by_role -> { group_by: category, n }", [{ category: "a", n: 2 }]],
    ["run: views -> mine", [{ category: "a", t: 3 }]],
    ["run: mine_q", [{ category: "a", m: 2 }]],
+   ["run: rolled -> { aggregate: total }", [{ total: 7 }]],
 ];
+const REFINED = "run: refined -> { aggregate: n }";
 const STORED = "run: stored -> { aggregate: n }";
 /** What declares nothing, and a query on `views` that its view does not cover. */
 const UNDECLARED = [
    "run: plain -> { aggregate: n }",
    "run: views -> { aggregate: n }",
+   "run: rolled -> { aggregate: n }",
 ];
 
 interface ErrorBody {
@@ -194,6 +208,25 @@ function served(fallback: "refuse" | "live", env: Record<string, string> = {}) {
             []
          );
       },
+      /** One run of the package's build, to its end: how it ended. */
+      async build(): Promise<string | undefined> {
+         const at = `${api()}/materializations`;
+         const res = await fetch(at, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: "{}",
+         });
+         const { id } = (await res.json()) as { id?: string };
+         let status: string | undefined;
+         await pollUntil(async () => {
+            const run = await (await fetch(`${at}/${id}`)).json();
+            ({ status } = run as { status?: string });
+            return ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(
+               status ?? "",
+            );
+         }, 120_000);
+         return status;
+      },
       accessRecords: (): Record<string, unknown>[] =>
          server
             .output()
@@ -208,9 +241,11 @@ function served(fallback: "refuse" | "live", env: Record<string, string> = {}) {
 }
 
 const NOT_BUILT = [
-   ["materialize-not-built", "by_role"],
-   ["materialize-view-not-built", "views -> mine"],
-   ["materialize-query-not-built", "mine_q"],
+   ["materialize-not-built", "by_role", "reads_given"],
+   ["materialize-not-built", "refined", "reads_given"],
+   ["materialize-view-not-built", "views -> mine", "reads_given"],
+   ["materialize-query-not-built", "mine_q", "reads_given"],
+   ["rollup-not-built", "rolled.total", "current_time"],
 ];
 
 describe("a published version that declares refuse", () => {
@@ -224,16 +259,15 @@ describe("a published version that declares refuse", () => {
             w.reason,
             w.neverLive,
          ]),
-      ).toEqual(NOT_BUILT.map((w) => [...w, "reads_given", true]));
+      ).toEqual(NOT_BUILT.map((w) => [...w, true]));
    });
 
    it("says in the summary that a reload returns that their queries are refused", async () => {
       const items = (await s.reloadSummary()).filter(
          (i) => i.state === "refused",
       );
-      expect(items).toHaveLength(3);
+      expect(items).toHaveLength(NOT_BUILT.length);
       for (const item of items) {
-         expect(item.reason).toBe("reads_given");
          expect(item.message).toStartWith(
             "Refused (409 SOURCE_REFUSED, load-table-unbuilt): ",
          );
@@ -250,8 +284,8 @@ describe("a published version that declares refuse", () => {
             retry: "none",
             finding: { code: "load-table-unbuilt" },
          });
-         expect(rest.error?.finding?.why).toContain(
-            "no build is planned for it (reads_given)",
+         expect(rest.error?.finding?.why).toMatch(
+            /no build is planned for it \((reads_given|current_time)\)/,
          );
          const mcp = await s.mcp(query);
          expect(mcp.status).toBe(409);
@@ -273,6 +307,15 @@ describe("a published version that declares refuse", () => {
       expect((await s.rest(STORED)).error?.finding?.code).toBe(
          "load-table-unbuilt",
       );
+   });
+
+   it("refuses a refinement of that table with it, and advises a retry", async () => {
+      for (const answer of [await s.rest(REFINED), await s.mcp(REFINED)]) {
+         expect(answer.error).toMatchObject({
+            reason: "SOURCE_REFUSED",
+            retry: "same_target",
+         });
+      }
    });
 
    it("answers live what declares nothing, and a query that the view does not cover", async () => {
@@ -305,6 +348,19 @@ describe("a published version that declares refuse", () => {
          expect(record).not.toHaveProperty("rowCount");
       }
    });
+
+   it("after a build, answers the refinement from the stored source's table with its own filter, and still refuses the rest", async () => {
+      expect(await s.build()).toBe("MANIFEST_FILE_READY");
+      expect(await s.rest(REFINED)).toMatchObject({
+         status: 200,
+         rows: [{ n: 2 }],
+         servedBy: { kind: "materialized" },
+      });
+      expect((await s.mcp(REFINED)).rows).toEqual([{ n: 2 }]);
+      for (const [query] of NEVER_BUILT) {
+         expect((await s.rest(query)).status).toBe(409);
+      }
+   });
 });
 
 describe("a published version that declares live", () => {
@@ -318,7 +374,7 @@ describe("a published version that declares live", () => {
             w.reason,
             w.neverLive,
          ]),
-      ).toEqual(NOT_BUILT.map((w) => [...w, "reads_given", false]));
+      ).toEqual(NOT_BUILT.map((w) => [...w, false]));
    });
 
    it("answers every query live on REST and MCP, as before", async () => {

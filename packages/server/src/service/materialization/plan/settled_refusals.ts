@@ -18,7 +18,7 @@ import type { BuildPlan } from "../domain/types";
  */
 export function settledRefusals<
    P extends Pick<BuildPlan, "refusedSources"> | null,
->(plan: P): P {
+>(plan: P, heldRollups: Readonly<Record<string, unknown>>): P {
    if (!plan?.refusedSources) return plan;
    const refusedSources = Object.fromEntries(
       Object.entries(plan.refusedSources).map(([id, refused]) => {
@@ -28,7 +28,7 @@ export function settledRefusals<
          }
          return [
             id,
-            heldRefused(refused)
+            heldRefused(refused, Object.hasOwn(heldRollups, id))
                ? { ...refused, message: heldMessage(refused) }
                : refused,
          ];

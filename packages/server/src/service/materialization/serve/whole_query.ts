@@ -29,11 +29,15 @@
  * reads, a query that this table cannot answer is not refused here: the base model
  * answers one whose own text extends the source.
  *
+ * A source that must not be answered live and can have no table is refused for good, but
+ * for one that refines a stored source: that source's table may answer it, and then
+ * only the table, so a query on it that runs live is refused too.
+ *
  * Pure, and it throws nothing: the caller holds a refusal back until the access
  * rules and the permit have judged.
  */
 
-import type { Pinned } from "../domain/binding";
+import { type Pinned, storedHandle, tableAddress } from "../domain/binding";
 import { neverPlanned } from "../domain/never_live";
 import type { RefusedCode } from "../domain/resolver";
 import type {
@@ -60,6 +64,8 @@ export interface ReachedTable {
    reason?: ServedCopyProblemReason;
    /** Why the plan holds no table for it, so that no build makes one. */
    unplanned?: RefusedReason;
+   /** For one with no table of its own, in the state of the table that it refines: why it has none. */
+   ownRefusal?: RefusedReason;
    /** Whether the form reads its table. */
    inForm: boolean;
 }
@@ -95,6 +101,8 @@ export function chooseForQuery(
    hasForm: boolean,
    /** Whether the form is there and could not be read. */
    formUnread = false,
+   /** Whether the query would run on the base model. */
+   live = false,
 ): WholeQueryChoice {
    const unavailable = (table: ReachedTable) => ({ unavailable: table });
    const refused = (table: ReachedTable) => {
@@ -108,8 +116,13 @@ export function chooseForQuery(
          },
       };
    };
-   const blocked = reached.filter((t) => t.refuses && t.state !== "good");
-   // No rebuild repairs these: a table that does not compile, and one that no plan makes.
+   // One that refines a stored source before that source: the caller is told of the one
+   // it queried, never of another with the stored source's definition.
+   const inOrder = [
+      ...reached.filter(({ ownRefusal }) => ownRefusal),
+      ...reached.filter(({ ownRefusal }) => !ownRefusal),
+   ];
+   const blocked = inOrder.filter((t) => t.refuses && t.state !== "good");
    const final =
       blocked.find(({ state }) => state === "uncompiled") ??
       blocked.find(({ unplanned }) => unplanned && neverPlanned(unplanned));
@@ -122,7 +135,7 @@ export function chooseForQuery(
       return first.state === "unread" ? unavailable(first) : refused(first);
    }
    // Its table is good, and nothing reads it: a rebuild does not repair that.
-   const unread = reached.find(
+   const unread = inOrder.find(
       ({ refuses, inForm }) => refuses && !(hasForm && inForm),
    );
    if (unread) {
@@ -133,6 +146,17 @@ export function chooseForQuery(
       return {
          refused: { ...why, unread: formUnread ? "form_unread" : "no_form" },
       };
+   }
+   // The table that it refines is good, and does not answer this query.
+   const own = live && reached.find(({ ownRefusal }) => ownRefusal);
+   if (own) {
+      return refused({
+         sourceName: own.sourceName,
+         state: "absent",
+         refuses: true,
+         unplanned: own.ownRefusal,
+         inForm: false,
+      });
    }
    const because = reached.filter((t) => t.inForm && t.state !== "good");
    const [cause] = because;
@@ -160,9 +184,11 @@ export function storedTablesReached(
       ];
       if (!ids.some((id) => reached.has(id))) continue;
       const resolved = store.resolve(h.address);
-      const bound = h.bindings.length > 0 || h.entries.length > 0;
+      const at = tableAddress(snapshot, h.address);
+      const { bindings, entries } = snapshot.handles.get(storedHandle(at)) ?? h;
+      const bound = bindings.length > 0 || entries.length > 0;
       const refusal = store.refusalAt(h.address);
-      const reason = bound ? leftOut.get(h.address) : undefined;
+      const reason = bound ? leftOut.get(at) : undefined;
       out.push({
          sourceName: h.refusing?.sourceName ?? h.bindings[0]?.sourceName,
          state: !bound
@@ -183,7 +209,8 @@ export function storedTablesReached(
                  code: refusal.code,
                  ...(refusal.unplanned && { unplanned: refusal.unplanned }),
               }),
-         inForm: h.bindings.length > 0 && !leftOut.has(h.address),
+         ...(at !== h.address && { ownRefusal: h.refusing?.unplanned }),
+         inForm: bindings.length > 0 && !leftOut.has(at),
       });
    }
    return out;

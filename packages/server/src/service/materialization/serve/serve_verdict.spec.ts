@@ -310,7 +310,7 @@ describe("computeServeVerdicts", () => {
       expect(verdict.message).not.toContain("answered live");
    });
 
-   it("says that a held refusal is refused, whether or not a base could read it through, and never live", () => {
+   it("says that a held refusal is refused, or answered by the table of the stored source it refines, and never live", () => {
       const sourceID = "s@file:///pkg/m.malloy";
       const verdictOf = (
          fallback: "refuse" | "live",
@@ -348,8 +348,9 @@ describe("computeServeVerdicts", () => {
          );
          expect(held.readsThrough).toBeUndefined();
          const over = verdictOf("refuse", reason, true);
-         expect(over.message).toBe(held.message);
-         expect(over.readsThrough).toBeUndefined();
+         expect(over.message).not.toContain("answered live");
+         expect(over.message).toContain("read the table of `base`");
+         expect(over.readsThrough?.sourceName).toBe("base");
          const live = verdictOf("live", reason);
          expect(live.message).toBe(
             "Not built, so queries on it are answered live: x",
