@@ -78,10 +78,10 @@ What a start does with the directory:
   and every scan of `publisher_data/` leave that folder alone. Any other place inside `publisher_data/` fails
   startup with the same code.
 - It moves no store. With the setting set and no `publisher.db` in the directory, startup fails with
-  `PUBLISHER_STORE_NOT_MOVED` while `publisher_data/` holds a package folder, named in the config or not: the
-  store that describes it is somewhere else (the server root, a path that changed, a disk that came back
+  `PUBLISHER_STORE_NOT_MOVED` while the server root holds a `publisher.db`, or `publisher_data/` holds a
+  package folder, named in the config or not: the store that describes this root is somewhere else (the server root, a path that changed, a disk that came back
   empty), and a start on an empty store would treat those folders as left over. The message names the
-  directory and the move to make. A first start, with no package folder, creates the store. With
+  directory and the move to make. A first start, with neither, creates the store. With
   `store.backend=postgres` this check does not run: the records are in Postgres.
 - When both the directory and the server root hold a `publisher.db`, the directory's is used, and a warning
   (`store_also_at_root`) names the other, which is not read or changed.
@@ -110,7 +110,8 @@ server and move `publisher.db`, its `.wal` and `.unusable/` back into the server
 ### What a set-aside moves, and where
 
 With `store.onUnusable: recreate`, a store that cannot be used is set aside ([migrations.md](migrations.md)).
-Each file stays on its own disk, so every move is a rename and nothing is copied from one disk to another:
+Each file stays on its own disk, so a move is a rename and nothing is copied from one disk to another (an
+entry whose rename the disk refuses, as an overlay disk can, is copied in place):
 
 - `publisher.db` and its `.wal` go to `.unusable/<time>/` in the store's directory;
 - every entry of `publisher_data/` goes to `publisher_data/.unusable/<time>/`, but for `.unusable/` itself and

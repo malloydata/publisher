@@ -24,6 +24,8 @@ import { settings } from "../settings";
 export const STORE_IN_DATA = ".store";
 
 const DB = "publisher.db";
+/** The journal of a set-aside that has not finished, from the store's directory. */
+const UNFINISHED_SET_ASIDE = path.join(".unusable", "in-progress.json");
 
 /** The store's directory, and the server root that holds `publisher_data/`. */
 export interface StorePlaces {
@@ -66,17 +68,25 @@ export class StoreDirectoryError extends Error {
    }
 }
 
-/** `p` as the filesystem names it, through links and letter case; itself when it does not exist. */
+/**
+ * `p` as the filesystem names it, through links and letter case. A path that
+ * does not exist yet is its nearest folder that does, resolved, with the
+ * missing names added: so a folder to be created and its existing
+ * neighbours are spelled the same way, whatever link reaches them.
+ */
 function real(p: string): string {
+   const resolved = path.resolve(p);
    try {
-      return fs.realpathSync.native(p);
+      return fs.realpathSync.native(resolved);
    } catch {
-      return path.resolve(p);
+      const parent = path.dirname(resolved);
+      if (parent === resolved) return resolved;
+      return path.join(real(parent), path.basename(resolved));
    }
 }
 
-/** Whether both paths name one existing folder, whatever case each was written in. */
-function sameFolder(a: string, b: string): boolean {
+/** Whether both paths name one folder, whatever link or letter case each was written in. */
+export function sameFolder(a: string, b: string): boolean {
    if (real(a) === real(b)) return true;
    try {
       // bigint: an inode above 2^53 does not survive a number.
@@ -93,10 +103,9 @@ function sameFolder(a: string, b: string): boolean {
 /** Whether `child` is `parent` or under it, both resolved. */
 function isWithin(child: string, parent: string): boolean {
    const relative = path.relative(real(parent), real(child));
-   return (
-      relative === "" ||
-      (!relative.startsWith("..") && !path.isAbsolute(relative))
-   );
+   // Only `..` itself leads out: a name may begin with two dots.
+   const leadsOut = relative === ".." || relative.startsWith(`..${path.sep}`);
+   return !leadsOut && !path.isAbsolute(relative);
 }
 
 /**
@@ -200,13 +209,15 @@ function packageFolders(
 }
 
 /**
- * Refuse to start on an empty store beside package folders. With
- * `store.directory` set and no publisher.db in it, the package folders under
- * `publisher_data/` belong to a store that is somewhere else (a path that
- * changed or was mistyped, a store left in the server root, a disk that came
- * back empty), and a start on an empty one treats them as left over. A first
- * start, with no package folder, goes on. A store kept in the server root is
- * not checked: nothing changed for it.
+ * Refuse to start on an empty store when another store describes this root.
+ * With `store.directory` set and no publisher.db in it, a publisher.db in
+ * the server root, or a package folder under `publisher_data/`, belongs to a
+ * store that is somewhere else (left in the root, a path that changed or was
+ * mistyped, a disk that came back empty). A start on an empty one hides what
+ * the first holds, and treats the folders as left over. Either one refuses:
+ * a server whose packages are read from their source has a store and no
+ * package folder. A first start, with neither, goes on. A store kept in the
+ * server root is not checked: nothing changed for it.
  *
  * `isBuiltin` says whether an environment folder is Publisher's own.
  */
@@ -217,17 +228,34 @@ export function refuseStoreNotMoved(
    const { directory, root } = places;
    if (directory === root || sameFolder(directory, root)) return;
    if (fs.existsSync(path.join(directory, DB))) return;
+   const atRoot = fs.existsSync(path.join(root, DB));
    const found = packageFolders(path.join(root, PUBLISHER_DATA_DIR), isBuiltin);
-   if (found.length === 0) return;
+   if (!atRoot && found.length === 0) return;
    const shown = found.slice(0, 5).join(", ");
    const more = found.length > 5 ? `, and ${found.length - 5} more` : "";
-   const atRoot = fs.existsSync(path.join(root, DB));
+   const folders =
+      found.length > 0
+         ? `${PUBLISHER_DATA_DIR}/ holds package folders that a store describes (${shown}${more})`
+         : "";
+   const unfinished = fs.existsSync(path.join(root, UNFINISHED_SET_ASIDE))
+      ? `An earlier start began setting the root's store aside and did not finish: ${path.join(root, UNFINISHED_SET_ASIDE)} is its journal, and part of that store may be under ${path.join(root, path.dirname(UNFINISHED_SET_ASIDE))}. Put those files back or discard them, and delete the journal, before moving anything. `
+      : "";
+   const gone = [
+      ...(atRoot ? ["move that publisher.db and its .wal away"] : []),
+      ...(found.length > 0
+         ? [`move those folders out of ${PUBLISHER_DATA_DIR}/`]
+         : []),
+   ].join(" and ");
+   const what = [
+      ...(atRoot ? ["the server root holds one"] : []),
+      ...(folders ? [folders] : []),
+   ].join(", and ");
    throw new StoreDirectoryError(
       "PUBLISHER_STORE_NOT_MOVED",
-      `${directory} holds no publisher.db, and ${PUBLISHER_DATA_DIR}/ holds package folders that a store describes (${shown}${more}). Publisher moves no store by itself and does not start on an empty one beside them. ` +
+      `${directory} holds no publisher.db, and ${what}. Publisher moves no store by itself and does not start on an empty one beside another store's files. ${unfinished}` +
          (atRoot
             ? `There is a publisher.db in the server root ${root}: stop the server, move publisher.db, its .wal and .unusable/ into ${directory}, and start again. `
             : `Check that store.directory names the directory you meant and that its disk is mounted, or move publisher.db and its .wal there, and start again. `) +
-         `If that store is gone for good, move those folders out of ${PUBLISHER_DATA_DIR}/ first.`,
+         `If that store is gone for good, ${gone} first.`,
    );
 }

@@ -226,6 +226,44 @@ describe("setting the store aside", () => {
       ]);
    });
 
+   it("copies an entry whose rename answers EXDEV, as an image's own folder does on an overlay disk, and finishes", async () => {
+      writeStore();
+      fs.mkdirSync(path.join(root, "publisher_data", "env2"));
+      fs.writeFileSync(path.join(root, "publisher_data", "env2", "f"), "y");
+      const rename = spyOn(fs.promises, "rename");
+      rename.mockImplementation(async (from, to) => {
+         if (path.basename(String(from)) === "env1") {
+            throw Object.assign(new Error("cross-device link not permitted"), {
+               code: "EXDEV",
+            });
+         }
+         fs.renameSync(from, to);
+      });
+      try {
+         const moved = await setAside();
+
+         expect([...moved.moved].sort()).toEqual([
+            "publisher.db",
+            "publisher.db.wal",
+            "publisher_data/env1",
+            "publisher_data/env2",
+         ]);
+         expect(
+            fs.existsSync(
+               path.join(moved.dataDir, "env1", "pkg", "model.malloy"),
+            ),
+         ).toBe(true);
+         expect(fs.existsSync(path.join(root, "publisher_data", "env1"))).toBe(
+            false,
+         );
+         expect(
+            fs.existsSync(path.join(unusableRoot(), SET_ASIDE_JOURNAL)),
+         ).toBe(false);
+      } finally {
+         rename.mockRestore();
+      }
+   });
+
    describe("with the store in a directory of its own", () => {
       let directory: string;
       beforeEach(() => {

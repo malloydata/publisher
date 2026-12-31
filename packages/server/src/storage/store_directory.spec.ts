@@ -174,6 +174,67 @@ describe("the store's directory", () => {
          });
       }
 
+      it("refuses a name inside publisher_data that begins with two dots: only .. itself leads out", () => {
+         const places = storePlaces(
+            root,
+            path.join(root, "publisher_data", "..mine"),
+         );
+         const error = refusal(() => prepareStoreDirectory(places));
+         expect(error?.code).toBe("PUBLISHER_STORE_DIRECTORY_UNUSABLE");
+         expect(fs.existsSync(places.directory)).toBe(false);
+      });
+
+      describe.skipIf(process.platform === "win32")(
+         "with the server root reached through a link",
+         () => {
+            let link: string;
+            beforeEach(() => {
+               link = path.join(base, "root-link");
+               fs.symlinkSync(root, link);
+            });
+
+            it("refuses a folder inside publisher_data that does not exist yet, creating nothing", () => {
+               const directory = path.join(link, "publisher_data", "mine");
+               const error = refusal(() =>
+                  prepareStoreDirectory(storePlaces(link, directory)),
+               );
+               expect(error?.code).toBe("PUBLISHER_STORE_DIRECTORY_UNUSABLE");
+               expect(fs.existsSync(directory)).toBe(false);
+            });
+
+            for (const [title, spelled] of [
+               ["the link", () => link],
+               ["the real path", () => root],
+            ] as const) {
+               it(`allows publisher_data/.store spelled through ${title}, before and after it exists`, () => {
+                  const places = storePlaces(
+                     link,
+                     path.join(spelled(), "publisher_data", ".store"),
+                  );
+                  expect(storeIsInData(places)).toBe(true);
+                  expect(prepareStoreDirectory(places)).toEqual({
+                     created: true,
+                  });
+                  expect(storeIsInData(places)).toBe(true);
+                  expect(prepareStoreDirectory(places)).toEqual({
+                     created: false,
+                  });
+               });
+            }
+
+            it("allows publisher_data/.store through the real path at a first start, before publisher_data exists", () => {
+               fs.rmSync(path.join(root, "publisher_data"), {
+                  recursive: true,
+               });
+               const places = storePlaces(
+                  link,
+                  path.join(root, "publisher_data", ".store"),
+               );
+               expect(prepareStoreDirectory(places)).toEqual({ created: true });
+            });
+         },
+      );
+
       it.skipIf(process.platform === "win32")(
          "refuses a place inside publisher_data that a link outside it names",
          () => {
@@ -225,6 +286,31 @@ describe("the store's directory", () => {
          expect(fs.readFileSync(path.join(root, "publisher.db"), "utf8")).toBe(
             "left behind",
          );
+      });
+
+      it("is refused when the server root holds a publisher.db and no package folder: a watched environment's store", () => {
+         // Packages served from their source leave nothing in publisher_data,
+         // and the root's store still holds what the API created.
+         fs.writeFileSync(path.join(root, "publisher.db"), "left behind");
+         const error = check();
+         expect(error?.code).toBe("PUBLISHER_STORE_NOT_MOVED");
+         expect(error?.message).toContain(
+            `There is a publisher.db in the server root ${root}`,
+         );
+         expect(error?.message).not.toContain("package folders");
+         expect(error?.message).not.toContain("initialize-storage");
+      });
+
+      it("names the unfinished set-aside in the server root when its journal is there", () => {
+         packageFolder();
+         fs.mkdirSync(path.join(root, ".unusable"));
+         fs.writeFileSync(
+            path.join(root, ".unusable", "in-progress.json"),
+            "{}",
+         );
+         const message = check()?.message ?? "";
+         expect(message).toContain(path.join(root, ".unusable"));
+         expect(message).toContain("in-progress.json");
       });
 
       it("never offers the reset, which would delete those folders", () => {

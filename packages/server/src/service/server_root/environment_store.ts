@@ -93,6 +93,7 @@ import {
    configuredStorePlaces,
    prepareStoreDirectory,
    refuseStoreNotMoved,
+   sameFolder,
    STORE_IN_DATA,
    type StorePlaces,
 } from "../../storage/store_directory";
@@ -2033,7 +2034,7 @@ export class EnvironmentStore
     */
    private refuseStoreElsewhere(): void {
       const places = this.storePlaces;
-      if (places.directory === places.root) return;
+      if (sameFolder(places.directory, places.root)) return;
       if (settings.get("store.backend") === "duckdb") {
          refuseStoreNotMoved(places, (environmentDir) =>
             fs.existsSync(path.join(environmentDir, BUILTIN_MARKER)),

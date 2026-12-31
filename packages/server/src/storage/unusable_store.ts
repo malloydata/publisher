@@ -16,10 +16,10 @@
  * place since the failed open: it takes a root lock, checks the files are the
  * ones that failed, and holds DuckDB's lock on the file for the move.
  *
- * Each file is set aside on its own disk, so every move is a rename: the
- * database under the store's directory (`store.directory`, the server root
- * unless set), the entries of `publisher_data/` under
- * `publisher_data/.unusable/`. Nothing is copied from one disk to another.
+ * Each file is set aside on its own disk: the database under the store's
+ * directory (`store.directory`, the server root unless set), the entries of
+ * `publisher_data/` under `publisher_data/.unusable/`. So a move is a
+ * rename, and nothing is copied from one disk to another.
  */
 
 import { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
@@ -242,6 +242,26 @@ async function holdStore(root: string): Promise<() => void> {
    return () => instance.closeSync();
 }
 
+/**
+ * Move one entry aside. A rename, since each file is set aside on its own
+ * disk; a rename can still answer EXDEV inside one folder (on an overlay
+ * disk, for a folder that came with the image), and is then a copy and a
+ * removal.
+ */
+async function moveEntry(from: string, to: string): Promise<void> {
+   try {
+      await fs.promises.rename(from, to);
+   } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+      // Links as written: a relative link keeps pointing inside the copy.
+      await fs.promises.cp(from, to, {
+         recursive: true,
+         verbatimSymlinks: true,
+      });
+      await fs.promises.rm(from, { recursive: true, force: true });
+   }
+}
+
 /** What a set-aside never moves out of `publisher_data/`: what was set aside before, and a store kept there. */
 const KEPT_IN_DATA: ReadonlySet<string> = new Set([
    UNUSABLE_DIR,
@@ -256,7 +276,7 @@ function dataSetAside(places: StorePlaces, name: string): string {
 /**
  * Move what is left of the store into the set-aside named `name`:
  * publisher.db and its log within the store's directory, the entries of
- * publisher_data within publisher_data. Each is a rename on its own disk.
+ * publisher_data within publisher_data, each on its own disk.
  * publisher_data itself stays, since it can be a mount point, which can be
  * neither renamed nor removed; so do what it holds of earlier set-asides and
  * a store kept in it ({@link STORE_IN_DATA}).
@@ -270,7 +290,7 @@ async function moveStoreInto(
    for (const file of [DB, WAL]) {
       const from = path.join(places.directory, file);
       if (!fs.existsSync(from)) continue;
-      await fs.promises.rename(from, path.join(dir, file));
+      await moveEntry(from, path.join(dir, file));
       moved.push(file);
    }
    const data = path.join(places.root, PUBLISHER_DATA_DIR);
@@ -282,10 +302,7 @@ async function moveStoreInto(
          const target = dataSetAside(places, name);
          await fs.promises.mkdir(target, { recursive: true });
          for (const entry of entries) {
-            await fs.promises.rename(
-               path.join(data, entry),
-               path.join(target, entry),
-            );
+            await moveEntry(path.join(data, entry), path.join(target, entry));
             moved.push(`${PUBLISHER_DATA_DIR}/${entry}`);
          }
       }
@@ -593,7 +610,7 @@ export function unusableStoreRemedy(
          );
          if (mode === "refuse") options.push(RECREATE);
          options.push(
-            "move publisher.db and its .wal out of their directory and start again on an empty store",
+            "move publisher.db and its .wal out of their directory (with store.directory set, the package folders out of publisher_data/ too) and start again on an empty store",
          );
          break;
       case "migration_changed":

@@ -8,10 +8,11 @@
 // set-aside leave a store kept in publisher_data/.store alone; a start never
 // opens an empty store beside package folders.
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { logger } from "../../logger";
 import { UNUSABLE_DIR } from "../../storage/unusable_store";
 import { installSettings } from "../../test_helpers/settings_env";
 import { startedStore } from "../../test_helpers/started_store";
@@ -155,6 +156,46 @@ describe("a boot with store.directory set", () => {
          }
       });
    }
+
+   it("fails startup when the server root holds a store and no package folder, and leaves it unread", async () => {
+      // A server whose packages are read from their source: its store is in
+      // the root, and publisher_data holds no package folder.
+      await boot(undefined);
+      await closeStore();
+      const atRoot = fs.readFileSync(path.join(root, "publisher.db"));
+      const directory = path.join(base, "store");
+
+      const booted = await boot(directory);
+
+      expect(booted.isInitialized).toBe(false);
+      expect(booted.initError).toContain("PUBLISHER_STORE_NOT_MOVED");
+      expect(fs.existsSync(path.join(directory, "publisher.db"))).toBe(false);
+      expect(
+         fs.readFileSync(path.join(root, "publisher.db")).equals(atRoot),
+      ).toBe(true);
+   });
+
+   it("does not warn of a second store when the directory is the server root in another spelling", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         const link = path.join(base, "root-link");
+         fs.symlinkSync(root, link, "junction");
+         const booted = await boot(link);
+         expect(booted.isInitialized).toBe(true);
+         await closeStore();
+         const again = await boot(link);
+         expect(again.isInitialized).toBe(true);
+         expect(
+            warn.mock.calls.some(
+               (c) =>
+                  ((c as unknown[])[1] as { code?: string } | undefined)
+                     ?.code === "store_also_at_root",
+            ),
+         ).toBe(false);
+      } finally {
+         warn.mockRestore();
+      }
+   });
 
    it("fails the same way under --initialize-storage: the reset would delete those folders", async () => {
       const version = packageFolder();
