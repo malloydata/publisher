@@ -30,7 +30,12 @@ import {
    type VersionInput,
 } from "./checker";
 import { checksForBuild, readsOfBuild } from "./build_checks";
-import type { CheckClock } from "./connection_checks";
+import {
+   type CheckClock,
+   endedInTime,
+   outsideCallers,
+   WAIT_MS,
+} from "./connection_checks";
 import type { FindingDraft } from "./binding_check";
 import type { InputContract, VersionContract } from "./contract";
 import type { ConnectionScopes } from "./forbidden_schemas";
@@ -54,7 +59,8 @@ import {
 } from "./query_reads";
 import type { InputName } from "./read_inputs";
 import type { InputVerdict } from "./verdict";
-import { AskedNames, type CompiledFor, type LedElsewhere } from "./asked_names";
+import { AskedNames, type CompiledFor } from "./asked_names";
+import type { Finding } from "./judge";
 import type { DestinationMove } from "../materialization/domain/destination_table_path";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -82,6 +88,12 @@ export interface CheckedConnections {
    edits(): number;
    /** Undefined once the connection is removed. */
    settings(connectionName: string): ConnectionSettings | undefined;
+   /**
+    * The dialect that the connection had when it was opened, by the settings of now:
+    * another Publisher's connection has its remote's. Undefined until it is opened, and
+    * again after an edit.
+    */
+   openedDialect(connectionName: string): string | undefined;
    open(connectionName: string): Promise<Connection>;
 }
 
@@ -107,6 +119,26 @@ const NEEDS_COMPUTE: ReadonlySet<string> = new Set([
    "databricks",
    "motherduck",
 ]);
+
+/** How long after a connection was opened in vain it is opened again, as a check is. */
+const OPEN_AGAIN_MS = 60_000;
+
+/** What a version was compiled for, and how that stood at the edit `at`. */
+interface HeldNames {
+   compiled: CompiledFor;
+   at?: number;
+   names?: AskedNames;
+}
+
+/** An opening of a connection whose dialect only that tells. */
+interface Opening {
+   /** `CheckedConnections.edits`, as it began. */
+   at: number;
+   startedAt: number;
+   /** It never rejects. */
+   ended: Promise<void>;
+   failed: boolean;
+}
 
 /** A `virtual()` handle is the table of its name. */
 const BY_NAME = { tableOf: (_: string, handle: string) => handle };
@@ -145,6 +177,8 @@ interface QueryToPermit extends ToPermit {
 
 /** A step of a build that asks for its permit ({@link readsOfBuild}). */
 interface BuildToPermit extends ToPermit {
+   /** Where an extract writes: a connection that the step reads nothing of, maybe. */
+   writesTo?: { connectionName: string; table: string };
    forms: Parameters<typeof readsOfBuild>[0];
 }
 
@@ -156,14 +190,11 @@ export class LiveChecks {
    /** By version, the inputs that were found broken since it is held, by `inputKey`. */
    private readonly wereBroken = new Map<string, Set<string>>();
    /** By version, what it was compiled for, and how its names stand since the last edit. */
-   private readonly compiledFor = new Map<
-      string,
-      { compiled: CompiledFor; at?: number; names?: AskedNames }
-   >();
+   private readonly compiledFor = new Map<string, HeldNames>();
    private readonly clock: CheckClock;
    private readonly sqlLists = new ReachedSqlLists();
-   /** The dialects of opened connections, by identity: a proxy's is its remote's. */
-   private readonly dialects = new Map<string, string>();
+   /** By environment and connection, those that are open for {@link learnDialects}, or failed. */
+   private readonly openings = new Map<string, Opening>();
 
    constructor(private readonly parts: LiveChecksParts) {
       const { observations, describe, intervalMs, clock = systemClock } = parts;
@@ -230,12 +261,17 @@ export class LiveChecks {
    }
 
    /** How the names of a held version stand by the settings of now; undefined where nothing says what it was compiled for. */
-   private namesOf(version: VersionKey): AskedNames | undefined {
-      const held = this.compiledFor.get(versionKeyOf(version));
-      const connections = this.parts.connections(version.environmentId);
+   private namesOf(
+      { environmentId }: Pick<VersionKey, "environmentId">,
+      held: HeldNames | undefined,
+   ): AskedNames | undefined {
+      const connections = this.parts.connections(environmentId);
       if (!held || !connections) return undefined;
       const at = connections.edits();
-      if (!held.names || held.at !== at) {
+      const isLearnt = [...(held.names?.dialectUnknown ?? [])].some(
+         (name) => connections.openedDialect(name) !== undefined,
+      );
+      if (!held.names || held.at !== at || isLearnt) {
          held.at = at;
          held.names = new AskedNames(held.compiled, (name) => {
             const settings = connections.settings(name);
@@ -247,22 +283,123 @@ export class LiveChecks {
                connectionType,
                bigQueryProject: bigQueryDefaultProject(config),
                movesTo: settings.movesTo?.(),
-               dialect: dialectOfConnectionType(connectionType),
+               dialect:
+                  dialectOfConnectionType(connectionType) ??
+                  connections.openedDialect(name),
             };
          });
       }
       return held.names;
    }
 
-   /** The first table that `reads` reach and that a name of the version no longer leads to. */
-   private ledElsewhere(
+   /**
+    * Opens each connection of `on` whose dialect only that tells, and waits as long as a
+    * read waits for a check. The queries that come together share one opening, and one
+    * that failed is not tried again for a while. It never rejects.
+    */
+   private async learnDialects(
       version: VersionKey,
+      held: HeldNames | undefined,
+      on: ReadonlySet<string>,
+   ): Promise<void> {
+      const names = this.namesOf(version, held);
+      const connections = this.parts.connections(version.environmentId);
+      if (!connections || !names || names.dialectUnknown.size === 0) return;
+      await Promise.all(
+         [...names.dialectUnknown]
+            .filter((name) => on.has(name))
+            .map(async (name) => {
+               const { ended, failed, startedAt } = this.openingOf(
+                  version.environmentId,
+                  name,
+                  connections,
+               );
+               const left = WAIT_MS - (this.clock.now().getTime() - startedAt);
+               if (!failed && left > 0) {
+                  await endedInTime(ended, this.clock, left);
+               }
+            }),
+      );
+   }
+
+   private openingOf(
+      environmentId: string,
+      connectionName: string,
+      connections: CheckedConnections,
+   ): Opening {
+      const key = JSON.stringify([environmentId, connectionName]);
+      const at = connections.edits();
+      const now = this.clock.now().getTime();
+      const last = this.openings.get(key);
+      if (last?.at === at && now - last.startedAt < OPEN_AGAIN_MS) return last;
+      const opening: Opening = {
+         at,
+         startedAt: now,
+         failed: false,
+         ended: outsideCallers(() => connections.open(connectionName)).then(
+            () => {
+               if (this.openings.get(key) === opening)
+                  this.openings.delete(key);
+            },
+            (error) => {
+               opening.failed = true;
+               logger.warn(
+                  "A connection did not open, so its kind of database is not known; what reads it is answered once it does",
+                  {
+                     connection: connectionName,
+                     error: redactSecrets(errMessage(error), "operator"),
+                  },
+               );
+            },
+         ),
+      };
+      this.openings.set(key, opening);
+      return opening;
+   }
+
+   /**
+    * Why the connections no longer fit what `reads` reach: one is of another dialect than
+    * the version was compiled in, or a name of the version leads to another table.
+    * `waiting`: the dialect of one is not known.
+    */
+   private misfit(
+      version: VersionKey,
+      held: HeldNames | undefined,
       contract: HeldContract,
       { reached, inputs }: Pick<LiveReads, "reached" | "inputs">,
       isStored: ToPermit["isStored"],
-   ): { input: VersionInput; finding: LedElsewhere } | undefined {
-      const names = this.namesOf(version);
+      writesTo: BuildToPermit["writesTo"],
+   ): { input: VersionInput; finding: Finding } | "waiting" | undefined {
+      const names = this.namesOf(version, held);
       if (!names) return undefined;
+      // One that the contract does not hold any more was compiled all the same.
+      const tableOf = (connectionName: string, handle: string): VersionInput =>
+         versionInput(
+            contract,
+            {
+               connectionName,
+               handle,
+               kind: "table",
+               origin: "inferred",
+               columns: [],
+            },
+            BY_NAME,
+         );
+      if (names.otherDialect.size > 0) {
+         for (const { connectionName, handle } of [
+            ...[...reached].map(inputOfKey),
+            ...(writesTo ? [{ ...writesTo, handle: writesTo.table }] : []),
+         ]) {
+            const changed = names.otherDialect.get(connectionName);
+            if (!changed) continue;
+            const input =
+               inputs.find(
+                  ({ contract: { connectionName: on, handle: held } }) =>
+                     on === connectionName && held === handle,
+               ) ?? tableOf(connectionName, handle);
+            return { input, finding: { kind: "dialect_changed", ...changed } };
+         }
+      }
       const judged = new Set<string>();
       for (const input of inputs) {
          const { connectionName, handle, kind } = input.contract;
@@ -277,15 +414,15 @@ export class LiveChecks {
       for (const key of reached) {
          const led = judged.has(key) ? undefined : names.refused.get(key);
          if (!led) continue;
-         const input: InputContract = {
-            ...inputOfKey(key),
-            kind: "table",
-            origin: "inferred",
-            columns: [],
-         };
-         return { input: versionInput(contract, input, BY_NAME), finding: led };
+         const { connectionName, handle } = inputOfKey(key);
+         return { input: tableOf(connectionName, handle), finding: led };
       }
-      return undefined;
+      if (names.dialectUnknown.size === 0) return undefined;
+      return connectionsOf(reached, writesTo).some((name) =>
+         names.dialectUnknown.has(name),
+      )
+         ? "waiting"
+         : undefined;
    }
 
    private noteBroken(version: VersionKey, input: InputContract): void {
@@ -416,14 +553,20 @@ export class LiveChecks {
             inputs.filter(isFileToCheck),
          ),
       );
-      const names = this.namesOf(version);
+      const names = this.namesOf(
+         version,
+         this.compiledFor.get(versionKeyOf(version)),
+      );
       return inputs.map(({ contract, capturedBy }, i) => {
-         const led = names?.refused.get(
-            inputKey(contract.connectionName, contract.handle),
-         );
+         const changed = names?.otherDialect.get(contract.connectionName);
+         const finding = changed
+            ? { kind: "dialect_changed" as const, ...changed }
+            : names?.refused.get(
+                 inputKey(contract.connectionName, contract.handle),
+              );
          // In place of what a check found: that is of the table it led to.
-         const state: InputState = led
-            ? { verdict: { state: "broken", finding: led } }
+         const state: InputState = finding
+            ? { verdict: { state: "broken", finding } }
             : states[i];
          if (state.verdict.state === "broken") {
             this.noteBroken(version, contract);
@@ -457,7 +600,8 @@ export class LiveChecks {
          connectionOf,
          reportsBreaks,
          asRead,
-      }: ToPermit,
+         writesTo,
+      }: ToPermit & Pick<BuildToPermit, "writesTo">,
       runs: boolean,
       readsBy: (
          contract: Parameters<typeof liveReads>[1],
@@ -466,6 +610,8 @@ export class LiveChecks {
    ): Promise<PermitAnswer> {
       const contract = this.held.of(version);
       if (!contract) return { waiting: true };
+      // Kept over each wait: a copy that is released meanwhile is judged all the same.
+      const compiledFor = this.compiledFor.get(versionKeyOf(version));
       const { reads, sql } = readsBy(contract, {
          // A `virtual()` handle is the table of its name.
          tableOf: (_, handle) => handle,
@@ -509,9 +655,24 @@ export class LiveChecks {
             connectionScopes(named, connectionOf, (name) =>
                this.isConfigured(version.environmentId, name),
             ),
-         ledElsewhere: () => {
-            const led = this.ledElsewhere(version, contract, reads, isStored);
-            return led && { kind: "input", ...led };
+         learnDialects: () =>
+            this.learnDialects(
+               version,
+               compiledFor,
+               new Set(connectionsOf(reads.reached, writesTo)),
+            ),
+         misfit: () => {
+            const found = this.misfit(
+               version,
+               compiledFor,
+               contract,
+               reads,
+               isStored,
+               writesTo,
+            );
+            return typeof found === "object"
+               ? { kind: "input", ...found }
+               : found;
          },
          runs,
          reportsBreaks,
@@ -545,15 +706,15 @@ export class LiveChecks {
       environmentId: string,
       connectionName: string,
    ): ReturnType<CheckerParts["facts"]> {
-      const settings = this.parts
-         .connections(environmentId)
-         ?.settings(connectionName);
-      if (!settings) return undefined;
+      const connections = this.parts.connections(environmentId);
+      const settings = connections?.settings(connectionName);
+      if (!connections || !settings) return undefined;
       const { config, destinations, editedAt } = settings;
       const type = String(config.type);
       const identity = connectionIdentity(config, destinations);
       const dialect =
-         dialectOfConnectionType(type) ?? this.dialects.get(identity.value);
+         dialectOfConnectionType(type) ??
+         connections.openedDialect(connectionName);
       return {
          identity,
          dialect,
@@ -569,10 +730,7 @@ export class LiveChecks {
    ): Promise<Connection> {
       const connections = this.parts.connections(environmentId);
       if (!connections) throw new Error("The environment was removed.");
-      const identity = this.factsOf(environmentId, connectionName)?.identity;
-      const opened = await connections.open(connectionName);
-      if (identity) this.dialects.set(identity.value, opened.dialectName);
-      return opened;
+      return connections.open(connectionName);
    }
 
    private broken(environmentId: string, connectionName: string): InputName[] {
@@ -583,6 +741,14 @@ export class LiveChecks {
       );
    }
 }
+
+const connectionsOf = (
+   reached: ReadonlySet<string>,
+   writesTo: BuildToPermit["writesTo"],
+): string[] =>
+   [...[...reached].map(inputOfKey), ...(writesTo ? [writesTo] : [])].map(
+      ({ connectionName }) => connectionName,
+   );
 
 const versionKeyOf = (version: VersionKey): string =>
    JSON.stringify([version.environmentId, keyOf(version)]);

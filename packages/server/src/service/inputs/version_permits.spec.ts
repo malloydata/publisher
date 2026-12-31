@@ -111,6 +111,7 @@ async function open(files: Record<string, string>): Promise<void> {
       }),
       connections: () => ({
          edits: () => 0,
+         openedDialect: () => undefined,
          settings: () => ({
             config: {
                name: "lake",

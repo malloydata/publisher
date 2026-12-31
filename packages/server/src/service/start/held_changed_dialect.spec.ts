@@ -16,6 +16,7 @@ import type { components } from "../../api";
 import { answerTo } from "../../test_helpers/every_query";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import { installSettings } from "../../test_helpers/settings_env";
+import { pollUntil } from "../../test_helpers/poll";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { parsePackageName } from "../core/identity";
@@ -69,11 +70,17 @@ let remote: ReturnType<typeof Bun.serve>;
 let remoteDialect: string;
 /** How often it was asked to run SQL. */
 let ranRemotely: number;
+/** What it waits for before it says of its connection what it is. */
+let mayAnswer: Promise<void>;
+/** How often it was asked that. */
+let askedKind: number;
 
 beforeEach(async () => {
    connected = 0;
    ranRemotely = 0;
    remoteDialect = "postgres";
+   mayAnswer = Promise.resolve();
+   askedKind = 0;
    nobody = net.createServer((socket) => {
       connected++;
       socket.destroy();
@@ -99,13 +106,16 @@ async function answer(request: Request): Promise<Response> {
       fields: [{ name: "id", type: "number", numberType: "integer" }],
    };
    if (pathname.endsWith("/connections/far")) {
+      const dialectName = remoteDialect;
+      askedKind++;
+      await mayAnswer;
       const attributes = {
-         dialectName: remoteDialect,
+         dialectName,
          isPool: false,
          canPersist: false,
          canStream: false,
       };
-      return Response.json({ name: "far", type: remoteDialect, attributes });
+      return Response.json({ name: "far", type: dialectName, attributes });
    }
    if (pathname.endsWith("/sqlSource")) {
       const { sqlStatement } = (await request.json()) as {
@@ -308,3 +318,53 @@ it("builds no table of a version on a connection of another kind, where breaks a
       restore();
    }
 }, 90_000);
+
+describe("a version", () => {
+   const ask = async () =>
+      withModel(await stand.server.loaded(), "shop.malloy", (model) =>
+         answerTo(model!, "run: orders -> { aggregate: n }"),
+      );
+   const REFUSED = {
+      refused: {
+         name: "SourceRefusedError",
+         message: expect.stringContaining(
+            "is now another kind of database. Set the connection back",
+         ),
+      },
+   };
+
+   beforeEach(async () => {
+      connect(duckdb());
+      await stand.server.publish({ "shop.malloy": MODEL });
+      expect(await ask()).toMatchObject(ANSWERS);
+   }, 60_000);
+
+   it("sends a proxy of another kind no query, not the first either, and answers once it is set back", async () => {
+      connect(proxy());
+      for (const answer of await Promise.all([ask(), ask(), ask()])) {
+         expect(answer).toMatchObject(REFUSED);
+      }
+      expect(askedKind).toBe(1);
+      connect(duckdb());
+      expect(await ask()).toMatchObject(ANSWERS);
+      connect(proxy());
+      expect(await ask()).toMatchObject(REFUSED);
+      expect(ranRemotely).toBe(0);
+   }, 90_000);
+
+   it("answers no query by what a proxy was before an edit", async () => {
+      const gate = Promise.withResolvers<void>();
+      mayAnswer = gate.promise;
+      remoteDialect = "duckdb";
+      connect(proxy());
+      const inFlight = ask();
+      await pollUntil(async () => askedKind === 1, 10_000);
+      mayAnswer = Promise.resolve();
+      remoteDialect = "postgres";
+      connect(proxy());
+      gate.resolve();
+      expect(await inFlight).not.toMatchObject(ANSWERS);
+      expect(await ask()).toMatchObject(REFUSED);
+      expect(ranRemotely).toBe(0);
+   }, 90_000);
+});

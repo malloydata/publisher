@@ -2308,6 +2308,8 @@ export class Environment {
                }
             );
          },
+         openedDialect: (connectionName) =>
+            this.malloyConfig.dialectNow(connectionName),
          open: (connectionName) => this.getMalloyConnection(connectionName),
       };
    }

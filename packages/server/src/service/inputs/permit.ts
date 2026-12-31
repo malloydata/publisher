@@ -58,10 +58,15 @@ export interface PermitRequest {
    /** Of each connection in `sql` and `facts`, by the settings of the moment it is called. */
    scopes: () => ConnectionScopes | Promise<ConnectionScopes>;
    /**
-    * A table it reaches whose name leads elsewhere, by the settings of the moment it is
-    * called. It refuses whatever is only reported: nothing says what the other table is.
+    * What it reaches that the connections no longer fit, by the settings of the moment it
+    * is called. It refuses whatever is only reported. `waiting`: the dialect of one of
+    * them is not known, which {@link learnDialects} opens it for.
     */
-   ledElsewhere?: () => Extract<PermitRefusal, { kind: "input" }> | undefined;
+   misfit?: () =>
+      | Extract<PermitRefusal, { kind: "input" }>
+      | "waiting"
+      | undefined;
+   learnDialects?: () => Promise<void>;
    /** Whether the query will run; a compile that only shows its SQL does not. */
    runs: boolean;
    /** Whether a broken input is reported only, but for one that {@link refusesAlways}. */
@@ -88,18 +93,21 @@ export async function askPermit(
    request: PermitRequest,
 ): Promise<PermitAnswer> {
    const { environmentId, reads, loadedAt, sql, facts, scopes, runs } = request;
-   const { reportsBreaks, asRead, ledElsewhere } = request;
-   const led = (): PermitAnswer | undefined => {
-      const refused = ledElsewhere?.();
-      return refused && { refused };
+   const { reportsBreaks, asRead, misfit, learnDialects } = request;
+   const unfit = (): PermitAnswer | undefined => {
+      const refused = misfit?.();
+      if (refused !== "waiting") return refused && { refused };
+      // SQL that is only shown is sent to no database.
+      return runs ? { waiting: true, unread: "input" } : undefined;
    };
    const forbidden = async (): Promise<PermitAnswer | undefined> => {
-      // First, since it opens no connection.
-      const elsewhere = led();
-      if (elsewhere) return elsewhere;
+      // First, since it seldom opens a connection.
+      if (runs && misfit?.() === "waiting") await learnDialects?.();
+      const first = unfit();
+      if (first) return first;
       const why = await forbiddenSqlRefusal(facts, sql, await scopes());
       // An edit can come while the connections open.
-      if (!why) return led();
+      if (!why) return unfit();
       return "away" in why
          ? { waiting: true, unread: "input" }
          : { refused: { kind: "sql", detail: why.refused } };

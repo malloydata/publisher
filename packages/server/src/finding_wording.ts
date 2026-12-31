@@ -101,7 +101,7 @@ export const anotherKindWording = (
    reader: string,
 ): { message: string; why: string } => ({
    message: `A connection that ${reader} reads through ${ANOTHER_KIND}`,
-   why: "Set the connection back to the kind of database the version was published on, or publish a new version of the package.",
+   why: "Set the connection back to the kind of database that the version was published on, and the version answers again with no reload. Or publish a new version of the package that fits the new database: its table names, its SQL, and the types and functions that it names.",
 });
 
 /**

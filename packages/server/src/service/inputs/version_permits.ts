@@ -132,6 +132,8 @@ interface Asker {
    declares?(name: string): boolean;
    /** Every column of a table that it reads counts, whichever it uses. */
    readsWhole?: boolean;
+   /** Where an extract writes. */
+   writesTo?: Parameters<LiveChecks["permitToBuild"]>[0]["writesTo"];
 }
 
 export class VersionPermits {
@@ -276,7 +278,7 @@ export class VersionPermits {
     */
    async refusalToBuild(
       forms: Parameters<LiveChecks["permitToBuild"]>[0]["forms"],
-      { sourceName, modelPath, isStored, readsWhole }: Asker,
+      { sourceName, modelPath, isStored, readsWhole, writesTo }: Asker,
    ): Promise<SourceRefusedError | InputCheckPendingError | undefined> {
       const answer = await this.parts.checks.permitToBuild({
          ...this.asked(modelPath, forms.written, isStored),
@@ -284,6 +286,7 @@ export class VersionPermits {
             ? undefined
             : this.asReadBy(forms.written, modelPath),
          forms,
+         writesTo,
       });
       if ("permit" in answer) return undefined;
       if ("waiting" in answer) {

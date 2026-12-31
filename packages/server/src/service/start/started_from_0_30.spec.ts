@@ -237,6 +237,7 @@ it("goes on refusing what 0.30.0 refused while the warehouse cannot be read", as
             checkedConnections: () => ({
                names: () => ["bq", "duckdb"],
                edits: () => 0,
+               openedDialect: () => undefined,
                settings: (name) => ({
                   config: name === "bq" ? BIGQUERY : { name, type: "duckdb" },
                   editedAt: new Date(0),

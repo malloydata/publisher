@@ -79,7 +79,7 @@ describe.each([
    const isVersion = PKG === VERSIONED;
    const REFUSED = refusedWith(
       isVersion
-         ? "Set the connection back to the kind of database the version was published on, or publish a new version"
+         ? "Set the connection back to the kind of database that the version was published on, and the version answers again with no reload. Or publish a new version"
          : "Set the connection back to the kind of database that the package was loaded on, or reload the package",
    );
    const root = tempDir("changed-dialect-");
