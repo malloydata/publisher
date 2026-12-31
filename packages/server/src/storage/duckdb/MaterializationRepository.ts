@@ -14,8 +14,12 @@ import {
 import {
    ACTIVE_RUN_STATUSES,
    isActiveRun,
+   TERMINAL_RUN_STATUSES,
 } from "../../service/materialization/domain/types";
-import { generationsRecordedBy } from "../../service/materialization/domain/serving_line";
+import {
+   generationsRecordedBy,
+   type ServingReader,
+} from "../../service/materialization/domain/serving_line";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { logger } from "../../logger";
 import { newId, Row, rowRevision, rowTimestamps, updateRowSql } from "./rows";
@@ -127,6 +131,61 @@ export class MaterializationRepository {
       }
       const rows = await this.db.all<Row>(sql, params);
       return rows.map(mapRow);
+   }
+
+   /** See `ResourceRepository.newestServingRun`. */
+   async newestServingRun(
+      environmentId: string,
+      packageName: string,
+      reader: ServingReader,
+   ): Promise<
+      { run: Materialization; isAnyActive: boolean } | null | undefined
+   > {
+      const { owned, versionId } = reader;
+      // `readsRun` and the order of `newestServingEntries`
+      // (domain/serving_line.ts), as SQL: served_run.spec.ts holds them to one
+      // answer.
+      const isVersionOwned =
+         "(version IS NOT NULL AND scope IS NOT DISTINCT FROM 'version')";
+      const [read, readParams] =
+         owned !== undefined
+            ? [`version = ? AND ${isVersionOwned}`, [owned]]
+            : versionId !== undefined
+              ? [
+                   `NOT ${isVersionOwned} AND (mode IS DISTINCT FROM 'orchestrated' OR version IS NULL OR version = ?)`,
+                   [versionId],
+                ]
+              : [`NOT ${isVersionOwned}`, []];
+      const slot = "environment_id = ? AND package_name = ?";
+      const row = await this.db.get<Row>(
+         `SELECT m.*, EXISTS (
+             SELECT 1 FROM materializations
+              WHERE ${slot} ${owned !== undefined ? "AND version = ?" : ""}
+                AND status NOT IN (${TERMINAL_RUN_STATUSES.map(() => "?").join(", ")})
+          ) AS is_any_active
+            FROM materializations m
+           WHERE m.id = (
+             SELECT id FROM materializations
+              WHERE ${slot} AND status = 'MANIFEST_FILE_READY'
+                AND manifest IS NOT NULL AND ${read}
+              ORDER BY COALESCE(completed_at, created_at) DESC, created_at DESC
+              LIMIT 1
+          )`,
+         [
+            environmentId,
+            packageName,
+            ...(owned !== undefined ? [owned] : []),
+            ...TERMINAL_RUN_STATUSES,
+            environmentId,
+            packageName,
+            ...readParams,
+         ],
+      );
+      if (!row) return null;
+      const run = mapRow(row);
+      return run.manifest?.entries
+         ? { run, isAnyActive: row.is_any_active === true }
+         : undefined;
    }
 
    /** Every run of an environment, across its packages, newest first. */
