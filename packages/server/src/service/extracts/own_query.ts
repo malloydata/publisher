@@ -15,6 +15,8 @@ import {
    type LookupConnection,
    type ModelMaterializer,
 } from "@malloydata/malloy";
+import "../core/annotations/tag_copies";
+import "../core/native_type_names";
 import { redactSecrets } from "../../redaction";
 import { buildPrepared, declaredBuild } from "../governance/build_statement";
 import { readPreparedQuery, viewRunTarget } from "../model/ir/prepared_query";
