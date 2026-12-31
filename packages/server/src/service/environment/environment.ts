@@ -34,7 +34,12 @@ import {
    type HeldContract,
 } from "../inputs/kept_contract";
 import { holderForSpecs } from "./holder_for_specs";
-import { inputRefused, unnamedInPublished } from "../inputs/missing_inputs";
+import {
+   connectionRefused,
+   inputRefused,
+   missingInputsAnswer,
+   unnamedInPublished,
+} from "../inputs/missing_inputs";
 import { inputTypeChanges } from "../inputs/input_type_changes";
 import { packageDataNames, knownForNextLoad } from "../inputs/package_data";
 import { decodeCheckState, encodeCheckState } from "../inputs/check_state";
@@ -1020,6 +1025,8 @@ export interface HeldVersion {
    isSaved?: boolean;
    /** What a capture could not read: what is stored over these tables is not served. */
    missing: readonly MissingInput[];
+   /** The connections that did not open: the files that read them do not answer. */
+   unopened?: readonly string[];
    /** See `VersionState` in start/load_versions.ts. */
    unconfigured?: ReadonlyMap<string, string>;
    /** What this release could not read of its contract, or that it could read none of it. */
@@ -6626,23 +6633,40 @@ export class Environment {
             package: packageName,
             versionId,
          };
-         const missing =
-            this.heldVersion(packageName, versionId)?.missing ?? [];
+         const { missing = [], unopened = [] } =
+            this.heldVersion(packageName, versionId) ?? {};
+         const refused = [
+            ...missing.map((input) => ({
+               draft: inputRefused(input),
+               detail: input.detail,
+            })),
+            ...unopened.map((name) => {
+               const detail =
+                  "If the connection is configured, the server's log says why it did not open.";
+               return { draft: connectionRefused(name, detail), detail };
+            }),
+         ];
+         const inTheWay = [
+            ...(missing.length > 0 || unopened.length === 0
+               ? [`${missing.length} of its inputs could not be read`]
+               : []),
+            ...unopened.map((name) => `connection ${name} could not be opened`),
+         ];
          throw new InputsRefusedError(
-            missing.map((input) =>
+            refused.map(({ draft, detail }) =>
                finishFinding(
                   {
-                     ...inputRefused(input),
-                     why: `The version has a contract once each input was read.${input.detail ? ` ${input.detail}` : ""}`,
+                     ...draft,
+                     why: `The version has a contract once each input was read.${detail ? ` ${detail}` : ""}`,
                   },
                   where,
                   new Date(),
                ),
             ),
             {
-               message: `Version ${versionId} of package ${packageName} has no whole contract yet: ${missing.length} of its inputs could not be read.`,
+               message: `Version ${versionId} of package ${packageName} has no whole contract yet: ${inTheWay.join(", and ")}.`,
                suggestions: [
-                  "Restore what could not be read, or let the connection's login read it, and send the request again.",
+                  "Restore what could not be read, let the connection's login read it, or correct the connection, and send the request again.",
                ],
             },
          );
@@ -7062,6 +7086,7 @@ export class Environment {
       const replaced = isUnversioned
          ? this.packages.get(packageKeyOf(packageName))
          : this.versionService?.cache.peek(packageName, held.row.versionId);
+      const missingInputs = missingInputsAnswer(held);
       const loaded = await Package.ofVersion({
          environmentName: this.environmentName,
          packageName,
@@ -7076,7 +7101,7 @@ export class Environment {
          needsTypes: asPublished({}, requests ?? null).isNewPublish,
          lacksContract:
             !isUnversioned &&
-            (contract === undefined || held.missing.length > 0),
+            (contract === undefined || missingInputs.length > 0),
          typesUnread: isUnversioned
             ? undefined
             : held.missing.flatMap(({ lacks, kind, connectionName, asked }) =>
@@ -7084,6 +7109,7 @@ export class Environment {
                     ? { connectionName, table: asked }
                     : [],
               ),
+         missingInputs,
          ofInputs: isUnversioned ? [] : unnamedInPublished(held.missing),
          unreadContract: held.unreadContract,
          extracts: {

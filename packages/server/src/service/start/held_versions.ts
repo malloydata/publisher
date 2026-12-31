@@ -53,6 +53,7 @@ import { Away } from "./away";
 import { OpenedOnce } from "./opened_once";
 import { NotMadeError } from "../compile/saves/kept_versions";
 import type { Make } from "../compile/saves/make_once";
+import { connectionsLacked } from "../compile/saves/version_capture";
 import type { VersionMaker } from "../compile/saves/version_maker";
 import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
 import type { ModelsInMemory } from "../compile/saves/models_in_memory";
@@ -66,11 +67,10 @@ import {
    type WhyRefused,
 } from "../compile/saves/version_to_serve";
 import type { PackageOfVersion } from "../package/package";
-import type { MissingInput } from "../inputs/capture";
+import { isForNow, type MissingInput } from "../inputs/capture";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import { unreadableSecretOf } from "../connections/unreadable_secret";
 import { newlyMissing } from "../inputs/missing_inputs";
-import { isForNow } from "../inputs/read_inputs";
 import type { JudgedBy } from "../inputs/version_permits";
 import {
    skippedInputsForCallers,
@@ -968,6 +968,13 @@ export class HeldVersions implements VersionHolder {
          },
          missing: version.state === "loaded" ? version.missing : [],
          ...(version.state === "loaded" && {
+            unopened: [
+               ...new Set(
+                  connectionsLacked(
+                     version.record.current.compiled!.version.files,
+                  ),
+               ),
+            ],
             unconfigured: version.unconfigured,
             unreadContract: unreadIn(version),
             isCompiled: version.isCompiled,
@@ -1700,13 +1707,7 @@ function awaitedOf(
          .filter(didNotAnswer)
          .map(({ connectionName }) => connectionName),
       // One that did not open: its files did not get as far as asking for a table.
-      ...files.flatMap((file) =>
-         file.state === "refused"
-            ? file.inputs.flatMap((input) =>
-                 input.kind === "connection" ? input.connection : [],
-              )
-            : [],
-      ),
+      ...connectionsLacked(files),
    ]);
    if (lacking.size === 0) return undefined;
    const names = configured();

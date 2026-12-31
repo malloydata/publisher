@@ -25,18 +25,22 @@ it("names each input in the way once, in a fixed order, without what the databas
       { connectionName: "wh", handle: "s.items", reason: "not_finished" },
       { connectionName: "wh", handle: "s.orders", reason: "table_unreadable" },
    ] as const;
-   expect(missingInputsAnswer(some)).toEqual([...answer]);
-   expect(missingInputsAnswer([...some].reverse())).toEqual([...answer]);
-   expect(missingInputsAnswer([])).toEqual([]);
+   expect(missingInputsAnswer({ missing: some })).toEqual([...answer]);
+   expect(missingInputsAnswer({ missing: [...some].reverse() })).toEqual([
+      ...answer,
+   ]);
+   expect(missingInputsAnswer({ missing: [] })).toEqual([]);
 });
 
 it("shows no credential of a path, and nothing of an SQL text", () => {
-   const answer = missingInputsAnswer([
-      missing({
-         asked: "https://files.example.com/t.parquet?X-Amz-Signature=madeupsignature",
-      }),
-      missing({ kind: "sql", asked: "SELECT secret_column FROM t" }),
-   ]);
+   const answer = missingInputsAnswer({
+      missing: [
+         missing({
+            asked: "https://files.example.com/t.parquet?X-Amz-Signature=madeupsignature",
+         }),
+         missing({ kind: "sql", asked: "SELECT secret_column FROM t" }),
+      ],
+   });
    expect(answer.map((a) => a.handle)).toContain("sql:");
    expect(JSON.stringify(answer)).not.toMatch(/madeupsignature|secret_column/);
 });

@@ -243,6 +243,7 @@ describe("a publish's answer", () => {
       const added = fakeOf<Package>({
          getInputFindings: () => findings,
          inputsAnswer: () => ({}),
+         missingInputs: () => ({}),
          getPackageMetadata: () => ({ name: PKG, warnings: own }),
       });
       return buildRouteApp({

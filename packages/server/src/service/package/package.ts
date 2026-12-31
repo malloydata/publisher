@@ -232,6 +232,7 @@ import {
    SourceRefusedError,
    type SkillSetNotFoundReason,
    type WorkflowNotFoundReason,
+   type MissingInputAnswer,
 } from "../../errors";
 import { applyExtensionSessionSettings } from "../duckdb/duckdb_session_setup";
 import { IdleClose } from "../duckdb/idle_instance";
@@ -509,6 +510,8 @@ export interface PackageOfVersion {
    lacksContract?: boolean;
    /** The tables whose types its contract lacks: it warns of them. */
    typesUnread?: readonly UpstreamTable[];
+   /** What could not be read for its contract. */
+   missingInputs?: MissingInputAnswer[];
    /** What else its load reports of its inputs. */
    ofInputs?: readonly FindingDraft[];
    unreadContract?: UnreadContract;
@@ -970,6 +973,8 @@ export class Package implements LoadGatedPackage {
    private skippedInputsFinding: LoadFinding | undefined;
    /** The tables whose types this load's own contract lacks ({@link completeInputContract}). */
    private upstreamTypesUnread: readonly UpstreamTable[] = [];
+   /** See {@link missingInputs}. */
+   private missing: MissingInputAnswer[] = [];
    /**
     * Each input's binding (docs/inputs.md, §3): bound, or refused by its
     * binding check, by {@link inputKey}. Undefined when nothing is refused
@@ -2382,6 +2387,7 @@ export class Package implements LoadGatedPackage {
       needsTypes,
       lacksContract,
       typesUnread = [],
+      missingInputs = [],
       ofInputs = [],
       unreadContract,
       permits,
@@ -2466,6 +2472,7 @@ export class Package implements LoadGatedPackage {
       });
       pkg.inputs = contract && { contract };
       pkg.upstreamTypesUnread = typesUnread;
+      pkg.missing = missingInputs;
       pkg.inputReads = version.listing.readers;
       if (permits) pkg.usePermits({ ...permits, facts: version.authorSql });
       pkg.hold(version, packageMetadata);
@@ -2830,6 +2837,11 @@ export class Package implements LoadGatedPackage {
             return shownInputRow({ ...bound, findings: [...own, ...recorded] });
          }),
       };
+   }
+
+   /** What a publish answers of the inputs that it could not read; nothing when it read them all. */
+   public missingInputs(): { missingInputs?: MissingInputAnswer[] } {
+      return this.missing.length > 0 ? { missingInputs: this.missing } : {};
    }
 
    /**

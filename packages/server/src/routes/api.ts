@@ -676,6 +676,7 @@ function registerPackageRoutes(
                   await environment.describePackage(added),
                )),
                ...added.inputsAnswer(),
+               ...added.missingInputs(),
                // What the load refused, so a host tells "some files refused"
                // from "nothing servable" (docs/inputs.md, §4, §5).
                ...loadFindingsAnswer(added),

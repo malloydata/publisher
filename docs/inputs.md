@@ -256,11 +256,22 @@ sha256 (64 lower-case hex digits) of the file's exact bytes:
    once, checks the hash and keeps the file, so it needs the location no more, also after a restart.
 
 A 404 with `missingInputs` says what keeps the version from having a whole contract: each input
-with its connection, its table as the model writes it (`sql:` for a SQL text, `table:` for a path that is not shown) and a `reason`. The
+with its connection, its table as the model writes it (`sql:` for a SQL text, `table:` for a path that is not shown) and a `reason`.
+A connection that could not be opened, or is no longer configured, is one entry (from 0.33.0), with
+`connection:` in place of a table: what the version reads on it is not known until it opens. Such
+an entry can stay after the connection has opened, until a capture that reads more is taken. From
+0.33.0 an input whose database was not reached has the reason `not_finished`, which was
+`table_unreadable` for a table and `sql_refused` for a SQL text, and the finding of a reload with
+`strict=true` for it is `load-check-incomplete`, which was `load-table-missing` or `load-sql-refused`. The
 version can answer queries all the same: when only a stored source needs the missing table, that
 source alone is refused. So a 404 here does not mean that the version is down. The list is empty
 when no try to capture the contract has ended since the server started, or when a model file does not
 compile. Ask again later, or run the check of the version's inputs, which tries the capture too.
+
+From 0.33.0 the answer to a publish has the same list, `missingInputs`, when the publish could not
+read some of the package's inputs or could not open one of its connections. It is absent when every
+input was read, and it is not on a dry run, a reload or a read of the package. A strict publish is refused instead, and its findings say
+what could not be read.
 
 The file that a host named is kept and answered as the host wrote it. When it lacks something the
 version reads, as a contract from 0.30.x can, the server adds only that. The route then answers the
@@ -1504,7 +1515,7 @@ code upper-cased.
 | `load-extract-unchecked` | warn | an extract's own query reads a table the version's contract does not hold: an earlier release published the version, before 0.30.1 or while the table could not be read, or could not store the type of one of its columns, and this server could not read the table since. A package warning, one per extract, gone once the server has read the table. No version published on 0.31.0 gets it. New in 0.30.1 | the extract's builds (`source_refused`) when 0.30.1 or 0.30.2 published the version without the table; nothing for an earlier one, or where the type could not be stored |
 | `load-contract-large` | warn | an inferred contract is above the size threshold; names its column and table counts | nothing |
 | `load-binding-record-passed-over` | warn | a placement's or manifest bind's `bindingRecord` was not applied because the version has no input contract (its host named no `contractLocation`); cause `contract`, its generation in `detail`. The version is held to the contract this server captures for it | nothing |
-| `load-contract-absent` | warn | the version has no whole contract yet: a table or an SQL text that it reads could not be read in full when its contract was recorded, and none came from a host (`detail.reason` `no_location`; `capture_set_aside` is no longer reported); cause `contract`. What reads an input whose columns could not be read does not answer; where only the database's own column types could not be read, or an output column has no name, it answers. They are read again when a query names the version, at a reload and at a check | nothing |
+| `load-contract-absent` | warn | the version has no whole contract yet: a table or an SQL text that it reads could not be read in full, or a connection could not be opened, or is no longer configured, when its contract was recorded, and none came from a host (`detail.reason` `no_location`; `capture_set_aside` is no longer reported); cause `contract`. What reads an input whose columns could not be read does not answer; where only the database's own column types could not be read, or an output column has no name, it answers. They are read again when a query names the version, at a reload and at a check | nothing |
 | `load-contract-unreadable` | warn | a later release wrote the version's recorded contract, in a format that this release does not read; cause `contract`. The version is held to what its tables hold when it is loaded, and the recorded contract stays as it is (item 26). Before 0.31.0: any contract that could not be read, whose version compiled live, unchecked | nothing |
 | `load-virtual-type-conflict` | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
 | `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the check's deadline, or its read failed without saying that one table is gone: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), the read was refused (permission denied, or Snowflake's `does not exist or not authorized`, at any level), a schema, dataset, database or catalog is missing, a credential, extension, download or HTTP read failed, a declared input's check file found missing a table the check's own reads had found (0.25.1), or the error is one Publisher does not know; or no check has read an input DuckDB 2.0 may type otherwise since the version was published on 0.29.x or earlier (0.30.0) | nothing: the handle keeps the verdict it had, and such an input is refused, to queries and builds, until one reads it |

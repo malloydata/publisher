@@ -8,9 +8,8 @@ import {
 } from "../../errors";
 import { redactSecrets } from "../../redaction";
 import type { FindingDraft } from "./binding_check";
-import type { MissingInput, RefusedInput } from "./capture";
+import { isForNow, type MissingInput, type RefusedInput } from "./capture";
 import { hasCredential } from "./embedded_credential";
-import { isForNow } from "./read_inputs";
 
 /**
  * An input as a host or an operator is shown it: a table by its masked path,
@@ -42,16 +41,35 @@ export function newlyMissing(
 }
 
 /**
- * What a version's contract waits for, as `GET …/contract` answers it: each
- * input once, by connection and handle. What the database said is not in it;
- * the log has it.
+ * The handle that stands for a connection that did not open. The files that read it
+ * did not get as far as naming a table, so there is no other to give.
  */
-export function missingInputsAnswer(
-   missing: readonly MissingInput[],
-): MissingInputAnswer[] {
+const CONNECTION_HANDLE = "connection:";
+
+/**
+ * What a version's contract waits for, as `GET …/contract` answers it: each
+ * input once, by connection and handle, and each of `unopened`, the connections
+ * that did not open. What the database said is not in it; the log has it.
+ */
+export function missingInputsAnswer({
+   missing,
+   unopened = [],
+}: {
+   missing: readonly MissingInput[];
+   unopened?: readonly string[];
+}): MissingInputAnswer[] {
    const byKey = new Map<string, MissingInputAnswer>();
-   for (const input of missing) {
-      const answer = { ...shownInput(input), reason: input.reason };
+   for (const answer of [
+      ...missing.map((input) => ({
+         ...shownInput(input),
+         reason: input.reason,
+      })),
+      ...unopened.map((connectionName) => ({
+         connectionName,
+         handle: CONNECTION_HANDLE,
+         reason: "not_finished" as const,
+      })),
+   ]) {
       byKey.set(
          JSON.stringify([answer.connectionName, answer.handle, answer.reason]),
          answer,
@@ -136,6 +154,21 @@ export function inputRefused(input: RefusedInput): FindingDraft {
       },
    } as FindingDraft;
 }
+
+/** Why a connection that did not open refuses what reads it. */
+export const connectionRefused = (
+   connection: string,
+   why: string,
+): FindingDraft =>
+   ({
+      scope: "package",
+      cause: "connection",
+      code: NOT_FINISHED.code,
+      severity: "error",
+      message: `Connection ${connection} could not be opened.`,
+      why: `${NOT_FINISHED.why} ${why}`,
+      detail: { connection },
+   }) as FindingDraft;
 
 /** Why an SQL text with output columns that have no name of their own refuses a new publish. */
 function unnamedColumns({
