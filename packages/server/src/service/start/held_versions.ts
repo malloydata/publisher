@@ -53,6 +53,7 @@ import { Away } from "./away";
 import { OpenedOnce } from "./opened_once";
 import { NotMadeError } from "../compile/saves/kept_versions";
 import type { Make } from "../compile/saves/make_once";
+import { connectionsLacked } from "../compile/saves/version_capture";
 import type { VersionMaker } from "../compile/saves/version_maker";
 import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
 import type { ModelsInMemory } from "../compile/saves/models_in_memory";
@@ -321,6 +322,11 @@ export class HeldVersions implements VersionHolder {
                : await captureUnversioned(environment, row, {
                     ...unversioned!,
                     ...by,
+                    unopenedBefore:
+                       answersNow &&
+                       connectionsLacked(
+                          answersNow.current.compiled!.version.files,
+                       ),
                  });
             ({ commit } = made);
             const loaded = await this.#load(made.version, {
@@ -1700,13 +1706,7 @@ function awaitedOf(
          .filter(didNotAnswer)
          .map(({ connectionName }) => connectionName),
       // One that did not open: its files did not get as far as asking for a table.
-      ...files.flatMap((file) =>
-         file.state === "refused"
-            ? file.inputs.flatMap((input) =>
-                 input.kind === "connection" ? input.connection : [],
-              )
-            : [],
-      ),
+      ...connectionsLacked(files),
    ]);
    if (lacking.size === 0) return undefined;
    const names = configured();

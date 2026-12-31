@@ -19,6 +19,8 @@ import type {
 } from "../../storage/DatabaseInterface";
 import type { StartingEnvironment } from "../environment/environment";
 import {
+   connectionRefused,
+   connectionsNotOpened,
    isRefusedOutright,
    type VersionCapture,
 } from "../compile/saves/version_capture";
@@ -297,6 +299,7 @@ export async function captureUnversioned(
       known: file,
       lackedBefore,
       unconfiguredBefore,
+      unopenedBefore,
       background = false,
       forRun = false,
       ...given
@@ -311,6 +314,8 @@ export async function captureUnversioned(
       lackedBefore?: readonly MissingInput[];
       /** The files of that one which name a connection that is not configured. */
       unconfiguredBefore?: ReadonlyMap<string, string>;
+      /** The connections that did not open for that one. */
+      unopenedBefore?: readonly string[];
       /** It goes behind the loads. */
       background?: boolean;
       /** A run builds of it, so a file that reads what is not there fails it, by name. */
@@ -340,8 +345,18 @@ export async function captureUnversioned(
       }
    }
    const more = lackedBefore ? newlyMissing(missing, lackedBefore) : [];
-   throwIfBusy(more);
-   const refused = more.map(inputRefused);
+   const unopened = lackedBefore
+      ? connectionsNotOpened(saves).filter(
+           ({ connectionName }) => !unopenedBefore?.includes(connectionName),
+        )
+      : [];
+   throwIfBusy([...more, ...unopened]);
+   const refused = [
+      ...more.map(inputRefused),
+      ...unopened.map(({ connectionName, detail }) =>
+         connectionRefused(connectionName, detail),
+      ),
+   ];
    if (refused.length > 0) {
       throw inputsRefused(environment, row, refused, {
          what: "The package is not loaded again, and answers as before",

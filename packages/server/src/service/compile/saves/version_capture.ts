@@ -461,6 +461,34 @@ function connectionsRefused({ made, connections }: WholeSaves): FindingDraft[] {
    return [...found.values()];
 }
 
+/** The connections that refused files wait for: the files did not get as far as a table. */
+export const connectionsLacked = (
+   files: readonly (
+      | { state: "refused"; inputs: readonly WantedInput[] }
+      | { state: "saved" | "failed" | "unsaved" }
+   )[],
+): string[] =>
+   files.flatMap((file) =>
+      file.state === "refused"
+         ? file.inputs.flatMap(({ kind, connection }) =>
+              kind === "connection" ? connection : [],
+           )
+         : [],
+   );
+
+/** Those that are configured and did not open, with why. No credential is in it. */
+export function connectionsNotOpened({
+   made,
+   connections,
+}: WholeSaves): { connectionName: string; detail: string }[] {
+   const lacked = connectionsLacked(made);
+   return connections.flatMap(({ name, refused }) =>
+      refused !== undefined && lacked.includes(name)
+         ? { connectionName: name, detail: refused }
+         : [],
+   );
+}
+
 /** Its compile was cut short, and may not be its text's fault. */
 const notCompiled = (path: string): FindingDraft =>
    ({
@@ -473,7 +501,10 @@ const notCompiled = (path: string): FindingDraft =>
       location: { sourceName: path },
    }) as FindingDraft;
 
-const connectionRefused = (connection: string, why: string): FindingDraft =>
+export const connectionRefused = (
+   connection: string,
+   why: string,
+): FindingDraft =>
    ({
       scope: "package",
       cause: "connection",
