@@ -40,7 +40,7 @@ vectors -> value vectors -> keyword index
 - [`doc_parts.ts`](doc_parts.ts) splits long docs, by the chat model when one is configured, else by rule.
 - [`derived_text.ts`](derived_text.ts) writes each node's search text from its name, doc and surroundings.
 - [`questions.ts`](questions.ts) asks the chat model for three questions per field and view; each is embedded as its own row.
-- [`vectors.ts`](vectors.ts) syncs embedding rows by text hash and holds them in memory as unit vectors.
+- [`vectors.ts`](vectors.ts) syncs embedding rows by what they were made from and holds them in memory as unit vectors.
 - [`values_index.ts`](values_index.ts) reads `#(index)` dimensions through the normal query path (`../search/values.ts`), so the gate of the source each value is read through applies.
 - [`keyword.ts`](keyword.ts) builds an in-memory BM25 index; nothing is stored.
 
@@ -50,9 +50,9 @@ A step that needs the chat model and cannot get it is skipped and named in the b
 
 Concurrency: [`engine_state.ts`](engine_state.ts) runs every build on the registry's one `SerialQueue`, because the embedding provider's rate limit belongs to the process. The state is held per `Package` in a `WeakMap`; a reload is a new `Package` and gets a new build. A request never waits on a build: it answers `indexing`. A failed build is retried by a request after `PROVIDER_FAILURE_COOLDOWN_MS`, or at once when a credential file changed since that build started.
 
-Persistence: rows go to the catalog database (`publisher.db`). The engine tables are listed in `ENGINE_TABLES` (`doc_parts`, `node_questions`, `catalog_embeddings`, `value_embeddings`, `dimension_value_reads`); the catalog itself lives only in memory; summaries go to `source_summaries`. [`row_diff.ts`](row_diff.ts) writes a table as a diff inside the caller's transaction. LLM output is cached by input, prompt and model hash (`../llm/llm_cache.ts`). [`purge.ts`](purge.ts) deletes a package's or an environment's rows in one transaction: from every table in `ENGINE_TABLES` and from `source_summaries`.
+Persistence: vectors, value reads and summaries go to the derived store (`storage/derived_store.ts`), a file beside `publisher.db`. A row belongs to a package and is found by a hash of everything it was made from (`service/address/derived_keys.ts`), so a row that is found is current. Each batch is saved as it arrives; a build deletes the rows it no longer wants, a `vector` only after 30 days. Doc parts and questions stay in the catalog database (`publisher.db`), cached by input, prompt and model hash (`../llm/llm_cache.ts`). `ENGINE_TABLES` lists the engine's tables there, four of which are only kept, empty, for a rollback to 0.32.x. The catalog itself lives only in memory. [`purge.ts`](purge.ts) deletes a package's or an environment's rows from both.
 
-Dependencies in: [`../model/`](../model/), [`../llm/`](../llm/README.md), `../search/values.ts` and `../search/value_match.ts`, `service/package`, `service/materialization` (freshness), `storage/duckdb`. Dependencies out: [`../search/`](../search/), [`../service.ts`](../service.ts), [`../registry.ts`](../registry.ts), `mcp/tools/search_database_schema_tool.ts`, `test_helpers/`.
+Dependencies in: [`../model/`](../model/), [`../llm/`](../llm/README.md), `../search/values.ts` and `../search/value_match.ts`, `service/package`, `service/materialization` (freshness), `storage/derived_store`, `storage/duckdb`. Dependencies out: [`../search/`](../search/), [`../service.ts`](../service.ts), [`../registry.ts`](../registry.ts), `mcp/tools/search_database_schema_tool.ts`, `test_helpers/`.
 
 ## Where to start reading
 

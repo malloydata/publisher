@@ -9,10 +9,7 @@ import type {
 import type { Package } from "../service/package/package";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import type { EmbeddingIndexStatus } from "./index/embedding_index";
-import {
-   deleteEnvironmentEmbeddings,
-   deletePackageEmbeddings,
-} from "./index/purge";
+import { deleteEnvironmentRows, deletePackageRows } from "./index/purge";
 import {
    getPackageEmbeddingStatus,
    startPackageEmbeddingSync,
@@ -45,6 +42,9 @@ type RetrievalStore = PackageLookup & Partial<EnvironmentPeek>;
  */
 export const NO_CATALOG: CatalogDatabase = {
    getDuckDbConnection() {
+      throw new Error("Storage not initialized");
+   },
+   getDerivedStore() {
       throw new Error("Storage not initialized");
    },
 };
@@ -140,24 +140,21 @@ export class RetrievalService {
 
    /**
     * Drop what retrieval stored for a deleted package, or for a whole
-    * environment when `packageName` is omitted: embeddings, keyphrases,
-    * source summaries and the engine's rows. Rejects on a storage failure;
-    * the caller decides whether that matters. One transaction, so a failure
-    * leaves every row; with `within` (the transaction that deletes the
-    * package's or environment's own row, on this same database) the rows
-    * go in that commit instead.
+    * environment when `packageName` is omitted (purge.ts). Rejects on a
+    * storage failure; the caller decides whether that matters. With `within`
+    * (the transaction that deletes the package's or environment's own row)
+    * the rows kept in the records' database go in that commit.
     */
    async purge(
       environmentName: string,
       packageName?: string,
       within?: TransactionQueries,
    ): Promise<void> {
-      const db = this.catalog.getDuckDbConnection();
       if (packageName === undefined) {
-         await deleteEnvironmentEmbeddings(db, environmentName, within);
+         await deleteEnvironmentRows(this.catalog, environmentName, within);
       } else {
-         await deletePackageEmbeddings(
-            db,
+         await deletePackageRows(
+            this.catalog,
             environmentName,
             packageName,
             within,

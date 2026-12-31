@@ -15,10 +15,9 @@
  *
  * Inputs are a pure function of the entity list, so the readiness fingerprint
  * includes them (see sourceSummaryInputsDigest). A source is identified by file
- * and name. A stored summary is reused only while its input hash (message,
- * prompt, model) matches; after a sync, a row that no longer matches is deleted
- * rather than served, and between a reload and the next sync a request serves
- * only matching rows (see loadSourceSummaries).
+ * and name. A summary is stored under the hash of its input (message, prompt,
+ * model), so one that is found is current: a source whose input changed has
+ * none until the next sync writes it (see loadSourceSummaries).
  *
  * The message is bounded (SOURCE_SUMMARY_MAX_PROMPT_CHARS) by showing fewer
  * joined sources, then fewer fields, because a message past the model's context
@@ -41,10 +40,13 @@ import {
 } from "../../service/package/package_retrieval_settings";
 import type { ChatModel } from "../llm/types";
 import { publicMessage } from "../../http_retry";
-import type {
-   DuckDBConnection,
-   TransactionQueries,
-} from "../../storage/duckdb/DuckDBConnection";
+import {
+   type DerivedOwner,
+   type DerivedStore,
+   jsonPayload,
+   readJsonPayload,
+   UNWANTED_KEPT_MS,
+} from "../../storage/derived_store";
 import { KEY_SEPARATOR, type EmbeddableEntity } from "./embedding_index";
 import {
    SyncBudgetReached,
@@ -52,7 +54,8 @@ import {
    runPooled,
 } from "../llm/llm_calls";
 import { scrubForEgress } from "../shared";
-import { sha256Hex, sha256Stream } from "../../service/address/digest";
+import { sha256Hex } from "../../service/address/digest";
+import { summaryKey as storedSummaryKey } from "../../service/address/derived_keys";
 
 /** Most fields rendered for one source (and for each joined source). */
 export const SOURCE_SUMMARY_MAX_FIELDS = 200;
@@ -482,19 +485,16 @@ function boundedPrompt(
    }
 }
 
-/** Hash of everything that decides a stored summary: the message, the prompt and the model. */
+/** The key a summary is stored under: everything that decides it, the message, the prompt and the model. */
 export function sourceSummaryInputHash(
    input: SourceSummaryInput,
    settings: Pick<SourceSummarySettings, "promptHash" | "modelId">,
 ): string {
-   // Its own NUL framing, kept: a stored summary's cache key.
-   return sha256Stream()
-      .update(settings.promptHash)
-      .update("\u0000")
-      .update(settings.modelId)
-      .update("\u0000")
-      .update(input.prompt)
-      .hex();
+   return storedSummaryKey({
+      promptHash: settings.promptHash,
+      modelId: settings.modelId,
+      input: input.prompt,
+   });
 }
 
 /**
@@ -630,132 +630,54 @@ export function validateSourceSummary(source: string, hasDoc: boolean) {
 // Storage
 // ---------------------------------------------------------------------------
 
-interface StoredSummaryRow {
-   model_path: string;
-   source_name: string;
-   input_hash: string;
-   summary: string;
-   one_line_summary: string;
-}
-
-async function loadRows(
-   db: DuckDBConnection,
-   environmentName: string,
-   packageName: string,
-): Promise<StoredSummaryRow[]> {
-   return db.all<StoredSummaryRow>(
-      `SELECT model_path, source_name, input_hash, summary, one_line_summary
-       FROM source_summaries
-       WHERE environment_name = ? AND package_name = ?`,
-      [environmentName, packageName],
-   );
-}
-
-async function saveRow(
-   db: DuckDBConnection,
-   environmentName: string,
-   packageName: string,
-   input: SourceSummaryInput,
-   inputHash: string,
-   modelId: string,
-   generated: GeneratedSummary,
-): Promise<void> {
-   await db.run(
-      `INSERT INTO source_summaries (
-         environment_name, package_name, model_path, source_name, input_hash,
-         model, summary, one_line_summary, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (environment_name, package_name, model_path, source_name)
-       DO UPDATE SET
-         input_hash = EXCLUDED.input_hash,
-         model = EXCLUDED.model,
-         summary = EXCLUDED.summary,
-         one_line_summary = EXCLUDED.one_line_summary,
-         created_at = EXCLUDED.created_at`,
-      [
-         environmentName,
-         packageName,
-         input.modelPath,
-         input.source,
-         inputHash,
-         modelId,
-         generated.summary,
-         generated.oneLineSummary,
-         new Date().toISOString(),
-      ],
-   );
-}
-
-async function deleteSources(
-   db: DuckDBConnection,
-   environmentName: string,
-   packageName: string,
-   rows: Array<{ modelPath: string; source: string }>,
-): Promise<void> {
-   for (let i = 0; i < rows.length; i += 100) {
-      const chunk = rows.slice(i, i + 100);
-      await db.run(
-         `DELETE FROM source_summaries
-          WHERE environment_name = ? AND package_name = ?
-            AND (${chunk.map(() => "(model_path = ? AND source_name = ?)").join(" OR ")})`,
-         [
-            environmentName,
-            packageName,
-            ...chunk.flatMap((r) => [r.modelPath, r.source]),
-         ],
-      );
-   }
-}
-
-/** Remove a deleted package's summaries. */
-export async function deletePackageSourceSummaries(
-   db: Pick<TransactionQueries, "run">,
-   environmentName: string,
-   packageName: string,
-): Promise<void> {
-   await db.run(
-      `DELETE FROM source_summaries
-       WHERE environment_name = ? AND package_name = ?`,
-      [environmentName, packageName],
-   );
-}
-
-/** Remove a deleted environment's summaries. */
-export async function deleteEnvironmentSourceSummaries(
-   db: Pick<TransactionQueries, "run">,
-   environmentName: string,
-): Promise<void> {
-   await db.run(`DELETE FROM source_summaries WHERE environment_name = ?`, [
-      environmentName,
-   ]);
-}
-
 /** A stored summary, as get_context reads it. */
 export interface StoredSourceSummary {
    summary: string;
    oneLineSummary: string;
 }
 
+/** A package's stored summaries, by the hash of what each was written from. */
+async function loadByInputHash(
+   derived: DerivedStore,
+   owner: DerivedOwner,
+): Promise<Map<string, StoredSourceSummary>> {
+   const out = new Map<string, StoredSourceSummary>();
+   for (const row of await derived.rows(owner, "summary")) {
+      const s = readJsonPayload(row.payload) as Partial<
+         Record<keyof StoredSourceSummary, unknown>
+      > | null;
+      if (
+         typeof s?.summary !== "string" ||
+         typeof s.oneLineSummary !== "string"
+      ) {
+         continue;
+      }
+      out.set(row.key, {
+         summary: s.summary,
+         oneLineSummary: s.oneLineSummary,
+      });
+   }
+   return out;
+}
+
 /**
- * Every stored summary of a package, by {@link summaryKey}. With `current`
- * (see currentSummaryHashes), only rows whose input hash is current are kept:
- * a reload leaves old rows until the next sync, and a request that skips the
- * readiness gate would otherwise serve them as current.
+ * The stored summary of every source in `current` (see currentSummaryHashes)
+ * that has one, by {@link summaryKey}.
  */
 export async function loadSourceSummaries(
-   db: DuckDBConnection,
+   derived: DerivedStore,
    environmentName: string,
    packageName: string,
-   current?: ReadonlyMap<string, string>,
+   current: ReadonlyMap<string, string>,
 ): Promise<Map<string, StoredSourceSummary>> {
-   const rows = await loadRows(db, environmentName, packageName);
+   const stored = await loadByInputHash(derived, {
+      environmentName,
+      packageName,
+   });
    return new Map(
-      rows.flatMap((r): Array<[string, StoredSourceSummary]> => {
-         const key = summaryKey(r.model_path, r.source_name);
-         if (current && current.get(key) !== r.input_hash) return [];
-         return [
-            [key, { summary: r.summary, oneLineSummary: r.one_line_summary }],
-         ];
+      [...current].flatMap(([source, hash]) => {
+         const summary = stored.get(hash);
+         return summary ? [[source, summary] as const] : [];
       }),
    );
 }
@@ -780,15 +702,16 @@ interface SourceSummaryOutcome {
 }
 
 /**
- * Bring the stored summaries in line with the package: keep rows whose input
- * hash matches, delete the rest, and write one new summary per remaining
- * source, saved as each returns. Calls draw on the sync's shared request
+ * Bring the stored summaries in line with the package: keep those whose input
+ * is a source's now, and write one new summary per remaining source, saved as
+ * each returns. One no source wants is kept a while, for a version that comes
+ * back. Calls draw on the sync's shared request
  * budget; sources it does not reach are reported through `progress.capped`. A
  * failed call stops the step with a {@link SourceSummaryStageError} (loud,
  * never a silent downgrade); what was saved stays.
  */
 export async function resolveSourceSummaries(args: {
-   db: DuckDBConnection;
+   derived: DerivedStore;
    environmentName: string;
    packageName: string;
    /**
@@ -806,48 +729,40 @@ export async function resolveSourceSummaries(args: {
    shouldStop?: () => boolean;
    onProgress?: (progress: SourceSummaryProgress) => void;
 }): Promise<SourceSummaryOutcome> {
-   const { db, environmentName, packageName, entities, settings, onProgress } =
-      args;
+   const {
+      derived,
+      environmentName,
+      packageName,
+      entities,
+      settings,
+      onProgress,
+   } = args;
+   const owner = { environmentName, packageName };
    const budget =
       args.budget ?? new SyncRequestBudget(settings.maxCallsPerSync);
    const requestsBefore = budget.requests;
    const inputs = buildSourceSummaryInputs(entities, settings.maxPromptChars);
-   const stored = await loadRows(db, environmentName, packageName);
-   const storedByKey = new Map(
-      stored.map((r) => [summaryKey(r.model_path, r.source_name), r]),
+   const stored = await loadByInputHash(derived, owner);
+   // By hash: two files can define one source, which needs one summary.
+   const wanted = new Map(
+      inputs.map((input) => [sourceSummaryInputHash(input, settings), input]),
    );
-
-   const pending: Array<{ input: SourceSummaryInput; hash: string }> = [];
-   const stale = new Map(
-      stored.map((r) => [
-         summaryKey(r.model_path, r.source_name),
-         { modelPath: r.model_path, source: r.source_name },
-      ]),
-   );
-   for (const input of inputs) {
-      const key = summaryKey(input.modelPath, input.source);
-      const hash = sourceSummaryInputHash(input, settings);
-      if (storedByKey.get(key)?.input_hash === hash) {
-         stale.delete(key);
-      } else {
-         pending.push({ input, hash });
-      }
-   }
-   // A row whose inputs changed, or whose source left or no longer qualifies,
-   // is removed before anything is regenerated, so nothing stale is ever served.
-   if (stale.size > 0) {
-      await deleteSources(db, environmentName, packageName, [
-         ...stale.values(),
-      ]);
-   }
+   const pending = [...wanted]
+      .filter(([hash]) => !stored.has(hash))
+      .map(([hash, input]) => ({ hash, input }));
 
    const progress: SourceSummaryProgress = {
-      done: inputs.length - pending.length,
-      total: inputs.length,
+      done: wanted.size - pending.length,
+      total: wanted.size,
       capped: false,
    };
    onProgress?.({ ...progress });
-   if (pending.length === 0) return { progress, calls: 0 };
+   const deleteUnwanted = () =>
+      derived.deleteUnwanted(owner, "summary", wanted.keys(), UNWANTED_KEPT_MS);
+   if (pending.length === 0) {
+      if (!args.shouldStop?.()) await deleteUnwanted();
+      return { progress, calls: 0 };
+   }
 
    try {
       await runPooled(
@@ -875,15 +790,9 @@ export async function resolveSourceSummaries(args: {
                if (error instanceof SyncBudgetReached) return;
                throw error;
             }
-            await saveRow(
-               db,
-               environmentName,
-               packageName,
-               input,
-               hash,
-               settings.modelId,
-               reply.value,
-            );
+            await derived.save(owner, "summary", [
+               { key: hash, payload: jsonPayload(reply.value) },
+            ]);
             progress.done += 1;
             onProgress?.({ ...progress });
          },
@@ -914,5 +823,6 @@ export async function resolveSourceSummaries(args: {
          },
       );
    }
+   if (!args.shouldStop?.()) await deleteUnwanted();
    return { progress, calls: budget.requests - requestsBefore };
 }

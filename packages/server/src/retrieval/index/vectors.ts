@@ -2,20 +2,23 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The engine's embedding rows: one per (node, facet), stored in
- * `catalog_embeddings` with the hash of the exact text embedded, and held in
- * memory as unit vectors for the search.
+ * The engine's embedding rows: one per (node, facet), held in memory as unit
+ * vectors for the search, and stored once per text and embedding model
+ * (storage/derived_store.ts, kind `vector`).
  *
  * Facets: `derived` (the node's derived text, see derived_text.ts), `q1` to
  * `q3` (generated questions) and `values` (the value list its doc gives). A
  * node's closeness to a phrase is its best row.
  *
- * The sync: a row whose text hash and embedding model match is reused,
- * everything else is embedded in batches through the configured provider, and
- * rows the package no longer wants are deleted.
+ * The sync: a stored vector is found by a key made of the text and of
+ * everything that embedded it (service/address/derived_keys.ts), so one that
+ * is found is current. Every other text is embedded in batches through the
+ * configured provider, each batch saved as it returns. A vector the package no
+ * longer wants is kept for a while, for a version that comes back.
  *
- * The same sync stores the value index's vectors (values_index.ts) in
- * `value_embeddings`, one row per distinct value string; `table` picks which.
+ * The same sync stores the value index's vectors (values_index.ts) as kind
+ * `value_vector`. Those go as soon as they are not wanted: they are made from
+ * the database's data.
  *
  * Brute force in memory rather than a scan in DuckDB: the vectors are needed
  * for every target of every request, and a few hundred thousand 512-float
@@ -29,8 +32,11 @@ import {
    MAX_BULK_EMBED_ROWS,
    prepareEmbeddingInput,
 } from "../llm/embedding_provider";
-import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
-import { sha256 } from "../llm/llm_cache";
+import {
+   type DerivedStore,
+   UNWANTED_KEPT_MS,
+} from "../../storage/derived_store";
+import { vectorKey } from "../../service/address/derived_keys";
 
 export interface VectorRow {
    node: string;
@@ -74,19 +80,17 @@ export function dot(a: Float32Array, b: Float32Array): number {
 /** Unit vector of a raw embedding; exported for the search, which embeds the phrase. */
 export const toUnit = unit;
 
-interface StoredRow {
-   node_key: string;
-   facet: string;
-   content_hash: string;
-   embedding_model: string;
-   embedding: number[] | string;
-   /** `updated_at` as epoch milliseconds. */
-   updated_ms: number;
+/** A vector as a payload: its 32-bit floats, little-endian as every machine this runs on is. */
+function vectorPayload(v: readonly number[]): Uint8Array {
+   return new Uint8Array(new Float32Array(v).buffer);
 }
 
-function parseVector(v: number[] | string): number[] {
-   if (Array.isArray(v)) return v.map(Number);
-   return JSON.parse(v) as number[];
+function readVectorPayload(payload: Uint8Array): number[] {
+   // Copied: a Float32Array needs an aligned start.
+   const bytes = Uint8Array.from(payload);
+   return Array.from(
+      new Float32Array(bytes.buffer, 0, Math.floor(bytes.length / 4)),
+   );
 }
 
 /** An embedding failure in the vectors step, named with how far it got. */
@@ -108,17 +112,14 @@ export interface VectorProgress {
    embeddedEntities: number;
 }
 
-/** The tables the sync writes; both have the same columns (schema.ts). */
-type VectorTable = "catalog_embeddings" | "value_embeddings";
-
 export async function syncVectors(args: {
-   db: DuckDBConnection;
+   derived: DerivedStore;
    provider: EmbeddingModel;
    environmentName: string;
    packageName: string;
    rows: readonly VectorRow[];
-   /** Default `catalog_embeddings`. */
-   table?: VectorTable;
+   /** Default `vector`. */
+   kind?: "vector" | "value_vector";
    shouldStop?: () => boolean;
    /**
     * Called once the reusable rows are known, and after each stored batch,
@@ -127,84 +128,69 @@ export async function syncVectors(args: {
     */
    onProgress?: (progress: VectorProgress, lastWrittenAt?: number) => void;
 }): Promise<VectorSyncOutcome> {
-   const { db, provider, environmentName, packageName } = args;
-   const table: VectorTable = args.table ?? "catalog_embeddings";
+   const { derived, provider } = args;
+   const owner = {
+      environmentName: args.environmentName,
+      packageName: args.packageName,
+   };
+   const kind = args.kind ?? "vector";
    const prefix = provider.documentPrefix ?? "";
-   // The requested vector length is part of a row's identity: a vector
-   // stored under another EMBEDDING_DIMENSIONS is embedded again, never
-   // reused beside query vectors of the new length.
-   const dimsTag = `\u0000dims=${provider.dimensions ?? "default"}`;
+   const made = {
+      provider: provider.provider,
+      address: provider.address,
+      model: provider.model,
+      dimensions: provider.dimensions,
+      documentPrefix: prefix,
+   };
+   // One entry per text, with every (node, facet) that reads it.
    const wanted = new Map<
       string,
-      VectorRow & { input: string; hash: string }
+      { input: string; nodes: Set<string>; rows: number }
    >();
+   const seen = new Set<string>();
+   const facets: { node: string; facet: string; key: string }[] = [];
    for (const r of args.rows) {
+      const id = `${r.node}\u0000${r.facet}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
       const input = prepareEmbeddingInput(r.text);
-      wanted.set(`${r.node}\u0000${r.facet}`, {
-         ...r,
-         input,
-         hash: sha256(prefix + input + dimsTag),
-      });
+      const key = vectorKey(made, input);
+      const entry = wanted.get(key) ?? { input, nodes: new Set(), rows: 0 };
+      entry.nodes.add(r.node);
+      entry.rows++;
+      wanted.set(key, entry);
+      facets.push({ node: r.node, facet: r.facet, key });
    }
-   const stored = await db.all<StoredRow>(
-      `SELECT node_key, facet, content_hash, embedding_model, embedding,
-              CAST(epoch_ms(updated_at) AS DOUBLE) AS updated_ms
-       FROM ${table} WHERE environment_name = ? AND package_name = ?`,
-      [environmentName, packageName],
-   );
-   const vectors = new Map<string, Facet[]>();
-   const add = (node: string, facet: string, v: number[]) => {
-      const list = vectors.get(node) ?? [];
-      list.push({ facet, vec: unit(v) });
-      vectors.set(node, list);
+   const vecs = new Map<string, Float32Array>();
+   const covered = new Set<string>();
+   const add = (key: string, v: number[]) => {
+      vecs.set(key, unit(v));
+      for (const node of wanted.get(key)!.nodes) covered.add(node);
    };
    let reused = 0;
-   let deleted = 0;
    let lastWrittenAt: number | undefined;
-   const kept = new Set<string>();
    let dims = 0;
-   for (const row of stored) {
-      const key = `${row.node_key}\u0000${row.facet}`;
-      const want = wanted.get(key);
-      if (
-         want &&
-         row.content_hash === want.hash &&
-         row.embedding_model === provider.model
-      ) {
-         const v = parseVector(row.embedding);
-         if (dims === 0) dims = v.length;
-         if (v.length === dims) {
-            add(row.node_key, row.facet, v);
-            kept.add(key);
-            reused += 1;
-            lastWrittenAt = Math.max(
-               lastWrittenAt ?? 0,
-               Number(row.updated_ms),
-            );
-            continue;
-         }
-      }
-      // A build that stops (its package was replaced or removed) wants an
-      // incomplete set of rows, so it deletes none: a replacement under the
-      // same name reuses them.
-      if (!want && !args.shouldStop?.()) {
-         await db.run(
-            `DELETE FROM ${table} WHERE environment_name = ? AND package_name = ? AND node_key = ? AND facet = ?`,
-            [environmentName, packageName, row.node_key, row.facet],
-         );
-         deleted += 1;
-      }
+   for (const row of await derived.rows(owner, kind)) {
+      const want = wanted.get(row.key);
+      if (!want) continue;
+      const v = readVectorPayload(row.payload);
+      if (dims === 0) dims = v.length;
+      if (v.length === 0 || v.length !== dims) continue;
+      add(row.key, v);
+      reused += want.rows;
+      lastWrittenAt = Math.max(lastWrittenAt ?? 0, row.writtenAt);
    }
-   const toEmbed = [...wanted.entries()].filter(([k]) => !kept.has(k));
+   const toEmbed = [...wanted.entries()].filter(([k]) => !vecs.has(k));
+   const rowsToEmbed = seen.size - reused;
    let embedded = 0;
-   const totalEntities = new Set([...wanted.values()].map((r) => r.node)).size;
+   const totalEntities = new Set(args.rows.map((r) => r.node)).size;
    const progress = () =>
       args.onProgress?.(
          {
-            totalRows: wanted.size,
+            totalRows: seen.size,
             embeddedRows: reused + embedded,
             totalEntities,
-            embeddedEntities: vectors.size,
+            embeddedEntities: covered.size,
          },
          lastWrittenAt,
       );
@@ -220,6 +206,13 @@ export async function syncVectors(args: {
       const batch = toEmbed.slice(i, i + batchSize);
       let out: number[][];
       try {
+         // A credential file can move it: vectors from another address have
+         // other keys. A call settles its address as it starts.
+         if (provider.address !== made.address) {
+            throw new Error(
+               "the embedding address changed while the index was being built",
+            );
+         }
          out = await provider.embedBatch(
             batch.map(([, r]) => prefix + r.input),
             timeoutMs,
@@ -229,7 +222,7 @@ export async function syncVectors(args: {
          );
       } catch (error) {
          throw new VectorSyncError(
-            `The ${table === "value_embeddings" ? "value vectors" : "vectors"} step failed after embedding ${embedded} of ${toEmbed.length} new rows ` +
+            `The ${kind === "value_vector" ? "value vectors" : "vectors"} step failed after embedding ${embedded} of ${rowsToEmbed} new rows ` +
                `(${reused} reused): ${error instanceof Error ? error.message : String(error)}. ` +
                `Each embedding request of up to ${batchSize} rows has a ${timeoutMs} ms ` +
                `deadline (retrieval.embedding.timeoutMs), and a timeout, a 429 or a 5xx is retried up to ` +
@@ -238,40 +231,41 @@ export async function syncVectors(args: {
             error,
          );
       }
-      const now = new Date().toISOString();
-      const params: unknown[] = [];
-      batch.forEach(([, r], j) => {
+      const now = Date.now();
+      const rows = batch.map(([key, r], j) => {
          const v = out[j];
          if (dims === 0) dims = v.length;
          chars += r.input.length;
-         add(r.node, r.facet, v);
-         params.push(
-            environmentName,
-            packageName,
-            r.node,
-            r.facet,
-            r.hash,
-            provider.model,
-            v.length,
-            JSON.stringify(v),
-            now,
-         );
+         add(key, v);
+         embedded += r.rows;
+         return { key, payload: vectorPayload(v) };
       });
-      await db.run(
-         `INSERT INTO ${table} (environment_name, package_name, node_key, facet, content_hash, embedding_model, dims, embedding, updated_at)
-          VALUES ${batch.map(() => "(?, ?, ?, ?, ?, ?, ?, CAST(? AS FLOAT[]), ?)").join(", ")}
-          ON CONFLICT (environment_name, package_name, node_key, facet) DO UPDATE SET
-            content_hash = EXCLUDED.content_hash, embedding_model = EXCLUDED.embedding_model,
-            dims = EXCLUDED.dims, embedding = EXCLUDED.embedding, updated_at = EXCLUDED.updated_at`,
-         params,
-      );
-      embedded += batch.length;
-      lastWrittenAt = Date.parse(now);
+      await derived.save(owner, kind, rows, now);
+      lastWrittenAt = now;
       progress();
    }
+   // In the order asked for, so an index is the same however much was reused.
+   const vectors = new Map<string, Facet[]>();
+   for (const { node, facet, key } of facets) {
+      const vec = vecs.get(key);
+      if (!vec) continue;
+      const list = vectors.get(node) ?? [];
+      list.push({ facet, vec });
+      vectors.set(node, list);
+   }
+   // A build that stops (its package was replaced or removed) may hold an
+   // older set of texts, so it deletes none.
+   const deleted = args.shouldStop?.()
+      ? 0
+      : await derived.deleteUnwanted(
+           owner,
+           kind,
+           wanted.keys(),
+           kind === "value_vector" ? undefined : UNWANTED_KEPT_MS,
+        );
    return {
       vectors,
-      rows: wanted.size,
+      rows: seen.size,
       embedded,
       reused,
       deleted,

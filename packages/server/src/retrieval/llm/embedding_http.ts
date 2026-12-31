@@ -81,6 +81,8 @@ export class BatchEmbeddingModel implements EmbeddingModel {
    constructor(
       readonly provider: ProviderName,
       private readonly settings: EmbeddingSettings,
+      /** See {@link EmbeddingModel.address}. */
+      readonly address: string,
       readonly maxBatch: number,
       private readonly embedChunk: EmbedChunkFn,
    ) {}

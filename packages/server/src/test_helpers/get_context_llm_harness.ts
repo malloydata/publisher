@@ -19,15 +19,17 @@ import {
    _setEmbeddingProviderForTests,
 } from "../retrieval/llm/embedding_provider";
 import type { Environment } from "../service/environment/environment";
-import type { EnvironmentCatalog } from "../service/server_root/environment_ports";
+import type {
+   CatalogDatabase,
+   EnvironmentCatalog,
+} from "../service/server_root/environment_ports";
 import { RetrievalRegistry } from "../retrieval/registry";
 import { RetrievalService } from "../retrieval/service";
 import type { RetryPolicy } from "../http_retry";
+import { DerivedStore } from "../storage/derived_store";
+import { catalogOf } from "./derived_store_fixture";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
-import {
-   createCatalogTables,
-   createSourceSummariesTable,
-} from "../storage/duckdb/schema";
+import { createCatalogTables } from "../storage/duckdb/schema";
 import { registerGetContextTool } from "../mcp/tools/get_context_tool";
 import { pollFor } from "./poll";
 
@@ -171,6 +173,8 @@ type Handler = (
 
 export interface SemanticHarness {
    db: DuckDBConnection;
+   derived: DerivedStore;
+   catalog: CatalogDatabase;
    /**
     * The retrieval state every handler of this harness shares: its index
     * builds, held pages and chat model. A spec sets its seams (the chat
@@ -192,16 +196,19 @@ export async function semanticHarness(): Promise<SemanticHarness> {
    const db = new DuckDBConnection(path.join(dir, "llm.db"));
    await db.initialize();
    await createCatalogTables(db);
-   await createSourceSummariesTable(db);
+   const derived = await DerivedStore.open(db);
    const registry = new RetrievalRegistry();
    return {
       db,
+      derived,
+      catalog: catalogOf(db, derived),
       registry,
       reset() {
          _setEmbeddingProviderForTests(stubEmbeddingProvider());
       },
       async close() {
          _setEmbeddingProviderForTests(null);
+         await derived.close();
          await db.close();
          fs.rmSync(dir, { recursive: true, force: true });
       },
@@ -223,11 +230,7 @@ export async function semanticHarness(): Promise<SemanticHarness> {
                },
             } as never,
             store,
-            new RetrievalService(
-               store,
-               { getDuckDbConnection: () => db },
-               registry,
-            ),
+            new RetrievalService(store, catalogOf(db, derived), registry),
          );
          return handler as Handler;
       },

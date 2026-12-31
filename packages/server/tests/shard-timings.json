@@ -169,7 +169,6 @@
       "src/retrieval/index/embedding_sync_queue.spec.ts": 2,
       "src/retrieval/index/index_build.spec.ts": 3356,
       "src/retrieval/index/package_embedding.spec.ts": 6,
-      "src/retrieval/index/row_diff.spec.ts": 888,
       "src/retrieval/index/schema_index.spec.ts": 159,
       "src/retrieval/index/source_summaries.spec.ts": 942,
       "src/retrieval/index/source_summaries_build.spec.ts": 275,

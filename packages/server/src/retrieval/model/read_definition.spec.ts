@@ -9,7 +9,15 @@ import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { compileFile, compileURL } from "../../service/core/compile_root";
-import { readDefinitionOf } from "./catalog";
+import type { Package } from "../../service/package/package";
+import { compileModelFiles } from "../../test_helpers/get_context_join_fixture";
+import { setEventLoopYieldBudgetMsForTesting } from "../../service/core/event_loop_yield";
+import {
+   buildReadableCatalog,
+   readDefinitionOf,
+   withCatalogInput,
+} from "./catalog";
+import { packageIndexOf } from "./package_entities";
 
 const PACKAGE = path.resolve("publisher_data", "env", "shop", "1.0.0");
 const AT = { packagePath: PACKAGE, modelPath: "m.malloy" };
@@ -47,6 +55,78 @@ function model(
 }
 
 describe("the read definition of a source", () => {
+   it("is made only for a source with an indexed dimension, with a turn of the event loop between two", async () => {
+      const source = (name: string, note: string) =>
+         `source: ${name} is duckdb.sql("select 'x' as c") extend {
+  ${note}
+  dimension: d is c
+}
+`;
+      const { pkg } = await compileModelFiles({
+         "a.malloy":
+            source("a", "#(index)") + source("b", "") + source("e", "#(index)"),
+      });
+      const index = await packageIndexOf(new WeakMap(), pkg as Package, "p");
+      const budget = setEventLoopYieldBudgetMsForTesting(0);
+      let turns = 0;
+      let building = true;
+      const count = () => {
+         if (!building) return;
+         turns += 1;
+         setImmediate(count);
+      };
+      try {
+         const catalog = await withCatalogInput(index, async (input) => {
+            const built = buildReadableCatalog(input);
+            setImmediate(count);
+            return await built;
+         });
+         building = false;
+         const read = [...catalog.sources.values()]
+            .filter((s) => s.readDefinition !== undefined)
+            .map((s) => s.name);
+         expect(read).toEqual(["a", "e"]);
+         expect(turns).toBeGreaterThanOrEqual(1);
+      } finally {
+         building = false;
+         setEventLoopYieldBudgetMsForTesting(budget);
+      }
+   });
+
+   it("is unchanged by the first note on a source, a parent or a field, and changed by a gate", async () => {
+      const definition = async (base: string, own: string, field: string) => {
+         const { pkg } = await compileModelFiles({
+            "a.malloy": `##! experimental.givens
+given: ROLE :: string
+${base}
+source: base is duckdb.sql("select 1 as id, 'x' as c")
+${own}
+source: s is base extend {
+  ${field}
+  dimension: e is c
+}
+`,
+         });
+         const def = (pkg as Package).getModel("a.malloy")?.getModelDef();
+         return readDefinitionOf(def, "s");
+      };
+      const bare = await definition("", "", "");
+      expect(bare).toBeDefined();
+      const variants: [string, string, string][] = [
+         ["#(doc) A doc.", "", ""],
+         ["", "#(doc) A doc.", ""],
+         ["", "", "#(index)"],
+         ["#(doc) A doc.", "#(doc) A doc.", "# label=x"],
+      ];
+      for (const notes of variants) {
+         expect(await definition(...notes)).toBe(bare!);
+      }
+      const gate = "#(authorize) 'analyst' = $ROLE";
+      const gated = await definition("", gate, "");
+      expect(gated).not.toBe(bare);
+      expect(await definition("#(doc) A doc.", gate, "")).toBe(gated!);
+   });
+
    it("names each file in the package's own folder, in keys and texts", () => {
       const compiled = compileURL("m.malloy").href;
       const own = pathToFileURL(path.join(PACKAGE, "m.malloy")).href;

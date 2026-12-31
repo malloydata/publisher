@@ -17,9 +17,6 @@ import {
    expect,
    it,
 } from "bun:test";
-import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
 import { ChatModelSlot } from "../llm/chat_model_slot";
 import { setRetrievalConfig } from "../../settings/retrieval_config";
 import type { Package } from "../../service/package/package";
@@ -29,44 +26,33 @@ import {
    summaryReply,
    type ScriptedChat,
 } from "../../test_helpers/get_context_llm_harness";
-import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
-import {
-   createCatalogTables,
-   createSourceSummariesTable,
-} from "../../storage/duckdb/schema";
+import { memoryDerivedStore } from "../../test_helpers/derived_store_fixture";
+import type { DerivedStore } from "../../storage/derived_store";
 import { KEY_SEPARATOR, type EmbeddableEntity } from "./embedding_index";
-import { deletePackageEmbeddings } from "./purge";
 import { SyncRequestBudget } from "../llm/llm_calls";
 import {
    SOURCE_SUMMARY_SMALL_CONTEXT_PROMPT_CHARS,
    SourceSummaryStageError,
+   currentSummaryHashes,
    loadSourceSummaries,
    resolveSourceSummaries,
    resolveSourceSummarySettings,
+   type SourceSummarySettings,
 } from "./source_summaries";
 
-let tempDir: string;
-let db: DuckDBConnection;
+let derived: DerivedStore;
 
 beforeAll(async () => {
-   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "summary-build-spec-"));
-   db = new DuckDBConnection(path.join(tempDir, "test.db"));
-   await db.initialize();
-   await createSourceSummariesTable(db);
-   // deletePackageEmbeddings also clears the engine's tables.
-   await createCatalogTables(db);
+   derived = await memoryDerivedStore();
 });
 
-afterAll(async () => {
-   await db.close();
-   fs.rmSync(tempDir, { recursive: true, force: true });
-});
+afterAll(() => derived.close());
 
 // The chat model in force, as a registry holds it; fresh per case.
 let chatSlot: ChatModelSlot;
 beforeEach(async () => {
    chatSlot = new ChatModelSlot();
-   await db.run("DELETE FROM source_summaries");
+   await derived.deleteOwned("env");
 });
 
 afterEach(() => {
@@ -137,8 +123,9 @@ async function step(
 ) {
    const settings = resolveSourceSummarySettings(pkg, chatSlot);
    if (!settings) return undefined;
+   last = { entities: ents, settings };
    return resolveSourceSummaries({
-      db,
+      derived,
       environmentName: "env",
       packageName: "build",
       entities: ents,
@@ -147,12 +134,23 @@ async function step(
    });
 }
 
+/** What the last {@link step} that ran was asked for. */
+let last: {
+   entities: readonly EmbeddableEntity[];
+   settings: SourceSummarySettings;
+};
+
 /** The stored summaries by source name; every source here is in one file. */
 const rows = async () =>
    new Map(
-      [...(await loadSourceSummaries(db, "env", "build"))].map(
-         ([key, value]) => [key.split(KEY_SEPARATOR)[1], value],
-      ),
+      [
+         ...(await loadSourceSummaries(
+            derived,
+            "env",
+            "build",
+            currentSummaryHashes(last.entities, last.settings, new WeakMap()),
+         )),
+      ].map(([key, value]) => [key.split(KEY_SEPARATOR)[1], value]),
    );
 
 // ---------------------------------------------------------------------------
@@ -301,7 +299,12 @@ describe("source summaries in the index build", () => {
    it("with no LLM configured, auto acts as off", async () => {
       chatSlot.override(null);
       expect(await step(pkgWith())).toBeUndefined();
-      expect([...(await rows()).keys()]).toEqual([]);
+      expect(
+         await derived.rows(
+            { environmentName: "env", packageName: "build" },
+            "summary",
+         ),
+      ).toEqual([]);
    });
 
    it("enabled: true with an LLM runs the step like auto", async () => {
@@ -315,7 +318,7 @@ describe("source summaries in the index build", () => {
       chatSlot.override(chatFor().model, { concurrency: 1 });
       await step(pkgWith());
       expect((await rows()).size).toBe(2);
-      await deletePackageEmbeddings(db, "env", "build");
+      await derived.deleteOwned("env", "build");
       expect((await rows()).size).toBe(0);
    });
 });

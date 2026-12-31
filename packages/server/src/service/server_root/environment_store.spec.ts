@@ -3480,6 +3480,8 @@ describe("EnvironmentStore embeddings cleanup wiring", () => {
 
       // The mock repository reports no environment row, so there is no row to
       // delete: the cleanup still runs, and has run when the call returns.
+      // Start-up cleans up rows nothing names; only the delete counts here.
+      embeddingCleanupRuns.length = 0;
       await store.deletePackageFromDatabase("wiring-env", "wiring-pkg");
 
       const deletes = embeddingCleanupRuns.filter((r) =>
@@ -3493,6 +3495,8 @@ describe("EnvironmentStore embeddings cleanup wiring", () => {
       const store = storeWithCleanupHooks();
       await store.finishedInitialization;
 
+      // Start-up cleans up rows nothing names; only the delete counts here.
+      embeddingCleanupRuns.length = 0;
       await store.deleteEnvironmentFromDatabase("wiring-env");
 
       const deletes = embeddingCleanupRuns.filter((r) =>

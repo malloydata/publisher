@@ -266,7 +266,6 @@ export const SPEC_ONLY_EXPORTS = {
    "storage/duckdb/schema.ts#ColumnShape": SPEC_ONLY,
    "storage/duckdb/schema.ts#constrainedColumnsOf": SPEC_ONLY,
    "storage/duckdb/schema.ts#createCatalogTables": SPEC_ONLY,
-   "storage/duckdb/schema.ts#createSourceSummariesTable": SPEC_ONLY,
    "storage/duckdb/schema.ts#planColumnReconcile": SPEC_ONLY,
    "utils.ts#compiledImports": SPEC_ONLY,
    "utils.ts#packageTextReader": SPEC_ONLY,

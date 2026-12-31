@@ -221,6 +221,14 @@ function droppedOnPurpose(release: string, table: string): boolean {
    return false;
 }
 
+/** Tables 0047 empties: the search index makes their rows again, in its own store. */
+const EMPTIED_TABLES = [
+   "catalog_embeddings",
+   "value_embeddings",
+   "dimension_value_reads",
+   "source_summaries",
+];
+
 describe("upgrading a store from each release before the ledger", () => {
    for (const { release } of SCHEMA_ERAS) {
       it(`${release}: reaches today's schema and keeps every row it was not meant to drop`, async () => {
@@ -263,6 +271,10 @@ describe("upgrading a store from each release before the ledger", () => {
                : [];
             if (droppedOnPurpose(release, table)) {
                expect(now).toEqual([]);
+               continue;
+            }
+            if (EMPTIED_TABLES.includes(table)) {
+               expect([table, now]).toEqual([table, []]);
                continue;
             }
             expect(now).toHaveLength(rows.length);
@@ -774,12 +786,10 @@ describe("--init", () => {
       const db = await store();
       await initializeSchema(db);
       await db.run(
-         `INSERT INTO dimension_value_reads VALUES ('e', 'p', 's.d', '', 'k', FALSE, '[]', now())`,
+         `INSERT INTO node_questions VALUES ('e', 'p', 's.d', 'i', 'h', 'm', '[]', now())`,
       );
       await initializeSchema(db, true);
-      expect(await db.all("SELECT * FROM dimension_value_reads")).toHaveLength(
-         1,
-      );
+      expect(await db.all("SELECT * FROM node_questions")).toHaveLength(1);
    });
 
    it("drops every table but the retrieval caches, the relics included, and re-records the ledger", async () => {
@@ -789,7 +799,7 @@ describe("--init", () => {
          `INSERT INTO environments (id, name, path, description, metadata, created_at, updated_at) VALUES ('e', 'e', '/e', NULL, NULL, now(), now())`,
       );
       await db.run(
-         `INSERT INTO dimension_value_reads VALUES ('e', 'p', 's.d', '', 'k', FALSE, '[]', now())`,
+         `INSERT INTO node_questions VALUES ('e', 'p', 's.d', 'i', 'h', 'm', '[]', now())`,
       );
       // A relic no release declares any more: a hand-kept drop list missed these.
       await db.run("CREATE TABLE build_manifests (id VARCHAR)");
@@ -797,9 +807,7 @@ describe("--init", () => {
       await initializeSchema(db, true);
 
       expect(await db.all("SELECT * FROM environments")).toEqual([]);
-      expect(await db.all("SELECT * FROM dimension_value_reads")).toHaveLength(
-         1,
-      );
+      expect(await db.all("SELECT * FROM node_questions")).toHaveLength(1);
       expect(
          await db.all(
             "SELECT 1 FROM duckdb_tables() WHERE table_name = 'build_manifests'",

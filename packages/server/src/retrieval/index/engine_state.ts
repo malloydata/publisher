@@ -39,7 +39,7 @@ import type {
    EmbeddingModel,
    JsonChatRequest,
 } from "../llm/types";
-import { deleteEngineRows } from "./catalog_store";
+import { deletePackageRows } from "./purge";
 import {
    embeddingConfigured,
    embeddingCredential,
@@ -307,8 +307,8 @@ async function droppedDuringBuild(
    states.delete(args.pkg);
    if (await nameStillServed(args)) return true;
    try {
-      await deleteEngineRows(
-         args.catalog.getDuckDbConnection(),
+      await deletePackageRows(
+         args.catalog,
          args.environmentName,
          args.packageName,
       );
@@ -547,6 +547,7 @@ async function buildFor(
       packageName,
    );
    const db = args.catalog.getDuckDbConnection();
+   const derived = args.catalog.getDerivedStore();
    const retrieval = pkg.getRetrievalSettings?.();
    const settings = fcjSettingsOf(retrieval);
    // A credential file with no key now: build without what it serves, and
@@ -602,7 +603,7 @@ async function buildFor(
    if (summarySettings && !lacked.llm) {
       try {
          await resolveSourceSummaries({
-            db,
+            derived,
             environmentName,
             packageName,
             entities: pkgIndex.directEntities,
@@ -623,7 +624,7 @@ async function buildFor(
    }
    if (summarySettings) {
       storedSummaries = await loadSourceSummaries(
-         db,
+         derived,
          environmentName,
          packageName,
          currentSummaryHashes(
@@ -636,6 +637,7 @@ async function buildFor(
    const index = await buildFcjIndex({
       pkgIndex,
       db,
+      derived,
       provider,
       environmentName,
       packageName,
@@ -708,6 +710,13 @@ function noticingNoEmbeddingKey(
    return {
       provider: provider.provider,
       model: provider.model,
+      get address() {
+         try {
+            return provider.address;
+         } catch (error) {
+            throw noticed(error);
+         }
+      },
       dimensions: provider.dimensions,
       maxBatch: provider.maxBatch,
       minSimilarity: provider.minSimilarity,

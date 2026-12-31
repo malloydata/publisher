@@ -1,8 +1,7 @@
 node_modules
 dist
 src/api.ts
-publisher.db
-publisher.db.wal
+publisher.db*
 publisher_data
 
 coverage

@@ -47,6 +47,7 @@ import { dropRetiredColumns } from "./0043_drop_retired_columns";
 import { dropVersionsIndexes } from "./0044_drop_versions_indexes";
 import { dropVersionsColumns } from "./0045_drop_versions_columns";
 import { refuseBefore0310 } from "./0046_refuse_before_0310";
+import { emptyRetrievalTables } from "./0047_empty_retrieval_tables";
 import type { Migration } from "./migration";
 
 /**
@@ -103,4 +104,5 @@ export const MIGRATIONS: readonly Migration[] = [
    dropVersionsIndexes,
    dropVersionsColumns,
    refuseBefore0310,
+   emptyRetrievalTables,
 ];

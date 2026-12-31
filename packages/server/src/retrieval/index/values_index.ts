@@ -62,7 +62,12 @@ import {
 import { logger } from "../../logger";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
 import { parseEnvironmentName } from "../../service/core/identity";
-import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
+import {
+   type DerivedStore,
+   jsonPayload,
+   readJsonPayload,
+} from "../../storage/derived_store";
+import { valueReadKey } from "../../service/address/derived_keys";
 import {
    editDistance,
    normalizeText,
@@ -78,7 +83,6 @@ import type { Catalog, CatalogNode, PartitionKey } from "../model/catalog";
 import { fieldPathOf } from "../model/package_entities";
 import type { DocParts } from "./doc_parts";
 import { dot } from "./vectors";
-import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
 import { withPackageSandboxUse } from "../../service/duckdb/package_sandbox_use";
 import { canonicalJson, sha256Hex } from "../../service/address/digest";
 
@@ -257,11 +261,7 @@ const VALUE_READ_BUDGET_MS = 300_000;
 const VALUE_REUSE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** One stored read: one dimension under one combination of givens. */
-export interface StoredRead {
-   dimension: string;
-   /** The combination as JSON, "" with none (givensId). */
-   givens: string;
-   readKey: string;
+interface StoredRead {
    truncated: boolean;
    values: CountedValues["values"];
    readAt: number;
@@ -826,12 +826,11 @@ export async function buildValueIndex(args: {
       boundData?: (node: CatalogNode) => string;
    };
    /**
-    * Where the index is written, and where each read is stored and found
-    * again: a read stored by an earlier build is reused while its source's
+    * Where each read is stored and found again: a read stored by an earlier build is reused while its source's
     * definition, the dimension, the cap, the givens and the bound data it
     * read are unchanged and it is younger than {@link VALUE_REUSE_MAX_AGE_MS}.
     */
-   db?: DuckDBConnection;
+   derived?: DerivedStore;
    shouldStop?: () => boolean;
    /** Test seam for {@link VALUE_READ_BUDGET_MS}. */
    readBudgetMs?: number;
@@ -859,16 +858,23 @@ export async function buildValueIndex(args: {
    const started = Date.now();
    const budgetMs = args.readBudgetMs ?? VALUE_READ_BUDGET_MS;
    const maxAgeMs = args.reuseMaxAgeMs ?? VALUE_REUSE_MAX_AGE_MS;
-   const stored =
-      args.db && args.read
-         ? await loadReads(
-              args.db,
-              args.read.environmentName,
-              args.read.packageName,
-           )
-         : new Map<string, StoredRead>();
-   /** Every read this build holds, reused or new: what is stored at the end. */
-   const reads: StoredRead[] = [];
+   const store =
+      args.derived && args.read
+         ? {
+              derived: args.derived,
+              owner: {
+                 environmentName: args.read.environmentName,
+                 packageName: args.read.packageName,
+              },
+           }
+         : undefined;
+   const stored = store
+      ? await loadReads(store.derived, store.owner)
+      : new Map<string, StoredRead>();
+   /** The reads this build made, by key: saved at the end. */
+   const made = new Map<string, StoredRead>();
+   /** The key of every read this build wants, made or not. */
+   const wanted = new Set<string>();
    const connections = args.read ? await connectionsDigest(args.read) : "";
    const values: IndexedValue[] = [];
    const givenCombinations = combinationsOf(args.givens);
@@ -948,12 +954,16 @@ export async function buildValueIndex(args: {
          partitionKey,
       );
       const givenIds = combinations.map(givensId);
+      const keys = givenIds.map((givens) =>
+         readKey
+            ? valueReadKey({ readKey, dimension: node.key, givens })
+            : undefined,
+      );
+      for (const key of keys) if (key) wanted.add(key);
       const now = Date.now();
-      const kept = givenIds.map((id) => {
-         const old = stored.get(`${node.key}\u0000${id}`);
-         return readKey && old?.readKey === readKey && now < dueAt(old.readAt)
-            ? old
-            : undefined;
+      const kept = keys.map((key) => {
+         const old = key ? stored.get(key) : undefined;
+         return old && now < dueAt(old.readAt) ? old : undefined;
       });
       // When each combination was read: a kept read's own time, a new
       // read's once it completes. One not read (failed, or past the
@@ -983,7 +993,6 @@ export async function buildValueIndex(args: {
             async (givens, i) => {
                const old = kept[i];
                if (old) {
-                  reads.push(old);
                   return { values: old.values, truncated: old.truncated };
                }
                // Checked before every read, so a dimension with many
@@ -1011,11 +1020,9 @@ export async function buildValueIndex(args: {
                });
                const readAt = Date.now();
                readAts[i] = readAt;
-               if (readKey) {
-                  reads.push({
-                     dimension: node.key,
-                     givens: givenIds[i],
-                     readKey,
+               const key = keys[i];
+               if (key) {
+                  made.set(key, {
                      truncated: fresh.truncated,
                      values: fresh.values,
                      readAt,
@@ -1073,24 +1080,23 @@ export async function buildValueIndex(args: {
          noteDue();
       }
    }
-   // A build that stopped (its package was replaced or removed) read only
-   // part of what it wanted, and saving makes the stored rows equal to what
-   // it read: it saves nothing, so a replacement under the same name reuses
-   // every stored read.
-   if (args.db && args.read && !args.shouldStop?.()) {
+   // A build that stopped (its package was replaced or removed) saw only part
+   // of what it wanted: it saves nothing and deletes nothing, so a replacement
+   // under the same name reuses every stored read.
+   if (store && !args.shouldStop?.()) {
+      const { derived, owner } = store;
+      await derived.save(
+         owner,
+         "value_read",
+         [...made].map(([key, read]) => ({ key, payload: readPayload(read) })),
+      );
+      // At once, with no time kept: these are the database's data.
       try {
-         await saveReads(
-            args.db,
-            args.read.environmentName,
-            args.read.packageName,
-            reads,
-         );
+         await derived.deleteUnwanted(owner, "value_read", wanted);
       } catch (error) {
          logger.warn(
-            "[get_context fcj] The value reads could not be written to their table",
-            {
-               error: error instanceof Error ? error.message : String(error),
-            },
+            "[get_context fcj] Value reads that are no longer wanted could not be deleted; the next build tries again",
+            { error: error instanceof Error ? error.message : String(error) },
          );
       }
    }
@@ -1202,20 +1208,25 @@ function readKeyOf(
    );
 }
 
-/** The package's stored reads, by dimension and givens. Empty when unreadable. */
+function readPayload(read: StoredRead): Uint8Array {
+   return jsonPayload({
+      readAt: read.readAt,
+      truncated: read.truncated,
+      values: read.values.map((v) =>
+         v.key === undefined ? [v.value, v.count] : [v.value, v.count, v.key],
+      ),
+   });
+}
+
+/** The package's stored reads, by key. Empty when unreadable. */
 async function loadReads(
-   db: DuckDBConnection,
-   environmentName: string,
-   packageName: string,
+   derived: DerivedStore,
+   owner: { environmentName: string; packageName: string },
 ): Promise<Map<string, StoredRead>> {
    const out = new Map<string, StoredRead>();
-   let rows: Array<Record<string, unknown>>;
+   let rows: Awaited<ReturnType<DerivedStore["rows"]>>;
    try {
-      rows = await db.all<Record<string, unknown>>(
-         `SELECT dimension_key, givens, read_key, truncated, read_values, epoch_ms(read_at) AS read_ms
-          FROM dimension_value_reads WHERE environment_name = ? AND package_name = ?`,
-         [environmentName, packageName],
-      );
+      rows = await derived.rows(owner, "value_read");
    } catch (error) {
       logger.warn(
          "[get_context fcj] Stored value reads could not be loaded; every dimension is read",
@@ -1224,15 +1235,16 @@ async function loadReads(
       return out;
    }
    for (const row of rows) {
-      let parsed: unknown;
-      try {
-         parsed = JSON.parse(String(row.read_values));
-      } catch {
+      const read = readJsonPayload(row.payload) as {
+         readAt?: unknown;
+         truncated?: unknown;
+         values?: unknown;
+      } | null;
+      if (typeof read?.readAt !== "number" || !Array.isArray(read.values)) {
          continue;
       }
-      if (!Array.isArray(parsed)) continue;
       const values: CountedValues["values"] = [];
-      for (const v of parsed) {
+      for (const v of read.values) {
          if (!Array.isArray(v) || typeof v[0] !== "string") continue;
          values.push({
             value: v[0],
@@ -1240,66 +1252,11 @@ async function loadReads(
             ...(typeof v[2] === "string" ? { key: v[2] } : {}),
          });
       }
-      const read: StoredRead = {
-         dimension: String(row.dimension_key),
-         givens: String(row.givens),
-         readKey: String(row.read_key),
-         truncated: Boolean(row.truncated),
+      out.set(row.key, {
+         truncated: read.truncated === true,
          values,
-         readAt: Number(row.read_ms),
-      };
-      out.set(`${read.dimension}\u0000${read.givens}`, read);
-   }
-   return out;
-}
-
-const READ_SPEC: RowDiffSpec = {
-   table: "dimension_value_reads",
-   keyColumns: ["dimension_key", "givens"],
-   valueColumns: [
-      { name: "read_key" },
-      { name: "truncated" },
-      { name: "read_values" },
-      { name: "read_at" },
-   ],
-};
-
-/**
- * Make the package's stored reads equal this build's, as a diff in one
- * transaction: a read that was reused is not written, a read made again is
- * updated, a dimension that is gone is deleted.
- * @internal exported for the specs
- */
-export async function saveReads(
-   db: DuckDBConnection,
-   environmentName: string,
-   packageName: string,
-   reads: readonly StoredRead[],
-): Promise<void> {
-   const seen = new Set<string>();
-   const rows: DesiredRow[] = [];
-   for (const r of reads) {
-      const id = `${r.dimension}\u0000${r.givens}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const values = JSON.stringify(
-         r.values.map((v) =>
-            v.key === undefined
-               ? [v.value, v.count]
-               : [v.value, v.count, v.key],
-         ),
-      );
-      rows.push({
-         key: [r.dimension, r.givens],
-         params: [
-            r.readKey,
-            r.truncated,
-            values,
-            new Date(r.readAt).toISOString(),
-         ],
+         readAt: read.readAt,
       });
    }
-   await db.transaction(async (tx) => {
-      await writeRowDiff(tx, READ_SPEC, environmentName, packageName, rows);
-   });
+   return out;
 }

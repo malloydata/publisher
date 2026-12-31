@@ -200,7 +200,7 @@
         "embedded": 311,
         "reused": 0,
         "deleted": 0,
-        "charsEmbedded": 24053,
+        "charsEmbedded": 19674,
         "dims": 64
       },
       "keywordDocs": 89,
@@ -227,9 +227,9 @@
       "publisher.json retrieval.fcj.twinRule no longer does anything and is ignored: the search engine it tuned is gone; get_context now ranks by source with one judge call per source. Fix: remove the key."
     ],
     "traffic": {
-      "embedding_calls": 2,
-      "embedded_texts": 311,
-      "embedded_texts_sha256": "c54dfd6eaf4b7b21e54b6fc772d166d1aed27ca1b1339b4409bd51f257c9abb4",
+      "embedding_calls": 1,
+      "embedded_texts": 221,
+      "embedded_texts_sha256": "152f5ebc75c8d5cd5c1e822572a24af2617d0f96424cc06cbcab5ac14968d34e",
       "chat_calls_by_kind": {
         "questions": 5,
         "source_summary": 10

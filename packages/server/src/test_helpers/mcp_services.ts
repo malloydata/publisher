@@ -25,6 +25,7 @@ export function mcpServicesFor(store: unknown): McpServices {
    const retrieval = new RetrievalService(environmentStore, {
       getDuckDbConnection: () =>
          environmentStore.storageManager.getDuckDbConnection(),
+      getDerivedStore: () => environmentStore.storageManager.getDerivedStore(),
    });
    const querySlots = new QuerySlots();
    const queryUseCase = new QueryUseCase(environmentStore, querySlots);

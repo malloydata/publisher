@@ -23,6 +23,7 @@
 import type { ChatModel, EmbeddingModel } from "../llm/types";
 import type { FcjSettings } from "../../service/package/package_retrieval_settings";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
+import type { DerivedStore } from "../../storage/derived_store";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { logger } from "../../logger";
 import { humanizeName } from "./embedding_index";
@@ -31,7 +32,7 @@ import type { PackageIndex } from "../model/types";
 import type { StoredSourceSummary } from "./source_summaries";
 import { summaryKey } from "./source_summaries";
 import {
-   buildCatalog,
+   buildReadableCatalog,
    withCatalogInput,
    type Catalog,
    type CatalogNode,
@@ -158,7 +159,10 @@ function valuesFacetText(node: CatalogNode, values: readonly string[]) {
 
 export async function buildFcjIndex(args: {
    pkgIndex: PackageIndex;
+   /** Holds the chat model's stored doc parts and questions (llm_cache.ts). */
    db: DuckDBConnection;
+   /** Holds the rest of what a build keeps: vectors, value reads, summaries. */
+   derived: DerivedStore;
    provider: EmbeddingModel | null;
    environmentName: string;
    packageName: string;
@@ -190,9 +194,9 @@ export async function buildFcjIndex(args: {
    ) => void;
 }): Promise<FcjIndex> {
    const started = Date.now();
-   const { db, environmentName, packageName, settings } = args;
+   const { db, derived: store, environmentName, packageName, settings } = args;
    const catalog = await withCatalogInput(args.pkgIndex, (input) =>
-      buildCatalog({ ...input, unservedCopies: UNSERVED_COPIES }),
+      buildReadableCatalog({ ...input, unservedCopies: UNSERVED_COPIES }),
    );
    const searched = [...catalog.nodes.values()];
 
@@ -271,7 +275,7 @@ export async function buildFcjIndex(args: {
          catalog,
          parts,
          cap: settings.valueCap,
-         db,
+         derived: store,
          ...(args.valueRead
             ? {
                  read: {
@@ -294,6 +298,11 @@ export async function buildFcjIndex(args: {
       values = built.index;
       valueReport = built.report;
       valuesDueAt = built.valuesDueAt;
+   } else if (!args.shouldStop?.()) {
+      // Turned off: what earlier builds read from the database goes at once.
+      const owner = { environmentName, packageName };
+      await store.deleteUnwanted(owner, "value_read", []);
+      await store.deleteUnwanted(owner, "value_vector", []);
    }
 
    // Questions.
@@ -379,7 +388,7 @@ export async function buildFcjIndex(args: {
    };
    if (args.provider) {
       const out = await syncVectors({
-         db,
+         derived: store,
          provider: args.provider,
          environmentName,
          packageName,
@@ -404,7 +413,7 @@ export async function buildFcjIndex(args: {
    // leaves the values matched by spelling only and is named in the report;
    // the build goes on, unlike a failure of the vectors step above.
    const valueVectorReport = await embedValues({
-      db,
+      derived: store,
       provider: args.provider,
       environmentName,
       packageName,
@@ -472,9 +481,9 @@ export async function buildFcjIndex(args: {
    };
 }
 
-/** Embed the value index's distinct values into `value_embeddings` and attach them. */
+/** Embed the value index's distinct values, keep the vectors and attach them. */
 async function embedValues(args: {
-   db: DuckDBConnection;
+   derived: DerivedStore;
    provider: EmbeddingModel | null;
    environmentName: string;
    packageName: string;
@@ -500,12 +509,12 @@ async function embedValues(args: {
    }
    try {
       const out = await syncVectors({
-         db: args.db,
+         derived: args.derived,
          provider: args.provider,
          environmentName: args.environmentName,
          packageName: args.packageName,
          rows: texts.map((t) => ({ node: t, facet: "value", text: t })),
-         table: "value_embeddings",
+         kind: "value_vector",
          ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
       });
       const byValue = new Map<string, Float32Array>();

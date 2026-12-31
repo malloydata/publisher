@@ -114,7 +114,7 @@ export class DuckDBConnection implements CatalogDriver {
    private connection: NeoConnection | null = null;
    private dbPath: string;
    /** The store's own connection (`storeConn`, rank 95): one call at a time. */
-   private readonly mutex = new Lock("storeConn", "duckdb");
+   private readonly mutex: Lock;
    /** The type of a fatal error the current instance hit, until it is replaced. */
    private invalidatedBy: "INTERNAL" | "FATAL" | null = null;
    /** A replacement failed to open; the next call retries once. */
@@ -122,8 +122,22 @@ export class DuckDBConnection implements CatalogDriver {
    /** The instance's native state is unknown, so no statement runs until a restart. */
    private unrecoverable = false;
 
-   constructor(dbPath?: string) {
+   /**
+    * A `disposable` database holds nothing that cannot be made again
+    * (derived_file.ts). Its owner replaces it when it fails, so a fatal error
+    * closes it for good, quietly, and never fails liveness.
+    */
+   private readonly disposable: boolean;
+
+   constructor(dbPath?: string, options: { disposable?: boolean } = {}) {
       this.dbPath = dbPath || path.join(process.cwd(), "publisher.db");
+      this.disposable = options.disposable ?? false;
+      // Its key sorts after the records' own, so a delete may take it while it
+      // holds the records' connection, and never the other way round.
+      this.mutex = new Lock(
+         "storeConn",
+         this.disposable ? "duckdb-derived" : "duckdb",
+      );
    }
 
    /** The file this connection opens (`:memory:` for an in-memory database). */
@@ -136,7 +150,9 @@ export class DuckDBConnection implements CatalogDriver {
          await this.open();
       } catch (err) {
          const message = err instanceof Error ? err.message : String(err);
-         logger.error("Failed to create DuckDB database:", err);
+         if (!this.disposable) {
+            logger.error("Failed to create DuckDB database:", err);
+         }
          throw new Error(`Failed to initialize DuckDB: ${message}`);
       }
    }
@@ -370,7 +386,7 @@ export class DuckDBConnection implements CatalogDriver {
 
    private markStoreUnrecoverable(): void {
       this.unrecoverable = true;
-      markStoreUnrecoverable();
+      if (!this.disposable) markStoreUnrecoverable();
    }
 
    /** The open connection; call under the mutex, so a queued call sees a replacement. */
@@ -397,6 +413,18 @@ export class DuckDBConnection implements CatalogDriver {
       const type = this.invalidatedBy;
       if (!type) return;
       this.invalidatedBy = null;
+      if (this.disposable) {
+         this.unrecoverable = true;
+         try {
+            this.connection?.closeSync();
+            this.instance?.closeSync();
+         } catch {
+            // Its native state is unknown; no statement reaches it again.
+         }
+         this.connection = null;
+         this.instance = null;
+         return;
+      }
       logger.error("The publisher.db DuckDB instance was invalidated", {
          code: "duckdb_store_invalidated",
          fatalType: type,
