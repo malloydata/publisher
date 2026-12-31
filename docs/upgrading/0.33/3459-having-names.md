@@ -4,7 +4,7 @@ breaking: yes
 situation: A view or query with a `having:`, or with an aggregate inside a `calculate:`
 before: a name in a `having:` read whichever of the source and the output had it, and an aggregate inside a `having:` or a `calculate:` read the output
 after: Malloy 0.0.443 reads a name outside an aggregate as an output field and a name inside an aggregate as a source field, in a `having:`, and an aggregate inside a `calculate:` reads the source too. Seven forms no longer compile, so a package that holds one does not load, and four forms compile and give a different result with no message
-action: Rewrite each form as [the lists below](#having-names-in-malloy-00443) say. Every rewrite there gives the same rows on 0.32 and on 0.33, so make them before you upgrade
+action: Rewrite each form as [the lists below](#having-names-in-malloy-00443) say. Each rewrite there gives the same rows on 0.32 as on 0.33, so make them before you upgrade. Those rows are what the old form gave on 0.32, except where 0.32's answer was wrong (form 6 and R4) and where you choose to read the source's column (R1 to R3)
 check: Run the 0.33 server in check mode over your config, `npx @malloy-publisher/server@<0.33 version> --check --config <file>`. It compiles every package, prints each refused form as `file:line:col`, binds no port and leaves the server root alone. Then search your models for the four forms that change their result, which no error announces.
 rollback: 0.32 reads the old forms as it did. A model rewritten as the lists below say gives the same rows on both.
 ---
@@ -17,7 +17,8 @@ A `having:` belongs to a stage that has a `group_by:`.
 
 The examples read a source with the columns `state`, `code` and `elevation` and the measures
 `c is count()` and `total is elevation.sum()`. Each example and each rewrite was compiled and run on
-Malloy 0.0.442 and 0.0.443 over DuckDB; every rewrite returned the same rows on both.
+Malloy 0.0.442 and 0.0.443 over DuckDB; every rewrite returned the same rows on both. For forms 1 to 5 and 7 those are also the
+rows the old form returned on 0.0.442.
 
 #### Seven forms that no longer compile
 
@@ -57,8 +58,8 @@ run: t -> { aggregate: c; having: c > 10 }
   The same for a later stage (`-> { aggregate: m is c.max() } -> { select: *; where: m > 1 }`) and for a
   refinement (`run: t -> tot -> { select: *; where: c > 1 }` in place of `tot + { having: c > 1 }`).
 - In a nest, `nest: x is { aggregate: c; having: c > 1 }` becomes
-  `nest: x is { aggregate: c } -> { select: *; where: c > 1 }`. The nest is then a list with one row or
-  none, where on 0.32 it was one record whose `c` was null when the condition failed.
+  `nest: x is { aggregate: c is pick c when c > 1 else null }`. That keeps what 0.32 answered: one record,
+  whose `c` is null when the condition fails.
 
 **4. A `having:` in an `index:` query.**
 
@@ -122,8 +123,9 @@ No error or warning announces these. Each needs a name that is both an output fi
 field of the source: `group_by: state is code`, a recode or a bucket under the column's own name. Where
 the output is the source field itself (`group_by: state`), nothing changes.
 
-**R1. An aggregate's own `where:` inside a `having:`**, written inline, on a measure of the source that the stage
-does not output (`having: total { where: state = 'CA' } > 0`) or on a joined aggregate.
+**R1. An aggregate's own `where:` inside a `having:`**, written inline, on a joined aggregate, or on a measure that is
+not in the stage's output under that name: `having: total { where: state = 'CA' } > 0` where the stage
+outputs no `total`, or outputs it renamed (`aggregate: tt is total`).
 
 ```malloy
 run: t -> { group_by: state is code; aggregate: c; having: count() { where: state = 'CA' } > 0 }
