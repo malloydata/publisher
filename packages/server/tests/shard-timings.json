@@ -1973,6 +1973,7 @@
       "tests/integration/connections/ssh_proxy.integration.spec.ts": 391,
       "tests/integration/crash_matrix.integration.spec.ts": 126654,
       "tests/integration/crash_matrix_resume.integration.spec.ts": 76539,
+      "tests/integration/crash_matrix_store_writes.integration.spec.ts": 85000,
       "tests/integration/crash_matrix_warehouse.integration.spec.ts": 745,
       "tests/integration/dashboards/dashboard_write.integration.spec.ts": 5743,
       "tests/integration/dashboards/dashboards.integration.spec.ts": 2365,

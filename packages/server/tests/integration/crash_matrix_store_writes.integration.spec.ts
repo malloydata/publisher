@@ -28,8 +28,9 @@ import { getFreePort, pollUntil } from "../harness/spawn_server";
  * is checked.
  *
  * Each row runs on DuckDB (a file-backed connection, the catalog in
- * `publisher.db`) and, with PUBLISHER_TEST_POSTGRES_URL, on Postgres (a
- * Postgres warehouse and the catalog on Postgres). The holds are in
+ * `publisher.db`) or, with PUBLISHER_TEST_POSTGRES_URL, on Postgres in its
+ * place (a Postgres warehouse and the catalog on Postgres): the server
+ * integration job runs the first, and the Postgres job the second. The holds are in
  * crash_matrix/store_writes_hold_preload.ts.
  *
  * Debugging: CRASH_TRACE=1 makes each held server print every step it passes.
@@ -200,7 +201,9 @@ const tablesOf = (scenario: Scenario) =>
       ? [tableOf(scenario, "a"), tableOf(scenario, "b")]
       : [tableOf(scenario, "a")];
 
-for (const store of ["duckdb", ...(PG_URL ? ["postgres"] : [])] as const) {
+// One store a run: Postgres where its variable is set, and DuckDB elsewhere,
+// which the server integration job runs.
+for (const store of PG_URL ? (["postgres"] as const) : (["duckdb"] as const)) {
    describe(`crash matrix: a kill after one store write (${store})`, () => {
       const connection = store === "duckdb" ? "filedb" : "pgwh";
       let root = "";
@@ -639,7 +642,8 @@ for (const store of ["duckdb", ...(PG_URL ? ["postgres"] : [])] as const) {
             expect(await valueOf(tableOf(scenario, "a"))).toBe(
                before[scenario],
             );
-            expect(await bindingOf(scenario)).toEqual(UNBOUND);
+            // What /status says of them is left to the rows named for it: a
+            // change of it then fails those, and not every row from here.
          }
          await server.stop();
       }, 900_000);
@@ -663,6 +667,15 @@ for (const store of ["duckdb", ...(PG_URL ? ["postgres"] : [])] as const) {
          send(`${pkgApi(scenario)}/materializations`, "POST", {
             forceRefresh: true,
          });
+
+      /** The tables that the interrupted run of `scenario` recorded it writes, if any. */
+      async function recordedWrites(scenario: Scenario): Promise<unknown> {
+         const interrupted = (await settledRuns(scenario)).filter(
+            (r) => r.metadata?.errorCode === "RUN_INTERRUPTED",
+         );
+         expect(interrupted).toHaveLength(1);
+         return interrupted[0]!.metadata?.writesTables;
+      }
 
       /** What a run killed before it built anything left, and that the next build commits. */
       async function expectNothingOfTheRun(scenario: Scenario): Promise<void> {
@@ -699,6 +712,8 @@ for (const store of ["duckdb", ...(PG_URL ? ["postgres"] : [])] as const) {
             await crashAt("run-created", forced("created"));
             await server.start();
             try {
+               // Killed before the write that records them.
+               expect(await recordedWrites("created")).toBeUndefined();
                await expectNothingOfTheRun("created");
             } finally {
                await server.stop();
@@ -709,6 +724,11 @@ for (const store of ["duckdb", ...(PG_URL ? ["postgres"] : [])] as const) {
             await crashAt("run-claimed", forced("claimed"));
             await server.start();
             try {
+               // Killed after that write: a restart leaves the same either
+               // side of it, so the record itself says where the kill struck.
+               expect(await recordedWrites("claimed")).toEqual(
+                  tablesOf("claimed"),
+               );
                await expectNothingOfTheRun("claimed");
             } finally {
                await server.stop();

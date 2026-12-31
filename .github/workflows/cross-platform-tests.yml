@@ -232,7 +232,7 @@ jobs:
     name: "Linux: server integration"
     if: inputs.linux && !inputs.skip_tests && !inputs.unit_only
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    timeout-minutes: 40 # Passing runs took 24 to 26.5 minutes in December, and every spec under tests/integration joins it.
     steps:
       - uses: actions/checkout@v4
         with:
