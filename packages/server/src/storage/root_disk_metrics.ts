@@ -21,7 +21,7 @@ export type FreeSpaceDirectory = "root" | "publisher_data";
 export const ROOT_FREE_BYTES_DESCRIPTION =
    "Bytes the server can still write in `directory`, as its filesystem reports them: `root` is the server root (`publisher.db`), `publisher_data` is `publisher_data/` in it (packages), often a volume of its own. On one filesystem both read the same, so do not add them up; until `publisher_data/` exists its series reads the root's. 0 means full. Read every 15s, not at the scrape. `NaN` while it is unknown: the root is missing, the filesystem reports no size, or there is no reading from the last 60s.";
 export const SET_ASIDE_DESCRIPTION =
-   "Stores set aside under `.unusable/` in the server root (`store.onUnusable=recreate`), each a whole copy of a store that takes disk space until it is deleted. Normally 0 or 1. It can read 2 while a boot replaces an older one; more than 1 for long means a removal failed. Read every 15s, not at the scrape. `NaN` while it is unknown: the root is missing, the folder cannot be read, or there is no reading from the last 60s.";
+   "Stores set aside under `.unusable/` in the store's directory, which is the server root unless `store.directory` is set (`store.onUnusable=recreate`), each a whole copy of a store that takes disk space until it is deleted. Normally 0 or 1. It can read 2 while a boot replaces an older one; more than 1 for long means a removal failed. Read every 15s, not at the scrape. `NaN` while it is unknown: the root is missing, the folder cannot be read, or there is no reading from the last 60s.";
 
 /** The fields read of `fs.StatsFs`; Bun and newer Node releases also report `frsize`. */
 interface FilesystemStats {
@@ -138,7 +138,12 @@ export class RootDiskSampler {
    private inFlight: { reading: DiskReading; since: number } | null = null;
    private timer: ReturnType<typeof setInterval> | null = null;
 
-   constructor(root: string, probes: RootDiskProbes = {}) {
+   /** `storeDirectory` is where publisher.db is (`store.directory`): the root unless set. */
+   constructor(
+      root: string,
+      probes: RootDiskProbes = {},
+      storeDirectory: string = root,
+   ) {
       const statfs = probes.statfs ?? ((p) => fs.promises.statfs(p));
       const readdir =
          probes.readdir ??
@@ -146,7 +151,7 @@ export class RootDiskSampler {
       const stat = probes.stat ?? ((p) => fs.promises.stat(p));
       const now = (this.now = probes.now ?? (() => performance.now()));
       const data = path.join(root, PUBLISHER_DATA_DIR);
-      const unusable = path.join(root, UNUSABLE_DIR);
+      const unusable = path.join(storeDirectory, UNUSABLE_DIR);
       this.free = {
          root: new DiskReading(
             "publisher_root_free_bytes",
@@ -173,8 +178,8 @@ export class RootDiskSampler {
             const entries = await readdir(unusable).catch(undefinedIfMissing);
             // The journal of a move is a file beside the stores.
             if (entries) return entries.filter((e) => e.isDirectory()).length;
-            // No folder is no store set aside, unless the root is gone too.
-            if (!(await stat(root))) throw new Error(MISSING);
+            // No folder is no store set aside, unless its directory is gone too.
+            if (!(await stat(storeDirectory))) throw new Error(MISSING);
             return 0;
          },
          now,

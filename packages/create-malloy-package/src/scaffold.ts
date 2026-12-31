@@ -1967,6 +1967,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--ducklake-new-catalog-format",
    "--store-backend",
    "--store-on-unusable",
+   "--store-directory",
    "--materialization-scheduler-interval-ms",
    "--materialization-scheduler-max-runs",
    "--materialization-run-timeout-seconds",

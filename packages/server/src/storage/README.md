@@ -17,7 +17,7 @@ serves a source: [`docs/design/bindings.md`](../../../../docs/design/bindings.md
 ## Interface
 
 **Public files:** `DatabaseInterface.ts`, `StorageManager.ts`, `catalog_driver.ts`,
-`root_disk_metrics.ts`, `sealed_values.ts` and `mappers/`.
+`root_disk_metrics.ts`, `sealed_values.ts`, `store_directory.ts` and `mappers/`.
 
 - [`DatabaseInterface.ts`](./DatabaseInterface.ts): the port. `ResourceRepository` and the
   materialization, version-contract and statement-handle interfaces, and their records.
@@ -28,6 +28,8 @@ serves a source: [`docs/design/bindings.md`](../../../../docs/design/bindings.md
 - [`root_disk_metrics.ts`](./root_disk_metrics.ts): `RootDiskSampler`, the gauges of the server
   root's free space and of the stores set aside under `.unusable/`. Constructed in
   `boot/main_server.ts`.
+- [`store_directory.ts`](./store_directory.ts): `configuredStorePlaces`, where `publisher.db` is
+  (`store.directory`), and the checks of that place a start runs before a store opens.
 - [`sealed_values.ts`](./sealed_values.ts): `unreadableSecretField`, which finds a secret the store
   could not open, so that a connection's lookup refuses it. No key and no cipher: those are
   `secret_cipher.ts`, the store's own.
@@ -52,6 +54,7 @@ releases before 0.32.0 wrote the whole entry again, is `{}`: each start settles 
 - [`migrations/`](./migrations): numbered schema migrations; a security path.
 - [`catalog_shape.ts`](./catalog_shape.ts) checks a store's tables against the expected shape;
   [`unusable_store.ts`](./unusable_store.ts) recreates one the server cannot use, when configured.
+
 - Below the domain (layer 11 of `docs/design/server-structure.md`); R14 keeps the API types out of all but `mappers/`.
 
 ## Where to start reading

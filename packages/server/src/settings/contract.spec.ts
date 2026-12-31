@@ -2643,6 +2643,29 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("recreate"),
       },
    ],
+   "store.directory": [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "PUBLISHER_STORE_DIRECTORY",
+         env: { PUBLISHER_STORE_DIRECTORY: "/mnt/store" },
+         expect: value("/mnt/store"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_STORE_DIRECTORY: "" },
+         expect: value(undefined),
+      },
+      {
+         name: "the flag",
+         argv: ["--store-directory", "/mnt/store"],
+         expect: value("/mnt/store"),
+      },
+      {
+         name: "the file, under its key",
+         file: { store: { directory: "publisher_data/.store" } },
+         expect: value("publisher_data/.store"),
+      },
+   ],
    "duckdb.tempDirectory": [
       { name: "unset", expect: value(undefined) },
       {

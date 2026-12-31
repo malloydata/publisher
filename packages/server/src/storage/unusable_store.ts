@@ -15,6 +15,11 @@
  * one is whole. It never moves a store another process holds or has put in
  * place since the failed open: it takes a root lock, checks the files are the
  * ones that failed, and holds DuckDB's lock on the file for the move.
+ *
+ * Each file is set aside on its own disk: the database under the store's
+ * directory (`store.directory`, the server root unless set), the entries of
+ * `publisher_data/` under `publisher_data/.unusable/`. So a move is a
+ * rename, and nothing is copied from one disk to another.
  */
 
 import { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
@@ -24,8 +29,12 @@ import { DUCKDB_STORAGE_COMPATIBILITY_VERSION } from "../config";
 import { PUBLISHER_DATA_DIR } from "../constants";
 import { logger } from "../logger";
 import { lazyCounter } from "../telemetry";
+import { STORE_IN_DATA, type StorePlaces } from "./store_directory";
 
-/** The folder under the server root that holds the store set aside. */
+/**
+ * The folder that holds what was set aside: under the store's directory for
+ * the database, under `publisher_data/` for its entries.
+ */
 export const UNUSABLE_DIR = ".unusable";
 
 /** Written before the first move and removed after the last, under {@link UNUSABLE_DIR}. */
@@ -120,11 +129,11 @@ export class SetAsideRefusedError extends Error {
  * of publisher.db and its log), to tell later whether they are still the ones
  * a boot failed to open.
  */
-export function storeIdentity(root: string): string {
+export function storeIdentity(places: StorePlaces): string {
    return [DB, WAL]
       .map((name) => {
          try {
-            const s = fs.statSync(path.join(root, name));
+            const s = fs.statSync(path.join(places.directory, name));
             return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}`;
          } catch {
             return "absent";
@@ -135,7 +144,10 @@ export function storeIdentity(root: string): string {
 
 interface SetAside {
    reason: UnusableStoreReason;
+   /** Where the database is: `<store directory>/.unusable/<time>`. */
    dir: string;
+   /** Where the entries of `publisher_data/` are: `<root>/publisher_data/.unusable/<time>`. */
+   dataDir: string;
    /** What moved: `publisher.db`, `publisher.db.wal`, `publisher_data/<entry>`. */
    moved: string[];
    /** A move an earlier boot started and this one finished. */
@@ -230,11 +242,16 @@ async function holdStore(root: string): Promise<() => void> {
    return () => instance.closeSync();
 }
 
+/**
+ * Move one entry aside. A rename, since each file is set aside on its own
+ * disk; a rename can still answer EXDEV inside one folder (on an overlay
+ * disk, for a folder that came with the image), and is then a copy and a
+ * removal.
+ */
 async function moveEntry(from: string, to: string): Promise<void> {
    try {
       await fs.promises.rename(from, to);
    } catch (error) {
-      // From another filesystem (publisher_data on its own volume): copy, then remove.
       if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
       // Links as written: a relative link keeps pointing inside the copy.
       await fs.promises.cp(from, to, {
@@ -245,36 +262,59 @@ async function moveEntry(from: string, to: string): Promise<void> {
    }
 }
 
+/** What a set-aside never moves out of `publisher_data/`: what was set aside before, and a store kept there. */
+const KEPT_IN_DATA: ReadonlySet<string> = new Set([
+   UNUSABLE_DIR,
+   STORE_IN_DATA,
+]);
+
+/** The folder of `publisher_data/` that holds its entries set aside under `name`. */
+function dataSetAside(places: StorePlaces, name: string): string {
+   return path.join(places.root, PUBLISHER_DATA_DIR, UNUSABLE_DIR, name);
+}
+
 /**
- * Move what is left of the store under `root` into `dir`: publisher.db, its
- * log, and the entries of publisher_data. publisher_data itself stays, since
- * it can be a mount point, which can be neither renamed nor removed.
+ * Move what is left of the store into the set-aside named `name`:
+ * publisher.db and its log within the store's directory, the entries of
+ * publisher_data within publisher_data, each on its own disk.
+ * publisher_data itself stays, since it can be a mount point, which can be
+ * neither renamed nor removed; so do what it holds of earlier set-asides and
+ * a store kept in it ({@link STORE_IN_DATA}).
  */
-async function moveStoreInto(root: string, dir: string): Promise<string[]> {
+async function moveStoreInto(
+   places: StorePlaces,
+   name: string,
+): Promise<string[]> {
    const moved: string[] = [];
-   for (const name of [DB, WAL]) {
-      const from = path.join(root, name);
+   const dir = path.join(places.directory, UNUSABLE_DIR, name);
+   for (const file of [DB, WAL]) {
+      const from = path.join(places.directory, file);
       if (!fs.existsSync(from)) continue;
-      await moveEntry(from, path.join(dir, name));
-      moved.push(name);
+      await moveEntry(from, path.join(dir, file));
+      moved.push(file);
    }
-   const data = path.join(root, PUBLISHER_DATA_DIR);
+   const data = path.join(places.root, PUBLISHER_DATA_DIR);
    if (fs.existsSync(data)) {
-      const target = path.join(dir, PUBLISHER_DATA_DIR);
-      await fs.promises.mkdir(target, { recursive: true });
-      // The same mode as the folder it stands for, so a restriction an
-      // operator put on publisher_data/ still covers what was set aside.
-      await fs.promises.chmod(target, fs.statSync(data).mode & 0o7777);
-      for (const entry of await fs.promises.readdir(data)) {
-         await moveEntry(path.join(data, entry), path.join(target, entry));
-         moved.push(`${PUBLISHER_DATA_DIR}/${entry}`);
+      const entries = (await fs.promises.readdir(data)).filter(
+         (entry) => !KEPT_IN_DATA.has(entry),
+      );
+      if (entries.length > 0) {
+         const target = dataSetAside(places, name);
+         await fs.promises.mkdir(target, { recursive: true });
+         for (const entry of entries) {
+            await moveEntry(path.join(data, entry), path.join(target, entry));
+            moved.push(`${PUBLISHER_DATA_DIR}/${entry}`);
+         }
       }
    }
    return moved;
 }
 
-async function writeJournal(root: string, journal: Journal): Promise<void> {
-   const file = path.join(root, UNUSABLE_DIR, SET_ASIDE_JOURNAL);
+async function writeJournal(
+   places: StorePlaces,
+   journal: Journal,
+): Promise<void> {
+   const file = path.join(places.directory, UNUSABLE_DIR, SET_ASIDE_JOURNAL);
    const tmp = `${file}.tmp`;
    await fs.promises.writeFile(tmp, JSON.stringify(journal));
    // A rename, so a journal that exists is whole.
@@ -285,8 +325,10 @@ async function writeJournal(root: string, journal: Journal): Promise<void> {
  * Whether an earlier boot left a set-aside unfinished. A synchronous check,
  * so a boot with none starts opening its store at once.
  */
-export function hasInterruptedSetAside(root: string): boolean {
-   return fs.existsSync(path.join(root, UNUSABLE_DIR, SET_ASIDE_JOURNAL));
+export function hasInterruptedSetAside(places: StorePlaces): boolean {
+   return fs.existsSync(
+      path.join(places.directory, UNUSABLE_DIR, SET_ASIDE_JOURNAL),
+   );
 }
 
 /**
@@ -311,7 +353,8 @@ export class SetAsideJournalError extends Error {
  * missing file is "none": one that cannot be read, or that does not name an
  * existing destination, throws {@link SetAsideJournalError}.
  */
-async function readJournal(root: string): Promise<Journal | undefined> {
+async function readJournal(places: StorePlaces): Promise<Journal | undefined> {
+   const root = places.directory;
    const file = path.join(root, UNUSABLE_DIR, SET_ASIDE_JOURNAL);
    let text: string;
    try {
@@ -351,27 +394,33 @@ async function readJournal(root: string): Promise<Journal | undefined> {
  * every other set-aside store, best-effort: the move is complete either way,
  * and a store left behind is removed by the next set-aside.
  */
-async function finish(root: string, dir: string): Promise<void> {
-   const unusableRoot = path.join(root, UNUSABLE_DIR);
+async function finish(places: StorePlaces, name: string): Promise<void> {
+   const unusableRoot = path.join(places.directory, UNUSABLE_DIR);
    await fs.promises.rm(path.join(unusableRoot, SET_ASIDE_JOURNAL), {
       force: true,
    });
-   for (const entry of await fs.promises.readdir(unusableRoot)) {
-      if (entry === path.basename(dir)) continue;
-      try {
-         await fs.promises.rm(path.join(unusableRoot, entry), {
-            recursive: true,
-            force: true,
-         });
-      } catch (error) {
-         logger.warn(
-            "Could not remove an older publisher.db set aside; the next set-aside tries again",
-            {
-               code: "store_set_aside_prune_failed",
-               entry,
-               cause: (error as NodeJS.ErrnoException).code ?? "error",
-            },
-         );
+   for (const folder of [
+      unusableRoot,
+      path.dirname(dataSetAside(places, name)),
+   ]) {
+      const entries = await fs.promises.readdir(folder).catch(() => []);
+      for (const entry of entries) {
+         if (entry === name) continue;
+         try {
+            await fs.promises.rm(path.join(folder, entry), {
+               recursive: true,
+               force: true,
+            });
+         } catch (error) {
+            logger.warn(
+               "Could not remove an older publisher.db set aside; the next set-aside tries again",
+               {
+                  code: "store_set_aside_prune_failed",
+                  entry,
+                  cause: (error as NodeJS.ErrnoException).code ?? "error",
+               },
+            );
+         }
       }
    }
 }
@@ -382,32 +431,35 @@ function stamp(now: Date): string {
 }
 
 /**
- * Move the store under `root` into `<root>/.unusable/<time>/`, keeping only
- * that one once it is whole. `failed` is {@link storeIdentity} taken
- * when the open failed: files that differ now are someone else's, and are
- * left alone. Throws {@link SetAsideRefusedError} instead of moving a store
- * another process holds, has replaced, or is setting aside.
+ * Set the store aside under the name of `now`: the database into
+ * `<store directory>/.unusable/<time>/`, the entries of publisher_data into
+ * `<root>/publisher_data/.unusable/<time>/`, keeping only that one once it is
+ * whole. `failed` is {@link storeIdentity} taken when the open failed: files
+ * that differ now are someone else's, and are left alone. Throws
+ * {@link SetAsideRefusedError} instead of moving a store another process
+ * holds, has replaced, or is setting aside.
  */
 export async function setAsideStore(
-   root: string,
+   places: StorePlaces,
    reason: UnusableStoreReason,
    failed: string,
    now: Date = new Date(),
 ): Promise<SetAside> {
-   return withRootLock(root, async () => {
-      const release = await holdStore(root);
+   return withRootLock(places.directory, async () => {
+      const release = await holdStore(places.directory);
       try {
-         if (storeIdentity(root) !== failed) {
+         if (storeIdentity(places) !== failed) {
             throw new SetAsideRefusedError("store_changed");
          }
          // Windows renames no open file; elsewhere the hold lasts the move.
          if (process.platform === "win32") release();
-         const dir = path.join(root, UNUSABLE_DIR, stamp(now));
+         const name = stamp(now);
+         const dir = path.join(places.directory, UNUSABLE_DIR, name);
          await fs.promises.mkdir(dir, { recursive: true });
-         await writeJournal(root, { dir: path.basename(dir), reason });
-         const moved = await moveStoreInto(root, dir);
-         await finish(root, dir);
-         return { reason, dir, moved };
+         await writeJournal(places, { dir: name, reason });
+         const moved = await moveStoreInto(places, name);
+         await finish(places, name);
+         return { reason, dir, dataDir: dataSetAside(places, name), moved };
       } finally {
          release();
       }
@@ -416,23 +468,28 @@ export async function setAsideStore(
 
 /**
  * Finish a set-aside an earlier boot started and did not complete (it
- * stopped between the journal and the last move), before any store opens on
- * the root. Runs whatever `store.onUnusable` now says: the move was decided.
+ * stopped between the journal and the last move), before any store opens.
+ * Runs whatever `store.onUnusable` now says: the move was decided.
  * Undefined when there is none. A journal that cannot be read, or that names
  * no existing folder, throws {@link SetAsideJournalError}, and nothing moves.
  */
 export async function recoverInterruptedSetAside(
-   root: string,
+   places: StorePlaces,
 ): Promise<SetAside | undefined> {
-   if (!(await readJournal(root))) return undefined;
-   return withRootLock(root, async () => {
+   if (!(await readJournal(places))) return undefined;
+   return withRootLock(places.directory, async () => {
       // Read again under the lock: another process may have finished it.
-      const journal = await readJournal(root);
+      const journal = await readJournal(places);
       if (!journal) return undefined;
-      const dir = path.join(root, UNUSABLE_DIR, journal.dir);
-      const moved = await moveStoreInto(root, dir);
-      await finish(root, dir);
-      return { reason: journal.reason, dir, moved, recovered: true };
+      const moved = await moveStoreInto(places, journal.dir);
+      await finish(places, journal.dir);
+      return {
+         reason: journal.reason,
+         dir: path.join(places.directory, UNUSABLE_DIR, journal.dir),
+         dataDir: dataSetAside(places, journal.dir),
+         moved,
+         recovered: true,
+      };
    });
 }
 
@@ -476,14 +533,18 @@ function explainUnusable(reason: UnusableStoreReason): string {
 export function recordRecreation(setAside: SetAside, detail?: string): void {
    countRecreation(setAside.reason);
    const why = explainUnusable(setAside.reason);
+   const dataMoved = setAside.moved.some((m) =>
+      m.startsWith(PUBLISHER_DATA_DIR),
+   );
    logger.warn(
       setAside.recovered
-         ? `publisher.db could not be used: ${why}. Finishing the recreation an earlier boot started: set aside in ${setAside.dir}, starting on an empty store.`
-         : `publisher.db cannot be used: ${why}${detail ? ` (${detail})` : ""}. Recreating it: set aside in ${setAside.dir}, starting on an empty store.`,
+         ? `publisher.db could not be used: ${why}. Finishing the recreation an earlier boot started: set aside in ${setAside.dir}${dataMoved ? ` and ${setAside.dataDir}` : ""}, starting on an empty store.`
+         : `publisher.db cannot be used: ${why}${detail ? ` (${detail})` : ""}. Recreating it: set aside in ${setAside.dir}${dataMoved ? ` and ${setAside.dataDir}` : ""}, starting on an empty store.`,
       {
          code: "store_recreated",
          reason: setAside.reason,
          setAside: setAside.dir,
+         ...(dataMoved ? { dataSetAside: setAside.dataDir } : {}),
          moved: setAside.moved,
          ...(setAside.recovered ? { recovered: true } : {}),
       },
@@ -549,7 +610,7 @@ export function unusableStoreRemedy(
          );
          if (mode === "refuse") options.push(RECREATE);
          options.push(
-            "move publisher.db and its .wal out of the server root and start again on an empty store",
+            "move publisher.db and its .wal out of their directory (with store.directory set, the package folders out of publisher_data/ too) and start again on an empty store",
          );
          break;
       case "migration_changed":
