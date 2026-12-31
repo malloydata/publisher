@@ -3,7 +3,7 @@
 
 /** Which stored vectors a build may use: those made from the same text by the same model at the same address. */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
    ageDerivedRows,
    memoryDerivedStore,
@@ -15,6 +15,7 @@ import {
 import { createEmbeddingModel } from "../llm/registry";
 import type { EmbeddingSettings } from "../../settings/retrieval_config";
 import type { EmbeddingModel } from "../llm/types";
+import { setEventLoopYieldBudgetMsForTesting } from "../../service/core/event_loop_yield";
 import { syncVectors } from "./vectors";
 
 const owner = { environmentName: "env", packageName: "pkg" };
@@ -125,6 +126,21 @@ describe("stored vectors", () => {
       const one = model();
       await sync(one.provider, "a", "b", "c");
       expect(one.sent).toEqual(["c"]);
+   });
+
+   it("are taken up with a turn for the event loop at each", async () => {
+      const texts = Array.from({ length: 20 }, (_, i) => `text ${i}`);
+      await sync(model().provider, ...texts);
+      const budget = setEventLoopYieldBudgetMsForTesting(0);
+      const turns = spyOn(globalThis, "setImmediate");
+      try {
+         expect((await sync(model().provider, ...texts)).reused).toBe(20);
+         // Each text, each stored row and each facet put in order.
+         expect(turns.mock.calls.length).toBeGreaterThanOrEqual(60);
+      } finally {
+         turns.mockRestore();
+         setEventLoopYieldBudgetMsForTesting(budget);
+      }
    });
 
    it("that no build wants go after 30 days, and value vectors at once", async () => {

@@ -6,10 +6,16 @@ import type {
    EnvironmentPeek,
    PackageLookup,
 } from "../service/server_root/environment_ports";
+import type { Environment } from "../service/environment/environment";
 import type { Package } from "../service/package/package";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import type { EmbeddingIndexStatus } from "./index/embedding_index";
 import { deleteEnvironmentRows, deletePackageRows } from "./index/purge";
+import {
+   checkIndexes,
+   indexFromStored,
+   type IndexArgs,
+} from "./index/engine_state";
 import {
    getPackageEmbeddingStatus,
    startPackageEmbeddingSync,
@@ -114,23 +120,45 @@ export class RetrievalService {
          environmentName,
          packageName,
          loaded,
-         this.catalog,
       );
    }
 
-   /**
-    * A package entered an environment (boot, add, install, reload): queue its
-    * index build so the index is ready before the first question. Only
-    * schedules work.
-    */
-   onPackageLoaded(environmentName: string, pkg: Package): void {
-      startPackageEmbeddingSync(
-         this.registry,
-         this.environmentStore,
-         this.catalog,
+   private indexArgs(environmentName: string, pkg: Package): IndexArgs {
+      return {
+         registry: this.registry,
+         environmentStore: this.environmentStore,
+         catalog: this.catalog,
          environmentName,
+         packageName: pkg.getPackageName(),
          pkg,
-      );
+      };
+   }
+
+   /**
+    * A package is about to serve (boot, add, install, reload, a new
+    * `latest`): make its index from stored rows, so that its first search is
+    * answered in full. Asks no provider and no database.
+    */
+   beforePackageServes(environment: Environment, pkg: Package): Promise<void> {
+      return indexFromStored({
+         ...this.indexArgs(environment.getEnvironmentName(), pkg),
+         // The store's own lookup waits for the boot, which waits for this.
+         environmentStore: { getEnvironment: async () => environment },
+      });
+   }
+
+   /** It serves: queue what its index still wants. Only schedules work. */
+   onPackageLoaded(environmentName: string, pkg: Package): void {
+      startPackageEmbeddingSync(this.indexArgs(environmentName, pkg));
+   }
+
+   /** Queue the index builds that came due. Run once a minute; only schedules work. */
+   checkIndexes(): void {
+      checkIndexes({
+         registry: this.registry,
+         environmentStore: this.environmentStore,
+         catalog: this.catalog,
+      });
    }
 
    /** Rank a schema's tables for search_database_schema, through the process's schema caches. */

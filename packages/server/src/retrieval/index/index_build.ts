@@ -26,6 +26,7 @@ import type { PackageLookup } from "../../service/server_root/environment_ports"
 import type { DerivedStore } from "../../storage/derived_store";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { logger } from "../../logger";
+import { createEventLoopYielder } from "../../service/core/event_loop_yield";
 import { humanizeName } from "./embedding_index";
 import { SyncRequestBudget } from "../llm/llm_calls";
 import type { PackageIndex } from "../model/types";
@@ -60,6 +61,7 @@ import {
    type IndexValueFetcher,
    type ValueBuildReport,
 } from "./values_index";
+import { NotStoredError, type StoredOnly } from "./stored_only";
 import type { ValueRefresh } from "./value_refresh";
 import {
    syncVectors,
@@ -140,6 +142,8 @@ export interface FcjIndex {
    summaries: Map<string, string>;
    /** The provider the vectors were made with; null when there is none. */
    provider: EmbeddingModel | null;
+   /** The address they were made at, which a credential file can move. */
+   address?: string;
    report: FcjBuildReport;
 }
 
@@ -187,6 +191,8 @@ export async function buildFcjIndex(args: {
     */
    budget?: SyncRequestBudget;
    shouldStop?: () => boolean;
+   /** Make the index of stored rows, or throw a {@link NotStoredError}. */
+   storedOnly?: StoredOnly;
    /** Progress of the entity vectors step (not the value vectors). */
    onVectorProgress?: (
       progress: VectorProgress,
@@ -195,6 +201,8 @@ export async function buildFcjIndex(args: {
 }): Promise<FcjIndex> {
    const started = Date.now();
    const { db, derived: store, environmentName, packageName, settings } = args;
+   const storedOnly = args.storedOnly ? { storedOnly: args.storedOnly } : {};
+   const keepsAll = args.storedOnly ? { keepsAll: true } : {};
    const catalog = await withCatalogInput(args.pkgIndex, (input) =>
       buildReadableCatalog({ ...input, unservedCopies: UNSERVED_COPIES }),
    );
@@ -236,12 +244,15 @@ export async function buildFcjIndex(args: {
                  concurrency: docLlm.concurrency,
                  budget,
                  ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
+                 ...keepsAll,
               },
            }
          : {}),
    });
    const parts = new Map<string, DocParts>();
+   const yielder = createEventLoopYielder();
    for (const node of catalog.nodes.values()) {
+      await yielder.maybeYield();
       parts.set(node.key, partsOf(docOutcome.parts, node.doc));
    }
 
@@ -253,6 +264,7 @@ export async function buildFcjIndex(args: {
    };
    const derived = new Map<string, string>();
    for (const node of catalog.nodes.values()) {
+      await yielder.maybeYield();
       derived.set(node.key, derivedText(node, textCtx));
    }
 
@@ -293,6 +305,7 @@ export async function buildFcjIndex(args: {
             ? { refresh: args.valueRead.refresh }
             : {}),
          ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
+         ...storedOnly,
          ...(valueGivens ? { givens: valueGivens } : {}),
       });
       values = built.index;
@@ -301,8 +314,11 @@ export async function buildFcjIndex(args: {
    } else if (!args.shouldStop?.()) {
       // Turned off: what earlier builds read from the database goes at once.
       const owner = { environmentName, packageName };
-      await store.deleteUnwanted(owner, "value_read", []);
-      await store.deleteUnwanted(owner, "value_vector", []);
+      const deletes = (["value_read", "value_vector"] as const).map(
+         (kind) => () => store.deleteUnwanted(owner, kind, []),
+      );
+      if (args.storedOnly) args.storedOnly.deletes.push(...deletes);
+      else for (const run of deletes) await run();
    }
 
    // Questions.
@@ -338,6 +354,7 @@ export async function buildFcjIndex(args: {
          concurrency: qLlm.concurrency,
          budget,
          ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
+         ...keepsAll,
       });
       for (const [k, v] of run.output) questions.set(k, v);
       questionReport = {
@@ -355,6 +372,7 @@ export async function buildFcjIndex(args: {
    // Vectors.
    const rows: VectorRow[] = [];
    for (const node of searched) {
+      await yielder.maybeYield();
       rows.push({
          node: node.key,
          facet: "derived",
@@ -375,6 +393,7 @@ export async function buildFcjIndex(args: {
       }
    }
    let vectors = new Map<string, Facet[]>();
+   let address: string | undefined;
    let vectorReport: FcjBuildReport["vectors"] = {
       rows: rows.length,
       embedded: 0,
@@ -394,11 +413,13 @@ export async function buildFcjIndex(args: {
          packageName,
          rows,
          ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
+         ...storedOnly,
          ...(args.onVectorProgress
             ? { onProgress: args.onVectorProgress }
             : {}),
       });
       vectors = out.vectors;
+      address = out.address;
       vectorReport = {
          rows: out.rows,
          embedded: out.embedded,
@@ -420,6 +441,7 @@ export async function buildFcjIndex(args: {
       values,
       enabled: settings.values && settings.valueEmbeddings,
       ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
+      ...storedOnly,
    });
 
    // Keyword index, over the same texts.
@@ -477,6 +499,7 @@ export async function buildFcjIndex(args: {
       ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
       summaries,
       provider: args.provider,
+      ...(address !== undefined ? { address } : {}),
       report,
    };
 }
@@ -490,6 +513,7 @@ async function embedValues(args: {
    values: ValueIndex;
    enabled: boolean;
    shouldStop?: () => boolean;
+   storedOnly?: StoredOnly;
 }): Promise<FcjBuildReport["valueVectors"]> {
    const started = Date.now();
    const texts = args.values.distinctValues();
@@ -516,6 +540,7 @@ async function embedValues(args: {
          rows: texts.map((t) => ({ node: t, facet: "value", text: t })),
          kind: "value_vector",
          ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
+         ...(args.storedOnly ? { storedOnly: args.storedOnly } : {}),
       });
       const byValue = new Map<string, Float32Array>();
       for (const [value, facets] of out.vectors) {
@@ -531,6 +556,7 @@ async function embedValues(args: {
          ms: Date.now() - started,
       };
    } catch (error) {
+      if (error instanceof NotStoredError) throw error;
       const message = error instanceof Error ? error.message : String(error);
       logger.warn(
          "[get_context fcj] The stored values could not be embedded; they are matched by spelling only",

@@ -529,12 +529,16 @@ What to know before turning it on:
   A vector that no build has wanted for 30 days is deleted at a build of its package. `--init` keeps the vectors; each
   start deletes those of a package that nothing names any more. To embed everything again, stop the server and
   delete `publisher.db.derived` and its `.wal`.
-- When indexing starts: when a package loads, at boot, on add or install, and on reload, without waiting
-  for a question. Each batch of up to 256 rows is saved as it returns, so a failure part-way keeps what
+- When indexing starts: a load first makes the index from what is stored, before the package serves. That
+  calls no provider and reads no database, so after a restart, or with a new version whose texts are all
+  stored, the first search has the full answer. When something is missing, the build starts as soon as the
+  package serves, at boot, on add or install, on reload and when another version becomes `latest`. A search or
+  a status read starts nothing. Each batch of up to 256 rows is saved as it returns, so a failure part-way keeps what
   was saved. A 429, a 5xx or a timeout is retried up to five times with exponential backoff and jitter,
-  honouring `Retry-After`; a rejected key or another 4xx fails at once. A failed build is tried again by
-  the next question after a 60 second cool-down, or at once when a
-  [credential file](#credentials-from-a-file) changed since that build started.
+  honouring `Retry-After`; a rejected key or another 4xx fails at once. The server looks
+  once a minute for what is due: a failed build whose 60 second cool-down is over, or whose
+  [credential file](#credentials-from-a-file) changed since it started, and an index whose vectors were made at
+  another address than the one a call goes to now.
 - What a search returns while the index is building: a normal result (not an error) with empty
   `sources`, `retrieval: "indexing"`, `retrieval_progress` (`embedded` of `total` vector rows) and a
   warning that says to ask again in a few seconds. A listing
@@ -548,8 +552,8 @@ What to know before turning it on:
   failure), `indexing`, `ready` or `error`, and its `fcj` object holds the engine's own state, including
   the build report once built and `lastError.message` after a failed build. The row and entity counts
   are `0`: the engine keeps no per-entity index to count. Poll until `ready` before measuring retrieval
-  quality. After a restart every package reads `indexing` until its turn in the queue has checked its
-  stored vectors, which is quick when nothing changed.
+  quality. A package reads `indexing` when something it needs was not stored: after a first load, a changed
+  model, or an upgrade that builds the index again. After a restart that changes nothing it reads `ready` at once.
 - What was removed with the earlier search: `retrieval.indexing.maxEntities` was removed (the server
   logs a warning if it is still set, and starts), `PUBLISHER_RETRIEVAL_EMBEDDING_MIN_SIMILARITY` now applies to `search_database_schema`
   only, and a response no longer carries `below_cutoff_count` or `total_entities`. The engine has no
@@ -702,28 +706,26 @@ by its position). The key is masked in errors, as a key from a variable is.
 
 A key the provider refuses (401 or 403) is a provider error, not a missing key: the build fails, or
 the search answers `error`, as with a bad key in a variable. Once the file's key, base URL or headers
-change, the next search builds again without waiting out the cool-down; the same content written again
+change, the package is built again within a minute, without waiting out the cool-down; the same content written again
 does not count as a change. To take a key away, write
 `"apiKey": null` with a `reason` to the file before the key stops working, not after. A `null`
 with no `reason` counts as no key at all, so every search answers `error`.
 
 A package whose index was built while the embedding file held no key has no vectors. Once the file
-holds a key, the package's next `get_context` search, or the next read of its
-`GET …/packages/{pkg}/embedding-index`, starts the build again. Each package is built again at its
-own next search or read, not all at once. The same happens for a package built while the LLM file
+holds a key, the build starts again within a minute, one package after another. The same happens for a package built while the LLM file
 held no key, at the start of the build or at any index-time LLM call during it, whose index then
 lacks some questions, doc parts or summaries; the check reads the LLM file even when the package's
 judge is off. A key that arrives while a build is running is used too: that build lands without
-it, and the next search starts the build again. A key that leaves the file while a build runs,
+it, and the build starts again within a minute. A key that leaves the file while a build runs,
 including while it embeds stored values, is recorded the same way, with no cool-down, so its
-return starts the build again. A status read starts a rebuild only for a key that arrived, and
-only for the package version being served, never for an older one read by `versionId`. An index
+return starts the build again. Only the version that is
+served as `latest` has an index. An index
 that has vectors is not rebuilt while the embedding file holds no key, for any reason: it waits
 for the key, so its vectors answer as soon as the key is back. A rebuild that runs while the LLM
 file holds no key reuses the questions and doc parts already stored, and asks the LLM for nothing. Either way the package keeps answering from the
 index it has while the new one builds. If that build fails, the old index keeps answering and the
 build is tried again after a cool-down: a minute, doubling with each failure in a row, up to an
-hour, or at the next search once either file's content changed.
+hour, or within a minute once either file's content changed.
 
 What `get_context` answers with an embedding credential file configured:
 
@@ -1027,9 +1029,9 @@ again when its read comes due: after its `#(index)` note's `freshness.window=`, 
 default window (`materialization.freshness.window` in `publisher.json`), else once the package
 `materialization.schedule` has fired since the read, else after 24 hours. The 24-hour default is the
 value index's alone; a stored table with no window and no schedule is built once and never refreshed
-on a clock. The first request that reaches the index after a read is due is answered from the index it has, and the
-index is built again behind it, reading only the dimensions that are due. An index nobody uses is not
-read again until it is. A dimension that reads a stored table is read again when that table is rebuilt
+on a clock. Within a minute of a read coming due, the index is built again behind the one that answers,
+reading only the dimensions that are due, if anybody searched the package since its values were last read. An index
+nobody uses is not read again until it is, or until a restart, which reads what came due while the server was down. A dimension that reads a stored table is read again when that table is rebuilt
 (above), and otherwise reuses its read for 24 hours. See [freshness](freshness.md).
 
 **Access.** A value is data, and a gate applies to it as it does to `execute_query`.
@@ -1154,8 +1156,8 @@ The [Access](#dimension-value-search) list above has the full rules for gated so
   nothing warns you. If the column holds `Colorado`, the value `CO` indexes no values for that source.
 - **Changing the setting takes a restart.** `--init` is not needed. A restart reads only what
   changed: one more listed value reads only that value.
-- **The first search after a restart can come back empty** while the index builds. Search again after
-  a few seconds.
+- **The first search after such a restart comes back empty** while the added values are read. Search again
+  after a few seconds. A restart that changes nothing answers in full at once.
 - **Every read counts against the build's 5-minute budget.** List only the values you are working on.
   On one large production model, two values of one given took 160 seconds to read.
 

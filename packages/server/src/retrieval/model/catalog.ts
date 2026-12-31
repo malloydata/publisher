@@ -28,7 +28,10 @@ import {
    marksSecure,
 } from "../../service/core/annotations/annotation_reader";
 import { indexPolicyOf } from "../../service/core/annotations/index_note";
-import { createEventLoopYielder } from "../../service/core/event_loop_yield";
+import {
+   createEventLoopYielder,
+   type EventLoopYielder,
+} from "../../service/core/event_loop_yield";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import { compareText as comparePaths } from "../../compare_text";
 import { forEachFieldPath } from "../../service/model/ir/array_query";
@@ -55,7 +58,7 @@ import {
    accessFilterTerms,
    isUnconditionalDenyAuthorize,
 } from "../../service/governance/access_gates";
-import { sha256Hex } from "../../service/address/digest";
+import { digest, sha256Hex } from "../../service/address/digest";
 import { withModelsAlone } from "../../service/package/load_package";
 
 type NodeKind = Entity["kind"];
@@ -640,7 +643,7 @@ interface InfoField {
  *
  * `reached` lists every copy the walk found, added or already held, with
  * its path, whether the joined field is `#(index)`, and whether the path
- * passes a deny-all source (`locked`), so buildCatalog marks a copy from
+ * passes a deny-all source (`locked`), so catalogSteps marks a copy from
  * the same walk that made it.
  */
 function unservedCopies(args: {
@@ -892,10 +895,11 @@ function unservedCopies(args: {
 }
 
 /**
- * Build the catalog. Pure over its input: no I/O, so every rule is testable
- * against a compiled fixture.
+ * Build the catalog, stopping after each entity so that the caller can pause.
+ * Pure over its input: no I/O, so every rule is testable against a compiled
+ * fixture.
  */
-export function buildCatalog(input: CatalogInput): Catalog {
+function* catalogSteps(input: CatalogInput): Generator<void, Catalog> {
    const modelPaths = input.models.map((m) => m.modelPath);
    const modelByPath = new Map(input.models.map((m) => [m.modelPath, m]));
    const sourceKeyByContext = new Map<string, string>();
@@ -932,6 +936,7 @@ export function buildCatalog(input: CatalogInput): Catalog {
    /** Sources whose `gated` came from the file that defines them. */
    const gatedByDefinition = new Set<string>();
    for (const e of input.entities) {
+      yield;
       if (e.kind !== "source") continue;
       const { definedIn, extendsKey } = definitionOf(e.modelPath, e.name);
       const key = sourceKeyOf(e.name, definedIn);
@@ -1060,6 +1065,7 @@ export function buildCatalog(input: CatalogInput): Catalog {
       edges.push({ kind: "contains", from: sourceKey, to: key });
    };
    for (const e of input.entities) {
+      yield;
       if (e.kind === "source" || !e.source) continue;
       const sourceKey = sourceKeyByContext.get(
          sourceContextKey(e.modelPath, e.source),
@@ -1084,9 +1090,11 @@ export function buildCatalog(input: CatalogInput): Catalog {
       denyAllSources: input.denyAllSources,
    });
    for (const { entity, sourceKey } of unserved.added) {
+      yield;
       addEntityNode(entity, sourceKey);
    }
    for (const copy of unserved.reached) {
+      yield;
       const node = nodes.get(nodeKeyOf(copy.kind, copy.sourceKey, copy.field));
       if (!node) continue;
       node.fieldPath = copy.fieldPath;
@@ -1108,6 +1116,7 @@ export function buildCatalog(input: CatalogInput): Catalog {
       });
    }
    for (const node of nodes.values()) {
+      yield;
       node.modelPaths.sort(comparePaths);
       node.entities.sort((a, b) => comparePaths(a.modelPath, b.modelPath));
    }
@@ -1196,6 +1205,7 @@ export function buildCatalog(input: CatalogInput): Catalog {
          const compiled = compiledSource(model.modelDef, info.name);
          const joinIds = joinSourceIds(compiled?.fields);
          for (const key of sources.get(sourceKey)?.fields ?? []) {
+            yield;
             const node = nodes.get(key)!;
             const id = parseSourceID(
                node.joinPath ? joinIds.get(node.joinPath) : undefined,
@@ -1208,6 +1218,7 @@ export function buildCatalog(input: CatalogInput): Catalog {
             }
          }
          for (const f of compiled?.fields ?? []) {
+            yield;
             const name = activeName(f);
             if (!name) continue;
             if (!f.e) continue;
@@ -1278,15 +1289,23 @@ export function buildCatalog(input: CatalogInput): Catalog {
 }
 
 /**
- * {@link buildCatalog}, and what a read of each indexed source's values
+ * The catalog, and what a read of each indexed source's values
  * depends on. Only of those: a compiled source holds a copy of every source
  * it joins, so looking through one takes milliseconds, and hundreds of them
- * in a chain of joins. The event loop gets a turn between two.
+ * in a chain of joins. The event loop gets a turn between two sources and
+ * between two of the copies that one holds.
  */
 export async function buildReadableCatalog(
    input: CatalogInput,
 ): Promise<Catalog> {
-   const catalog = buildCatalog(input);
+   const yielder = createEventLoopYielder();
+   const steps = catalogSteps(input);
+   let step = steps.next();
+   while (!step.done) {
+      await yielder.maybeYield();
+      step = steps.next();
+   }
+   const catalog = step.value;
    const modelDefs = new Map(
       input.models.map((m) => [m.modelPath, m.modelDef]),
    );
@@ -1295,7 +1314,6 @@ export async function buildReadableCatalog(
          n.indexed ? [n.sourceKey] : [],
       ),
    );
-   const yielder = createEventLoopYielder();
    for (const key of indexed) {
       const source = catalog.sources.get(key);
       if (!source) continue;
@@ -1303,7 +1321,7 @@ export async function buildReadableCatalog(
       // The first file that lists it, whose compiled model describes it.
       const modelPath = source.modelPaths[0];
       const modelDef = modelDefs.get(modelPath);
-      const readDefinition = readDefinitionOf(
+      const readDefinition = await readDefinitionOf(
          modelDef,
          source.name,
          input.packagePath === undefined
@@ -1313,8 +1331,9 @@ export async function buildReadableCatalog(
                  modelPath,
                  dataFiles: input.dataFiles,
               },
+         yielder,
       );
-      const readGivens = readGivensOf(modelDef, source.name);
+      const readGivens = await readGivensOf(modelDef, source.name, yielder);
       if (readDefinition) source.readDefinition = readDefinition;
       if (readGivens) source.readGivens = readGivens;
    }
@@ -1529,19 +1548,46 @@ const UNLISTED_READS = [
 const COMPILED_URL =
    /file:\/+(?:[a-z]:\/)?\.compile-root\/.*?\.(?:malloynb|malloy)/gi;
 
+/**
+ * A compiled source in parts: itself, then each source it joins, however deep,
+ * by name. A part has the name of what it joins and not its copy, so the walk
+ * of a source at the end of a long chain of joins can be paused between two.
+ */
+function* definitionParts(source: object): Generator<object> {
+   const { fields } = source as { fields?: unknown };
+   if (!Array.isArray(fields)) {
+      yield source;
+      return;
+   }
+   const joined = fields.filter((f) => isSourceDef(f)).sort(compareFieldNames);
+   yield {
+      ...source,
+      fields: fields.map((f) =>
+         isSourceDef(f) ? { name: f.name, joinedPart: true } : f,
+      ),
+   };
+   for (const f of joined) yield* definitionParts(f);
+}
+
 /** See {@link CatalogSource.readDefinition}. */
-export function readDefinitionOf(
+export async function readDefinitionOf(
    modelDef: ModelDef | undefined,
    name: string,
    at?: { packagePath: string; modelPath: string; dataFiles?: string },
-): string | undefined {
+   yielder: EventLoopYielder = createEventLoopYielder(),
+): Promise<string | undefined> {
    const compiled = compiledSource(modelDef, name);
    if (!compiled) return undefined;
    let readsUnlisted = false;
-   const written = (named: (text: string) => string) =>
-      JSON.stringify(
-         [compiled, modelDef?.givens ?? null],
-         (key, value: unknown) => {
+   let readsOwnConnection = false;
+   const written = async (named: (text: string) => string) => {
+      const digests: string[] = [];
+      for (const part of [
+         { givens: modelDef?.givens ?? null },
+         ...definitionParts(compiled),
+      ]) {
+         await yielder.maybeYield();
+         const text = JSON.stringify(part, (key, value: unknown) => {
             // Left out before anything is named: they are most of a definition.
             if (key === "location" || key === "at") return undefined;
             if (
@@ -1566,19 +1612,25 @@ export function readDefinitionOf(
                     .map((f) => (isTableColumn(f) ? { name: f.name } : f))
                     .sort((a, b) => compareFieldNames(a, b))
                : kept;
-         },
-      );
-   const plain = written((text) => text);
-   const readsOwnFiles = at !== undefined && plain.includes(OWN_CONNECTION);
+         });
+         readsOwnConnection ||= text.includes(OWN_CONNECTION);
+         // Its own JSON, kept: its replacer scrubs what moves on every compile.
+         digests.push(sha256Hex(text));
+      }
+      return digests;
+   };
+   const plain = await written((text) => text);
+   const readsOwnFiles = at !== undefined && readsOwnConnection;
    const dataFiles = readsUnlisted ? undefined : at?.dataFiles;
-   const text =
+   const parts =
       readsOwnFiles && !dataFiles
-         ? written(packageFolderNamer(at.packagePath, at.modelPath))
+         ? await written(packageFolderNamer(at.packagePath, at.modelPath))
          : plain;
-   // Its own JSON, kept: a stored value read's key, its replacer scrubbing what moves on every compile.
-   return sha256Hex(
-      `${text}${readsOwnFiles && dataFiles ? `\n${dataFiles}` : ""}`,
-   );
+   return digest([
+      "read-definition/1",
+      parts,
+      (readsOwnFiles && dataFiles) || null,
+   ]);
 }
 
 const SCALAR_GIVEN_TYPES = new Set([
@@ -1641,10 +1693,11 @@ export function partitionKeyOf(
 const GIVEN_IN_TEXT = /\$([A-Za-z_][A-Za-z0-9_]*)/g;
 
 /** See {@link CatalogSource.readGivens}. */
-function readGivensOf(
+async function readGivensOf(
    modelDef: ModelDef | undefined,
    name: string,
-): string[] | undefined {
+   yielder: EventLoopYielder,
+): Promise<string[] | undefined> {
    const compiled = compiledSource(modelDef, name);
    if (!compiled) return undefined;
    const declared = modelDef?.givens ?? {};
@@ -1652,7 +1705,7 @@ function readGivensOf(
    const names = new Set<string>();
    const ids: string[] = [];
    // A reference node carries the given's id; a gate is note text, `$NAME`.
-   JSON.stringify(compiled, (_key, value: unknown) => {
+   const collect = (_key: string, value: unknown) => {
       if (value && typeof value === "object" && !Array.isArray(value)) {
          const v = value as { node?: unknown; id?: unknown; refName?: unknown };
          if (v.node === "given" && typeof v.id === "string") ids.push(v.id);
@@ -1663,7 +1716,11 @@ function readGivensOf(
          for (const m of value.matchAll(GIVEN_IN_TEXT)) names.add(m[1]);
       }
       return value;
-   });
+   };
+   for (const part of definitionParts(compiled)) {
+      await yielder.maybeYield();
+      JSON.stringify(part, collect);
+   }
    // A default can name another given.
    for (let i = 0; i < ids.length; i += 1) {
       const given = declared[ids[i]];

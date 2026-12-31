@@ -7,6 +7,7 @@
  * importing the module that reads the registry.
  */
 
+import type { Package } from "../../service/package/package";
 import type { FcjIndex } from "./index_build";
 import type { VectorProgress } from "./vectors";
 
@@ -16,10 +17,33 @@ export interface CredentialLack {
    llm: boolean;
 }
 
+/** What a load leaves for the moment its package serves. */
+export interface LoadedIndex {
+   index: FcjIndex;
+   lacked: CredentialLack;
+   lastSyncedAt?: number;
+   /** Text of the chat model's is missing, so the index is built again. */
+   incomplete: boolean;
+   /** Whether a bind brought new data since the load began to make it. */
+   bound: { anew: boolean };
+   /** Stop listening for that. The release of a package that never serves does it too. */
+   unwatch?: () => void;
+   /** The rows it did not want (stored_only.ts). */
+   deletes: (() => Promise<unknown>)[];
+}
+
+/** Held weakly: a package that was replaced must not stay for the check. */
+export interface ServedPackage {
+   environmentName: string;
+   packageName: string;
+   pkg: WeakRef<Package>;
+}
+
 export type FcjState =
    | {
         status: "building";
-        startedAt: number;
+        /** Unset for an index whose vectors were made at an older address. */
+        startedAt?: number;
         /** Set once the vectors step starts. */
         progress?: VectorProgress;
         /** When a vector this build keeps was last written. */
@@ -43,8 +67,9 @@ export type FcjState =
         rebuildAt?: number;
         /**
          * When the earliest read of a live-source `#(index)` dimension comes
-         * due (value_refresh.ts): a request after it rebuilds the index
-         * behind this one, re-reading only the dimensions due.
+         * due (value_refresh.ts): after it, the index of a package that is
+         * searched is built again behind this one, re-reading only the
+         * dimensions due.
          */
         valuesDueAt?: number;
         /**
@@ -70,8 +95,8 @@ export type FcjState =
         rebuildError?: string;
         /**
          * Set when the index was built while a credential file held no key:
-         * which. A request or status read that finds that key in the file
-         * now builds again (engine_state.ts keyArrived).
+         * which. The check that finds that key in the file now builds again
+         * (engine_state.ts rebuildDue).
          */
         lacked?: CredentialLack;
         /**

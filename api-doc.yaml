@@ -10939,14 +10939,13 @@ components:
       type: object
       readOnly: true
       description: >-
-        State of a package's semantic discovery index. The server builds the
-        index in the background when the package loads (and reloads), one
+        State of a package's semantic discovery index. A load makes the index
+        from what is stored before the package serves. When something is
+        missing, the server builds the index in the background, one
         package at a time across the whole server, saving each batch of vectors
         as it goes. Poll `status` until `ready` to know retrieval is warm.
         While `indexing`, `embeddedRows` rises toward `totalRows`. A restart
-        starts every package's index again, but vectors already stored for
-        unchanged content are reused, so a restart over an unchanged package
-        embeds nothing new.
+        over an unchanged package embeds nothing, and answers `ready` at once.
         The counts are the search index's own: the vectors it holds
         under the embedding model currently configured,
         so rows left behind by an earlier model are never counted. Every count
@@ -10985,8 +10984,9 @@ components:
             vectors then failed to build, the status is `lexical` with
             `reason: cooldown` until `lastError.retryAt`, since `get_context`
             answers lexically from it meanwhile
-            (`retrieval_reason: vectors-rebuild-failed`). A changed `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` or a changed package moves a
-            `ready` package back to `indexing`.
+            (`retrieval_reason: vectors-rebuild-failed`). A changed `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL`, an embedding address
+            that moved or a changed package moves a `ready` package back to
+            `indexing`.
         reason:
           type: string
           enum:

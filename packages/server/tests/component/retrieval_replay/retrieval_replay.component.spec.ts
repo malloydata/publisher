@@ -290,6 +290,11 @@ beforeAll(async () => {
       listEnvironments: async () =>
          Object.keys(environments).map((name) => ({ name })),
    } as unknown as EnvironmentCatalog;
+   const retrieval = new RetrievalService(
+      store,
+      catalogOf(db!, derived!),
+      registry,
+   );
    registerGetContextTool(
       {
          registerTool: (
@@ -303,12 +308,12 @@ beforeAll(async () => {
          },
       } as never,
       store,
-      new RetrievalService(store, catalogOf(db!, derived!), registry),
+      retrieval,
    );
 
-   // The first ranked call on a package starts its index build and answers
-   // "indexing"; wait for each build to finish before the next starts, so
-   // their calls never mix.
+   // A ranked call before the build answers "indexing" and starts nothing. A
+   // package that serves queues its build, as in the server. Wait for each
+   // build to finish before the next starts, so their calls never mix.
    _setEmbeddingProviderForTests(replayEmbeddingProvider(traffic));
    for (const name of Object.keys(PACKAGES)) {
       traffic.reset();
@@ -318,6 +323,7 @@ beforeAll(async () => {
       };
       const { result } = await call(warmUp);
       const pkg = loaded.get(name)!.pkg;
+      retrieval.onPackageLoaded(ENVIRONMENT, pkg);
       const state = await pollFor(
          async () => fcjStateOf(registry, pkg),
          (s) => s?.status === "ready" || s?.status === "error",
@@ -556,7 +562,7 @@ async function replay(c: ReplayCase) {
 describe("retrieval replay", () => {
    it("index build", () => {
       expectSnapshot(BUILD_SNAPSHOT, {
-         about: "Each package's index build under the stand-in providers, with the warm-up call that started it, which answers while the build runs. Timings are removed. The texts and prompts themselves are in _index_inputs.<package>.json.",
+         about: "Each package's index build under the stand-in providers, with a warm-up call made before it, which starts nothing. Timings are removed. The texts and prompts themselves are in _index_inputs.<package>.json.",
          ...builds,
       });
       for (const [name, inputs] of Object.entries(buildInputs)) {

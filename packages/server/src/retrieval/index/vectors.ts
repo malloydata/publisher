@@ -25,6 +25,8 @@
  * rows is tens of megabytes.
  */
 
+import { createEventLoopYielder } from "../../service/core/event_loop_yield";
+import { NotStoredError, type StoredOnly } from "./stored_only";
 import type { EmbeddingModel } from "../llm/types";
 import {
    DEFAULT_EMBEDDING_RETRY,
@@ -59,6 +61,8 @@ interface VectorSyncOutcome {
    /** Characters sent to the provider; a cost estimate is chars / 4 tokens. */
    charsEmbedded: number;
    dims: number;
+   /** Who made them ({@link EmbeddingModel.address}). */
+   address: string;
 }
 
 function unit(v: readonly number[]): Float32Array {
@@ -121,6 +125,7 @@ export async function syncVectors(args: {
    /** Default `vector`. */
    kind?: "vector" | "value_vector";
    shouldStop?: () => boolean;
+   storedOnly?: StoredOnly;
    /**
     * Called once the reusable rows are known, and after each stored batch,
     * with when a vector the package keeps was last written (undefined while
@@ -149,7 +154,9 @@ export async function syncVectors(args: {
    >();
    const seen = new Set<string>();
    const facets: { node: string; facet: string; key: string }[] = [];
+   const yielder = createEventLoopYielder();
    for (const r of args.rows) {
+      await yielder.maybeYield();
       const id = `${r.node}\u0000${r.facet}`;
       if (seen.has(id)) continue;
       seen.add(id);
@@ -171,6 +178,7 @@ export async function syncVectors(args: {
    let lastWrittenAt: number | undefined;
    let dims = 0;
    for (const row of await derived.rows(owner, kind)) {
+      await yielder.maybeYield();
       const want = wanted.get(row.key);
       if (!want) continue;
       const v = readVectorPayload(row.payload);
@@ -181,6 +189,7 @@ export async function syncVectors(args: {
       lastWrittenAt = Math.max(lastWrittenAt ?? 0, row.writtenAt);
    }
    const toEmbed = [...wanted.entries()].filter(([k]) => !vecs.has(k));
+   if (args.storedOnly && toEmbed.length > 0) throw new NotStoredError(kind);
    const rowsToEmbed = seen.size - reused;
    let embedded = 0;
    const totalEntities = new Set(args.rows.map((r) => r.node)).size;
@@ -247,22 +256,25 @@ export async function syncVectors(args: {
    // In the order asked for, so an index is the same however much was reused.
    const vectors = new Map<string, Facet[]>();
    for (const { node, facet, key } of facets) {
+      await yielder.maybeYield();
       const vec = vecs.get(key);
       if (!vec) continue;
       const list = vectors.get(node) ?? [];
       list.push({ facet, vec });
       vectors.set(node, list);
    }
+   const deleteUnwanted = () =>
+      derived.deleteUnwanted(
+         owner,
+         kind,
+         wanted.keys(),
+         kind === "value_vector" ? undefined : UNWANTED_KEPT_MS,
+      );
+   args.storedOnly?.deletes.push(deleteUnwanted);
    // A build that stops (its package was replaced or removed) may hold an
    // older set of texts, so it deletes none.
-   const deleted = args.shouldStop?.()
-      ? 0
-      : await derived.deleteUnwanted(
-           owner,
-           kind,
-           wanted.keys(),
-           kind === "value_vector" ? undefined : UNWANTED_KEPT_MS,
-        );
+   const deleted =
+      args.storedOnly || args.shouldStop?.() ? 0 : await deleteUnwanted();
    return {
       vectors,
       rows: seen.size,
@@ -271,6 +283,7 @@ export async function syncVectors(args: {
       deleted,
       charsEmbedded: chars,
       dims,
+      address: made.address,
    };
 }
 

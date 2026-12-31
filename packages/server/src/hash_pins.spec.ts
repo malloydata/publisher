@@ -141,6 +141,8 @@ const PINS: [string, () => unknown | Promise<unknown>, unknown][] = [
          ] as unknown as Parameters<typeof schemaFingerprint>[0]),
       "0ed5faafc429f835e38b9c2988958bf69fdce72d440040fa55da65d399719b32",
    ],
+   // Hashed in parts since the derived file, which starts empty, so no stored
+   // row had the older value.
    [
       "value read definition",
       () =>
@@ -160,7 +162,7 @@ const PINS: [string, () => unknown | Promise<unknown>, unknown][] = [
             } as unknown as ModelDef,
             "s",
          ),
-      "8f263c9c1e2a30dc4bd7007f5fa855bb191e730bbcb25b499305ab1c4a83fafa",
+      "63ef5c380661b94dddc5062a512cf5bf151d5c989d88e91b0ccbfb6d97d29ce0",
    ],
    [
       "workload shape key",

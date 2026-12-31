@@ -52,6 +52,7 @@
  * store that value, the same idea as rare-word weighting in keyword search.
  */
 
+import { NotStoredError, type StoredOnly } from "./stored_only";
 import type { GivenValue } from "@malloydata/malloy";
 import { readDueAt, type ValueRefresh } from "./value_refresh";
 import {
@@ -265,6 +266,12 @@ interface StoredRead {
    truncated: boolean;
    values: CountedValues["values"];
    readAt: number;
+   /**
+    * Tried and not read: no value, as in the index of the build that tried.
+    * It lets a load make the index without this dimension; every build tries
+    * the read again.
+    */
+   failed?: true;
 }
 
 /**
@@ -832,6 +839,8 @@ export async function buildValueIndex(args: {
     */
    derived?: DerivedStore;
    shouldStop?: () => boolean;
+   /** Also keeps a stored read that is due: `valuesDueAt` then says so. */
+   storedOnly?: StoredOnly;
    /** Test seam for {@link VALUE_READ_BUDGET_MS}. */
    readBudgetMs?: number;
    /** Test seam for {@link VALUE_REUSE_MAX_AGE_MS}. */
@@ -963,7 +972,11 @@ export async function buildValueIndex(args: {
       const now = Date.now();
       const kept = keys.map((key) => {
          const old = key ? stored.get(key) : undefined;
-         return old && now < dueAt(old.readAt) ? old : undefined;
+         if (old?.failed && !args.storedOnly) return undefined;
+         if (!old || now < dueAt(old.readAt)) return old;
+         if (!args.storedOnly) return undefined;
+         valuesDueAt = Math.min(valuesDueAt ?? now, now);
+         return old;
       });
       // When each combination was read: a kept read's own time, a new
       // read's once it completes. One not read (failed, or past the
@@ -978,8 +991,31 @@ export async function buildValueIndex(args: {
          }
       };
       const allKept = kept.every((k) => k !== undefined);
+      if (args.storedOnly && !allKept) throw new NotStoredError("value_read");
+      if (kept.some((k) => k?.failed)) {
+         valuesDueAt = Math.min(valuesDueAt ?? now, now);
+         report.skipped.push({
+            dimension: node.key,
+            reason:
+               "its last read failed, and it is read again once the package serves",
+         });
+         continue;
+      }
+      /** Say which reads this build tried and did not make. */
+      const noteFailed = () => {
+         keys.forEach((key, i) => {
+            if (!key || kept[i] || made.has(key)) return;
+            made.set(key, {
+               truncated: false,
+               values: [],
+               readAt: now,
+               failed: true,
+            });
+         });
+      };
       if (!allKept && Date.now() - started >= budgetMs) {
          noteDue();
+         noteFailed();
          report.failed.push({
             dimension: node.key,
             reason: `not read: this build's value reads used their ${Math.round(budgetMs / 1000)} s budget`,
@@ -1059,6 +1095,7 @@ export async function buildValueIndex(args: {
             report.valuesFromData += 1;
          }
       } catch (error) {
+         noteFailed();
          if (error instanceof BudgetSpent) {
             report.failed.push({
                dimension: node.key,
@@ -1085,19 +1122,29 @@ export async function buildValueIndex(args: {
    // under the same name reuses every stored read.
    if (store && !args.shouldStop?.()) {
       const { derived, owner } = store;
-      await derived.save(
-         owner,
-         "value_read",
-         [...made].map(([key, read]) => ({ key, payload: readPayload(read) })),
-      );
       // At once, with no time kept: these are the database's data.
-      try {
-         await derived.deleteUnwanted(owner, "value_read", wanted);
-      } catch (error) {
-         logger.warn(
-            "[get_context fcj] Value reads that are no longer wanted could not be deleted; the next build tries again",
-            { error: error instanceof Error ? error.message : String(error) },
+      const deleteUnwanted = () =>
+         derived.deleteUnwanted(owner, "value_read", wanted);
+      if (args.storedOnly) args.storedOnly.deletes.push(deleteUnwanted);
+      else {
+         await derived.save(
+            owner,
+            "value_read",
+            [...made].map(([key, read]) => ({
+               key,
+               payload: readPayload(read),
+            })),
          );
+         try {
+            await deleteUnwanted();
+         } catch (error) {
+            logger.warn(
+               "[get_context fcj] Value reads that are no longer wanted could not be deleted; the next build tries again",
+               {
+                  error: error instanceof Error ? error.message : String(error),
+               },
+            );
+         }
       }
    }
    report.ms = Date.now() - started;
@@ -1212,6 +1259,7 @@ function readPayload(read: StoredRead): Uint8Array {
    return jsonPayload({
       readAt: read.readAt,
       truncated: read.truncated,
+      ...(read.failed ? { failed: true } : {}),
       values: read.values.map((v) =>
          v.key === undefined ? [v.value, v.count] : [v.value, v.count, v.key],
       ),
@@ -1238,6 +1286,7 @@ async function loadReads(
       const read = readJsonPayload(row.payload) as {
          readAt?: unknown;
          truncated?: unknown;
+         failed?: unknown;
          values?: unknown;
       } | null;
       if (typeof read?.readAt !== "number" || !Array.isArray(read.values)) {
@@ -1256,6 +1305,7 @@ async function loadReads(
          truncated: read.truncated === true,
          values,
          readAt: read.readAt,
+         ...(read.failed === true ? { failed: true } : {}),
       });
    }
    return out;

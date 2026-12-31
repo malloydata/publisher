@@ -233,6 +233,7 @@ export async function resolveDocParts(args: {
       concurrency: number;
       budget: SyncRequestBudget;
       shouldStop?: () => boolean;
+      keepsAll?: boolean;
    };
 }): Promise<DocPartsOutcome> {
    const parts = new Map<string, DocParts>();
