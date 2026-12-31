@@ -31,6 +31,8 @@ import { deleteEngineRows, ENGINE_TABLES } from "./catalog_store";
 import { listItems, resolveDocParts, splitDocByRules } from "./doc_parts";
 import { buildFcjIndex } from "./index_build";
 import { callerKeyOf, lockedSourcesFor } from "./values_index";
+import { hashPackageTreeWithFiles } from "../../service/versions/package_content_hash";
+import { dataFilesDigest } from "../../service/versions/version_file_hashes";
 import { KeywordIndex, stem, terms } from "./keyword";
 import { VectorSyncError, type VectorProgress } from "./vectors";
 import { SyncRequestBudget } from "../llm/llm_calls";
@@ -811,22 +813,28 @@ source: imported_ext is authorized extend {
 });
 
 describe("the value index of two versions of a package", () => {
-   it("holds each version's own values when only a data file differs, and reuses a version's reads", async () => {
+   it("reads a version's values when a data file differs, and reuses them when only model text does", async () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "fcj-versions-"));
       const { db, close } = await openTempDb(createCatalogTables);
       const opened: MalloyDuckDB[] = [];
       /** Builds `version`'s index over the store both versions share. */
-      const versionOf = async (version: string, city: string) => {
+      const versionOf = async (version: string, city: string, doc = "") => {
          const dir = path.join(root, version);
          fs.mkdirSync(dir);
          fs.writeFileSync(path.join(dir, "orders.csv"), `city\n${city}\n`);
          fs.writeFileSync(
             path.join(dir, "m.malloy"),
-            `source: orders is duckdb.table("orders.csv") extend {
+            `#(doc) Orders. ${doc}
+source: orders is duckdb.table("orders.csv") extend {
   #(index)
   dimension: town is city
 }`,
          );
+         fs.writeFileSync(
+            path.join(dir, "publisher.json"),
+            JSON.stringify({ name: "fixture", version }),
+         );
+         const { files } = await hashPackageTreeWithFiles(dir);
          const duckdb = new MalloyDuckDB("duckdb", ":memory:", dir);
          opened.push(duckdb);
          const model = await modelFromFile({
@@ -838,6 +846,7 @@ describe("the value index of two versions of a package", () => {
          const store = storeServing({
             getPackageName: () => "fixture",
             getPackagePath: () => dir,
+            versionDataFiles: () => dataFilesDigest(files),
             getRetrievalSettings: () => DEFAULT_PACKAGE_RETRIEVAL,
             defaultSkills: () => ({ skills: [], overrides: [] }),
             listModels: async () => [{ path: "m.malloy" }],
@@ -887,6 +896,13 @@ describe("the value index of two versions of a package", () => {
             dimensionsReused: 1,
          });
          expect((await second()).values).toEqual(["Boulder"]);
+         const edited = await versionOf("2.0.1", "Boulder", "Edited.");
+         const third = await edited();
+         expect(third.values).toEqual(["Boulder"]);
+         expect(third.report.values).toMatchObject({
+            dimensionsRead: 0,
+            dimensionsReused: 1,
+         });
       } finally {
          await close();
          for (const duckdb of opened) await duckdb.close();

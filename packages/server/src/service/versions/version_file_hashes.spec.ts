@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import type { VersionFiles } from "./package_content_hash";
 import {
+   dataFilesDigest,
    decodeVersionFiles,
    droppedEntryWarnings,
    encodeVersionFiles,
@@ -20,6 +21,50 @@ const MANIFEST: VersionFiles = {
    ]),
    refused: new Map([["data/out.csv", "leads out of the package"]]),
 };
+
+describe("dataFilesDigest", () => {
+   const digestOf = (
+      files: Record<string, string>,
+      rest: Partial<VersionFiles> = {},
+   ) =>
+      dataFilesDigest({
+         files: new Map(
+            Object.entries(files).map(([f, sha256]) => [
+               f,
+               { size: 1, sha256 },
+            ]),
+         ),
+         refused: new Map(),
+         ...rest,
+      });
+   const files = { "a.csv": "aa", "m.malloy": "mm", "publisher.json": "pp" };
+   const digest = digestOf(files);
+
+   it("changes with a data file's content or path, and not with model text or the manifest", () => {
+      expect(digest).toBeDefined();
+      expect(
+         digestOf({
+            "publisher.json": "p2",
+            "sub/n.malloynb": "nn",
+            "m.malloy": "m2",
+            "a.csv": "aa",
+         }),
+      ).toBe(digest!);
+      expect(digestOf({ ...files, "a.csv": "a2" })).not.toBe(digest);
+      expect(digestOf({ "b.csv": "aa" })).not.toBe(digest);
+      expect(digestOf({ ...files, "sub/publisher.json": "x" })).not.toBe(
+         digest,
+      );
+   });
+
+   it("is none when a file is not named by its content", () => {
+      expect(dataFilesDigest(undefined)).toBeUndefined();
+      expect(digestOf(files, { overCaps: true })).toBeUndefined();
+      expect(
+         digestOf(files, { refused: new Map([["x.csv", "is a link"]]) }),
+      ).toBeUndefined();
+   });
+});
 
 describe("selectFiles", () => {
    it("selects one file, a glob, or a directory's every file", () => {
