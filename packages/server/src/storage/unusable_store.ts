@@ -653,10 +653,12 @@ export class StoreUnusableError extends Error {
       /** The error the open failed with, redacted. */
       readonly detail: string,
       readonly remedy: string,
+      /** The store that was refused: `publisher.db`, or the Postgres database. */
+      store: "publisher.db" | "The Postgres store" = "publisher.db",
    ) {
       const code = unusableStoreCode(reason);
       super(
-         `publisher.db cannot be used (${code}): ${explainUnusable(reason)} (${detail}). ${remedy}`,
+         `${store} cannot be used (${code}): ${explainUnusable(reason)} (${detail}). ${remedy}`,
       );
       this.name = "StoreUnusableError";
       this.code = code;

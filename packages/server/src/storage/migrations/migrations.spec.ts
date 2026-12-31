@@ -322,6 +322,53 @@ describe("the ledger", () => {
       expect((await migrate(reopened)).applied).toEqual([]);
    });
 
+   it("names the migration that failed, and what a Postgres drop was refused for", async () => {
+      const db = await store();
+      const checksumOf = (m: Migration) =>
+         m.id > MIGRATIONS.length ? m.name : migrationChecksum(m);
+      const failing = (name: string, error: Error): Migration => ({
+         id: MIGRATIONS.length + 1,
+         name,
+         compatibleWithPrior: true,
+         statements: [],
+         run: async () => {
+            throw error;
+         },
+      });
+      // As the Postgres driver reports a view of the operator's over a table.
+      const refused = Object.assign(
+         new Error(
+            "cannot drop table connections because other objects depend on it",
+         ),
+         {
+            code: "2BP01",
+            detail: "view my_report depends on table connections",
+         },
+      );
+      const drop = failing("drop_a_table", refused);
+      const failure = await migrate(db, [...MIGRATIONS, drop], checksumOf).then(
+         () => undefined,
+         (error: unknown) => error,
+      );
+      // The same error, so its code still decides what a caller does with it.
+      expect(failure).toBe(refused);
+      expect(refused.message).toBe(
+         `Migration ${migrationLabel(drop)} failed: cannot drop table connections because other objects depend on it (view my_report depends on table connections). Drop what depends on it, start again, and create it again afterwards`,
+      );
+      // Any other detail may quote a row, and is left out.
+      const duplicate = Object.assign(new Error("duplicate key value"), {
+         code: "23505",
+         detail: "Key (ref)=(connections/1) already exists.",
+      });
+      const insert = failing("insert_a_row", duplicate);
+      await expect(
+         migrate(db, [...MIGRATIONS, insert], checksumOf),
+      ).rejects.toThrow(duplicate);
+      expect(duplicate.message).toBe(
+         `Migration ${migrationLabel(insert)} failed: duplicate key value`,
+      );
+   });
+
    it("rolls a failing migration back with its ledger row, and the next boot applies it", async () => {
       const db = await store();
       let fail = true;

@@ -619,6 +619,20 @@ describe("what a boot that cannot use its store tells the operator", () => {
       );
    });
 
+   it("names the Postgres database, and not publisher.db, when that is the store it refused", () => {
+      const error = new StoreUnusableError(
+         "too_new",
+         "PUBLISHER_STORE_TOO_NEW: 9999_from_the_future",
+         "To recover: run a newer release.",
+         "The Postgres store",
+      );
+      expect(error.code).toBe("PUBLISHER_STORE_TOO_NEW");
+      expect(error.message).toBe(
+         "The Postgres store cannot be used (PUBLISHER_STORE_TOO_NEW): a newer release migrated it past what this release reads (PUBLISHER_STORE_TOO_NEW: 9999_from_the_future). To recover: run a newer release.",
+      );
+      expect(error.message).not.toContain("publisher.db");
+   });
+
    it("too new: the release that migrated it, recreate, or --initialize-storage", () => {
       expect(unusableStoreRemedy("too_new", "refuse")).toBe(
          "To recover: run the release that migrated it, or a newer one (its release notes name the migration); or set store.onUnusable=recreate to set this store aside and start on an empty one; or start once with --initialize-storage, which rebuilds the store from the config and discards what was created through the API.",

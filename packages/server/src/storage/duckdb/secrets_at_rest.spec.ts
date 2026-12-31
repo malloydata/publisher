@@ -485,7 +485,20 @@ describe("secrets at rest in the store", () => {
       withKeys(KEY_A);
       const created = await create();
       withKeys(KEY_B);
+      const logged = spyOn(logger, "error").mockImplementation(() => logger);
       const read = await repo.getConnectionById(created.id);
+      // Said once, with no id in the text: the row is named in a field.
+      const said = (logged.mock.calls as unknown[][]).filter(([text]) =>
+         String(text).startsWith("The secret of "),
+      );
+      logged.mockRestore();
+      expect(said).toHaveLength(1);
+      const [text, fields] = said[0]!;
+      expect(text).toStartWith(
+         `The secret of a stored entry is encrypted under key id ${idOf(KEY_A)}, which neither `,
+      );
+      expect(text).not.toContain(created.id);
+      expect(fields).toEqual({ ref: secretRef("connections", created.id) });
       expect(unreadableSecretField(read!.config)).toBe(
          "postgresConnection.password",
       );

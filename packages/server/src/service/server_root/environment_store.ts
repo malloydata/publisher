@@ -1989,6 +1989,7 @@ export class EnvironmentStore
                reason,
                detail,
                "The refused store is the Postgres database at store.postgresUrl, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
+               "The Postgres store",
             );
          }
          if (mode === "recreate" && this.storageManager.usesRemoteCatalog()) {

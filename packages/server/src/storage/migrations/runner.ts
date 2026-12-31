@@ -6,6 +6,7 @@
 // each, and records each in `schema_migrations` inside its transaction.
 
 import { logger } from "../../logger";
+import { redactSecrets } from "../../redaction";
 import type { CatalogDriver } from "../catalog_driver";
 import { freshCatalogShape, readCatalogShape } from "../catalog_shape";
 import {
@@ -233,31 +234,33 @@ export async function migrate(
       }
       const label = migrationLabel(migration);
       const started = Date.now();
-      await db.transaction(async (tx) => {
-         const applyStatements = async () => {
-            for (const statement of migration.statements) {
-               await tx.run(statement);
+      await applying(label, () =>
+         db.transaction(async (tx) => {
+            const applyStatements = async () => {
+               for (const statement of migration.statements) {
+                  await tx.run(statement);
+               }
+            };
+            if (migration.run) {
+               await migration.run(tx, applyStatements);
+            } else {
+               await applyStatements();
             }
-         };
-         if (migration.run) {
-            await migration.run(tx, applyStatements);
-         } else {
-            await applyStatements();
-         }
-         await tx.run(
-            `INSERT INTO ${LEDGER_TABLE} (version, name, checksum, compatible_with_prior, applied_at) VALUES (?, ?, ?, ?, ?)`,
-            [
-               migration.id,
-               migration.name,
-               // A rewritten migration records its original checksum, which
-               // every release since it shipped knows, so a store that first
-               // applies the rewritten copy still opens after a rollback.
-               previousOf(migration)[0] ?? checksumOf(migration),
-               migration.compatibleWithPrior,
-               new Date().toISOString(),
-            ],
-         );
-      });
+            await tx.run(
+               `INSERT INTO ${LEDGER_TABLE} (version, name, checksum, compatible_with_prior, applied_at) VALUES (?, ?, ?, ?, ?)`,
+               [
+                  migration.id,
+                  migration.name,
+                  // A rewritten migration records its original checksum, which
+                  // every release since it shipped knows, so a store that first
+                  // applies the rewritten copy still opens after a rollback.
+                  previousOf(migration)[0] ?? checksumOf(migration),
+                  migration.compatibleWithPrior,
+                  new Date().toISOString(),
+               ],
+            );
+         }),
+      );
       result.applied.push(label);
       logger.info(
          adopting
@@ -331,6 +334,37 @@ export async function declaredShape(
          });
       }
    });
+}
+
+/** Postgres's code for a drop that something else in the database depends on. */
+const DEPENDENTS_STILL_EXIST = "2BP01";
+
+/**
+ * `apply`, whose failure names the migration `label` that it stopped. A
+ * Postgres refusal for what depends on a table also gives the database's own
+ * line that names it (`view v depends on table t`): the store's database is
+ * the operator's, and a view of their own over a store table is what refuses a
+ * migration that drops or changes it. No other error's detail is added, since
+ * one may quote a row. The error is the one that was thrown, so what reads its
+ * code or its class reads them as before.
+ */
+async function applying(
+   label: string,
+   apply: () => Promise<void>,
+): Promise<void> {
+   try {
+      await apply();
+   } catch (error) {
+      if (error instanceof Error) {
+         const { code, detail } = error as { code?: unknown; detail?: unknown };
+         const named =
+            code === DEPENDENTS_STILL_EXIST && typeof detail === "string"
+               ? ` (${redactSecrets(detail, "operator")}). Drop what depends on it, start again, and create it again afterwards`
+               : "";
+         error.message = `Migration ${label} failed: ${error.message}${named}`;
+      }
+      throw error;
+   }
 }
 
 async function hasTable(db: CatalogDriver, table: string): Promise<boolean> {
