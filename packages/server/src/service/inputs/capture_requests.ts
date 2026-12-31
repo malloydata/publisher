@@ -101,6 +101,15 @@ export function keptPart(
    }
 }
 
+/** `requests`, whose part was compiled again with other inputs. */
+export function withInputsHash(requests: string, inputsHash: string): string {
+   const { part, ...rest } = JSON.parse(requests) as CaptureRequests;
+   return requestsText({
+      ...rest,
+      ...(part && { part: { ...part, inputsHash } }),
+   });
+}
+
 /** `capture_requests` of a new publish that ends with no contract, as a host's may. */
 export const REQUESTS_OF_NEW_PUBLISH = requestsText({
    needsTypes: true,

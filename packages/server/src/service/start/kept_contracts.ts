@@ -13,7 +13,10 @@ import { ExtractDeclarationsRefusedError } from "../../errors";
 import { logger } from "../../logger";
 import { callerVisibleText } from "../../package_relative_text";
 import { redactSecrets } from "../../redaction";
-import type { Version } from "../../storage/DatabaseInterface";
+import type {
+   InputsHashChange,
+   Version,
+} from "../../storage/DatabaseInterface";
 import { errMessage } from "../../utils";
 import { compiledVersionKey } from "../address/compiled_model_key";
 import { VERSION_OUTPUT } from "../address/compiler_output";
@@ -61,7 +64,7 @@ import {
 } from "../../errors";
 import { ExtractConnectionAwayError, Package } from "../package/package";
 import type { HeldChecks } from "./live_checks";
-import { keptPart } from "../inputs/capture_requests";
+import { keptPart, withInputsHash } from "../inputs/capture_requests";
 import { versionFolder } from "./version_folder";
 
 /** A version that a start can make. */
@@ -176,6 +179,7 @@ async function partOf(
    return {
       contract: () => contract,
       inputsHash,
+      keptAs: { requests: requests! },
       part: { missing },
       isNamed: hostsHash !== undefined,
       skipped: [],
@@ -187,8 +191,10 @@ interface KnownContract {
    /** The store's mark of it (`getContractMark`). Absent: the store has none. */
    mark?: string;
    contract(): VersionContract;
-   /** Of a whole contract, which 0.31.0 or later wrote. */
+   /** Of a whole contract, which 0.31.0 or later wrote, or of one whole in part. */
    inputsHash?: string;
+   /** Where the store has `inputsHash`: what it is replaced in. */
+   keptAs?: { hash: string } | { requests: string };
    /** The hash of the file at its host's location. */
    hostsHash?: string;
    isNamed: boolean;
@@ -222,6 +228,7 @@ export async function knownContract(
          return {
             contract: () => wholeContract(whole.file),
             inputsHash: whole.inputsHash,
+            keptAs: { hash: whole.hash },
             isNamed: whole.named,
             skipped: [],
             refusedBefore,
@@ -391,6 +398,7 @@ export function atStart(
       mark,
       contract,
       inputsHash,
+      keptAs,
       isNamed,
       skipped,
       refusedBefore,
@@ -474,7 +482,11 @@ export function atStart(
          };
       },
       keep: async (made) => {
-         if (part) return part.missing;
+         const ofRow = { known: inputsHash, keptAs, made: made.inputsHash };
+         if (part) {
+            await keepInputsHash(environment, row, ofRow);
+            return part.missing;
+         }
          // What a catalog said of a table is kept, "it is not there" too.
          const { upstreamSchemas = {} } = contract();
          const missing = made.untyped
@@ -487,11 +499,7 @@ export function atStart(
                reason: "not_finished" as const,
             }));
          if (missing.length === 0 && skipped.length === 0) {
-            await keepInputsHash(environment, row, {
-               known: inputsHash,
-               made: made.inputsHash,
-               over: mark,
-            });
+            await keepInputsHash(environment, row, { ...ofRow, over: mark });
          }
          return missing;
       },
@@ -704,28 +712,45 @@ async function dialectOf(
  * compiles read, is whole: its text stays as it is and gets the hash. One at a
  * host's location is the host's: its version is worked out again at the next start,
  * which finds the saves. `over`: its mark when it was read. False: it is another now.
+ *
+ * One that has a hash, `known`, takes that of what was `made` in its place.
  */
 export async function keepInputsHash(
    { environmentName, contracts }: StartingEnvironment,
    { environmentId, packageName, versionId, contentHash }: Version,
    {
       known,
+      keptAs,
       made,
       over,
-   }: { known: string | undefined; made: string; over: string | undefined },
+   }: Pick<KnownContract, "keptAs"> & {
+      known: string | undefined;
+      made: string;
+      over?: string;
+   },
 ): Promise<boolean> {
    const which = { environmentName, packageName, versionId };
-   if (known !== undefined) {
-      if (known !== made) {
+   const key = [environmentId, packageName, versionId] as const;
+   try {
+      if (known !== undefined) {
+         if (known === made) return true;
          logger.warn(
-            "A version's models were compiled with other inputs than at its publish; the next start compiles them again",
+            "A version's models were compiled with other inputs than at its publish",
             which,
          );
+         if (keptAs) {
+            const change: InputsHashChange =
+               "hash" in keptAs
+                  ? { from: { ...keptAs, inputsHash: known }, to: made }
+                  : {
+                       from: keptAs,
+                       to: withInputsHash(keptAs.requests, made),
+                    };
+            // Where it is another by now, the next start goes by that one.
+            await contracts?.replaceInputsHash?.(...key, contentHash, change);
+         }
+         return true;
       }
-      return true;
-   }
-   try {
-      const key = [environmentId, packageName, versionId] as const;
       if (over !== (await contracts?.getContractMark?.(...key))) return false;
       const stored = await contracts?.getVersionContract(...key);
       if (!stored?.contract || stored.contractLocation !== null) return true;
