@@ -57,7 +57,10 @@ export type {
  */
 export interface StoredVersionContract {
    contentHash: string | null;
-   /** The machine form, JSON. */
+   /**
+    * The machine form, JSON. Null where the version's host named the file that
+    * is kept, or keeps one while the version's own is whole.
+    */
    contract: string | null;
    contractLocation: string | null;
 }
@@ -225,9 +228,8 @@ export interface VersionContractStore {
    ): Promise<boolean>;
    /**
     * Record the file that the version's host named, in place of any contract
-    * it had, with its location. The old column stays as it is: it is what a
-    * 0.30.x server captured or was given. False, and nothing written, when
-    * the version is gone or no longer has `contentHash`.
+    * it had, with its location. False, and nothing written, when the version
+    * is gone or no longer has `contentHash`.
     */
    nameVersionContract?(
       environmentId: string,

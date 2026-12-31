@@ -367,7 +367,9 @@ The embedded store's engine sets three limits worth knowing before writing the S
 - A column follows the same two steps. In release N, stop reading and writing it and add it to
   `RETIRED_COLUMNS` (`src/storage/duckdb/schema_shape.ts`), so N's shape check accepts a store without it.
   In N+1, drop it with a `compatibleWithPrior: true` migration (on DuckDB, dropping and recreating any
-  index on the table first) and take it out of `RETIRED_COLUMNS`. N is then the oldest release N+1 can roll back to.
+  index on the table first) and take it out of `RETIRED_COLUMNS`. Read its entry there first: a column that a
+  row's guard covers, such as `version_contracts.contract`, has to be emptied by its own step before the drop.
+  N is then the oldest release N+1 can roll back to.
   A retired column is one that N no longer reads or writes. One that is `NOT NULL` with no default is the
   exception: N must write it while the store has it, and not name it once N+1 has dropped it, so N asks the store
   before each insert. Changing its default or nullability in N instead is a shape difference the release before
@@ -381,6 +383,11 @@ The embedded store's engine sets three limits worth knowing before writing the S
   `versions.host_owned`, which 0.31.3 stopped writing
   ([#2852](https://github.com/malloydata/publisher/issues/2852)). So a 0.32.0 store opens on 0.31.3 and later
   only ([Rolling back a release](#rolling-back-a-release)).
+- 0.33.0 retires `version_contracts.contract` ([#3511](https://github.com/malloydata/publisher/issues/3511)): a
+  version's contract is read from `contract_file` alone. Each start moves there what the old column still holds.
+  0.32.x finds a whole contract in `contract_file`, and one that is not whole in the old column, where 0.33.0
+  still writes it for a rollback, while the store has that column. The migration that drops it first
+  takes the step in `src/test_helpers/empty_old_contracts.ts`, in the same transaction.
 - On DuckDB 1.5.0 to 1.5.3 (duckdb/duckdb#23209) `ADD COLUMN IF NOT EXISTS … DEFAULT` on an existing
   fixed-width column overwrites every row with the default. Give an `IF NOT EXISTS` add no default; backfill
   with an `UPDATE` instead.

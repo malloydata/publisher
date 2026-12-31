@@ -15,9 +15,12 @@ import type {
  * control fields taken from their columns (#2852). The stored copies are for
  * 0.32.x, which answers from them after a rollback.
  *
- * A column that holds nothing adds nothing and takes nothing away. A run
- * recorded before the columns existed got them when its store was opened
- * (migrations 0027 and 0036), so its copy, where it has one, agrees.
+ * A column that holds nothing adds nothing and takes nothing away. The copy of
+ * an older run agrees with its columns: `trigger`, `mode` and `scope` were
+ * filled from it when the store was opened (migrations 0027 and 0036). No
+ * migration fills `version` (0013), but every release since 0.11.0, which added
+ * it, writes both when it creates a run. The release that stops writing the
+ * copies relies on this.
  */
 function apiMetadata(run: Materialization): Materialization["metadata"] {
    const recorded = Object.entries({

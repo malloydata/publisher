@@ -245,6 +245,24 @@ export async function readBack(
       ),
       200,
    );
+   // With `capturedAt`: a release that found none would capture it again.
+   const contracts: Record<string, unknown> = {};
+   for (const at of ["cfg/packages/cfgpkg", "apienv/packages/apipkg"]) {
+      const { status, body } = await http(
+         s.base,
+         "GET",
+         `/api/v0/${prefix}/${at}/versions/1.0.0/contract`,
+      );
+      const held = (body ?? {}) as Record<string, unknown>;
+      contracts[at] = [
+         status,
+         held.origin,
+         held.contractHash,
+         held.contractFile,
+         held.capturedAt,
+      ];
+   }
+   out.contracts = contracts;
    return out;
 }
 

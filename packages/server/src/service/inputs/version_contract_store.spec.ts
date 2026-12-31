@@ -11,6 +11,7 @@ import * as path from "path";
 import { BadRequestError, internalErrorToHttpError } from "../../errors";
 import { logger } from "../../logger";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
+import { moveOldContracts } from "../../storage/duckdb/VersionContractRepository";
 import { sha256Hex } from "../address/digest";
 import type {
    ResourceRepository,
@@ -545,6 +546,12 @@ describe("a version's input contract, behind a host", () => {
       const env = await newEnvironment();
       const first = await publish(env, source("1.0.0"));
       const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const captured = await store.getWholeVersionContract!(
+         ENV_ID,
+         PKG,
+         "1.0.0",
+      );
+      expect(captured).not.toBeNull();
       const one = path.join(envPath, "contract-1.json");
       const two = path.join(envPath, "contract-2.json");
       for (const file of [one, two]) {
@@ -567,8 +574,8 @@ describe("a version's input contract, behind a host", () => {
       ).toBe(two);
       // A row the capture filled keeps its contract when restored.
       expect(
-         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contract,
-      ).not.toBeNull();
+         await store.getWholeVersionContract!(ENV_ID, PKG, "1.0.0"),
+      ).toEqual(captured);
    });
 
    it("refuses a reload resolved for content the version no longer holds, recording nothing", async () => {
@@ -941,6 +948,7 @@ describe("a contract this release cannot fully decode", () => {
           WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
          [JSON.stringify(stored), ENV_ID, PKG, "1.0.0"],
       );
+      await moveOldContracts(db);
       const env = await newEnvironment();
       const answer = await new VersionController({
          getEnvironment: async () => env,
@@ -951,6 +959,32 @@ describe("a contract this release cannot fully decode", () => {
       expect(
          (answer.schema.inputs as { handle: string }[]).map((i) => i.handle),
       ).toEqual(["'data/b.csv'"]);
+   });
+
+   it("answers GET …/contract 404 for a host's file that lacks an input and is gone, not the capture before it", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      const content = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const file = JSON.stringify({ schema: { formatVersion: 1, inputs: [] } });
+      await store.nameVersionContract!(
+         ENV_ID,
+         PKG,
+         "1.0.0",
+         content.contentHash,
+         {
+            file,
+            hash: sha256Hex(file),
+            location: path.join(envPath, "gone.json"),
+            inputsHash: null,
+         },
+      );
+      const env = await newEnvironment();
+      await expect(
+         new VersionController({
+            getEnvironment: async () => env,
+         } as unknown as ConstructorParameters<
+            typeof VersionController
+         >[0]).getContract("testEnv", PKG, "1.0.0"),
+      ).rejects.toMatchObject({ name: "VersionContractNotFoundError" });
    });
 });
 
@@ -1012,6 +1046,7 @@ describe("a contract that this release cannot use", () => {
              WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
             [set[1], ENV_ID, PKG, "1.0.0"],
          );
+         await moveOldContracts(db);
          const warn = spyOn(logger, "warn");
          const { answer, status } = await answerOf();
          const logged = JSON.stringify(warn.mock.calls);
@@ -1036,6 +1071,7 @@ describe("a contract that this release cannot use", () => {
              WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
             [set[1], ENV_ID, PKG, "1.0.0"],
          );
+         await moveOldContracts(db);
          const { answer, status } = await answerOf();
          expect(answer).toMatchObject({
             status: 424,

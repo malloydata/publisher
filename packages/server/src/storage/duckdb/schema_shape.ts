@@ -227,7 +227,13 @@ const RETIRED_TABLES: readonly string[] = [];
  * Columns a migration still declares but no code reads or writes any more:
  * the same for a column. Keyed `table.column`.
  */
-const RETIRED_COLUMNS: readonly string[] = [];
+const RETIRED_COLUMNS: readonly string[] = [
+   // Written only for 0.32.x, and only while the store has it
+   // (VersionContractRepository.ts, moveOldContracts). The migration that drops
+   // it takes the step in test_helpers/empty_old_contracts.ts first, or versions
+   // lose their contract.
+   "version_contracts.contract",
+];
 
 /**
  * Every way `onDisk` falls short of `declared`, one line each: a declared
