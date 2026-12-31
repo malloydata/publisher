@@ -1046,6 +1046,7 @@ describe("a contract that this release cannot use", () => {
              WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
             [contract, location, ENV_ID, PKG, "1.0.0"],
          );
+         if (contract) await moveOldContracts(db);
          const { answer } = await answerOf();
          expect(answer).toMatchObject({
             status: 424,
