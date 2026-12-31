@@ -21,6 +21,7 @@ import type {
    MaterializationTargetWrite,
    ResourceRepository,
 } from "./DatabaseInterface";
+import { notInUtc } from "../test_helpers/spec_catalog";
 
 const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
@@ -395,7 +396,7 @@ describe.skipIf(!PG_URL)("materialization targets (Postgres)", () => {
       await admin(`CREATE DATABASE ${database}`);
       const url = new URL(PG_URL!);
       url.pathname = `/${database}`;
-      postgresUrl = url.toString();
+      postgresUrl = notInUtc(url.toString());
    });
 
    afterEach(async () => {

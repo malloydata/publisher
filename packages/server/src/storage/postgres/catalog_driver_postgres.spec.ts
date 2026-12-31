@@ -11,6 +11,7 @@ import { DuckDBConnection } from "../duckdb/DuckDBConnection";
 import { numberedParams } from "./numbered_params";
 import { initializeSchema } from "../duckdb/schema";
 import { PostgresCatalogDriver } from "./PostgresCatalogDriver";
+import { notInUtc } from "../../test_helpers/spec_catalog";
 
 const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
@@ -50,7 +51,7 @@ describe.skipIf(!PG_URL)("PostgresCatalogDriver", () => {
       await admin((c) => c.query(`CREATE DATABASE ${database}`));
       const url = new URL(PG_URL!);
       url.pathname = `/${database}`;
-      driver = new PostgresCatalogDriver(url.toString());
+      driver = new PostgresCatalogDriver(notInUtc(url.toString()));
    });
 
    afterAll(async () => {
