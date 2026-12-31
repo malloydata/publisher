@@ -115,7 +115,7 @@ describe("the specs that read a changed file from disk", () => {
       [`${S}/b.spec.ts`]: 'readdirSync(join(ROOT, "docs"))',
     });
     const checks = [...ALWAYS, `spec:${S}/a.spec.ts`, `spec:${S}/b.spec.ts`];
-    expect(derive([modified("docs/sample.md")], r)).toEqual({ checks, undecided: [`${S}/b.spec.ts`] });
+    expect(derive([modified("docs/sample.md")], r)).toEqual({ checks, undecided: [`${S}/b.spec.ts`], left: [], minimum: [] });
     expect(deriveChecks([modified("docs/sample.md")], r)).toEqual(checks);
   });
 });

@@ -24,10 +24,13 @@
 // It also derives the local checks the change needs: `test:drift`, the
 // typecheck and lint, always; the specs among the changed files; each changed
 // module's own spec (`x.ts` -> `x.spec.ts`); and the specs that import a
-// changed module, one hop out, found by a static scan of their imports. Golden
-// specs are followed further (golden-specs.mjs). For a changed file that is no
-// module, the specs that read it from disk (read-specs.mjs); the output lists
-// the ones it included without being sure.
+// changed module, one hop out, found by a static scan of their imports; for a
+// module that many specs import, only those in its own folder, and for a change
+// to the store, all of the store's specs (close-specs.mjs,
+// which also says when nothing is narrowed).
+// Golden specs are followed further (golden-specs.mjs). For a changed file that
+// is no module, the specs that read it from disk (read-specs.mjs). The output
+// names what it leaves to the full run on the branch.
 //
 //   node scripts/release/review-tier.mjs <base>..<head> [--json] [--run]
 //
@@ -69,6 +72,7 @@ import {
   parseCodeowners,
   patternToRegex,
 } from "./merge-when-green.mjs";
+import { closeImporters, deletesSecurityPath, leavesUndecided, minimumSpecs, RULES_FILE as CLOSE_RULES, storeSpecs } from "./close-specs.mjs";
 import { goldenSpecs } from "./golden-specs.mjs";
 import { formatMarkers } from "./markers.mjs";
 import { readSpecs } from "./read-specs.mjs";
@@ -265,44 +269,69 @@ export const isPlaywright = (f) =>
 /**
  * The local checks a change needs, in a stable order: ALWAYS, then
  * `spec:<path>` for each spec it touches, each changed module's own spec, and
- * each spec importing a changed module (one hop), goldenSpecs, and readSpecs.
+ * each spec importing a changed module (one hop; closeImporters for a hub),
+ * goldenSpecs, readSpecs, and areaSpecs.
  * `repo` reads the tree at the head: `exists(path)`, `read(path)`,
  * `grep(word, paths)` (the files whose text holds `word`, by default among the
  * specs), `files()` (every path).
  */
 export const deriveChecks = (files, repo) => derive(files, repo).checks;
 
-/** deriveChecks's `checks`, and `undecided`: the specs among them that may read a changed file. */
+/**
+ * deriveChecks's `checks`, with what the diff could need besides: `undecided`,
+ * the specs that may read a changed file; `left`, the specs that import a changed
+ * module or may read a changed page and do not run before the merge; and `minimum`,
+ * the changed files that no spec imports, which got minimumSpecs. A tree without
+ * close-specs.mjs leaves nothing.
+ */
 export function derive(files, repo) {
-  const reads = readSpecs(files, repo);
-  const specs = new Set([...goldenSpecs(files, repo), ...reads.named]);
+  const close = repo.exists(CLOSE_RULES);
+  const narrow = close && !deletesSecurityPath(files);
+  const pages = narrow ? files.filter(leavesUndecided) : [];
+  const reads = readSpecs(files.filter((f) => !pages.includes(f)), repo);
+  const pageReads = readSpecs(pages, repo);
+  const specs = new Set([
+    ...goldenSpecs(files, repo),
+    ...reads.named,
+    ...reads.undecided,
+    ...pageReads.named,
+    ...(close ? storeSpecs(files, repo.files()) : []),
+  ]);
+  const far = new Set(pageReads.undecided);
+  const minimum = [];
   for (const f of files) {
-    if (f.status === "removed") continue;
     if (isSpec(f.file)) {
-      if (!isPlaywright(f.file)) specs.add(f.file);
+      if (f.status !== "removed" && !isPlaywright(f.file)) specs.add(f.file);
       continue;
     }
-    if (!MODULE.test(f.file) || isDoc(f.file)) continue;
-    const module = stripExt(f.file);
-    const bare = f.file.replace(MODULE, "");
-    for (const ext of [".spec.ts", ".spec.tsx", ".test.ts", ".spec.mjs"])
-      if (repo.exists(bare + ext)) specs.add(bare + ext);
-    const word = path.posix.basename(bare);
-    for (const spec of repo.grep(
-      word === "index" ? path.posix.basename(path.posix.dirname(bare)) : word,
-    )) {
-      if (
-        isSpec(spec) &&
-        !isPlaywright(spec) &&
-        imports(spec, repo.read(spec), module)
-      )
-        specs.add(spec);
+    const found = new Set();
+    const isModule = MODULE.test(f.file) && !isDoc(f.file);
+    if (isModule && f.status !== "removed") {
+      const module = stripExt(f.file);
+      const bare = f.file.replace(MODULE, "");
+      for (const ext of [".spec.ts", ".spec.tsx", ".test.ts", ".spec.mjs"])
+        if (repo.exists(bare + ext)) found.add(bare + ext);
+      const word = path.posix.basename(bare);
+      const importers = repo
+        .grep(word === "index" ? path.posix.basename(path.posix.dirname(bare)) : word)
+        .filter((spec) => isSpec(spec) && !isPlaywright(spec) && imports(spec, repo.read(spec), module));
+      for (const spec of importers) far.add(spec);
+      for (const spec of narrow ? closeImporters(f, importers) : importers) found.add(spec);
     }
+    if (close) {
+      const more = minimumSpecs(f, !isModule || found.size > 0, repo.files());
+      if (isModule && !found.size) minimum.push(f.file);
+      for (const spec of more) found.add(spec);
+    }
+    for (const spec of found) specs.add(spec);
   }
-  const undecided = reads.undecided.filter((f) => !specs.has(f));
+  const undecided = [...new Set([...reads.undecided, ...pageReads.undecided])].sort();
+  const named = new Set([...reads.named, ...pageReads.named]);
   return {
-    checks: [...ALWAYS, ...[...specs, ...undecided].sort().map((x) => `spec:${x}`)],
-    undecided,
+    checks: [...ALWAYS, ...[...specs].sort().map((x) => `spec:${x}`)],
+    undecided: undecided.filter((f) => !named.has(f)),
+    left: [...far].filter((f) => !specs.has(f)).sort(),
+    minimum,
   };
 }
 
@@ -655,8 +684,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ...derive(files, gitRepo(head)),
   };
   // On stderr, apart from --run's result block.
-  if (r.undecided.length) {
-    console.error(`undecided, so included: these may read a changed file, by a path built when they run: ${r.undecided.join(", ")}`);
+  const included = r.undecided.filter((f) => r.checks.includes(`spec:${f}`));
+  if (included.length) {
+    console.error(`undecided, so included: these may read a changed file, by a path built when they run: ${included.join(", ")}`);
+  }
+  if (r.minimum.length) {
+    console.error(`no spec imports these, so the ones in their folder run, or the ones that start the server; read them with care: ${r.minimum.join(", ")}`);
+  }
+  if (r.left.length) {
+    console.error(`left to the full run on the branch: ${r.left.length} specs that import a changed module many specs import, or may read a changed page: ${r.left.join(", ")}`);
+  }
+  if (r.checks.length === ALWAYS.length) {
+    console.error("no spec is close to this change: only drift, typecheck and lint run before the merge");
   }
   if (args.includes("--run")) {
     const results = runChecks(r.checks);
