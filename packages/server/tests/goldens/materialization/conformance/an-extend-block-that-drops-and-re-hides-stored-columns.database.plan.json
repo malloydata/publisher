@@ -14,12 +14,106 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "dropped@<pkg>/m.malloy": "persist",
-      "rehidden@<pkg>/m.malloy": "persist"
+      "dropped@<pkg>/m.malloy": "materialize",
+      "rehidden@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "dropped@<pkg>/m.malloy": {
+        "buildSourceName": "dropped__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "dropped"
+        },
+        "sourceID": "dropped@<pkg>/m.malloy",
+        "sourceName": "dropped",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rehidden@<pkg>/m.malloy": {
+        "buildSourceName": "rehidden__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "segment",
+            "computed": false,
+            "dimension": "segment"
+          },
+          {
+            "access": "internal",
+            "column": "region_raw",
+            "computed": false,
+            "dimension": "region_raw"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 19
+            },
+            "start": {
+              "character": 8,
+              "line": 12
+            }
+          },
+          "url": "<pkg>/m.malloy"
+        },
+        "persist": {
+          "name": "rehidden"
+        },
+        "sourceID": "rehidden@<pkg>/m.malloy",
+        "sourceName": "rehidden",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "segment",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "region_raw",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "dropped@<pkg>/m.malloy": {
@@ -60,6 +154,7 @@
     "refusedSources": {},
     "sources": {
       "dropped@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "dropped"
         },
@@ -82,15 +177,16 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "dropped",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792",
+        "sourceEntityId": "314b7859c49cc4e5abf79ae22ad66703c09f1be551f4c06c0e8109679dc71ada",
         "sourceID": "dropped@<pkg>/m.malloy",
-        "sql": "sha256:1c11c4f32b8df464"
+        "sql": "sha256:cf42e36d76a6c21f"
       },
       "rehidden@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "rehidden"
         },
@@ -113,13 +209,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "rehidden",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
+        "sourceEntityId": "14148769f22c738ef58ca63c7597d59bde11acd377c2401a200a0223e0b729c4",
         "sourceID": "rehidden@<pkg>/m.malloy",
-        "sql": "sha256:8a0625f7f9864927"
+        "sql": "sha256:d98c8dbe9e3b3837"
       }
     }
   }

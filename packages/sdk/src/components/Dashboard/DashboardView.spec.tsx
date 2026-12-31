@@ -9,7 +9,7 @@ import {
    pending,
    serverWrapper,
 } from "../../../test/serverProvider";
-import type { DashboardManifest } from "../../client";
+import type { CompiledReportManifest } from "../../client";
 
 const executeQueryModel = mock(
    (
@@ -26,7 +26,7 @@ mockServerProvider({
 
 const { DashboardView } = await import("./DashboardView");
 
-const base: DashboardManifest = {
+const base: CompiledReportManifest = {
    name: "ops",
    path: "dashboards/ops.malloy",
    dashboardColumns: 2,
@@ -42,7 +42,7 @@ const base: DashboardManifest = {
       // No `kind`: servers before text tiles omitted it.
       { query: "orders -> by_year", givenNames: [] },
    ],
-} as DashboardManifest;
+} as CompiledReportManifest;
 
 const view = (chrome?: "card" | "none") => (
    <DashboardView
@@ -104,7 +104,7 @@ describe("DashboardView tiles", () => {
             // Unresolved: it runs with the whole row, so nothing is ignored.
             { kind: "query", query: "orders -> unresolved" },
          ],
-      } as DashboardManifest;
+      } as CompiledReportManifest;
       render(
          <DashboardView
             manifest={manifest}
@@ -146,7 +146,7 @@ describe("filters a host writes into the query (literalReads)", () => {
                givenNames: ["REGION"],
             },
          ],
-      } as DashboardManifest;
+      } as CompiledReportManifest;
       render(
          <DashboardView
             manifest={manifest}
@@ -201,7 +201,7 @@ describe("a required filter with no value", () => {
             label: "Everything",
          },
       ],
-   } as DashboardManifest;
+   } as CompiledReportManifest;
    const sent = () =>
       executeQueryModel.mock.calls.map(
          (call) => (call[3] as { query?: string }).query,
@@ -324,7 +324,7 @@ describe("DashboardView prose links", () => {
       tiles: [
          { kind: "text", name: "intro", markdown: "See [the tour](tour)" },
       ],
-   } as DashboardManifest;
+   } as CompiledReportManifest;
 
    it("leaves a relative link as written when the host has no router", async () => {
       render(
@@ -397,7 +397,7 @@ describe("DashboardView gate givens", () => {
          },
          { kind: "query", query: "orders -> by_year", givenNames: ["REGION"] },
       ],
-   } as DashboardManifest;
+   } as CompiledReportManifest;
 
    const tileGivens = (query: string) =>
       executeQueryModel.mock.calls
@@ -460,7 +460,7 @@ describe("DashboardView in text-source mode", () => {
          { kind: "query", query: "a -> by_month", givenNames: ["REGION"] },
          { kind: "query", query: "gated -> total", restricted: true },
       ],
-   } as DashboardManifest;
+   } as CompiledReportManifest;
 
    const mountText = () =>
       render(
@@ -534,7 +534,7 @@ it("leaves a #(secure) given's control alone outside text-source mode", async ()
                   },
                ],
                tiles: [{ kind: "query", query: "a -> v", givenNames: ["ORG"] }],
-            } as DashboardManifest
+            } as CompiledReportManifest
          }
          environmentName="env"
          packageName="pkg"

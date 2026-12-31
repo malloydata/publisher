@@ -17,8 +17,8 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as path from "path";
-import { unrecordedAudit } from "../../access_record";
-import { __setPackageLoadPoolForTests } from "../../../package_load/package_load_pool";
+import { unrecordedAudit } from "../../governance/access_record";
+import { __setPackageLoadPoolForTests } from "../../package/load/package_load_pool";
 import type {
    Materialization,
    ResourceRepository,
@@ -26,8 +26,8 @@ import type {
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { Environment } from "../../environment";
-import { parsePackageName } from "../../identity";
+import { Environment } from "../../environment/environment";
+import { parsePackageName } from "../../core/identity";
 import { splitManifestEntries } from "./manifest_loader";
 import { MaterializationService } from "./materialization_service";
 import { ownedTableComment } from "./table_ownership";
@@ -36,6 +36,7 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -51,7 +52,7 @@ source: orders is warehouse.sql("""
     (10, 'A'), (20, 'A'), (35, 'B')
   ) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -75,8 +76,6 @@ describe("a v1 rollup table from a release that ran the cutover off, after the u
       restoreSettings = installSettings({
          env: {
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "false",
             // What an upgraded deployment may still set: no longer read.
             PUBLISHER_V1_SERVED_COPY: "off",
          },
@@ -147,9 +146,10 @@ describe("a v1 rollup table from a release that ran the cutover off, after the u
 
    async function ask(): Promise<{ rows: unknown; servedBy?: string }> {
       const pkg = await env.getPackage(parsePackageName("pa"), false);
-      const r = await pkg
-         .getModel("model.malloy")!
-         .runQuery(unrecordedAudit(), { query: QUERY });
+      const r = await (await heldModel(pkg, "model.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query: QUERY },
+      );
       return {
          rows: (r as unknown as { compactResult: unknown }).compactResult,
          servedBy: r.path?.servedBy?.kind,

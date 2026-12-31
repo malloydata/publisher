@@ -1,0 +1,16 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The package's published surface: what Publisher lists and what callers may query.
+// observations_base is a building block of observations, so it is not published: without this
+// file, a search returns every inherited field twice, once under each source.
+// Bare imports, because a bare import merges the imported file's names one hop.
+
+import "species.malloy"
+import "sites.malloy"
+import "feederwatch.malloy"
+// Imported so Publisher can find where observations_base declares the `where:` that
+// observations and checklists inherit, which a stored table on them must prove. Not exported.
+import "observations_base.malloy"
+
+export { observations, checklists, species, sites }

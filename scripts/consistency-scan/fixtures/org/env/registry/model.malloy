@@ -1,0 +1,28 @@
+source: base is duckdb.sql("SELECT 1 AS a, 2 AS b") extend {
+  #(index) -sharing
+  dimension: a1 is a
+  #(doc) refreshed daily; freshness.fallback="fail" is not written here
+  dimension: b1 is b
+  #(index) Sharing="org"
+  dimension: c1 is a
+  #|(rollup)
+    grain=[a] storage=""
+  |#
+  measure: n is count()
+}
+
+#|@
+  persist name="blk"
+|#
+query: blockq is base -> { select: * }
+
+#[materialize] queryMetadata.team="ops"
+source: bracketed is base -> { group_by: a }
+
+#(materialize)storage="lake"
+source: glued is base -> { group_by: a }
+
+#|(materialize)
+  freshness.fallback="fail"
+|#
+source: blockfresh is base -> { group_by: a }

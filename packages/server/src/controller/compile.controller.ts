@@ -1,24 +1,25 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { redactStorageUrls } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
+import { withCompileReason } from "../model_compiles";
 import type { GivenValue } from "@malloydata/malloy";
+import type { components } from "../api";
 import { BadRequestError } from "../errors";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 import {
    lazyCounter,
    lazyHistogram,
    REQUEST_DURATION_BUCKETS_MS,
    withSpan,
 } from "../telemetry";
-import type { CompiledDocument } from "../service/compile_document";
-import type { CompileScope, TaggedLogMessage } from "../service/environment";
-import { parseOverlayFiles } from "../service/request_overlay";
-import {
-   withLegacyDocumentKind,
-   type LegacyKind,
-} from "../service/legacy_report_views";
-import { parseEnvironmentName, VersionRef } from "../service/identity";
+import type { CompiledDocument } from "../service/compile/compile_document";
+import type {
+   CompileScope,
+   TaggedLogMessage,
+} from "../service/environment/environment";
+import { parseOverlayFiles } from "../service/compile/request_overlay";
+import { parseEnvironmentName, VersionRef } from "../service/core/identity";
 
 const compiles = lazyCounter(
    "publisher_compiles_total",
@@ -52,7 +53,8 @@ export class CompileController {
       status: string;
       problems: TaggedLogMessage[];
       sql?: string;
-      document?: CompiledDocument & { kind: LegacyKind };
+      document?: CompiledDocument;
+      materializationSummary?: components["schemas"]["MaterializationSummary"];
    }> {
       const start = performance.now();
       let outcome = "refused";
@@ -102,7 +104,8 @@ export class CompileController {
       status: string;
       problems: TaggedLogMessage[];
       sql?: string;
-      document?: CompiledDocument & { kind: LegacyKind };
+      document?: CompiledDocument;
+      materializationSummary?: components["schemas"]["MaterializationSummary"];
    }> {
       // A JSON object with its own `length` would make the text readers loop to it.
       let text: string | undefined;
@@ -114,16 +117,19 @@ export class CompileController {
          parseEnvironmentName(environmentName),
          false,
       );
-      const { problems, sql, document } = await environment.compileSource(
-         packageName,
-         modelName,
-         text,
-         includeSql,
-         givens,
-         scope,
-         versionId,
-         overlay,
-      );
+      const { problems, sql, document, materializationSummary } =
+         await withCompileReason("check", () =>
+            environment.compileSource(
+               packageName,
+               modelName,
+               text,
+               includeSql,
+               givens,
+               scope,
+               versionId,
+               overlay,
+            ),
+         );
 
       const hasErrors = problems.some((p) => p.severity === "error");
 
@@ -133,14 +139,13 @@ export class CompileController {
          // never a bucket or storage path in an answer (REST and MCP).
          problems: problems.map((p) =>
             typeof p.message === "string"
-               ? { ...p, message: redactStorageUrls(p.message) }
+               ? { ...p, message: redactSecrets(p.message) }
                : p,
          ),
          ...(sql !== undefined && { sql }),
-         // DEPRECATED: `document.kind`, the layout in the old vocabulary, which
-         // existing callers of this route read.
-         ...(document !== undefined && {
-            document: withLegacyDocumentKind(document),
+         ...(document !== undefined && { document }),
+         ...(materializationSummary !== undefined && {
+            materializationSummary,
          }),
       };
    }

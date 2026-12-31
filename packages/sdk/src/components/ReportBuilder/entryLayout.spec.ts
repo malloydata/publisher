@@ -11,7 +11,7 @@ import { openDocument, queryTile, spliced } from "./testing/fixtures";
  * does, and the writer puts a changed layout there and takes the view's
  * `# colspan` and `# break` off, so the layout has one home.
  */
-const TAGGED = `## artifact { layout=grid title="T" tiles=["a -> kpis", "a -> trend"] } dashboard { columns=12 }
+const TAGGED = `## artifact { layout="grid" title="T" tiles=["a -> kpis", "a -> trend"] } dashboard { columns=12 }
 import "../m.malloy"
 
 source: a is one extend {
@@ -28,7 +28,7 @@ describe("entry layout: reading", () => {
       const d = await openDocument(
          TAGGED.replace(
             '"a -> kpis", "a -> trend"',
-            '"a -> kpis" { colspan=4 break=false rowspan=3 }, "a -> trend" { break }',
+            '"a -> kpis" { colspan=4 break=@false rowspan=3 }, "a -> trend" { break }',
          ),
       );
       expect(queryTile(d, 0)).toMatchObject({ colspan: 4, rowspan: 3 });
@@ -44,7 +44,7 @@ describe("entry layout: reading", () => {
 
    it("reads a text tile's rowspan", async () => {
       const d = await openDocument(
-         `## artifact { layout=grid title="T" tiles=[intro { kind=text rowspan=2 }] }\n##|(markdown) intro\nHi\n|##\n`,
+         `## artifact { layout="grid" title="T" tiles=["intro" { kind="text" rowspan=2 }] }\n##|(markdown) intro\nHi\n|##\n`,
       );
       const tile = d.tiles[0];
       expect(isTextTile(tile) && tile.rowspan).toBe(2);
@@ -79,14 +79,14 @@ describe("entry layout: writing", () => {
    it("writes a rowspan on a query tile and a text tile", async () => {
       const source = TAGGED.replace(
          '"a -> kpis", "a -> trend"',
-         'intro { kind=text }, "a -> kpis", "a -> trend"',
+         '"intro" { kind="text" }, "a -> kpis", "a -> trend"',
       ).replace("import", "##|(markdown) intro\nHi\n|##\nimport");
       const out = await spliced(source, (d) => {
          d.tiles[0].rowspan = 2;
          d.tiles[2].rowspan = 5;
       });
       expect(out).toContain(
-         'tiles=[intro { kind=text rowspan=2 }, "a -> kpis", "a -> trend" { rowspan=5 }]',
+         'tiles=["intro" { kind="text" rowspan=2 }, "a -> kpis", "a -> trend" { rowspan=5 }]',
       );
    });
 

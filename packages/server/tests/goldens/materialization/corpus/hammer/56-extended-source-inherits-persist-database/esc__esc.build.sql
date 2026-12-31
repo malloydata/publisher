@@ -5,27 +5,34 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/esc/esc.malloy
 -- connection: orders_pg
--- sourceEntityId: cca41dbf6d0f0b9aface3cd2d1995416d4867fcebae6acede78e1d2622658bc6
--- compiler key: cca41dbf6d0f0b9aface3cd2d1995416d4867fcebae6acede78e1d2622658bc6 (the sourceEntityId)
+-- sourceEntityId: 11bfc5f2d9181f3fdc54ef4b6d11aae401b89cab0f0ccd1ce7091995767f6e69
+-- compiler key: d7a2cd2ced9af53d2a314a49fbb60f101666fb1c246b34cd74ce417c65aef624
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount",
+     COUNT(1) as "num_orders"
+  FROM public.esc_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount",
-   COUNT(1) as "num_orders"
-FROM public.esc_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount",
+   base."num_orders" as "num_orders"
+FROM __stage0 as base
 
--- ==== source daily_with_avg
--- sourceID: daily_with_avg@<hammer>/esc/esc.malloy
--- connection: orders_pg
--- sourceEntityId: cca41dbf6d0f0b9aface3cd2d1995416d4867fcebae6acede78e1d2622658bc6
--- compiler key: cca41dbf6d0f0b9aface3cd2d1995416d4867fcebae6acede78e1d2622658bc6 (the sourceEntityId)
--- build SQL:
-SELECT 
-   base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount",
-   COUNT(1) as "num_orders"
-FROM public.esc_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+-- generated files
+
+-- ==== <hammer>/esc/esc.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'esc.malloy'
+
+#@ persist name="esc_daily"
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount,
+    num_orders
+}

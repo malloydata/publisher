@@ -8,7 +8,7 @@ import {
 import {
    pairMeasureLevels,
    flatPairQueryVerdict,
-} from "../src/service/governance/ir/pair_flat_query";
+} from "../src/service/model/ir/pair_flat_query";
 
 const FLIGHTS = Number(process.argv[2] ?? 2_000_000);
 const MAXFAN = Number(process.argv[3] ?? 5);

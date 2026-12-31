@@ -1,0 +1,5 @@
+{
+  "name": "feederwatch-slow",
+  "version": "0.0.1",
+  "description": "Project FeederWatch, every season from 1988-89 to 2023-24, with a dashboard of ten views and nothing stored: every tile reads 45 million counts live. The slow half of the latency example; feederwatch-fast is the same model after the latency loop."
+}

@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -7,7 +6,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/xpn/xpn.malloy": [],
-          "daily_with_avg@<hammer>/xpn/xpn.malloy": []
+          "daily_with_avg@<hammer>/xpn/xpn.malloy": [
+            "daily@<hammer>/xpn/xpn.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/xpn/xpn.malloy",
@@ -15,12 +16,135 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/xpn/xpn.malloy": "persist",
-      "daily_with_avg@<hammer>/xpn/xpn.malloy": "persist"
+      "daily@<hammer>/xpn/xpn.malloy": "materialize",
+      "daily_with_avg@<hammer>/xpn/xpn.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/xpn/xpn.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "num_orders",
+            "computed": false,
+            "dimension": "num_orders"
+          }
+        ],
+        "persist": {
+          "name": "daily_tbl"
+        },
+        "sourceID": "daily@<hammer>/xpn/xpn.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "num_orders",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "daily_with_avg@<hammer>/xpn/xpn.malloy": {
+        "buildSourceName": "daily_with_avg__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 10
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/xpn/xpn.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 15
+                },
+                "start": {
+                  "character": 8,
+                  "line": 13
+                }
+              },
+              "url": "<hammer>/xpn/xpn.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/xpn/xpn.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "num_orders",
+            "computed": false,
+            "dimension": "num_orders"
+          },
+          {
+            "column": "avg_order_value",
+            "computed": true,
+            "dimension": "avg_order_value",
+            "zoneFree": true
+          }
+        ],
+        "persist": {
+          "name": "daily_with_avg_tbl"
+        },
+        "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy",
+        "sourceName": "daily_with_avg",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "num_orders",
+            "type": "BIGINT"
+          },
+          {
+            "name": "avg_order_value",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/xpn/xpn.malloy": {
@@ -49,7 +173,9 @@
               "sourceID": "daily@<hammer>/xpn/xpn.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/xpn/xpn.malloy"
+              ],
               "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy"
             }
           ]
@@ -61,9 +187,9 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/xpn/xpn.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "daily_tbl",
-          "storage": "lake"
+          "name": "daily_tbl"
         },
         "columns": [
           {
@@ -84,18 +210,24 @@
         "freshness": null,
         "modelPath": "xpn.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.xpn_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "bbd710d6e522f2ecb13f6cc756060a32752660ce8839ed176ebbd7b0729c51c7",
+        "sourceEntityId": "e84b26969168986722402b41920a75e8e5ebaac137ea9ff9d571ab9e2b61dc25",
         "sourceID": "daily@<hammer>/xpn/xpn.malloy",
-        "sql": "sha256:41531151ec7cdf8b"
+        "sql": "sha256:48e059398c10cea4"
       },
       "daily_with_avg@<hammer>/xpn/xpn.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "daily_with_avg_tbl",
-          "storage": "lake"
+          "name": "daily_with_avg_tbl"
         },
         "columns": [
           {
@@ -109,6 +241,10 @@
           {
             "name": "num_orders",
             "type": "number"
+          },
+          {
+            "name": "avg_order_value",
+            "type": "number"
           }
         ],
         "connectionName": "orders_pg",
@@ -116,13 +252,19 @@
         "freshness": null,
         "modelPath": "xpn.malloy",
         "name": "daily_with_avg",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.xpn_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "a488ac5a2b6eb1a61248c5c7a8343146ebecc0ddf02bd092ae29fd8203ba5e21",
+        "sourceEntityId": "e8777b58c3b9465d3179acbac66f199f1b7a90740222b2c4dd9ac0afcab97e77",
         "sourceID": "daily_with_avg@<hammer>/xpn/xpn.malloy",
-        "sql": "sha256:41531151ec7cdf8b"
+        "sql": "sha256:7783380593fb944f"
       }
     }
   }

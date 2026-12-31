@@ -9,17 +9,97 @@
           "cart_totals@<pkg>/m.malloy": []
         },
         "order": [
-          "cart_totals@<pkg>/m.malloy",
-          "cart_rows@<pkg>/m.malloy"
+          "cart_rows@<pkg>/m.malloy",
+          "cart_totals@<pkg>/m.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "cart_rows@<pkg>/m.malloy": "persist",
-      "cart_totals@<pkg>/m.malloy": "persist"
+      "cart_rows@<pkg>/m.malloy": "materialize",
+      "cart_totals@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "cart_rows@<pkg>/m.malloy": {
+        "buildSourceName": "cart_rows__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "g",
+            "computed": false,
+            "dimension": "g"
+          },
+          {
+            "column": "items",
+            "computed": false,
+            "dimension": "items"
+          }
+        ],
+        "persist": {
+          "name": "cart_rows"
+        },
+        "sourceID": "cart_rows@<pkg>/m.malloy",
+        "sourceName": "cart_rows",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "BIGINT"
+          },
+          {
+            "name": "g",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "items",
+            "type": "STRUCT(\"sku\" VARCHAR, \"price\" DOUBLE)[]"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "cart_totals@<pkg>/m.malloy": {
+        "buildSourceName": "cart_totals__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "g",
+            "computed": false,
+            "dimension": "g"
+          },
+          {
+            "column": "t",
+            "computed": false,
+            "dimension": "t"
+          }
+        ],
+        "persist": {
+          "name": "cart_totals"
+        },
+        "sourceID": "cart_totals@<pkg>/m.malloy",
+        "sourceName": "cart_totals",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "BIGINT"
+          },
+          {
+            "name": "g",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "t",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "cart_rows@<pkg>/m.malloy": {
@@ -45,11 +125,11 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "cart_totals@<pkg>/m.malloy"
+              "sourceID": "cart_rows@<pkg>/m.malloy"
             },
             {
               "dependsOn": [],
-              "sourceID": "cart_rows@<pkg>/m.malloy"
+              "sourceID": "cart_totals@<pkg>/m.malloy"
             }
           ]
         ]
@@ -60,6 +140,7 @@
     "refusedSources": {},
     "sources": {
       "cart_rows@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "cart_rows"
         },
@@ -78,15 +159,16 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "cart_rows",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4",
+        "sourceEntityId": "77b4a8d7bb7ec35f53eff1576c42c41cba39ea26265d74bf9081077c7c8908f7",
         "sourceID": "cart_rows@<pkg>/m.malloy",
-        "sql": "sha256:c247d4433be69012"
+        "sql": "sha256:d2d559a96b286f79"
       },
       "cart_totals@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "cart_totals"
         },
@@ -109,13 +191,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "cart_totals",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "131306c8b9be0ddadfbb34a5dbe0b7554c1d3ebf27c2c572eac40b1caccd1031",
+        "sourceEntityId": "ce2da4c76a39c77b40ab9dc2512ef22be53a853bced4fcd74cec47233aae8c3c",
         "sourceID": "cart_totals@<pkg>/m.malloy",
-        "sql": "sha256:4ddc3dd945b05bda"
+        "sql": "sha256:2f7254fa111bcdea"
       }
     }
   }

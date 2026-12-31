@@ -24,7 +24,7 @@ import {
    queryMetadataReservedWarnings,
    queryMetadataViolations,
    type QueryMetadata,
-} from "../../query_metadata";
+} from "../../connections/query_metadata";
 
 /** Where a `queryMetadata` bag was declared, which is what an author edits. */
 type QueryMetadataLevel = "package" | "model" | "source";
@@ -43,7 +43,7 @@ export interface QueryMetadataDeclaration {
    queryMetadata: QueryMetadata;
 }
 
-interface MaterializationConfigInput {
+export interface MaterializationConfigInput {
    /**
     * Every `queryMetadata` bag an author declared, at whatever level, as
     * declared rather than resolved: a declaration answers "which line do I

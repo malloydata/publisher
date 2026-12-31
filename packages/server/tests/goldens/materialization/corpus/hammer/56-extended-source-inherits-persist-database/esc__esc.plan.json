@@ -1,40 +1,71 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "daily@<hammer>/esc/esc.malloy": [],
-          "daily_with_avg@<hammer>/esc/esc.malloy": []
+          "daily@<hammer>/esc/esc.malloy": []
         },
         "order": [
-          "daily@<hammer>/esc/esc.malloy",
-          "daily_with_avg@<hammer>/esc/esc.malloy"
+          "daily@<hammer>/esc/esc.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/esc/esc.malloy": "persist",
-      "daily_with_avg@<hammer>/esc/esc.malloy": "persist"
+      "daily@<hammer>/esc/esc.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/esc/esc.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "num_orders",
+            "computed": false,
+            "dimension": "num_orders"
+          }
+        ],
+        "persist": {
+          "name": "esc_daily"
+        },
+        "sourceID": "daily@<hammer>/esc/esc.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "num_orders",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/esc/esc.malloy": {
         "attributed": true,
         "classification": "row_level"
-      },
-      "daily_with_avg@<hammer>/esc/esc.malloy": {
-        "attributed": true,
-        "classification": "row_level"
       }
     },
     "sourceModelPaths": {
-      "daily@<hammer>/esc/esc.malloy": "esc.malloy",
-      "daily_with_avg@<hammer>/esc/esc.malloy": "esc.malloy"
+      "daily@<hammer>/esc/esc.malloy": "esc.malloy"
     }
   },
   "rollupsKeepingGates": [],
@@ -47,10 +78,6 @@
             {
               "dependsOn": [],
               "sourceID": "daily@<hammer>/esc/esc.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "daily_with_avg@<hammer>/esc/esc.malloy"
             }
           ]
         ]
@@ -61,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/esc/esc.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "esc_daily"
         },
@@ -83,44 +111,19 @@
         "freshness": null,
         "modelPath": "esc.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
-        "refresh": null,
-        "sourceEntityId": "cca41dbf6d0f0b9aface3cd2d1995416d4867fcebae6acede78e1d2622658bc6",
-        "sourceID": "daily@<hammer>/esc/esc.malloy",
-        "sql": "sha256:705e6d613f63b83c"
-      },
-      "daily_with_avg@<hammer>/esc/esc.malloy": {
-        "annotationFields": {
-          "name": "esc_daily"
-        },
-        "columns": [
+        "reads": [
           {
-            "name": "order_date",
-            "type": "date"
-          },
-          {
-            "name": "total_amount",
-            "type": "number"
-          },
-          {
-            "name": "num_orders",
-            "type": "number"
+            "connectionName": "orders_pg",
+            "table": "public.esc_orders"
           }
         ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "esc.malloy",
-        "name": "daily_with_avg",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "cca41dbf6d0f0b9aface3cd2d1995416d4867fcebae6acede78e1d2622658bc6",
-        "sourceID": "daily_with_avg@<hammer>/esc/esc.malloy",
-        "sql": "sha256:705e6d613f63b83c"
+        "sourceEntityId": "11bfc5f2d9181f3fdc54ef4b6d11aae401b89cab0f0ccd1ce7091995767f6e69",
+        "sourceID": "daily@<hammer>/esc/esc.malloy",
+        "sql": "sha256:31e3f1bca901a755"
       }
     }
   }

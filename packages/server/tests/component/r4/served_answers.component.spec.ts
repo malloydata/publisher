@@ -13,9 +13,10 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { replaceOnPrototype } from "../../../src/test_helpers/duckdb_prototype_spy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { unrecordedAudit } from "../../../src/service/access_record";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import { DATA_FILES, RAW_MODEL } from "./conformance/data";
 import {
    freshLoadPool,
@@ -24,6 +25,7 @@ import {
    withSwitch,
 } from "../../../src/test_helpers/conformance/package_runner";
 import { rowDifference, type Row } from "./harness";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 const HEADER = "##! experimental { persistence }";
 
@@ -33,15 +35,20 @@ const proto = DuckDBConnection.prototype as unknown as Record<
    string,
    (this: unknown, sql: string, ...rest: unknown[]) => unknown
 >;
-const originals = new Map<string, (typeof proto)[string]>();
+const restorers: (() => void)[] = [];
 for (const method of ["runSQL", "runSQLStream", "runRawSQL"]) {
    const original = proto[method];
    if (typeof original !== "function") continue;
-   originals.set(method, original);
-   proto[method] = function (sql: string, ...rest: unknown[]) {
-      statements.push(sql);
-      return original.call(this, sql, ...rest);
-   };
+   restorers.push(
+      replaceOnPrototype(
+         proto,
+         method,
+         function (this: unknown, sql: string, ...rest: unknown[]) {
+            statements.push(sql);
+            return original.call(this, sql, ...rest);
+         },
+      ),
+   );
 }
 
 function takeSQL(): string {
@@ -65,7 +72,7 @@ async function run(
    modelPath: string,
    query: string,
 ): Promise<Ran> {
-   const model = fixture.pkg.getModel(modelPath);
+   const model = await heldModel(fixture.pkg, modelPath);
    if (!model) throw new Error(`${modelPath} did not load`);
    takeSQL();
    const result = await model.runQuery(
@@ -91,7 +98,7 @@ function tablesById(fixture: LoadedFixture): Map<string, string> {
       out.set(
          s.sourceEntityId,
          fixture.tables[s.sourceEntityId] ??
-            (s.annotationFields?.name || s.name).trim(),
+            ((s.annotationFields?.name as string | undefined) || s.name).trim(),
       );
    }
    return out;
@@ -131,12 +138,12 @@ beforeAll(async () => {
    // The fixture plans `#(materialize)` with the switch on; a pool another
    // spec file spawned would plan with its own settings.
    await freshLoadPool();
-   restore = withSwitch("on");
+   restore = withSwitch();
 });
 afterAll(async () => {
    restore();
    await freshLoadPool();
-   for (const [method, original] of originals) proto[method] = original;
+   for (const undo of restorers.reverse()) undo();
 });
 
 /**
@@ -221,7 +228,7 @@ source: summary is orders_raw -> {
             "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is orders_raw -> {
   group_by: region, status
   aggregate: total is amount.sum()
@@ -274,7 +281,7 @@ describe("a model without the persistence flag beside a bound database table", (
             "a.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="summary_tbl"
+#(materialize) name="summary_tbl"
 source: summary is orders_raw -> {
   group_by: region, status
   aggregate: total is amount.sum()
@@ -310,7 +317,7 @@ describe("a database table named by a reserved word", () => {
             "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="order"
+#(materialize) name="order"
 source: \`order\` is orders_raw -> {
   group_by: \`order\`, \`select\` is status
   aggregate: \`count\` is count(), amt is amount.sum()
@@ -355,51 +362,41 @@ const SAME_NAMED_QUERIES = {
 };
 
 describe("same-named sources in two models (#6644)", () => {
-   for (const [tier, annotation] of [
-      ["database", "#@ persist"],
-      ["storage", '#@ persist storage="lake"'],
-   ] as const) {
-      it(`v1 ${tier} with no name=: each takes a readable name of its own, builds, and serves its own rows`, async () => {
-         const { fixture, live } = await loadBuilt(
-            sameNamed(annotation),
-            SAME_NAMED_QUERIES,
-         );
-         try {
-            expect(fixture.built.map((b) => b.name)).toEqual([
-               "summary",
-               "summary",
-            ]);
-            for (const key of ["a", "b"] as const) {
-               const ran = await run(
-                  fixture,
-                  SAME_NAMED_QUERIES[key].model,
-                  SUMMARY_QUERY,
-               );
-               // Before #6644: a.malloy answered with b.malloy's rows.
-               expect(rowDifference(live[key], ran.rows)).toBeUndefined();
-               expect(ran.servedBy).toBe("materialized");
-               // A storage table is read through its destination's alias,
-               // which the report check does not resolve.
-               if (tier === "database") expectReportMatchesSQL(fixture, ran);
-            }
-            expect(fixture.verdicts).toEqual([
-               "summary:serves",
-               "summary:serves",
-            ]);
-            expect(
-               fixture.warnings.filter((w) =>
-                  w.message?.includes("same materialized table"),
-               ),
-            ).toEqual([]);
-         } finally {
-            await fixture.dispose();
+   it("v1 with no name=: each takes a readable name of its own, builds, and serves its own rows", async () => {
+      const { fixture, live } = await loadBuilt(
+         sameNamed("#(materialize)"),
+         SAME_NAMED_QUERIES,
+      );
+      try {
+         expect(fixture.built.map((b) => b.name)).toEqual([
+            "summary",
+            "summary",
+         ]);
+         for (const key of ["a", "b"] as const) {
+            const ran = await run(
+               fixture,
+               SAME_NAMED_QUERIES[key].model,
+               SUMMARY_QUERY,
+            );
+            // Before #6644: a.malloy answered with b.malloy's rows.
+            expect(rowDifference(live[key], ran.rows)).toBeUndefined();
+            expect(ran.servedBy).toBe("materialized");
+            expectReportMatchesSQL(fixture, ran);
          }
-      });
-   }
+         expect(fixture.verdicts).toEqual(["summary:serves", "summary:serves"]);
+         expect(
+            fixture.warnings.filter((w) =>
+               w.message?.includes("same materialized table"),
+            ),
+         ).toEqual([]);
+      } finally {
+         await fixture.dispose();
+      }
+   });
 
    it("#(materialize) with no name=: each takes a readable name of its own, builds, and serves its own rows", async () => {
       const { fixture, live } = await loadBuilt(
-         sameNamed('#(materialize) storage="lake"', ""),
+         sameNamed("#(materialize)", ""),
          SAME_NAMED_QUERIES,
       );
       try {
@@ -423,7 +420,7 @@ describe("same-named sources in two models (#6644)", () => {
          "a.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="summary" storage="lake"
+#(materialize) name="summary"
 source: placed is orders_raw -> {
   where: status = 'placed'
   group_by: region
@@ -432,7 +429,7 @@ source: placed is orders_raw -> {
 `,
          "b.malloy": `import "raw.malloy"
 
-#(materialize) storage="lake"
+#(materialize)
 source: summary is orders_raw -> {
   where: status = 'shipped'
   group_by: region
@@ -473,14 +470,12 @@ source: summary is orders_raw -> {
 
    it("#(materialize) with distinct name=s builds both and serves each its own rows", async () => {
       const files = {
-         "a.malloy": sameNamed(
-            '#(materialize) storage="lake" name="s_placed"',
-            "",
-         )["a.malloy"],
-         "b.malloy": sameNamed(
-            '#(materialize) storage="lake" name="s_shipped"',
-            "",
-         )["b.malloy"],
+         "a.malloy": sameNamed('#(materialize) name="s_placed"', "")[
+            "a.malloy"
+         ],
+         "b.malloy": sameNamed('#(materialize) name="s_shipped"', "")[
+            "b.malloy"
+         ],
       };
       const { fixture, live } = await loadBuilt(files, SAME_NAMED_QUERIES);
       try {
@@ -498,95 +493,11 @@ source: summary is orders_raw -> {
          await fixture.dispose();
       }
    });
-   describe("one name= on two sources, under PERSIST_COLLISION_ENFORCE=false", () => {
-      // By default the package fails to load
-      // (`materialization-table-collision`, materialization_load_policy.spec.ts);
-      // under the operator's opt-out each is refused alone and answers live.
-      beforeAll(async () => {
-         restore();
-         restore = withSwitch("on", { PERSIST_COLLISION_ENFORCE: "false" });
-         await freshLoadPool();
-      });
-      afterAll(async () => {
-         restore();
-         restore = withSwitch("on");
-         await freshLoadPool();
-      });
-
-      for (const [tier, annotation] of [
-         ["database", '#@ persist name="s_dup"'],
-         ["storage", '#@ persist storage="lake" name="s_dup"'],
-      ] as const) {
-         it(`v1 ${tier}: neither model reads the other's rows, both answer live`, async () => {
-            const { fixture, live } = await loadBuilt(
-               sameNamed(annotation),
-               SAME_NAMED_QUERIES,
-            );
-            try {
-               for (const key of ["a", "b"] as const) {
-                  const ran = await run(
-                     fixture,
-                     SAME_NAMED_QUERIES[key].model,
-                     SUMMARY_QUERY,
-                  );
-                  expect(rowDifference(live[key], ran.rows)).toBeUndefined();
-                  expect(ran.servedBy).toBe("live");
-               }
-               expect(fixture.verdicts).toEqual([
-                  "summary:live:refused",
-                  "summary:live:refused",
-               ]);
-               const warning = fixture.warnings.find((w) =>
-                  w.message?.includes('same materialized table "s_dup"'),
-               );
-               expect(warning?.code).toBe("persist-not-built");
-            } finally {
-               await fixture.dispose();
-            }
-         });
-      }
-
-      it("#(materialize) with equal explicit name=s is refused on both, naming the other, and both answer live", async () => {
-         const { fixture, live } = await loadBuilt(
-            sameNamed('#(materialize) storage="lake" name="s_dup"', ""),
-            SAME_NAMED_QUERIES,
-         );
-         try {
-            expect(fixture.built).toEqual([]);
-            const refused = codes(fixture, "materialize-not-built");
-            expect(refused.map((w) => w.subject)).toEqual([
-               "summary",
-               "summary",
-            ]);
-            for (const w of refused) {
-               expect(w.message).toContain("name= `s_dup`");
-               expect(w.message).toContain("distinct name=");
-            }
-            expect(refused.map((w) => w.message).join("\n")).toContain(
-               '"summary" (a.malloy)',
-            );
-            expect(refused.map((w) => w.message).join("\n")).toContain(
-               '"summary" (b.malloy)',
-            );
-            for (const key of ["a", "b"] as const) {
-               const ran = await run(
-                  fixture,
-                  SAME_NAMED_QUERIES[key].model,
-                  SUMMARY_QUERY,
-               );
-               expect(rowDifference(live[key], ran.rows)).toBeUndefined();
-               expect(ran.servedBy).toBe("live");
-            }
-         } finally {
-            await fixture.dispose();
-         }
-      });
-   });
 
    it("v1 sources with one table and the SAME definition share it legitimately: built, served, no collision", async () => {
       // One content address on one table is one table, not a collision: two
       // models persisting identical text read identical rows.
-      const same = sameNamed('#@ persist storage="lake" name="s_same"');
+      const same = sameNamed('#(materialize) name="s_same"');
       const files = {
          "a.malloy": same["a.malloy"],
          "b.malloy": same["a.malloy"],
@@ -616,21 +527,21 @@ source: summary is orders_raw -> {
    });
 });
 
-describe("#(materialize) on a source that inherits #@ persist", () => {
-   it("is refused, naming the inherited annotation, and leaves the v1 plan whole", async () => {
+describe("#(materialize) on a source that inherits #(materialize)", () => {
+   it("is planned over the base's stored table, and answers as live", async () => {
       const query = "run: b -> { group_by: region; aggregate: grand }";
       const { fixture, live } = await loadBuilt(
          {
             "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="a_tbl" storage="lake"
+#(materialize) name="a_tbl"
 source: a is orders_raw -> {
   group_by: region, status
   aggregate: total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: b is a extend {
   measure: grand is total.sum()
 }
@@ -639,26 +550,129 @@ source: b is a extend {
          { q: { model: "m.malloy", query } },
       );
       try {
-         const refused = codes(fixture, "materialize-not-built");
-         expect(refused).toHaveLength(1);
-         expect(refused[0].subject).toBe("b");
-         expect(refused[0].message).toContain("inherits #@ persist from `a`");
-         // No source reads itself in the build graph.
+         expect(codes(fixture, "materialize-not-built")).toEqual([]);
          const plan = fixture.pkg.getBuildPlan();
+         // No source reads itself in the build graph, and b reads a.
+         const dependsOn = new Map<string, string[]>();
          for (const graph of plan?.graphs ?? []) {
             for (const level of graph.nodes) {
                for (const node of level) {
                   expect(node.dependsOn).not.toContain(node.sourceID);
+                  dependsOn.set(node.sourceID, node.dependsOn ?? []);
                }
             }
          }
-         // b is a's table, as v1 has it.
-         const b = Object.values(plan?.sources ?? {}).find(
-            (s) => s.name === "b",
-         );
-         expect(b?.annotationFields?.name).toBe("a_tbl");
+         const sources = Object.values(plan?.sources ?? {});
+         const a = sources.find((s) => s.name === "a");
+         const b = sources.find((s) => s.name === "b");
+         expect(a?.annotationFields?.name).toBe("a_tbl");
+         // b is a table of its own, not a's.
+         expect(b).toBeDefined();
+         expect(b?.annotationFields?.name).not.toBe("a_tbl");
+         expect(b?.sourceEntityId).not.toBe(a?.sourceEntityId);
+         expect(dependsOn.get(b?.sourceID as string)).toEqual([
+            a?.sourceID as string,
+         ]);
+         expect(fixture.built.map((t) => t.name).sort()).toEqual(["a", "b"]);
+         expect(fixture.verdicts.sort()).toEqual(["a:serves", "b:serves"]);
          const ran = await run(fixture, "m.malloy", query);
          expect(rowDifference(live.q, ran.rows)).toBeUndefined();
+         expect(ran.servedBy).toBe("materialized");
+         expect(reads(ran.sql, "a_tbl")).toBe(false);
+      } finally {
+         await fixture.dispose();
+      }
+   });
+
+   it("in the warehouse, builds the extension's own where: over the base's table", async () => {
+      // The gtme shape: the extension filters rows its base keeps.
+      const query = "run: b -> { group_by: region; aggregate: grand }";
+      const { fixture, live } = await loadBuilt(
+         {
+            "m.malloy": `${HEADER}
+import "raw.malloy"
+
+#(materialize) name="a_tbl"
+source: a is orders_raw -> {
+  group_by: region, status
+  aggregate: total is amount.sum()
+}
+
+#(materialize)
+source: b is a extend {
+  where: status != 'cancelled'
+  measure: grand is total.sum()
+}
+`,
+         },
+         { q: { model: "m.malloy", query } },
+      );
+      try {
+         expect(codes(fixture, "materialize-not-built")).toEqual([]);
+         expect(fixture.built.map((t) => t.name).sort()).toEqual(["a", "b"]);
+         expect(fixture.verdicts.sort()).toEqual(["a:serves", "b:serves"]);
+         const ran = await run(fixture, "m.malloy", query);
+         expect(rowDifference(live.q, ran.rows)).toBeUndefined();
+         expect(ran.servedBy).toBe("materialized");
+      } finally {
+         await fixture.dispose();
+      }
+   });
+});
+
+describe("#(materialize) on a source that inherits #(materialize) from another file", () => {
+   const BASE = `${HEADER}
+import "raw.malloy"
+
+#(materialize) name="a_tbl"
+source: a is orders_raw -> {
+  group_by: region, status
+  aggregate: total is amount.sum()
+}
+`;
+   it("in the warehouse, is planned over the base's stored table and answers as live", async () => {
+      const query = "run: b -> { group_by: region; aggregate: grand }";
+      const { fixture, live } = await loadBuilt(
+         {
+            "a.malloy": BASE,
+            "m.malloy": `${HEADER}
+import "a.malloy"
+
+#(materialize)
+source: b is a extend {
+  where: status != 'cancelled'
+  measure: grand is total.sum()
+}
+`,
+         },
+         { q: { model: "m.malloy", query } },
+      );
+      try {
+         expect(codes(fixture, "materialize-not-built")).toEqual([]);
+         const plan = fixture.pkg.getBuildPlan();
+         const dependsOn = new Map<string, string[]>();
+         for (const graph of plan?.graphs ?? []) {
+            for (const level of graph.nodes) {
+               for (const node of level) {
+                  expect(node.dependsOn).not.toContain(node.sourceID);
+                  dependsOn.set(node.sourceID, node.dependsOn ?? []);
+               }
+            }
+         }
+         const sources = Object.values(plan?.sources ?? {});
+         const a = sources.find((s) => s.name === "a");
+         const b = sources.find((s) => s.name === "b");
+         expect(b).toBeDefined();
+         expect(b?.sourceEntityId).not.toBe(a?.sourceEntityId);
+         expect(dependsOn.get(b?.sourceID as string)).toEqual([
+            a?.sourceID as string,
+         ]);
+         expect(fixture.built.map((t) => t.name).sort()).toEqual(["a", "b"]);
+         expect(fixture.verdicts.sort()).toEqual(["a:serves", "b:serves"]);
+         const ran = await run(fixture, "m.malloy", query);
+         expect(rowDifference(live.q, ran.rows)).toBeUndefined();
+         expect(ran.servedBy).toBe("materialized");
+         expect(reads(ran.sql, "a_tbl")).toBe(false);
       } finally {
          await fixture.dispose();
       }
@@ -671,7 +685,7 @@ describe("serve verdicts for #(materialize)", () => {
          {
             "m.malloy": `import "raw.malloy"
 
-#(materialize) storage="lake"
+#(materialize)
 source: summary is orders_raw -> {
   group_by: region, status
   aggregate: total is amount.sum()
@@ -687,9 +701,7 @@ source: database is orders_raw -> {
          {},
       );
       try {
-         // Before: "summary:live:shadowed" although the served copy answers it.
-         // A database one is served by the served copy too, from its own
-         // warehouse (phase 3 pull request 6).
+         // Each is served by the served copy, from its own warehouse.
          expect(fixture.verdicts.sort()).toEqual([
             "database:serves",
             "summary:serves",

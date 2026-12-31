@@ -12,11 +12,42 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "spaced@<pkg>/m.malloy": "persist"
+      "spaced@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "spaced@<pkg>/m.malloy": {
+        "buildSourceName": "spaced__mat",
+        "columns": [
+          {
+            "column": "status",
+            "computed": false,
+            "dimension": "status"
+          },
+          {
+            "column": "line total",
+            "computed": false,
+            "dimension": "line total"
+          }
+        ],
+        "persist": {
+          "name": "spaced"
+        },
+        "sourceID": "spaced@<pkg>/m.malloy",
+        "sourceName": "spaced",
+        "storedColumns": [
+          {
+            "name": "status",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "line total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "spaced@<pkg>/m.malloy": {
@@ -48,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "spaced@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "spaced"
         },
@@ -66,13 +98,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "spaced",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "5af4cda2cb1755ea8666a6d3d3846c41477f2dbc3de37ef4b5618385021eb460",
+        "sourceEntityId": "dfd0ba7efad88cd3a163974a41ac57a32b9a764728d569618686eeceef97e8f9",
         "sourceID": "spaced@<pkg>/m.malloy",
-        "sql": "sha256:202972a170247e14"
+        "sql": "sha256:fd9af7539496e7df"
       }
     }
   }

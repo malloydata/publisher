@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { getLlmSettings } from "../../config";
-import { loadedRetrievalConfig } from "../config";
+import { loadedRetrievalConfig } from "../../settings/retrieval_config";
+import { credentialStatus, type CredentialStatus } from "./credential_file";
 import { createChatModel } from "./registry";
-import type { ChatModel, LlmSettings } from "./types";
+import type { ChatModel } from "./types";
+import type { LlmSettings } from "../../settings/retrieval_config";
 
 const FAKE: LlmSettings = {
    provider: "openai-compatible",
@@ -39,6 +41,27 @@ export class ChatModelSlot {
             ? (this.testOverride.settings ?? FAKE)
             : null;
       return getLlmSettings(loadedRetrievalConfig()?.llm);
+   }
+
+   /**
+    * What the LLM credential file says now, or undefined when no file is
+    * configured (or a spec forced the model). Settings with a file are on
+    * whatever it holds, so a caller that must not send a request asks this.
+    */
+   credential(): CredentialStatus | undefined {
+      if (this.testOverride) return undefined;
+      const settings = this.settings();
+      if (!settings?.credentialFile) return undefined;
+      return credentialStatus(settings.credentialFile, "llm", {
+         fallbackKey: settings.apiKey,
+         keyless: settings.provider === "ollama",
+      });
+   }
+
+   /** Whether a chat call can be sent now: no credential file, or one with a key. */
+   live(): boolean {
+      const credential = this.credential();
+      return credential === undefined || credential.state === "live";
    }
 
    /** The process-wide chat model, or null when the LLM is off. */

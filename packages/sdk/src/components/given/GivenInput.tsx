@@ -37,7 +37,7 @@ import {
    useState,
 } from "react";
 import { Given } from "../../client";
-import { paramToGiven, pickedDayToUtc } from "./paramCodec";
+import { isListType, paramToGiven, pickedDayToUtc } from "./paramCodec";
 import { GivenValue } from "../../hooks/givenValue";
 import { useSettledDraft } from "../../hooks/useSettledDraft";
 import {
@@ -64,7 +64,7 @@ import {
    TIME_PRESETS,
 } from "./filterValue";
 import { usePublisherTheme } from "../../theme/ThemeContext";
-import { renderGivenDefault } from "./utils";
+import { givenHelperText, renderGivenDefault } from "./utils";
 
 dayjs.extend(utc);
 
@@ -123,37 +123,6 @@ export interface GivenInputProps {
 }
 
 /**
- * Distill a given's `#(...)` annotation list into helper text for the UI.
- * If an annotation includes `description="..."` (a Malloy convention), the
- * quoted value is surfaced verbatim. Otherwise the annotation contents
- * inside `#(...)` are joined as-is so model authors still see something
- * recognizable. Returns undefined when nothing is renderable.
- */
-function annotationHelperText(given: Given): string | undefined {
-   const visible = (given.annotations ?? []).filter((a) =>
-      a.trim().startsWith("#("),
-   );
-   if (visible.length === 0) return undefined;
-
-   const rendered: string[] = [];
-   for (const raw of visible) {
-      const trimmed = raw.trim();
-      const descriptionMatch = trimmed.match(/description="([^"]*)"/);
-      if (descriptionMatch) {
-         rendered.push(descriptionMatch[1]);
-         continue;
-      }
-      // Strip leading `#(` and trailing `)`, then push the inner content
-      const inner = trimmed
-         .replace(/^#\(/, "")
-         .replace(/\)\s*$/, "")
-         .trim();
-      if (inner) rendered.push(inner);
-   }
-   return rendered.length > 0 ? rendered.join("\n") : undefined;
-}
-
-/**
  * Renders an input widget appropriate for the declared given type.
  * Unknown / unrecognized types fall back to a plain text input.
  *
@@ -187,7 +156,7 @@ export function GivenInput({
    const label = given.label ?? given.name ?? "";
    const { theme: publisherTheme } = usePublisherTheme();
    const type = given.type ?? "string";
-   const helperText = annotationHelperText(given);
+   const helperText = givenHelperText(given);
    const defaultDisplay = renderGivenDefault(type, given.default);
    // Always-visible default caption. Test `=== undefined`, not truthiness: an
    // explicit empty-string default (`is ''`) renders as "" and must still show
@@ -295,12 +264,14 @@ export function GivenInput({
    // that was cut off. Called for every given, as hooks must be; inert unless
    // the picker below renders with a search to run.
    const [typed, setTyped] = useState("");
+   // A closed list needs no search, so closing it cancels the one running.
+   const [listOpen, setListOpen] = useState(false);
    // The thumb(s) while the reader holds them; the value commits on release.
    const [drag, setDrag] = useState<number | number[] | null>(null);
    const gesture = useRef<number | number[] | null>(null);
    const search = useOptionSearch(
       pickerControl ? optionSearch : undefined,
-      typed,
+      listOpen ? typed : "",
    );
 
    if (
@@ -362,7 +333,11 @@ export function GivenInput({
                // MUI closes on select by default, which makes "and also Aurora"
                // cost a second click to reopen.
                disableCloseOnSelect={multiple}
-               onOpen={onOpen}
+               onOpen={() => {
+                  setListOpen(true);
+                  onOpen?.();
+               }}
+               onClose={() => setListOpen(false)}
                // Free text keeps the control from being a cage: the suggest query
                // returns the common values, not necessarily every legal one.
                freeSolo
@@ -940,11 +915,12 @@ export function GivenInput({
       );
    }
 
-   // No `array<…>` branch on purpose. `malloyGivenToApi` renders a non-filter
-   // given as the bare `type.type`, so the widest thing the server could ever
-   // send is `"array"`; `"array<…>"` is a spelling nothing produces. Malloy's
-   // grammar emits only scalar parameter types for givens today anyway
-   // (`service/given.ts`), so the case is doubly unreachable.
+   // A list-typed given (`string[]`, `number[]`, …) is the text box below too.
+   // Its value is one string in the list form (`encodeGivenList`), which the request splits
+   // (`listGivenToRequest`), so the box says how to type several.
+   const listHint = isListType(type)
+      ? "Separate several values with commas."
+      : undefined;
 
    // Default: string, filter<...>, or unknown types — plain text input.
    // An empty field is a deliberate `""` override, NOT a revert: typing the
@@ -964,7 +940,17 @@ export function GivenInput({
                : (defaultDisplay ??
                  (type.startsWith("filter<") ? type : undefined))
          }
-         helperText={helperNode}
+         helperText={
+            listHint ? (
+               <>
+                  {listHint}
+                  {helperNode ? <br /> : null}
+                  {helperNode}
+               </>
+            ) : (
+               helperNode
+            )
+         }
          isOverridden={isOverridden}
          emptyOverrides
          onClear={() => onChange(null)}

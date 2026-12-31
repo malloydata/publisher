@@ -27,9 +27,9 @@ describe("extractCodeFromEntity", () => {
       expect(extractCodeFromEntity(entitySpanning(code), code)).toBe(code);
    });
 
-   test("stops at the end of the text when the range runs past it", () => {
+   test("reads nothing when the range runs past the text", () => {
       const code = "dimension: a is 1";
       const entity = entitySpanning(code + "\nmore");
-      expect(extractCodeFromEntity(entity, code)).toBe(code);
+      expect(extractCodeFromEntity(entity, code)).toBe("");
    });
 });

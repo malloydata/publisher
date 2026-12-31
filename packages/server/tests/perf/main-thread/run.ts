@@ -22,10 +22,16 @@
  */
 
 import { spawnSync } from "bun";
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "fs";
+import {
+   appendFileSync,
+   existsSync,
+   mkdirSync,
+   readFileSync,
+   writeFileSync,
+} from "fs";
 import os from "os";
 import path from "path";
-import { buildFixtures } from "./fixtures";
+import { buildFixtures, materializeNote, type FixtureSet } from "./fixtures";
 import type { PreflightResult, StormResult } from "./storm";
 import { DEFAULT_LIMITS, judge, summarize, type Limits } from "./verdict";
 
@@ -93,6 +99,16 @@ function prepareBuild(spec: string, buildsDir: string): string {
    return path.join(server, "dist");
 }
 
+/** The version of the server a `dist` directory holds, from its package.json. */
+function distVersion(dist: string): string {
+   const file = path.join(dist, "..", "package.json");
+   const { version } = JSON.parse(readFileSync(file, "utf8")) as {
+      version?: string;
+   };
+   if (!version) throw new Error(`no version in ${file}`);
+   return version;
+}
+
 function storm(argv: string[]): void {
    sh(
       ["bun", path.join(HERE, "storm.ts"), ...argv],
@@ -149,19 +165,55 @@ async function main(): Promise<number> {
    console.log(`baseline:  ${baselineSpec} -> ${sides.baseline}`);
    console.log(`candidate: ${candidateSpec} -> ${sides.candidate}`);
 
-   const set = await buildFixtures(path.join(out, "fixtures"));
-   const fixturesJson = path.join(out, "fixtures", "fixtures.json");
+   // An anchor baseline brings the ranges it was calibrated at (anchor.json).
+   const anchor = (await Bun.file(path.join(HERE, "anchor.json")).json()) as {
+      commit: string;
+      calibrated?: {
+         statusP90Ms: [number, number];
+         maxBlockMs: [number, number];
+      };
+   };
+   const baselineSha = baselineSpec.startsWith("git:")
+      ? git(["rev-parse", "--verify", `${baselineSpec.slice(4)}^{commit}`])
+      : undefined;
+   const anchored = baselineSha === anchor.commit;
+
+   // The same package set for each side, written in the materialization
+   // annotation that side's release reads (fixtures.ts, materializeNote): no
+   // one spelling serves both the anchor and a release that retired
+   // `#@ persist`. Written once when both sides read the same one.
+   const fixturesOf = {} as Record<
+      keyof typeof sides,
+      { set: FixtureSet; json: string }
+   >;
+   const written = new Map<string, { set: FixtureSet; json: string }>();
+   for (const side of ["baseline", "candidate"] as const) {
+      const version = distVersion(sides[side]);
+      const note = materializeNote(version);
+      let entry = written.get(note);
+      if (!entry) {
+         const dir = path.join(out, `fixtures-${written.size + 1}`);
+         entry = {
+            set: await buildFixtures(dir, 2, version),
+            json: path.join(dir, "fixtures.json"),
+         };
+         written.set(note, entry);
+      }
+      console.log(`${side} ${version}: fixtures written with ${note}`);
+      fixturesOf[side] = entry;
+   }
+   const set = fixturesOf.candidate.set;
 
    // Keep the A/B to the packages both builds load.
    const loaded: Record<string, PreflightResult> = {};
-   for (const [side, dist] of Object.entries(sides)) {
+   for (const side of ["baseline", "candidate"] as const) {
       const file = path.join(out, `preflight-${side}.json`);
       storm([
          "--preflight",
          "--dist",
-         dist,
+         sides[side],
          "--fixtures",
-         fixturesJson,
+         fixturesOf[side].json,
          "--out",
          file,
          "--label",
@@ -170,12 +222,23 @@ async function main(): Promise<number> {
       ]);
       loaded[side] = (await Bun.file(file).json()) as PreflightResult;
    }
+   // Against the anchor release, the fixtures its calibration predates
+   // stay out of the storm (Fixture.notWithAnchor), and their checks with them.
+   const notWithAnchor = anchored
+      ? set.fixtures.filter((f) => f.notWithAnchor).map((f) => f.name)
+      : [];
+   if (notWithAnchor.length) {
+      console.log(
+         `left out against the anchor release (its storm was calibrated without them): ${notWithAnchor.join(", ")}`,
+      );
+   }
    const only = set.fixtures
       .map((f) => f.name)
+      .filter((n) => !notWithAnchor.includes(n))
       .filter((n) => Object.values(loaded).every((p) => p.loaded.includes(n)));
    const dropped = set.fixtures
       .map((f) => f.name)
-      .filter((n) => !only.includes(n));
+      .filter((n) => !only.includes(n) && !notWithAnchor.includes(n));
    if (dropped.length) {
       console.log(`left out (a side refuses them): ${dropped.join(", ")}`);
       for (const [side, p] of Object.entries(loaded)) {
@@ -210,7 +273,7 @@ async function main(): Promise<number> {
             "--dist",
             sides[side],
             "--fixtures",
-            fixturesJson,
+            fixturesOf[side].json,
             "--out",
             file,
             "--label",
@@ -223,22 +286,10 @@ async function main(): Promise<number> {
       }
    }
 
-   // An anchor baseline brings the ranges it was calibrated at (anchor.json).
-   const anchor = (await Bun.file(path.join(HERE, "anchor.json")).json()) as {
-      commit: string;
-      calibrated?: {
-         statusP90Ms: [number, number];
-         maxBlockMs: [number, number];
-      };
-   };
-   const baselineSha = baselineSpec.startsWith("git:")
-      ? git(["rev-parse", "--verify", `${baselineSpec.slice(4)}^{commit}`])
-      : undefined;
    const verdict = judge(results.baseline, results.candidate, limits, {
       cpus: os.availableParallelism(),
       expectCpus: flag("expect-cpus") ? Number(flag("expect-cpus")) : undefined,
-      baselineRange:
-         baselineSha === anchor.commit ? anchor.calibrated : undefined,
+      baselineRange: anchored ? anchor.calibrated : undefined,
    });
    const summary = summarize(verdict, results.baseline, results.candidate, {
       baseline: baselineSpec,

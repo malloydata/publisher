@@ -13,12 +13,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -30,6 +30,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -47,11 +48,11 @@ source: raw is warehouse.sql("""
 """) extend {
   #(rollup) grain=["k"]
   measure: v_total is v.sum()
-  #@ persist name="f13_by_k"
+  #(materialize) name="f13_by_k"
   view: by_k is { group_by: k; aggregate: total is v.sum() }
 }
 
-#@ persist name="f13_persist"
+#(materialize) name="f13_persist"
 source: p_sum is raw -> { group_by: k; aggregate: total is v.sum() }
 
 #(materialize) name="f13_mat"
@@ -103,13 +104,11 @@ async function ask(
    f: Fixture,
    query: string,
 ): Promise<{ rows: Record<string, unknown>[]; kind?: string; path: unknown }> {
-   const result = await f.pkg
-      .getModel("m.malloy")!
-      .runQuery(
-         unrecordedAudit(),
-         { query } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query } as never,
+      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+   );
    return {
       rows: (result.compactResult as Record<string, unknown>[])
          .slice()
@@ -130,8 +129,6 @@ describe.skipIf(process.platform === "win32")(
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PUBLISHER_MATERIALIZE: "true",
-               PERSIST_STORAGE_MODE: "off",
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },
          }).restore;
@@ -234,8 +231,10 @@ describe.skipIf(process.platform === "win32")(
 
       for (const [name, query] of Object.entries(QUERIES)) {
          it(`${name}: equals live after a rebind`, async () => {
-            await f.pkg.reloadAllModels(
-               f.pkg.materialization().boundDatabaseEntries() ?? {},
+            await bindTables(
+               f.pkg,
+               f.pkg.materialization().boundTables().boundDatabaseEntries() ??
+                  {},
             );
             const answer = await ask(f, query);
             expect(answer.rows.map((r) => String(r.total))).toEqual([SUM, SUM]);

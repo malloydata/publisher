@@ -23,7 +23,7 @@
         ]
       ],
       "query": "the kept re-root",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "servedVia": "served_copy"
     },
     {

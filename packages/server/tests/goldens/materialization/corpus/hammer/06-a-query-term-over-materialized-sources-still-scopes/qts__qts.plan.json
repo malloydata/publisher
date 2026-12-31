@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -7,23 +6,227 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "orders_all@<hammer>/qts/qts.malloy": [],
-          "vis_all@<hammer>/qts/qts.malloy": [],
-          "visible_orders@<hammer>/qts/qts.malloy": []
+          "vis_all@<hammer>/qts/qts.malloy": []
         },
         "order": [
           "orders_all@<hammer>/qts/qts.malloy",
-          "visible_orders@<hammer>/qts/qts.malloy",
           "vis_all@<hammer>/qts/qts.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "orders_all@<hammer>/qts/qts.malloy": "persist",
-      "vis_all@<hammer>/qts/qts.malloy": "persist",
-      "visible_orders@<hammer>/qts/qts.malloy": "persist"
+      "orders_all@<hammer>/qts/qts.malloy": "materialize",
+      "vis_all@<hammer>/qts/qts.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "orders_all@<hammer>/qts/qts.malloy": {
+        "buildSourceName": "orders_all__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "list_id",
+            "computed": false,
+            "dimension": "list_id"
+          },
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 13
+            },
+            "start": {
+              "character": 8,
+              "line": 11
+            }
+          },
+          "url": "<hammer>/qts/qts.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "ORG_ID",
+            "url": "<hammer>/qts/qts.malloy"
+          }
+        ],
+        "persist": {
+          "name": "qts_orders_all"
+        },
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 15,
+                    "line": 12
+                  },
+                  "start": {
+                    "character": 9,
+                    "line": 12
+                  }
+                },
+                "url": "<hammer>/qts/qts.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 25,
+                    "line": 12
+                  },
+                  "start": {
+                    "character": 18,
+                    "line": 12
+                  }
+                },
+                "url": "<hammer>/qts/qts.malloy"
+              }
+            ],
+            "code": "org_id = $ORG_ID",
+            "columns": [
+              "org_id"
+            ],
+            "givens": [
+              "ORG_ID"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "orders_all@<hammer>/qts/qts.malloy",
+        "sourceName": "orders_all",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "list_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "vis_all@<hammer>/qts/qts.malloy": {
+        "buildSourceName": "vis_all__mat",
+        "columns": [
+          {
+            "column": "list_id",
+            "computed": false,
+            "dimension": "list_id"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          },
+          {
+            "column": "user_id",
+            "computed": false,
+            "dimension": "user_id"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 18
+            },
+            "start": {
+              "character": 8,
+              "line": 16
+            }
+          },
+          "url": "<hammer>/qts/qts.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "ORG_ID",
+            "url": "<hammer>/qts/qts.malloy"
+          }
+        ],
+        "persist": {
+          "name": "qts_vis_all"
+        },
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 15,
+                    "line": 17
+                  },
+                  "start": {
+                    "character": 9,
+                    "line": 17
+                  }
+                },
+                "url": "<hammer>/qts/qts.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 25,
+                    "line": 17
+                  },
+                  "start": {
+                    "character": 18,
+                    "line": 17
+                  }
+                },
+                "url": "<hammer>/qts/qts.malloy"
+              }
+            ],
+            "code": "org_id = $ORG_ID",
+            "columns": [
+              "org_id"
+            ],
+            "givens": [
+              "ORG_ID"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "vis_all@<hammer>/qts/qts.malloy",
+        "sourceName": "vis_all",
+        "storedColumns": [
+          {
+            "name": "list_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "user_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "orders_all@<hammer>/qts/qts.malloy": {
@@ -33,16 +236,11 @@
       "vis_all@<hammer>/qts/qts.malloy": {
         "attributed": true,
         "classification": "row_level"
-      },
-      "visible_orders@<hammer>/qts/qts.malloy": {
-        "attributed": true,
-        "classification": "row_level"
       }
     },
     "sourceModelPaths": {
       "orders_all@<hammer>/qts/qts.malloy": "qts.malloy",
-      "vis_all@<hammer>/qts/qts.malloy": "qts.malloy",
-      "visible_orders@<hammer>/qts/qts.malloy": "qts.malloy"
+      "vis_all@<hammer>/qts/qts.malloy": "qts.malloy"
     }
   },
   "rollupsKeepingGates": [],
@@ -58,10 +256,6 @@
             },
             {
               "dependsOn": [],
-              "sourceID": "visible_orders@<hammer>/qts/qts.malloy"
-            },
-            {
-              "dependsOn": [],
               "sourceID": "vis_all@<hammer>/qts/qts.malloy"
             }
           ]
@@ -73,9 +267,9 @@
     "refusedSources": {},
     "sources": {
       "orders_all@<hammer>/qts/qts.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "qts_orders_all",
-          "storage": "lake"
+          "name": "qts_orders_all"
         },
         "columns": [
           {
@@ -100,13 +294,13 @@
         "freshness": null,
         "modelPath": "qts.malloy",
         "name": "orders_all",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "cc23d682c888b6f522ba261b7951ef52145a1b30b3f1b532ac237c9b5bed7777",
+        "sourceEntityId": "a48b6dd2754d64b4edd1ccc77e25fb34091051f1171a032b84175c3c3bf1f5ac",
         "sourceID": "orders_all@<hammer>/qts/qts.malloy",
-        "sql": "sha256:cbcfddef425b157c",
+        "sql": "sha256:e8e766973fb4ce26",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",
@@ -117,9 +311,9 @@
         ]
       },
       "vis_all@<hammer>/qts/qts.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "qts_vis_all",
-          "storage": "lake"
+          "name": "qts_vis_all"
         },
         "columns": [
           {
@@ -140,82 +334,18 @@
         "freshness": null,
         "modelPath": "qts.malloy",
         "name": "vis_all",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "078aa0b9c4af42d0dbfe0de503073ec707e9dfd2ebd4b9d37772740cee5ae011",
+        "sourceEntityId": "46a15a0da2904b9709d53eea47c59a89687c9c6453ddb490adda1e5452c2cf24",
         "sourceID": "vis_all@<hammer>/qts/qts.malloy",
-        "sql": "sha256:3d3c25c8b8dfb8da",
+        "sql": "sha256:c6f8744746d20cab",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",
             "givens": [
               "ORG_ID"
-            ]
-          }
-        ]
-      },
-      "visible_orders@<hammer>/qts/qts.malloy": {
-        "annotationFields": {
-          "name": "qts_orders_all",
-          "storage": "lake"
-        },
-        "columns": [
-          {
-            "name": "amount",
-            "type": "number"
-          },
-          {
-            "name": "list_id",
-            "type": "number"
-          },
-          {
-            "name": "order_id",
-            "type": "number"
-          },
-          {
-            "name": "org_id",
-            "type": "number"
-          }
-        ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
-        "joinedTerms": [
-          {
-            "alias": "vis",
-            "source": "vis_all",
-            "terms": [
-              {
-                "code": "org_id = $ORG_ID",
-                "givens": [
-                  "ORG_ID"
-                ]
-              }
-            ]
-          }
-        ],
-        "modelPath": "qts.malloy",
-        "name": "visible_orders",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "refresh": null,
-        "sourceEntityId": "cc23d682c888b6f522ba261b7951ef52145a1b30b3f1b532ac237c9b5bed7777",
-        "sourceID": "visible_orders@<hammer>/qts/qts.malloy",
-        "sql": "sha256:cbcfddef425b157c",
-        "strippedTerms": [
-          {
-            "code": "org_id = $ORG_ID",
-            "givens": [
-              "ORG_ID"
-            ]
-          },
-          {
-            "code": "vis.user_id = $USER_ID",
-            "givens": [
-              "USER_ID"
             ]
           }
         ]

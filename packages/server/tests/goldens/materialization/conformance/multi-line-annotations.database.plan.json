@@ -12,11 +12,51 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "annotated@<pkg>/m.malloy": "persist"
+      "annotated@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "annotated@<pkg>/m.malloy": {
+        "buildSourceName": "annotated__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "order_month",
+            "computed": false,
+            "dimension": "order_month"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "annotated"
+        },
+        "sourceID": "annotated@<pkg>/m.malloy",
+        "sourceName": "annotated",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "order_month",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "annotated@<pkg>/m.malloy": {
@@ -48,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "annotated@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "annotated"
         },
@@ -70,13 +111,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "annotated",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "e6445a23f015408d62c8f05d74c67fb93f6c6445d24521d1b1d4a41fd0a4b924",
+        "sourceEntityId": "51e2e976c4c2043af2fcb5581bb238da01e3349efc506b64e47a4291715f48f3",
         "sourceID": "annotated@<pkg>/m.malloy",
-        "sql": "sha256:e769eaed28ff99e4"
+        "sql": "sha256:3051a723d696dab0"
       }
     }
   }

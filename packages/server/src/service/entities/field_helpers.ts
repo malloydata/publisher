@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import type { Entity, JoinSourceMetadata } from "./internal_types";
-import { isOnRoute } from "../annotation_reader";
+import { docOf, parseDocAnnotation } from "../core/annotations/doc_note";
 import { AccessModifierEnum, EntityTypeEnum } from "./internal_types";
-import { extractCodeFromEntity } from "./model_text";
-import { motlyTag } from "../motly";
+import { extractCodeFromEntity, modelCode, type ModelCode } from "./model_text";
+import { hiddenByTag } from "../core/annotations/motly";
+import { statementHead } from "../core/malloy_lexer_core";
+import { textOffset, type TextPosition } from "../core/text_span";
 import type {
    AtomicField,
    Explore,
@@ -86,7 +88,7 @@ export function getEntityFromMalloyField(
    // <name> }` and matches the (sourceName, dimension) form a caller queries
    // by. Plain fields pass null and keep `field.name`.
    const name = nameOverride ?? field.name;
-   const field_type = inferType(field, docString);
+   const field_type = inferType(field);
    const field_data_type = inferFieldDataType(field);
    const code = extractCodeFromEntity(field, docString);
    const tags = getTags(field);
@@ -134,9 +136,11 @@ export function getEntityFromMalloyField(
 }
 
 /**
- * Infers the type of the field based on the code.
+ * The field's kind. An atomic field is a column when Malloy reads it straight
+ * from its table or query output (a rename included), and a dimension when
+ * the model computes it.
  */
-export function inferType(field: Field, docString: string): string {
+export function inferType(field: Field): string {
    if (!isFieldHidden(field)) {
       if (isFieldAggregate(field)) {
          return EntityTypeEnum.Measure;
@@ -145,11 +149,9 @@ export function inferType(field: Field, docString: string): string {
       } else if (fieldType(field) === "query") {
          return EntityTypeEnum.View;
       } else {
-         if (!isMalloyDefined(field, docString)) {
-            return EntityTypeEnum.Column;
-         } else {
-            return EntityTypeEnum.Dimension;
-         }
+         return field.isIntrinsic()
+            ? EntityTypeEnum.Column
+            : EntityTypeEnum.Dimension;
       }
    }
    return EntityTypeEnum.Unknown;
@@ -166,73 +168,89 @@ export function inferFieldDataType(field: Field): string | null {
    }
 }
 
-// Block-annotation forms (`#|(doc)\n…`) are emitted by Malloy as a single note
-// whose first line is the prefix and whose dedented body follows, joined with
-// `\n`. Line forms (`#(doc) …`) carry the body inline after the prefix. We
-// accept both.
-const DOC_BLOCK_PREFIXES = ["#|(doc)"] as const;
-const DOC_LINE_PREFIXES = ["#(doc)"] as const;
+// A doc note's body: moved beside the other annotation readers so a given's
+// helper text reads it too (governance/given.ts).
+export { parseDocAnnotation };
 
-// Normalize line endings to `\n`: CRLF (Windows-authored files) and lone CRs
-// both collapse to `\n` so the stored description has clean newlines. (A lone
-// mid-line CR is rejected by the Malloy lexer upstream, so this mainly handles
-// the CRLF case.)
-const normalizeNewlines = (s: string): string => s.replace(/\r\n?/g, "\n");
-
-/**
- * Parses a single Malloy annotation/note into its documentation body, or null
- * if the annotation isn't a doc annotation. Internal newlines in the block-form
- * body are preserved (callers that embed the body into a line-oriented format
- * must flatten them); only outer whitespace is trimmed.
- */
-export function parseDocAnnotation(text: string | undefined): string | null {
-   // On the `doc` route as Publisher reads it, not by prefix: `startsWith`
-   // took `#(docs) …` for a doc.
-   if (!text || !isOnRoute(text, "doc")) return null;
-   const trimmed = text.trim();
-   for (const prefix of DOC_BLOCK_PREFIXES) {
-      if (trimmed === prefix) return "";
-      if (trimmed.startsWith(prefix)) {
-         // The body is the lines after the prefix line, plus any text the
-         // author put on the prefix line itself (`#|(doc) First line\n…`) —
-         // the compiler emits that inline text as part of the same tagline,
-         // so it must be kept as the first body line, not discarded.
-         const afterPrefix = normalizeNewlines(trimmed.slice(prefix.length));
-         const firstNewline = afterPrefix.indexOf("\n");
-         if (firstNewline < 0) {
-            return afterPrefix.trim();
-         }
-         const inline = afterPrefix.slice(0, firstNewline).trim();
-         const rest = afterPrefix.slice(firstNewline + 1);
-         return (inline ? `${inline}\n${rest}` : rest).trim();
-      }
-   }
-   for (const prefix of DOC_LINE_PREFIXES) {
-      if (trimmed.startsWith(prefix)) {
-         return normalizeNewlines(trimmed.slice(prefix.length)).trim();
-      }
-   }
-   return null;
+interface MalloyDocLocation {
+   url?: string;
+   range?: { start?: TextPosition; end?: TextPosition };
 }
 
 interface MalloyNote {
    text?: string;
-   at?: {
-      url?: string;
-      range?: {
-         start?: { line?: number };
-         end?: { line?: number };
-      };
-   };
+   at?: MalloyDocLocation;
 }
 
-interface MalloyDocLocation {
-   url?: string;
-   range?: {
-      start?: { line?: number };
-      end?: { line?: number };
+/** The statements whose notes tag the sources they define. */
+const DEFINING_KEYWORDS = new Set([
+   "source",
+   "join_one",
+   "join_many",
+   "join_cross",
+]);
+
+/**
+ * Where a note Malloy attached to the definition at offset `at` must start to
+ * be its own, as half-open offset spans of `model`: the trivia (spaces,
+ * comments, annotations) between the token before it and `at`, which for a
+ * statement's first definition runs back past its `[label] keyword:`; and for
+ * a later definition (after a `,` or not), the trivia above that statement's
+ * head too. A note copied from a base starts above the base's declaration,
+ * outside them.
+ */
+const ownNoteSpans = (model: ModelCode, at: number): [number, number][] => {
+   const { tokens, statementKeywords } = model;
+   // The first token at or after `at`.
+   let k = 0;
+   for (let hi = tokens.length; k < hi; ) {
+      const mid = (k + hi) >> 1;
+      if (tokens[mid]!.start < at) k = mid + 1;
+      else hi = mid;
+   }
+   const endBefore = (i: number) => tokens[i - 1]?.end ?? 0;
+   const own: [number, number] = [endBefore(k), at];
+   // The nearest statement keyword before it at its depth, inside its block.
+   const depth = tokens[k]?.depth ?? 0;
+   let j = k - 1;
+   while (j >= 0 && !(statementKeywords.has(j) && tokens[j]!.depth === depth)) {
+      if (tokens[j]!.depth < depth) return [own];
+      j--;
+   }
+   if (j < 0 || !DEFINING_KEYWORDS.has(tokens[j]!.text.toLowerCase())) {
+      return [own];
+   }
+   const head = statementHead(tokens, j);
+   const headIndex = head === tokens[j] ? j : j - 1;
+   const statement: [number, number] = [endBefore(headIndex), head.start];
+   // Its first definition: the statement's trivia, keyword and its own notes.
+   if (k === j + 2) return [[statement[0], at]];
+   return [own, statement];
+};
+
+/**
+ * Whether each same-file note is the explore's own, read from the text the
+ * model compiled from; undefined when that text can't be read. Read by where
+ * a note starts.
+ */
+const ownNoteTest = (
+   exploreLoc: MalloyDocLocation,
+   codeOf: (url: string) => ModelCode | undefined,
+): ((note: MalloyNote) => boolean) | undefined => {
+   const model = exploreLoc.url ? codeOf(exploreLoc.url) : undefined;
+   if (!model) return undefined;
+   const start = exploreLoc.range?.start;
+   const at = start && textOffset(model.text, start);
+   if (at === undefined) return undefined;
+   const spans = ownNoteSpans(model, at);
+   return (note) => {
+      const noteStart = note.at?.range?.start;
+      const from = noteStart && textOffset(model.text, noteStart);
+      if (from === undefined) return false;
+      // Inside its own declaration, or in the trivia that tags it.
+      return from >= at || spans.some(([s, e]) => from >= s && from < e);
    };
-}
+};
 
 /**
  * Returns taglines that are *genuinely declared on* this explore.
@@ -250,18 +268,20 @@ interface MalloyDocLocation {
  *     onto the extending source verbatim, so the base's `blockNotes`
  *     appear as top-level notes on the extending source. Reading
  *     `blockNotes` blindly would therefore wrongly treat the base's
- *     `#(agent-hidden)` as if it were declared on the extending source
- *     (e.g. `source: a is hidden_base extend {}` or `source: a is
- *     hidden_base`).
+ *     `#(doc)` as if it were declared on the extending source
+ *     (e.g. `source: a is base extend {}` or `source: a is base`).
  *
  * The only reliable local signal is *location*: a note genuinely declared
  * on this source sits within the source's declaration or immediately above
  * the `source:` keyword (block annotations). A note copied from a base
- * points back at the base's declaration, which lives elsewhere. We keep
- * only the notes whose source location is contiguous with this explore's
- * declaration. We use contiguity (rather than a raw line-gap threshold) so
- * that a base defined immediately above its extending child is still
- * correctly excluded.
+ * points back at the base's declaration, which lives elsewhere. Read from
+ * the text the model compiled from, a note is this source's own when it lies
+ * inside the declaration or in the run of comments and annotations above it
+ * and its statement's keyword (the statement's, too, for a later definition
+ * of a multi-definition statement); a copied note has its base's declaration
+ * in between, wherever that base was imported from. Without that text (a
+ * file the run can't read, or a model compiled from a string) we fall back to
+ * line contiguity: a note whose lines run straight into the declaration.
  */
 export const getDirectTaglines = (explore: Explore): string[] => {
    const annotation = (
@@ -278,7 +298,7 @@ export const getDirectTaglines = (explore: Explore): string[] => {
    ];
 
    const exploreLoc = (explore as { location?: MalloyDocLocation }).location;
-   const directNotes = filterDirectlyDeclaredNotes(notes, exploreLoc);
+   const directNotes = directlyDeclaredNotes(notes, exploreLoc);
 
    return directNotes
       .map((n) => n.text)
@@ -295,7 +315,7 @@ export const getDirectTaglines = (explore: Explore): string[] => {
  * joined source's OWN declaration file (not the file with the join clause),
  * and its line range is that file's — never contiguous with the join
  * field's `location` (which sits at the join clause instead). Both of the
- * `filterDirectlyDeclaredNotes` heuristics (same-file, line-contiguity) are
+ * `directlyDeclaredNotes` heuristics (same-file, line-contiguity) are
  * therefore built for the `extend`-inheritance case and wrongly drop every
  * note here — see `getDirectTaglines` for that rationale. Since there is no
  * extend/inherits ambiguity to resolve for a named join, every note present
@@ -332,16 +352,17 @@ const noteLineRange = (
 };
 
 /**
- * Keeps only the notes that are genuinely declared on the explore at
- * `exploreLoc` — i.e. notes located inside the source declaration or in the
- * contiguous block of annotation lines immediately above it. Notes that were
- * copied verbatim from an extended base (whose location points elsewhere)
- * are dropped. See `getDirectTaglines` for the full rationale.
+ * Keeps only the notes that are genuinely declared on the source at
+ * `exploreLoc`: read from its file's text (`codeOf`) when there is one, else
+ * by line contiguity. Notes copied verbatim from a base (whose location
+ * points elsewhere) are dropped. See `getDirectTaglines` for the rationale.
+ * The retrieval catalog reads a source's own notes with this too.
  */
-const filterDirectlyDeclaredNotes = (
-   notes: MalloyNote[],
+const directlyDeclaredNotes = <N extends MalloyNote>(
+   notes: N[],
    exploreLoc: MalloyDocLocation | undefined,
-): MalloyNote[] => {
+   codeOf: (url: string) => ModelCode | undefined = modelCode,
+): N[] => {
    const srcStart = exploreLoc?.range?.start?.line;
    const srcEnd = exploreLoc?.range?.end?.line ?? srcStart;
    // Without a usable source location we cannot distinguish direct from
@@ -357,10 +378,18 @@ const filterDirectlyDeclaredNotes = (
       return !noteUrl || !exploreUrl || noteUrl === exploreUrl;
    });
 
+   // With the text the model compiled from, read it as Malloy does.
+   const own = exploreLoc && ownNoteTest(exploreLoc, codeOf);
+   if (own) {
+      return sameFileNotes.filter((n) => !n.at?.range || own(n));
+   }
+
+   // Fallback for a file the run can't read: coarser than the text rule (it
+   // drops a note past a blank line, or on a statement's later definition).
    // Map each line to the notes that occupy it, so we can walk upward from
    // the `source:` keyword while every intervening line is an annotation.
-   const lineToNotes = new Map<number, MalloyNote[]>();
-   const direct = new Set<MalloyNote>();
+   const lineToNotes = new Map<number, N[]>();
+   const direct = new Set<N>();
    for (const note of sameFileNotes) {
       const lr = noteLineRange(note);
       if (!lr) {
@@ -410,66 +439,22 @@ const filterDirectlyDeclaredNotes = (
  * produce the same multi-line description.
  */
 export function getDescriptionFromTags(tags: string[]): string | undefined {
-   const parts = tags
-      .map((tag) => parseDocAnnotation(tag))
-      .filter((doc): doc is string => !!doc && doc.length > 0);
-   return parts.length > 0 ? parts.join("\n") : undefined;
+   return docOf(tags);
 }
 
 export function isFieldHidden(field: Field): boolean {
-   const { name, parentExplore } = field;
-   // Through motlyTag, which drops a line that reads the server's environment:
-   // `tagParse()` would hydrate `# hidden.pattern=@env.X` into a RegExp, and
-   // which fields come back hidden would then tell a caller about the secret.
-   const tag = motlyTag(parentExplore.getTaglines() ?? []);
-   if (!tag) return false;
-   const strings =
-      tag
-         .array("hidden")
-         ?.map((tag) => tag.text())
-         .filter(isStringTag) || [];
-
-   const patternText = tag.text("hidden", "pattern");
-   const pattern = patternText ? new RegExp(patternText) : undefined;
-
-   return !!(pattern?.test(name) || strings.includes(name));
+   return hiddenByTag(field.parentExplore.getTaglines() ?? [])(field.name);
 }
-
-const isStringTag = (tag: string | undefined): tag is string =>
-   typeof tag === "string";
 
 function isFieldAggregate(field: Field) {
    return field.isAtomicField() && field.isCalculation();
 }
 
-export function fieldType(field: Field) {
+function fieldType(field: Field) {
    return field.isAtomicField() ? field.type.toString() : "query";
 }
 
-/**
- * Returns true if the field is defined in the document.
- */
-export function isMalloyDefined(field: Field, docString: string): boolean {
-   const code = extractCodeFromEntity(field, docString);
-   // Remove any tags from the code
-   const lines = code.split("\n");
-   const keep: string[] = [];
-   for (const line of lines) {
-      if (!line.trim().startsWith("#")) {
-         keep.push(line);
-      }
-   }
-   // Strip backticks so quoted identifiers like `Major Recall` match the
-   // same regex as plain identifiers — field.name has backticks stripped
-   // by the compiler, but the source code keeps them.
-   const newCode = keep.join("\n").replace(/`/g, "");
-   const name = field.name;
-   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-   const regex = new RegExp(`${escaped}\\s+is\\b`);
-   return regex.test(newCode);
-}
-
-function getTags(field: Field): string[] {
+export function getTags(field: Field): string[] {
    const tags = field.getTaglines() || []; // Default to an empty array if null/undefined
    if (tags.length > 0) {
       return tags.map((tag) => tag.trim()).filter((tag) => tag !== "");

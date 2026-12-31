@@ -22,9 +22,11 @@ import path from "path";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../package_load/package_load_pool";
-import { Model } from "../service/model";
-import { Package } from "../service/package";
+} from "../service/package/load/package_load_pool";
+import type { Model } from "../service/package/model";
+import { modelFromFile } from "./model_from_file";
+import { packageFromFolder } from "./package_from_folder";
+import type { Package } from "../service/package/package";
 
 /**
  * An in-memory DuckDB named `duckdb`, with `seedSql` (`;`-separated
@@ -67,7 +69,7 @@ export function duckdbMalloyConfig(duckdb?: DuckDBConnection): {
    return { malloyConfig, duckdb: connection };
 }
 
-export interface TempPackageOptions {
+interface TempPackageOptions {
    /** The package name; also written to publisher.json unless `manifest` is given. */
    name?: string;
    /** publisher.json contents. Defaults to `{ name }`. */
@@ -143,10 +145,48 @@ export async function loadTempPackage(
  */
 export async function loadPackageCopy(
    sourceDir: string,
-   options: { name?: string; environmentName?: string } = {},
+   options: {
+      name?: string;
+      environmentName?: string;
+      /** Replaces the copy's publisher.json. */
+      manifest?: Record<string, unknown>;
+      /** Written into the copy (relative path → contents) before it loads. */
+      files?: Record<string, string>;
+      /**
+       * Rewrite CRLF line endings to LF in the copy's text files (`.malloy`,
+       * `.json`, `.md`), so a checkout that converted them (git's autocrlf
+       * on Windows) loads the same docs as any other.
+       */
+      lf?: boolean;
+   } = {},
 ): Promise<LoadedTempPackage> {
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-pkg-copy-"));
    fs.cpSync(sourceDir, dir, { recursive: true });
+   if (options.lf) {
+      const walk = (at: string) => {
+         for (const entry of fs.readdirSync(at, { withFileTypes: true })) {
+            const p = path.join(at, entry.name);
+            if (entry.isDirectory()) walk(p);
+            else if (/\.(malloy|json|md)$/.test(entry.name)) {
+               const text = fs.readFileSync(p, "utf8");
+               if (text.includes("\r\n")) {
+                  fs.writeFileSync(p, text.replace(/\r\n/g, "\n"));
+               }
+            }
+         }
+      };
+      walk(dir);
+   }
+   if (options.manifest) {
+      fs.writeFileSync(
+         path.join(dir, "publisher.json"),
+         JSON.stringify(options.manifest, null, 2),
+      );
+   }
+   for (const [rel, text] of Object.entries(options.files ?? {})) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+   }
    return loadPackageDir(
       dir,
       () => fs.rmSync(dir, { recursive: true, force: true }),
@@ -169,19 +209,19 @@ async function loadPackageDir(
       removeDir();
    };
    try {
-      const pkg = await Package.create(
-         options.environmentName ?? "env",
-         options.name ?? "pkg",
-         dir,
-         malloyConfig,
-      );
+      const pkg = await packageFromFolder({
+         environmentName: options.environmentName ?? "env",
+         packageName: options.name ?? "pkg",
+         packagePath: dir,
+         connections: malloyConfig,
+      });
       return {
          pkg,
          dir,
          malloyConfig,
          duckdb,
          cleanup: async () => {
-            await pkg.getMalloyConfig().releaseConnections();
+            await pkg.releaseConnections();
             await cleanup();
          },
       };
@@ -216,12 +256,12 @@ export async function createTempModel(
       removeDir();
    };
    try {
-      const model = await Model.create(
-         options.name ?? "pkg",
-         dir,
-         entry,
-         new Map<string, Connection>([["duckdb", duckdb]]),
-      );
+      const model = await modelFromFile({
+         packageName: options.name ?? "pkg",
+         packagePath: dir,
+         modelPath: entry,
+         connections: new Map<string, Connection>([["duckdb", duckdb]]),
+      });
       return { model, dir, duckdb, cleanup };
    } catch (error) {
       await cleanup();

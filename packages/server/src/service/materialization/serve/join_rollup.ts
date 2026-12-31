@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Join-to-rollup (A7): the rollup leg's second form, its join branch. A
+ * Join-to-rollup: the rollup leg's second form, its join branch. A
  * query on a source that reads a joined source's measures
  * (`flights -> { group_by: carrier; aggregate: segments.seg_miles }`) can be
  * answered from the JOINED source's rollup, read at its grain: the variant
@@ -39,14 +39,7 @@
  * computed dimension such as `coalesce(kind, 'p')`), whose own key is then
  * not NULL. The branch declines both (`COUNT_SEMANTICS`).
  *
- * A rollup in a `storage=` destination is joined there, so only for a query
- * source the served copy reads from the same destination: the variant is
- * then compiled over the served copy's files (known limitation 26,
- * `RollupVariantServe.answerJoinInDestination`); any other query source
- * reads its own connection, and Malloy joins only within one
- * (`CROSS_CONNECTION`).
- *
- * Fan-out grains and join-level measures (A6, A2, row 27): a rollup row is
+ * Fan-out grains and join-level measures: a rollup row is
  * one group of the joined rows, so a partial re-summed across groups that
  * share a joined row counts it twice. {@link checkJoinCoverage} holds each
  * query to the base branch's rule, level by level, over `<join>.<field>`: a
@@ -60,22 +53,28 @@
  * (`ROW_LEVEL_GATE`), since the rollup carries none. A gated query source is
  * answered from a rollup of an ungated joined source when its gate reads
  * only its own plain columns: the variant redeclares it in its own
- * declaring file with its gates (in a storage destination, the served
- * copy's copy of that file), where `govern()` grafts and proves them
- * (`joinGateDecline`, `compileJoinGated`, `compileJoinInDestinationGated`
- * in rollup_variants.ts; g-mixed for rollups, question 14). In a storage
- * destination the answer keeps the gate only when every table it reads is a
- * G3 table. Any other gate declines (`ROW_LEVEL_GATE`).
+ * declaring file with its gates, where `govern()` grafts and proves them
+ * (`joinGateDecline` in rollup_gates.ts, `compileJoinGated` in
+ * rollup_variants.ts; the
+ * ungated-rows rule for rollups). Any other gate declines
+ * (`ROW_LEVEL_GATE`).
  */
 
+import { parseSourceID } from "../../core/source_identity";
 import { requireUnique, type KeyVerdict } from "../domain/key_check";
 import type { SourceJoin } from "../text/source_map";
-import type { RollupVariantPlan } from "../domain/table_plans";
+import { argumentsOtherThanDefaults } from "../../model/ir/source_graph";
+import { describeKeyType, keyTypeProblem } from "../../model/ir/key_type";
+import { capabilitiesOf } from "../domain/dialect";
+import { bigintKeySides, isWideInteger } from "../domain/key_type_probe";
+import { type RollupVariantPlan } from "../domain/table_plans";
 import type { MeasureExpr } from "../domain/rollup_measures";
 import type {
    QueryLevelFacts,
    QueryLevelField,
-} from "../../governance/ir/prepared_query";
+} from "../../model/ir/prepared_query";
+import { assertTestSeam } from "../../../test_seam";
+import { backtickedName } from "../../core/malloy_text";
 
 /** One join of the query's source that a rollup of its joined source can answer through. */
 export interface JoinRollupBranch {
@@ -103,6 +102,7 @@ let givenTermJoinsForTests = false;
  * Returns the restore.
  */
 export function allowGivenTermJoinsForTests(): () => void {
+   assertTestSeam("allowGivenTermJoinsForTests");
    givenTermJoinsForTests = true;
    return () => {
       givenTermJoinsForTests = false;
@@ -113,13 +113,16 @@ export function allowGivenTermJoinsForTests(): () => void {
  * The branches a join of the query's source offers: the join's rollups,
  * each with why it cannot be used, if it cannot. `sourceFilterReads` holds
  * the joins the source's own `where:` reads; `parentPrimaryKey` is the query
- * source's declared primary key, if it has one.
+ * source's declared primary key, if it has one; `declarationOf` gives a
+ * joined source's own definition by its sourceID, whose parameters' defaults
+ * its rollup was built at (none: a join with arguments is refused).
  */
 export function joinRollupBranches(
    joins: readonly SourceJoin[],
    plansByBase: ReadonlyMap<string, readonly RollupVariantPlan[]>,
    sourceFilterReads: ReadonlySet<string>,
    parentPrimaryKey: string | undefined,
+   declarationOf: (sourceID: string) => unknown = () => undefined,
 ): { branch: JoinRollupBranch; refusal?: JoinRollupRefusal }[] {
    const out: { branch: JoinRollupBranch; refusal?: JoinRollupRefusal }[] = [];
    for (const join of joins) {
@@ -145,7 +148,13 @@ export function joinRollupBranches(
                ? keyRepeatRefusal(join, parentPrimaryKey)
                : {}),
             // The condition's own refusal, when it has one, is the reason given.
-            ...refusalOf(join, plan, joins, sourceFilterReads),
+            ...refusalOf(
+               join,
+               plan,
+               joins,
+               sourceFilterReads,
+               declarationOf(join.sourceID),
+            ),
          });
       }
    }
@@ -181,6 +190,7 @@ function refusalOf(
    plan: RollupVariantPlan,
    joins: readonly SourceJoin[],
    sourceFilterReads: ReadonlySet<string>,
+   declaration: unknown,
 ): { refusal?: JoinRollupRefusal } {
    const refuse = (
       code: JoinRollupRefusal["code"],
@@ -215,6 +225,10 @@ function refusalOf(
          `\`${name}\` is not joined on one field of each side, so its rollup's rows cannot stand in for its rows`,
       );
    }
+   const bound = boundArgumentsDetail(join, declaration);
+   if (bound) return refuse("rollup_count_semantics", bound);
+   const typed = keyTypeDetail(join);
+   if (typed) return refuse("rollup_count_semantics", typed);
    if (!plan.grainDimensions.includes(join.keyColumn)) {
       return refuse(
          "rollup_grain_too_coarse",
@@ -239,9 +253,10 @@ function refusalOf(
          `another join's condition reads \`${name}\`, whose rows the rollup does not keep`,
       );
    }
-   // A6 and A2 across the join are judged per query (checkJoinCoverage),
-   // except a join key that is itself a fan-out dimension: a joined row would
-   // then meet the parent rows of more than one key.
+   // Fan-out grains and join-level measures across the join are judged per
+   // query (checkJoinCoverage), except a join key that is itself a fan-out
+   // dimension: a joined row would then meet the parent rows of more than one
+   // key.
    if (plan.fanOutDimensions.includes(join.keyColumn)) {
       return refuse(
          "rollup_grain_too_coarse",
@@ -249,6 +264,122 @@ function refusalOf(
       );
    }
    return {};
+}
+
+/**
+ * Why a join that invokes its source with arguments other than its
+ * declaration's defaults (`segs(k is 'q')`) cannot read that source's rollup,
+ * or undefined: the rollup was built over the source as declared, so at
+ * those defaults, and its rows are not the rows the join reads. The variant
+ * joins the rollup by name, so it cannot pass the arguments on. The rule
+ * `inline=` applies to a join (`argumentsOtherThanDefaults`).
+ */
+function boundArgumentsDetail(
+   join: SourceJoin,
+   declaration: unknown,
+): string | undefined {
+   const bound = argumentsOtherThanDefaults(join.arguments, declaration);
+   if (bound.length === 0) return undefined;
+   const named = parseSourceID(join.sourceID ?? "")?.name ?? join.name;
+   const params = bound.map(backtickedName).join(", ");
+   return (
+      `\`${join.name}\` joins \`${named}\` with arguments (${params}), and the ` +
+      `rollup of \`${named}\` was built over it as declared, at its default ` +
+      "arguments, so its rows are not the rows the join reads; the join " +
+      "answers live. Remove the arguments to read the join from its rollup"
+   );
+}
+
+/**
+ * Why a join whose key sides may not compare in one type cannot read the
+ * joined source's rollup, or undefined. The rollup holds one row per value
+ * of its key column in that column's own type; the join's `=` meets the
+ * same rows live only when the query source's side has exactly that type
+ * ({@link keyTypeProblem}, the rule `inline=` applies). Otherwise the
+ * warehouse converts one side first, and the parent rows two values the
+ * rollup keeps apart meet, or one rollup row meets, are not live's.
+ */
+function keyTypeDetail(join: SourceJoin): string | undefined {
+   const { keyColumn, keySides: sides } = join;
+   if (keyColumn === undefined || sides === undefined) return undefined;
+   const problem = keyTypeProblem(sides.joined, sides.joining.type);
+   if (!problem) return undefined;
+   const key = `\`${join.name}.${keyColumn}\``;
+   const joinedType = sides.joined
+      ? describeKeyType(sides.joined)
+      : "of no recorded type";
+   if (problem.problem === "unsupported") {
+      return (
+         `\`${join.name}\` is keyed on ${key} (${joinedType}), which is not a ` +
+         "string, number, boolean, date, timestamp or timestamptz, the types " +
+         "a rollup's key is proven for, so the join answers live. Key it on " +
+         "a column of one of those types to read the join from its rollup"
+      );
+   }
+   const { label, type } = sides.joining;
+   const other =
+      "field" in label
+         ? `\`${label.field}\` (${type ? describeKeyType(type) : "of no recorded type"})`
+         : "cast" in label
+           ? `a cast to ${type ? describeKeyType(type) : label.cast}`
+           : "an expression whose type the model does not record";
+   const why = problem.proven
+      ? "so the warehouse converts one to the other's type before comparing, " +
+        "and a row of its rollup, grouped in its key's own type, can meet " +
+        "source rows the join does not"
+      : "so its rollup cannot be shown to meet the rows the join does";
+   return (
+      `\`${join.name}\` compares ${key} (${joinedType}) to ${other}, ${why}; ` +
+      "the join answers live. Join on fields of exactly one type, such as " +
+      "a dimension that casts one side to the other's type, to read the " +
+      "join from its rollup"
+   );
+}
+
+/**
+ * Why a join keyed `bigint` to `bigint` on a dialect with `mixedBigintKeys`
+ * (DuckDB) cannot read the joined source's rollup, or undefined. Malloy
+ * records `HUGEINT` and `UHUGEINT` alike, and DuckDB compares the two as
+ * DOUBLE, so the rollup's one row per key value can meet source rows the
+ * join does not. Every other pair of integer types compares exactly, so the
+ * rollup is read when its key column's captured native type
+ * (`nativeTypeOf`) is known and not a 128-bit integer; the query source's
+ * side is not stored anywhere to read. A joined source whose dialect is not
+ * recorded declines too.
+ */
+export function wideIntegerKeyDetail(
+   join: SourceJoin,
+   dialect: unknown,
+   nativeTypeOf: (column: string) => string | undefined,
+): string | undefined {
+   const { keyColumn, keySides: sides } = join;
+   if (
+      keyColumn === undefined ||
+      sides === undefined ||
+      !bigintKeySides(sides.joined, sides.joining.type)
+   ) {
+      return undefined;
+   }
+   const key = `\`${join.name}.${keyColumn}\``;
+   if (typeof dialect !== "string") {
+      return (
+         `${key} is a bigint on a joined source whose dialect is not ` +
+         "recorded, so whether its rollup's key compares exactly with the " +
+         "query's key cannot be checked; the join answers live"
+      );
+   }
+   if (!capabilitiesOf(dialect).mixedBigintKeys) return undefined;
+   const stored = nativeTypeOf(keyColumn);
+   if (stored !== undefined && !isWideInteger(stored)) return undefined;
+   return stored === undefined
+      ? `${key} is a bigint whose native type its rollup did not record, ` +
+           "so whether it compares exactly with the query's key (DuckDB " +
+           "compares a HUGEINT with a UHUGEINT as DOUBLE) cannot be checked; " +
+           "the join answers live"
+      : `the rollup's key ${key} is a 128-bit integer ` +
+           `(${stored.trim().toUpperCase()}), whose comparison with the ` +
+           "query's key can't be checked (DuckDB compares a HUGEINT with a " +
+           "UHUGEINT as DOUBLE); the join answers live";
 }
 
 /**
@@ -273,6 +404,11 @@ export function unmatchedRowProblem(
    for (const m of branch.plan.rollupMeasures) {
       if (!read.has(m.name)) continue;
       for (const { leaf } of m.partials) {
+         // Not yet proven through a join: the merge counts stored values
+         // over the rows a LEFT JOIN meets, which no parity test covers.
+         if (leaf.aggregate === "distinct") {
+            return `\`${branch.join.name}.${m.name}\` is a distinct count, which a rollup answers only on its own source, not through a join`;
+         }
          if (leaf.aggregate === "min" || leaf.aggregate === "max") {
             const operand = bareOperand(leaf.expr);
             if (operand === undefined || !isColumn(operand)) {
@@ -379,22 +515,22 @@ function bareOperand(expr: MeasureExpr): string[] | undefined {
 }
 
 /**
- * A6 and A2 through the join, level by level: the base branch's
- * `checkCoverage` rule, read on the caller's compiled query, where the
- * rollup's fields are `<join>.<field>`. A rollup row is one group of the
- * joined rows, matched to each parent row with its key, so a measure partial
- * re-summed across groups that share a joined row would count that row
- * twice. Each level that aggregates anything through the join must group or
- * fix (`where: <join>.d = <value>`, there or above) every fan-out grain
- * dimension of the rollup (A6), and every grain dimension a join-level sum
- * or count it reads merges across (A2). Grouping or fixing the parent's own
- * key field fixes the join's key column: every rollup row a parent row meets
- * carries that key. A level that only reads the parent's own fields, or
- * another join's, aggregates nothing through the join: the parent's
- * aggregates are taken over its own rows whatever the join matches. Anything
- * the check cannot place (an expression over the join's measures, a
- * `having:`, a field it cannot trace) is held to every measure's dimensions;
- * an ungrouped aggregate (`all`, `exclude`) declines.
+ * Fan-out grains and join-level measures through the join, level by level: the
+ * base branch's `checkCoverage` rule, read on the caller's compiled query,
+ * where the rollup's fields are `<join>.<field>`. A rollup row is one group of
+ * the joined rows, matched to each parent row with its key, so a measure
+ * partial re-summed across groups that share a joined row would count that row
+ * twice. Each level that aggregates anything through the join must group or fix
+ * (`where: <join>.d = <value>`, there or above) every fan-out grain dimension
+ * of the rollup, and every grain dimension a join-level sum or count it reads
+ * merges across. Grouping or fixing the parent's own key field fixes the join's
+ * key column: every rollup row a parent row meets carries that key. A level
+ * that only reads the parent's own fields, or another join's, aggregates
+ * nothing through the join: the parent's aggregates are taken over its own rows
+ * whatever the join matches. Anything the check cannot place (an expression
+ * over the join's measures, a `having:`, a field it cannot trace) is held to
+ * every measure's dimensions; an ungrouped aggregate (`all`, `exclude`)
+ * declines.
  *
  * `parentReads` says how a parent field reads the join
  * (`sourceFieldJoinReads`). Returns why the branch cannot answer, or undefined.

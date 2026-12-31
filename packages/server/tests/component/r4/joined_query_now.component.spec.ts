@@ -15,7 +15,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -48,19 +47,18 @@ function sumN(rows: Record<string, unknown>[], key: string): number {
 
 describe("#(materialize): a join to a query-shaped source that reads now", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
             "m.malloy": `${BASE}
-#(materialize) storage="lake"
+#(materialize)
 source: m is ev extend {
   join_one: r is recent_ids on r.id = id
   dimension: in_window is r.id is not null
   measure: n is count()
 }
 
-#(materialize) storage="lake" inline=["r"]
+#(materialize) inline=["r"]
 source: mi is ev extend {
   join_one: r is recent_ids on r.id = id
   dimension: in_window is r.id is not null
@@ -98,7 +96,7 @@ source: mi is ev extend {
          expect(rowDifference(run.live, run.served)).toBeUndefined();
          // `mi` is refused for its inline= and answers live (a query
          // through `m`'s join is answered live as before).
-         if (src !== "m") expect(run.servedFrom).not.toBe("storage");
+         if (src !== "m") expect(run.servedFrom).not.toBe("database");
          expect(
             sumN(
                run.live.filter((r) => r.in_window === true),
@@ -111,7 +109,6 @@ source: mi is ev extend {
 
 describe("#(rollup): a measure read through a join to a query-shaped source that reads now", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

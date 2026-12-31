@@ -12,10 +12,10 @@
 
 import { orders_base } from "internal.malloy"
 
-#(description="Region to focus on — leave empty for all regions")
+#(doc) Region to focus on — leave empty for all regions
 given: REGION :: filter<string> is f''
 
-#(description="Only include orders at or above this amount (USD)")
+#(doc) Only include orders at or above this amount (USD)
 given: MIN_AMOUNT :: number is 0
 
 source: sales is orders_base extend {

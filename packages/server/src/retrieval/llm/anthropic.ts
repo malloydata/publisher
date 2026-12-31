@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { tokenCount, type RawChat, type RawChatRequest } from "./chat_model";
-import { malformedReply } from "../../service/http_retry";
+import { malformedReply } from "../../http_retry";
 import { postJson } from "./http";
 import type { ChatResult, FetchFn } from "./types";
 
@@ -68,6 +68,7 @@ export class AnthropicChat implements RawChat {
       private readonly baseUrl: string,
       private readonly apiKey: string,
       private readonly fetchFn: FetchFn,
+      private readonly extraHeaders: Record<string, string> = {},
    ) {}
 
    async send(req: RawChatRequest): Promise<ChatResult> {
@@ -87,11 +88,12 @@ export class AnthropicChat implements RawChat {
             "x-api-key": this.apiKey,
             "anthropic-version": ANTHROPIC_VERSION,
          },
+         extraHeaders: this.extraHeaders,
          body,
          signal: req.signal,
          timeoutMs: req.timeoutMs,
          secrets: [this.apiKey],
-         authHint: "LLM_API_KEY",
+         authHint: "PUBLISHER_RETRIEVAL_LLM_API_KEY",
          what: "Chat request",
       })) as AnthropicReply;
 

@@ -71,32 +71,33 @@
         "source": "line_totals"
       },
       "equalToLive": true,
-      "malloy": "run: line_totals -> { group_by: region; aggregate: c is lines.sum(), a is avg_qty.max(), nn is n.sum() }",
+      "malloy": "run: line_totals -> { group_by: region; aggregate: c is lines.sum(), a is avg_qty.max(), nn is n.sum(); order_by: region }",
       "path": {
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782"
+            "sourceName": "line_totals",
+            "tableId": "abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17"
           }
         ],
         "notConsidered": [
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "segment_totals",
-            "tableId": "a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd"
+            "tableId": "0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e"
           },
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "with_lines",
-            "tableId": "056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3"
+            "tableId": "dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034"
           }
         ],
         "query": {
@@ -112,382 +113,13 @@
           "sourceName": "line_totals"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a persisted query through a join_many",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "segment"
-          },
-          {
-            "classifications": [],
-            "path": "t"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "3f34d1854d64759e",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(t)"
-          ],
-          "source": "segment_totals",
-          "stages": 1
-        },
-        "source": "segment_totals"
-      },
-      "equalToLive": true,
-      "malloy": "run: segment_totals -> { group_by: segment; aggregate: tt is t.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
-            "sourceName": "line_totals",
-            "tableId": "d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782"
-          },
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
-            "sourceName": "with_lines",
-            "tableId": "056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "segment"
-          ],
-          "measures": [
-            "t"
-          ],
-          "sourceName": "segment_totals"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a persisted query through a join_cross",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "region"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "693999997ef9c624",
-          "kind": "reduce",
-          "measures": [
-            "total"
-          ],
-          "source": "with_lines",
-          "stages": 1
-        },
-        "source": "with_lines"
-      },
-      "equalToLive": true,
-      "malloy": "run: with_lines -> { group_by: region; aggregate: total }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
-            "sourceName": "line_totals",
-            "tableId": "d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782"
-          },
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
-            "sourceName": "segment_totals",
-            "tableId": "a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "with_lines"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "the declared join_many, unread",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "region"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "deaf93cc1cbcab4d",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:count()",
-            "total"
-          ],
-          "source": "with_lines",
-          "stages": 1
-        },
-        "source": "with_lines"
-      },
-      "equalToLive": true,
-      "malloy": "run: with_lines -> { group_by: region; aggregate: total, lines is l.count() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
-            "sourceName": "line_totals",
-            "tableId": "d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782"
-          },
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
-            "sourceName": "segment_totals",
-            "tableId": "a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "with_lines"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "the declared join_many, read",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "avg_qty"
-          },
-          {
-            "classifications": [],
-            "path": "lines"
-          },
-          {
-            "classifications": [],
-            "path": "n"
-          },
-          {
-            "classifications": [],
-            "path": "region"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "b1c95f9d47594c81",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:max(avg_qty)",
-            "aggregate:sum(lines)",
-            "aggregate:sum(n)"
-          ],
-          "source": "line_totals",
-          "stages": 1
-        },
-        "source": "line_totals"
-      },
-      "equalToLive": true,
-      "malloy": "run: line_totals -> { group_by: region; aggregate: c is lines.sum(), a is avg_qty.max(), nn is n.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
-            "sourceName": "segment_totals",
-            "tableId": "a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd"
-          },
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
-            "sourceName": "with_lines",
-            "tableId": "056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "lines",
-            "avg_qty",
-            "n"
-          ],
-          "sourceName": "line_totals"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17",
+          "tableSql": "sha256:a0d0f02eaada2ecc",
           "tier": "database",
           "via": "served_copy"
         },
@@ -541,27 +173,28 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd"
+            "sourceName": "segment_totals",
+            "tableId": "0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e"
           }
         ],
         "notConsidered": [
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "line_totals",
-            "tableId": "d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782"
+            "tableId": "abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17"
           },
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "with_lines",
-            "tableId": "056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3"
+            "tableId": "dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034"
           }
         ],
         "query": {
@@ -575,9 +208,13 @@
           "sourceName": "segment_totals"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e",
+          "tableSql": "sha256:8e8b7803e121b994",
           "tier": "database",
           "via": "served_copy"
         },
@@ -631,27 +268,28 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3"
+            "sourceName": "with_lines",
+            "tableId": "dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034"
           }
         ],
         "notConsidered": [
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "line_totals",
-            "tableId": "d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782"
+            "tableId": "abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17"
           },
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "segment_totals",
-            "tableId": "a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd"
+            "tableId": "0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e"
           }
         ],
         "query": {
@@ -665,9 +303,13 @@
           "sourceName": "with_lines"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034",
+          "tableSql": "sha256:e058198cacb16828",
           "tier": "database",
           "via": "served_copy"
         },
@@ -722,27 +364,28 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3"
+            "sourceName": "with_lines",
+            "tableId": "dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034"
           }
         ],
         "notConsidered": [
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "line_totals",
-            "tableId": "d80436e5dfcec1ac42a1775608b5cd4afb50af3bcbb9c7c6b66105b86943a782"
+            "tableId": "abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17"
           },
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "segment_totals",
-            "tableId": "a1e3ce7de9baaf4db09512ed00697f879397c2e2aa1922d40466c642862cb2bd"
+            "tableId": "0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e"
           }
         ],
         "query": {
@@ -756,9 +399,13 @@
           "sourceName": "with_lines"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "056030f5bb7dcb6787ded4b651210a5f820a27afad3664d22caa8daab7b02aa3",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034",
+          "tableSql": "sha256:1112765a06606192",
           "tier": "database",
           "via": "served_copy"
         },

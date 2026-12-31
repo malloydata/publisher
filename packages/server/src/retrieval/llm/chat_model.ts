@@ -7,13 +7,13 @@ import {
    recordLlmJsonRepair,
    recordLlmRetry,
    recordLlmTokens,
-} from "../../llm_metrics";
+} from "./llm_metrics";
 import {
    DEFAULT_RETRY,
    HttpRequestError,
    type RetryPolicy,
    withRetry,
-} from "../../service/http_retry";
+} from "../../http_retry";
 import { httpFailureReason } from "./http";
 import { FailureCooldown, ProviderCooldownError } from "./cooldown";
 import { LlmJsonError, parseAndValidate } from "./json";
@@ -140,8 +140,9 @@ export class ChatModelImpl implements ChatModel {
       // An error `onRequest` threw is a refusal by the caller, not a failure
       // of the vendor: it is not counted as one.
       let refusal: unknown;
+      let credential: string | undefined;
       try {
-         this.cooldown.check();
+         credential = this.cooldown.check();
          const system = json
             ? [req.system, JSON_ONLY_INSTRUCTION].filter(Boolean).join("\n\n")
             : req.system;
@@ -178,10 +179,19 @@ export class ChatModelImpl implements ChatModel {
          // timeout or a network error. The cooldown is process-wide, so a 400,
          // a rejected key or a reply that is not usable JSON (one package's bad
          // prompt) must not stop every other package's LLM steps. A refused
-         // call must not extend its own cooldown either.
+         // call must not extend its own cooldown either. Nor may a call the
+         // caller ended through `req.signal` (its own deadline, a client
+         // cancel): that says nothing about the vendor, and get_context's
+         // per-attempt limits would otherwise stop every LLM step for a
+         // model that is only slow.
          if (error === refusal) throw error;
-         if (error instanceof HttpRequestError && error.retryable) {
-            this.cooldown.failure();
+         if (
+            credential !== undefined &&
+            !req.signal?.aborted &&
+            error instanceof HttpRequestError &&
+            error.retryable
+         ) {
+            this.cooldown.failure(credential);
          }
          recordLlmCall(
             this.provider,

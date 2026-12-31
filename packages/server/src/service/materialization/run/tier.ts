@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The tier port a build runs through ({@link TierAdapter}): building a table,
- * dropping one, and running a key check over one, where the table lives.
- * Also what a database build of one source starts from, and where each
- * tier's tables are reached. Read by the source build, the instructed
- * build's key checks, the reclaimer and the two adapters.
+ * What a database build of one source starts from, where its tables are
+ * reached, and what `DatabaseTier` (database_build_strategy.ts) drops
+ * and key-checks there. There is one tier: a stored table lives in its
+ * source's own warehouse. An extract generation is built outside it
+ * (extract_build.ts), in its destination's catalog. Read by the source
+ * build, the instructed build's key checks, the reclaimer and the database
+ * build.
  *
  * Types only.
  */
@@ -17,60 +19,16 @@ import type {
    PersistSource,
 } from "@malloydata/malloy";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
-import type { BuildTier } from "../../../materialization_metrics";
-import type { ApiConnection } from "../../model";
-import type { QueryMetadata } from "../../query_metadata";
-import type { RollupKeyRecord } from "./inline_uniqueness";
+import type { QueryMetadata } from "../../connections/query_metadata";
 import type { sourceIncrementalRefresh } from "./incremental_build";
+import type { TargetCheckpoint } from "./target_checkpoints";
 
 /** A source's incremental refresh the run can act on: its context and lineage. */
 type IncrementalRefreshTarget = NonNullable<
    ReturnType<typeof sourceIncrementalRefresh>
 >;
 
-/**
- * The tier port: how a table is built where it lives. A run renders a
- * source's SQL and classifies its stored upstreams once (source_build.ts),
- * then hands the source to its tier's adapter, which builds it by whichever
- * method the run can take (a delta, else in full) and returns its manifest
- * entry:
- *
- * - {@link DatabaseTier} (database_build_strategy.ts), in the source's own
- *   warehouse: a bounded delta for an incremental table
- *   (incremental_delta_strategy.ts), else a staging CTAS and a swap onto the
- *   served name (one transaction where DDL is transactional);
- * - {@link StorageBuildStrategy} (storage_build_strategy.ts), into a `storage=`
- *   destination, its delta, when there is one, applied inside the
- *   destination session.
- *
- * A table's kind changes nothing here: it is in the text the plan wrote.
- *
- * The same adapter drops a table it holds (the reclaimer's drops) and runs a
- * key check over one (the instructed build's checks after a build), at the
- * tier's {@link DatabaseSite} or {@link StorageSite}.
- */
-export interface TierAdapter<Request, Site> {
-   readonly tier: BuildTier;
-   build(request: Request): Promise<ManifestEntry>;
-   /**
-    * Drop one table at `site`, and the names a crash can leave beside it
-    * when the table names its source ({@link DroppedTable}). Exactly the
-    * named tables, never a pattern or scan; whoever calls decides what goes.
-    */
-   drop(site: Site, table: DroppedTable): Promise<void>;
-   /**
-    * Run a key check over a table at `site`: what it found, or undefined
-    * when it did not run. A throw is read as the same: the key is unknown and
-    * the build goes on (instructed_build.ts, checkAndRecordKey).
-    */
-   checkKey(
-      site: Site,
-      check: KeyCheck,
-      table: string,
-   ): Promise<KeyCheckRecord | undefined>;
-}
-
-/** A table a tier drops. */
+/** A table `DatabaseTier` drops. */
 export interface DroppedTable {
    physicalTableName: string;
    /**
@@ -80,10 +38,17 @@ export interface DroppedTable {
     */
    leftoversOf?: string;
    /**
-    * A failed drop of the table: rethrow, or return when the table is gone
-    * anyway (an earlier release's view holds the name). Absent, it rethrows.
+    * The generation of the build the table holds: its staging name, which a
+    * crash can leave too, is dropped beside the name builds before
+    * generations used.
     */
-   onDropFailed?: (err: unknown) => Promise<void>;
+   leftoverGeneration?: number;
+   /**
+    * No table held the name: only those staging and backup names are
+    * dropped (`staging`: the staging names alone), never whatever has taken
+    * the name since.
+    */
+   leftoversOnly?: "all" | "staging";
 }
 
 /** A key check: one row when a key value repeats or is NULL. */
@@ -92,21 +57,17 @@ export interface KeyCheck {
    sql: string;
 }
 
-/** What a key check found over one table. */
-export type KeyCheckRecord = Omit<RollupKeyRecord, "checkedInRun">;
+/** What a key check found over one table: whether its key was unique and never NULL. */
+export interface KeyCheckRecord {
+   keyColumn: string;
+   unique: boolean;
+}
 
 /** Where a database table is reached: its warehouse connection. */
 export interface DatabaseSite {
    connection: MalloyConnection;
    /** Every statement run there carries these (a drop's attribution). */
    runOptions?: { queryMetadata?: QueryMetadata };
-}
-
-/** Where a `storage=` table is reached: its destination. */
-export interface StorageSite {
-   destinationName: string;
-   destinationConnection: ApiConnection;
-   environmentPath: string;
 }
 
 /** What a database build of one source starts from. */
@@ -121,21 +82,38 @@ export interface DatabaseBuildRequest {
    /** Every statement of the build carries these (see buildRunSQLOptions). */
    runOptions: { queryMetadata?: QueryMetadata };
    /** How the source's stored upstreams were read, for its entry. */
-   upstreamReuse: Pick<
-      ManifestEntry,
-      "upstreamReuse" | "upstreamRecomputeReason"
-   >;
+   upstreamReuse: Pick<ManifestEntry, "upstreamReuse">;
    /** The source's incremental refresh, when it declares one the run can act on. */
    incrementalRefresh?: IncrementalRefreshTarget;
-   /**
-    * Statements that drop this package's own leftover `name=` view at the
-    * name, run first in the swap's transaction (leftover_name_views.ts).
-    */
-   replacesView?: string[];
    /**
     * The run's cancel signal. Passed to the statements that read the
     * warehouse (the CTAS, an incremental delta) and never to a swap, DROP or
     * backup, so a cancel never leaves a half-swapped table.
     */
    signal?: AbortSignal;
+   /**
+    * Throws when the source may no longer read its inputs. Asked once the
+    * rebuild's SELECT has ended, before its table replaces the served one. A
+    * delta is not asked: it reads and writes the served table in one script.
+    */
+   assertInputsHold?: () => Promise<void>;
+   /**
+    * The run's record of this table (target_checkpoints.ts): each phase is
+    * written before the warehouse step it guards. Absent, nothing is
+    * recorded.
+    */
+   checkpoint?: TargetCheckpoint;
+   /**
+    * Who the table is marked as built by, and the address the build is at:
+    * with the instruction's generation, the staging table is stamped with
+    * the build before its swap (table_mark_sql.ts, `BuildStamp`). Absent, or
+    * an instruction with no generation, stamps nothing.
+    */
+   stampAs?: {
+      owner: string;
+      address: string;
+      run?: string;
+      /** A host instructed the build: its stamp says so (`:h`). */
+      host?: boolean;
+   };
 }

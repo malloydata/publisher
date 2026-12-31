@@ -3,7 +3,7 @@
 
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, mock } from "bun:test";
-import type { DashboardManifest } from "../../client";
+import type { CompiledReportManifest } from "../../client";
 import {
    clearCache,
    mockServerProvider,
@@ -13,7 +13,7 @@ import {
 
 /** The builder warns on a tile that ignores some of the page's controls, as the read view does. */
 let packageFile = "";
-let served: Partial<DashboardManifest> = {};
+let served: Partial<CompiledReportManifest> = {};
 
 const CATEGORY = {
    name: "CATEGORY",

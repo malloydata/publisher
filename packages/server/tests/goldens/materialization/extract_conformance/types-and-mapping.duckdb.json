@@ -1,0 +1,160 @@
+{
+  "extracts": [
+    {
+      "target": "credible.typed",
+      "targetKind": "source",
+      "queryName": "typed",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "big",
+          "type": "number"
+        },
+        {
+          "name": "huge",
+          "type": "number"
+        },
+        {
+          "name": "dec",
+          "type": "number"
+        },
+        {
+          "name": "ts",
+          "type": "timestamp"
+        },
+        {
+          "name": "tstz",
+          "type": "timestamptz"
+        },
+        {
+          "name": "d",
+          "type": "date"
+        },
+        {
+          "name": "b",
+          "type": "boolean"
+        },
+        {
+          "name": "s",
+          "type": "string"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "every value of every type",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "id": "1n",
+            "dec": 12345678901234.568,
+            "dec_text": "12345678901234.5678",
+            "ts": "2024-01-01T12:34:56.123Z",
+            "ts_text": "2024-01-01 12:34:56.123456",
+            "tstz": "2024-01-01T10:34:56.654Z",
+            "tstz_text": "2024-01-01 10:34:56.654321+00",
+            "d": "2024-02-29T00:00:00.000Z",
+            "b": true,
+            "s": "Ab",
+            "big_text": "9223372036854775807"
+          },
+          {
+            "id": "2n",
+            "dec": -0.0001,
+            "dec_text": "-0.0001",
+            "ts": "1999-12-31T23:59:59.999Z",
+            "ts_text": "1999-12-31 23:59:59.999999",
+            "tstz": "1970-01-01T00:00:00.000Z",
+            "tstz_text": "1970-01-01 00:00:00+00",
+            "d": "1900-01-01T00:00:00.000Z",
+            "b": false,
+            "s": "",
+            "big_text": "-9223372036854775808"
+          },
+          {
+            "id": "3n",
+            "dec": null,
+            "dec_text": null,
+            "ts": null,
+            "ts_text": null,
+            "tstz": null,
+            "tstz_text": null,
+            "d": null,
+            "b": null,
+            "s": null,
+            "big_text": null
+          }
+        ]
+      },
+      {
+        "query": "a HUGEINT inside BIGINT's range",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "id": "1n",
+            "huge": "4611686018427387904n",
+            "huge_text": "4611686018427387904"
+          },
+          {
+            "id": "2n",
+            "huge": "-5n",
+            "huge_text": "-5"
+          },
+          {
+            "id": "3n",
+            "huge": null,
+            "huge_text": null
+          }
+        ]
+      },
+      {
+        "query": "aggregates over each type",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "s": 12345678901234.568,
+            "last_ts": "2024-01-01T12:34:56.123Z",
+            "first_tz": "1970-01-01T00:00:00.000Z",
+            "dated": 2,
+            "yes": 1,
+            "texts": 2
+          }
+        ]
+      },
+      {
+        "query": "a filter to the microsecond",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "id": "1n",
+            "ts_text": "2024-01-01 12:34:56.123456"
+          },
+          {
+            "id": "2n",
+            "ts_text": "1999-12-31 23:59:59.999999"
+          }
+        ]
+      },
+      {
+        "query": "a filter on an empty string and on NULL",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "id": "2n"
+          },
+          {
+            "id": "3n"
+          }
+        ]
+      }
+    ]
+  ]
+}

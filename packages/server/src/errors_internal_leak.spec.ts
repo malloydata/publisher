@@ -115,15 +115,15 @@ describe("getInternalError does not leak driver detail over MCP (F-12 Part A)", 
       expect(message).toContain("Package name is undefined");
    });
 
-   it("keeps the message of an operational error that is not a ConnectionError", () => {
-      // Only the driver-wrapping class is withheld. Blanking everything here
-      // returns callers to the unhelpful generic text classifyToolError exists
-      // to avoid, so a store failure must still say what failed.
+   it("generalizes an unrecognized error, as the HTTP side does", () => {
+      // Its message can carry a filesystem path or driver text; the
+      // operation it names says what failed.
       const { message } = getInternalError(
          "getContext",
          new Error("the store exploded"),
       );
-      expect(message).toContain("the store exploded");
+      expect(message).toContain("getContext");
+      expect(message).not.toContain("the store exploded");
    });
 });
 
@@ -171,37 +171,6 @@ describe("internal-failure logging level (F-12 Part A)", () => {
          err.mockRestore();
          warn.mockRestore();
       }
-   });
-});
-
-// The mapper is only a choke point for handlers that return its `json`. A
-// handler that takes just the `status` and builds its own body from
-// `error.message` re-opens the leak in a different response shape, which is how
-// the watch-mode routes were echoing an internal filesystem path. This pins the
-// shape those handlers must use: the body's text comes from the mapper.
-describe("a handler with its own body shape still uses the mapper's text", () => {
-   it("carries no internal detail when built from the mapper's json", () => {
-      const internal =
-         "ENOSPC: System limit for number of file watchers reached, watch '/var/lib/publisher/environments/acme'";
-      const { status, json } = internalErrorToHttpError(new Error(internal));
-
-      // What the watch-mode handlers now send: `{ error: json.message }`.
-      const body = { error: json.message };
-
-      expect(status).toBe(500);
-      expect(body.error).not.toContain("/var/lib/publisher");
-      expect(body.error).not.toContain("ENOSPC");
-      // And it is still the mapper's actionable generic text, not empty.
-      expect(body.error).toBe("Internal server error.");
-   });
-
-   it("keeps a 4xx message, so the shape does not blank client errors", () => {
-      const { status, json } = internalErrorToHttpError(
-         new BadRequestError("environmentName must match ^[a-z0-9-]+$"),
-      );
-      const body = { error: json.message };
-      expect(status).toBe(400);
-      expect(body.error).toContain("environmentName must match");
    });
 });
 

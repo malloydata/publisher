@@ -6,7 +6,7 @@ import { MalloyError } from "@malloydata/malloy";
 import {
    BACK_PRESSURE_SUGGESTIONS,
    classifyToolError,
-   getModelForQuery,
+   mapQuerySetupError,
 } from "./handler_utils";
 import {
    getEnvironmentNotFoundError,
@@ -33,12 +33,13 @@ import {
    PackageNotFoundError,
    PayloadTooLargeError,
    ResponseUnserializableError,
-   ServiceUnavailableError,
+   AdmissionRefusedError,
    ConnectionPoolExhaustedError,
+   DuckDBInstanceReplacingError,
+   DuckLakeCatalogUnavailableError,
+   DuckDBInstanceUnrecoverableError,
    UnconfiguredConnectionError,
 } from "../errors";
-import { fakeOf } from "../test_helpers/store_fakes";
-import type { PackageLookup } from "../service/environment_ports";
 
 /**
  * classifyToolError decides what an agent is told to do about a failure, so
@@ -73,6 +74,9 @@ describe("classifyToolError", () => {
       expect(details).toEqual({
          message:
             "The database connection for env/pkg is down: the database could not be reached, so the query never ran.",
+         reason: "CONNECTION_FAILED",
+         retry: "same_target",
+         scope: "all",
          suggestions: [
             "The query and the model are fine. Do not rewrite them.",
             "Retry once. If it fails again, report that the database connection is down rather than changing the query.",
@@ -93,6 +97,9 @@ describe("classifyToolError", () => {
       expect(details).toEqual({
          message:
             "The database rejected the connection's credentials for env/pkg. The query never ran.",
+         reason: "CONNECTION_AUTH_FAILED",
+         retry: "none",
+         scope: "all",
          suggestions: [
             "The query and the model are fine. Do not rewrite them, and do not retry: it fails the same way until the credentials are fixed.",
             "Report that the connection's user, password, key or token needs updating.",
@@ -110,11 +117,28 @@ describe("classifyToolError", () => {
       expect(details).toEqual({
          message:
             'No connection named "bq_demo" found in config. The model for env/pkg uses a connection this environment does not have, so the query never ran.',
+         reason: "CONNECTION_NOT_FOUND",
+         retry: "none",
+         scope: "all",
          suggestions: [
             "The query is fine. Do not rewrite it, and do not retry: it fails the same way until the connection exists.",
             "Report that the environment is missing this connection; it was likely deleted or renamed.",
          ],
       });
+   });
+
+   it("keeps the environment's connection names out of the agent's query error", () => {
+      const details = classifyToolError(
+         "executeQuery",
+         "env/pkg",
+         new UnconfiguredConnectionError("bq_demo", {
+            known: ["warehouse", "finance_pg"],
+         }),
+      );
+      expect(details.message).toStartWith(
+         'No connection named "bq_demo" found in config. The model',
+      );
+      expect(details.message).not.toContain("finance_pg");
    });
 
    it("names an unknown environment and the environments that exist", () => {
@@ -162,7 +186,7 @@ describe("classifyToolError", () => {
       const details = classifyToolError(
          "op",
          "env/pkg",
-         new ServiceUnavailableError("Memory limit reached"),
+         new AdmissionRefusedError("Memory limit reached"),
       );
       expect(details.message).toContain("Memory limit reached");
       expect(JSON.stringify(details.suggestions)).toContain("Retry");
@@ -180,9 +204,45 @@ describe("classifyToolError", () => {
       expect(details.message).toContain("has no free database session");
       expect(JSON.stringify(details.suggestions)).toContain("Retry");
       expect(JSON.stringify(details.suggestions)).toContain(
-         "PUBLISHER_POSTGRES_POOL_MAX",
+         "PUBLISHER_SESSIONS_QUERY_POOL_SIZE",
       );
       expect(JSON.stringify(details.suggestions)).not.toContain("Malloy file");
+   });
+
+   it("homes each DuckDB instance refusal as fixed advice with its reason, never as an internal error", () => {
+      const draining = classifyToolError(
+         "op",
+         "env/pkg",
+         new DuckDBInstanceReplacingError(),
+      );
+      expect(draining.reason).toBe("CONNECTION_REPLACING");
+      expect(draining.message).toContain("temporarily unavailable");
+      expect(JSON.stringify(draining.suggestions)).toContain("Retry in a few");
+
+      const unrecoverable = classifyToolError(
+         "op",
+         "env/pkg",
+         new DuckDBInstanceUnrecoverableError(),
+      );
+      expect(unrecoverable.reason).toBe("CONNECTION_UNRECOVERABLE");
+      expect(unrecoverable.message).toContain("server restart");
+      expect(JSON.stringify(unrecoverable.suggestions)).toContain(
+         "retry it in a loop",
+      );
+      const lost = classifyToolError(
+         "op",
+         "env/pkg",
+         new DuckLakeCatalogUnavailableError("lake"),
+      );
+      expect(lost.reason).toBe("CONNECTION_REPLACING");
+      expect(lost.message).toContain("is not attached on its DuckDB instance");
+      expect(JSON.stringify(lost.suggestions)).toContain("Retry in a few");
+      for (const details of [draining, unrecoverable, lost]) {
+         expect(details.message).not.toContain("unexpected internal error");
+         expect(JSON.stringify(details.suggestions)).not.toContain(
+            "Malloy file",
+         );
+      }
    });
 
    it("keeps Malloy advice for a raw engine error", () => {
@@ -341,72 +401,105 @@ describe("classifyToolError", () => {
 });
 
 /**
- * getModelForQuery's setup failures, pinned to the exact details each class
+ * mapQuerySetupError's setup failures, pinned to the exact details each class
  * produced: the ones it homes (not-found, version, compile, denial,
  * back-pressure) and the ones it reports as an internal setup fault even
  * though classifyToolError would home them.
  */
-describe("getModelForQuery setup failures", () => {
+describe("mapQuerySetupError", () => {
    const ENV = "env";
    const PKG = "pkg";
    const MODEL = "m.malloy";
    const modelId = `${ENV}/${PKG}/${MODEL}`;
    const LOAD = "executeQuery (load model)";
 
-   async function failWith(error: unknown) {
-      const store = fakeOf<PackageLookup>({
-         getEnvironment: async () => {
-            throw error;
-         },
+   const failWith = async (error: unknown) =>
+      mapQuerySetupError(error, {
+         environmentName: ENV,
+         packageName: PKG,
+         modelPath: MODEL,
       });
-      const result = await getModelForQuery(store, ENV, PKG, MODEL);
-      if (!("error" in result)) throw new Error("expected a failure");
-      expect(result.cause).toBe(error);
-      return result.error;
-   }
 
    const lookup = { environmentName: ENV, availableEnvironments: ["other"] };
    const homed: Array<[string, unknown, ErrorDetails]> = [
       [
          "an environment lookup",
          new EnvironmentNotFoundError("no env", lookup),
-         getEnvironmentNotFoundError(lookup),
+         {
+            ...getEnvironmentNotFoundError(lookup),
+            reason: "ENVIRONMENT_NOT_FOUND",
+            retry: "other_replica",
+            scope: "copy",
+         },
       ],
       [
          "a bare environment miss",
          new EnvironmentNotFoundError("no env"),
-         getNotFoundError(`environment '${ENV}'`),
+         {
+            ...getNotFoundError(`environment '${ENV}'`),
+            reason: "ENVIRONMENT_NOT_FOUND",
+            retry: "other_replica",
+            scope: "copy",
+         },
       ],
       [
          "a package miss",
          new PackageNotFoundError("no pkg"),
-         getNotFoundError(`package '${PKG}' in environment '${ENV}'`),
+         {
+            ...getNotFoundError(`package '${PKG}' in environment '${ENV}'`),
+            reason: "PACKAGE_NOT_FOUND",
+            retry: "other_replica",
+            scope: "copy",
+         },
       ],
       [
          "a model miss",
          new ModelNotFoundError("no model"),
-         getNotFoundError(
-            `model '${MODEL}' in package '${PKG}' for environment '${ENV}'`,
-         ),
+         {
+            ...getNotFoundError(
+               `model '${MODEL}' in package '${PKG}' for environment '${ENV}'`,
+            ),
+            retry: "none",
+            scope: "all",
+         },
       ],
       [
          "a compile failure",
          new ModelCompilationError({ message: "bad model" }),
-         getMalloyErrorDetails(
-            LOAD,
-            modelId,
-            new ModelCompilationError({ message: "bad model" }),
-         ),
+         {
+            ...getMalloyErrorDetails(
+               LOAD,
+               modelId,
+               new ModelCompilationError({ message: "bad model" }),
+            ),
+            retry: "none",
+            scope: "all",
+         },
       ],
       [
          "an authorize denial",
          new AccessDeniedError("denied"),
-         getMalloyErrorDetails(LOAD, modelId, new AccessDeniedError("denied")),
+         {
+            ...getMalloyErrorDetails(
+               LOAD,
+               modelId,
+               new AccessDeniedError("denied"),
+            ),
+            reason: "ACCESS_DENIED",
+            retry: "none",
+            scope: "all",
+         },
       ],
       [
          "back-pressure",
-         new ServiceUnavailableError("busy"),
-         { message: "busy", suggestions: [...BACK_PRESSURE_SUGGESTIONS] },
+         new AdmissionRefusedError("busy"),
+         {
+            message: "busy",
+            reason: "ADMISSION_REFUSED",
+            retry: "same_target",
+            scope: "copy",
+            suggestions: [...BACK_PRESSURE_SUGGESTIONS],
+         },
       ],
    ];
 

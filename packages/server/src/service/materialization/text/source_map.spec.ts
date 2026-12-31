@@ -10,13 +10,14 @@ import {
    type SourceDef,
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { structsReachedFrom } from "../../governance/ir/source_graph";
+import { structsReachedFrom } from "../../model/ir/source_graph";
 import {
    closeCorpus,
    fixtureModels,
    hammerModels,
    releasingEach,
 } from "../../../test_helpers/persist_corpus";
+import { argumentsBoundOver } from "../../model/ir/source_graph";
 import { reachableSourceIDs, SourceMap, sourceChain } from "./source_map";
 import { materializationFixture } from "../../../test_helpers/materialization_fixture";
 
@@ -43,7 +44,7 @@ source: orders is duckdb.table('orders') extend {
 }
 source: regions is duckdb.table('regions') extend { primary_key: region }
 
-#@ persist name="daily"
+#(materialize) name="daily"
 source: daily is orders -> { group_by: region; aggregate: total }
 
 source: daily_ext is daily extend {
@@ -96,6 +97,90 @@ describe("SourceMap", () => {
       ]);
    });
 
+   it("walks a refinement chain through extends and renames, stopping at a query hop", async () => {
+      const modelDef = await mz.compile(
+         { "model.malloy": MODEL },
+         { entry: "model.malloy" },
+      );
+      const map = SourceMap.of(modelDef);
+      const id = (name: string) => map.sourceIDOf(name)!;
+      // `daily` is query-shaped over `orders`: its own rows end the chain.
+      expect(map.refinementChain(id("renamed"))).toEqual([
+         id("renamed"),
+         id("daily_ext"),
+         id("daily"),
+      ]);
+      expect(map.refinementChain(id("daily"))).toEqual([id("daily")]);
+      expect(map.refinementChain(id("orders"))).toEqual([id("orders")]);
+      // An id the map does not hold is still the chain's start.
+      expect(map.refinementChain("absent@m")).toEqual(["absent@m"]);
+   });
+
+   it("finds an argument bound anywhere between a source and its base", async () => {
+      const modelDef = await mz.compile(
+         {
+            "model.malloy": `##! experimental.parameters
+source: s(k::string is 'A') is duckdb.sql("SELECT 'A' AS c") extend { where: c = k }
+source: plain is s extend { dimension: d1 is 1 }
+source: other is s(k is 'B') extend { dimension: d2 is 1 }
+source: other2 is other extend { dimension: d3 is 1 }
+source: renamed is other2
+source: passes(q::string is 'A') is s(k is q) extend { dimension: d4 is 1 }
+source: over_passes is passes extend { dimension: d5 is 1 }
+source: own(k::string is 'C') is s(k is 'B') extend { dimension: d6 is k }
+`,
+         },
+         { entry: "model.malloy" },
+      );
+      const map = SourceMap.of(modelDef);
+      const bound = (name: string, base = "s") => {
+         const above = map.definitionsAbove(
+            modelDef.contents[name],
+            map.sourceIDOf(base)!,
+         );
+         return above && argumentsBoundOver(above, modelDef.contents[base]);
+      };
+      expect(bound("plain")).toEqual([]);
+      for (const name of ["other", "other2", "renamed"]) {
+         expect([name, bound(name)]).toEqual([name, ["k"]]);
+      }
+      expect(bound("passes")).toEqual(["k"]);
+      expect(bound("over_passes")).toContain("k");
+      // Another source, or one the chain does not reach, is not known.
+      expect(bound("s", "other")).toBeUndefined();
+      // A source's own default says what it is read at, not the argument it
+      // binds its base's parameter of the same name to.
+      const own = modelDef.contents["own"];
+      const at = (literal: string) =>
+         argumentsBoundOver(
+            [
+               {
+                  arguments: {
+                     k: { value: { node: "stringLiteral", literal } },
+                  },
+               },
+            ],
+            own,
+         );
+      expect([at("C"), at("B")]).toEqual([[], ["k"]]);
+   });
+
+   it("ends a refinement chain after a base the map does not hold", () => {
+      const child = { type: "table", sourceID: "child@m", extends: "gone@m" };
+      const modelDef = {
+         contents: { child },
+         sourceRegistry: {
+            "child@m": {
+               entry: { type: "source_registry_reference", name: "child" },
+            },
+         },
+      };
+      expect(SourceMap.of(modelDef).refinementChain("child@m")).toEqual([
+         "child@m",
+         "gone@m",
+      ]);
+   });
+
    it("gives a source re-exported through index.malloy the declaring file's identity and chain", async () => {
       const files = {
          "model.malloy": MODEL,
@@ -134,12 +219,41 @@ describe("reachableSourceIDs", () => {
       }
       expect(ids.has(map.sourceIDOf("renamed")!)).toBe(false);
    });
+
+   it("reaches what a .sql() source reads through %{}, and what that reads", async () => {
+      const modelDef = await mz.compile(
+         {
+            "model.malloy": `${MODEL}
+#(materialize) name="by_label"
+source: by_label is regions -> { group_by: label }
+source: unioned is duckdb.sql("""select region from %{ daily_ext -> { select: region } } union all select label from %{ by_label -> { select: label } }""")
+`,
+         },
+         { entry: "model.malloy" },
+      );
+      const map = SourceMap.of(modelDef);
+      const root = modelDef.contents["unioned"] as SourceDef;
+      const ids = reachableSourceIDs(
+         structsReachedFrom([root], modelDef),
+         modelDef,
+      );
+      for (const name of [
+         "daily_ext",
+         "daily",
+         "orders",
+         "regions",
+         "by_label",
+      ]) {
+         expect([name, ids.has(map.sourceIDOf(name)!)]).toEqual([name, true]);
+      }
+      expect(ids.has(map.sourceIDOf("renamed")!)).toBe(false);
+   });
 });
 
 describe("composites", () => {
    const COMPOSITE = `##! experimental { persistence composite_sources }
 source: base is duckdb.table('orders')
-#@ persist name="by_region"
+#(materialize) name="by_region"
 source: by_region is base -> { group_by: region }
 source: plain is duckdb.table('orders')
 source: comp is compose(by_region, plain)

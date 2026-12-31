@@ -11,10 +11,7 @@ import {
    UNVERSIONED_ENVIRONMENT,
    withQueryMetadataOn,
 } from "../../../test_helpers/materialization_service_harness";
-import { MaterializationService } from "./materialization_service";
-import { isReclaimableStorageTable } from "./materialization_run_support";
-import { Reclaimer } from "./reclaimer";
-import { logger } from "../../../logger";
+import { Reclaimer, tablesIngested } from "./reclaimer";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
 import {
    startMetricsHarness,
@@ -24,8 +21,7 @@ import { installSettings } from "../../../test_helpers/settings_env";
 
 /**
  * Delete and cleanup: deleteMaterialization (state guards, record-only,
- * serve-binding rebinds), the reclaim's table drop and its telemetry, and the
- * reclaim of storage tables a failed run left behind.
+ * serve-binding rebinds), and the reclaim's table drop and its telemetry.
  */
 
 describe("deleteMaterialization", () => {
@@ -46,15 +42,6 @@ describe("deleteMaterialization", () => {
             schema: [{ name: "a", type: "BIGINT" }],
          },
       };
-      // A database entry carries NO storageDestinationName.
-      const databaseEntry = {
-         ce1: {
-            sourceEntityId: "ce1",
-            sourceName: "daily",
-            physicalTableName: "daily__cabc",
-            connectionName: "wh",
-         },
-      };
 
       function setupEnv(): {
          storageSpy: sinon.SinonStub;
@@ -70,19 +57,21 @@ describe("deleteMaterialization", () => {
             getApiConnection: () => ({ name: "lake", type: "duckdb" }),
             getEnvironmentName: () => "env",
             getEnvironmentPath: () => "/test",
+            withPackageLock: async (_n: string, fn: () => Promise<unknown>) =>
+               fn(),
             // What the rebind read binds: database always, storage= when
             // the read returns it.
             rebindPackageFromStore: async (
                packageName: string,
                read: () => Promise<{
                   database: unknown;
-                  storage?: unknown;
+                  extracts?: unknown;
                }>,
             ) => {
-               const { database, storage } = await read();
+               const { database, extracts } = await read();
                await databaseSpy(packageName, database);
-               if (storage !== undefined)
-                  await storageSpy(packageName, storage);
+               if (extracts !== undefined)
+                  await storageSpy(packageName, extracts);
             },
          });
          ctx.repository.getMaterializationById.resolves(
@@ -95,9 +84,9 @@ describe("deleteMaterialization", () => {
          return { storageSpy, databaseSpy };
       }
 
-      it("re-derives storage bindings from the next-latest materialization (on)", async () => {
+      it("re-derives storage and database bindings from the next-latest materialization", async () => {
          const { restore } = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          });
          try {
             const { storageSpy, databaseSpy } = setupEnv();
@@ -123,30 +112,9 @@ describe("deleteMaterialization", () => {
          }
       });
 
-      it("re-derives database bindings regardless of tier mode (off)", async () => {
-         // PERSIST_STORAGE_MODE unset ⇒ off. Database is the v0 path, not gated
-         // by the storage kill switch, so it is still re-derived; storage is not.
-         const { storageSpy, databaseSpy } = setupEnv();
-         ctx.repository.listMaterializations.resolves([
-            makeMaterialization({
-               id: "m-prev",
-               status: "MANIFEST_FILE_READY",
-               // eslint-disable-next-line @typescript-eslint/no-explicit-any
-               manifest: { entries: databaseEntry } as any,
-            }),
-         ]);
-
-         await ctx.service.deleteMaterialization("my-env", "pkg", "mat-1");
-
-         expect(databaseSpy.calledOnce).toBe(true);
-         expect(Object.keys(databaseSpy.firstCall.args[1])).toContain("ce1");
-         // Storage rebind is skipped when the tier is off.
-         expect(storageSpy.called).toBe(false);
-      });
-
       it("clears both tiers' bindings when no successful materialization remains (on)", async () => {
          const { restore } = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          });
          try {
             const { storageSpy, databaseSpy } = setupEnv();
@@ -163,12 +131,12 @@ describe("deleteMaterialization", () => {
          }
       });
 
-      it("skips only the storage rebind when the tier is off (dark-ship)", async () => {
-         const { storageSpy, databaseSpy } = setupEnv(); // off
+      it("clears both tiers when no materialization remains", async () => {
+         const { storageSpy, databaseSpy } = setupEnv();
          ctx.repository.listMaterializations.resolves([]); // none remain
          await ctx.service.deleteMaterialization("my-env", "pkg", "mat-1");
-         // Storage is skipped when off; database still re-derives (to clear).
-         expect(storageSpy.called).toBe(false);
+         expect(storageSpy.calledOnce).toBe(true);
+         expect(storageSpy.firstCall.args[1]).toEqual({});
          expect(databaseSpy.calledOnce).toBe(true);
          expect(databaseSpy.firstCall.args[1]).toEqual({});
       });
@@ -218,7 +186,7 @@ describe("deleteMaterialization", () => {
                   entries: {
                      b1: {
                         sourceEntityId: "b1",
-                        physicalTableName: "orders_mz",
+                        physicalTableName: "orders_mz__p0123abcd",
                         connectionName: "duckdb",
                      },
                   },
@@ -250,7 +218,7 @@ describe("dropManifestEntries", () => {
 
    const ORDERS = {
       sourceEntityId: "b1",
-      physicalTableName: "orders_mz",
+      physicalTableName: "orders_mz__p0123abcd",
       connectionName: "duckdb",
    };
 
@@ -268,6 +236,8 @@ describe("dropManifestEntries", () => {
       entries: Parameters<Reclaimer["dropManifestEntries"]>[5],
       dialectName = "duckdb",
       environment: unknown = { getApiConnection: () => undefined },
+      skipped?: Parameters<Reclaimer["dropManifestEntries"]>[8],
+      stillReferenced = new Set<string>(),
    ) {
       return reclaimer().dropManifestEntries(
          environment as never,
@@ -276,8 +246,9 @@ describe("dropManifestEntries", () => {
          "mat-1",
          "reclaim",
          entries,
-         new Set(),
+         stillReferenced,
          async () => ({ runSQL, dialectName }) as never,
+         skipped,
       );
    }
 
@@ -292,7 +263,7 @@ describe("dropManifestEntries", () => {
       const entry = {
          sourceEntityId: "se1",
          sourceName: "daily",
-         physicalTableName: "daily__mabc123",
+         physicalTableName: "daily__p0123abcd",
          connectionName: "wh",
          storageDestinationName: "lake",
       };
@@ -306,12 +277,109 @@ describe("dropManifestEntries", () => {
       expect(owed).toEqual([entry]);
    });
 
+   it("skips a table a run marks as a later release's ingest filled, in a destination or a connection, named with the mark or without, and drops the next entry", async () => {
+      const environment = buildEnvironmentStub({
+         destinations: { lake: { name: "lake", type: "postgres" } },
+         environmentPath: "/test",
+      });
+      const dlt = { digest: "sha256:0" };
+      const landed = {
+         sourceEntityId: "se1",
+         physicalTableName: "shop.orders",
+         connectionName: "lake",
+         destination: "lake",
+         dlt,
+      };
+      // As a run that recorded writing it and never committed names it.
+      const inConnection = { ...ORDERS, physicalTableName: "shop.items" };
+      const ingested = tablesIngested([
+         { manifest: { entries: { se1: landed } } },
+         { metadata: { writes: [{ ...inConnection, dlt }] } },
+      ] as never);
+      const runSQL = sinon.stub().resolves();
+      const skipped: Parameters<Reclaimer["dropManifestEntries"]>[5] = [];
+      const owed = await drop(
+         runSQL,
+         [landed, inConnection, ORDERS],
+         "duckdb",
+         { ...UNVERSIONED_ENVIRONMENT, ...environment },
+         skipped,
+         ingested,
+      );
+
+      expect(owed).toEqual([]);
+      expect(skipped).toEqual([landed, inConnection]);
+      expect(environment.getStorageDestination.called).toBe(false);
+      const sent = runSQL.getCalls().map((c) => c.args[0] as string);
+      expect(sent).toContain('DROP TABLE IF EXISTS "orders_mz__p0123abcd"');
+      expect(sent.filter((q) => q.includes("shop"))).toEqual([]);
+   });
+
+   it("drops nothing at an author's name whose place was not reached when its mark was asked for, though it is reached after", async () => {
+      const runSQL = sinon.stub().resolves({ rows: [] });
+      let reaches = 0;
+      const skipped: Parameters<Reclaimer["dropManifestEntries"]>[5] = [];
+      const named = { ...ORDERS, physicalTableName: "orders_report" };
+      const owed = await reclaimer().dropManifestEntries(
+         { getApiConnection: () => undefined } as never,
+         "my-env",
+         "pkg",
+         "mat-1",
+         "reclaim",
+         [named],
+         new Set(),
+         async () =>
+            reaches++ === 0
+               ? undefined
+               : ({ runSQL, dialectName: "duckdb" } as never),
+         skipped,
+      );
+      expect(owed).toEqual([]);
+      expect(skipped).toEqual([named]);
+      expect(runSQL.called).toBe(false);
+   });
+
+   for (const deletes of [false, true]) {
+      it(`${deletes ? "leaves" : "owes"} a table at an author's name in a destination no longer configured${deletes ? ", when a delete asks" : ""}`, async () => {
+         const named = {
+            ...ORDERS,
+            physicalTableName: "orders_report",
+            storageDestinationName: "gone",
+         };
+         const skipped: Parameters<Reclaimer["dropManifestEntries"]>[5] = [];
+         const owed = await reclaimer().dropManifestEntries(
+            {
+               ...UNVERSIONED_ENVIRONMENT,
+               ...buildEnvironmentStub({
+                  destinations: {},
+                  environmentPath: "/test",
+               }),
+            } as never,
+            "my-env",
+            "pkg",
+            "mat-1",
+            "reclaim",
+            [named],
+            new Set(),
+            async () => undefined,
+            skipped,
+            false,
+            undefined,
+            deletes,
+         );
+         expect(owed).toEqual(deletes ? [] : [named]);
+         expect(skipped).toEqual(deletes ? [named] : []);
+      });
+   }
+
    it("drops a manifest table and its staging", async () => {
       const runSQL = sinon.stub().resolves();
       expect(await drop(runSQL, [ORDERS])).toEqual([]);
       const dropped = runSQL.getCalls().map((c) => c.args[0] as string);
-      expect(dropped).toContain('DROP TABLE IF EXISTS "orders_mz"');
-      expect(dropped.some((s) => s.includes('"orders_mz_'))).toBe(true);
+      expect(dropped).toContain('DROP TABLE IF EXISTS "orders_mz__p0123abcd"');
+      expect(dropped.some((s) => s.includes('"orders_mz__p0123abcd_'))).toBe(
+         true,
+      );
    });
 
    it("dialect-quotes the drop DDL from the live connection (backtick + container path)", async () => {
@@ -323,7 +391,7 @@ describe("dropManifestEntries", () => {
          [
             {
                sourceEntityId: "b1",
-               physicalTableName: "my-proj.ds.engaged",
+               physicalTableName: "my-proj.ds.engaged__p0123abcd",
                connectionName: "bq",
             },
          ],
@@ -331,7 +399,7 @@ describe("dropManifestEntries", () => {
       );
       const dropped = runSQL.getCalls().map((c) => c.args[0] as string);
       expect(dropped).toContain(
-         "DROP TABLE IF EXISTS `my-proj`.`ds`.`engaged`",
+         "DROP TABLE IF EXISTS `my-proj`.`ds`.`engaged__p0123abcd`",
       );
    });
 
@@ -377,7 +445,7 @@ describe("table drop telemetry", () => {
          [
             {
                sourceEntityId: "b1",
-               physicalTableName: "orders_mz",
+               physicalTableName: "orders_mz__p0123abcd",
                connectionName: "duckdb",
             },
          ],
@@ -403,7 +471,7 @@ describe("table drop telemetry", () => {
          [
             {
                sourceEntityId: "b1",
-               physicalTableName: "orders_mz",
+               physicalTableName: "orders_mz__p0123abcd",
                connectionName: "duckdb",
             },
          ],
@@ -419,9 +487,6 @@ describe("table drop telemetry", () => {
             occasion: "reclaim",
          }),
       ).toBe(1);
-      expect(
-         await harness.collectCounter(DROP_COUNTER, { occasion: "delete" }),
-      ).toBe(0);
    });
 
    it("tags the retiring drops as ops work", async () => {
@@ -443,237 +508,15 @@ describe("table drop telemetry", () => {
 
    it("meters a failed drop as outcome=failure", async () => {
       // The drop is best-effort: a failure is metered but never surfaces.
-      await dropOrders(sinon.stub().rejects(new Error("drop boom")));
+      // The ownership probe reads (a probe it cannot read owes the drop
+      // instead, reclaim_unread_ownership.spec.ts); the DROP fails.
+      const runSQL = sinon.stub();
+      runSQL.resolves({ rows: [] });
+      runSQL.withArgs(sinon.match(/^DROP/)).rejects(new Error("drop boom"));
+      await dropOrders(runSQL);
 
       expect(
-         await harness.collectCounter(DROP_COUNTER, { outcome: "failure" }),
+         await harness.collectCounter(DROP_COUNTER, { outcome: "failed" }),
       ).toBe(1);
-   });
-});
-
-// The only path here that issues a DROP against a customer's warehouse, so its
-// guards get assertions rather than a trace. Scenario 64 covers it end to end,
-// but hammer does not run in CI — and the failure mode is silent data loss, not
-// a broken build.
-describe("isReclaimableStorageTable", () => {
-   type Entry = Parameters<typeof isReclaimableStorageTable>[0];
-   const entry = (over: Partial<Entry>) =>
-      ({
-         sourceEntityId: "eid",
-         physicalTableName: "daily_v1",
-         ...over,
-      }) as Entry;
-
-   it("reclaims a stored table from a source that is not refreshed incrementally", () => {
-      // A fresh generational name nothing else knows about: exactly what the
-      // reclaim exists for.
-      expect(
-         isReclaimableStorageTable(entry({ storageDestinationName: "lake" })),
-      ).toBe(true);
-   });
-
-   it("never reclaims a table an incremental source owns, whatever this run did", () => {
-      // Its name is stable across runs by contract, so it is not a fresh
-      // generation — a prior manifest may bind it, and a refresh writes it in
-      // place either way: a delta as DML, a re-seed as CREATE OR REPLACE. A later
-      // source failing the run must not take the source off its stored table, and
-      // `full` is as exposed as `delta` here.
-      for (const refresh of ["delta", "none", "full"] as const) {
-         expect(
-            isReclaimableStorageTable(
-               entry({ storageDestinationName: "lake", refresh }),
-            ),
-         ).toBe(false);
-      }
-   });
-
-   it("ignores a database entry, which this sweep does not own", () => {
-      expect(isReclaimableStorageTable(entry({}))).toBe(false);
-      expect(isReclaimableStorageTable(entry({ refresh: "delta" }))).toBe(
-         false,
-      );
-   });
-});
-
-describe("reclaimStorageTablesFromFailedRun", () => {
-   let ctx: ReturnType<typeof createMocks>;
-   let infoLog: sinon.SinonStub;
-   let warnLog: sinon.SinonStub;
-
-   beforeEach(() => {
-      ctx = createMocks();
-      infoLog = ctx.sandbox.stub(logger, "info");
-      warnLog = ctx.sandbox.stub(logger, "warn");
-   });
-   afterEach(() => ctx.sandbox.restore());
-
-   const entry = (table: string) =>
-      ({
-         sourceEntityId: `eid-${table}`,
-         sourceName: "daily",
-         physicalTableName: table,
-         storageDestinationName: "lake",
-      }) as unknown as Parameters<
-         MaterializationService["collaborators"]["reclaimStorageTablesFromFailedRun"]
-      >[0][number];
-
-   /** A destination whose drop would fail loudly if one were ever attempted. */
-   const environment = buildEnvironmentStub({
-      destinations: { lake: { name: "lake", type: "duckdb" } },
-      environmentPath: "/test",
-   }) as unknown as Parameters<
-      MaterializationService["collaborators"]["reclaimStorageTablesFromFailedRun"]
-   >[1];
-
-   const reclaim = (
-      built: ReturnType<typeof entry>[],
-      others: unknown[],
-   ): Promise<void> => {
-      (ctx.repository.listMaterializations as sinon.SinonStub).resolves(others);
-      return (
-         ctx.service.collaborators as unknown as {
-            reclaimStorageTablesFromFailedRun: (
-               b: unknown,
-               e: unknown,
-               o: unknown,
-            ) => Promise<void>;
-         }
-      ).reclaimStorageTablesFromFailedRun(built, environment, {
-         environmentId: "env-1",
-         packageName: "pkg",
-      });
-   };
-
-   const said = (stub: sinon.SinonStub, needle: RegExp) =>
-      stub.getCalls().some((c) => needle.test(String(c.args[0])));
-
-   it("never drops a table a live manifest still serves", async () => {
-      // The carried-forward case: a previous successful run's manifest names the
-      // same destination + table. Dropping it would delete a table that is being
-      // served right now.
-      await reclaim(
-         [entry("daily_v1")],
-         [
-            {
-               status: "MANIFEST_FILE_READY",
-               manifest: {
-                  entries: {
-                     other: {
-                        storageDestinationName: "lake",
-                        physicalTableName: "daily_v1",
-                     },
-                  },
-               },
-            },
-         ],
-      );
-
-      expect(said(infoLog, /Keeping a table from a failed run/)).toBe(true);
-      expect(said(infoLog, /Dropped a materialized storage table/)).toBe(false);
-      expect(said(warnLog, /Failed to drop a materialized storage table/)).toBe(
-         false,
-      );
-   });
-
-   it("never drops a table whose name a live manifest names through another destination", async () => {
-      // A table's name does not say where it is: `lake_alias` may be another
-      // name for the very DuckLake `lake` names, so a committed run that names
-      // `daily_v1` through it may be serving this table. Judged by the name's
-      // last segment, whatever the destination or container.
-      await reclaim(
-         [entry("daily_v1")],
-         [
-            {
-               status: "MANIFEST_FILE_READY",
-               manifest: {
-                  entries: {
-                     other: {
-                        storageDestinationName: "lake_alias",
-                        physicalTableName: "main.daily_v1",
-                     },
-                  },
-               },
-            },
-         ],
-      );
-
-      expect(said(infoLog, /Keeping a table from a failed run/)).toBe(true);
-      expect(said(infoLog, /Dropped a materialized storage table/)).toBe(false);
-      expect(said(warnLog, /Failed to drop a materialized storage table/)).toBe(
-         false,
-      );
-   });
-
-   it("does attempt the drop when nothing references the table", async () => {
-      // The inverse, so the test above is known to be the still-referenced check
-      // doing the work rather than the reclaim being inert. No real destination
-      // exists here, so the attempt surfaces as the drop-failure warning.
-      await reclaim([entry("daily_v2")], []);
-
-      expect(said(infoLog, /Keeping a table from a failed run/)).toBe(false);
-      expect(
-         said(warnLog, /Failed to drop a materialized storage table/) ||
-            said(infoLog, /Dropped a materialized storage table/),
-      ).toBe(true);
-   });
-
-   it("skips a table whose destination is no longer configured and keeps sweeping", async () => {
-      // A destination can be un-registered between the build and the reclaim.
-      // Aborting the sweep there would leave every table after it stranded too,
-      // so the entry is skipped and the rest are still attempted.
-      const withoutDestinations = buildEnvironmentStub({
-         destinations: {},
-         environmentPath: "/test",
-      }) as unknown as Parameters<
-         MaterializationService["collaborators"]["reclaimStorageTablesFromFailedRun"]
-      >[1];
-      (ctx.repository.listMaterializations as sinon.SinonStub).resolves([]);
-
-      await (
-         ctx.service.collaborators as unknown as {
-            reclaimStorageTablesFromFailedRun: (
-               b: unknown,
-               e: unknown,
-               o: unknown,
-            ) => Promise<void>;
-         }
-      ).reclaimStorageTablesFromFailedRun(
-         [entry("daily_v4"), entry("daily_v5")],
-         withoutDestinations,
-         { environmentId: "env-1", packageName: "pkg" },
-      );
-
-      expect(said(warnLog, /destination is no longer configured/)).toBe(true);
-      // Both entries were considered, not just the one that tripped the skip.
-      expect(
-         warnLog
-            .getCalls()
-            .filter((c) => /no longer configured/.test(String(c.args[0]))),
-      ).toHaveLength(2);
-      // And the sweep did not report itself as having blown up.
-      expect(said(warnLog, /did not complete/)).toBe(false);
-   });
-
-   it("ignores a superseded run's entries when deciding", async () => {
-      // Only MANIFEST_FILE_READY runs count as live. A superseded run naming the
-      // same table must not pin it forever.
-      await reclaim(
-         [entry("daily_v3")],
-         [
-            {
-               status: "SUPERSEDED",
-               manifest: {
-                  entries: {
-                     old: {
-                        storageDestinationName: "lake",
-                        physicalTableName: "daily_v3",
-                     },
-                  },
-               },
-            },
-         ],
-      );
-
-      expect(said(infoLog, /Keeping a table from a failed run/)).toBe(false);
    });
 });

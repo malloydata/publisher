@@ -1,0 +1,121 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "nested@<pkg>/m.malloy": []
+        },
+        "order": [
+          "nested@<pkg>/m.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "nested@<pkg>/m.malloy": "materialize"
+    },
+    "materializePlans": {
+      "nested@<pkg>/m.malloy": {
+        "buildSourceName": "nested__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          },
+          {
+            "column": "by_status",
+            "computed": false,
+            "dimension": "by_status"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "nested"
+        },
+        "sourceID": "nested@<pkg>/m.malloy",
+        "sourceName": "nested",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "by_status",
+            "type": "STRUCT(\"status\" VARCHAR, \"n\" BIGINT)[]"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "nested@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "nested@<pkg>/m.malloy": "m.malloy"
+    }
+  },
+  "loadWarnings": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "nested@<pkg>/m.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "nested@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "nested"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "nested",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "548a5cd701d198558032a076ae46e8c77ca59cdd2b2d81423779a674ddde0a22",
+        "sourceID": "nested@<pkg>/m.malloy",
+        "sql": "sha256:74a679f387aea669"
+      }
+    }
+  }
+}

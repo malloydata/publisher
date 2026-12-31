@@ -7,6 +7,7 @@
  * code (./pages.ts).
  */
 
+import type { RetrievalReason } from "../model/types";
 import type { SourceCard } from "./response";
 
 /** How long a complete result is held for its later pages. */
@@ -25,6 +26,25 @@ export interface HeldResult {
     * provider, or an index built without vectors).
     */
    retrieval: "semantic" | "lexical";
+   /**
+    * Why a `lexical` result had no embedding: `credential-withheld`,
+    * `vectors-rebuilding` or `vectors-rebuild-failed`.
+    */
+   retrieval_reason?: RetrievalReason;
+   /**
+    * The judge that ranked this result, as `provider/model`; `off` when none
+    * ran; `failed` when every ranking call failed. Decided when the search
+    * ran, so every page of it says the same.
+    */
+   judge_model: string;
+   /**
+    * `search` when a ranking call that was due did not answer: every pick
+    * call failed, the client could not be built, or only the ordering call
+    * failed. The order is then search's; a field is marked unchecked only
+    * when its own pick call did not answer. Absent otherwise, which the
+    * response sends as `ranking: "relevance"`.
+    */
+   ranking?: "search";
    clusters: unknown[];
    coverage?: unknown[];
    unresolved_targets: unknown[];

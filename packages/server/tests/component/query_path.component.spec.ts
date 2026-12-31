@@ -3,21 +3,27 @@
 
 // The path report (materialization v2, D1) over a real compiled package with
 // a real bound database manifest: which table answered, which could not and
-// why, and the nearby tables the query could not use. The `storage=` tier is
-// covered over the R4 harness in r4/path_report.component.spec.ts.
+// why, and the nearby tables the query could not use.
+import {
+   recordedNativeSchema,
+   withNativeSchema,
+} from "../../src/test_helpers/host_manifest";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import type { Model } from "../../src/service/package/model";
+import { parsePackageName } from "../../src/service/core/identity";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { rollupEntityIds } from "../../src/test_helpers/rollup_entity_ids";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const MODEL = `##! experimental.persistence
 source: orders is duckdb.sql("""
@@ -28,7 +34,7 @@ source: orders is duckdb.sql("""
   ) AS t(id, order_date, region, amount)
 """) extend { primary_key: id }
 
-#@ persist name="daily"
+#(materialize) name="daily"
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum(), order_count is count()
@@ -36,9 +42,23 @@ source: daily is orders -> {
 
 source: daily_ext is daily extend { dimension: big_day is total > 100 }
 
-#@ persist name="by_region"
+#(materialize) name="by_region"
 source: by_region is orders -> { group_by: region; aggregate: n is count() }
 `;
+
+/**
+ * `model` with `daily` declaring a one-minute window, answered live past its
+ * bound: a table's freshness is its declaration's alone, so a test that
+ * needs a stale table declares one.
+ */
+function windowed(model: string): string {
+   const declared = '#(materialize) name="daily"';
+   if (!model.includes(declared)) throw new Error("no daily to window");
+   return model.replace(
+      declared,
+      `${declared} freshness.window="1m" freshness.fallback="live"`,
+   );
+}
 
 let rootDir: string;
 let envPath: string;
@@ -93,13 +113,12 @@ async function buildAndBind(
       await connection.runSQL(
          `CREATE OR REPLACE TABLE ${table} AS ${source.sql}`,
       );
-      bound[source.sourceEntityId] = {
-         tableName: table,
-         connectionName: "duckdb",
-         ...extra,
-      };
+      bound[source.sourceEntityId] = withNativeSchema(
+         { tableName: table, connectionName: "duckdb", ...extra },
+         await recordedNativeSchema(connection, table),
+      );
    }
-   pkg.materialization().bind({ database: bound as never });
+   await bindTables(pkg, bound as never);
 }
 
 async function pathOf(
@@ -108,7 +127,7 @@ async function pathOf(
    options: { modelPath?: string; includeHidden?: boolean } = {},
 ) {
    const modelPath = options.modelPath ?? "model.malloy";
-   const model = pkg.getModel(modelPath);
+   const model = await heldModel(pkg, modelPath);
    if (!model) throw new Error(`${modelPath} did not load`);
    const { path } = await model.runQuery(
       unrecordedAudit(),
@@ -149,7 +168,7 @@ source: orders is duckdb.sql("SELECT 1 AS id, 'east' AS region") extend {
 
 describe("the access record's copy of the path report", () => {
    async function auditOf(pkg: Package, query: string) {
-      const model = pkg.getModel("model.malloy");
+      const model = await heldModel(pkg, "model.malloy");
       if (!model) throw new Error("model.malloy did not load");
       const audit = unrecordedAudit();
       await model.runQuery(audit, { query }, QueryPrivileges.of({}));
@@ -164,13 +183,17 @@ describe("the access record's copy of the path report", () => {
          "run: daily -> { group_by: region; aggregate: t is total.sum() }",
       );
       // The served copy answers a v1 database table (the v1 cutover).
+      // How the table came to be, and what the answer was measured on;
+      // never the SQL that read it.
       expect(audit.path).toEqual({
          servedBy: {
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             tier: "database",
             tableId: entityIdOf(pkg, "daily"),
             via: "served_copy",
+            mode: "local",
+            measuredOn: "table",
          },
          considered: [
             {
@@ -196,7 +219,7 @@ source: orders is duckdb.sql("SELECT 1 AS id, 'east' AS region") extend {
    });
 });
 
-describe("the path report over database #@ persist", () => {
+describe("the path report over database #(materialize)", () => {
    it("reports an unbuilt table as NOT_BUILT and answers live", async () => {
       const pkg = await loadPackage();
       const report = await pathOf(
@@ -208,7 +231,8 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
+            sourceName: "daily",
             outcome: "skipped",
             reason: "NOT_BUILT",
          },
@@ -232,17 +256,21 @@ describe("the path report over database #@ persist", () => {
       );
       expect(report.servedBy).toEqual({
          kind: "materialized",
-         origin: "persist",
+         origin: "materialize",
          tier: "database",
          tableId: entityIdOf(pkg, "daily"),
          dataAsOf: "2026-11-01T00:00:00.000Z",
          via: "served_copy",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("built_daily"),
       });
       expect(report.considered).toEqual([
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
+            sourceName: "daily",
             outcome: "used",
          },
       ]);
@@ -257,17 +285,20 @@ describe("the path report over database #@ persist", () => {
       );
       expect(report.servedBy).toMatchObject({
          kind: "materialized",
-         origin: "persist",
+         origin: "materialize",
          tableId: entityIdOf(pkg, "daily"),
       });
-      // Persistence is inherited, and an extension that adds only a dimension
-      // builds the same SQL, so it is the same table, named once.
-      expect(entityIdOf(pkg, "daily_ext")).toBe(entityIdOf(pkg, "daily"));
+      // E1: an extension that only inherits #(materialize) has no table of its
+      // own and leaves the plan; it is served through its base's table.
+      expect(
+         Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => s.name),
+      ).not.toContain("daily_ext");
       expect(report.considered).toEqual([
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
+            sourceName: "daily",
             outcome: "used",
          },
       ]);
@@ -275,13 +306,9 @@ describe("the path report over database #@ persist", () => {
    });
 
    it("reports a table past its freshness window as STALE", async () => {
-      const pkg = await loadPackage();
+      const pkg = await loadPackage(windowed(MODEL));
       await buildAndBind(pkg, {
-         daily: {
-            dataAsOf: "2020-01-01T00:00:00.000Z",
-            freshnessWindowSeconds: 60,
-            freshnessFallback: "live",
-         },
+         daily: { dataAsOf: "2020-01-01T00:00:00.000Z" },
       });
       const report = await pathOf(
          pkg,
@@ -292,7 +319,8 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
+            sourceName: "daily",
             outcome: "skipped",
             reason: "STALE",
          },
@@ -312,7 +340,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "by_region"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "by_region",
             relationship: "below",
             built: true,
@@ -320,7 +348,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             relationship: "below",
             built: false,
@@ -356,7 +384,7 @@ describe("the path report over database #@ persist", () => {
          {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             sourceName: "daily",
             relationship: "sibling",
             built: false,
@@ -369,7 +397,7 @@ const ROLLUP_MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -396,10 +424,11 @@ describe("the path report reading the serve verdicts", () => {
          {
             tableId: entityIdOf(pkg, "by_region"),
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
+            sourceName: "by_region",
             outcome: "skipped",
-            reason: "NOT_SERVED",
-            code: "unreachable",
+            reason: "UNREACHABLE",
+            detail: expect.stringContaining("No source the package publishes"),
          },
       ]);
       expect(cleared.warnings).toEqual([
@@ -426,7 +455,7 @@ describe("the path report reading the serve verdicts", () => {
 describe("the path report over a database rollup", () => {
    async function builtRollup(): Promise<{ pkg: Package; rollupId: string }> {
       const pkg = await loadPackage(ROLLUP_MODEL);
-      const [rollupId] = [...pkg.materialization().getPreaggregateEntityIds()];
+      const [rollupId] = [...rollupEntityIds(pkg)];
       const rollup = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
          (s) => s.sourceEntityId === rollupId,
       );
@@ -437,11 +466,12 @@ describe("the path report over a database rollup", () => {
       await connection.runSQL(
          `CREATE OR REPLACE TABLE built_rollup AS ${rollup.sql}`,
       );
-      pkg.materialization().bind({
-         database: {
-            [rollupId]: { tableName: "built_rollup", connectionName: "duckdb" },
-         } as never,
-      });
+      await bindTables(pkg, {
+         [rollupId]: withNativeSchema(
+            { tableName: "built_rollup", connectionName: "duckdb" },
+            await recordedNativeSchema(connection, "built_rollup"),
+         ),
+      } as never);
       return { pkg, rollupId };
    }
 
@@ -456,13 +486,20 @@ describe("the path report over a database rollup", () => {
          origin: "rollup",
          tableId: rollupId,
          tier: "database",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("built_rollup"),
       });
       expect(report.considered).toEqual([
          {
             tableId: rollupId,
             kind: "rollup",
             origin: "rollup",
+            sourceName: "orders",
+            grain: ["category"],
             outcome: "used",
+            queryKind: "no_view",
+            viewCount: 0,
          },
       ]);
    });
@@ -479,7 +516,11 @@ describe("the path report over a database rollup", () => {
             tableId: rollupId,
             kind: "rollup",
             origin: "rollup",
+            sourceName: "orders",
+            grain: ["category"],
             outcome: "skipped",
+            queryKind: "query_measure",
+            viewCount: 0,
             reason: "COUNT_SEMANTICS",
             // The rollup leg's reason: the count reads the rollup's rows.
             detail: expect.stringContaining("aggregates the rollup's rows"),
@@ -500,7 +541,11 @@ describe("the path report over a database rollup", () => {
             tableId: rollupId,
             kind: "rollup",
             origin: "rollup",
+            sourceName: "orders",
+            grain: ["category"],
             outcome: "skipped",
+            queryKind: "no_view",
+            viewCount: 0,
             reason: "GRAIN_TOO_COARSE",
             detail: expect.stringContaining("`amount`"),
          },
@@ -508,8 +553,7 @@ describe("the path report over a database rollup", () => {
    });
 });
 
-// A host's manifest bind (Environment.bindManifest) goes through
-// `reloadAllModels`, which leaves the whole unfiltered manifest on each
+// A host's manifest bind leaves the whole unfiltered manifest on each
 // model's Runtime. Malloy reads a run handed no `buildManifest` as "use the
 // Runtime's", so a run that passes none substitutes a table its freshness
 // window should have dropped. `bindDatabaseServeManifest` stores nothing on
@@ -528,10 +572,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
    type Mode = "on";
    async function underMode(_mode: Mode): Promise<void> {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-         },
+         env: {},
       }).restore;
       // A worker reads its settings at spawn, and the plan is made there.
       await __setPackageLoadPoolForTests(null);
@@ -539,7 +580,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
 
    /**
     * Create each table from `sql` (a sentinel unless it is the plan's own)
-    * and bind them all as a host does, through `reloadAllModels`.
+    * and bind them all as a host does.
     */
    async function bindThroughReload(
       pkg: Package,
@@ -558,23 +599,21 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          await connection.runSQL(
             `CREATE OR REPLACE TABLE ${t.table} AS ${t.sql}`,
          );
-         entries[t.entityId] = {
-            tableName: t.table,
-            connectionName: "duckdb",
-            ...t.extra,
-         };
+         entries[t.entityId] = withNativeSchema(
+            { tableName: t.table, connectionName: "duckdb", ...t.extra },
+            await recordedNativeSchema(connection, t.table),
+         );
       }
-      await pkg.reloadAllModels(entries as never);
+      await bindTables(pkg, entries as never);
    }
 
-   const STALE = (fallback: "live" | "fail") => ({
+   // Past `daily`'s declared one-minute window and its bound.
+   const STALE = (_fallback: "live") => ({
       dataAsOf: "2020-01-01T00:00:00.000Z",
-      freshnessWindowSeconds: 60,
-      freshnessFallback: fallback,
    });
 
    async function run(pkg: Package, query: string) {
-      const model = pkg.getModel("model.malloy");
+      const model = await heldModel(pkg, "model.malloy");
       if (!model) throw new Error("model.malloy did not load");
       return model.runQuery(
          unrecordedAudit(),
@@ -612,7 +651,8 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          expect(res.path?.considered).toContainEqual({
             tableId: staleId,
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
+            sourceName: expect.any(String),
             outcome: "skipped",
             reason: "STALE",
          });
@@ -620,10 +660,10 @@ describe("a table past its freshness window, bound by a host's reload", () => {
    }
 
    for (const mode of ["on"] as const) {
-      for (const fallback of ["live", "fail"] as const) {
+      for (const fallback of ["live"] as const) {
          it(`answers live, not from the table [${mode}, fallback ${fallback}]`, async () => {
             await underMode(mode);
-            const pkg = await loadPackage();
+            const pkg = await loadPackage(windowed(MODEL));
             // Live first, before any table exists.
             expect((await run(pkg, DAILY_QUERY)).compactResult).toEqual(
                DAILY_LIVE as never,
@@ -637,8 +677,6 @@ describe("a table past its freshness window, bound by a host's reload", () => {
                   extra: STALE(fallback),
                },
             ]);
-            // `fail` degrades to live today (freshness.ts), with the switch
-            // off as on: the same answer either way.
             await expectAnsweredLive(
                pkg,
                mode,
@@ -652,18 +690,14 @@ describe("a table past its freshness window, bound by a host's reload", () => {
 
       it(`still answers from a table within its window [${mode}]`, async () => {
          await underMode(mode);
-         const pkg = await loadPackage();
+         const pkg = await loadPackage(windowed(MODEL));
          const dailyId = entityIdOf(pkg, "daily");
          await bindThroughReload(pkg, [
             {
                entityId: dailyId,
                table: "built_daily_sentinel",
                sql: DAILY_SENTINEL,
-               extra: {
-                  dataAsOf: new Date().toISOString(),
-                  freshnessWindowSeconds: 3600,
-                  freshnessFallback: "live",
-               },
+               extra: { dataAsOf: new Date().toISOString() },
             },
          ]);
          const res = await run(pkg, DAILY_QUERY);
@@ -673,7 +707,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          ] as never);
          expect(res.path?.servedBy).toMatchObject({
             kind: "materialized",
-            origin: "persist",
+            origin: "materialize",
             tableId: dailyId,
          });
       }, 60_000);
@@ -683,10 +717,8 @@ describe("a table past its freshness window, bound by a host's reload", () => {
       // author's model left none, which read as "use the Runtime's".
       it(`answers live when the only fresh table is a rollup [${mode}]`, async () => {
          await underMode(mode);
-         const pkg = await loadPackage(STRIP_ROLLUP_MODEL);
-         const [rollupId] = [
-            ...pkg.materialization().getPreaggregateEntityIds(),
-         ];
+         const pkg = await loadPackage(windowed(STRIP_ROLLUP_MODEL));
+         const [rollupId] = [...rollupEntityIds(pkg)];
          const rollup = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
             (s) => s.sourceEntityId === rollupId,
          );
@@ -724,7 +756,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
 
       it(`answers live when the only fresh table is a persisted view's [${mode}]`, async () => {
          await underMode(mode);
-         const pkg = await loadPackage(STRIP_VIEW_MODEL);
+         const pkg = await loadPackage(windowed(STRIP_VIEW_MODEL));
          // A persisted view is planned as its synthesized build source.
          const viewId = entityIdOf(pkg, "orders__by_region__view");
          const view = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
@@ -759,19 +791,18 @@ describe("a table past its freshness window, bound by a host's reload", () => {
       }, 60_000);
    }
 
-   // A notebook runs each cell against the cell's own model, which carries
-   // `##! experimental.persistence` only through what it imports. Malloy
-   // refuses a non-empty manifest on a model without the flag, so a table
-   // bound for another model must not reach such a cell.
+   // A notebook's model carries `##! experimental.persistence` only through
+   // what it imports. Malloy refuses a non-empty manifest on a model without
+   // the flag, so a table bound for another model must not reach a query on
+   // such a notebook's path.
    for (const mode of ["on"] as const) {
       it(`runs a notebook cell whose model has no persistence flag, beside a bound table [${mode}]`, async () => {
          await underMode(mode);
-         const pkg = await loadPackage(MODEL, {
+         const pkg = await loadPackage(windowed(MODEL), {
             "flagless.malloy": `source: plain is duckdb.sql("SELECT 1 AS x")`,
             "persisting.malloynb": `>>>malloy\nimport "model.malloy"\n${DAILY_QUERY}\n`,
             "flagless.malloynb": `>>>malloy\nimport "flagless.malloy"\nrun: plain -> { aggregate: c is count() }\n`,
-            // Decided per cell, not per file: the file's last cell imports
-            // the flagged model, its first does not.
+            // The file's last cell imports the flagged model, its first does not.
             "mixed.malloynb": `>>>malloy\nimport "flagless.malloy"\nrun: plain -> { aggregate: c is count() }\n>>>malloy\nimport "model.malloy"\n${DAILY_QUERY}\n`,
          });
          const dailyId = entityIdOf(pkg, "daily");
@@ -780,34 +811,37 @@ describe("a table past its freshness window, bound by a host's reload", () => {
                entityId: dailyId,
                table: "built_daily_sentinel",
                sql: DAILY_SENTINEL,
-               extra: {
-                  dataAsOf: new Date().toISOString(),
-                  freshnessWindowSeconds: 3600,
-                  freshnessFallback: "live",
-               },
+               extra: { dataAsOf: new Date().toISOString() },
             },
          ]);
-         const flagless = pkg.getModel("flagless.malloynb");
-         const persisting = pkg.getModel("persisting.malloynb");
+         const flagless = await heldModel(pkg, "flagless.malloynb");
+         const persisting = await heldModel(pkg, "persisting.malloynb");
          if (!flagless || !persisting)
             throw new Error("notebooks did not load");
+         // Each cell's query, run on its notebook's own path.
+         const onNotebook = (model: Model, query: string) =>
+            model.runQuery(
+               unrecordedAudit(),
+               { query },
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
+         const PLAIN_QUERY = "run: plain -> { aggregate: c is count() }";
          // Before the fix: "A non-empty `buildManifest` was supplied, but the
          // model is missing `##! experimental.persistence`".
-         const plain = await flagless.executeNotebookCell(unrecordedAudit(), 0);
-         expect(plain.result).toContain('"number_value":1');
-         // A cell that imports the persisting model still reads its table.
-         const read = await persisting.executeNotebookCell(
-            unrecordedAudit(),
-            0,
-         );
-         expect(read.result).toContain("built_daily_sentinel");
-         const mixed = pkg.getModel("mixed.malloynb");
+         const plain = await onNotebook(flagless, PLAIN_QUERY);
+         expect(plain.compactResult).toEqual([{ c: 1 }]);
+         // A notebook's path has no served copy, so a query on it answers
+         // live, where the removed cell route read the bound table.
+         const read = await onNotebook(persisting, DAILY_QUERY);
+         expect(read.result.sql).not.toContain("built_daily_sentinel");
+         expect(read.compactResult).toEqual(DAILY_LIVE);
+         const mixed = await heldModel(pkg, "mixed.malloynb");
          if (!mixed) throw new Error("mixed.malloynb did not load");
-         const first = await mixed.executeNotebookCell(unrecordedAudit(), 0);
-         expect(first.result).toContain('"number_value":1');
-         const second = await mixed.executeNotebookCell(unrecordedAudit(), 1);
-         expect(second.result).toContain("built_daily_sentinel");
-         // Still freshness-filtered: past its window, a cell reads live.
+         const first = await onNotebook(mixed, PLAIN_QUERY);
+         expect(first.compactResult).toEqual([{ c: 1 }]);
+         const second = await onNotebook(mixed, DAILY_QUERY);
+         expect(second.compactResult).toEqual(DAILY_LIVE);
+         // Past its window too, a cell reads live.
          await bindThroughReload(pkg, [
             {
                entityId: dailyId,
@@ -816,11 +850,11 @@ describe("a table past its freshness window, bound by a host's reload", () => {
                extra: STALE("live"),
             },
          ]);
-         const reloaded = pkg.getModel("persisting.malloynb");
+         const reloaded = await heldModel(pkg, "persisting.malloynb");
          if (!reloaded) throw new Error("persisting.malloynb did not reload");
-         const live = await reloaded.executeNotebookCell(unrecordedAudit(), 0);
-         expect(live.result).not.toContain("built_daily_sentinel");
-         expect(live.result).toContain("107.5");
+         const live = await onNotebook(reloaded, DAILY_QUERY);
+         expect(live.result.sql).not.toContain("built_daily_sentinel");
+         expect(live.compactResult).toEqual(DAILY_LIVE);
       }, 60_000);
    }
 
@@ -831,7 +865,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          await underMode(mode);
          writePackageFiles(
             path.join(envPath, "pkg"),
-            { "model.malloy": MODEL },
+            { "model.malloy": windowed(MODEL) },
             { manifest: { name: "pkg", description: "fixture" } },
          );
          const env = await Environment.create("testEnv", envPath, []);
@@ -852,11 +886,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
                entityId: byRegion.sourceEntityId,
                table: "built_by_region",
                sql: byRegion.sql,
-               extra: {
-                  dataAsOf: new Date().toISOString(),
-                  freshnessWindowSeconds: 3600,
-                  freshnessFallback: "live",
-               },
+               extra: { dataAsOf: new Date().toISOString() },
             },
          ]);
          const preview = async (query: string) =>
@@ -881,7 +911,7 @@ const ORDERS_SQL = `duckdb.sql("""
   ) AS t(id, order_date, region, amount)
 """)`;
 
-const DAILY_SOURCE = `#@ persist name="daily"
+const DAILY_SOURCE = `#(materialize) name="daily"
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum(), order_count is count()
@@ -891,7 +921,7 @@ source: daily is orders -> {
 const STRIP_ROLLUP_MODEL = `##! experimental { persistence composite_sources }
 source: orders is ${ORDERS_SQL} extend {
   primary_key: id
-  #@ preaggregate grain="region"
+  #(rollup) grain=["region"]
   measure: amount_total is amount.sum()
 }
 
@@ -900,7 +930,7 @@ ${DAILY_SOURCE}`;
 const STRIP_VIEW_MODEL = `##! experimental.persistence
 source: orders is ${ORDERS_SQL} extend {
   primary_key: id
-  #@ persist
+  #(materialize)
   view: by_region is { group_by: region; aggregate: n is count() }
 }
 

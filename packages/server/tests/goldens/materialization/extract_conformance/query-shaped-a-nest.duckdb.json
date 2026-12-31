@@ -1,0 +1,39 @@
+{
+  "extracts": [
+    {
+      "target": "credible.nested",
+      "targetKind": "source",
+      "queryName": "nested",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        },
+        {
+          "name": "by_status",
+          "type": "array",
+          "elementType": "record_element"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the top level",
+        "refused": "EXTRACT_REFUSED"
+      },
+      {
+        "query": "through the nested rows",
+        "refused": "EXTRACT_REFUSED"
+      }
+    ]
+  ]
+}

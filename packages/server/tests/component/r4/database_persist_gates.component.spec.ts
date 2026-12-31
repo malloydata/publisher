@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for database v1 `#@ persist` tables past a row-level gate and across
- * column shapes, with the gated-sources switch off (G3), held to the real
+ * R4 for database `#(materialize)` tables past a row-level gate and across
+ * column shapes, under G3, held to the real
  * package path. Each source is built and bound twice: by the R4 harness, and
  * by a real package (conformance/package_runner.ts: its build plan, its
  * database bind, the router and `govern()`). For every caller, interleaved:
@@ -55,23 +55,23 @@ source: orgs is duckdb.sql("""
 """) extend { primary_key: org }
 
 #(access_filter) org in $ORGS
-#@ persist name="r4p_gated"
+#(materialize)
 source: gated is raw -> { select: id, org, amt } extend {
   measure: total is amt.sum(), n is count()
 }
 
-#@ persist name="r4p_inherits"
+#(materialize)
 source: inherits is gated -> { select: id, org, amt } extend {
   measure: total is amt.sum()
 }
 
-#@ persist name="r4p_joiner"
+#(materialize)
 source: joiner is orgs -> { select: org, coast } extend {
   join_many: g is gated on g.org = org
   measure: n_orgs is count()
 }
 
-#@ persist name="r4p_shaped"
+#(materialize)
 source: shaped is raw -> { select: id, org, amt, big, ts, tag } extend {
   rename: amount is amt
   except: tag
@@ -80,8 +80,6 @@ source: shaped is raw -> { select: id, org, amt, big, ts, tag } extend {
   measure: total is amount.sum(), secret_total is secret.sum()
 }
 `;
-
-const DATABASE = ["gated", "inherits", "joiner", "shaped"];
 
 interface Case {
    name: string;
@@ -118,10 +116,14 @@ const CASES: Case[] = [
             })),
    },
    {
+      // Refused at plan, and answered live: the gate it inherits through `->`
+      // filters `gated`'s rows before `inherits` runs, which no routed shape
+      // grafting at its own output stands for (the router's
+      // `derivation_base` veto).
       name: "a persisted source over the gated one, its gate inherited",
       malloy:
          "run: inherits -> { group_by: org; aggregate: total; order_by: org }",
-      via: "served_copy",
+      via: "live",
       rows: (g) =>
          g.ORGS.slice()
             .sort()
@@ -146,11 +148,7 @@ const CASES: Case[] = [
    },
 ];
 
-const G3_ONLY = {
-   PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE: "true",
-   PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-};
+const G3_ONLY = {};
 
 /** `v` as a number when it reads as one, so DECIMAL, BIGINT and DOUBLE compare. */
 function plain(rows: Row[]): Row[] {
@@ -173,7 +171,7 @@ function answered(o: Outcome): { rows: Row[]; via: string } {
    return { rows: o.answer.rows, via: o.answer.via ?? o.answer.servedBy };
 }
 
-describe("R4: database #@ persist past its own row-level gate, and its column shapes, as a package serves them (gated sources off)", () => {
+describe("R4: database #(materialize) past its own row-level gate, and its column shapes, as a package serves them (G3)", () => {
    let restore: () => void = () => {};
    let r4: R4Fixture;
    let pkg: LoadedFixture;
@@ -197,7 +195,7 @@ describe("R4: database #@ persist past its own row-level gate, and its column sh
       r4 = await buildScenario({
          files: { "m.malloy": MODEL },
          seedSql: [],
-         database: DATABASE,
+         materialize: true,
       });
    }, 120_000);
 

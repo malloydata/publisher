@@ -2,28 +2,28 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * L2: a row-level gate over a column a `storage=` table stores inexactly,
- * through the real package path (plan, bind, router, `govern()`).
+ * L2: a row-level gate over a column its stored table no longer holds
+ * exactly, through the real package path (plan, bind, router, `govern()`).
  *
  * A Postgres build whose column-type probe failed used to store an exact
  * `numeric` gate column as DOUBLE. Two ids either side of 2^53 then round to
  * one value, and a gate `acct = $ACCT` on the stored table admits both
  * tenants' rows for either caller. The build now fails instead
  * (`run/postgres_numeric_precision.spec.ts`); this spec pins the second layer:
- * whatever wrote it, a table whose gate column is stored as a float is never
- * read past the gate. The answer is live's, under G3 and with the
- * gated-sources switch on.
+ * whatever changed it, a table whose gate column is held as a float is never
+ * read past the gate. The answer is live's, under G3.
  *
- * The inexact table is made here as such a build left it: the exact column
- * altered to DOUBLE in the destination and bound with that type. A control
- * table left exact is still served from storage.
+ * The inexact tables are made here by altering the exact column to DOUBLE in
+ * the warehouse after the build; the bind reads each table as its warehouse
+ * holds it now. Every entry point that reads an altered table, under any
+ * shape, answers live. A control table left exact is still served from its
+ * table.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -61,22 +61,22 @@ given: ROLE :: string
 ${ACCOUNTS}
 
 #(access_filter) acct = $ACCT
-#(materialize) name="acct_mz" storage="${LAKE}"
+#(materialize) name="acct_mz"
 source: acct_mz is accounts -> { where: id > -1; select: * } extend { measure: n is count() }
 
 #(access_filter) acct = $ACCT
-#@ persist name="acct_v1" storage="${LAKE}"
+#(materialize) name="acct_v1"
 source: acct_v1 is accounts -> { where: id > -2; select: id, acct, region, amount }
 
 // The control: the same shape, its gate column left exact.
 #(access_filter) acct = $ACCT
-#(materialize) name="acct_exact" storage="${LAKE}"
+#(materialize) name="acct_exact"
 source: acct_exact is accounts -> { where: id > -3; select: * } extend { measure: n is count() }
 
 // Entry points over an ungated stored base, each gated on its column under
 // another shape: a query stage that renames it, a grouping stage, an
 // extension, a dimension over it, and a join to it.
-#(materialize) name="acct_ub" storage="${LAKE}"
+#(materialize) name="ub"
 source: ub is accounts -> { where: id > -4; select: * } extend { measure: n is count() }
 #(access_filter) k = $ACCT
 source: renamed is ub -> { select: id, region, amount, k is acct }
@@ -97,7 +97,7 @@ source: w_lock is ub extend { where: acct = $ACCT }
 #(authorize) 'analyst' = $ROLE
 source: w_comp is compose(ub extend { where: acct = $ACCT }, ub)
 source: w_plain is ub extend { where: acct = $ACCT }
-#(materialize) name="acct_ub_exact" storage="${LAKE}"
+#(materialize) name="acct_ub_exact"
 source: ub_exact is accounts -> { where: id > -9; select: * } extend { measure: n is count() }
 source: w_plain_exact is ub_exact extend { where: acct = $ACCT }
 
@@ -117,44 +117,38 @@ source: wl_qs is ub extend { where: acct = $ACCT } -> { select: id, region, amou
 source: wl_literal is ub extend { where: acct = 9007199254740993 }
 
 // Stored sources scoped when their own table is read: a trailing where:
-// that reads a given (never in the build), under a lock too, and a join
-// whose joined source carries its own where:, reading a given or a literal.
-// The build applies only a stored source's query: a given in it is refused.
-#(materialize) name="st_given" storage="${LAKE}"
+// that reads a given (never in the build), under a lock too; and stored
+// sources joining the altered base through a where: of its own, reading a
+// given or a literal, which keep their own tables served. The build applies
+// only a stored source's query: a given in it is refused.
+#(materialize) name="st_given"
 source: st_given is accounts -> { where: id > -31; select: * } extend { where: acct = $ACCT }
 #(authorize) 'analyst' = $ROLE
-#(materialize) name="st_lock" storage="${LAKE}"
+#(materialize) name="st_lock"
 source: st_lock is accounts -> { where: id > -33; select: * } extend { where: acct = $ACCT }
-#(materialize) name="st_stage" storage="${LAKE}"
+#(materialize) name="st_stage"
 source: st_stage is accounts -> { where: id > -34 and acct = $ACCT; select: * }
-#(materialize) name="st_join_lit" storage="${LAKE}"
+#(materialize) name="st_join_lit"
 source: st_join_lit is accounts -> { where: id > -35; select: id, region, amount } extend { join_one: u is ub extend { where: acct = 9007199254740992 } on id = u.id }
-#(materialize) name="st_join_given" storage="${LAKE}"
+#(materialize) name="st_join_given"
 source: st_join_given is accounts -> { where: id > -36; select: id, region, amount } extend { join_one: u is ub extend { where: acct = $ACCT } on id = u.id }
-// One stored query under two names, one of them gated: the open one, which
-// nothing scopes, is still served.
-#(materialize) name="sh_open" storage="${LAKE}"
-source: sh_open is accounts -> { where: id > -37; select: * }
-#(access_filter) acct = $ACCT
-#(materialize) name="sh_gated" storage="${LAKE}"
-source: sh_gated is accounts -> { where: id > -37; select: * }
 // A stored base extended with a renamed scope, and a composite of named members.
 source: ext_ren is ub extend { rename: a2 is acct; where: a2 = $ACCT }
 source: comp_named is compose(w_plain, ub)
 
-// Database tables whose exact gate column is altered to DOUBLE in the
-// warehouse after the build, and rebound: the bind observes the drift.
+// More tables whose exact gate column is altered to DOUBLE, an integer
+// one among them.
 #(access_filter) acct = $ACCT
 #(materialize) name="acct_db_mz"
 source: acct_db_mz is accounts -> { where: id > -5; select: * }
 #(access_filter) acct = $ACCT
-#@ persist name="acct_db_v1"
+#(materialize) name="acct_db_v1"
 source: acct_db_v1 is accounts -> { where: id > -6; select: id, acct, region, amount }
 #(access_filter) acct = $ACCT
 #(materialize) name="acct_db_mz_bigint"
 source: acct_db_mz_bigint is accounts_bigint -> { where: id > -7; select: * }
 #(access_filter) acct = $ACCT
-#@ persist name="acct_db_v1_bigint"
+#(materialize) name="acct_db_v1_bigint"
 source: acct_db_v1_bigint is accounts_bigint -> { where: id > -8; select: id, acct, region, amount }
 // An ungated database table altered the same way: the served copy declines
 // any database table whose columns moved, gated or not.
@@ -162,25 +156,22 @@ source: acct_db_v1_bigint is accounts_bigint -> { where: id > -8; select: id, ac
 source: acct_db_open is accounts -> { where: id > -10; select: * }
 `;
 
-/** The tables whose gate column is altered to DOUBLE after the build. */
+/**
+ * Tables whose gate column is altered to DOUBLE after the build, each named
+ * as its source (`name=`).
+ */
 const INEXACT = ["acct_mz", "acct_v1", "ub", "st_given", "st_lock"];
 
 /**
- * One stored query under two names, its column altered to DOUBLE the same
- * way: the open one, which nothing gates or scopes, is still served.
+ * Stored sources scoped when their own table is read, by a column held
+ * inexactly: never served.
  */
-const SHARED = ["sh_open", "sh_gated"];
-
-/**
- * Stored sources scoped when their own table is read, by a column stored
- * inexactly (their own, or a joined stored base's: `ub`'s): never served.
- */
-const SCOPED_AT_READ = ["st_given", "st_lock", "st_join_lit", "st_join_given"];
+const SCOPED_AT_READ = ["st_given", "st_lock"];
 
 /** A stored source whose query reads a given: refused at build, answered live. */
 const REFUSED = "st_stage";
 
-/** Database tables whose gate column is altered in the warehouse after the build. */
+/** More tables whose gate column is altered after the build. */
 const DB_ALTERED = [
    "acct_db_mz",
    "acct_db_v1",
@@ -189,11 +180,11 @@ const DB_ALTERED = [
 ];
 
 /**
- * Every database table altered after its build, gated or not: the served copy
- * declines a database table whose columns moved (`WARNED`), so each answers
- * live. The gate policy's own rule over a moved column is held by unit specs.
+ * Every table altered after its build, gated or not: the served copy
+ * declines a table whose columns moved (`WARNED`), so each answers live. The
+ * gate policy's own rule over a moved column is held by unit specs.
  */
-const DB_DRIFTED = [...DB_ALTERED, "acct_db_open"];
+const DB_DRIFTED = [...INEXACT, ...DB_ALTERED, "acct_db_open"];
 
 /** Entry points that read an inexact table's gate column under another shape. */
 const OVER_INEXACT = [
@@ -232,7 +223,7 @@ const QUERIES: { source: string; malloy: string }[] = [
       source,
       malloy: `run: ${source} -> { select: id, region; order_by: id }`,
    })),
-   ...["st_given", "st_lock", REFUSED, "sh_open", "sh_gated"].map((source) => ({
+   ...["st_given", "st_lock", REFUSED].map((source) => ({
       source,
       malloy: `run: ${source} -> { group_by: region; aggregate: c is count(); order_by: region }`,
    })),
@@ -273,14 +264,6 @@ function difference(live: Outcome, served: Outcome): string | undefined {
    return rowDifference(live.answer.rows, served.answer.rows);
 }
 
-const MODES: [string, Record<string, string>][] = [
-   ["G3 (gated sources off)", { PUBLISHER_MATERIALIZE_GATED_SOURCES: "false" }],
-   [
-      "the gated-sources switch on",
-      { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" },
-   ],
-];
-
 describe("L2: a gate over a column stored inexactly is never read from the table", () => {
    let restore: () => void;
    let loader: Awaited<ReturnType<typeof loadFixture>>;
@@ -289,13 +272,7 @@ describe("L2: a gate over a column stored inexactly is never read from the table
    const key = (malloy: string, caller: string) => `${malloy}\u0000${caller}`;
 
    beforeAll(async () => {
-      restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-         },
-      }).restore;
+      restore = installSettings({ env: {} }).restore;
       await freshLoadPool();
       loader = await loadFixture({ "m.malloy": MODEL });
       for (const q of QUERIES) {
@@ -307,22 +284,9 @@ describe("L2: a gate over a column stored inexactly is never read from the table
          }
       }
       fixture = await loader.bind();
-      // What a build whose type probe failed stored: the exact column as
-      // DOUBLE, bound with that type.
-      for (const entry of Object.values(fixture.stored)) {
-         const name = String(entry.sourceName);
-         if (![...INEXACT, ...SHARED].includes(name)) continue;
-         const table = `"${String(entry.physicalTableName).replace(/"/g, '""')}"`;
-         await loader.lake.runSQL(
-            `ALTER TABLE ${table} ALTER COLUMN acct TYPE DOUBLE`,
-         );
-         entry.schema = (entry.schema as { name: string; type: string }[]).map(
-            (c) => (c.name === "acct" ? { ...c, type: "DOUBLE" } : c),
-         );
-      }
-      // A database table altered in its warehouse after the build.
+      // A table altered in its warehouse after the build.
       const warehouse = (await loader.pkg.getMalloyConnection(
-         "duckdb",
+         loader.origin,
       )) as unknown as { runSQL(sql: string): Promise<unknown> };
       for (const name of DB_DRIFTED) {
          await warehouse.runSQL(
@@ -343,26 +307,15 @@ describe("L2: a gate over a column stored inexactly is never read from the table
 
    it("builds every table, and the altered ones hold the gate column as DOUBLE", async () => {
       expect(fixture.buildErrors).toEqual({});
-      for (const entry of Object.values(fixture.stored)) {
-         const name = String(entry.sourceName);
-         if (![...INEXACT, ...SHARED].includes(name)) continue;
-         const described = await loader.lake.runSQL(
-            `DESCRIBE "${String(entry.physicalTableName)}"`,
-         );
-         const acct = (
-            described.rows as { column_name: string; column_type: string }[]
-         ).find((r) => r.column_name === "acct");
-         expect(acct?.column_type).toBe("DOUBLE");
-      }
       const built = fixture.built.map((b) => `${b.name}:${b.tier}`);
       // A stored source whose query reads a given is never built.
       expect(built.filter((b) => b.startsWith(`${REFUSED}:`))).toEqual([]);
       const warehouse = (await loader.pkg.getMalloyConnection(
-         "duckdb",
+         loader.origin,
       )) as unknown as {
          runSQL(sql: string): Promise<{ rows: Record<string, unknown>[] }>;
       };
-      for (const name of DB_ALTERED) {
+      for (const name of [...INEXACT, ...DB_ALTERED]) {
          expect(built).toContain(`${name}:database`);
          const described = await warehouse.runSQL(`DESCRIBE "${name}"`);
          const acct = described.rows.find((r) => r.column_name === "acct");
@@ -370,74 +323,61 @@ describe("L2: a gate over a column stored inexactly is never read from the table
       }
    });
 
-   for (const [mode, env] of MODES) {
-      describe(mode, () => {
-         const served = new Map<string, Outcome[]>();
-         beforeAll(async () => {
-            const { restore: undo } = installSettings({
-               env: {
-                  PERSIST_STORAGE_MODE: "on",
-                  PUBLISHER_MATERIALIZE: "true",
-                  ...env,
-               },
-            });
-            try {
-               for (const q of QUERIES) {
-                  for (const caller of ORDER) {
-                     const outcomes = served.get(key(q.malloy, caller)) ?? [];
-                     outcomes.push(
-                        await fixture.run(
-                           "m.malloy",
-                           q.malloy,
-                           CALLERS[caller],
-                        ),
-                     );
-                     served.set(key(q.malloy, caller), outcomes);
-                  }
+   describe("served under G3", () => {
+      const served = new Map<string, Outcome[]>();
+      beforeAll(async () => {
+         const { restore: undo } = installSettings({ env: {} });
+         try {
+            for (const q of QUERIES) {
+               for (const caller of ORDER) {
+                  const outcomes = served.get(key(q.malloy, caller)) ?? [];
+                  outcomes.push(
+                     await fixture.run("m.malloy", q.malloy, CALLERS[caller]),
+                  );
+                  served.set(key(q.malloy, caller), outcomes);
                }
-            } finally {
-               undo();
             }
-         }, 600_000);
-
-         for (const q of QUERIES) {
-            it(`${q.malloy}: every caller gets live's answer`, () => {
-               for (const caller of Object.keys(CALLERS)) {
-                  const want = live.get(key(q.malloy, caller))!;
-                  for (const got of served.get(key(q.malloy, caller)) ?? []) {
-                     const diff = difference(want, got);
-                     expect(
-                        diff,
-                        `${caller}: ${diff ?? ""}\n${show(got)}`,
-                     ).toBeUndefined();
-                  }
-               }
-            });
-            // A join to the stored base is held to live's rows above; where
-            // it is answered from depends on the switch, not on this rule.
-            if (q.source === "via_join" || q.source === "wd_join") continue;
-            const goesLive =
-               INEXACT.includes(q.source) ||
-               OVER_INEXACT.includes(q.source) ||
-               DB_DRIFTED.includes(q.source) ||
-               SCOPED_AT_READ.includes(q.source) ||
-               q.source === REFUSED ||
-               q.source === "sh_gated";
-            it(`${q.malloy}: is answered from ${goesLive ? "live" : "the table"}`, () => {
-               const got = served.get(key(q.malloy, "the ...992 caller"))![0];
-               expect("answer" in got).toBe(true);
-               if (!("answer" in got)) return;
-               if (goesLive) {
-                  expect(got.answer.servedBy).toBe("live");
-                  if (q.source === "acct_db_open") {
-                     expect(got.answer.servedSkip?.reason).toBe("NOT_SERVED");
-                  }
-               } else {
-                  expect(got.answer.via).toBe("served_copy");
-                  expect(got.answer.servedFrom).toBe("storage");
-               }
-            });
+         } finally {
+            undo();
          }
-      });
-   }
+      }, 600_000);
+
+      for (const q of QUERIES) {
+         it(`${q.malloy}: every caller gets live's answer`, () => {
+            for (const caller of Object.keys(CALLERS)) {
+               const want = live.get(key(q.malloy, caller))!;
+               for (const got of served.get(key(q.malloy, caller)) ?? []) {
+                  const diff = difference(want, got);
+                  expect(
+                     diff,
+                     `${caller}: ${diff ?? ""}\n${show(got)}`,
+                  ).toBeUndefined();
+               }
+            }
+         });
+         // A join to the stored base is held to live's rows above; where
+         // it is answered from is not this rule's.
+         if (q.source === "via_join" || q.source === "wd_join") continue;
+         const goesLive =
+            INEXACT.includes(q.source) ||
+            OVER_INEXACT.includes(q.source) ||
+            DB_DRIFTED.includes(q.source) ||
+            SCOPED_AT_READ.includes(q.source) ||
+            q.source === REFUSED;
+         it(`${q.malloy}: is answered from ${goesLive ? "live" : "the table"}`, () => {
+            const got = served.get(key(q.malloy, "the ...992 caller"))![0];
+            expect("answer" in got).toBe(true);
+            if (!("answer" in got)) return;
+            if (goesLive) {
+               expect(got.answer.servedBy).toBe("live");
+               if (q.source === "acct_db_open") {
+                  expect(got.answer.servedSkip?.reason).toBe("INCOMPATIBLE");
+               }
+            } else {
+               expect(got.answer.via).toBe("served_copy");
+               expect(got.answer.servedFrom).toBe("database");
+            }
+         });
+      }
+   });
 });

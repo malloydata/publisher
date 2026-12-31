@@ -1,0 +1,223 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "month@<pkg>/m.malloy": [],
+          "order@<pkg>/m.malloy": []
+        },
+        "order": [
+          "month@<pkg>/m.malloy",
+          "order@<pkg>/m.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "month@<pkg>/m.malloy": "materialize",
+      "order@<pkg>/m.malloy": "materialize"
+    },
+    "materializePlans": {
+      "month@<pkg>/m.malloy": {
+        "buildSourceName": "month__mat",
+        "columns": [
+          {
+            "column": "month",
+            "computed": false,
+            "dimension": "month"
+          },
+          {
+            "column": "group",
+            "computed": false,
+            "dimension": "group"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "month"
+        },
+        "sourceID": "month@<pkg>/m.malloy",
+        "sourceName": "month",
+        "storedColumns": [
+          {
+            "name": "month",
+            "type": "BIGINT"
+          },
+          {
+            "name": "group",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "order@<pkg>/m.malloy": {
+        "buildSourceName": "order__mat",
+        "columns": [
+          {
+            "column": "order",
+            "computed": false,
+            "dimension": "order"
+          },
+          {
+            "column": "select",
+            "computed": false,
+            "dimension": "select"
+          },
+          {
+            "column": "count",
+            "computed": false,
+            "dimension": "count"
+          },
+          {
+            "column": "amt",
+            "computed": false,
+            "dimension": "amt"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "order"
+        },
+        "sourceID": "order@<pkg>/m.malloy",
+        "sourceName": "order",
+        "storedColumns": [
+          {
+            "name": "order",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "select",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "count",
+            "type": "BIGINT"
+          },
+          {
+            "name": "amt",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "month@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "order@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "month@<pkg>/m.malloy": "m.malloy",
+      "order@<pkg>/m.malloy": "m.malloy"
+    }
+  },
+  "loadWarnings": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "month@<pkg>/m.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "order@<pkg>/m.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "month@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "month"
+        },
+        "columns": [
+          {
+            "name": "month",
+            "type": "number"
+          },
+          {
+            "name": "group",
+            "type": "string"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "month",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "bd9f274664239c6c275f76053cc6830cd5fbd0e80794638fdc8319f3f85e15a4",
+        "sourceID": "month@<pkg>/m.malloy",
+        "sql": "sha256:ee4f1d30ea772a7f"
+      },
+      "order@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "order"
+        },
+        "columns": [
+          {
+            "name": "order",
+            "type": "number"
+          },
+          {
+            "name": "select",
+            "type": "string"
+          },
+          {
+            "name": "count",
+            "type": "number"
+          },
+          {
+            "name": "amt",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "order",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "42e6fd01a7132d5e4e00c3787286f32d714011ffbc815ef2fc8030849a851094",
+        "sourceID": "order@<pkg>/m.malloy",
+        "sql": "sha256:d84ffbefd6d50b38"
+      }
+    }
+  }
+}

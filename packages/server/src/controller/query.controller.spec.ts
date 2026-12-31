@@ -1,21 +1,25 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { unrecordedAudit } from "../service/access_record";
+import { unrecordedAudit } from "../service/governance/access_record";
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import sinon from "sinon";
-import { BadRequestError, ModelNotFoundError } from "../errors";
+import {
+   BadRequestError,
+   ModelNotFoundError,
+   QueryCancelledError,
+} from "../errors";
 import {
    loadTempPackage,
    type LoadedTempPackage,
 } from "../test_helpers/temp_package";
 import { QueryUseCase } from "../usecases/query";
-import { QuerySlots } from "../query_concurrency";
-import type { QueryRequest as ModelQueryRequest } from "../service/model_query_request";
+import { QuerySlots } from "../service/query/query_concurrency";
+import type { QueryRequest as ModelQueryRequest } from "../service/query/model_query_request";
 import { QueryController, type QueryRequest } from "./query.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { PackageLookup } from "../service/environment_ports";
+import type { PackageLookup } from "../service/server_root/environment_ports";
 
 /**
  * Real Malloy results, so the render-tag validator reads what a model really
@@ -49,24 +53,28 @@ function controllerWith({
    result = plain,
    model = true,
    carriesReportTag = false,
+   path,
 }: {
    result?: Malloy.Result;
    model?: boolean;
    carriesReportTag?: boolean;
+   path?: unknown;
 } = {}) {
    const runQuery = sinon.stub().resolves({
+      ...(path ? { path } : {}),
       result,
       serializedResult: "SERIALIZED",
       rowLimit: 10,
       rowLimitSource: "server_default",
       queryCorrelationId: "corr-1",
-      servedFrom: "storage",
+      servedFrom: "database",
       executionTimeMs: 12,
       queryCostBytes: 345,
    });
    const fakeModel = {
       runQuery,
       carriesReportTag: () => carriesReportTag,
+      assertFileOnSurface: () => {},
    };
    const pkg = {
       getModel: () => (model ? fakeModel : undefined),
@@ -93,19 +101,50 @@ function controllerWith({
 
 /** getQuery with only the fields a case varies; the rest left default. */
 function run(controller: QueryController, opts: Partial<QueryRequest> = {}) {
-   return controller.getQuery({
-      environmentName: "env",
-      packageName: "pkg",
-      modelPath: "m.malloy",
-      sourceName: "s",
-      queryName: "",
-      query: "run: s -> { group_by: a }",
-      identity: {},
-      ...opts,
-   });
+   return controller.getQuery(
+      {
+         environmentName: "env",
+         packageName: "pkg",
+         modelPath: "m.malloy",
+         query: "run: s -> { group_by: a }",
+         identity: {},
+         ...opts,
+      },
+      { querySlotLabel: "spec" },
+   );
 }
 
 describe("QueryController.getQuery", () => {
+   it("keeps the SQL that read the table out of a compact response, and in the full one", async () => {
+      const path = {
+         query: { sourceName: "s" },
+         servedBy: {
+            kind: "materialized",
+            tier: "database",
+            tableId: "t1",
+            mode: "simulated",
+            measuredOn: "live",
+            tableSql: "SELECT region FROM pg.t1",
+         },
+         considered: [],
+         notConsidered: [],
+         warnings: [],
+      };
+      const { controller } = controllerWith({ path });
+      const compact = await run(controller, { compactJson: true });
+      expect(compact.path?.servedBy).toEqual({
+         kind: "materialized",
+         tier: "database",
+         tableId: "t1",
+         mode: "simulated",
+         measuredOn: "live",
+      });
+      expect(JSON.stringify(compact)).not.toContain("tableSql");
+      const full = await run(controller);
+      expect(full.path?.servedBy.tableSql).toBe("SELECT region FROM pg.t1");
+      expect(full.path?.servedBy.mode).toBe("simulated");
+   });
+
    it.each([
       ["a non-object queryMetadata", { queryMetadata: "team=x" }],
       ["a non-string metadata value", { queryMetadata: { team: 1 } }],
@@ -145,6 +184,7 @@ describe("QueryController.getQuery", () => {
       const { controller, runQuery } = controllerWith();
       await run(controller, {
          query: null as unknown as string,
+         sourceName: "s",
          queryName: "q",
       });
       expect(runQuery.called).toBe(true);
@@ -167,7 +207,7 @@ describe("QueryController.getQuery", () => {
          queryRowLimit: 10,
          queryRowLimitSource: "server_default",
          queryCorrelationId: "corr-1",
-         servedFrom: "storage",
+         servedFrom: "database",
          executionTimeMs: 12,
          queryCostBytes: 345,
       });
@@ -217,7 +257,10 @@ describe("QueryController.getQuery", () => {
             return { result: plain, serializedResult: "S" };
          },
       );
-      await run(controller, { clientSignal: client.signal });
+      // Answered as cancelled although the run resolved: nobody reads it.
+      await expect(
+         run(controller, { clientSignal: client.signal }),
+      ).rejects.toBeInstanceOf(QueryCancelledError);
       expect(seen?.aborted).toBe(true);
       expect(seen?.reason).toBe("client gone");
    });

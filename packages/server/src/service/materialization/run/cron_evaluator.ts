@@ -45,6 +45,12 @@ const UNIX_CRON_NAMES = new Set([
    "SAT",
 ]);
 
+/**
+ * How many years {@link CronEvaluator.longestGapSeconds} scans: two leap
+ * days apart, so a cron that fires on February 29th is seen twice.
+ */
+const LONGEST_GAP_YEARS = 9;
+
 export class CronEvaluator {
    /** True when `expr` is a syntactically valid 5-field UNIX cron. */
    isValid(expr: string): boolean {
@@ -77,6 +83,77 @@ export class CronEvaluator {
       })
          .next()
          .toDate();
+   }
+
+   /**
+    * The longest gap, in seconds, between consecutive firings of `expr`,
+    * over `LONGEST_GAP_YEARS` years from a fixed instant. Read day by day,
+    * never firing by firing, so it is complete and cheap for any cron (a
+    * cron that fires every minute walks its days, not its 500,000 firings a
+    * year): the days that fire come from the cron's own day fields (day of
+    * month, month, day of week, matched by the parser, so the either-or rule
+    * of a day of month beside a day of week is the parser's), and the
+    * times of day from its minute and hour fields, the same on every day
+    * that fires (UTC has no daylight saving). The longest gap is the
+    * longest within one day, or the longest from the last firing of one
+    * day that fires to the first of the next. Scanning stops early at the
+    * first gap longer than `stopAbove`, since that gap already answers the
+    * caller. Undefined when `expr` is not valid or fires fewer than twice.
+    */
+   longestGapSeconds(expr: string, stopAbove?: number): number | undefined {
+      if (!this.isValid(expr)) return undefined;
+      const fields = expr.trim().split(/\s+/);
+      const parsed = CronExpressionParser.parse(expr, { tz: "UTC" }).fields;
+      const times = [
+         ...new Set(
+            parsed.hour.values.flatMap((h) =>
+               parsed.minute.values.map(
+                  (m) => Number(h) * 3600 + Number(m) * 60,
+               ),
+            ),
+         ),
+      ].sort((a, b) => a - b);
+      if (times.length === 0) return undefined;
+      let longest: number | undefined;
+      for (let i = 1; i < times.length; i++) {
+         const gap = times[i] - times[i - 1];
+         if (longest === undefined || gap > longest) longest = gap;
+      }
+      const first = times[0];
+      const last = times[times.length - 1];
+      // The days that fire: the cron's day fields at midnight.
+      const days = CronExpressionParser.parse(
+         `0 0 ${fields[2]} ${fields[3]} ${fields[4]}`,
+         {
+            currentDate: new Date(Date.UTC(2027, 0, 1) - 1000),
+            endDate: new Date(Date.UTC(2027 + LONGEST_GAP_YEARS, 0, 1)),
+            tz: "UTC",
+         },
+      );
+      let previousDay: number | undefined;
+      let firingDays = 0;
+      while (days.hasNext()) {
+         const day = days.next().toDate().getTime() / 1000;
+         firingDays++;
+         if (previousDay !== undefined) {
+            const gap = day - previousDay + first - last;
+            if (longest === undefined || gap > longest) longest = gap;
+         }
+         previousDay = day;
+         // Stop only once a day is known to fire: a gap within one day says
+         // nothing for a cron whose day fields never match (`0 0,12 31 2 *`).
+         if (
+            stopAbove !== undefined &&
+            longest !== undefined &&
+            longest > stopAbove
+         ) {
+            break;
+         }
+      }
+      if (firingDays === 0) return undefined;
+      // One day that fires, at one time of day: fewer than two firings.
+      if (firingDays === 1 && times.length === 1) return undefined;
+      return longest;
    }
 
    /** Whitespace-split field count is exactly 5. */

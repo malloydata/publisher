@@ -12,11 +12,51 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "classified@<pkg>/m.malloy": "persist"
+      "classified@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "classified@<pkg>/m.malloy": {
+        "buildSourceName": "classified__mat",
+        "columns": [
+          {
+            "column": "customer_id",
+            "computed": false,
+            "dimension": "customer_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "classified"
+        },
+        "sourceID": "classified@<pkg>/m.malloy",
+        "sourceName": "classified",
+        "storedColumns": [
+          {
+            "name": "customer_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "classified@<pkg>/m.malloy": {
@@ -91,6 +131,7 @@
     "refusedSources": {},
     "sources": {
       "classified@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "classified"
         },
@@ -113,13 +154,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "classified",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "7faf16dcee23ae32da24c3501e44774f7e91f7c67c06dac0e640e8c9937b12c2",
+        "sourceEntityId": "bcb794707efd7500ece1ba9df52e6a8500e122f2ff0039ef55c17135ce6bf340",
         "sourceID": "classified@<pkg>/m.malloy",
-        "sql": "sha256:4e1976ddba353e43"
+        "sql": "sha256:dcd7c6263d60cf3c"
       }
     }
   }

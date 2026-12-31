@@ -10,8 +10,7 @@
  *
  * - `compile`: a model's text, or several files, to its compiled definition;
  * - `plan`: a package's files through the package's own build-plan compile
- *   (`compilePackageBuildPlan`), with `PUBLISHER_MATERIALIZE` on unless the
- *   spec installs other settings;
+ *   (`compilePackageBuildPlan`), with the spec's settings installed;
  * - `servedCopy`: a model's files written as a package's are, so a served
  *   copy (which reads the author's own files) can re-root them.
  *
@@ -32,7 +31,7 @@ import { afterAll, afterEach, beforeEach } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { pathToFileURL } from "url";
+import { compileURL } from "../service/core/compile_root";
 import type { FinishedBuildPlan } from "../service/materialization/plan/build_plan";
 import { compilePackageBuildPlan } from "../service/materialization/plan/build_plan_compile";
 import type { MaterializePlan } from "../service/materialization/domain/table_plans";
@@ -67,15 +66,15 @@ function writeServedCopyFiles(
    parent: string,
 ): ServedCopyFiles {
    const dir = fs.mkdtempSync(path.join(parent, "served-copy-"));
-   // pathToFileURL, as Malloy normalizes it, so the copy's location URLs match.
-   const urlOf = (file: string) => pathToFileURL(path.join(dir, file)).href;
+   // The URLs a package's files compile under, wherever they are.
+   const urlOf = (file: string) => compileURL(file).href;
    const byUrl = new Map<string, string>();
    for (const [file, text] of Object.entries(files)) {
       fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       fs.writeFileSync(path.join(dir, file), text);
       byUrl.set(urlOf(file), text);
    }
-   return { dir, root: `${pathToFileURL(dir).href}/`, urlOf, byUrl };
+   return { dir, root: compileURL("./").href, urlOf, byUrl };
 }
 
 /** Where `compile` and `runtime` place their in-memory files. */
@@ -189,20 +188,25 @@ export interface PlannedPackage {
 
 export interface PlanPackages {
    /** Write `files` as a package and compile its build plan. */
-   plan(files: ModelFiles): Promise<PlannedPackage>;
+   plan(
+      files: ModelFiles,
+      overrides?: Parameters<
+         ReturnType<typeof tempBuildPlanPackages>["create"]
+      >[1],
+   ): Promise<PlannedPackage>;
    /** Write `files` as a package, uncompiled. */
    create: ReturnType<typeof tempBuildPlanPackages>["create"];
    /**
-    * Install `env` over `PUBLISHER_MATERIALIZE=true` for the rest of this
-    * test, in place of what was installed before it.
+    * Install `env` for the rest of this test, in place of what was
+    * installed before it.
     */
    settings(env?: Record<string, string>): void;
 }
 
 /**
- * Temporary packages whose build plans the spec compiles, with
- * `PUBLISHER_MATERIALIZE=true` (and `env`) installed before each test and
- * restored, and the packages removed, after it.
+ * Temporary packages whose build plans the spec compiles, with `env`
+ * installed before each test and restored, and the packages removed, after
+ * it.
  */
 export function planPackages(
    env: Record<string, string> = {},
@@ -214,7 +218,7 @@ export function planPackages(
    const settings = (more: Record<string, string> = env) => {
       restore?.();
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true", ...more },
+         env: { ...more },
       }).restore;
    };
    beforeEach(() => settings());
@@ -226,8 +230,8 @@ export function planPackages(
    return {
       create: packages.create,
       settings,
-      async plan(files) {
-         const pkg = await packages.create(files);
+      async plan(files, overrides) {
+         const pkg = await packages.create(files, overrides);
          return {
             pkg,
             c: await compilePackageBuildPlan(pkg, undefined, compileOptions),

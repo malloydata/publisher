@@ -1,0 +1,5 @@
+{
+  "name": "feederwatch-fast",
+  "version": "0.0.1",
+  "description": "Project FeederWatch, every season from 1988-89 to 2023-24: feederwatch-slow after the latency loop. The dashboard's slow views, the checklists source and a species-richness rollup are stored tables, so the dashboard opens in about a second instead of half a minute."
+}

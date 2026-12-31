@@ -9,21 +9,22 @@
  * real Environment and MaterializationService on DuckDB.
  */
 
+import { spyOnDuckDB } from "../../src/test_helpers/duckdb_prototype_spy";
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 import type {
    Materialization,
    ResourceRepository,
 } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import {
@@ -31,6 +32,7 @@ import {
    disposeTempStorage,
 } from "../../src/test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -100,7 +102,7 @@ describe("a #(materialize) chain across files", () => {
 
    beforeEach(async () => {
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       await __setPackageLoadPoolForTests(null);
       ({ root, envPath, db, repo } = await openTempStorage("cross-file-", {
@@ -109,10 +111,7 @@ describe("a #(materialize) chain across files", () => {
       }));
       statements = [];
       const runSQL = MalloyDuckDBConnection.prototype.runSQL;
-      spy = spyOn(
-         MalloyDuckDBConnection.prototype,
-         "runSQL",
-      ).mockImplementation(function (
+      spy = spyOnDuckDB("runSQL").mockImplementation(function (
          this: MalloyDuckDBConnection,
          sql: string,
          ...rest: unknown[]
@@ -158,6 +157,19 @@ describe("a #(materialize) chain across files", () => {
          if (Date.now() > deadline) throw new Error("run never settled");
          await new Promise((resolve) => setTimeout(resolve, 20));
       }
+   }
+
+   /** Strips `name`'s `dataAsOf` from a committed run, as an earlier release left it. */
+   async function withoutAnchor(m: Materialization, name: string) {
+      const manifest = structuredClone(m.manifest) as {
+         entries: Record<string, Entry & { dataAsOf?: string }>;
+      };
+      for (const e of Object.values(manifest.entries)) {
+         if (e.sourceName === name) delete e.dataAsOf;
+      }
+      await repo.updateMaterialization(m.id, {
+         manifest: manifest as never,
+      });
    }
 
    const entryOf = (m: Materialization, name: string) => {
@@ -210,13 +222,11 @@ describe("a #(materialize) chain across files", () => {
       givens?: Record<string, unknown>,
    ) {
       const pkg = await env.getPackage(parsePackageName(PKG), false);
-      const result = await pkg
-         .getModel(model)!
-         .runQuery(
-            unrecordedAudit(),
-            { query, ...(givens ? { givens } : {}) } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(pkg, model))!.runQuery(
+         unrecordedAudit(),
+         { query, ...(givens ? { givens } : {}) } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       return {
          rows: plain(result.compactResult as Record<string, unknown>[]),
          servedBy: result.path?.servedBy?.kind ?? "live",
@@ -307,6 +317,47 @@ describe("a #(materialize) chain across files", () => {
          expect(answered.rows).toEqual(live.get(liveKey(query, givens))!);
       }
    }
+
+   it("builds a child, a view and a query from the raw rows when their parent's file sets a time zone", async () => {
+      await setUp({
+         "a.malloy": TWO_FILES["a.malloy"].replace(
+            "raw extend {\n",
+            "raw extend {\n  timezone: 'Europe/Paris'\n",
+         ),
+         "b.malloy": `import "a.malloy"
+
+#(materialize) name="child_t"
+source: child is parent extend { dimension: label is concat(cat, '-', sub) }
+
+source: viewed is parent extend {
+  #(materialize) name="view_t"
+  view: by_cat is { group_by: cat; aggregate: total }
+}
+
+#(materialize) name="query_t"
+query: named is parent -> { group_by: cat; aggregate: total }
+`,
+      });
+      const m = await build();
+      expect([m.status, m.error]).toEqual(["MANIFEST_FILE_READY", null]);
+      for (const name of ["child", "viewed__by_cat__view", "named__query"]) {
+         const entry = entryOf(m, name);
+         expect(entry.upstreamReuse).toBeUndefined();
+         const create = createdBy(entry.physicalTableName);
+         expect(create).toContain(RAW_MARK);
+         expect(create).not.toContain(entryOf(m, "parent").physicalTableName);
+         expect(
+            await rowsOf(`SELECT * FROM ${entry.physicalTableName}`),
+         ).toEqual(await rowsOf(await plannedSQL(entry)));
+      }
+      const answered = await answer("b.malloy", "run: named");
+      expect(answered.servedBy).toBe("query");
+      expect(answered.rows).toEqual([
+         { cat: "a", total: 3.5 },
+         { cat: "b", total: 4.25 },
+         { cat: "c", total: -3 },
+      ]);
+   });
 
    it("builds a child over its parent's table in another file: the warehouse build's rows, and live's answers", async () => {
       await setUp(TWO_FILES);
@@ -479,7 +530,7 @@ source: child is mid2 extend {
       await expectChained(m, chain, queries, false);
    });
 
-   it("builds a child from the warehouse when a file between declares a #(materialize) it does not plan, with the same rows", async () => {
+   it("builds a child over its parent's table through a file between that declares a #(materialize) it refuses, with the same rows", async () => {
       await setUp({
          ...THROUGH_THIRD,
          // Refused, for itself alone: its inlined join's rows read the
@@ -506,8 +557,12 @@ source: mid is parent extend {
             (s) => s.name === "mid",
          ),
       ).toBe(false);
+      // `mid` has no table, so the walk passes through it, as through any
+      // declaration, to `parent`: never over the raw chain.
       const child = entryOf(m, "child");
-      expect(createdBy(child.physicalTableName)).toContain(RAW_MARK);
+      const create = createdBy(child.physicalTableName);
+      expect(create).toContain(entryOf(m, "parent").physicalTableName);
+      expect(create).not.toContain(RAW_MARK);
       expect(await rowsOf(`SELECT * FROM ${child.physicalTableName}`)).toEqual(
          await rowsOf(await plannedSQL(child)),
       );
@@ -527,8 +582,9 @@ source: mid is parent extend {
          "MANIFEST_FILE_READY",
          null,
       ]);
-      // The parent declares no window, so its carried table has no anchor.
-      expect(entryOf(first, "parent").dataAsOf).toBeUndefined();
+      // An entry an earlier release committed carries no anchor.
+      expect(entryOf(first, "parent").dataAsOf).toBeDefined();
+      await withoutAnchor(first, "parent");
       // Only the child changes.
       fs.writeFileSync(
          path.join(envPath, PKG, "b.malloy"),
@@ -560,10 +616,7 @@ source: mid is parent extend {
 
    it("builds a child over a gated parent's table, and answers each caller as live", async () => {
       const gated = installSettings({
-         env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       await __setPackageLoadPoolForTests(null);
       try {

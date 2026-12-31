@@ -11,7 +11,7 @@
  * source's entry-point gates written on it as note lines ({@link gateLines}):
  * every gate the governor keys on that source (by name, then by `sourceID`)
  * finds its graft target in the variant, exactly as the served copy keeps it
- * by re-rooting the author's own file (R3, route then govern). The file's
+ * by re-rooting the author's own file (route then govern). The file's
  * other names come from a copy of it (`<file><copySuffix>`), and the query
  * model imports every name of the author's model from its declaring file,
  * the redeclared source from the overlay.
@@ -27,21 +27,26 @@
  * persisted table.
  */
 
-import { modelDefOf } from "../../governance/ir/compiled_model";
-import type { ModelDef, ModelMaterializer } from "@malloydata/malloy";
+import { parseSourceID } from "../../core/source_identity";
+import { modelDefOf } from "../../model/ir/compiled_model";
+import {
+   MalloyError,
+   type ModelDef,
+   type ModelMaterializer,
+} from "@malloydata/malloy";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import type { GraftRuntime } from "../../gate_classification";
-import { collectEntryPointGates } from "../../gate_classification";
-import { doubleQuotedString, identifier } from "../../malloy_text";
-import type { ModelConnectionInput } from "../../model_runtime";
-import { overlayKey } from "../../overlay_key";
-import { splitSourceID } from "../domain/table_plans";
+import type { GraftRuntime } from "../../governance/gate_classification";
+import { collectEntryPointGates } from "../../governance/gate_classification";
+import { doubleQuotedString, identifier } from "../../core/malloy_text";
+import type { ModelConnectionInput } from "../../model/model_runtime";
+import { overlayKey } from "../../core/overlay_key";
 import { applyEdits, importRewrites } from "../text/declaration_text";
 import { SourceMap } from "../text/source_map";
 import type { GeneratedFiles } from "../text/generated_files";
-import { packageFiles } from "../text/package_files";
+import { servedPackageFiles } from "../text/package_files";
 import { authorNameImports, relativeImport } from "./author_imports";
+import { compileFile } from "../../core/compile_root";
 
 /** A variant compiled over the author's declaring file. */
 interface CompiledDeclaringFileVariant {
@@ -50,6 +55,11 @@ interface CompiledDeclaringFileVariant {
    /** The runtime the variant compiled in, which a graft on it reloads through. */
    runtime?: GraftRuntime;
    error?: string;
+   /**
+    * For an error of the compile: the lines of the leg's declaration it is
+    * at, from 0. Absent when it is not in the declaration alone.
+    */
+   errorLines?: number[];
 }
 
 /** What the leg's declaration callback is handed. */
@@ -95,6 +105,8 @@ export async function compileDeclaringFileVariant(args: {
    /** The connections the variant compiles with (a destination's included). */
    config: ModelConnectionInput;
    modelDef: ModelDef;
+   /** The texts `modelDef` compiled from, when the version kept them. */
+   compiledTexts: ReadonlyMap<string, string> | undefined;
    /**
     * The redeclared source's `sourceID` (the author's). Absent for a variant
     * that redeclares only `alsoRedeclared` names, in `declaringURL`.
@@ -109,28 +121,27 @@ export async function compileDeclaringFileVariant(args: {
     */
    alsoRedeclared?: readonly string[];
    /**
+    * The author's model's other names for the source that `sourceID` names, in any
+    * file, which then read what is redeclared too.
+    */
+   otherNames?: ReadonlySet<string>;
+   /**
     * Names the declaration adds to the overlay that the query model must see
     * as well (a generated source a redeclared query names).
     */
    alsoExported?: readonly string[];
    /** Appended to the declaring file's path to name its copy. */
    copySuffix: string;
+   /**
+    * The file that declares the named query the caller runs. When it is the
+    * author's model, that file keeps reading the overlay, so the query reads
+    * the redeclared source.
+    */
+   calledQueryURL?: string;
    /** The query model's URL, beside the author's model. */
    queryModelURL: URL;
    /** The `##!` line both generated files start with. */
    flags: string;
-   /**
-    * The file set the variant is compiled over in place of the author's
-    * blanked files: a served copy's (`ServedCopyJoinBasis`), keyed by the
-    * author's own file URLs, so the redeclared source keeps its `sourceID`.
-    * Its `modelDef` (the copy's) names what the query model imports; the
-    * gates are still the author's (`modelDef`). The copy's files are read
-    * and compiled with `config`.
-    */
-   basis?: {
-      files: ReadonlyMap<string, string>;
-      modelDef: ModelDef;
-   };
    declare(
       ctx: DeclaringFileContext,
    ): string | { error: string } | Promise<string | { error: string }>;
@@ -144,20 +155,18 @@ export async function compileDeclaringFileVariant(args: {
            : { error: "no declaring file" };
    if ("error" in declared) return declared;
    const { declaringURL, copyURL, copyName } = declared;
-   const modelFile = path.join(packagePath, modelPath);
-   const authorFiles = packageFiles(
+   const modelFile = compileFile(modelPath);
+   // As the served model read its files (a broken save since is not read).
+   const authorFiles = servedPackageFiles(
       packagePath,
       modelPath,
-      args.basis ? args.config : packageConfig,
+      packageConfig,
+      args.compiledTexts,
    );
-   // The author's files with source-level `#@` lines blanked (or the
-   // basis's), the declaring file's under the copy.
-   const blanked = args.basis
-      ? new Map(args.basis.files)
-      : await authorFiles.blanked(modelDef);
+   // The author's files with source-level `#@` lines blanked, the declaring
+   // file's under the copy.
+   const blanked = await authorFiles.blanked(modelDef);
    if (!blanked) return { error: "a source-level #@ line not set aside" };
-   // The model whose names the overlay and the query model import.
-   const namesModel = args.basis?.modelDef ?? modelDef;
    const overlay = new Map<string, string>();
    for (const [url, text] of blanked) {
       if (url !== overlayKey(declaringURL)) overlay.set(url, text);
@@ -182,34 +191,23 @@ export async function compileDeclaringFileVariant(args: {
       ...(source !== "" ? [source] : []),
       ...(args.alsoRedeclared ?? []),
    ]);
-   // Every other author file that imports the declaring file reads its copy,
-   // so a declaration there (a sibling extension of the redeclared source
-   // that reads a column the stored table lacks) compiles as the author's
-   // model does, and only the query model's run target reads the stored
-   // table (P2-41). The author's model is left alone when it exports a
-   // redeclared name: the query model imports that name from it.
-   const exported = new Set(
-      (namesModel as { exports?: string[] }).exports ?? [],
-   );
-   const modelHref = overlayKey(pathToFileURL(modelFile));
-   for (const importer of importersOf(namesModel, declaringURL)) {
-      if (
-         overlayKey(importer) === modelHref &&
-         [...redeclared].some((n) => exported.has(n))
-      ) {
-         continue;
-      }
-      const text =
-         overlay.get(overlayKey(importer)) ??
-         (await authorFiles.readIfAny(importer.href));
-      if (text === undefined) continue;
-      const retargeted = importsRetargeted(
-         text,
-         importer,
-         declaringURL,
-         copyURL,
-      );
-      if (retargeted !== undefined) overlay.set(importer.href, retargeted);
+   // The files this variant writes at an author file's URL, from the text
+   // the compile read: read as written, so a file an extract's compile
+   // re-roots is not refused as an edit of it.
+   const written = new Set<string>([overlayKey(declaringURL)]);
+   for (const importer of await retargetImporters({
+      namesModel: modelDef,
+      modelFile,
+      redeclared,
+      declaringURL,
+      copyURL,
+      overlay,
+      authorFiles,
+      ...(args.calledQueryURL !== undefined
+         ? { calledQueryURL: args.calledQueryURL }
+         : {}),
+   })) {
+      written.add(overlayKey(importer));
    }
    const declaration = await args.declare({
       declaringURL,
@@ -224,10 +222,7 @@ export async function compileDeclaringFileVariant(args: {
    });
    if (typeof declaration !== "string") return declaration;
    const others = copyNames.names.filter((n) => !redeclared.has(n));
-   const importOthers =
-      others.length > 0
-         ? `import { ${others.map((n) => identifier(n)).join(", ")} } from ${doubleQuotedString(copyName)}\n`
-         : "";
+   const importOthers = importLine(others, copyName);
    // Exported again, so a file that imports the declaring file whole (an
    // `index.malloy` re-exporting its sources) still sees every source and
    // query the author's file declares, not only the redeclared one.
@@ -239,22 +234,75 @@ export async function compileDeclaringFileVariant(args: {
       reexported.length > 0
          ? `export { ${[...redeclared, ...reexported].map((n) => identifier(n)).join(", ")} }\n`
          : "";
+   const before = `${args.flags}
+${importOthers}
+`;
    overlay.set(
       declaringURL.href,
-      `${args.flags}
-${importOthers}
-${declaration}
+      `${before}${declaration}
 ${exportAll}`,
    );
-   // The query model: the author's model's names, each from the file that
-   // declares it (the redeclared source from its declaring file's overlay).
+   overlay.set(
+      args.queryModelURL.href,
+      queryModelText(args, { declaringURL, copyURL, source, redeclared }),
+   );
+   let compiled;
+   try {
+      compiled = await servedPackageFiles(
+         packagePath,
+         modelPath,
+         args.config,
+         args.compiledTexts,
+         written,
+      ).compile(args.queryModelURL, overlay);
+   } catch (error) {
+      if (!(error instanceof MalloyError)) throw error;
+      const errorLines = linesWithin(declaration, error.problems, {
+         url: declaringURL,
+         firstLine: lineBreaksIn(before),
+      });
+      return { error: error.message, ...(errorLines ? { errorLines } : {}) };
+   }
+   const { runtime, materializer, model } = compiled;
+   return {
+      materializer,
+      modelDef: modelDefOf(model as unknown as { _modelDef: ModelDef }),
+      runtime: runtime as unknown as GraftRuntime,
+   };
+}
+
+/**
+ * The query model: the author's model's names, each from the file that declares it
+ * (the redeclared source from its declaring file's overlay).
+ */
+function queryModelText(
+   args: Parameters<typeof compileDeclaringFileVariant>[0],
+   {
+      declaringURL,
+      copyURL,
+      source,
+      redeclared,
+   }: {
+      declaringURL: URL;
+      copyURL: URL;
+      source: string;
+      redeclared: ReadonlySet<string>;
+   },
+): string {
    const imports = authorNameImports(
-      namesModel,
+      args.modelDef,
       args.queryModelURL,
-      pathToFileURL(modelFile).href,
+      pathToFileURL(compileFile(args.modelPath)).href,
       {
          // Seen from the overlay instead (see alsoExported).
          skip: new Set(args.alsoExported ?? []),
+         ...(args.otherNames && {
+            otherNames: {
+               names: args.otherNames,
+               url: declaringURL.href,
+               source,
+            },
+         }),
          redirect: {
             from: overlayKey(declaringURL),
             to: copyURL.href,
@@ -262,25 +310,103 @@ ${exportAll}`,
          },
       },
    );
-   const extra = (args.alsoExported ?? []).length
-      ? `import { ${(args.alsoExported ?? []).map((n) => identifier(n)).join(", ")} } from ${doubleQuotedString(relativeImport(args.queryModelURL, declaringURL.href) ?? "")}\n`
-      : "";
-   overlay.set(
-      args.queryModelURL.href,
-      `${args.flags}
-${imports}
-${extra}`,
+   const extra = importLine(
+      args.alsoExported ?? [],
+      relativeImport(args.queryModelURL, declaringURL.href) ?? "",
    );
-   const { runtime, materializer, model } = await packageFiles(
-      packagePath,
-      modelPath,
-      args.config,
-   ).compile(args.queryModelURL, overlay);
-   return {
-      materializer,
-      modelDef: modelDefOf(model as unknown as { _modelDef: ModelDef }),
-      runtime: runtime as unknown as GraftRuntime,
-   };
+   return `${args.flags}
+${imports}
+${extra}`;
+}
+
+function importLine(names: readonly string[], file: string): string {
+   return names.length > 0
+      ? `import { ${names.map((n) => identifier(n)).join(", ")} } from ${doubleQuotedString(file)}\n`
+      : "";
+}
+
+export function lineBreaksIn(text: string): number {
+   return text.split("\n").length - 1;
+}
+
+/** The lines of `text` the errors are at, or undefined when one is elsewhere. */
+function linesWithin(
+   text: string,
+   problems: MalloyError["problems"],
+   at: { url: URL; firstLine: number },
+): number[] | undefined {
+   const lines: number[] = [];
+   for (const { severity, at: place } of problems) {
+      if (severity !== "error") continue;
+      if (!place || overlayKey(place.url) !== overlayKey(at.url)) {
+         return undefined;
+      }
+      const line = place.range.start.line - at.firstLine;
+      if (line < 0 || line > lineBreaksIn(text)) return undefined;
+      lines.push(line);
+   }
+   return lines.length > 0 ? lines : undefined;
+}
+
+/**
+ * Every other author file that imports the declaring file reads its copy,
+ * so a declaration there (a sibling extension of the redeclared source that
+ * reads a column the stored table lacks) compiles as the author's model
+ * does, and only the query model's run target reads the stored table. The
+ * author's model is left alone when it exports a redeclared name: the query
+ * model imports that name from it, and when it declares the named query the
+ * caller runs: the query model imports that query from it. A sibling
+ * declaration there that the stored table cannot serve then fails the
+ * variant's compile, and the query answers live. Each retargeted file is
+ * set in `overlay`; returns their URLs.
+ */
+async function retargetImporters(args: {
+   namesModel: ModelDef;
+   modelFile: string;
+   redeclared: ReadonlySet<string>;
+   declaringURL: URL;
+   copyURL: URL;
+   overlay: Map<string, string>;
+   authorFiles: GeneratedFiles;
+   calledQueryURL?: string;
+}): Promise<URL[]> {
+   const { namesModel, redeclared, declaringURL, copyURL, overlay } = args;
+   const exported = new Set(
+      (namesModel as { exports?: string[] }).exports ?? [],
+   );
+   const modelHref = overlayKey(pathToFileURL(args.modelFile));
+   const calledInModel =
+      args.calledQueryURL !== undefined &&
+      overlayKey(args.calledQueryURL) === modelHref;
+   const retargetedURLs: URL[] = [];
+   for (const importer of importersOf(namesModel, declaringURL)) {
+      // `importersOf` returns only the model file (its edges are the root
+      // file's own imports). Were it widened to follow the import tree, this
+      // exemption would have to cover every file on the caller's import path
+      // from the called query's file down to the declaring file, or a named
+      // query read through an intermediate file would answer live again.
+      if (
+         overlayKey(importer) === modelHref &&
+         (calledInModel || [...redeclared].some((n) => exported.has(n)))
+      ) {
+         continue;
+      }
+      const text =
+         overlay.get(overlayKey(importer)) ??
+         (await args.authorFiles.readIfAny(importer.href));
+      if (text === undefined) continue;
+      const retargeted = importsRetargeted(
+         text,
+         importer,
+         declaringURL,
+         copyURL,
+      );
+      if (retargeted !== undefined) {
+         overlay.set(importer.href, retargeted);
+         retargetedURLs.push(importer);
+      }
+   }
+   return retargetedURLs;
 }
 
 /**
@@ -293,7 +419,7 @@ export function declaringFileOf(
    sourceID: string,
    copySuffix: string,
 ): DeclaringFile {
-   const declared = splitSourceID(sourceID);
+   const declared = parseSourceID(sourceID);
    if (!declared) return { error: "no declaring file" };
    return declaringFileAt(declared.name, declared.url, copySuffix);
 }
@@ -406,7 +532,7 @@ const GATE_ROUTES = new Set(["authorize", "access_filter"]);
 /**
  * The source's entry-point gates (the governor's walk: own, inherited, a
  * derivation's base), as note lines for the variant's source, so `govern()`
- * finds them there (R3). Throws when one cannot be written as a single line:
+ * finds them there. Throws when one cannot be written as a single line:
  * the variant is then not compiled and the stored table not read.
  */
 function gateLines(modelDef: ModelDef, sourceID: string): string {

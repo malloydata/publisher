@@ -8,7 +8,7 @@
  * `Package.create` in the load worker, the package's own build plan and
  * bindings), its plan compiled again on this thread to read the internals,
  * every planned table built and bound, and a fixed query set run live, then
- * served with the materialize switch off and on.
+ * served.
  *
  * It writes up to four goldens under `<area>/<case>`:
  *
@@ -26,17 +26,16 @@
  */
 
 import type { GivenValue } from "@malloydata/malloy";
-import { unrecordedAudit } from "../../../src/service/access_record";
+import { unrecordedAudit } from "../../../src/service/governance/access_record";
+import { COMPILE_ROOT } from "../../../src/service/core/compile_root";
 import { compilePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
-import { QueryPrivileges } from "../../../src/service/model_query_request";
-import { servedCopyAlias } from "../../../src/service/materialization/serve/served_copy_config";
+import { QueryPrivileges } from "../../../src/service/query/model_query_request";
 import {
    rowDifference,
    type Row,
 } from "../../../src/test_helpers/conformance/answer_difference";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
-   LAKE,
    type loadFixture,
    type Outcome,
    PackageCaseLoadError,
@@ -45,6 +44,7 @@ import {
 } from "../../../src/test_helpers/conformance/package_runner";
 import {
    addressesOf,
+   fixedTextAddresses,
    GeneratedFiles,
    internalPlans,
    learnAddresses,
@@ -53,6 +53,7 @@ import {
    sqlFingerprint,
 } from "./capture";
 import { Normalizer } from "./normalize";
+import { heldModel } from "../../../src/test_helpers/spec_environment";
 
 /** One query a case runs, live and served. */
 export interface GoldenQuery {
@@ -73,8 +74,8 @@ export interface GoldenCase {
    entry: string;
    queries: GoldenQuery[];
    /**
-    * Settings beyond the harness's (`PERSIST_STORAGE_MODE=on` and the
-    * materialize switch), such as `PUBLISHER_MATERIALIZE_GATED_SOURCES`.
+    * Settings beyond the harness's, such as
+    * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION`.
     * A case with any loads in a load pool of its own.
     */
    env?: Record<string, string>;
@@ -86,14 +87,12 @@ export type CaseGoldens = Record<
    string | undefined
 >;
 
-const SWITCHES: Switch[] = ["off", "on"];
+const SWITCHES: Switch[] = ["on"];
 
-/** Install the case's settings with the materialize switch as given; returns the restore. */
-function settingsFor(c: GoldenCase, materialize: Switch): () => void {
+/** Install the case's settings; returns the restore. */
+function settingsFor(c: GoldenCase): () => void {
    return installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
-         PUBLISHER_MATERIALIZE: materialize === "on" ? "true" : "false",
          ...c.env,
       },
    }).restore;
@@ -107,7 +106,6 @@ function firstLine(normalizer: Normalizer, error: string): string {
 /** Load, plan, build, bind and query one case, and render its goldens. */
 export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
    const normalizer = new Normalizer();
-   normalizer.addAlias(servedCopyAlias(LAKE), LAKE);
    const buildFiles = new GeneratedFiles();
    const servedFiles = new GeneratedFiles();
    let plan: Record<string, unknown> = {};
@@ -121,7 +119,7 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
             model: q.model ?? c.entry,
             givens: q.givens as Record<string, GivenValue> | undefined,
          })),
-         settings: (pass) => settingsFor(c, pass ?? "on"),
+         settings: () => settingsFor(c),
          passes: SWITCHES,
          // A load worker reads its settings at spawn: a case with settings
          // of its own plans in a pool made under them, and the next case's
@@ -132,8 +130,12 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
             normalizer.addRoot(loader.root);
             const pkg = loader.pkg;
             normalizer.addRoot(pkg.getPackagePath(), "<pkg>");
+            normalizer.addRoot(COMPILE_ROOT, "<pkg>");
             const loadWarnings = pkg.getPackageMetadata().warnings ?? [];
-            const wirePlan = pkg.getBuildPlan();
+            // The one plan, every kind's entries (a content address that
+            // moved in it fails these goldens), less its `indexes`, which
+            // index_upstreams.golden.json pins.
+            const { indexes: _indexes, ...wirePlan } = pkg.getBuildPlan();
 
             // The plan again, on this thread, for the internals and the generated text.
             let compiled:
@@ -148,11 +150,21 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
                planError =
                   error instanceof Error ? error.message : String(error);
             }
-            addresses = compiled ? addressesOf(compiled) : [];
+            // Each address under fixed connection identities: the same on
+            // every machine, whatever path the package's sandbox reads.
+            addresses = compiled
+               ? addressesOf(
+                    compiled,
+                    await fixedTextAddresses(
+                       compiled,
+                       await pkg.storedAddressPort(),
+                    ),
+                 )
+               : [];
             learnAddresses(normalizer, addresses);
 
             plan = {
-               wirePlan: wirePlan && {
+               wirePlan: {
                   ...wirePlan,
                   sources: Object.fromEntries(
                      Object.entries(wirePlan.sources).map(([id, s]) => [
@@ -202,7 +214,9 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
          verdicts: fixture.verdicts,
          warnings: fixture.warnings,
       },
-      queries: run.served.flatMap((p) => p.results),
+      queries: run.served
+         .flatMap((p) => p.results)
+         .map((q) => fingerprintTableSql(normalizer, q)),
    };
    return {
       "plan.json": normalizer.json(plan),
@@ -220,6 +234,28 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
    };
 }
 
+/**
+ * A served query with its path's `servedBy.tableSql` as a fingerprint, as the
+ * plan golden keeps its SQL: the build SQL's text is the build golden's, so a
+ * change in how the compiler formats SQL does not churn every serve golden.
+ */
+function fingerprintTableSql(normalizer: Normalizer, query: unknown): unknown {
+   const path = (query as { path?: unknown } | undefined)?.path as
+      | { servedBy?: { tableSql?: unknown } & Record<string, unknown> }
+      | undefined;
+   if (path?.servedBy?.tableSql === undefined) return query;
+   return {
+      ...(query as Record<string, unknown>),
+      path: {
+         ...path,
+         servedBy: {
+            ...path.servedBy,
+            tableSql: sqlFingerprint(normalizer, path.servedBy.tableSql),
+         },
+      },
+   };
+}
+
 /** One served query: what answered, against live, and the access record's governance fields. */
 async function serveOne(
    pkg: Awaited<ReturnType<typeof loadFixture>>["pkg"],
@@ -232,7 +268,7 @@ async function serveOne(
       malloy: q.malloy,
       ...(q.givens ? { givens: Object.keys(q.givens).sort() } : {}),
    };
-   const model = pkg.getModel(modelPath);
+   const model = await heldModel(pkg, modelPath);
    if (!model) return { ...head, error: `${modelPath} did not load` };
    const audit = unrecordedAudit();
    try {

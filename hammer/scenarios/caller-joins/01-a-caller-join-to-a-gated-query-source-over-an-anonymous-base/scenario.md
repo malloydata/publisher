@@ -28,8 +28,6 @@ given is still refused.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.cj_projects
 
 | tenant_id:text | project_id:int |

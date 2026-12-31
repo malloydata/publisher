@@ -1,0 +1,22 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "materialize-invalid",
+        "message": "#(materialize) on source \"by_region\" is invalid: one of its lines reads the server's environment (`@env.`), which a materialization annotation may not: Publisher never reads it, so the line's directives are lost. Write the value into the model.",
+        "model": "per.malloy",
+        "outcome": "malformed",
+        "route": "materialize",
+        "subject": "by_region"
+      }
+    ],
+    "builds": [],
+    "kinds": {},
+    "materializePlans": {},
+    "rollupPlans": {},
+    "sourceGateOutcomes": {},
+    "sourceModelPaths": {}
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": null
+}

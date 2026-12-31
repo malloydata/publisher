@@ -1,0 +1,325 @@
+{
+  "bind": {
+    "buildErrors": {},
+    "built": [
+      {
+        "name": "lines__rollup__order_id__906dde44",
+        "tier": "database"
+      },
+      {
+        "name": "lines_in__rollup__order_id__167673e5",
+        "tier": "database"
+      }
+    ],
+    "verdicts": [],
+    "warnings": []
+  },
+  "queries": [
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "lines.qty_total"
+          },
+          {
+            "classifications": [],
+            "path": "region"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "722321626af5c7d2",
+          "kind": "reduce",
+          "measures": [
+            "lines.qty_total"
+          ],
+          "source": "orders_args",
+          "stages": 1
+        },
+        "source": "orders_args"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders_args -> { group_by: region; aggregate: lines.qty_total }",
+      "path": {
+        "considered": [
+          {
+            "grain": [
+              "order_id"
+            ],
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "queryKind": "through_join",
+            "reason": "MISSING_FIELD",
+            "sourceName": "lines_in",
+            "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c",
+            "viewCount": 0
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "lines.qty_total"
+          ],
+          "sourceName": "orders_args"
+        },
+        "servedBy": {
+          "kind": "live"
+        },
+        "warnings": []
+      },
+      "query": "a join with arguments, live",
+      "servedBy": "live",
+      "servedFrom": null,
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "lines.qty_total"
+          },
+          {
+            "classifications": [],
+            "path": "region"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "39695176539fd439",
+          "kind": "reduce",
+          "measures": [
+            "lines.qty_total"
+          ],
+          "source": "orders_defaults",
+          "stages": 1
+        },
+        "source": "orders_defaults"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders_defaults -> { group_by: region; aggregate: lines.qty_total }",
+      "path": {
+        "considered": [
+          {
+            "grain": [
+              "order_id"
+            ],
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "queryKind": "through_join",
+            "reason": "MISSING_FIELD",
+            "sourceName": "lines_in",
+            "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c",
+            "viewCount": 0
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "lines.qty_total"
+          ],
+          "sourceName": "orders_defaults"
+        },
+        "servedBy": {
+          "kind": "live"
+        },
+        "warnings": []
+      },
+      "query": "a join with the defaults written out, past the arguments rule",
+      "servedBy": "live",
+      "servedFrom": null,
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "qty_total"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "3460c6aa3ca133e9",
+          "kind": "reduce",
+          "measures": [
+            "qty_total"
+          ],
+          "source": "lines_other",
+          "stages": 1
+        },
+        "source": "lines_other"
+      },
+      "equalToLive": true,
+      "malloy": "run: lines_other -> { aggregate: qty_total }",
+      "path": {
+        "considered": [
+          {
+            "detail": "a rollup answers the queries on the source that declares it, not those on a source that extends it",
+            "grain": [
+              "order_id"
+            ],
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "queryKind": "extension",
+            "reason": "MISSING_FIELD",
+            "sourceName": "lines_in",
+            "tableId": "15b408dd3c121aa3fbb14ad1710468610cea374ed05b6c0eb2d333db23692e3c",
+            "viewCount": 0
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "rollup",
+            "origin": "rollup",
+            "relationship": "sibling",
+            "sourceName": "lines",
+            "tableId": "3337cba636973c4808122aae6f724c359c96796dc5bba96802fa9b76c1991dcc"
+          }
+        ],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [],
+          "measures": [
+            "qty_total"
+          ],
+          "sourceName": "lines_other"
+        },
+        "servedBy": {
+          "kind": "live"
+        },
+        "warnings": []
+      },
+      "query": "an extension of an invocation, live",
+      "servedBy": "live",
+      "servedFrom": null,
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "lines.qty_total"
+          },
+          {
+            "classifications": [],
+            "path": "region"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "0cd70c10bfe466ae",
+          "kind": "reduce",
+          "measures": [
+            "lines.qty_total"
+          ],
+          "source": "orders_typed",
+          "stages": 1
+        },
+        "source": "orders_typed"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders_typed -> { group_by: region; aggregate: lines.qty_total }",
+      "path": {
+        "considered": [
+          {
+            "grain": [
+              "order_id"
+            ],
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "queryKind": "through_join",
+            "reason": "MISSING_FIELD",
+            "sourceName": "lines",
+            "tableId": "3337cba636973c4808122aae6f724c359c96796dc5bba96802fa9b76c1991dcc",
+            "viewCount": 0
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "lines.qty_total"
+          ],
+          "sourceName": "orders_typed"
+        },
+        "servedBy": {
+          "kind": "live"
+        },
+        "warnings": []
+      },
+      "query": "a key compared across types, live",
+      "servedBy": "live",
+      "servedFrom": null,
+      "switch": "on"
+    }
+  ]
+}

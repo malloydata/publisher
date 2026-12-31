@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -8,25 +7,197 @@
         "dependsOn": {
           "big_orders@<hammer>/fmj/fmj.malloy": [],
           "broken_orders@<hammer>/fmj/fmj.malloy": [],
-          "north_orders@<hammer>/fmj/fmj.malloy": [],
+          "north_orders@<hammer>/fmj/fmj.malloy": [
+            "regions@<hammer>/fmj/fmj.malloy"
+          ],
           "regions@<hammer>/fmj/fmj.malloy": []
         },
         "order": [
-          "regions@<hammer>/fmj/fmj.malloy",
-          "north_orders@<hammer>/fmj/fmj.malloy",
+          "big_orders@<hammer>/fmj/fmj.malloy",
           "broken_orders@<hammer>/fmj/fmj.malloy",
-          "big_orders@<hammer>/fmj/fmj.malloy"
+          "regions@<hammer>/fmj/fmj.malloy",
+          "north_orders@<hammer>/fmj/fmj.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "big_orders@<hammer>/fmj/fmj.malloy": "persist",
-      "broken_orders@<hammer>/fmj/fmj.malloy": "persist",
-      "north_orders@<hammer>/fmj/fmj.malloy": "persist",
-      "regions@<hammer>/fmj/fmj.malloy": "persist"
+      "big_orders@<hammer>/fmj/fmj.malloy": "materialize",
+      "broken_orders@<hammer>/fmj/fmj.malloy": "materialize",
+      "north_orders@<hammer>/fmj/fmj.malloy": "materialize",
+      "regions@<hammer>/fmj/fmj.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "big_orders@<hammer>/fmj/fmj.malloy": {
+        "buildSourceName": "big_orders__mat",
+        "columns": [
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          }
+        ],
+        "persist": {
+          "name": "fmj_big"
+        },
+        "sourceID": "big_orders@<hammer>/fmj/fmj.malloy",
+        "sourceName": "big_orders",
+        "storedColumns": [
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region_id",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "broken_orders@<hammer>/fmj/fmj.malloy": {
+        "buildSourceName": "broken_orders__mat",
+        "columns": [
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          }
+        ],
+        "persist": {
+          "name": "fmj_broken"
+        },
+        "sourceID": "broken_orders@<hammer>/fmj/fmj.malloy",
+        "sourceName": "broken_orders",
+        "storedColumns": [
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region_id",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "north_orders@<hammer>/fmj/fmj.malloy": {
+        "buildSourceName": "north_orders__mat",
+        "columns": [
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          }
+        ],
+        "joinedStored": [
+          {
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 89,
+                  "line": 3
+                },
+                "start": {
+                  "character": 8,
+                  "line": 3
+                }
+              },
+              "url": "<hammer>/fmj/fmj.malloy"
+            },
+            "sourceID": "regions@<hammer>/fmj/fmj.malloy",
+            "sourceName": "regions"
+          }
+        ],
+        "persist": {
+          "name": "fmj_north"
+        },
+        "sourceID": "north_orders@<hammer>/fmj/fmj.malloy",
+        "sourceName": "north_orders",
+        "storedColumns": [
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region_id",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "regions@<hammer>/fmj/fmj.malloy": {
+        "buildSourceName": "regions__mat",
+        "columns": [
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          },
+          {
+            "column": "region_name",
+            "computed": false,
+            "dimension": "region_name"
+          }
+        ],
+        "persist": {
+          "name": "fmj_regions_t"
+        },
+        "sourceID": "regions@<hammer>/fmj/fmj.malloy",
+        "sourceName": "regions",
+        "storedColumns": [
+          {
+            "name": "region_id",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "region_name",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "big_orders@<hammer>/fmj/fmj.malloy": {
@@ -62,11 +233,7 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "regions@<hammer>/fmj/fmj.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "north_orders@<hammer>/fmj/fmj.malloy"
+              "sourceID": "big_orders@<hammer>/fmj/fmj.malloy"
             },
             {
               "dependsOn": [],
@@ -74,7 +241,13 @@
             },
             {
               "dependsOn": [],
-              "sourceID": "big_orders@<hammer>/fmj/fmj.malloy"
+              "sourceID": "regions@<hammer>/fmj/fmj.malloy"
+            },
+            {
+              "dependsOn": [
+                "regions@<hammer>/fmj/fmj.malloy"
+              ],
+              "sourceID": "north_orders@<hammer>/fmj/fmj.malloy"
             }
           ]
         ]
@@ -85,9 +258,9 @@
     "refusedSources": {},
     "sources": {
       "big_orders@<hammer>/fmj/fmj.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "fmj_big",
-          "storage": "lake"
+          "name": "fmj_big"
         },
         "columns": [
           {
@@ -108,18 +281,18 @@
         "freshness": null,
         "modelPath": "fmj.malloy",
         "name": "big_orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "12947a8b49fa9f5f2081b0d2dcc7a398a3eb800823bf6f8e4494f89340a88e74",
+        "sourceEntityId": "78486fd836fe311a87a555c592c1adbafc2b548d6c37963a5470864c04a6271b",
         "sourceID": "big_orders@<hammer>/fmj/fmj.malloy",
-        "sql": "sha256:6f2c4677dd004c1f"
+        "sql": "sha256:a136a117c56c7a2d"
       },
       "broken_orders@<hammer>/fmj/fmj.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "fmj_broken",
-          "storage": "lake"
+          "name": "fmj_broken"
         },
         "columns": [
           {
@@ -140,18 +313,18 @@
         "freshness": null,
         "modelPath": "fmj.malloy",
         "name": "broken_orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f876cebac232b0d36368548a60e71e8500d2c75ed9e1dd0da56eed67b1aac898",
+        "sourceEntityId": "e7c07631c2d2ebcea4046c49827592d11d7ea72ec908f46fc9a1141cb34ca6ed",
         "sourceID": "broken_orders@<hammer>/fmj/fmj.malloy",
-        "sql": "sha256:6f2c4677dd004c1f"
+        "sql": "sha256:6fb71faafd3f2349"
       },
       "north_orders@<hammer>/fmj/fmj.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "fmj_north",
-          "storage": "lake"
+          "name": "fmj_north"
         },
         "columns": [
           {
@@ -172,18 +345,18 @@
         "freshness": null,
         "modelPath": "fmj.malloy",
         "name": "north_orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "c316755ea23a8572000cf35157fcef1e7ec66531a8ad3effc91072d515674fca",
+        "sourceEntityId": "65b92e97319d6b8db8f5c460dae471b06ae876c565584e9286b8385e3d2ebb44",
         "sourceID": "north_orders@<hammer>/fmj/fmj.malloy",
-        "sql": "sha256:6f2c4677dd004c1f"
+        "sql": "sha256:745bebc869e76794"
       },
       "regions@<hammer>/fmj/fmj.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "fmj_regions",
-          "storage": "lake"
+          "name": "fmj_regions_t"
         },
         "columns": [
           {
@@ -200,13 +373,13 @@
         "freshness": null,
         "modelPath": "fmj.malloy",
         "name": "regions",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "41bb2149613988fd939c3f76d037a9ec4589048c3c09a8114c553f10828b2e3e",
+        "sourceEntityId": "a9f7c421535895c76ee6dd6453ae18f57669d8f8d440c1f8138a5bd6a0e41ea4",
         "sourceID": "regions@<hammer>/fmj/fmj.malloy",
-        "sql": "sha256:068b5614efa39420"
+        "sql": "sha256:18292b6294a9f82d"
       }
     }
   }

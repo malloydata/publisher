@@ -12,11 +12,51 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "two_stage@<pkg>/m.malloy": "persist"
+      "two_stage@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "two_stage@<pkg>/m.malloy": {
+        "buildSourceName": "two_stage__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "customers",
+            "computed": false,
+            "dimension": "customers"
+          },
+          {
+            "column": "t2",
+            "computed": false,
+            "dimension": "t2"
+          }
+        ],
+        "persist": {
+          "name": "two_stage"
+        },
+        "sourceID": "two_stage@<pkg>/m.malloy",
+        "sourceName": "two_stage",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "customers",
+            "type": "BIGINT"
+          },
+          {
+            "name": "t2",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "two_stage@<pkg>/m.malloy": {
@@ -48,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "two_stage@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "two_stage"
         },
@@ -70,13 +111,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "two_stage",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "921510abab0f740ae898b326a5a3b03a271691c3a156ffd02ece7916f74c78f0",
+        "sourceEntityId": "f58aeea53601060ef41472142cf69470ed74ce9f0cb42186f64123eca7e28c9e",
         "sourceID": "two_stage@<pkg>/m.malloy",
-        "sql": "sha256:3bad007cf49c9676"
+        "sql": "sha256:dff08601e9628dd5"
       }
     }
   }

@@ -12,11 +12,51 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "order_summary@<pkg>/persist_schedule_test.malloy": "persist"
+      "order_summary@<pkg>/persist_schedule_test.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "order_summary@<pkg>/persist_schedule_test.malloy": {
+        "buildSourceName": "order_summary__mat",
+        "columns": [
+          {
+            "column": "category",
+            "computed": false,
+            "dimension": "category"
+          },
+          {
+            "column": "total_orders",
+            "computed": false,
+            "dimension": "total_orders"
+          },
+          {
+            "column": "total_revenue",
+            "computed": false,
+            "dimension": "total_revenue"
+          }
+        ],
+        "persist": {
+          "name": "order_summary"
+        },
+        "sourceID": "order_summary@<pkg>/persist_schedule_test.malloy",
+        "sourceName": "order_summary",
+        "storedColumns": [
+          {
+            "name": "category",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total_orders",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_revenue",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "order_summary@<pkg>/persist_schedule_test.malloy": {
@@ -52,6 +92,7 @@
     "refusedSources": {},
     "sources": {
       "order_summary@<pkg>/persist_schedule_test.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "order_summary"
         },
@@ -74,13 +115,36 @@
         "freshness": null,
         "modelPath": "persist_schedule_test.malloy",
         "name": "order_summary",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "duckdb",
+            "table": "'data/orders.csv'"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "218fa4ffa546f2a111269e08a2004f00e5f76922c05e984890204e4a53107cb9",
+        "sourceEntityId": "540d453962c37844bc5cd6731ed8c6094f4d6f4d6c13430ccb5c857d5201d567",
         "sourceID": "order_summary@<pkg>/persist_schedule_test.malloy",
-        "sql": "sha256:5e69f4a7c8d758cd"
+        "sql": "sha256:60a8e1c6e23dcd29",
+        "upstreamSchemas": [
+          {
+            "columns": [
+              {
+                "name": "category",
+                "nativeType": "VARCHAR"
+              },
+              {
+                "name": "amount",
+                "nativeType": "BIGINT"
+              }
+            ],
+            "connectionName": "duckdb",
+            "dialect": "duckdb",
+            "table": "'data/orders.csv'"
+          }
+        ]
       }
     }
   }

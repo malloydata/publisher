@@ -1,14 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { malformedReply } from "../../service/http_retry";
+import { malformedReply } from "../../http_retry";
 import { postJson } from "./http";
 import { tokenCount, type RawChat, type RawChatRequest } from "./chat_model";
 import { isVector, type EmbedChunkFn } from "./embedding_http";
 import type { ChatResult, FetchFn, ProviderName } from "./types";
-
-const OPENAI_BASE_URL = "https://api.openai.com/v1";
-const OLLAMA_BASE_URL = "http://localhost:11434/v1";
 
 /**
  * Tokens added to OpenAI's `max_completion_tokens`. OpenAI's reasoning models
@@ -18,15 +15,6 @@ const OLLAMA_BASE_URL = "http://localhost:11434/v1";
  * not reason.
  */
 export const OPENAI_REASONING_HEADROOM = 4000;
-
-/** The default base URL for a provider that speaks this protocol, if it has one. */
-export function defaultOpenAiBaseUrl(
-   provider: ProviderName,
-): string | undefined {
-   if (provider === "openai") return OPENAI_BASE_URL;
-   if (provider === "ollama") return OLLAMA_BASE_URL;
-   return undefined;
-}
 
 /**
  * Whether OpenAI's own endpoint refuses a `temperature` other than the default
@@ -61,6 +49,7 @@ export class OpenAiCompatibleChat implements RawChat {
       private readonly baseUrl: string,
       private readonly apiKey: string | undefined,
       private readonly fetchFn: FetchFn,
+      private readonly extraHeaders: Record<string, string> = {},
    ) {}
 
    async send(req: RawChatRequest): Promise<ChatResult> {
@@ -90,11 +79,12 @@ export class OpenAiCompatibleChat implements RawChat {
          fetchFn: this.fetchFn,
          url,
          headers: this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {},
+         extraHeaders: this.extraHeaders,
          body,
          signal: req.signal,
          timeoutMs: req.timeoutMs,
          secrets: [this.apiKey],
-         authHint: "LLM_API_KEY",
+         authHint: "PUBLISHER_RETRIEVAL_LLM_API_KEY",
          what: "Chat request",
       })) as OpenAiChatReply;
 
@@ -127,6 +117,8 @@ export function openAiEmbedChunk(args: {
    model: string;
    dimensions?: number;
    fetchFn: FetchFn;
+   /** Extra request headers; they never replace the client's own. */
+   headers?: Record<string, string>;
 }): EmbedChunkFn {
    const url = `${args.baseUrl}/embeddings`;
    return async (inputs, signal, timeoutMs) => {
@@ -134,6 +126,7 @@ export function openAiEmbedChunk(args: {
          fetchFn: args.fetchFn,
          url,
          headers: { Authorization: `Bearer ${args.apiKey}` },
+         ...(args.headers ? { extraHeaders: args.headers } : {}),
          body: {
             model: args.model,
             input: inputs,
@@ -144,7 +137,7 @@ export function openAiEmbedChunk(args: {
          signal,
          timeoutMs,
          secrets: [args.apiKey],
-         authHint: "EMBEDDING_API_KEY",
+         authHint: "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY",
          what: "Embedding request",
       })) as { data?: { index?: number; embedding?: unknown }[] } | null;
       const data = json?.data;

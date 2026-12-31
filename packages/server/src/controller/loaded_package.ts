@@ -1,13 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { PackageLookup } from "../service/environment_ports";
-import type { Package } from "../service/package";
+import type { PackageLookup } from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
 import {
    parseEnvironmentName,
    parsePackageName,
    VersionRef,
-} from "../service/identity";
+} from "../service/core/identity";
+import { packageToAnswer } from "../service/package/load_package";
 
 /**
  * The loaded package a read route names, without reloading it: the version
@@ -24,7 +25,7 @@ export async function loadedPackage(
       parseEnvironmentName(environmentName),
       false,
    );
-   return environment.getPackage(parsePackageName(packageName), false, {
+   return packageToAnswer(environment, parsePackageName(packageName), {
       versionId,
    });
 }

@@ -22,11 +22,8 @@
  * Pure.
  */
 
-import { createHash } from "crypto";
 import { capabilitiesOf } from "./dialect";
-
-/** A storage destination's budget. */
-const DESTINATION_LEAF_BUDGET = 120;
+import { digest, short } from "../../address/digest";
 
 /** The floors of the truncation steps (see {@link fitReadable}). */
 const PKG_FILE_FLOOR = 6;
@@ -52,6 +49,37 @@ export const COMPANION_SUFFIXES: readonly string[] = [
    ".rollup-author.malloy",
 ];
 
+/** The suffixes a generated file adds after its author's model file name. */
+const GENERATED_SUFFIXES = [...COMPANION_SUFFIXES, ".materialize-chain.malloy"];
+
+/**
+ * `label` (a package-relative file) as the author's model it was generated
+ * from: `sub/m.malloy.materialize.malloy`, `sub/m.malloy.2.materialize-level.malloy`
+ * and the chain copy `sub/m.malloy.d.malloy.0.materialize-chain.malloy` read
+ * `sub/m.malloy`. Any other file is unchanged.
+ */
+export function authorModelOfGenerated(
+   label: string | undefined,
+): string | undefined {
+   if (label === undefined) return undefined;
+   for (const suffix of GENERATED_SUFFIXES) {
+      if (!label.endsWith(suffix)) continue;
+      const stem = label.slice(0, -suffix.length);
+      // A numbered copy (a level or build file, a chain copy) names its
+      // author first and may name another model after it
+      // (`m.malloy.down.malloy.1`): the first `.malloy` name. A direct
+      // companion's stem is the author's file name whole, dots and all
+      // (`sales.malloy.daily.malloy`).
+      if (!/\.\d+$/.test(stem)) {
+         if (stem.endsWith(".malloy")) return stem;
+         continue;
+      }
+      const author = /^(.*?\.malloy)(?:\..*)?$/.exec(stem)?.[1];
+      if (author !== undefined) return author;
+   }
+   return label;
+}
+
 /** The suffix a persisted view's generated build source carries. */
 const VIEW_BUILD_SUFFIX = "__view";
 
@@ -59,15 +87,35 @@ const VIEW_BUILD_SUFFIX = "__view";
 const QUERY_BUILD_SUFFIX = "__query";
 
 /**
- * The leaf budget of a table built with `dialect` (its `leafBudget`
- * capability, matched whatever its case), or in a storage destination (120,
- * whatever its source's dialect).
+ * The author's names a persisted result's generated build source is named by:
+ * `<source>__<view>__view` builds a view, `<query>__query` a named query.
+ * Undefined for any other name. The one reader of those names; a name may
+ * hold any character a backquoted identifier can, line terminators included.
  */
-export function leafBudget(
-   dialect: string | undefined,
-   inDestination: boolean,
-): number {
-   if (inDestination) return DESTINATION_LEAF_BUDGET;
+export function resultOfBuildName(
+   name: string,
+):
+   | { leg: "view"; sourceName: string; viewName: string }
+   | { leg: "query"; queryName: string }
+   | undefined {
+   const view = /^(.+)__(.+)__view$/s.exec(name);
+   if (view) return { leg: "view", sourceName: view[1], viewName: view[2] };
+   const query = /^(.+)__query$/s.exec(name);
+   return query ? { leg: "query", queryName: query[1] } : undefined;
+}
+
+/** A persisted named query's name, read off its build source's `name`. */
+export function queryNameOfBuildName(name: string): string {
+   return name.endsWith(QUERY_BUILD_SUFFIX)
+      ? name.slice(0, -QUERY_BUILD_SUFFIX.length)
+      : name;
+}
+
+/**
+ * The leaf budget of a table built with `dialect` (its `leafBudget`
+ * capability, matched whatever its case).
+ */
+export function leafBudget(dialect: string | undefined): number {
    return capabilitiesOf((dialect ?? "").toLowerCase()).leafBudget;
 }
 
@@ -91,6 +139,49 @@ export function readableSegment(raw: string | undefined): string {
    );
    if (s === "") return "x";
    return /^[0-9]/.test(s) ? `t${s}` : s;
+}
+
+/**
+ * The `name=` leaf a rollup's retired `namespace=` is rewritten with:
+ * `by_<grain>`, lowercased, its words joined by single underscores, so it is
+ * a valid leaf ({@link isReadablePrefix}). No leaf reproduces the readable
+ * name `namespace=` gave the table, which joins its parts with `__`.
+ */
+function rollupLeafOfGrain(grain: readonly string[]): string {
+   return readableSegment(["by", ...grain].join("_"));
+}
+
+/**
+ * What happens to a table renamed to a new name, said once for every message
+ * that renames one (the retired `namespace=`, a retired preaggregate spelling's
+ * rewrite). It is the rename rule (`run/reclaimer.ts`, `renameVerdict`),
+ * which also requires that Publisher named the old table, that this
+ * package's records show it built it, and that the replacement is live:
+ * those are left to the rule's own section, never claimed exhaustive here.
+ */
+export const RENAMED_TABLE_RECLAIM =
+   "the table is renamed and rebuilt once under the new name, and the auto-run that rebuilds it, " +
+   "or a later one, reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): a host-instructed run never does, " +
+   "and none does while a run still in progress or a run of another serving line names the old table, " +
+   "while a source the package serves may be at its name, or while another of the rule's guards holds";
+
+/**
+ * The `name=` to write for a retired `namespace=` on a rollup at `grain`,
+ * and what switching does: no `name=` leaf spells the readable name
+ * `namespace=` gave the table, so it is renamed.
+ */
+export function namespaceRewrite(
+   namespace: string,
+   grain: readonly string[],
+): string {
+   const container = namespace.trim();
+   if (!isPlainNamePath(container)) {
+      return 'write name="<schema>.<table>" in its place, its schema or dataset the one to create the table in';
+   }
+   return (
+      `write name="${container}.${rollupLeafOfGrain(grain)}" in its place. ` +
+      `A name= leaf cannot spell the readable name namespace= gave the table, so ${RENAMED_TABLE_RECLAIM}`
+   );
 }
 
 /**
@@ -272,30 +363,25 @@ export function readableTableName(args: {
    container?: string;
    prefix?: string;
    dialect: string | undefined;
-   inDestination: boolean;
 }): string {
    const { identity } = args;
-   const hash = createHash("sha256")
-      .update(
-         JSON.stringify([
-            "publisher-table/1",
-            identity.environmentName,
-            identity.packageName,
-            identity.modelPath,
-            identity.sourceName,
-            identity.version ?? null,
-         ]),
-      )
-      .digest("hex")
-      .slice(0, 8);
+   // A frozen preimage: it names a table.
+   const hash = short(
+      digest([
+         "publisher-table/1",
+         identity.environmentName,
+         identity.packageName,
+         identity.modelPath,
+         identity.sourceName,
+         identity.version ?? null,
+      ]),
+      8,
+   );
    const tail =
       (identity.version !== undefined
          ? `__${readableVersion(identity.version)}`
          : "") + `__p${hash}`;
-   const room = Math.max(
-      1,
-      leafBudget(args.dialect, args.inDestination) - tail.length,
-   );
+   const room = Math.max(1, leafBudget(args.dialect) - tail.length);
    const readable =
       args.prefix !== undefined
          ? fitPrefix(args.prefix, room)
@@ -322,6 +408,90 @@ export function readableTableName(args: {
  * Server resolve names.
  */
 const RESERVED_TABLE_SUFFIX = /__(?:p[0-9a-f]{8}|v[a-z0-9_]*_[0-9a-f]{8})$/i;
+
+/**
+ * One segment of an author's table path (a container's schema, dataset or
+ * project, or an exact table name): letters, digits, underscores and hyphens.
+ * The path is inlined bare into DDL, so a quote, backtick, `;`, `$` or
+ * whitespace is out. Hyphens and leading digits are in, for hyphenated
+ * BigQuery project ids (`my-proj.mydataset.events`). It must match the
+ * control plane's `PhysicalTableName` grammar, or the two services disagree
+ * on which names are legal.
+ */
+const NAME_SEGMENT = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Whether every dot-separated segment of `path` is a {@link NAME_SEGMENT}:
+ * the one rule for a container (`#(materialize)`, `#@ persist` and
+ * `#(rollup)` alike, `namespace=` included) and for an exact table name. An
+ * empty path, or an empty segment, is not one.
+ */
+export function isPlainNamePath(path: string): boolean {
+   return path.split(".").every((segment) => NAME_SEGMENT.test(segment));
+}
+
+/**
+ * Why a `name=` as written can name no table: a
+ * value that is not quoted text (`name=123`), an empty one (`name=""`), or
+ * one with more than three dot-separated segments, more than any warehouse
+ * reads (`catalog.schema.table`). An omitted `name=` gets the readable
+ * default, so it is never a problem here.
+ */
+export function writtenNameProblem(
+   tag: {
+      has(key: string): boolean;
+      scalarType(key: string): string | undefined;
+   },
+   name: string | undefined,
+): string | undefined {
+   if (!tag.has("name")) return undefined;
+   if (tag.scalarType("name") !== "string") {
+      return 'its name= is not quoted text; write the table name in quotes, as name="orders_daily", or leave name= out for the default name';
+   }
+   if (name === undefined || name === "") {
+      return 'its name= is empty; write the table name, as name="orders_daily", or leave name= out for the default name';
+   }
+   if (name.split(".").length > 3) {
+      return `its name= "${name}" has more than three dot-separated segments; write at most catalog.schema.table, as name="analytics.orders_daily"`;
+   }
+   return undefined;
+}
+
+/**
+ * Why an author's exact table `name=` (`#(materialize)` or `#@ persist`) is
+ * invalid, or undefined: it is not a {@link isPlainNamePath} (it is inlined
+ * into DDL), or its table segment ends the way Publisher names its own
+ * tables (`__p<hash>`, `__v<version>_<hash>`), so it could be another
+ * package's table. A rollup's leaf is not an exact name but the readable
+ * prefix of a name Publisher gives it ({@link isReadablePrefix}).
+ */
+export function tableNameProblem(name: string): string | undefined {
+   if (!isPlainNamePath(name)) {
+      return (
+         `its name= "${name}" is not a plain identifier path: dot-separated ` +
+         "segments of letters, digits, underscores and hyphens, since the " +
+         "name is inlined into the table's DDL"
+      );
+   }
+   if (hasReservedTableSuffix(name)) {
+      return (
+         `its name= "${name}" ends the way Publisher names a package's or a ` +
+         "version's own tables (__p<hash>, __v<version>_<hash>), so it could " +
+         "be another package's table; give it another name="
+      );
+   }
+   return undefined;
+}
+
+/**
+ * Whether a rollup `name=`'s leaf is written as Publisher writes it into the
+ * readable prefix of the table's name, lowercased only: one the name would
+ * rewrite (a space, punctuation, a leading digit, `__`) is refused rather
+ * than changed without notice.
+ */
+export function isReadablePrefix(leaf: string): boolean {
+   return readableSegment(leaf) === leaf.toLowerCase();
+}
 
 /** Whether `name`'s table segment ends the way Publisher's own names do. */
 export function hasReservedTableSuffix(name: string): boolean {
@@ -359,4 +529,14 @@ export function tableNamesMeet(a: string, b: string): boolean {
    const [shorter, longer] = x.length <= y.length ? [x, y] : [y, x];
    const offset = longer.length - shorter.length;
    return shorter.every((segment, i) => segment === longer[offset + i]);
+}
+
+/**
+ * Whether `sql` reads the table `table` (a manifest's table path) by its whole
+ * reference: not as the tail of another schema's path, nor as the head of a
+ * longer one.
+ */
+export function readsTable(sql: string, table: string): boolean {
+   const escaped = table.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+   return new RegExp(`(?<![\\w.])${escaped}(?![\\w.])`).test(sql);
 }

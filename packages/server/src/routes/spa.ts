@@ -3,12 +3,8 @@
 
 import type express from "express";
 import * as path from "path";
-import {
-   recordConsoleAliasUse,
-   isLegacyReportAlias,
-} from "../service/legacy_report_views";
-import type { LoadedEnvironmentsReader } from "../service/environment_ports";
-import { resolveSpaFallback, type LoadedRoutes } from "../spa_fallback";
+import type { LoadedEnvironmentsReader } from "../service/server_root/environment_ports";
+import { resolveSpaFallback, type LoadedRoutes } from "./spa_fallback";
 import { withRequestQuery } from "./data_apps";
 
 /**
@@ -53,11 +49,7 @@ export function registerSpaFallback(
          loadedPackage(environmentName, packageName) !== undefined,
       isReportRoute: (environmentName, packageName, routePath) => {
          const pkg = loadedPackage(environmentName, packageName);
-         return (
-            pkg !== undefined &&
-            (pkg.isServedReport(`${routePath}.malloy`) ||
-               isLegacyReportAlias(pkg, routePath))
-         );
+         return pkg !== undefined && pkg.isServedReport(`${routePath}.malloy`);
       },
    };
    app.get("*", (req, res) => {
@@ -98,7 +90,6 @@ export function registerSpaFallback(
             );
          return;
       }
-      recordConsoleAliasUse(req.path, loadedPackage);
       res.sendFile(SPA_INDEX, (err) => {
          if (!err) return;
          // The SPA bundle is not built (running from source without

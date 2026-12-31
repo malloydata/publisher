@@ -1,0 +1,16 @@
+// conformance: a file without the persistence flag [materialize_database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { virtual_source }
+type: daily_nf__served is {
+   region::string,
+   order_date::date,
+   total::number
+}
+
+import "raw.malloy"
+
+#(materialize)
+source: daily_nf is duckdb.virtual('86554e2f03d2ee21065bdaa0a5c41dc415dc8104871878dab40e10b0b83d59e8')::daily_nf__served extend {
+  measure: grand is total.sum()
+}

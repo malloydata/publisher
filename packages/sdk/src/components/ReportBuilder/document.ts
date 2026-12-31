@@ -63,9 +63,14 @@ export interface LocalGiven {
    /** The default, spelled as in the file: `f'Jeans'`, `@2023-01-01`, … */
    default: string;
    label?: string;
-   /** `# description="…"`: helper text under the control. */
+   /**
+    * Helper text under the control. Read only from a deprecated
+    * `# description="…"` tag; a given's `#(doc)` is in {@link annotations},
+    * and wins when both are written. The builder writes it as `#(doc)` lines,
+    * never as the tag.
+    */
    description?: string;
-   /** `control=select` / `multiselect`. */
+   /** `control="select"` / `"multiselect"`. */
    control?: string;
    /**
     * `suggest { source=products dimension=category }`, or `{ query=… }`: where
@@ -77,6 +82,13 @@ export interface LocalGiven {
    /** `range_min=` / `range_max=` on a `filter<number>`: a slider's bounds. */
    rangeMin?: number;
    rangeMax?: number;
+   /**
+    * The declaration's other notes, as written: `#(doc) …` (its helper text),
+    * `#(secure)`, the deprecated `#(description="…")`. Read only: the builder
+    * never writes or removes one while the given stays declared, but for its
+    * description: a rewritten given's deprecated spelling becomes `#(doc)`.
+    */
+   annotations?: string[];
 }
 
 /** A `# drill` dimension the dashboard declares in its own source extension. */
@@ -205,7 +217,7 @@ export interface QueryTile {
 
 /**
  * A markdown tile: prose between the query tiles, written as a `##|(markdown) <name>` block
- * and listed in `tiles=[…]` as `<name> { kind=text }`. Its layout lives on that list entry,
+ * and listed in `tiles=[…]` as `"<name>" { kind="text" }`. Its layout lives on that list entry,
  * as every tile's does.
  */
 export interface TextTile {
@@ -303,7 +315,7 @@ export interface DashboardDocument {
    description?: string;
    /** `# dashboard { columns=N }` as the file has it; a notebook's grid is one column whatever it says. */
    columns?: number;
-   /** `## artifact { autorun=false }`. Absent means autorun. */
+   /** `## artifact { autorun=@false }`. Absent means autorun. */
    autorun?: boolean;
    imports: DashboardImport[];
    sources: DashboardSource[];

@@ -7,12 +7,13 @@ import * as os from "os";
 import * as path from "path";
 import { DuckDBConnection as MalloyDuckDB } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
-import { Model } from "../../service/model";
-import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package_retrieval_settings";
+import type { Model } from "../../service/package/model";
+import { modelFromFile } from "../../test_helpers/model_from_file";
+import { DEFAULT_PACKAGE_RETRIEVAL } from "../../service/package/package_retrieval_settings";
 import { getPackageIndex } from "../model/package_entities";
 import { storeServing } from "../../test_helpers/get_context_join_fixture";
-import { setRetrievalConfig } from "../config";
-import { DEFAULT_FCJ_SETTINGS } from "../../service/package_retrieval_settings";
+import { setRetrievalConfig } from "../../settings/retrieval_config";
+import { DEFAULT_FCJ_SETTINGS } from "../../service/package/package_retrieval_settings";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import {
@@ -29,6 +30,7 @@ import {
 import { deleteEngineRows, ENGINE_TABLES } from "./catalog_store";
 import { listItems, resolveDocParts, splitDocByRules } from "./doc_parts";
 import { buildFcjIndex } from "./index_build";
+import { callerKeyOf, lockedSourcesFor } from "./values_index";
 import { KeywordIndex, stem, terms } from "./keyword";
 import { VectorSyncError, type VectorProgress } from "./vectors";
 import { SyncRequestBudget } from "../llm/llm_calls";
@@ -52,6 +54,32 @@ describe("doc parts by rules", () => {
          what: "Order amount in dollars.",
          values: [],
          rules: ["Exclude test orders when summing."],
+         examples: [],
+      });
+   });
+
+   it("keeps a first sentence that defines the field, rule words and all", () => {
+      expect(
+         splitDocByRules(
+            "Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.",
+         ),
+      ).toEqual({
+         what: "Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.",
+         values: [],
+         rules: ["Number of distinct checklists, valid rows only."],
+         examples: [],
+      });
+   });
+
+   it("seeds the value list from a first sentence that lists values, and still searches it", () => {
+      expect(
+         splitDocByRules(
+            "Values: DTC, B2B or Amazon. The sales channel of the order.",
+         ),
+      ).toEqual({
+         what: "Values: DTC, B2B or Amazon. The sales channel of the order.",
+         values: ["DTC", "B2B", "Amazon"],
+         rules: [],
          examples: [],
       });
    });
@@ -80,6 +108,25 @@ describe("doc parts by rules", () => {
       });
    });
 
+   it("keeps a link, a quoted value and Malloy code inside their sentence", () => {
+      const example = 'Example: run: orders -> { where: country = "U.S." }';
+      expect(splitDocByRules(`Amount. ${example}`)).toEqual({
+         what: "Amount.",
+         values: [],
+         rules: [],
+         examples: [example],
+      });
+      expect(splitDocByRules('Channel. Values: "Really? yes", "No".')).toEqual({
+         what: "Channel.",
+         values: ["Really? yes", "No"],
+         rules: [],
+         examples: [],
+      });
+      expect(splitDocByRules("Link to https://example.com/?q=x.").what).toBe(
+         "Link to https://example.com/?q=x.",
+      );
+   });
+
    it("does not read a prose colon as a list", () => {
       expect(
          listItems("Note: the amount is gross of tax and of shipping fees"),
@@ -104,6 +151,58 @@ describe("doc parts by the model", () => {
       "Order amount in dollars. Exclude test orders when summing.",
       "City name.",
    ];
+
+   it("preserves ASCII admission and uses Unicode for non-ASCII docs", async () => {
+      const sent = [
+         "Bestellbetrag in Euro. Über alle Währungen nie summieren.",
+         "Importe del pedido. ¿Incluye impuestos?",
+         "Сумма заказа в рублях. Исключайте тестовые заказы.",
+         "Ποσό παραγγελίας. Εξαιρέστε τις δοκιμαστικές παραγγελίες.",
+         "注文金額です。テスト注文は除外してください。",
+         "مبلغ الطلب. استبعد طلبات الاختبار.",
+         '"注文金額です。" "テスト注文は除外してください。"',
+         "Сумма заказа. **Исключайте тестовые заказы.**",
+         // A control: `sentencesOf` already finds two sentences here.
+         "Amount. (exclude test orders.)",
+         // Known limitation of the per-doc non-ASCII guard.
+         "Größe laut https://example.com/?q=x.",
+      ];
+      const notSent = [
+         "Сумма заказа в рублях.",
+         "注文金額です。",
+         // One sentence under the fixed "en" locale: Greek's ends one at ";".
+         "Ποσό παραγγελίας; Εξαιρέστε τις δοκιμαστικές.",
+         // Unicode ends a sentence inside each of these ASCII docs.
+         "Link to https://example.com/?q=x.",
+         'Example: run: orders -> { where: country = "U.S." }',
+         "Uses a ?? b as default",
+         "Run: orders -> { group_by: a; aggregate: b }",
+      ];
+      const chat = scriptedChat((prompt) =>
+         JSON.stringify({
+            results: numberedLines(prompt).map(([index, what]) => ({
+               index,
+               what,
+            })),
+         }),
+      );
+      const out = await resolveDocParts({
+         docs: [...sent, ...notSent],
+         llm: {
+            db,
+            environmentName: "env",
+            packageName: "p",
+            chat: chat.model,
+            instructions: "split",
+            concurrency: 1,
+            budget: new SyncRequestBudget(10),
+         },
+      });
+      expect(
+         chat.prompts.flatMap((p) => numberedLines(p).map(([, line]) => line)),
+      ).toEqual(sent);
+      expect(out.longDocs).toBe(sent.length);
+   });
 
    it("sends only multi-sentence docs, keeps the reply, and reuses it on the next build", async () => {
       const chat = scriptedChat((prompt) => {
@@ -322,32 +421,47 @@ describe("index build", () => {
    it("names the vectors step, its progress and the deadline when embedding fails", async () => {
       const stub = stubEmbeddingProvider();
       const failing = Object.create(stub) as typeof stub;
-      failing.embedBatch = async () => {
+      const deadlines: number[] = [];
+      failing.embedBatch = async (_texts, timeoutMs) => {
+         deadlines.push(timeoutMs);
          throw new Error("Embedding request failed: timed out after 30000ms");
       };
-      const err = await buildFcjIndex({
-         pkgIndex: fixture.pkgIndex,
-         db,
-         provider: failing,
-         environmentName: "env",
-         packageName: "fixture",
-         settings: DEFAULT_FCJ_SETTINGS,
-      }).then(
-         () => undefined,
-         (e: Error) => e,
-      );
+      const build = () =>
+         buildFcjIndex({
+            pkgIndex: fixture.pkgIndex,
+            db,
+            provider: failing,
+            environmentName: "env",
+            packageName: "fixture",
+            settings: DEFAULT_FCJ_SETTINGS,
+         }).then(
+            () => undefined,
+            (e: Error) => e,
+         );
+      const err = await build();
       expect(err).toBeInstanceOf(VectorSyncError);
       expect(err!.message).toBe(
          "The vectors step failed after embedding 0 of 51 new rows (0 reused): " +
             "Embedding request failed: timed out after 30000ms. Each embedding request of up to " +
-            "256 rows has a 30000 ms deadline (EMBEDDING_BATCH_TIMEOUT_MS), and a timeout, a 429 " +
+            "256 rows has a 30000 ms deadline (retrieval.embedding.timeoutMs), and a timeout, a 429 " +
             "or a 5xx is retried up to 5 attempts. The rows already embedded are stored, so the " +
             "next build embeds only the rest.",
       );
+
+      setRetrievalConfig({
+         embedding: { queryPrefix: "", documentPrefix: "", timeoutMs: 120_000 },
+      });
+      try {
+         expect((await build())!.message).toContain(
+            "has a 120000 ms deadline (retrieval.embedding.timeoutMs)",
+         );
+      } finally {
+         setRetrievalConfig(undefined);
+      }
+      expect(deadlines).toEqual([30_000, 120_000]);
    });
 
    describe("value vectors", () => {
-      beforeEach(() => setRetrievalConfig({ egress: { preset: "full" } }));
       afterEach(() => setRetrievalConfig(undefined));
       const withValues = (
          settings = DEFAULT_FCJ_SETTINGS,
@@ -372,25 +486,20 @@ describe("index build", () => {
          "Chicago O'Hare (ORD)",
       ];
 
-      it("embeds no stored value under the default egress preset, and says why", async () => {
-         setRetrievalConfig(undefined);
-         const built = await withValues();
+      it("embeds no stored value when there is no embedding provider, and says why", async () => {
+         const built = await withValues(DEFAULT_FCJ_SETTINGS, null as never);
          expect(built.values.embedded).toBe(0);
          expect(built.report.valueVectors).toMatchObject({
             values: 4,
             embedded: 0,
-            skipped:
-               'egress.preset is "default": stored values are sent to the embedding provider only under "full"',
+            skipped: "no embedding provider is configured",
          });
          const rows = await db.all("SELECT * FROM value_embeddings");
          expect(rows).toEqual([]);
       });
 
       it("reads no stored value when the operator turned value search off", async () => {
-         setRetrievalConfig({
-            egress: { preset: "full" },
-            dimensionValues: { enabled: false },
-         });
+         setRetrievalConfig({ dimensionValues: { enabled: false } });
          const built = await withValues();
          expect(built.values.size).toBe(0);
          expect(built.report.values).toEqual({
@@ -409,7 +518,7 @@ describe("index build", () => {
                   )
                )[0].n,
             );
-         expect(await count("dimension_values")).toBeGreaterThan(0);
+         expect(await count("dimension_value_reads")).toBeGreaterThan(0);
          expect(await count("value_embeddings")).toBeGreaterThan(0);
          await deleteEngineRows(db, "env", "fixture");
          for (const table of ENGINE_TABLES) {
@@ -519,95 +628,12 @@ describe("index build", () => {
             ?.map((f) => f.facet),
       ).toEqual(["derived", "q1", "q2", "q3"]);
    });
-
-   it("writes questionsPerNode rows with the chosen wording, and shows values only to the values wording", async () => {
-      const seen: string[] = [];
-      const chat = scriptedChat((prompt) => {
-         if (prompt.includes("<docs>")) {
-            return JSON.stringify({
-               results: numberedLines(prompt).map(([i, line]) => ({
-                  index: i,
-                  what: line.split(". ")[0],
-                  values: [],
-                  rules: [],
-                  examples: [],
-               })),
-            });
-         }
-         seen.push(prompt);
-         return JSON.stringify({
-            results: numberedLines(prompt).map(([i]) => ({
-               index: i,
-               questions: [1, 2, 3, 4, 5, 6].map((k) => `phrase ${k} of ${i}`),
-            })),
-         });
-      });
-      const run = (settings: typeof DEFAULT_FCJ_SETTINGS) =>
-         buildFcjIndex({
-            pkgIndex: fixture.pkgIndex,
-            db,
-            provider: stubEmbeddingProvider(),
-            environmentName: "env",
-            packageName: "fixture",
-            settings,
-            llm: { chat: chat.model, concurrency: 1, maxCallsPerSync: 100 },
-            // The two #(index) dimensions read these values, most frequent first.
-            valueRead: {
-               environmentStore: {} as never,
-               fetcher: async () => ({
-                  values: [
-                     { value: "Boston", count: 9 },
-                     { value: "Denver", count: 5 },
-                  ],
-                  truncated: false,
-               }),
-            },
-         });
-      const five = await run({
-         ...DEFAULT_FCJ_SETTINGS,
-         questionsPrompt: "phrases",
-         questionsPerNode: 5,
-      });
-      // Six came back; five are kept, so 39 nodes x 5 rows.
-      expect(five.report.vectors.rows).toBe(51 + 39 * 5);
-      expect(
-         five.vectors
-            .get("measure:flights@travel.malloy:flight_count")
-            ?.map((f) => f.facet),
-      ).toEqual(["derived", "q1", "q2", "q3", "q4", "q5"]);
-      expect(seen.every((p) => !p.includes(" Values: "))).toBe(true);
-      expect(seen[0]).toContain(
-         '"questions": ["...", "...", "...", "...", "..."]',
-      );
-      seen.length = 0;
-      // Under the default egress preset the values wording shows no stored
-      // value: they are data, and leave the server only under `full`.
-      await run({ ...DEFAULT_FCJ_SETTINGS, questionsPrompt: "values" });
-      expect(seen.every((p) => !p.includes(" Values: "))).toBe(true);
-      seen.length = 0;
-      // Under `full`, an #(index) dimension shows its stored values on its
-      // line, so only those two lines are written again.
-      setRetrievalConfig({ egress: { preset: "full" } });
-      const withValues = await run({
-         ...DEFAULT_FCJ_SETTINGS,
-         questionsPrompt: "values",
-      }).finally(() => setRetrievalConfig(undefined));
-      expect(withValues.report.questions).toMatchObject({
-         written: 2,
-         reused: 37,
-      });
-      const lines = seen.flatMap((p) => numberedLines(p).map(([, l]) => l));
-      const shown = lines.filter((l) => l.includes(" Values: "));
-      expect(shown.length).toBe(2);
-      expect(shown.every((l) => l.endsWith(" Values: Boston, Denver."))).toBe(
-         true,
-      );
-   });
 });
 
 describe("the value index on a model with access gates", () => {
    // Every gated source here carries an #(index) dimension, so only the
-   // derivation of `gated` (catalogInputOf) keeps its values out.
+   // derivation of `gated` and `partitionKey` (catalogInputOf) decides which
+   // are read.
    const GATED_FILES: Record<string, string> = {
       "gates.malloy": `##! experimental.givens
 given:
@@ -632,6 +658,19 @@ source: authorized_ext is authorized extend {
 }
 
 source: open is duckdb.sql("select 'o' as label") extend {
+  #(index)
+  dimension: tag is label
+}
+
+#(access_filter) label = $ROLE
+source: keyed is duckdb.sql("select 'k' as label") extend {
+  #(index)
+  dimension: tag is label
+}
+
+#(access_filter) label = $ROLE
+source: keyed_join is duckdb.sql("select 'j' as label") extend {
+  join_one: authorized on label = authorized.label
   #(index)
   dimension: tag is label
 }
@@ -662,7 +701,7 @@ source: imported_ext is authorized extend {
 `,
    };
 
-   it("reads and embeds only the ungated source's values, whatever the gate and wherever the source is served", async () => {
+   it("reads an ungated or lock-only source, keeps a lock-only one's values under its lock, and skips the rest", async () => {
       // Real Models: the compiled sources carry the gates (getSources), which
       // the compiler-only fixture does not.
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fcj-gated-"));
@@ -672,12 +711,12 @@ source: imported_ext is authorized extend {
          fs.writeFileSync(path.join(dir, file), text);
       }
       for (const file of Object.keys(GATED_FILES)) {
-         const model = await Model.create(
-            "fixture",
-            dir,
-            file,
-            new Map<string, Connection>([["duckdb", duckdb]]),
-         );
+         const model = await modelFromFile({
+            packageName: "fixture",
+            packagePath: dir,
+            modelPath: file,
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         });
          expect(
             (model as unknown as { compilationError?: Error }).compilationError,
          ).toBeUndefined();
@@ -686,7 +725,7 @@ source: imported_ext is authorized extend {
       const pkg = {
          getPackageName: () => "fixture",
          getRetrievalSettings: () => DEFAULT_PACKAGE_RETRIEVAL,
-         listSkills: () => [],
+         defaultSkills: () => ({ skills: [], overrides: [] }),
          listModels: async () => [...models.keys()].map((p) => ({ path: p })),
          getModel: (p: string) => models.get(p),
       };
@@ -698,7 +737,6 @@ source: imported_ext is authorized extend {
       );
       const { db, close } = await openTempDb(createCatalogTables);
       const asked: string[] = [];
-      setRetrievalConfig({ egress: { preset: "full" } });
       try {
          const built = await buildFcjIndex({
             pkgIndex,
@@ -718,21 +756,141 @@ source: imported_ext is authorized extend {
                },
             },
          });
-         expect(asked).toEqual(["gates.malloy:open.tag"]);
-         const stored = await db.all<{ value: string }>(
-            "SELECT DISTINCT value FROM dimension_values",
-         );
-         expect(stored.map((r) => r.value)).toEqual(["open-value"]);
-         const embedded = await db.all<{ node_key: string }>(
-            "SELECT node_key FROM value_embeddings",
-         );
-         expect(embedded.map((r) => r.node_key)).toEqual(["open-value"]);
-         expect(built.values.distinctValues()).toEqual(["open-value"]);
+         // `filtered` (`in`, not `=`) and `secure_reader` (a secure given)
+         // stay unread; a lock does not split rows, so the locked sources
+         // and their extensions are read.
+         expect(asked.sort()).toEqual([
+            "gates.malloy:authorized.tag",
+            "gates.malloy:authorized_ext.tag",
+            "gates.malloy:open.tag",
+            "reports.malloy:imported_ext.tag",
+         ]);
+         expect(
+            built.values.values.map((v) => `${v.value}:${v.key ?? "-"}`).sort(),
+         ).toEqual([
+            "authorized-value:",
+            "authorized_ext-value:",
+            "imported_ext-value:",
+            "open-value:-",
+         ]);
+         // A source that joins a locked one keys nothing: the search checks
+         // only the source's own lock.
+         expect(
+            built.catalog.sources.get("keyed@gates.malloy")?.partitionKey,
+         ).toEqual([{ column: "label", given: "ROLE", type: "string" }]);
+         expect(
+            built.catalog.sources.get("keyed_join@gates.malloy")?.partitionKey,
+         ).toBeUndefined();
+         // At search time the lock is the query path's own check.
+         const catalog = built.catalog;
+         const locked = (givens?: Record<string, unknown>) =>
+            lockedSourcesFor(catalog, givens, (p) => models.get(p));
+         const names = async (givens?: Record<string, unknown>) => {
+            const refused = await locked(givens);
+            const key = callerKeyOf(catalog, givens, refused);
+            return built.values
+               .search("value", (d, k) => k === undefined || key(d) === k)
+               .map((m) => m.value)
+               .sort();
+         };
+         expect(await names()).toEqual(["open-value"]);
+         expect(await names({ ROLE: "viewer" })).toEqual(["open-value"]);
+         expect(await names({ ROLE: "analyst" })).toEqual([
+            "authorized-value",
+            "authorized_ext-value",
+            "imported_ext-value",
+            "open-value",
+         ]);
       } finally {
          setRetrievalConfig(undefined);
          await close();
          await duckdb.close();
          fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
+
+describe("the value index of two versions of a package", () => {
+   it("holds each version's own values when only a data file differs, and reuses a version's reads", async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "fcj-versions-"));
+      const { db, close } = await openTempDb(createCatalogTables);
+      const opened: MalloyDuckDB[] = [];
+      /** Builds `version`'s index over the store both versions share. */
+      const versionOf = async (version: string, city: string) => {
+         const dir = path.join(root, version);
+         fs.mkdirSync(dir);
+         fs.writeFileSync(path.join(dir, "orders.csv"), `city\n${city}\n`);
+         fs.writeFileSync(
+            path.join(dir, "m.malloy"),
+            `source: orders is duckdb.table("orders.csv") extend {
+  #(index)
+  dimension: town is city
+}`,
+         );
+         const duckdb = new MalloyDuckDB("duckdb", ":memory:", dir);
+         opened.push(duckdb);
+         const model = await modelFromFile({
+            packageName: "fixture",
+            packagePath: dir,
+            modelPath: "m.malloy",
+            connections: new Map<string, Connection>([["duckdb", duckdb]]),
+         });
+         const store = storeServing({
+            getPackageName: () => "fixture",
+            getPackagePath: () => dir,
+            getRetrievalSettings: () => DEFAULT_PACKAGE_RETRIEVAL,
+            defaultSkills: () => ({ skills: [], overrides: [] }),
+            listModels: async () => [{ path: "m.malloy" }],
+            getModel: () => model,
+         });
+         const pkgIndex = await getPackageIndex(
+            new WeakMap(),
+            store,
+            "env",
+            "fixture",
+         );
+         return async () => {
+            const { values, report } = await buildFcjIndex({
+               pkgIndex,
+               db,
+               provider: stubEmbeddingProvider(),
+               environmentName: "env",
+               packageName: "fixture",
+               settings: DEFAULT_FCJ_SETTINGS,
+               valueRead: {
+                  environmentStore: store,
+                  fetcher: async () => {
+                     const { rows } = await duckdb.runSQL(
+                        "SELECT city FROM 'orders.csv'",
+                     );
+                     return {
+                        values: rows.map((r) => ({
+                           value: String(r.city),
+                           count: 1,
+                        })),
+                        truncated: false,
+                     };
+                  },
+               },
+            });
+            return { values: values.values.map((v) => v.value), report };
+         };
+      };
+      try {
+         const first = await versionOf("1.0.0", "Denver");
+         const second = await versionOf("2.0.0", "Boulder");
+         expect((await first()).values).toEqual(["Denver"]);
+         const again = await first();
+         expect(again.values).toEqual(["Denver"]);
+         expect(again.report.values).toMatchObject({
+            dimensionsRead: 0,
+            dimensionsReused: 1,
+         });
+         expect((await second()).values).toEqual(["Boulder"]);
+      } finally {
+         await close();
+         for (const duckdb of opened) await duckdb.close();
+         fs.rmSync(root, { recursive: true, force: true });
       }
    });
 });

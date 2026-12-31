@@ -1,9 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// A throwaway Postgres container for the harness: it is BOTH the DuckLake
-// catalog store AND a source warehouse (a `postgres` connection), mirroring the
-// tutorial. One server, several databases.
+// A throwaway Postgres container for the harness: the source warehouse (a
+// `postgres` connection). One server, several databases.
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -486,7 +485,8 @@ export async function startPostgres(
 ): Promise<PostgresHandle> {
    const runId = opts.runId ?? newRunId();
    const user = opts.user ?? "hammer";
-   const password = opts.password ?? "hammer";
+   // Not the user's name, so finding it in a store proves the password is there.
+   const password = opts.password ?? "hammer-pw-3f9c";
    const image = opts.image ?? "postgres:16";
 
    let containerName: string;
@@ -575,10 +575,14 @@ export async function startPostgres(
       async createDb(name: string): Promise<void> {
          if (await this.dbExists(name)) return;
          // CREATE DATABASE can't run in a transaction/among other statements.
+         // Under `C` so strings compare the same everywhere a scenario reads
+         // them: the image's en_US default makes a query ordering a string
+         // answer live, which scenarios that expect a stored table don't mean
+         // to test.
          await runOrThrow([
             ...psqlBase("postgres"),
             "-c",
-            `CREATE DATABASE ${name}`,
+            `CREATE DATABASE ${name} LOCALE 'C' ENCODING 'UTF8' TEMPLATE template0`,
          ]);
       },
       async dropDb(name: string): Promise<void> {
@@ -599,7 +603,7 @@ export async function startPostgres(
          const script = names
             .flatMap((n) => [
                `DROP DATABASE IF EXISTS ${n} WITH (FORCE);`,
-               `CREATE DATABASE ${n};`,
+               `CREATE DATABASE ${n} LOCALE 'C' ENCODING 'UTF8' TEMPLATE template0;`,
             ])
             .join("\n");
          await runOrThrow(psqlBase("postgres"), { stdin: script });

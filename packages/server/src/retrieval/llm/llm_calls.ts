@@ -13,7 +13,7 @@ import type {
    JsonChatRequest,
    JsonChatResult,
 } from "./types";
-import { DEFAULT_RETRY, type RetryPolicy } from "../../service/http_retry";
+import { DEFAULT_RETRY, type RetryPolicy } from "../../http_retry";
 
 /**
  * How a chat call made while a person waits retries: once, after at most a
@@ -27,6 +27,31 @@ export const REQUEST_RETRY: RetryPolicy = {
    maxDelayMs: 1_000,
    maxTotalDelayMs: 1_000,
 };
+
+/**
+ * A gate that lets at most `concurrency` calls run through it at once; the
+ * rest wait, and start in the order they arrived. Calls of different kinds
+ * that share one limit go through one gate.
+ */
+export function concurrencyGate(
+   concurrency: number,
+): <R>(fn: () => Promise<R>) => Promise<R> {
+   const limit = Math.max(1, concurrency);
+   let running = 0;
+   const waiting: Array<() => void> = [];
+   return async <R>(fn: () => Promise<R>): Promise<R> => {
+      if (running < limit) running++;
+      // A finished call hands its slot straight to the next waiter.
+      else await new Promise<void>((start) => waiting.push(start));
+      try {
+         return await fn();
+      } finally {
+         const next = waiting.shift();
+         if (next) next();
+         else running--;
+      }
+   };
+}
 
 /**
  * Run `fn` over `items` with at most `concurrency` calls in flight, results in

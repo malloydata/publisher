@@ -1,0 +1,38 @@
+// conformance: joins under persist [materialize_database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { persistence }
+##! experimental { virtual_source }
+type: with_lines__served is {
+   id::number,
+   region::string,
+   amount::number
+}
+type: segment_totals__served is {
+   segment::string,
+   t::number
+}
+type: line_totals__served is {
+   region::string,
+   lines::number,
+   avg_qty::number,
+   n::number
+}
+
+import "raw.malloy"
+
+#(materialize)
+source: line_totals is duckdb.virtual('abf8d89af7bd0ab869af26f3a5c2ccb9c6330599404139aa2f1970eb29452b17')::line_totals__served
+
+#(materialize)
+source: segment_totals is duckdb.virtual('0d3e2ff16df54f58e279851454cb1e42a29c6354e5455bf9961d80aa20095e7e')::segment_totals__served
+
+#(materialize)
+source: with_lines is duckdb.virtual('dd24eacaeea8a5051a1312c9fbdab0ed0f88f12d2b27d3c043f959642013f034')::with_lines__served extend {
+  private rename:
+    id__stored is id
+  dimension:
+    id is id__stored::"BIGINT"
+  join_many: l is lines_raw on l.order_id = id
+  measure: total is amount.sum()
+}

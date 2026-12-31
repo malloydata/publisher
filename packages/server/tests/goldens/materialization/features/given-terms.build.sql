@@ -5,8 +5,8 @@
 -- ==== source own
 -- sourceID: own@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e
--- compiler key: a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e (the sourceEntityId)
+-- sourceEntityId: ef2019d1989d6223fe5c83ef2c12af90815444db4d7bc7f9811101c653ccbba9
+-- compiler key: a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -40,7 +40,7 @@ given:
 import "raw.malloy"
 
 // Its own given-reading where:.
-#(materialize) storage="lake"
+#(materialize)
 source: own is orders_raw extend {
   where: true
   measure:
@@ -54,7 +54,7 @@ source: base is orders_raw extend {
 }
 
 // A where: it inherits from its base.
-#(materialize) storage="lake"
+#(materialize)
 source: inherited is base extend {
   measure:
     n is count()
@@ -62,14 +62,14 @@ source: inherited is base extend {
 }
 
 // A where: on a base's given-reading dimension.
-#(materialize) storage="lake"
+#(materialize)
 source: by_base_dimension is base extend {
   where: at_least
   measure: n is count()
 }
 
 // Both: an inherited term and one of its own.
-#(materialize) storage="lake"
+#(materialize)
 source: both is base extend {
   where: amount >= $MIN_AMT
   measure: n is count()
@@ -80,7 +80,7 @@ source: both is base extend {
 import { own__mat__base is own } from 'm.malloy.0.materialize-build.malloy'
 import { REGION } from 'm.malloy'
 
-#@ persist name="own" storage="lake"
+#@ persist name="own"
 source: own__mat is own__mat__base -> {
   select:
     id,

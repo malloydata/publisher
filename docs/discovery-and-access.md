@@ -54,13 +54,16 @@ before this convention existed.
   file is then an ordinary model, hidden unless `explores` lists it or `index.malloy` exports it.
   The root `index.malloy` is never a report, since it _is_ the surface.
 
-  Listed is not a way around the surface. A report's cell may read only sources on the surface. A
-  cell over a hidden source answers 404, and 404 rather than 403 even when the source is also
-  gated. A source an earlier cell declares on top of a published one
-  (`source: mine is customers extend { … }`) still works. A cell's own source over a raw table
-  (`duckdb.table(…)` or `.sql(…)`) has no published source under it, so on a curated package it is
-  refused. The report GET and each cell's response show only the sources the report may read.
-  A query a caller sends to the report's path is held to the surface the same way.
+  Listed is not a way around the surface. A report's queries may read only sources on the surface.
+  A query over a hidden source answers 404, and 404 rather than 403 even when the source is also
+  gated. In a `.malloy` report, a source the file declares on top of a published one
+  (`source: mine is customers extend { … }`) still works. A `.malloynb` cell runs as a REST query on
+  the notebook's path, which MCP `execute_query` does not take, so a source its cells declare is not
+  on the surface: on a curated package it answers 404, even over a published source, while a named
+  `query:` a cell declares over a published source still runs. To keep such a source, declare it in a model file and export it from
+  `index.malloy`. A report's own source over a raw table (`duckdb.table(…)` or `.sql(…)`) has no published
+  source under it, so on a curated package it is refused. The report GET shows only the sources the
+  report may read. A query a caller sends to the report's path is held to the surface the same way.
 
   Tiles follow the same rule. A tile, a report's single query, and a filter `suggest` may read only
   sources on the surface, and a tile over a hidden source answers 404. The package load warns about
@@ -105,10 +108,40 @@ What the 404 says depends on whether a gate is in play. When the model that refu
 carries no `#(authorize)` and no `#(access_filter)` anywhere, the 404 says the target is off the surface, names the surface
 file, and gives the fix. A modeler who saves a new file and queries it would otherwise read a typo,
 and there is nothing to hide: `/compile` already answers a hidden file differently from a missing
-one. When the model carries a gate, every refusal is the plain `No queryable model "…"`,
-`No queryable source "…"` or `Query target is not queryable.`, worded exactly as for a name that
-does not exist, so a hidden gated name cannot be told from a missing one. A name that does not exist
-always gets the plain form.
+one. When the model carries a gate, every refusal is the plain form, worded exactly as for a name
+that does not exist, so a hidden gated name cannot be told from a missing one. A name that does not
+exist always gets the plain form.
+
+The plain form for a source the caller named, by `sourceName` or as a `run:` target, names that
+source and lists what the model publishes, for example `No published source named 'sites' in
+index.malloy. Published sources: observations, observations_coordinator. Fix: query one of those.`
+The list holds only what the model read already shows the caller: the published sources, less any
+locked with `#(authorize) false`, and less any whose `#(authorize)` the caller's secure givens cannot
+pass, as `GET …/models/{path}` with the same givens leaves them out. The other plain forms are `No queryable model "…"`, `No queryable query "…"`
+and `Query target is not queryable.`
+
+Query text compiles against the published surface: a source or query the surface does not publish
+is not a name the text can use. Anywhere other than as a `run:` target (in a join, or as the base of
+a source or query the text declares), such a name answers exactly as a name the model does not
+declare: the same status, message and `problems`, with only the name differing. A join to a name
+that does not exist does not compile, so that answer is usually the compiler's **400**,
+`Reference to undefined object '…'`. The text may also declare a source, query, join, field or
+output column under such a name; it is the text's own, as any other name it declares is.
+
+A source the text derives from a published named query (`source: mine is top_customers extend {
+… }`), and a query that runs one further (`run: top_customers -> { … }`), are on the surface too, as
+running that query by name is, even when the source the query reads is hidden: exporting a query
+publishes its result. It does not publish the source behind it: a refinement of the query's own stage
+(`top_customers + { … }`, as a run or as a derivation's base) could read any field of that source, so
+over a hidden source it answers the boundary's 404. Every gate on the source behind the query still applies, published or hidden,
+because gates follow the derivation back to it: `#(authorize)` denies a caller it does not admit,
+`#(access_filter)` scopes the rows by the caller's givens, and a caller who leaves a given the gate
+reads unset is denied. A hidden source with no gate runs with no givens. Gates follow a derivation,
+never a join, and a join still cannot name a hidden source: query text compiles without it. A
+derivation whose output drops the field an `#(access_filter)` reads (the query groups by `id` alone,
+say) leaves the filter nothing to land on, so it is denied with a **403**, never answered unfiltered;
+running the same query further is not, because the filter applies inside the query. Before 0.27.0,
+such a derivation answered the boundary's 404.
 
 Ad-hoc query text that does not compile follows the same boundary. When every `run:` statement in
 the text targets a source on the surface, or one the text derives only from such sources
@@ -130,12 +163,14 @@ parameter and `GET …/models/{path}` a `givens` query parameter, each the calle
 trusted tier set them. A source whose lock cannot admit the caller on the `#(secure)` givens
 supplied, or whose lock reads a secure given the trusted tier did not supply, is omitted from the
 listing and the ranked results, with its fields, queries and source info, the way a source locked
-with `#(authorize) false` always is. The counts count only what is shown.
+with `#(authorize) false` always is. The counts count only what is shown. On
+`GET …/models/{path}` the omission covers the whole response, the file's `sourceText` included.
 
 Only a secure given takes part. A plain given is whatever the request supplies, so hiding on it
 would hide nothing from a caller who can send any value; a lock term on a plain given is not
 evaluated and the source stays listed. `#(access_filter)` row filters never hide anything: they
-scope rows, not schema. With no givens supplied, every published source is listed, as before.
+scope rows, not schema. With no givens supplied, every published source is listed but one locked
+with `#(authorize) false`, which no caller can enter.
 
 This is discovery, not enforcement. The query route's gates decide what is served, and they decide
 the same way whether or not the source was listed; what this buys is an agent that sees only what
@@ -148,19 +183,17 @@ would not already answer. See [authorize.md](authorize.md) for the lock and `#(s
 gate over _who is asking_. Those gates are enforced against the complete source set and are never
 weakened by curation: a hidden source keeps its gate.
 
-The boundary applies to the **query** surface (`POST …/query` and the MCP `execute_query` tool). It does
-**not** gate plain `/compile` (or `compile_model`) text: compile is the authoring loop, so a curated package
-stays authorable. A document compiled at scope `append` (text carrying a model-level `## artifact` tag) is
-the exception, because it is served and run: each cell and tile is held to the surface, so a document that
-compiles also runs. The consequence is that `/compile` can reveal a hidden source's schema, and with
-`includeSql` its SQL. That is by design. Use `#(authorize)` when the contents themselves must be
+The boundary applies to the **query** surface (`POST …/query` and the MCP `execute_query` tool), and
+to `/compile` (and `compile_model`) at scope `append`: appended text compiles against the published
+surface as query text does, so a hidden source is a name it does not know, for every caller. Scopes
+`file` and `package` compile the author's whole file and are not held to the surface: compile is the
+authoring loop, so a curated package stays authorable, and those scopes can reveal a hidden source's
+schema, and with `includeSql` its SQL. Use `#(authorize)` when the contents themselves must be
 protected rather than merely removed from discovery: a lock is truth-evaluated on `/compile`, so a
 refused caller gets a 403 and no SQL. `#(access_filter)` is not,
-because it decides rows and `/compile` returns none. A source that is both hidden and locked still
-answers `/compile` with the boundary's generic 404, so the exemption cannot be used to enumerate
-gated names. In a deployment, admit `/compile` and `compile_model` at the gateway only for the
-role that authors the package, so a caller who may only query cannot use the authoring loop to read a
-hidden source's schema. A compliance review treats the same gap as a finding: an unpublished source
+because it decides rows and `/compile` returns none. In a deployment, admit `/compile` and
+`compile_model` at the gateway only for the role that authors the package, so a caller who may only
+query cannot use the authoring loop to read a hidden source's schema. A compliance review treats the same gap as a finding: an unpublished source
 with no `#(authorize) false` is one export away from open, and the `locked_bases` check in
 [compliance-review.md](compliance-review.md) fails it.
 
@@ -170,10 +203,27 @@ surface, and it withholds a source locked with `#(authorize) false`. With
 `includeHiddenFilesAndSources=true` it returns every `.malloy` file and every source, for a host that
 indexes them; as with `/compile`, admit that flag at the gateway only for that host.
 
+The server accepts `includeHiddenFilesAndSources=true` only when it runs with
+`rest.includeHiddenFilesAndSources` on (`PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true`, or
+`--rest-include-hidden-files-and-sources`). It is off by default, and then `true` answers 400 naming the
+setting on the models list, the model GET, the entities GET and the query route, rather than being
+dropped. Turn it on for an authoring server (a scaffolded workspace's `npm start` does), or behind a
+gateway that passes the flag only for a package's editors. MCP's `execute_query` has its own switch, `mcp.includeHiddenFilesAndSources`.
+
+The Console sends `includeHiddenFilesAndSources` on the model routes only when `/status` reports the
+setting on, and only for a package its reader can
+edit: one with no published versions, in the environment the server watches (`--watch-env`), which
+`/status` names as `watchedEnvironment`. There it
+lists the hidden files, shows their text in the Code view, and lets the Model view list a hidden file's
+sources and run its views, so the author can work on a file `index.malloy` does not export. The flag
+lifts curation, never a gate: `#(authorize)` and `#(access_filter)` apply to those queries as to any
+other. The Console's choice is not a server rule. With the setting on, the server honors the flag
+from any caller, on any package, so a deployment still decides at its gateway who may send it.
+
 The boundary checks the source a query **runs**. A query over an exported source that joins a
 hidden source still runs, and returns the joined fields.
 
-Materialization ignores the surface. A build compiles every model, so a hidden `#@ persist`
+Materialization ignores the surface. A build compiles every model, so a hidden `#(materialize)`
 intermediate is built, and an exported source that reads it reads the built table. See
 [materialization.md](materialization.md).
 
@@ -263,6 +313,12 @@ is […]. The package was not loaded. Fix: delete "explores" and add an index.ma
   hidden model gets (plain where the model is gated, explained where it is not). The warning names the broken files and how many working models they
   took down. Narrow by design: a compile error at first load fails the package (it appears in
   `loadErrors`), and a failed reload keeps the last good model serving and is reported with
-  `stale: true`, so the surface empties only on the materialization and manifest rebind paths. It
+  `stale: true`, so a served surface is never emptied by one. The rule
   stays fail-closed on purpose: falling back to listing everything would expose exactly what the
   author curated away.
+
+**A warning is not limited to the surface.** The package's `warnings` are for whoever maintains it, so one
+can name a table that only a hidden source reads: `upstream-types-unread` names each table whose column
+types could not be read, with its connection, and a `*-not-built` warning can name the table that keeps a
+source from being built. A storage URL or a credential in a table's name is masked. If your callers must
+not learn those names, have your gateway withhold `warnings` from them.

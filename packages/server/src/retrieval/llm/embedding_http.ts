@@ -1,22 +1,18 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { recordLlmCall, recordLlmRetry } from "../../llm_metrics";
-import {
-   malformedReply,
-   type RetryPolicy,
-   withRetry,
-} from "../../service/http_retry";
+import { recordLlmCall, recordLlmRetry } from "./llm_metrics";
+import { EMBEDDING_BATCH_TIMEOUT_MS } from "../../settings/registry/retrieval_defaults";
+import { malformedReply, type RetryPolicy, withRetry } from "../../http_retry";
 import { httpFailureReason } from "./http";
-import type {
-   EmbeddingModel,
-   EmbedOptions,
-   EmbeddingSettings,
-   ProviderName,
-} from "./types";
+import type { EmbeddingModel, EmbedOptions, ProviderName } from "./types";
+import type { EmbeddingSettings } from "../../settings/retrieval_config";
 
-/** Timeout for bulk (index-build) embedding calls. */
-export const EMBEDDING_BATCH_TIMEOUT_MS = 30_000;
+// The default lives in ../defaults so the settings registry can name it.
+export { EMBEDDING_BATCH_TIMEOUT_MS };
+
+/** Most rows one bulk (index-build) embedding request carries. */
+export const MAX_BULK_EMBED_ROWS = 256;
 
 /** Per-input character cap (matches the hosted indexing pipeline). */
 export const MAX_EMBED_INPUT_CHARS = 1_024;

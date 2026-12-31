@@ -1,0 +1,140 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "events@<hammer>/ivl/ivl.malloy": []
+        },
+        "order": [
+          "events@<hammer>/ivl/ivl.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "events@<hammer>/ivl/ivl.malloy": "materialize"
+    },
+    "materializePlans": {
+      "events@<hammer>/ivl/ivl.malloy": {
+        "buildSourceName": "events__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "loaded_at",
+            "computed": false,
+            "dimension": "loaded_at"
+          }
+        ],
+        "mergeKeys": [
+          "id"
+        ],
+        "persist": {
+          "name": "ivl_rows",
+          "refresh": "incremental",
+          "watermark": "loaded_at"
+        },
+        "sourceID": "events@<hammer>/ivl/ivl.malloy",
+        "sourceName": "events",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "loaded_at",
+            "type": "TIMESTAMP"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "events@<hammer>/ivl/ivl.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "events@<hammer>/ivl/ivl.malloy": "ivl.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "events@<hammer>/ivl/ivl.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "events@<hammer>/ivl/ivl.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "merge_key": [
+            "id"
+          ],
+          "name": "ivl_rows",
+          "refresh": "incremental",
+          "watermark": "loaded_at"
+        },
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "loaded_at",
+            "type": "timestamp"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "ivl.malloy",
+        "name": "events",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ivl_events"
+          }
+        ],
+        "refresh": "incremental",
+        "sourceEntityId": "9f36ffeb0e50c304b993fd6c693a33589099f3651b86d41b93001732219cc041",
+        "sourceID": "events@<hammer>/ivl/ivl.malloy",
+        "sql": "sha256:b69af57960115f41"
+      }
+    }
+  }
+}

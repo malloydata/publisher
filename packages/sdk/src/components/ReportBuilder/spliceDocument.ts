@@ -48,6 +48,8 @@ import {
    type TreeView,
 } from "./malloyTree";
 import { blockAbove, readDashboardDocument, readFailed } from "./readDocument";
+import { deprecatedDescriptionNote } from "../given/utils";
+import { blockNoteCloser, readProseNote } from "../../utils/annotationRoute";
 import {
    spliceFailed,
    type SpliceFailure,
@@ -256,13 +258,12 @@ const MODELLED_GIVEN_TAG_KEYS: ReadonlySet<string> = new Set([
 function givenTagLine(given: LocalGiven): string | undefined {
    const parts: string[] = [];
    if (given.label !== undefined) parts.push(`label=${quoted(given.label)}`);
-   if (given.description !== undefined)
-      parts.push(`description=${quoted(given.description)}`);
-   if (given.control !== undefined) parts.push(`control=${given.control}`);
+   if (given.control !== undefined)
+      parts.push(`control=${quoted(given.control)}`);
    if (given.suggest) {
       const by =
          given.suggest.source !== undefined
-            ? `source=${given.suggest.source}`
+            ? `source=${quoted(given.suggest.source)}`
             : given.suggest.query !== undefined
               ? `query=${quoted(given.suggest.query)}`
               : undefined;
@@ -273,6 +274,96 @@ function givenTagLine(given: LocalGiven): string | undefined {
    if (given.rangeMin !== undefined) parts.push(`range_min=${given.rangeMin}`);
    if (given.rangeMax !== undefined) parts.push(`range_max=${given.rangeMax}`);
    return parts.length > 0 ? `# ${parts.join(" ")}` : undefined;
+}
+
+/** The lines of the note that starts on `line`: a `#|` block's run to its closer. */
+function noteLines(lines: string[], line: number): number[] {
+   const closer = blockNoteCloser(lines[line]);
+   if (closer === undefined) return [line];
+   const end = lines.findIndex((l, i) => i > line && l.trim() === closer);
+   return end < 0
+      ? [line]
+      : Array.from({ length: end - line + 1 }, (_, i) => line + i);
+}
+
+/**
+ * A `#` tag line without its top-level `description=` key, everything else
+ * on it as written; quoted text, a backticked name and a `{ … }` group are
+ * passed over, and so is everything after a quote that never closes.
+ */
+function withoutDescriptionKey(line: string): string {
+   let depth = 0;
+   return line.replace(
+      /(?<=\s)description\s*=\s*(?:"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s{}"']+)\s*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|["'][\s\S]*|[{}]/g,
+      (token) => {
+         if (token === "{") depth++;
+         else if (token === "}") depth--;
+         else if (depth === 0 && token.startsWith("description")) return "";
+         return token;
+      },
+   );
+}
+
+const isDocNote = (note: string) => readProseNote(note)?.route === "doc";
+
+/** A given's `#(doc)` notes, as written. */
+const docNotes = (given: LocalGiven): string[] =>
+   (given.annotations ?? []).filter(isDocNote);
+
+/**
+ * A given the writer is about to rewrite, with its helper text as `#(doc)`
+ * lines, the one description: `description` (a deprecated tag's text, or one
+ * the caller sets) and a deprecated `#(description…)` note become them. A
+ * `#(doc)` the file has wins over a deprecated spelling, and gives way only to
+ * a `description` the caller changed.
+ */
+function describedByDoc(
+   was: LocalGiven | undefined,
+   want: LocalGiven,
+): LocalGiven {
+   const notes = want.annotations ?? [];
+   const old = notes.map(deprecatedDescriptionNote);
+   if (
+      want.description === undefined &&
+      old.every((text) => text === undefined)
+   )
+      return want;
+   const changed =
+      want.description !== undefined && want.description !== was?.description;
+   const keepsDoc = !changed && docNotes(want).length > 0;
+   const text = keepsDoc
+      ? ""
+      : (want.description ?? old.filter(Boolean).join("\n"));
+   const annotations = [
+      ...notes.filter(
+         (note, i) => old[i] === undefined && (keepsDoc || !isDocNote(note)),
+      ),
+      ...text
+         .split("\n")
+         .map((line) => line.trim())
+         .filter((line) => line !== "")
+         .map((line) => `#(doc) ${line}`),
+   ];
+   const { description: _description, annotations: _notes, ...rest } = want;
+   return annotations.length > 0 ? { ...rest, annotations } : rest;
+}
+
+/** {@link describedByDoc} for each given the edit changes; the rest stay as written. */
+function withDocDescriptions(
+   current: DashboardDocument,
+   next: DashboardDocument,
+): DashboardDocument {
+   if (!next.localGivens) return next;
+   const was = new Map((current.localGivens ?? []).map((g) => [g.name, g]));
+   return {
+      ...next,
+      localGivens: next.localGivens.map((given) => {
+         const before = was.get(given.name);
+         return before !== undefined && canonical(before) === canonical(given)
+            ? given
+            : describedByDoc(before, given);
+      }),
+   };
 }
 
 /** `given: NAME :: type is default`, the one-line spelling the builder writes. */
@@ -305,16 +396,13 @@ function viewDeclarationLine(
 
 /** `# drill { to=… given=… }`, one line, as the reader spells it back. */
 function drillTagLine(drill: DashboardDrill): string {
-   // A path target (`sales/overview`) is not a bare tag value, so it is
-   // quoted, with `"` and `\` escaped as the tag parser reads them; a bare
-   // name or `self` stays as written.
-   const one = (d: string) =>
-      /^[A-Za-z_][A-Za-z0-9_]*$/.test(d) ? d : quoted(d);
+   // Every value is a quoted string, with `"` and `\` escaped as the tag
+   // parser reads them; the quoted form is the preferred spelling.
    const to =
       drill.to.length === 1
-         ? one(drill.to[0])
+         ? quoted(drill.to[0])
          : `[${drill.to.map(quoted).join(", ")}]`;
-   return `# drill { to=${to}${drill.given ? ` given=${drill.given}` : ""} }`;
+   return `# drill { to=${to}${drill.given ? ` given=${quoted(drill.given)}` : ""} }`;
 }
 
 const drillKey = (d: DashboardDrill) => `${d.source}.${d.name}`;
@@ -497,16 +585,28 @@ function maskStrings(text: string): string {
    return out;
 }
 
+/** Whether a `tiles=[…]` entry is a text tile: its braces set `kind="text"` (or the old bare `kind=text`). */
+function entryIsText(entry: string): boolean {
+   const masked = maskStrings(entry);
+   const open = masked.indexOf("{");
+   if (open === -1) return false;
+   const kind = /\bkind\s*=\s*/.exec(masked.slice(open));
+   if (!kind) return false;
+   return /^(?:text\b|"text")/.test(
+      entry.slice(open + kind.index + kind[0].length),
+   );
+}
+
 /**
  * A tile's entry in `tiles=[…]` with its layout set as `tile` has it, and
- * every other property as written: `name { kind=text … }` for prose, and
+ * every other property as written: `"name" { kind="text" … }` for prose, and
  * `"source -> view"` for a query, with a `{ … }` only when it has layout.
  */
 function tileEntryText(tile: DashboardTile, written?: string): string {
    const layout = layoutProperties(tile);
    if (written === undefined) {
-      const head = isTextTile(tile) ? tile.name : `"${tileExpression(tile)}"`;
-      const props = [...(isTextTile(tile) ? ["kind=text"] : []), ...layout];
+      const head = quoted(isTextTile(tile) ? tile.name : tileExpression(tile));
+      const props = [...(isTextTile(tile) ? ['kind="text"'] : []), ...layout];
       return props.length > 0 ? `${head} { ${props.join(" ")} }` : head;
    }
    const masked = maskStrings(written);
@@ -583,6 +683,11 @@ function planOrder(ctx: SpliceContext): SpliceFailure | undefined {
    for (const { text } of list.entries) {
       const quoted = /^"((?:[^"\\]|\\.)+)"\s*(?:\{[\s\S]*\})?$/.exec(text);
       if (quoted) {
+         // `"name" { kind="text" }`: a text tile, its name quoted.
+         if (entryIsText(text)) {
+            byKey.set(`text.${quoted[1]}`, text);
+            continue;
+         }
          const parts = quoted[1].split("->").map((part) => part.trim());
          if (parts.length === 2) byKey.set(`${parts[0]}->${parts[1]}`, text);
          // A named query: kept as written, never resolved to what it reads.
@@ -597,12 +702,7 @@ function planOrder(ctx: SpliceContext): SpliceFailure | undefined {
       // `name { … }`: a text tile, or a bare named query carrying its layout.
       const name = /^([A-Za-z_][A-Za-z0-9_]*)\s*\{/.exec(text)?.[1];
       if (name !== undefined)
-         byKey.set(
-            /\bkind\s*=\s*text\b/.test(maskStrings(text))
-               ? `text.${name}`
-               : `query.${name}`,
-            text,
-         );
+         byKey.set(entryIsText(text) ? `text.${name}` : `query.${name}`, text);
    }
    // An existing tile keeps its spelling; a new one is written canonically.
    const nextEntries = next.tiles.map((tile) => {
@@ -779,13 +879,17 @@ function planSettings(ctx: SpliceContext): SpliceFailure | undefined {
             );
          else inner = append(`${key}=${value}`);
       };
-      if (writeLayout) setProperty("layout", next.layout);
+      if (writeLayout) setProperty("layout", quoted(next.layout));
       if (current.title !== next.title)
          setProperty("title", next.title ? quoted(next.title) : undefined);
       if (current.autorun !== next.autorun)
          setProperty(
             "autorun",
-            next.autorun === undefined ? undefined : String(next.autorun),
+            next.autorun === undefined
+               ? undefined
+               : next.autorun
+                 ? "@true"
+                 : "@false",
          );
       if (
          canonical(current.startingGivens) !== canonical(next.startingGivens)
@@ -880,16 +984,33 @@ function planGivens(ctx: SpliceContext): SpliceFailure | undefined {
       // `#` line left behind does not lapse, it attaches to whatever is
       // declared next, so an orphaned `#(secure)` would silently move.
       const { tags, prose } = blockAbove(parsed, lines, at.line);
+      // A `#(doc)` line is the writer's only when the helper text changed.
+      const docs = want === undefined ? [] : docNotes(want);
+      const rewriteDoc = canonical(docs) !== canonical(docNotes(was));
       const owned =
          want === undefined
             ? tags
             : tags.filter((tag) => {
+                 if (isDocNote(tag.text)) return rewriteDoc;
+                 if (deprecatedDescriptionNote(tag.text) !== undefined)
+                    return true;
                  const key = tagKey(tag.text);
                  return key !== undefined && MODELLED_GIVEN_TAG_KEYS.has(key);
               });
+      // A line kept for a key the builder does not know still gives up its
+      // `description=`, which the rewrite carries as `#(doc)`.
+      if (want !== undefined && was.description !== undefined) {
+         for (const tag of tags) {
+            if (owned.includes(tag) || !/^\s*#\s/.test(lines[tag.line]))
+               continue;
+            const kept = withoutDescriptionKey(lines[tag.line]).trimEnd();
+            if (kept !== lines[tag.line].trimEnd())
+               edits.push({ ...wholeLine(tag.line), text: `${kept}\n` });
+         }
+      }
       // Prose leaves with a removed declaration for the same reason.
       const ownedLines = [
-         ...owned.map((tag) => tag.line),
+         ...owned.flatMap((tag) => noteLines(lines, tag.line)),
          ...(want === undefined ? prose : []),
       ];
       for (const line of ownedLines) {
@@ -956,6 +1077,9 @@ function planGivens(ctx: SpliceContext): SpliceFailure | undefined {
          start: wholeLine(at.line).start,
          end: wholeLine(lastLine).end,
          text:
+            (rewriteDoc ? docs : [])
+               .map((line) => `${indent}${line}\n`)
+               .join("") +
             (tagLine ? `${indent}${tagLine}\n` : "") +
             `${indent}${declaration}\n`,
       });
@@ -1002,7 +1126,11 @@ function planGivens(ctx: SpliceContext): SpliceFailure | undefined {
          .map((given) => {
             const tagLine = givenTagLine(given);
             return (
-               (tagLine ? `${tagLine}\n` : "") + `${givenDeclaration(given)}\n`
+               docNotes(given)
+                  .map((line) => `${line}\n`)
+                  .join("") +
+               (tagLine ? `${tagLine}\n` : "") +
+               `${givenDeclaration(given)}\n`
             );
          })
          .join("\n");
@@ -1565,6 +1693,30 @@ function keepUnstatedCharts(
    };
 }
 
+/**
+ * A given with no `annotations` stated keeps the notes the file gives it. The
+ * writer never writes a given's notes, so a document that leaves them out (a
+ * draft saved before the reader kept them, a host's own document) asks for no
+ * change to them; filled in rather than ignored, so the gate still catches a
+ * note that moves to another given.
+ */
+function keepUnstatedNotes(
+   current: DashboardDocument,
+   next: DashboardDocument,
+): DashboardDocument {
+   if (!next.localGivens) return next;
+   const was = new Map((current.localGivens ?? []).map((g) => [g.name, g]));
+   return {
+      ...next,
+      localGivens: next.localGivens.map((given) => {
+         const notes = was.get(given.name)?.annotations;
+         return given.annotations === undefined && notes
+            ? { ...given, annotations: notes }
+            : given;
+      }),
+   };
+}
+
 /** Why a text tile's markdown cannot be written into a block, or undefined when it can: the writer's refusals, for an editor to show live. */
 export function markdownProblem(markdown: string): string | undefined {
    if (markdown.includes("\r"))
@@ -1797,11 +1949,14 @@ function unwritable(
          const problem = annotationTextProblem(`suggest ${key}`, text);
          if (problem) return problem;
       }
-      for (const key of ["label", "description"] as const) {
-         const text = given[key];
-         if (text === undefined || text === givens.get(given.name)?.[key])
-            continue;
-         const problem = annotationTextProblem(`given ${key}`, text);
+      if (given.label !== undefined && given.label !== was?.label) {
+         const problem = annotationTextProblem("given label", given.label);
+         if (problem) return problem;
+      }
+      const docsBefore = was ? docNotes(was) : [];
+      for (const note of docNotes(given)) {
+         if (docsBefore.includes(note)) continue;
+         const problem = annotationTextProblem("given description", note);
          if (problem) return problem;
       }
    }
@@ -2149,7 +2304,10 @@ async function spliceLines(
       };
    }
    const current = before.document;
-   const next = keepUnstatedCharts(current, requested);
+   const next = withDocDescriptions(
+      current,
+      keepUnstatedNotes(current, keepUnstatedCharts(current, requested)),
+   );
    const shape = checkShape(current, next, options.visibleSources);
    if ("reason" in shape) return shape;
    const problem = unwritable(current, next);

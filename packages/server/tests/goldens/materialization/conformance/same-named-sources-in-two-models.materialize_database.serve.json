@@ -1,0 +1,352 @@
+{
+  "bind": {
+    "buildErrors": {},
+    "built": [
+      {
+        "name": "summary",
+        "tier": "database"
+      },
+      {
+        "name": "summary",
+        "tier": "database"
+      }
+    ],
+    "verdicts": [
+      "summary:serves",
+      "summary:serves"
+    ],
+    "warnings": []
+  },
+  "queries": [
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "region"
+          },
+          {
+            "classifications": [],
+            "path": "total"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "b9fdea7dcfcfd9af",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:sum(total)"
+          ],
+          "source": "summary",
+          "stages": 1
+        },
+        "source": "summary"
+      },
+      "equalToLive": true,
+      "malloy": "run: summary -> { group_by: region; aggregate: t is total.sum() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "summary",
+            "tableId": "5a6a86382485ffe04ab15bc1fd2ddb169599adcd09ab099d7fe6ba91428642ac"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "total"
+          ],
+          "sourceName": "summary"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "5a6a86382485ffe04ab15bc1fd2ddb169599adcd09ab099d7fe6ba91428642ac",
+          "tableSql": "sha256:705d8f5749bc27ba",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "summary in a.malloy",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "region"
+          },
+          {
+            "classifications": [],
+            "path": "total"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "b9fdea7dcfcfd9af",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:sum(total)"
+          ],
+          "source": "summary",
+          "stages": 1
+        },
+        "source": "summary"
+      },
+      "equalToLive": true,
+      "malloy": "run: summary -> { group_by: region; aggregate: t is total.sum() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "summary",
+            "tableId": "7190b2776cd3b0f4babe920cf3a911265bae4cac37785444acfcf855aa861e39"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "total"
+          ],
+          "sourceName": "summary"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "7190b2776cd3b0f4babe920cf3a911265bae4cac37785444acfcf855aa861e39",
+          "tableSql": "sha256:59ad6fc3bfb3be48",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "summary in b.malloy",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "region"
+          },
+          {
+            "classifications": [],
+            "path": "total"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "11c2af79f39d1b2b",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:sum(total)"
+          ],
+          "source": "placed",
+          "stages": 1
+        },
+        "source": "placed"
+      },
+      "equalToLive": true,
+      "malloy": "run: placed -> { group_by: region; aggregate: t is total.sum() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "summary",
+            "tableId": "5a6a86382485ffe04ab15bc1fd2ddb169599adcd09ab099d7fe6ba91428642ac"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "summary",
+            "tableId": "7190b2776cd3b0f4babe920cf3a911265bae4cac37785444acfcf855aa861e39"
+          }
+        ],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "total"
+          ],
+          "sourceName": "placed"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "5a6a86382485ffe04ab15bc1fd2ddb169599adcd09ab099d7fe6ba91428642ac",
+          "tableSql": "sha256:705d8f5749bc27ba",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "a.malloy's summary imported as placed",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "region"
+          },
+          {
+            "classifications": [],
+            "path": "total"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "fd14cae5c75a7b62",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:sum(total)"
+          ],
+          "source": "shipped",
+          "stages": 1
+        },
+        "source": "shipped"
+      },
+      "equalToLive": true,
+      "malloy": "run: shipped -> { group_by: region; aggregate: t is total.sum() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "summary",
+            "tableId": "7190b2776cd3b0f4babe920cf3a911265bae4cac37785444acfcf855aa861e39"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "summary",
+            "tableId": "5a6a86382485ffe04ab15bc1fd2ddb169599adcd09ab099d7fe6ba91428642ac"
+          }
+        ],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "total"
+          ],
+          "sourceName": "shipped"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "7190b2776cd3b0f4babe920cf3a911265bae4cac37785444acfcf855aa861e39",
+          "tableSql": "sha256:59ad6fc3bfb3be48",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "b.malloy's summary imported as shipped",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    }
+  ]
+}

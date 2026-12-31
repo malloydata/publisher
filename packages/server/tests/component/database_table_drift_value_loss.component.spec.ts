@@ -17,8 +17,9 @@
  * - H2: the gate column altered to text, which no read gives as live's
  *   number: the gated rollup declines (`MISSING_FIELD`) and the query answers
  *   live, never a denial.
- * - M1: a rollup read through its typed source after a lossless widening
- *   reports `servedFrom: "database"`, the tier its path report names.
+ * - M1: a widening (lossless or not) is a table that no longer matches the
+ *   contract its build recorded: it is left out, `incompatible`, and its
+ *   queries answer live, never cast or read as they are.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -26,12 +27,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -43,6 +44,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -148,7 +150,7 @@ source: raw is warehouse.sql("""
 }
 
 source: viewed is raw extend {
-  #@ persist
+  #(materialize)
   view: v_top is { group_by: cat; aggregate: top; order_by: 1 }
 }
 
@@ -314,13 +316,11 @@ interface Answer {
 async function ask(f: Fixture, name: string): Promise<Answer> {
    const { query, givens } = QUERIES[name];
    try {
-      const result = await f.pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query, ...(givens ? { givens } : {}) } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query, ...(givens ? { givens } : {}) } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       const report = result.path as
          | { servedBy?: { kind?: string; tier?: string } }
          | undefined;
@@ -367,8 +367,6 @@ function scenario(tier: Tier, bigTo: "double" | "text") {
    beforeAll(async () => {
       restore = installSettings({
          env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PERSIST_STORAGE_MODE: "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;
@@ -418,8 +416,9 @@ function scenario(tier: Tier, bigTo: "double" | "text") {
             await warehouse.runSQL(tier.alter(table, "big", bigTo));
          }
       }
-      await f.pkg.reloadAllModels(
-         f.pkg.materialization().boundDatabaseEntries() ?? {},
+      await bindTables(
+         f.pkg,
+         f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
    }, 300_000);
    afterAll(async () => {
@@ -436,7 +435,7 @@ function scenario(tier: Tier, bigTo: "double" | "text") {
 }
 
 for (const tier of tiers) {
-   describe(`C1, H1, M1: a value-losing move inside one type is left out, a widening read as it is (${tier.label})`, () => {
+   describe(`C1, H1, M1: a move inside one type, value-losing or widening, answers live (${tier.label})`, () => {
       const s = scenario(tier, "double");
 
       it("served every query from a table, equal to live, before the alter", () => {
@@ -474,16 +473,14 @@ for (const tier of tiers) {
          });
       }
 
-      it("M1: a widened partial is still served, read through its typed source, from the database tier", async () => {
+      it("M1: a widened partial's table no longer matches its contract, so the query answers live, equal to live", async () => {
          const after = await s.ask("rollup_count");
          expect(after.rows).toEqual(s.live.rollup_count.rows);
-         expect(after.kind).toBe("rollup");
-         expect(after.tier).toBe("database");
-         expect(after.servedFrom).toBe("database");
+         expect(after.kind).toBe("live");
       });
    });
 
-   describe(`the served copy of a #(materialize) table: a narrowing is left out, a widening read as it is (${tier.label})`, () => {
+   describe(`the served copy of a #(materialize) table: a narrowing answers live, a widening holds (${tier.label})`, () => {
       const s = scenario(tier, "double");
 
       it("served each from its table, equal to live, before the alter", () => {
@@ -512,7 +509,9 @@ for (const tier of tiers) {
          expect(after.rows?.map((r) => r.cat)).toEqual(["a"]);
       });
 
-      it("a column widened from INTEGER to BIGINT: still served, equal to live", async () => {
+      it("a column widened from INTEGER to BIGINT: holds as built, served from its table, equal to live", async () => {
+         // A lossless widening keeps every value it was built with, so the
+         // table keeps serving (reported as load-type-field-widened).
          const after = await s.ask("mat_widen");
          expect(after.rows).toEqual(s.live.mat_widen.rows);
          expect(after.kind).not.toBe("live");

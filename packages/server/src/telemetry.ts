@@ -13,6 +13,8 @@ import {
    type Histogram,
    type Meter,
 } from "@opentelemetry/api";
+import { redactSecrets } from "./redaction";
+import { assertTestSeam } from "./test_seam";
 
 /**
  * Single source of truth for the OpenTelemetry meter name. Every
@@ -53,20 +55,43 @@ export function lazyInstrument<T>(create: () => T): () => T {
 }
 
 /**
- * Set inside work no caller asked for whose metrics would count a caller's
- * request twice: the v1 cutover's shadow comparison, which runs a query a
- * caller already ran ({@link withoutMetrics}).
+ * Set inside work whose metrics would describe something that does not
+ * exist: simulated materialization's build and bind, over tables never
+ * created ({@link withoutMetrics}).
  */
 const metricsSuppressed = new AsyncLocalStorage<true>();
 
 /**
  * Run `fn` with every counter and histogram from this module recording
- * nothing, through everything it awaits. For a second run of a request a
- * caller already made (the shadow comparison): its security, governance,
- * routing and query metrics were counted by the run that answered.
+ * nothing, through everything it awaits. For simulated materialization
+ * (`simulateBuild`, `Environment.bindSimulation`), whose builds, refusals,
+ * binds and served-copy outcomes are of tables that do not exist. (A model
+ * compile is counted all the same, `recordModelCompile`.) Anything
+ * long-lived made inside it that delivers later work in its constructor's
+ * context (a Worker, on Node) is made through {@link withMetrics}.
  */
 export function withoutMetrics<T>(fn: () => Promise<T>): Promise<T> {
    return metricsSuppressed.run(true, fn);
+}
+
+/**
+ * Run `fn` outside any {@link withoutMetrics} scope, and return what it
+ * returns. For a long-lived thing that may first be made inside one: a
+ * Worker, whose every later message Node delivers in the async context it
+ * was constructed in (Bun delivers none), so one constructed in a suppressed
+ * scope would leave every later job it serves unmetered.
+ *
+ * For synchronous construction only: an async body would run, with
+ * everything it awaits, unsuppressed, so a `fn` that may return a promise
+ * (a union with one included) is a type error.
+ */
+export function withMetrics<T>(
+   // Non-distributive, and over any member: a union holding a promise
+   // (`number | Promise<number>`) is refused too.
+   fn: () => T &
+      ([Extract<T, PromiseLike<unknown>>] extends [never] ? unknown : never),
+): T {
+   return metricsSuppressed.exit(fn);
 }
 
 /** Whether the current async context records no metrics. */
@@ -127,6 +152,7 @@ export function lazyHistogram(
 
 /** Drop every lazily created instrument so the next use binds to the current provider. */
 export function resetInstrumentsForTesting(): void {
+   assertTestSeam("resetInstrumentsForTesting");
    for (const reset of instrumentResets) reset();
 }
 
@@ -135,8 +161,9 @@ const tracer = () => trace.getTracer(METER_NAME);
 /**
  * Run `fn` inside a span that is active for everything it awaits, so spans the
  * SDK's auto-instrumentation makes (HTTP, database drivers) nest under it. A
- * throw marks the span as an error and is rethrown. Before a tracer provider is
- * registered the tracer is a no-op.
+ * throw marks the span as an error and is rethrown unchanged; the message and
+ * stack the span records are masked as a log line's are. Before a tracer
+ * provider is registered the tracer is a no-op.
  */
 export async function withSpan<T>(
    name: string,
@@ -148,11 +175,45 @@ export async function withSpan<T>(
       try {
          return await fn(span);
       } catch (error) {
-         span.recordException(error as Error);
-         span.setStatus({
-            code: SpanStatusCode.ERROR,
-            message: error instanceof Error ? error.message : String(error),
-         });
+         // The span records the error masked, as the logger does; the caller
+         // gets the original. An Error-like object keeps its code, which the
+         // SDK records as exception.type.
+         const thrown =
+            typeof error === "object" && error !== null
+               ? (error as {
+                    name?: unknown;
+                    message?: unknown;
+                    stack?: unknown;
+                    code?: unknown;
+                 })
+               : undefined;
+         const message = redactSecrets(
+            typeof thrown?.message === "string"
+               ? thrown.message
+               : String(error),
+            "operator",
+         );
+         span.recordException(
+            thrown
+               ? {
+                    name:
+                       typeof thrown.name === "string"
+                          ? thrown.name
+                          : undefined,
+                    message,
+                    stack:
+                       typeof thrown.stack === "string"
+                          ? redactSecrets(thrown.stack, "operator")
+                          : undefined,
+                    code:
+                       typeof thrown.code === "string" ||
+                       typeof thrown.code === "number"
+                          ? thrown.code
+                          : undefined,
+                 }
+               : message,
+         );
+         span.setStatus({ code: SpanStatusCode.ERROR, message });
          throw error;
       } finally {
          span.end();

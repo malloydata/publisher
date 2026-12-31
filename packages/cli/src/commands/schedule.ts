@@ -57,8 +57,8 @@ async function patchSchedule(
     ) {
       throw new Error(
         `${error.message} A version's schedule is declared in its publisher.json as ` +
-          `\`"materialization": { "scope": "version", "schedule": "<cron>" }\`: ` +
-          `set it there, bump \`version\`, and publish the new version.`,
+          `\`"materialization": { "schedule": "<cron>" }\`, and holds in either scope: ` +
+          `leave the scope as it is, set or remove the schedule there, bump \`version\`, and publish the new version.`,
       );
     }
     throw error;

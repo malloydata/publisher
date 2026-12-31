@@ -14,7 +14,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "orders@<pkg>/m.malloy": "materialize",
       "wide@<pkg>/m.malloy": "materialize"
@@ -99,8 +98,7 @@
         },
         "nameDefaulted": true,
         "persist": {
-          "name": "orders",
-          "storage": "lake"
+          "name": "orders"
         },
         "sourceID": "orders@<pkg>/m.malloy",
         "sourceName": "orders",
@@ -217,8 +215,7 @@
         },
         "nameDefaulted": true,
         "persist": {
-          "name": "wide",
-          "storage": "lake"
+          "name": "wide"
         },
         "sourceID": "wide@<pkg>/m.malloy",
         "sourceName": "wide",
@@ -303,9 +300,9 @@
     "refusedSources": {},
     "sources": {
       "orders@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "orders",
-          "storage": "lake"
+          "name": "orders"
         },
         "columns": [
           {
@@ -361,15 +358,66 @@
         "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "duckdb",
+            "table": "'data/orders.csv'"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "c215bd26b05cb26ff0cc5d7d83a4ed555895a01a0516d9ce4abfe890ba3be71c",
+        "sourceEntityId": "26b5d87479f6c2f5fd13e2765525f7fa8a1c02e19ed24a8e58dc1980ef525497",
         "sourceID": "orders@<pkg>/m.malloy",
-        "sql": "sha256:cc419a75aa319b9e"
+        "sql": "sha256:cc419a75aa319b9e",
+        "upstreamSchemas": [
+          {
+            "columns": [
+              {
+                "name": "id",
+                "nativeType": "BIGINT"
+              },
+              {
+                "name": "customer_id",
+                "nativeType": "BIGINT"
+              },
+              {
+                "name": "region",
+                "nativeType": "VARCHAR"
+              },
+              {
+                "name": "status",
+                "nativeType": "VARCHAR"
+              },
+              {
+                "name": "amount",
+                "nativeType": "DOUBLE"
+              },
+              {
+                "name": "discount",
+                "nativeType": "DOUBLE"
+              },
+              {
+                "name": "order_date",
+                "nativeType": "DATE"
+              },
+              {
+                "name": "created_at",
+                "nativeType": "TIMESTAMP"
+              },
+              {
+                "name": "order",
+                "nativeType": "BIGINT"
+              }
+            ],
+            "connectionName": "duckdb",
+            "dialect": "duckdb",
+            "table": "'data/orders.csv'"
+          }
+        ]
       },
       "wide@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "wide",
-          "storage": "lake"
+          "name": "wide"
         },
         "columns": [
           {
@@ -417,10 +465,61 @@
         "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "duckdb",
+            "table": "'data/orders.csv'"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "2f6d3e57f13e9e62faf8122e60768b040c87df9c415fd3890f48c5d3915609ce",
+        "sourceEntityId": "5b3443bc163ff5ff6a79ec0c5053fa09f0f9504af9c522ae51e717844101cd17",
         "sourceID": "wide@<pkg>/m.malloy",
-        "sql": "sha256:639f45767a268523"
+        "sql": "sha256:639f45767a268523",
+        "upstreamSchemas": [
+          {
+            "columns": [
+              {
+                "name": "id",
+                "nativeType": "BIGINT"
+              },
+              {
+                "name": "customer_id",
+                "nativeType": "BIGINT"
+              },
+              {
+                "name": "region",
+                "nativeType": "VARCHAR"
+              },
+              {
+                "name": "status",
+                "nativeType": "VARCHAR"
+              },
+              {
+                "name": "amount",
+                "nativeType": "DOUBLE"
+              },
+              {
+                "name": "discount",
+                "nativeType": "DOUBLE"
+              },
+              {
+                "name": "order_date",
+                "nativeType": "DATE"
+              },
+              {
+                "name": "created_at",
+                "nativeType": "TIMESTAMP"
+              },
+              {
+                "name": "order",
+                "nativeType": "BIGINT"
+              }
+            ],
+            "connectionName": "duckdb",
+            "dialect": "duckdb",
+            "table": "'data/orders.csv'"
+          }
+        ]
       }
     }
   }

@@ -1,0 +1,36 @@
+goal: lower the latency of each query, with every answer unchanged: the share of runs over 1 s, then the p95, then the p50. Limits, not costs to net against the time saved: tables refresh daily, and a day's builds take at most 60 min of warehouse time
+cost: not priced (DuckDB: no list price)
+price basis: none: not priced (DuckDB: no list price), so every dollar field is empty; set [performance] prices to price it
+declared: a stored copy of checklists; its effect is measured only on a host, so it is not proposed again
+declared: a rollup of observations at [season, species.species_level_code, state_province]; its effect is measured only on a host, so it is not proposed again
+dry run: its tables would serve, or its extracts are planned (R predict --dry-run serves)
+build of a stored copy of checklists: its bytes and time are a guess (the largest query on checklists), because [performance] source_bytes does not size checklists. Fix: read the table's size through the stats API (the search_database_schema tool with tableName), or dry-run the build SQL, and set source_bytes = { checklists = <bytes> }
+collation unknown: 10 queries (cl-20plus-by-season, cl-avg-species-state-2023, cl-richness-buckets, dash-checklists-state-2023, dash-country-avg-species) are forecast to read a stored table that no replay read them from, so whether it compares their strings as the warehouse does is not known. Their forecast assumes it does. Fix: build the option and replay the workload, then simulate again
+
+  ok  candidate (= fastest)                    p50 709 ms -> 103.6 ms, p95 11.5 s -> 1.97 s, over 1 s: 40% -> 7% of runs; 10 faster, 10 answered by a table; build 45.5 s a refresh, 1 a day = 45.5 s a day of 60 min
+  ok  baseline                                 p50 709 ms -> 709 ms, p95 11.5 s -> 11.5 s, over 1 s: 40% -> 40% of runs; 0 faster, 0 answered by a table
+
+fastest is the model as it is: no table here is forecast to make a query faster by more than the noise band within the limits. Each option above says why.
+
+no rollup can answer 3 queries (6% of the weighted time): a measure they use cannot be added up across rollup rows. A stored copy of the source can; each line says what one is forecast to take. Last, a change to the model's shape, approved with its diff:
+  cl-richness-buckets: avg_birds_per_checklist is an average
+  dash-sites-season: avg_feeders is an average
+  heavy-first-seen: season is aggregated in the query, not a measure the model names
+
+assumptions:
+  - a table read is forecast, best first: measured in a replay of the built table (--measured); a table of at most 1,000,000 rows in table_read_ms = 40 ms; a larger stored copy of a source from its rows (--count-rows) at 64,000,000 rows a second, or 5,000,000 for a distinct count, within 4 times either way (speeds measured on a hosted deployment; set stored_scan_rows_per_second and stored_distinct_rows_per_second once this target's copy is measured); any other large table, unmeasured, at its live time (no gain)
+  - Publisher cannot simulate a read of a stored source: its dry run says whether the table would build and serve and how large it would be, not how long a query on it takes or how long its build runs. Both are measured over the built table: locally on a direct connection (malloy-pub materialize, then R measure --confirm), or on the host after a person publishes
+  - a stored copy is as of its build: a confirm replay compares it with the baseline on the same data, and a difference on a source whose data moved since is not a changed answer
+  - a build takes about as long as the slowest live query on the same source
+  - a stored copy's build reads its source's whole size (source_bytes is unset, so it reads only as much as the largest query, which is too low); a rollup's build reads about as much as the largest query on its source
+  - a build is an ordinary query: its rows come back the way any query's result does, with no separate transfer charge; a build that fails still scans, and is not priced
+  - each query's count is how often it runs in a day
+  - no run is answered by the warehouse's result cache (set cache_hit_rate)
+  - tables refresh every 24 h to meet max_staleness_hours
+  - storage is not priced: set lake_usd_per_gb_month (or usd_per_gb_month)
+  - serving is warehouse: each table is priced where it lives. A rollup and a stored copy live in the warehouse; no storage= is proposed, since it is retired. No extract is proposed
+  - a stored result (#(materialize) on a view or named query) answers only a call of it as written, exactly, distinct counts included; it is read like any table of its rows (the replay's row count of the answer) and built in the query's own live time
+  - a table in the fastest set earns its place: without it a run is back over 1 s, the objective is worse by more than 20%, or the workload loses at least 10 s of query time a day
+  - the model reads only Publisher's own DuckDB, which runs one query at a time: a surface's open time is the sum of its queries
+
+<workdir>/simulations/sim-c1-served-check/options.json

@@ -24,8 +24,7 @@ export const TEST_ENV = "it-env";
 export const TEST_PKG = "persist-test";
 /**
  * A watched environment (`--watch-env`) serving its own copy of the fixture.
- * Package versioning is on by default, so `it-env`'s package is a published,
- * immutable version; a watched environment mounts its packages in place with
+ * `it-env`'s package is a published, immutable version; a watched environment mounts its packages in place with
  * no versions, the one place a schedule PATCH applies (it writes the copy's
  * publisher.json, which is why this is a copy and not the committed fixture).
  */
@@ -56,7 +55,7 @@ async function getFreePort(): Promise<number> {
  *
  * The CLI package does not depend on the server package, so the server cannot
  * be booted in-process (the way the server's own tests do). Instead we run it
- * as a subprocess from source (`bun src/server.ts`, no `--watch` so there is
+ * as a subprocess from source (`bun src/boot/server.ts`, no `--watch` so there is
  * no orphaned file watcher to clean up), on OS-assigned free ports, pointed at
  * a temp SERVER_ROOT seeded with the committed `persist-test` fixture.
  *
@@ -105,19 +104,16 @@ export async function startTestServer(): Promise<TestServer> {
     mcpPort = await getFreePort();
   }
   const baseUrl = `http://127.0.0.1:${port}`;
-  const proc = spawn("bun", ["src/server.ts"], {
+  const proc = spawn("bun", ["src/boot/server.ts"], {
     cwd: SERVER_DIR,
     env: {
       ...process.env,
       NODE_ENV: "development",
-      SERVER_ROOT: serverRoot,
+      PUBLISHER_ROOT: serverRoot,
       PUBLISHER_HOST: "127.0.0.1",
       PUBLISHER_PORT: String(port),
-      MCP_PORT: String(mcpPort),
-      PUBLISHER_WATCH: TEST_WATCH_ENV,
-      // The default today; pinned so it-env's package stays a published
-      // version whatever the default becomes or the caller's env says.
-      PUBLISHER_PACKAGE_VERSIONING: "on",
+      PUBLISHER_MCP_PORT: String(mcpPort),
+      PUBLISHER_WATCH_ENVIRONMENTS: TEST_WATCH_ENV,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

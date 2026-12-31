@@ -1,0 +1,13 @@
+// Models over the tables `run` loads. Declare a source per table AFTER the first `run` has created it: a package that names a table that does
+// not exist yet is refused at publish. Then save; watch mode recompiles it.
+//
+// The `::T` type is what the model reads the table by, and a column that drifts from it refuses the package at the next load. `check` prints
+// the types to start from. A table is `<sync>.<stream>`: the dlt source's name and a resource's name.
+//
+//   ##! experimental.virtual_source
+//   type: OrdersT is { id :: number, customer :: string, status :: string, total :: number, updated_at :: timestamptz }
+//
+//   source: orders is lake.table('shop.orders')::OrdersT extend {
+//     primary_key: id
+//     measure: revenue is total.sum()
+//   }

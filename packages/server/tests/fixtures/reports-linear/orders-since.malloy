@@ -1,8 +1,8 @@
 ##! experimental.givens
 ##" Order counts from a date the reader picks.
-##| artifact { layout=linear title="Orders in a window" autorun=false
+##| artifact { layout="linear" title="Orders in a window" autorun=@false
   tiles=[
-    heading { kind=text },
+    "heading" { kind="text" },
     "orders_tiles -> in_window",
     "orders_tiles -> by_brand_tile",
     "orders_tiles -> over_minimum"
@@ -11,7 +11,7 @@
 |##
 
 // A report's controls are the givens its tiles read, so the controls show
-// these and nothing else. `autorun=false` asks for an Apply button: one change
+// these and nothing else. `autorun=@false` asks for an Apply button: one change
 // re-runs every tile. The explicit title beats the doc comment above the tag.
 import { orders } from "orders.malloy"
 import { BRAND, MIN_AMOUNT, SINCE } from "givens.malloy"

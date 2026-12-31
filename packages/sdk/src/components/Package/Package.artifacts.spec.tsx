@@ -20,7 +20,7 @@ import { DocumentStorageProvider } from "../DocumentStorage/DocumentStorageProvi
 
 let reports: { path: string; layout: string; title?: string }[] = [];
 /** The package's versions: none (the listing answers 404) unless a test publishes some. */
-let published: { id: string; latest: boolean; archiveStatus: string }[] = [];
+let published: { id: string; latest: boolean; archived: boolean }[] = [];
 const listReports = mock((_e: string, _p: string, _v?: string) =>
    Promise.resolve({ data: reports }),
 );
@@ -190,7 +190,7 @@ it("lists no drafts on a versioned package, where the builder could not save one
       deleteDocument: async () => {},
       moveDocument: async () => {},
    };
-   published = [{ id: "1.0.0", latest: true, archiveStatus: "unarchive" }];
+   published = [{ id: "1.0.0", latest: true, archived: false }];
    reports = [{ path: "overview.malloy", layout: "grid" }];
    mount(storage);
 

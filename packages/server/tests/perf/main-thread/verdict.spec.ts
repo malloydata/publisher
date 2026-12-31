@@ -55,16 +55,33 @@ function run(over: Partial<StormResult> = {}): StormResult {
       },
       quietMs: [2000, 2000, 2000],
       control: { queryStatus: 200, queryCompiles: 1 },
-      queryModel: { builds: 20, ms: 5, byCaller: {} },
+      queryModel: { builds: 20, ms: 5, byCaller: {}, controlBuilds: 1 },
       indexedLoad: {
          ok: true,
          indexedDimensions: 120,
          builds: 4,
          ms: 1,
          byCaller: {},
+         controlBuilds: 1,
          entitiesOk: true,
          entitiesBuilds: 0,
          entitiesMs: 0,
+      },
+      largeIndexedLoad: {
+         ok: true,
+         fixture: "gen-index-large",
+         indexedDimensions: 576,
+         loads: 3,
+         blockedMsOver50PerLoad: 300,
+         mainThreadCpuMsPerLoad: 1300,
+         maxBlockMs: 250,
+      },
+      persistedIndexLoad: {
+         ok: true,
+         fixture: "mat-index",
+         builds: 4,
+         byCaller: { getDatabaseInfo: 4, rawTableFacts: 8, share: 1 },
+         controlBuilds: 1,
       },
       maxRssBytes: 1e9,
       ...over,
@@ -199,7 +216,144 @@ describe("judge at the limits", () => {
          rebindCompiles: 0,
          statusLoads: 0,
          indexedLoadQueryModelBuilds: 20,
+         largeIndexedBlockedRatio: 1.4,
+         largeIndexedBlockedFloorMs: 200,
+         persistedIndexLoadQueryModelBuilds: 0,
       });
+   });
+
+   it("passes both index checks as not applicable against the anchor, whose storm leaves their fixtures out", () => {
+      const without = run({
+         largeIndexedLoad: {
+            ...run().largeIndexedLoad,
+            ok: false,
+            fixture: "",
+         },
+         persistedIndexLoad: {
+            ok: false,
+            fixture: "",
+            builds: 0,
+            byCaller: {},
+            controlBuilds: 0,
+         },
+      });
+      const range = {
+         baselineRange: {
+            statusP90Ms: [100, 400] as [number, number],
+            maxBlockMs: [100, 800] as [number, number],
+         },
+      };
+      const v = judge([without], [without], DEFAULT_LIMITS, range);
+      for (const name of [
+         "event-loop blocking per large indexed load vs baseline",
+         "main-thread QueryModel builds on a persisted indexed load",
+      ]) {
+         const c = v.checks.find((k) => k.name === name);
+         expect(c?.outcome).toBe("pass");
+         expect(c?.value).toBe("not run against the anchor release");
+      }
+      expect(v.outcome).toBe("pass");
+   });
+
+   it("fails a persisted indexed load that built a QueryModel on the main thread, whoever asked", () => {
+      const name = "main-thread QueryModel builds on a persisted indexed load";
+      // 0.18.11's index reach, and a caller this check has never seen.
+      for (const caller of ["buildIdOf", "someNewFunction", "unknown"]) {
+         const fellBack = run({
+            persistedIndexLoad: {
+               ...run().persistedIndexLoad,
+               builds: 12,
+               byCaller: { getDatabaseInfo: 4, [caller]: 8 },
+            },
+         });
+         expect(outcomeOf(judge([run()], [fellBack]), name)).toBe("fail");
+      }
+      expect(outcomeOf(judge([run()], [run()]), name)).toBe("pass");
+      // A load that built none passes when the control query counted.
+      const none = { ...run().persistedIndexLoad, builds: 0, byCaller: {} };
+      expect(judge([run()], [run({ persistedIndexLoad: none })]).outcome).toBe(
+         "pass",
+      );
+      // A hook the control query did not reach proves nothing.
+      expect(
+         judge(
+            [run()],
+            [
+               run({
+                  persistedIndexLoad: {
+                     ...none,
+                     controlBuilds: 0,
+                  },
+               }),
+            ],
+         ).outcome,
+      ).toBe("invalid");
+   });
+
+   it("allows a persisted indexed load one build by the query path, share and prepare together", () => {
+      const builds = (byCaller: Record<string, number>) => {
+         const c = judge(
+            [run()],
+            [
+               run({
+                  persistedIndexLoad: { ...run().persistedIndexLoad, byCaller },
+               }),
+            ],
+         ).checks.find(
+            (k) =>
+               k.name ===
+               "main-thread QueryModel builds on a persisted indexed load",
+         );
+         return [c?.outcome, c?.value];
+      };
+      const of = (n: number) => `${n} in a load of mat-index`;
+      expect(builds({ share: 0 })).toEqual(["pass", of(0)]);
+      expect(builds({ share: 1 })).toEqual(["pass", of(0)]);
+      expect(builds({ prepare: 1 })).toEqual(["pass", of(0)]);
+      expect(builds({ share: 2 })).toEqual(["fail", of(1)]);
+      expect(builds({ share: 1, prepare: 1 })).toEqual(["fail", of(1)]);
+      expect(builds({ rawTableFacts: 8, share: 500 })).toEqual([
+         "fail",
+         of(499),
+      ]);
+   });
+
+   it("fails a large indexed load that blocks more than 1.4x the baseline's, above 200 ms", () => {
+      const name = "event-loop blocking per large indexed load vs baseline";
+      const blocked = (ms: number) =>
+         run({
+            largeIndexedLoad: {
+               ...run().largeIndexedLoad,
+               blockedMsOver50PerLoad: ms,
+            },
+         });
+      // 0.18.11's main-thread reach walk: about 500 ms against 0.18.10's 300.
+      expect(outcomeOf(judge([run()], [blocked(500)]), name)).toBe("fail");
+      expect(outcomeOf(judge([run()], [blocked(420)]), name)).toBe("pass");
+      // Below the floor, any ratio passes.
+      expect(outcomeOf(judge([blocked(50)], [blocked(200)]), name)).toBe(
+         "pass",
+      );
+      // A side that did not load it is judged on the other checks alone.
+      const none = run({
+         largeIndexedLoad: {
+            ...run().largeIndexedLoad,
+            ok: false,
+            fixture: "",
+         },
+      });
+      expect(outcomeOf(judge([none], [blocked(900)]), name)).toBeUndefined();
+      // A failed quiet load of the fixture is an invalid run.
+      expect(
+         judge(
+            [run()],
+            [
+               run({
+                  largeIndexedLoad: { ...run().largeIndexedLoad, ok: false },
+               }),
+            ],
+         ).outcome,
+      ).toBe("invalid");
    });
 
    it("passes exactly 1.3x CPU and fails just over", () => {
@@ -288,7 +442,7 @@ describe("judge at the limits", () => {
       expect(
          judge(
             [run()],
-            [run({ queryModel: { builds: 0, ms: 0, byCaller: {} } })],
+            [run({ queryModel: { ...run().queryModel, controlBuilds: 0 } })],
          ).outcome,
       ).toBe("invalid");
       expect(
@@ -347,8 +501,10 @@ describe("judge at the limits", () => {
       expect(judge([run({ status: p90(5000) })], [run()]).outcome).toBe("pass");
    });
 
-   it("is invalid when the indexed load's window counted no QueryModel build", () => {
-      const none = run({ indexedLoad: { ...run().indexedLoad, builds: 0 } });
+   it("is invalid when the query after the indexed load counted no QueryModel build", () => {
+      const none = run({
+         indexedLoad: { ...run().indexedLoad, controlBuilds: 0 },
+      });
       expect(judge([run()], [none]).outcome).toBe("invalid");
    });
 

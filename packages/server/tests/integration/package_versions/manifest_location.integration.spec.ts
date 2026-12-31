@@ -17,6 +17,9 @@
  * its base data.
  */
 
+import { installSettings } from "../../../src/test_helpers/settings_env";
+import { writePackageFiles } from "../../../src/test_helpers/temp_package";
+import { withNativeSchema } from "../../../src/test_helpers/host_manifest";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs";
 import os from "os";
@@ -30,19 +33,37 @@ import {
 
 const ENV_NAME = "manifest-location-env";
 const PKG = "persist-test";
-const FIXTURE = path.resolve(__dirname, "../../fixtures/persist-test");
-/**
- * The table every manifest here binds: a temporary table on the version's
- * sandbox, made from one SELECT (raw SQL on the sandbox runs only as a single
- * SELECT, duckdb_lockdown.ts), so its name is the one the route returns.
- */
-let BOUND_TABLE = "";
+/** The table that every manifest here binds, beside the one that live reads. */
+const BOUND_TABLE = "order_summary_of_a_host";
 /** The rows BOUND_TABLE holds: a count no live answer gives. */
 const BOUND_ROWS = 13;
+const FILES = {
+   "publisher.json": JSON.stringify({ name: PKG, version: "1.0.0" }),
+   "persist_test.malloy": `source: raw_orders is warehouse.table('orders')
+
+#(materialize) name="order_summary"
+source: order_summary is raw_orders -> {
+  group_by: category
+  aggregate:
+    total_orders is count()
+    total_revenue is amount.sum()
+}
+`,
+};
+const WAREHOUSE = {
+   name: "warehouse",
+   type: "duckdb",
+   duckdbConnection: {
+      setupSQL: `CREATE TABLE IF NOT EXISTS orders AS SELECT * FROM (VALUES ('a', 1), ('b', 2)) AS t(category, amount);
+CREATE TABLE IF NOT EXISTS ${BOUND_TABLE} AS SELECT 'c' || i AS category, 1::BIGINT AS total_orders, 1::BIGINT AS total_revenue FROM range(${BOUND_ROWS}) t(i);`,
+   },
+};
 
 let env: (RestE2EEnv & { stop(): Promise<void> }) | undefined;
 let baseUrl = "";
 let root = "";
+let fixture = "";
+let restoreSettings: (() => void) | undefined;
 
 const api = (suffix: string) =>
    `${baseUrl}/api/v0/environments/${ENV_NAME}/packages${suffix}`;
@@ -65,13 +86,10 @@ async function call(
 
 /** The persisted source's id, which a manifest entry must be keyed by. */
 async function orderSummarySourceEntityId(): Promise<string> {
-   const { json } = await call("GET", `/${PKG}?versionId=1.0.0`);
+   const { json } = await call("GET", `/${PKG}/build-plan?versionId=1.0.0`);
    const sources =
-      (
-         json.buildPlan as {
-            sources?: Record<string, { sourceEntityId?: string }>;
-         }
-      )?.sources ?? {};
+      (json as { sources?: Record<string, { sourceEntityId?: string }> })
+         .sources ?? {};
    const id = Object.values(sources)[0]?.sourceEntityId;
    expect(typeof id).toBe("string");
    return id as string;
@@ -86,12 +104,21 @@ function writeManifest(name: string, sourceEntityId: string): string {
          builtAt: new Date().toISOString(),
          strict: false,
          entries: {
-            [sourceEntityId]: {
-               sourceEntityId,
-               sourceName: "order_summary",
-               physicalTableName: BOUND_TABLE,
-               connectionName: "duckdb",
-            },
+            // With the column types its build would record, as a host
+            // sends them (host_manifest.ts).
+            [sourceEntityId]: withNativeSchema(
+               {
+                  sourceEntityId,
+                  sourceName: "order_summary",
+                  physicalTableName: BOUND_TABLE,
+                  connectionName: "warehouse",
+               },
+               [
+                  { name: "category", type: "VARCHAR" },
+                  { name: "total_orders", type: "BIGINT" },
+                  { name: "total_revenue", type: "BIGINT" },
+               ],
+            ),
          },
       }),
    );
@@ -99,7 +126,7 @@ function writeManifest(name: string, sourceEntityId: string): string {
 }
 
 /**
- * Run the persisted source: live, from the package's CSV; bound, from
+ * Run the persisted source: live, from `orders`; bound, from
  * BOUND_TABLE's BOUND_ROWS rows.
  */
 async function runOrderSummary(): Promise<{ status: number; text: string }> {
@@ -146,6 +173,11 @@ describe("a version bound to a manifest on this server's disk", () => {
       root = fs.realpathSync(
          fs.mkdtempSync(path.join(os.tmpdir(), "manifest-location-")),
       );
+      fixture = path.join(root, "src");
+      writePackageFiles(fixture, FILES);
+      restoreSettings = installSettings({
+         env: { ...process.env, PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      }).restore;
       env = await startRestE2E();
       baseUrl = env.baseUrl;
       await deleteLeftoverEnvironment(baseUrl, ENV_NAME);
@@ -155,35 +187,19 @@ describe("a version bound to a manifest on this server's disk", () => {
          body: JSON.stringify({
             name: ENV_NAME,
             packages: [],
-            connections: [],
+            connections: [WAREHOUSE],
          }),
       });
       expect(created.status).toBeLessThan(300);
-      // The fixture's publisher.json declares 1.0.0.
       const published = await call("POST", "", {
          name: PKG,
-         location: FIXTURE,
+         location: fixture,
       });
       expect([published.status, published.json.versionId]).toEqual([
          200,
          "1.0.0",
       ]);
       sourceEntityId = await orderSummarySourceEntityId();
-      // The table every manifest here binds, in the version's own DuckDB:
-      // BOUND_ROWS rows, so an answer read from it is told from live's.
-      const created_ = await fetch(
-         `${api(`/${PKG}/connections/duckdb/sqlTemporaryTable`)}?versionId=1.0.0`,
-         {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-               sqlStatement: `SELECT 'c' || i AS category, 1::BIGINT AS total_orders, 1::BIGINT AS total_revenue FROM range(${BOUND_ROWS}) t(i)`,
-            }),
-         },
-      );
-      expect(created_.status).toBeLessThan(300);
-      BOUND_TABLE = ((await created_.json()) as { table?: string }).table ?? "";
-      expect(BOUND_TABLE).not.toBe("");
    }, 180_000);
 
    afterAll(async () => {
@@ -191,6 +207,7 @@ describe("a version bound to a manifest on this server's disk", () => {
          method: "DELETE",
       }).catch(() => undefined);
       await env?.stop();
+      restoreSettings?.();
       fs.rmSync(root, { recursive: true, force: true });
    });
 
@@ -303,7 +320,7 @@ describe("a version bound to a manifest on this server's disk", () => {
       const file = writeManifest("by-publish.json", sourceEntityId);
       const placed = await call("POST", "", {
          name: PKG,
-         location: FIXTURE,
+         location: fixture,
          manifestLocation: file,
       });
       expect([placed.status, placed.json.versionId]).toEqual([200, "1.0.0"]);
@@ -326,7 +343,7 @@ describe("a version bound to a manifest on this server's disk", () => {
          }),
          await call("POST", "", {
             name: PKG,
-            location: FIXTURE,
+            location: fixture,
             manifestLocation: relative,
          }),
       ];

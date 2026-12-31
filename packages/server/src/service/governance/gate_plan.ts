@@ -6,11 +6,11 @@
  * `#(access_filter)` gates apply to a struct as an entry point, per route, and
  * where each was read. Three consumers read it through thin adapters:
  *
- *  - `collectEntryPointGates` (`../gate_classification.ts`): the request path,
+ *  - `collectEntryPointGates` (`./gate_classification.ts`): the request path,
  *    what enforcement decides and grafts;
- *  - `gateExprsForRoute` (`../gate_registry_walk.ts`): package load, what
+ *  - `gateExprsForRoute` (`./gate_registry_walk.ts`): package load, what
  *    `source_extraction.ts` validates and reports per source;
- *  - `resolveGates` (`../entities/access_gates.ts`): the value index, over raw
+ *  - `resolveGates` (`./access_gates.ts`): the value index, over raw
  *    `structDef` JSON.
  *
  * The walk, per route, with its own `seen` set (struct identity) and its own
@@ -22,7 +22,10 @@
  *     was created from ({@link ancestorExprs});
  *  2. for a `query_source` (`Z is X -> {...}`), PLUS the base it derives from
  *     (derivation is additive, so `mine is locked -> {...}` cannot launder
- *     `locked`'s gate), walked from step 1;
+ *     `locked`'s gate), walked from step 1. Each gate records its `baseHops`,
+ *     the derivations between the entry point and the level it was read on:
+ *     a row filter read on a base filters that base's rows, before the
+ *     derivations above it run;
  *  3. for a `query_source` over a composite, PLUS the member Malloy resolved
  *     for this derivation, walked from step 1 with the base's own notes
  *     subtracted by identity (Malloy copies them onto the member).
@@ -47,14 +50,14 @@ import {
    ownLevelNotes,
    type AnnotationNote,
    type AnnotationsDef,
-} from "../annotations";
-import { collectAuthorizeExprsForRoute } from "../authorize";
-import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
+} from "../core/annotations/annotations";
+import { collectAuthorizeExprsForRoute } from "./authorize";
+import { CANONICAL_AUTHORIZE_ROUTES } from "./authorize_routes";
 import {
    resolveCompositeResolvedBase,
    resolveDeclaredSource,
    resolveQuerySourceBase,
-} from "./ir/source_graph";
+} from "../model/ir/source_graph";
 
 /**
  * Link budget for the ancestor walk. Exceeding it denies (the chain wasn't
@@ -62,7 +65,7 @@ import {
  */
 export const ANCESTOR_WALK_MAX_DEPTH = 32;
 
-/** The derivation hops a walk takes; see `./ir/source_graph.ts`. */
+/** The derivation hops a walk takes; see `../model/ir/source_graph.ts`. */
 export interface GateGraph {
    /** The `sourceRegistry` declaration `struct` was created from. */
    declaredSource(
@@ -134,6 +137,16 @@ interface GatePlanGate {
    treatAsOwn: boolean;
    /** The entry point the gate applies to; absent for an unresolvable base. */
    entryPoint?: SourceDef;
+   /**
+    * How many `query_source` derivations lie between the entry point and the
+    * level the gate was read on: 0 for the entry point's own gate (and its
+    * `extend` ancestors), 1 for the base of `Z is X -> {...}`, 2 for the base
+    * of that base, and so on. A row filter applies to the rows of the struct
+    * at this depth, before every derivation above it runs.
+    */
+   baseHops: number;
+   /** The struct the gate was read on (the base snapshot at {@link baseHops}). */
+   level?: SourceDef;
    failure?: GateFailure;
 }
 
@@ -220,6 +233,7 @@ export function gatePlan(
             excludeNotes: options.excludeNotes ?? [],
             walkMembers: true,
             nameHops: 0,
+            baseHops: 0,
             ownTexts: options.ownTexts,
          }),
       );
@@ -235,6 +249,8 @@ interface Visit {
    /** False only for a `query_source`'s own base: Malloy already resolved its branch. */
    walkMembers: boolean;
    nameHops: number;
+   /** See {@link GatePlanGate.baseHops}. */
+   baseHops: number;
    ownTexts?: string[];
 }
 
@@ -269,6 +285,8 @@ function walkRoute(
          fromAncestor: level.fromAncestor,
          treatAsOwn: visit.treatAsOwn,
          entryPoint: visit.entryPoint,
+         baseHops: visit.baseHops,
+         level: struct,
          ...(level.failure ? { failure: level.failure } : {}),
       });
    }
@@ -337,6 +355,7 @@ function walkRoute(
       exprs: ["false"],
       fromAncestor: false,
       treatAsOwn: false,
+      baseHops: visit.baseHops,
       failure: { kind: "base_unresolvable", message },
    });
    const base = hop.kind === "resolved" ? hop.base : undefined;
@@ -354,6 +373,7 @@ function walkRoute(
             excludeNotes: [],
             walkMembers: false,
             nameHops: hop.byName ? visit.nameHops + 1 : visit.nameHops,
+            baseHops: visit.baseHops + 1,
          }),
       );
    } else {
@@ -372,6 +392,7 @@ function walkRoute(
             excludeNotes: base ? ownLevelNotes(base.annotations) : [],
             walkMembers: true,
             nameHops: visit.nameHops,
+            baseHops: visit.baseHops + 1,
          }),
       );
    }

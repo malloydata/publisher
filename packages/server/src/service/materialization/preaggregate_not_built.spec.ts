@@ -5,7 +5,7 @@
  * A valid rollup a compile-time gate refuses alone (a read-only dialect, a
  * base scoped by a given, a shared table name, the `storage=` gate) is
  * reported as `rollup-not-built`, its message naming its base, its grain
- * and the gate's reason, while a refused `#@ persist` source is
+ * and the gate's reason, while a refused `#(materialize)` source is
  * `persist-not-built`. Each carries the record's reason. Which rollups are
  * refused does not change.
  */
@@ -23,7 +23,7 @@ import {
    PackageMaterialization,
    type PackageMaterializationOwner,
 } from "./package_materialization";
-import { deriveBuildPlanOutcome } from "./plan/build_plan";
+import { derivePackagePlan } from "./plan/build_plan";
 import { compilePackageBuildPlan } from "./plan/build_plan_compile";
 
 type BuildPlan = components["schemas"]["BuildPlan"];
@@ -33,7 +33,7 @@ const buildPlanPackages = tempBuildPlanPackages();
 let restore: (() => void) | undefined;
 beforeAll(() => {
    restore = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true" },
+      env: {},
    }).restore;
 });
 afterAll(() => restore?.());
@@ -60,9 +60,7 @@ function holding(
       packageName: () => "pkg",
    } as unknown as PackageMaterializationOwner);
    materialization.plan.buildPlan = plan;
-   Object.assign((materialization as unknown as { plan: object }).plan, {
-      refusedRollups,
-   });
+   materialization.plan.refusedRollups = refusedRollups;
    return materialization;
 }
 
@@ -70,7 +68,7 @@ const GATE_MESSAGE =
    "Pre-aggregation rollup 'orders__category__0a1b2c3d' cannot be built: the reason.";
 
 function refusedPlan(
-   tier: "preaggregate" | "database",
+   origin: "rollup" | "persist",
    sources: BuildPlan["sources"] = {},
 ): BuildPlan {
    return {
@@ -80,7 +78,8 @@ function refusedPlan(
             name: "orders__category__0a1b2c3d",
             sourceID: "r@file:///m.malloy",
             modelPath: "m.malloy",
-            tier,
+            origin,
+            tier: "database",
             reason: "connection_cannot_hold_table",
             message: GATE_MESSAGE,
          },
@@ -107,7 +106,7 @@ describe("rollup-not-built", () => {
             "dialectName",
             { get: () => "sqlserver" },
          );
-         const outcome = deriveBuildPlanOutcome(compiled, null);
+         const outcome = derivePackagePlan(compiled, null);
          expect(
             outcome.plan?.refusedSources?.[rollupID as string],
          ).toMatchObject({
@@ -149,7 +148,7 @@ describe("rollup-not-built", () => {
    );
 
    it("names a rollup the refusal left out of the plan's sources", () => {
-      const [warning] = holding(refusedPlan("preaggregate"), {
+      const [warning] = holding(refusedPlan("rollup"), {
          "r@file:///m.malloy": {
             baseSourceName: "orders",
             grainDimensions: ["category", "region"],
@@ -158,6 +157,7 @@ describe("rollup-not-built", () => {
       expect(warning).toEqual({
          code: "rollup-not-built",
          reason: "connection_cannot_hold_table",
+         neverLive: false,
          severity: "warn",
          model: "m.malloy",
          subject: "orders",
@@ -166,9 +166,7 @@ describe("rollup-not-built", () => {
    });
 
    it("still warns when a worker sent no base or grain", () => {
-      const [warning] = holding(
-         refusedPlan("preaggregate"),
-      ).persistRefusalWarnings();
+      const [warning] = holding(refusedPlan("rollup")).persistRefusalWarnings();
       expect(warning?.code).toBe("rollup-not-built");
       expect(warning?.subject).toBeUndefined();
       expect(warning?.message).toBe(
@@ -176,10 +174,8 @@ describe("rollup-not-built", () => {
       );
    });
 
-   it("warns persist-not-built for a refused #@ persist source, with its reason, and no longer its 0.14 alias", () => {
-      const warnings = holding(
-         refusedPlan("database"),
-      ).persistRefusalWarnings();
+   it("warns persist-not-built for a refused #(materialize) source, with its reason, and no longer its 0.14 alias", () => {
+      const warnings = holding(refusedPlan("persist")).persistRefusalWarnings();
       const expected = {
          severity: "warn" as const,
          model: "m.malloy",
@@ -191,6 +187,7 @@ describe("rollup-not-built", () => {
             ...expected,
             code: "persist-not-built",
             reason: "connection_cannot_hold_table",
+            neverLive: false,
          },
       ]);
    });

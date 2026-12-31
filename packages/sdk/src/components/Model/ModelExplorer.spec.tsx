@@ -454,6 +454,25 @@ describe("Model's page", () => {
       expect(screen.queryByLabelText("Expand results")).toBeNull();
    });
 
+   it("opens the Explorer on the source a link names", async () => {
+      getModel.mockImplementationOnce(() =>
+         Promise.resolve({
+            data: {
+               sourceInfos: [
+                  JSON.stringify({ name: "orders" }),
+                  JSON.stringify({ name: "customers" }),
+               ],
+            } as CompiledModel,
+         }),
+      );
+      render(<Model resourceUri={URI} sourceName="customers" />, {
+         wrapper: serverWrapper,
+      });
+
+      const picker = (await screen.findByRole("combobox")) as HTMLInputElement;
+      expect(picker.value).toBe("customers");
+   });
+
    it("shows neither page while /status loads", async () => {
       serverContext.modelPage = "viewer";
       serverContext.isLoadingStatus = true;
@@ -463,5 +482,39 @@ describe("Model's page", () => {
       expect(getModel).not.toHaveBeenCalled();
       expect(screen.queryByRole("heading", { name: "orders" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+   });
+});
+
+// A host passes the flag only for a reader who can edit the package (the
+// Console: a package with no versions, in the watched environment).
+describe("a file the package's index.malloy hides", () => {
+   it("is read and run with the hidden-files flag when the host asks", async () => {
+      render(<Model resourceUri={URI} includeHiddenFilesAndSources={true} />, {
+         wrapper: serverWrapper,
+      });
+
+      await screen.findByRole("button", { name: "Run" });
+      expect(getModel.mock.calls[0]).toEqual([
+         "env",
+         "pkg",
+         "orders.malloy",
+         undefined,
+         true,
+         undefined,
+         ["content", "modelInfo", "sourceInfos"],
+      ] as never);
+      run();
+      await waitFor(() => expect(executeQueryModel).toHaveBeenCalled());
+      expect((executeQueryModel.mock.calls[0] as unknown[])[4]).toBe(true);
+   });
+
+   it("is read and run without it otherwise", async () => {
+      render(<Model resourceUri={URI} />, { wrapper: serverWrapper });
+
+      await screen.findByRole("button", { name: "Run" });
+      expect((getModel.mock.calls[0] as unknown[])[4]).toBeUndefined();
+      run();
+      await waitFor(() => expect(executeQueryModel).toHaveBeenCalled());
+      expect((executeQueryModel.mock.calls[0] as unknown[])[4]).toBeUndefined();
    });
 });

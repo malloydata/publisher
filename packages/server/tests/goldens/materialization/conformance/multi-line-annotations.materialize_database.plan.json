@@ -1,0 +1,125 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "annotated@<pkg>/m.malloy": []
+        },
+        "order": [
+          "annotated@<pkg>/m.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "annotated@<pkg>/m.malloy": "materialize"
+    },
+    "materializePlans": {
+      "annotated@<pkg>/m.malloy": {
+        "buildSourceName": "annotated__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "order_month",
+            "computed": false,
+            "dimension": "order_month"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "annotated"
+        },
+        "sourceID": "annotated@<pkg>/m.malloy",
+        "sourceName": "annotated",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "order_month",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "annotated@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "annotated@<pkg>/m.malloy": "m.malloy"
+    }
+  },
+  "loadWarnings": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "annotated@<pkg>/m.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "annotated@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "annotated"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "order_month",
+            "type": "date"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "annotated",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "51e2e976c4c2043af2fcb5581bb238da01e3349efc506b64e47a4291715f48f3",
+        "sourceID": "annotated@<pkg>/m.malloy",
+        "sql": "sha256:3051a723d696dab0"
+      }
+    }
+  }
+}

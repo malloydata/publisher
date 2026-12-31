@@ -38,6 +38,7 @@ export function ModelGivensSection({
    modelPath,
    versionId,
    declaredTypes,
+   includeHiddenFilesAndSources,
 }: {
    /** The givens this source reads (host-filled ones already left out). */
    givens: ReadonlyArray<GivenInfo>;
@@ -56,6 +57,8 @@ export function ModelGivensSection({
    modelPath: string;
    versionId?: string;
    declaredTypes: ReadonlyMap<string, string | undefined>;
+   /** The file is one the package's `index.malloy` hides: its suggests carry the flag the page read it with. */
+   includeHiddenFilesAndSources?: boolean;
 }) {
    const specs = useMemo(() => [...givens], [givens]);
    const unknownNote = useMemo(() => {
@@ -98,6 +101,7 @@ export function ModelGivensSection({
       opened,
       // The viewer writes every name quoted, whatever the server's model page.
       true,
+      includeHiddenFilesAndSources,
    );
    return (
       <ModelSection

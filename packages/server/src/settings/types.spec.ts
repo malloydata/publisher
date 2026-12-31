@@ -102,6 +102,21 @@ describe("setting types", () => {
       expect(() => string().fromJson(4100)).toThrow(Mismatch);
    });
 
+   it("refuse a string its pattern does not match, after any trim", () => {
+      const name = string({
+         pattern: /^[a-z]+$/,
+         expected: "lower-case letters",
+      });
+      expect(name.expected).toBe("lower-case letters");
+      expect(reads(name, " abc ")).toBe("abc");
+      expect(() => reads(name, "ab1")).toThrow(Mismatch);
+      const untrimmed = string({ trim: false, pattern: /^[a-z]+$/ });
+      expect(untrimmed.expected).toBe("a string");
+      expect(() => reads(untrimmed, "abc\n")).toThrow(Mismatch);
+      expect(untrimmed.allows("abc")).toBe(true);
+      expect(untrimmed.allows("abc ")).toBe(false);
+   });
+
    it("keep a structured value whole, and never read one from a variable", () => {
       const value = [{ name: "e" }];
       expect(structured().fromJson(value)).toBe(value);

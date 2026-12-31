@@ -6,7 +6,7 @@ import * as path from "path";
 import * as sinon from "sinon";
 import { logger } from "../../src/logger";
 import { resetMaterializationTelemetryForTesting } from "../../src/materialization_metrics";
-import { Environment } from "../../src/service/environment";
+import { Environment } from "../../src/service/environment/environment";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type {
    Materialization,
@@ -50,12 +50,12 @@ const WAREHOUSE = {
 const MODEL = [
    "##! experimental.persistence",
    `source: base is warehouse.sql("SELECT 'a' AS who, 1 AS k")`,
-   "#@ persist",
+   "#(materialize)",
    "source: good is base -> { group_by: who }",
    // Compiles (the schema read never evaluates error()), fails at the CTAS
    // with a message that quotes the planted value.
    `source: bad_base is warehouse.sql("SELECT error('${PLANTED}')::VARCHAR AS who")`,
-   "#@ persist",
+   "#(materialize)",
    "source: bad is bad_base -> { group_by: who }",
    "",
 ].join("\n");
@@ -160,10 +160,11 @@ describe("materialization run telemetry, through a real build", () => {
       const first = await build();
       expect(first.status).toBe("MANIFEST_FILE_READY");
 
-      // One built, one failed: counted once each, by kind and tier.
+      // One built, one failed: counted once each, by kind and tier. `#(materialize)`
+      // on a source is `#(materialize)`'s synonym, so its kind is `materialize`.
       expect(
          await builds({
-            kind: "persist",
+            kind: "materialize",
             tier: "database",
             outcome: "built",
             failure_class: "none",
@@ -171,7 +172,7 @@ describe("materialization run telemetry, through a real build", () => {
       ).toBe(1);
       expect(
          await builds({
-            kind: "persist",
+            kind: "materialize",
             tier: "database",
             outcome: "failed",
             failure_class: "unclassified",
@@ -185,7 +186,7 @@ describe("materialization run telemetry, through a real build", () => {
          (
             await harness.collectHistogram(
                "publisher_materialization_build_duration_ms",
-               { kind: "persist", tier: "database", method: "full" },
+               { kind: "materialize", tier: "database", method: "full" },
             )
          ).count,
       ).toBe(2);
@@ -201,18 +202,22 @@ describe("materialization run telemetry, through a real build", () => {
          level: "info",
          meta: {
             runId: first.id,
+            environmentName: ENV,
             mode: "auto",
             trigger: "api",
             sourceCount: 2,
          },
       });
+      // An unversioned package's events carry no version.
+      expect(started.meta).not.toHaveProperty("version");
       const finished = events("materialization.build.finished");
       expect(finished).toHaveLength(1);
       expect(finished[0]).toMatchObject({
          level: "info",
          meta: {
             runId: first.id,
-            kind: "persist",
+            environmentName: ENV,
+            kind: "materialize",
             tier: "database",
             method: "full",
             sourceName: "good",
@@ -228,6 +233,7 @@ describe("materialization run telemetry, through a real build", () => {
          level: "error",
          meta: {
             runId: first.id,
+            environmentName: ENV,
             sourceName: "bad",
             outcome: "failed",
             failureClass: "unclassified",
@@ -240,6 +246,7 @@ describe("materialization run telemetry, through a real build", () => {
          level: "warn",
          meta: {
             runId: first.id,
+            environmentName: ENV,
             outcome: "partial",
             built: 1,
             reused: 0,

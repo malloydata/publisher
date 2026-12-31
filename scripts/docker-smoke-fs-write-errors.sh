@@ -41,7 +41,8 @@
 #
 # The assertions require the cause and refuse the generic body. They do not pin
 # wording. Every assertion runs before the script fails, so one run reports all
-# of them; only a server that never reaches serving aborts the run.
+# of them; a server that never reaches serving is a failure, and its scenario's
+# other checks are skipped.
 
 set -euo pipefail
 
@@ -80,7 +81,10 @@ else
 fi
 
 cleanup() {
-   for c in "${containers[@]}"; do
+   # Guarded: under `set -u`, bash 3.2 (macOS) reads an empty array as unset,
+   # and a run that failed before any container started would stop here and
+   # leave its volumes and temp directory behind.
+   for c in ${containers[@]+"${containers[@]}"}; do
       if [ "$failures" -gt 0 ]; then
          echo "--- $c logs (tail) ---"
          docker logs "$c" 2>&1 | tail -25 || true
@@ -116,8 +120,8 @@ start() {
    shift
    port=$next_port
    next_port=$((next_port + 1))
-   docker run -d --name "$PREFIX-$name" -p "$port:4000" \
-      -e PUBLISHER_PACKAGE_VERSIONING=on "$@" "$IMAGE" >/dev/null
+   docker run -d --name "$PREFIX-$name" -p "127.0.0.1:$port:4000" \
+      "$@" "$IMAGE" >/dev/null
    containers+=("$PREFIX-$name")
 }
 
@@ -141,24 +145,30 @@ wait_state() {
    done
 }
 
+# wait_serving <name>: whether the server reached serving. One that did not is
+# a failure, and the caller skips the rest of that scenario, so one regression
+# does not hide the scenarios after it.
 wait_serving() {
    if [ "$(wait_state "$1" serving)" != serving ]; then
-      echo "✗ $1 did not reach 'serving'"
+      fail "$1 did not reach 'serving'"
       docker logs "$PREFIX-$1" 2>&1 | tail -40 || true
-      exit 1
+      return 1
    fi
 }
 
-# assert_names <label> <regex> <json body>: the body's message (or
-# errorMessage) is not the generic body and matches the regex.
+# assert_names <label> <regex> <json body> [<rejected regex>]: the body's
+# message (or errorMessage) is not the generic body, matches the regex, and
+# does not match the rejected one: a message that names the wrong cause.
 assert_names() {
-   local label=$1 pattern=$2 body=$3 message
+   local label=$1 pattern=$2 body=$3 rejected=${4:-} message
    message=$(echo "$body" | jq -r '.message // .errorMessage // empty' 2>/dev/null || true)
    echo "  $label -> $body"
    if [ "$message" = "$GENERIC" ]; then
       fail "$label: answered the generic body, not the cause"
    elif ! echo "$message" | grep -Eqi "$pattern"; then
       fail "$label: response does not match /$pattern/ ('${message:-<no message>}')"
+   elif [ -n "$rejected" ] && echo "$message" | grep -Eqi "$rejected"; then
+      fail "$label: response names the wrong cause, /$rejected/ ('$message')"
    else
       pass "$label names the cause"
    fi
@@ -180,10 +190,15 @@ assert_in_load_errors() {
 }
 
 # assert_status_names <label> <regex>: /status says why, anywhere in its body,
-# rather than only on stderr.
+# rather than only on stderr. Polled until it does or STATUS_DEADLINE seconds
+# pass, since several servers share the runner by the time it is asked.
 assert_status_names() {
    local label=$1 pattern=$2 status
-   status=$(curl -s "http://localhost:${port}/api/v0/status" || true)
+   for _ in $(seq 1 "${STATUS_DEADLINE:-60}"); do
+      status=$(curl -s "http://localhost:${port}/api/v0/status" || true)
+      echo "$status" | grep -Eqi "$pattern" && break
+      sleep 1
+   done
    echo "  $label /status -> $(echo "$status" | jq -c '{operationalState, initialized, initError, loadErrors, emptyReason}' 2>/dev/null || echo "$status")"
    if echo "$status" | grep -Eqi "$pattern"; then
       pass "$label: /status names the cause"
@@ -279,8 +294,7 @@ assert_mount_untouched() {
 echo "== Package mount"
 echo "S3/S3b: runtime publish from a root-owned shared package mount"
 start s3 -v "$PACKAGES_MOUNT"
-wait_serving s3
-if create_env; then
+if wait_serving s3 && create_env; then
    assert_loads "S3 publish $PKG-$NEW_VERSION" \
       "$(add_package "$PKG-$NEW_VERSION" "/tmp/packages/$PKG-$NEW_VERSION.zip")"
    assert_loads "S3b publish $PKG-$OLD_VERSION" \
@@ -290,23 +304,23 @@ fi
 
 echo "S3c: the same mount bound read-only"
 start s3c -v "$PACKAGES_MOUNT:ro"
-wait_serving s3c
-if create_env; then
+if wait_serving s3c && create_env; then
    assert_loads "S3c publish $PKG-$OLD_VERSION" \
       "$(add_package "$PKG-$OLD_VERSION" "/tmp/packages/$PKG-$OLD_VERSION.zip")"
 fi
 
 echo "S4: a boot-time zip in the root-owned mount"
 start s4 -v "$PACKAGES_MOUNT" -v "$work/boot-zip.json:/publisher/publisher.config.json:ro"
-wait_serving s4
-code=$(curl -s -o "$work/s4.json" -w '%{http_code}' \
-   "http://localhost:${port}/api/v0/environments/${ENV_NAME}/packages/$PKG-$NEW_VERSION/models")
-if [ "$code" = 200 ]; then
-   pass "S4: the boot-time zip serves"
-else
-   fail "S4: a boot-time zip does not load ($code: $(cat "$work/s4.json"); loadErrors $(curl -s "http://localhost:${port}/api/v0/status" | jq -c '.loadErrors // "absent"'))"
+if wait_serving s4; then
+   code=$(curl -s -o "$work/s4.json" -w '%{http_code}' \
+      "http://localhost:${port}/api/v0/environments/${ENV_NAME}/packages/$PKG-$NEW_VERSION/models")
+   if [ "$code" = 200 ]; then
+      pass "S4: the boot-time zip serves"
+   else
+      fail "S4: a boot-time zip does not load ($code: $(cat "$work/s4.json"); loadErrors $(curl -s "http://localhost:${port}/api/v0/status" | jq -c '.loadErrors // "absent"'))"
+   fi
+   assert_mount_untouched S4 "$PACKAGES_MOUNT"
 fi
-assert_mount_untouched S4 "$PACKAGES_MOUNT"
 
 echo "== Server data"
 echo "S2: a publisher_data volume left root-owned by a 0.8.x"
@@ -318,15 +332,15 @@ as_root -v "$DATA_VOLUME:/publisher/publisher_data" "$IMAGE" \
    sh -c "mkdir -p '/publisher/publisher_data/$ENV_NAME' && chown -R 0:0 /publisher/publisher_data && chmod -R 755 /publisher/publisher_data"
 start s2 -v "$DATA_VOLUME:/publisher/publisher_data" -v "$PACKAGES_MOUNT" \
    -v "$work/seed.json:/publisher/publisher.config.json:ro"
-wait_serving s2
 # The package is published at boot, into a folder of the environment's that
 # the server cannot make: it fails to load, and /status says why.
-assert_in_load_errors S2 seed 'EACCES|permission denied'
+if wait_serving s2; then
+   assert_in_load_errors S2 seed 'EACCES|permission denied'
+fi
 
 echo "S6: a read-only root filesystem"
 start s6 --read-only --tmpfs /tmp
 wait_state s6 serving initializing >/dev/null
-sleep 3
 assert_status_names S6 'EROFS|read-only'
 
 echo "S7: an unreadable publisher.config.json"
@@ -357,22 +371,30 @@ docker volume create "$CREDS_VOLUME" >/dev/null
 as_root -v "$CREDS_VOLUME:/var/secrets/google" "$IMAGE" sh -c \
    "printf '{\"type\":\"service_account\",\"project_id\":\"smoke\",\"client_email\":\"smoke@smoke.iam.gserviceaccount.com\",\"private_key\":\"x\"}' >$CREDS && chown 0:0 $CREDS && chmod 600 $CREDS"
 start c1 -v "$PACKAGES_MOUNT" -v "$CREDS_VOLUME:/var/secrets/google" -e "GOOGLE_APPLICATION_CREDENTIALS=$CREDS"
-wait_serving c1
-if create_env; then
-   assert_names "C1 publish from $GCS_LOCATION" 'EACCES|permission denied' \
-      "$(add_package "$PKG-gcs" "$GCS_LOCATION")"
+if wait_serving c1; then
+   if create_env; then
+      assert_names "C1 publish from $GCS_LOCATION" 'EACCES|permission denied' \
+         "$(add_package "$PKG-gcs" "$GCS_LOCATION")"
+   fi
+   assert_names "C1 BigQuery connection test" 'EACCES|permission denied' "$(bigquery_test)"
 fi
-assert_names "C1 BigQuery connection test" 'EACCES|permission denied' "$(bigquery_test)"
 
 echo "C2: GOOGLE_APPLICATION_CREDENTIALS names a directory"
 docker volume create "$CREDS_DIR_VOLUME" >/dev/null
 start c2 -v "$PACKAGES_MOUNT" -v "$CREDS_DIR_VOLUME:$CREDS" -e "GOOGLE_APPLICATION_CREDENTIALS=$CREDS"
-wait_serving c2
-if create_env; then
-   assert_names "C2 publish from $GCS_LOCATION" 'director|EISDIR' \
-      "$(add_package "$PKG-gcs" "$GCS_LOCATION")"
+# A directory, said as such: not `director` alone, which `no such file or
+# directory` and `Failed to mount local directory` also match, and never the
+# missing-file message C2 exists to reject (Node's ENOENT, or google-auth's
+# own "does not exist, or it is not a file").
+IS_A_DIRECTORY='EISDIR|is a directory|names a directory|illegal operation on a directory'
+MISSING_FILE='ENOENT|no such file|does not exist, or it is not a file'
+if wait_serving c2; then
+   if create_env; then
+      assert_names "C2 publish from $GCS_LOCATION" "$IS_A_DIRECTORY" \
+         "$(add_package "$PKG-gcs" "$GCS_LOCATION")" "$MISSING_FILE"
+   fi
+   assert_names "C2 BigQuery connection test" "$IS_A_DIRECTORY" "$(bigquery_test)" "$MISSING_FILE"
 fi
-assert_names "C2 BigQuery connection test" 'director|EISDIR' "$(bigquery_test)"
 
 if [ "$failures" -gt 0 ]; then
    echo "✗ $failures filesystem assertion(s) failed"

@@ -3,35 +3,27 @@
 
 /**
  * Every materialization mechanism over a warehouse column retyped after the
- * build: the table is as built, and its content address does not move (the
- * build's SQL is the same), so the bind finds it, but the source now declares
- * another type than the one the table holds. A query that reads the column is
- * answered live, equal to live, with the reason on its path report, and the
- * package warns `database-column-type-mismatch` for each table; a query that
- * does not read it is still served. Never served from the table, whose values
- * Malloy would read as the type it no longer holds (before this, the query
- * failed: `Invalid string 1`).
+ * build, and the package reloaded: a table's address holds the types of what it
+ * reads, so the reloaded package plans another table, and the one built before is
+ * not bound. Every query on it, whatever column it reads, is answered live, equal
+ * to live. Never served from the table, whose values Malloy would read as the type
+ * it no longer holds (the query failed once: `Invalid string 1`).
  *
  * Mechanisms: a persisted view and a persisted named query (read by Malloy's
- * manifest substitution), a `#(materialize)` source and a `#@ persist` source
+ * manifest substitution), a `#(materialize)` source and a `#(materialize)` source
  * (each through the served copy), and a `#(rollup)` rollup.
- *
- * The retype is read as a server that has not seen the table before reads it:
- * the package-load schema cache is off and the connection's own schema cache
- * is emptied, standing in for a fresh process (those caches never go stale on
- * their own).
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -43,6 +35,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const PKG = "pkg";
@@ -52,14 +45,14 @@ source: raw is warehouse.table('t') extend {
   measure: total is n.max()
 }
 source: viewed is raw extend {
-  #@ persist
+  #(materialize)
   view: v is { group_by: cat; aggregate: total; order_by: cat }
 }
-#@ persist
+#(materialize)
 query: q is raw -> { group_by: cat; aggregate: top is n.max(); order_by: cat }
 #(materialize)
 source: mat is warehouse.table('t')
-#@ persist
+#(materialize)
 source: per is warehouse.table('t') -> { select: cat, n, k is 1 }
 source: rolled is raw extend {
   #(rollup) grain=["cat"]
@@ -70,16 +63,16 @@ source: rolled is raw extend {
 
 source: raw2 is warehouse.table('t2') extend {
   measure: total2 is n.sum()
-  #@ persist
+  #(materialize)
   view: v2 is { group_by: cat, fl, d; aggregate: total2; order_by: cat }
   #(rollup) grain=["fl", "d"]
   measure: rc2 is count()
 }
-#@ persist
+#(materialize)
 query: q2 is raw2 -> { group_by: cat, fl, d; aggregate: total2; order_by: cat }
 #(materialize)
 source: mat2 is warehouse.table('t2')
-#@ persist
+#(materialize)
 source: per2 is warehouse.table('t2') -> { select: cat, n, fl, d, k is 1 }
 `;
 
@@ -140,13 +133,11 @@ describe("every materialization over a column retyped upstream after its build",
    const live: Record<string, unknown> = {};
 
    const ask = async (query: string): Promise<Answer> => {
-      const result = await pkg
-         .getModel("m.malloy")!
-         .runQuery(
-            unrecordedAudit(),
-            { query } as never,
-            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-         );
+      const result = await (await heldModel(pkg, "m.malloy"))!.runQuery(
+         unrecordedAudit(),
+         { query } as never,
+         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+      );
       const report = result.path as
          | {
               servedBy?: { kind?: string };
@@ -182,8 +173,6 @@ describe("every materialization over a column retyped upstream after its build",
    beforeAll(async () => {
       restore = installSettings({
          env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PERSIST_STORAGE_MODE: "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             PACKAGE_LOAD_SCHEMA_CACHE_BYTES: "0",
          },
@@ -239,21 +228,23 @@ describe("every materialization over a column retyped upstream after its build",
             rows: `ERR ${e.message}`,
          }));
       }
-      const bound = pkg.materialization().boundDatabaseEntries() ?? {};
+      const bound =
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {};
 
       // Upstream, out of band: the source's column changes type.
       await warehouse.runSQL("ALTER TABLE t ALTER n TYPE VARCHAR");
       // One statement per call: the connection is locked down.
       await warehouse.runSQL("ALTER TABLE t2 ALTER fl TYPE BOOLEAN");
       await warehouse.runSQL("ALTER TABLE t2 ALTER d TYPE DATE");
-      (warehouse as unknown as { schemaCache: object }).schemaCache = {};
-      pkg = await env.getPackage(parsePackageName(PKG), true);
+      pkg = await env.getPackage(parsePackageName(PKG), true, {
+         refreshSchemas: true,
+      });
       // Live's answers, before the tables are bound again.
       for (const [name, query] of Object.entries(ALL)) {
          live[name] = (await ask(query)).rows;
       }
       // The bind a run's commit, a manifest bind and a restart take.
-      await pkg.reloadAllModels(bound);
+      await bindTables(pkg, bound);
       for (const [name, query] of Object.entries(ALL)) {
          try {
             after[name] = await ask(query);
@@ -290,25 +281,14 @@ describe("every materialization over a column retyped upstream after its build",
       }
    });
 
-   for (const [name, { kind, reads }] of Object.entries(READS)) {
-      if (reads) {
-         it(`${name}: reads \`${reads}\`, so answered live, equal to live, with the reason on its path report`, () => {
-            expect(after[name].kind).toBe("live");
-            expect(after[name].rows).toEqual(live[name]);
-            expect(after[name].considered).toEqual([
-               expect.objectContaining({
-                  outcome: "skipped",
-                  reason: "MISSING_FIELD",
-                  detail: expect.stringContaining(`\`${reads}\``),
-               }),
-            ]);
-         });
-      } else {
-         it(`${name}: reads no retyped column, so still served from its table, equal to live`, () => {
-            expect(after[name].kind).toBe(kind);
-            expect(after[name].rows).toEqual(live[name]);
-         });
-      }
+   for (const name of Object.keys(READS)) {
+      it(`${name}: its table is of another address, so answered live, equal to live`, () => {
+         expect(after[name].kind).toBe("live");
+         expect(after[name].rows).toEqual(live[name]);
+         expect(
+            (after[name].considered ?? []).map(({ outcome }) => outcome),
+         ).not.toContain("used");
+      });
    }
 
    it("served the retyped table's queries from their tables before the retype", () => {
@@ -324,28 +304,15 @@ describe("every materialization over a column retyped upstream after its build",
    });
 
    for (const name of Object.keys(CAST_QUERIES)) {
-      it(`${name}: a timestamp now a date and an integer now a boolean read through the cast, equal to live`, () => {
+      it(`${name}: a timestamp now a date and an integer now a boolean: answered live, equal to live`, () => {
          expect(after[name].rows).toEqual(live[name]);
+         expect(after[name].kind).toBe("live");
       });
    }
 
-   it("warns for each table, naming the column and the forced rebuild that clears it", () => {
-      const warnings = (pkg.getPackageMetadata().warnings ?? []).filter(
-         (w) => w.code === "database-column-type-mismatch",
-      );
-      expect(warnings.map((w) => w.subject).sort()).toEqual([
-         "mat",
-         "per",
-         "q__query",
-         "rolled",
-         "viewed__v__view",
-      ]);
-      for (const w of warnings) {
-         expect(w.message).toContain("not its declared Malloy type `string`");
-         expect(w.message).toContain(
-            "what its source reads changed type since the build",
-         );
-         expect(w.message).toContain("forceRefresh");
-      }
+   it("says on each table's verdict that it is not built", () => {
+      const verdicts = pkg.materialization().serveVerdicts();
+      expect(verdicts.length).toBeGreaterThan(0);
+      expect(verdicts.filter((v) => v.table?.physicalTableName)).toEqual([]);
    });
 });

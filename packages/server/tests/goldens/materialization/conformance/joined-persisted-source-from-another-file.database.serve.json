@@ -61,9 +61,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee"
+            "sourceName": "order_facts",
+            "tableId": "c1773bb7cf47f8c80cfcec7b24c2cebf3f88052bd96f36a134a18635b1d47239"
           }
         ],
         "notConsidered": [],
@@ -78,295 +79,13 @@
           "sourceName": "order_facts"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a persisted fact through its join, from the index",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "amount"
-          },
-          {
-            "classifications": [],
-            "path": "c.segment"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "c.segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "0790216f407a606b",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(amount)"
-          ],
-          "source": "order_facts",
-          "stages": 1
-        },
-        "source": "order_facts"
-      },
-      "equalToLive": true,
-      "malloy": "run: order_facts -> { group_by: c.segment; aggregate: t is amount.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "c.segment"
-          ],
-          "measures": [
-            "amount"
-          ],
-          "sourceName": "order_facts"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a persisted fact through its join, in its own file",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "segment"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "73a9c070f3543680",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:count()"
-          ],
-          "source": "customer_dim",
-          "stages": 1
-        },
-        "source": "customer_dim"
-      },
-      "equalToLive": true,
-      "malloy": "run: customer_dim -> { group_by: segment; aggregate: n is count() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "segment"
-          ],
-          "measures": [],
-          "sourceName": "customer_dim"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "the joined source directly, in its own file",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "amount"
-          },
-          {
-            "classifications": [],
-            "path": "c.segment"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "c.segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "e99c95f5faad2508",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(amount)"
-          ],
-          "source": "orders_j",
-          "stages": 1
-        },
-        "source": "orders_j"
-      },
-      "equalToLive": true,
-      "malloy": "run: orders_j -> { group_by: c.segment; aggregate: t is amount.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "c.segment"
-          ],
-          "measures": [
-            "amount"
-          ],
-          "sourceName": "orders_j"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a warehouse source joining it",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "amount"
-          },
-          {
-            "classifications": [],
-            "path": "c.segment"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "c.segment"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "0790216f407a606b",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(amount)"
-          ],
-          "source": "order_facts",
-          "stages": 1
-        },
-        "source": "order_facts"
-      },
-      "equalToLive": true,
-      "malloy": "run: order_facts -> { group_by: c.segment; aggregate: t is amount.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "c.segment"
-          ],
-          "measures": [
-            "amount"
-          ],
-          "sourceName": "order_facts"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "c1773bb7cf47f8c80cfcec7b24c2cebf3f88052bd96f36a134a18635b1d47239",
+          "tableSql": "sha256:5150537d9b2de0c4",
           "tier": "database",
           "via": "served_copy"
         },
@@ -420,9 +139,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee"
+            "sourceName": "order_facts",
+            "tableId": "c1773bb7cf47f8c80cfcec7b24c2cebf3f88052bd96f36a134a18635b1d47239"
           }
         ],
         "notConsidered": [],
@@ -437,9 +157,13 @@
           "sourceName": "order_facts"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "c1773bb7cf47f8c80cfcec7b24c2cebf3f88052bd96f36a134a18635b1d47239",
+          "tableSql": "sha256:5150537d9b2de0c4",
           "tier": "database",
           "via": "served_copy"
         },
@@ -489,9 +213,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e"
+            "sourceName": "customer_dim",
+            "tableId": "c766d3f19567e5686dc4d6296c3660cb037209c8cd2a4450d589379ccba97f49"
           }
         ],
         "notConsidered": [],
@@ -504,9 +229,13 @@
           "sourceName": "customer_dim"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "c766d3f19567e5686dc4d6296c3660cb037209c8cd2a4450d589379ccba97f49",
+          "tableSql": "sha256:7fe346db10d5afd1",
           "tier": "database",
           "via": "served_copy"
         },
@@ -560,9 +289,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e"
+            "sourceName": "customer_dim",
+            "tableId": "c766d3f19567e5686dc4d6296c3660cb037209c8cd2a4450d589379ccba97f49"
           }
         ],
         "notConsidered": [],
@@ -577,9 +307,13 @@
           "sourceName": "orders_j"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "d14b4a5efb2857d27e71fe2eaae8c5206671492506854fc37a6bfa2c53f2528e",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "c766d3f19567e5686dc4d6296c3660cb037209c8cd2a4450d589379ccba97f49",
+          "tableSql": "sha256:37782d16aebb4fa3",
           "tier": "database",
           "via": "served_copy"
         },

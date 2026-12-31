@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,11 +12,61 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily_orders@<hammer>/d1/d1.malloy": "persist"
+      "daily_orders@<hammer>/d1/d1.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily_orders@<hammer>/d1/d1.malloy": {
+        "buildSourceName": "daily_orders__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_count",
+            "computed": false,
+            "dimension": "order_count"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "is_big",
+            "computed": true,
+            "dimension": "is_big",
+            "zoneFree": true
+          }
+        ],
+        "persist": {
+          "name": "d1_daily"
+        },
+        "sourceID": "daily_orders@<hammer>/d1/d1.malloy",
+        "sourceName": "daily_orders",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_count",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "is_big",
+            "type": "BOOLEAN"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily_orders@<hammer>/d1/d1.malloy": {
@@ -49,9 +98,9 @@
     "refusedSources": {},
     "sources": {
       "daily_orders@<hammer>/d1/d1.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "d1_daily",
-          "storage": "lake"
+          "name": "d1_daily"
         },
         "columns": [
           {
@@ -65,6 +114,10 @@
           {
             "name": "total_amount",
             "type": "number"
+          },
+          {
+            "name": "is_big",
+            "type": "boolean"
           }
         ],
         "connectionName": "orders_pg",
@@ -72,13 +125,19 @@
         "freshness": null,
         "modelPath": "d1.malloy",
         "name": "daily_orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.d1_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "1c18e73bc37a3997f1734e7b211b2c2361a79eab0258860864b5de33c55d2f3d",
+        "sourceEntityId": "28c9b7b0939de45a4da8cfbe7d1aaf87bbc341b116e9d3d66bddbab2f224e957",
         "sourceID": "daily_orders@<hammer>/d1/d1.malloy",
-        "sql": "sha256:deb1411dd9bbc08f"
+        "sql": "sha256:44e4aad2d581f340"
       }
     }
   }

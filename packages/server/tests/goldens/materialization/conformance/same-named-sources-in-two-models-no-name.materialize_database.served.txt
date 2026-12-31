@@ -1,0 +1,27 @@
+// conformance: same-named sources in two models, no name= [materialize_database]: files generated while serving
+
+// ==== <pkg>/a.malloy
+##! experimental { persistence }
+##! experimental { virtual_source }
+type: summary__served is {
+   region::string,
+   total::number
+}
+
+import "raw.malloy"
+
+#(materialize)
+source: summary is duckdb.virtual('5a6a86382485ffe04ab15bc1fd2ddb169599adcd09ab099d7fe6ba91428642ac')::summary__served
+
+// ==== <pkg>/b.malloy
+##! experimental { persistence }
+##! experimental { virtual_source }
+type: summary__served is {
+   region::string,
+   total::number
+}
+
+import "raw.malloy"
+
+#(materialize)
+source: summary is duckdb.virtual('7190b2776cd3b0f4babe920cf3a911265bae4cac37785444acfcf855aa861e39')::summary__served

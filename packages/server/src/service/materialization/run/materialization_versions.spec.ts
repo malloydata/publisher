@@ -1,12 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { unrecordedAudit } from "../../access_record";
+import { unloadVersion } from "../../../test_helpers/unload_version";
+import { unrecordedAudit } from "../../governance/access_record";
 import {
    BuildRunFailedError,
    withFailedRunManifest,
 } from "./build_failure_class";
-import { newestServingEntries } from "../../versions/materialization_scope";
+import { newestServingEntries } from "../domain/serving_line";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -15,35 +16,36 @@ import {
    internalErrorToHttpError,
    MaterializationConflictError,
    PackageVersionError,
-   ServiceUnavailableError,
 } from "../../../errors";
 import { MaterializationController } from "../../../controller/materialization.controller";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
-import { Environment } from "../../environment";
-import type { EnvironmentStore } from "../../environment_store";
+import { Environment } from "../../environment/environment";
+import type { EnvironmentStore } from "../../server_root/environment_store";
+import type { FetchedManifest } from "../domain/types";
 import { MaterializationScheduler } from "./materialization_scheduler";
 import {
    MaterializationService,
    type RunCollaboratorOverrides,
 } from "./materialization_service";
-import { Package } from "../../package";
+import { Package } from "../../package/package";
 import { installSettings } from "../../../test_helpers/settings_env";
 import {
    SUPERSEDED_TABLES_KEY,
    ServingReader,
    WRITES_TABLES_KEY,
-   storageBindingResolverFor,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
+import { runStoreBindingResolverFor } from "./run_history";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { parsePackageName, VersionRef } from "../../identity";
+import { parsePackageName, VersionRef } from "../../core/identity";
 import {
    openTempStorage,
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 // Materializations of published versions, end to end: real versions compiled
 // from real folders, real builds into a DuckDB file every version reaches (the
@@ -96,7 +98,7 @@ function writePackage(
          "model.malloy": [
             "##! experimental.persistence",
             `source: base is warehouse.sql("SELECT ${answer} AS answer")`,
-            '#@ persist name="summary"',
+            '#(materialize) name="summary"',
             "source: summary is base -> { group_by: answer }",
             "",
          ].join("\n"),
@@ -128,23 +130,9 @@ async function newEnvironment(): Promise<Environment> {
       downloaderFor: (_packageName, location) => async (stagingPath) => {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
-      ensurePackageRecord: async (packageName, description) => {
-         if (await repo.getPackageByName(ENV_ID, packageName)) return false;
-         await repo.createPackage({
-            environmentId: ENV_ID,
-            name: packageName,
-            description,
-            manifestPath: "",
-         });
-         return true;
-      },
-      removePackageRecord: async (packageName) => {
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
-      },
    });
    // As EnvironmentStore.bindVersionRegistry sets it.
-   created.setStorageBindingResolver(storageBindingResolverFor(repo, ENV_ID));
+   created.setRunStoreBindingResolver(runStoreBindingResolverFor(repo, ENV_ID));
    return created;
 }
 
@@ -243,7 +231,7 @@ async function answerOf(versionId?: string): Promise<number> {
    const pkg = await env.getPackage(parsePackageName(PKG), false, {
       versionId: VersionRef.parse(versionId),
    });
-   const model = pkg.getModel("model.malloy");
+   const model = await heldModel(pkg, "model.malloy");
    expect(model).toBeDefined();
    const result = await model!.runQuery(unrecordedAudit(), {
       query: "run: summary -> { select: answer }",
@@ -467,6 +455,7 @@ describe('scope "version": each version builds and serves its own tables', () =>
                      sourceID: source.sourceID,
                      sourceEntityId: source.sourceEntityId,
                      physicalTableName: TABLE_V2,
+                     generation: 1,
                      realization: "COPY",
                   },
                ] as never,
@@ -490,7 +479,7 @@ describe('scope "version": each version builds and serves its own tables', () =>
       const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
       await build({ versionId: VersionRef.parse("2.0.0") });
 
-      await env.getVersionService()!.setArchiveStatus(PKG, "1.0.0", "archive");
+      await env.getVersionService()!.setArchived(PKG, "1.0.0", true);
       await Promise.all(reclaims);
 
       expect(await warehouseTables()).toEqual([TABLE_V2]);
@@ -535,7 +524,7 @@ describe('scope "version": each version builds and serves its own tables', () =>
       await naming(v1, "main.summary_t");
       await naming(v2, `${String(catalog)}.summary_t`);
 
-      await env.getVersionService()!.setArchiveStatus(PKG, "1.0.0", "archive");
+      await env.getVersionService()!.setArchived(PKG, "1.0.0", true);
       await Promise.all(reclaims);
 
       expect(await repo.getMaterializationById(v1.id)).toBeNull();
@@ -574,18 +563,17 @@ describe('scope "version": each version builds and serves its own tables', () =>
          [TABLE_V1, otherTable].sort(),
       );
 
-      await env.getVersionService()!.setArchiveStatus(PKG, "1.0.0", "archive");
+      await env.getVersionService()!.setArchived(PKG, "1.0.0", true);
       await Promise.all(reclaims);
 
       expect(await warehouseTables()).toEqual([otherTable]);
       // The other package still serves from its own table.
       await tamper(otherTable, 77);
       const other = await env.getPackage(parsePackageName(OTHER), false);
-      const result = await other
-         .getModel("model.malloy")!
-         .runQuery(unrecordedAudit(), {
-            query: "run: summary -> { select: answer }",
-         });
+      const model = await heldModel(other, "model.malloy");
+      const result = await model!.runQuery(unrecordedAudit(), {
+         query: "run: summary -> { select: answer }",
+      });
       expect(
          (result as unknown as { compactResult: { answer: number }[] })
             .compactResult[0].answer,
@@ -600,9 +588,9 @@ describe('scope "version": each version builds and serves its own tables', () =>
       expect(await answerOf("1.0.0")).toBe(101);
 
       const versions = env.getVersionService()!;
-      await versions.setArchiveStatus(PKG, "1.0.0", "archive");
+      await versions.setArchived(PKG, "1.0.0", true);
       await Promise.all(reclaims);
-      await versions.setArchiveStatus(PKG, "1.0.0", "unarchive");
+      await versions.setArchived(PKG, "1.0.0", false);
 
       expect(await answerOf("1.0.0")).toBe(1);
       await build({ versionId: VersionRef.parse("1.0.0") });
@@ -621,7 +609,7 @@ describe('scope "version": each version builds and serves its own tables', () =>
             versionId: VersionRef.parse("1.0.0"),
          });
          expect(
-            await refusal(versions.setArchiveStatus(PKG, "1.0.0", "archive")),
+            await refusal(versions.setArchived(PKG, "1.0.0", true)),
          ).toEqual({ status: 409, reason: "VERSION_BUILDING" });
       } finally {
          release();
@@ -629,7 +617,7 @@ describe('scope "version": each version builds and serves its own tables', () =>
       expect((await settled(run.id)).status).toBe("MANIFEST_FILE_READY");
 
       // Settled: the archive goes through, and a run of it is refused.
-      await versions.setArchiveStatus(PKG, "1.0.0", "archive");
+      await versions.setArchived(PKG, "1.0.0", true);
       expect(
          await refusal(
             service.createMaterialization(ENV, PKG, {
@@ -649,9 +637,9 @@ describe('scope "version": each version builds and serves its own tables', () =>
       const gate = new Promise<void>((resolve) => (unlock = resolve));
       let reached!: () => void;
       const writing = new Promise<void>((resolve) => (reached = resolve));
-      const write = repo.setVersionArchiveStatus.bind(repo);
-      const spy = spyOn(repo, "setVersionArchiveStatus").mockImplementation(
-         async (...args: Parameters<typeof repo.setVersionArchiveStatus>) => {
+      const write = repo.setVersionArchived.bind(repo);
+      const spy = spyOn(repo, "setVersionArchived").mockImplementation(
+         async (...args: Parameters<typeof repo.setVersionArchived>) => {
             reached();
             await gate;
             return write(...args);
@@ -664,7 +652,7 @@ describe('scope "version": each version builds and serves its own tables', () =>
       let lockSpy: ReturnType<typeof spyOn> | undefined;
       let refused: ReturnType<typeof refusal>;
       try {
-         const archiving = versions.setArchiveStatus(PKG, "1.0.0", "archive");
+         const archiving = versions.setArchived(PKG, "1.0.0", true);
          await writing;
          // The archive holds the lock, so the next to ask for it is the run.
          // The write is let go only once the run waits there, so the refusal
@@ -712,7 +700,7 @@ describe('scope "version": each version builds and serves its own tables', () =>
       expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
    });
 
-   it("tries a table it could not drop once: the record goes, the table stays, and the next sweep tries nothing", async () => {
+   it("keeps a table it could not drop owed: its record stays naming it, and the next sweep drops it", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");
       const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
@@ -724,16 +712,17 @@ describe('scope "version": each version builds and serves its own tables', () =>
             return runSQL(sql, ...(rest as []));
          },
       );
-      await env.getVersionService()!.setArchiveStatus(PKG, "1.0.0", "archive");
+      await env.getVersionService()!.setArchived(PKG, "1.0.0", true);
       await Promise.all(reclaims);
       failing.mockRestore();
 
-      // Best-effort, once: no record is kept for a retry at every start.
-      expect(await repo.getMaterializationById(v1.id)).toBeNull();
+      // Owed, not forgotten: the record stays, so the table is retried.
+      expect(await repo.getMaterializationById(v1.id)).not.toBeNull();
       expect(await warehouseTables()).toContain(TABLE_V1);
 
       await service.reclaimer.reclaimArchivedVersions();
-      expect(await warehouseTables()).toContain(TABLE_V1);
+      expect(await warehouseTables()).not.toContain(TABLE_V1);
+      expect(await repo.getMaterializationById(v1.id)).toBeNull();
    });
 });
 
@@ -748,7 +737,7 @@ describe('scope "package": the versions share the package\'s tables', () => {
                versionId: VersionRef.parse("1.0.0"),
             }),
          ),
-      ).toEqual({ status: 400, reason: "VERSION_NOT_LATEST" });
+      ).toEqual({ status: 409, reason: "VERSION_NOT_LATEST" });
       expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
 
       const latest = await build({});
@@ -843,18 +832,18 @@ describe('scope "package": the versions share the package\'s tables', () => {
       service = newService(env);
       const resolve = (
          env as unknown as {
-            storageBindingResolver: (
+            runStoreBindingResolver: (
                p: string,
                r: ServingReader,
             ) => Promise<unknown>;
          }
-      ).storageBindingResolver;
+      ).runStoreBindingResolver;
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
       let held = false;
       let reached!: () => void;
       const reading = new Promise<void>((resolve) => (reached = resolve));
-      env.setStorageBindingResolver(async (packageName, reader) => {
+      env.setRunStoreBindingResolver(async (packageName, reader) => {
          const entries = await resolve(packageName, reader);
          if (!held) {
             held = true;
@@ -1062,26 +1051,41 @@ describe('scope "package": the versions share the package\'s tables', () => {
       expect(await answerOf("1.0.0")).toBe(1);
    });
 
-   it("a version that cannot be rebound before a rebuild is unloaded, and reads live once it loads again", async () => {
-      await publish("1.0.0", 1, "package");
-      await build({});
-      await tamper("summary", 101);
-      expect(await answerOf("1.0.0")).toBe(101);
-      await publish("2.0.0", 2, "package");
+   for (const [why, error] of [
+      ["the store cannot be read", new Error("store unreachable")],
+      [
+         "the database is out of sessions",
+         Object.assign(new Error("sorry, too many clients already"), {
+            code: "53300",
+         }),
+      ],
+   ] as const) {
+      it(`a version that cannot be bound again before a rebuild, since ${why}, never reads the table that the run rewrites`, async () => {
+         await publish("1.0.0", 1, "package");
+         await build({});
+         await tamper("summary", 101);
+         expect(await answerOf("1.0.0")).toBe(101);
+         await publish("2.0.0", 2, "package");
 
-      const v1 = await env.getPackage(parsePackageName(PKG), false, {
-         versionId: VersionRef.parse("1.0.0"),
+         const resolve = runStoreBindingResolverFor(repo, ENV_ID);
+         let refused = 0;
+         env.setRunStoreBindingResolver(async (packageName, reader) => {
+            if (reader.versionId !== "1.0.0") {
+               return resolve(packageName, reader);
+            }
+            refused++;
+            throw error;
+         });
+         await build({});
+         expect(refused).toBeGreaterThan(0);
+         await tamper("summary", 202);
+         await expect(answerOf("1.0.0")).rejects.toThrow(/is not loaded/);
+
+         env.setRunStoreBindingResolver(resolve);
+         await env.rebindVersionFromStore(PKG, "1.0.0");
+         expect(await answerOf("1.0.0")).toBe(1);
       });
-      const failing = spyOn(v1, "reloadAllModels").mockRejectedValue(
-         new Error("worker pool unavailable"),
-      );
-      await build({});
-      failing.mockRestore();
-      await tamper("summary", 202);
-
-      expect(env.getVersionService()!.cache.isLoaded(PKG, "1.0.0")).toBe(false);
-      expect(await answerOf("1.0.0")).toBe(1);
-   });
+   }
 
    it("a run of another version with instructions never becomes what latest reads", async () => {
       await publish("1.0.0", 1, "package");
@@ -1104,6 +1108,7 @@ describe('scope "package": the versions share the package\'s tables', () => {
                sourceID: source.sourceID,
                sourceEntityId: source.sourceEntityId,
                physicalTableName: "summary_v1_host",
+               generation: 1,
                realization: "COPY",
             },
          ] as never,
@@ -1132,6 +1137,7 @@ describe('scope "package": the versions share the package\'s tables', () => {
                   sourceID: source.sourceID,
                   sourceEntityId: source.sourceEntityId,
                   physicalTableName,
+                  generation: 1,
                   realization: "COPY",
                },
             ] as never,
@@ -1168,7 +1174,7 @@ describe('scope "package": the versions share the package\'s tables', () => {
             fetchManifestEntriesWithTimeout: () => Promise<unknown>;
          },
          "fetchManifestEntriesWithTimeout",
-      ).mockResolvedValue({});
+      ).mockResolvedValue({ tableNameManifest: {}, extractEntries: {} });
       try {
          const location = writePackage("1.0.0", 1, "package");
          await env.getVersionService()!.publish(
@@ -1225,6 +1231,7 @@ describe('scope "package": the versions share the package\'s tables', () => {
                   sourceID: source.sourceID,
                   sourceEntityId: source.sourceEntityId,
                   physicalTableName: "summary",
+                  generation: 1,
                   realization: "COPY",
                },
             ] as never,
@@ -1250,6 +1257,7 @@ describe('scope "package": the versions share the package\'s tables', () => {
                   sourceID: source.sourceID,
                   sourceEntityId: source.sourceEntityId,
                   physicalTableName: "host_t",
+                  generation: 1,
                   realization: "COPY",
                },
             ] as never,
@@ -1303,6 +1311,7 @@ describe('scope "package": the versions share the package\'s tables', () => {
                sourceID: source.sourceID,
                sourceEntityId: source.sourceEntityId,
                physicalTableName: table,
+               generation: 1,
                realization: "COPY",
             },
          ] as never,
@@ -1333,6 +1342,7 @@ describe('scope "package": the versions share the package\'s tables', () => {
                      sourceID: source.sourceID,
                      sourceEntityId: source.sourceEntityId,
                      physicalTableName,
+                     generation: 1,
                      realization: "COPY",
                   },
                ] as never,
@@ -1372,84 +1382,6 @@ describe('scope "package": the versions share the package\'s tables', () => {
       expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
    });
 
-   it("defers unloading a version whose rebind fails while a build of it runs, and retries a busy one", async () => {
-      await publish("1.0.0", 1, "package");
-      await publish("2.0.0", 2, "package");
-      await env.getPackage(parsePackageName(PKG), false, {
-         versionId: VersionRef.parse("1.0.0"),
-      });
-      const cache = env.getVersionService()!.cache;
-
-      // Busy twice, then fine: still loaded.
-      let calls = 0;
-      expect(
-         await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
-            calls += 1;
-            if (calls < 3) throw new ServiceUnavailableError("busy");
-            return {};
-         }),
-      ).toBe(false);
-      expect([calls, cache.isLoaded(PKG, "1.0.0")]).toEqual([3, true]);
-
-      // A failure while a build of it runs: out of service at once (the
-      // next read loads it afresh), while the copy the build holds keeps its
-      // connections until the build settles.
-      const held = cache.peek(PKG, "1.0.0")!;
-      // Released through the connection drain, which closes it later.
-      const retire = spyOn(
-         env as unknown as {
-            retireConnectionGeneration: (
-               label: string,
-               close: () => unknown,
-            ) => void;
-         },
-         "retireConnectionGeneration",
-      );
-      const release = env.registerVersionBuild(PKG, "1.0.0");
-      expect(
-         await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
-            throw new Error("store unreachable");
-         }),
-      ).toBe(true);
-      expect(cache.isLoaded(PKG, "1.0.0")).toBe(false);
-      expect(await answerOf("1.0.0")).toBe(1);
-      expect(cache.peek(PKG, "1.0.0")).not.toBe(held);
-      const retiredFor = () =>
-         retire.mock.calls.filter(([label]) => label.includes("version 1.0.0"));
-      expect(retiredFor()).toEqual([]);
-      release();
-      expect(retiredFor()).toHaveLength(1);
-      retire.mockRestore();
-   });
-
-   it("waits out a busy rebind without holding the version's lock", async () => {
-      await publish("1.0.0", 1, "package");
-      await env.getPackage(parsePackageName(PKG), false, {
-         versionId: VersionRef.parse("1.0.0"),
-      });
-      let failed!: () => void;
-      const firstFailure = new Promise<void>((resolve) => (failed = resolve));
-      let calls = 0;
-      const rebinding = env.rebindVersionFromStore(PKG, "1.0.0", async () => {
-         calls += 1;
-         if (calls === 1) {
-            failed();
-            throw new ServiceUnavailableError("busy");
-         }
-         return {};
-      });
-      await firstFailure;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      // The retry waits at least 500ms; the lock is free meanwhile.
-      const started = Date.now();
-      await env
-         .getVersionService()!
-         .withVersionLock(PKG, "1.0.0", async () => {});
-      expect(Date.now() - started).toBeLessThan(300);
-      expect(await rebinding).toBe(false);
-      expect(calls).toBe(2);
-   });
-
    it("one auto-run per package, while a run with instructions builds a version beside it", async () => {
       await publish("1.0.0", 1, "package");
       await publish("2.0.0", 2, "package");
@@ -1472,6 +1404,7 @@ describe('scope "package": the versions share the package\'s tables', () => {
                   sourceID: source.sourceID,
                   sourceEntityId: source.sourceEntityId,
                   physicalTableName: "summary_host_v1",
+                  generation: 1,
                   realization: "COPY",
                },
             ] as never,
@@ -1492,12 +1425,161 @@ describe('scope "package": the versions share the package\'s tables', () => {
       await publish("1.0.0", 1, "package");
       const run = await build({});
       await publish("2.0.0", 1, "package");
-      await env.getVersionService()!.setArchiveStatus(PKG, "1.0.0", "archive");
+      await env.getVersionService()!.setArchived(PKG, "1.0.0", true);
       await Promise.all(reclaims);
       expect(await warehouseTables()).toEqual(["summary"]);
       expect((await repo.getMaterializationById(run.id))?.status).toBe(
          "MANIFEST_FILE_READY",
       );
+   });
+});
+
+/** What a read of the bound manifest makes. */
+const manifestRead = (): FetchedManifest => ({
+   tableNameManifest: {},
+   extractEntries: {},
+   digest: "d1",
+});
+
+describe("a version's copy that leaves the cache", () => {
+   it("expects no sandbox of a copy that reads only the environment's connections", async () => {
+      await publish("1.0.0", 1, "version");
+      await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("1.0.0"),
+      });
+      // Loaded, and its models read `warehouse` alone: no sandbox was built,
+      // so none is counted as about to open.
+      expect(env.loadedPackageCopiesWithUnopenedSandbox()).toBe(0);
+   });
+
+   it("rebinds a version bound from a credentialed read from the manifest it recorded, once its copy is gone, with no fetch", async () => {
+      const location = writePackage("1.0.0", 1, "version");
+      const manifestLocation = "https://h.example.test/m.json";
+      let reads = 0;
+      const { loaded: published } = await env.getVersionService()!.publish(
+         PKG,
+         async (stagingPath) => {
+            await fs.promises.cp(location, stagingPath, { recursive: true });
+         },
+         {
+            sourceLocation: location,
+            promotion: "on-publish",
+            manifestLocation,
+            manifestPreread: {
+               location: manifestLocation,
+               read: async () => {
+                  reads++;
+                  return manifestRead();
+               },
+            },
+         },
+      );
+      expect(reads).toBe(1);
+      const located = spyOn(
+         env as unknown as {
+            fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+         },
+         "fetchManifestEntriesWithTimeout",
+      );
+      try {
+         unloadVersion(env, PKG, "1.0.0");
+         const reloaded = await env.getPackage(parsePackageName(PKG), false, {
+            versionId: VersionRef.parse("1.0.0"),
+         });
+         // A new copy: the unload took effect, so the bind below is a rebind.
+         expect(reloaded).not.toBe(published);
+         // Bound again, though the location it names holds no credential now: a
+         // fetch of it would fail, and the copy would serve live.
+         expect(reloaded.getManifestLocation()).toBe(manifestLocation);
+         expect(env.boundManifestSnapshot(reloaded)).toBeDefined();
+         expect(reads).toBe(1);
+         expect(located).not.toHaveBeenCalled();
+      } finally {
+         located.mockRestore();
+      }
+   });
+
+   /** Whether the version's last-bound manifest is recorded. */
+   const recorded = () =>
+      (
+         env as unknown as { lastBoundManifests: Map<string, unknown> }
+      ).lastBoundManifests.has(`${PKG}@1.0.0`);
+
+   it("records no manifest for a publish that rolled back", async () => {
+      const location = writePackage("1.0.0", 1, "version");
+      const manifestLocation = "https://h.example.test/m.json";
+      await expect(
+         env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, { recursive: true });
+            },
+            {
+               sourceLocation: location,
+               promotion: "on-publish",
+               manifestLocation,
+               manifestPreread: {
+                  location: manifestLocation,
+                  read: async () => manifestRead(),
+               },
+               validate: () => {
+                  throw new Error("refused");
+               },
+            },
+         ),
+      ).rejects.toThrow("refused");
+      expect(recorded()).toBe(false);
+   });
+
+   it("forgets the manifest it recorded when the version is deleted", async () => {
+      const location = writePackage("1.0.0", 1, "version");
+      const manifestLocation = "https://h.example.test/m.json";
+      const versions = env.getVersionService()!;
+      await versions.publish(
+         PKG,
+         async (stagingPath) => {
+            await fs.promises.cp(location, stagingPath, { recursive: true });
+         },
+         {
+            sourceLocation: location,
+            promotion: "on-publish",
+            manifestLocation,
+            manifestPreread: {
+               location: manifestLocation,
+               read: async () => manifestRead(),
+            },
+         },
+      );
+      expect(recorded()).toBe(true);
+      await publish("2.0.0", 2, "version");
+      await versions.deleteVersion(PKG, "1.0.0");
+      expect(recorded()).toBe(false);
+   });
+
+   it("closes the connections of a copy that left while a build of it ran only after that build", async () => {
+      await publish("1.0.0", 1, "version");
+      await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("1.0.0"),
+      });
+      const cache = env.getVersionService()!.cache;
+      const retire = spyOn(
+         env as unknown as {
+            retireConnectionGeneration: (
+               label: string,
+               close: () => unknown,
+            ) => void;
+         },
+         "retireConnectionGeneration",
+      );
+      const retiredFor = () =>
+         retire.mock.calls.filter(([label]) => label.includes("version 1.0.0"));
+      const release = env.registerVersionBuild(PKG, "1.0.0");
+      unloadVersion(env, PKG, "1.0.0");
+      expect(cache.isLoaded(PKG, "1.0.0")).toBe(false);
+      expect(retiredFor()).toEqual([]);
+      release();
+      expect(retiredFor()).toHaveLength(1);
+      retire.mockRestore();
    });
 });
 
@@ -1568,7 +1650,7 @@ describe("naming a version on the materialization routes", () => {
    it("answers a bad, unknown or archived version the way every read does", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");
-      await env.getVersionService()!.setArchiveStatus(PKG, "1.0.0", "archive");
+      await env.getVersionService()!.setArchived(PKG, "1.0.0", true);
       for (const [versionId, expected] of [
          ["not-a-version", { status: 400, reason: "VERSION_ID_INVALID" }],
          ["9.9.9", { status: 404, reason: "VERSION_NOT_FOUND" }],
@@ -1652,11 +1734,12 @@ describe("a package with no versions", () => {
       await tamper("summary", 70);
       const pkg = await env.getPackage(parsePackageName("plain"), false);
       expect(pkg).toBeInstanceOf(Package);
-      const result = await pkg
-         .getModel("model.malloy")!
-         .runQuery(unrecordedAudit(), {
+      const result = await (await heldModel(pkg, "model.malloy"))!.runQuery(
+         unrecordedAudit(),
+         {
             query: "run: summary -> { select: answer }",
-         });
+         },
+      );
       expect(
          (result as unknown as { compactResult: { answer: number }[] })
             .compactResult[0].answer,
@@ -1671,9 +1754,9 @@ describe("a package's first versioned publish, while reads of its unversioned co
       let reached!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
       const atGate = new Promise<void>((resolve) => (reached = resolve));
-      const create = Package.create.bind(Package);
-      const spy = spyOn(Package, "create").mockImplementationOnce(
-         async (...args: Parameters<typeof Package.create>) => {
+      const create = Package.ofVersion.bind(Package);
+      const spy = spyOn(Package, "ofVersion").mockImplementationOnce(
+         async (...args: Parameters<typeof Package.ofVersion>) => {
             reached();
             await gate;
             return create(...args);
@@ -1784,11 +1867,53 @@ describe("the scheduler, per published version", () => {
       expect(await warehouseTables()).toEqual([TABLE_V1, TABLE_V2]);
    });
 
+   it("fires a scope-package schedule for latest after latest is moved back, and the run builds", async () => {
+      await publish("1.0.0", 1, "package", "on-publish", "* * * * *");
+      await publish("2.0.0", 2, "package", "on-publish", "* * * * *");
+      // Rolled back: 2.0.0 is newer, but 1.0.0 is what serves the shared
+      // tables, and the only version a package-scoped auto-run may build.
+      await env.getVersionService()!.setLatest(PKG, "1.0.0");
+      const sched = scheduler();
+      const now = Date.now();
+
+      await sched.tick(now);
+      await sched.tick(now + 120_000);
+      const runs = await scheduledRuns();
+      expect(runs.map((m) => [m.version, m.status])).toEqual([
+         ["1.0.0", "MANIFEST_FILE_READY"],
+      ]);
+   });
+
+   it("hears every move of latest, after it is written: each promoting publish and a PUT …/latest", async () => {
+      const moves: string[] = [];
+      env.setLatestMovedHook(async (packageName, versionId) => {
+         moves.push(`${packageName}@${versionId}`);
+      });
+      try {
+         await publish("1.0.0", 1, "package");
+         await publish("2.0.0", 2, "package");
+         // Explicit: published, not promoted.
+         await publish("3.0.0", 3, "package", "explicit");
+         await env.getVersionService()!.setLatest(PKG, "1.0.0");
+         // The event runs once the move is written.
+         for (let i = 0; i < 20 && moves.length < 3; i++) {
+            await new Promise((resolve) => setImmediate(resolve));
+         }
+         expect(moves).toEqual([
+            `${PKG}@1.0.0`,
+            `${PKG}@2.0.0`,
+            `${PKG}@1.0.0`,
+         ]);
+      } finally {
+         env.setLatestMovedHook(null);
+      }
+   });
+
    it("never fires an archived version, and fires it again once unarchived", async () => {
       await publish("1.0.0", 1, "version", "on-publish", "* * * * *");
       await publish("2.0.0", 2, "version");
       const versions = env.getVersionService()!;
-      await versions.setArchiveStatus(PKG, "1.0.0", "archive");
+      await versions.setArchived(PKG, "1.0.0", true);
       await Promise.all(reclaims);
       const sched = scheduler();
       const now = Date.now();
@@ -1800,7 +1925,7 @@ describe("the scheduler, per published version", () => {
       expect(attempts).not.toHaveBeenCalled();
       expect(await scheduledRuns()).toEqual([]);
 
-      await versions.setArchiveStatus(PKG, "1.0.0", "unarchive");
+      await versions.setArchived(PKG, "1.0.0", false);
       await sched.tick(now + 120_001);
       await sched.tick(now + 240_000);
       expect((await scheduledRuns()).map((m) => m.version)).toEqual(["1.0.0"]);
@@ -1808,92 +1933,70 @@ describe("the scheduler, per published version", () => {
 });
 
 describe("a run's own version, after its manifest commits", () => {
-   /** The version's loaded copy, read as a query would. */
-   async function loaded(versionId: string): Promise<Package> {
-      return env.getPackage(parsePackageName(PKG), false, {
-         versionId: VersionRef.parse(versionId),
-      });
-   }
+   const revisionOf = (versionId: string) =>
+      env.peekVersion(PKG, versionId)?.getServedRevision();
 
-   /**
-    * Count the version's reloads during `run`, and note its served revision
-    * as the run reaches MANIFEST_FILE_READY and once it has ended.
-    */
-   async function watch(
-      pkg: Package,
-      run: () => Promise<Materialization>,
-   ): Promise<{
-      run: Materialization;
-      reloads: number;
-      atReady: string | undefined;
-      after: string;
-   }> {
-      const reloads = spyOn(pkg, "reloadAllModels");
+   /** Runs `run`, with the revision served as it reached MANIFEST_FILE_READY and once it ended. */
+   async function watch(run: () => Promise<Materialization>) {
       let atReady: string | undefined;
       const update = repo.updateMaterializationFrom.bind(repo);
       const ready = spyOn(repo, "updateMaterializationFrom").mockImplementation(
          async (...args: Parameters<typeof repo.updateMaterializationFrom>) => {
             const updated = await update(...args);
             if (args[1].status === "MANIFEST_FILE_READY") {
-               atReady = pkg.getServedRevision();
+               atReady = revisionOf("1.0.0");
             }
             return updated;
          },
       );
       try {
-         const done = await run();
-         return {
-            run: done,
-            reloads: reloads.mock.calls.length,
-            atReady,
-            after: pkg.getServedRevision(),
-         };
+         return { run: await run(), atReady, after: revisionOf("1.0.0") };
       } finally {
          ready.mockRestore();
-         reloads.mockRestore();
       }
    }
 
    for (const scope of ["version", "package"] as const) {
-      it(`is reloaded once, by its own load, and serves the same revision after (scope "${scope}")`, async () => {
+      it(`serves its tables from then on, at one revision (scope "${scope}")`, async () => {
          await publish("1.0.0", 1, scope);
          expect(await answerOf("1.0.0")).toBe(1);
-         const pkg = await loaded("1.0.0");
+         const live = revisionOf("1.0.0");
 
-         const first = await watch(pkg, () =>
-            build({ versionId: VersionRef.parse("1.0.0") }),
-         );
-         expect(first.run.status).toBe("MANIFEST_FILE_READY");
-         expect(first.run.metadata).toMatchObject({ autoLoad: "loaded" });
-         expect(first.reloads).toBe(1);
-         expect(first.atReady).toBeDefined();
-         expect(first.after).toBe(first.atReady!);
-
-         // A rebuild of the same tables: once again.
-         const again = await watch(pkg, () =>
-            build({
-               versionId: VersionRef.parse("1.0.0"),
-               forceRefresh: true,
-            }),
-         );
-         expect(again.run.status).toBe("MANIFEST_FILE_READY");
-         expect(again.reloads).toBe(1);
-         expect(again.after).toBe(again.atReady!);
+         for (const forceRefresh of [false, true]) {
+            const { run, atReady, after } = await watch(() =>
+               build({ versionId: VersionRef.parse("1.0.0"), forceRefresh }),
+            );
+            expect(run.status).toBe("MANIFEST_FILE_READY");
+            expect(run.metadata).toMatchObject({ autoLoad: "loaded" });
+            expect(atReady).toBeDefined();
+            expect(after).toBe(atReady!);
+            expect(after).not.toBe(live!);
+         }
 
          // The answer is the built table's.
-         const table = scope === "version" ? TABLE_V1 : "summary";
-         await tamper(table, 101);
+         await tamper(scope === "version" ? TABLE_V1 : "summary", 101);
          expect(await answerOf("1.0.0")).toBe(101);
-         expect(await loaded("1.0.0")).toBe(pkg);
       });
    }
 
-   it("is rebound when the store moved since its own load", async () => {
+   it("is bound again when the store moved since its own load, and not when it did not", async () => {
       await publish("1.0.0", 1, "version");
-      expect(await answerOf("1.0.0")).toBe(1);
       const built = await build({ versionId: VersionRef.parse("1.0.0") });
-      const pkg = await loaded("1.0.0");
-      const revision = pkg.getServedRevision();
+      const revision = revisionOf("1.0.0");
+      const rebindIfMoved = () =>
+         (
+            service as unknown as {
+               committer: {
+                  rebindOwnVersionIfMoved(
+                     environmentName: string,
+                     packageName: string,
+                     versionId: string,
+                  ): Promise<void>;
+               };
+            }
+         ).committer.rebindOwnVersionIfMoved(ENV, PKG, "1.0.0");
+      await rebindIfMoved();
+      expect(revisionOf("1.0.0")).toBe(revision!);
 
       // Another process commits newer entries for the version: its table moved.
       await warehouseSQL("CREATE TABLE moved_summary AS SELECT 303 AS answer");
@@ -1906,106 +2009,8 @@ describe("a run's own version, after its manifest commits", () => {
       await repo.updateMaterialization(built.id, {
          manifest: { ...built.manifest!, entries },
       });
-
-      const reloads = spyOn(pkg, "reloadAllModels");
-      try {
-         await (
-            service as unknown as {
-               committer: {
-                  rebindOwnVersionIfMoved(
-                     environmentName: string,
-                     packageName: string,
-                     versionId: string,
-                  ): Promise<void>;
-               };
-            }
-         ).committer.rebindOwnVersionIfMoved(ENV, PKG, "1.0.0");
-         expect(reloads.mock.calls.length).toBe(1);
-      } finally {
-         reloads.mockRestore();
-      }
-      expect(pkg.getServedRevision()).not.toBe(revision);
+      await rebindIfMoved();
+      expect(revisionOf("1.0.0")).not.toBe(revision!);
       expect(await answerOf("1.0.0")).toBe(303);
    });
-});
-
-describe("what a run's load binds, read back from the store", () => {
-   it("reads as unmoved in the store's key order and shape, and moved when a table differs", async () => {
-      // So a rebind binds the stored tier.
-      const storageOn = installSettings({
-         env: {
-            PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-            PERSIST_STORAGE_MODE: "on",
-         },
-      });
-      try {
-         await readBack();
-      } finally {
-         storageOn.restore();
-      }
-   });
-
-   async function readBack(): Promise<void> {
-      await publish("1.0.0", 1, "version");
-      expect(await answerOf("1.0.0")).toBe(1);
-      const pkg = await env.getPackage(parsePackageName(PKG), false, {
-         versionId: VersionRef.parse("1.0.0"),
-      });
-      const keyUniqueness = {
-         keyColumn: "answer",
-         unique: true,
-         parentKeys: { base: true },
-      };
-      const stored = {
-         sourceEntityId: "rollup",
-         physicalTableName: "rollup_table",
-         connectionName: "warehouse",
-         storageDestinationName: "lake",
-      };
-      await env.loadRunManifest({
-         packageName: PKG,
-         versionId: "1.0.0",
-         database: {},
-         // As the committer passes them: every entry, the stored one with its key check.
-         storage: { rollup: { ...stored, keyUniqueness } as never },
-         commit: async () => {},
-      });
-      const reloads = spyOn(pkg, "reloadAllModels");
-      const bind = spyOn(pkg.materialization(), "bind");
-      const storageBinds = () =>
-         bind.mock.calls.filter(([update]) => update.storage !== undefined)
-            .length;
-      try {
-         // The store gives the same entry back with its keys in another order.
-         const reversed = (o: object) =>
-            Object.fromEntries(Object.entries(o).reverse());
-         const readBack = {
-            rollup: {
-               ...reversed(stored),
-               keyUniqueness: reversed({
-                  ...keyUniqueness,
-                  parentKeys: { base: true },
-               }),
-            } as never,
-         };
-         await env.rebindVersionFromStore(PKG, "1.0.0", async () => readBack, {
-            onlyIfMoved: true,
-         });
-         expect([reloads.mock.calls.length, storageBinds()]).toEqual([0, 0]);
-
-         // Another table at the same address: moved, so bound.
-         await env.rebindVersionFromStore(
-            PKG,
-            "1.0.0",
-            async () => ({
-               rollup: { ...stored, physicalTableName: "rollup_table_2" },
-            }),
-            { onlyIfMoved: true },
-         );
-         expect(storageBinds()).toBe(1);
-      } finally {
-         reloads.mockRestore();
-         bind.mockRestore();
-      }
-   }
 });

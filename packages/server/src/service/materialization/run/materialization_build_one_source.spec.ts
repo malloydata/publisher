@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { Manifest } from "@malloydata/malloy";
-import { beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { installSettings } from "../../../test_helpers/settings_env";
+import { currentSessionScope } from "../../sessions/scope";
+import { applicationName } from "../../sessions/postgres_sessions";
 import * as sinon from "sinon";
 import { logger } from "../../../logger";
 import { BuildInstruction } from "../domain/types";
@@ -12,6 +15,10 @@ import {
    createMocks,
    withQueryMetadataOn,
 } from "../../../test_helpers/materialization_service_harness";
+import { fakeContractReads } from "../../../test_helpers/contract_fixture";
+
+// Builds over fake connections, which answer no catalog query.
+fakeContractReads();
 
 /**
  * buildOneSource: the database CTAS/swap, the SQL it issues and the metadata
@@ -47,6 +54,7 @@ describe("buildOneSource", () => {
       const instruction: BuildInstruction = {
          sourceEntityId: "abcdef1234567890",
          materializedTableId: "mt-1",
+         generation: 1,
          physicalTableName,
          realization: "COPY",
       };
@@ -163,9 +171,9 @@ describe("buildOneSource", () => {
       // DuckDB: the served table is dropped and replaced in one transaction,
       // so no reader finds the name missing.
       expect(sql).toEqual([
-         'DROP TABLE IF EXISTS "orders_v1_abcdef123456"',
-         'CREATE TABLE "orders_v1_abcdef123456" AS (SELECT * FROM t)',
-         'BEGIN TRANSACTION;\nDROP TABLE IF EXISTS "orders_v1";\nALTER TABLE "orders_v1_abcdef123456" RENAME TO "orders_v1";\nCOMMIT;',
+         'DROP TABLE IF EXISTS "orders_v1_abcdef12g001"',
+         'CREATE TABLE "orders_v1_abcdef12g001" AS (SELECT * FROM t)',
+         'BEGIN TRANSACTION;\nDROP TABLE IF EXISTS "orders_v1";\nALTER TABLE "orders_v1_abcdef12g001" RENAME TO "orders_v1";\nCOMMIT;',
          // Then the built table's column types (database_native_types.ts).
          'DESCRIBE "orders_v1"',
       ]);
@@ -189,13 +197,13 @@ describe("buildOneSource", () => {
 
       const sql = runSQL.getCalls().map((c) => c.args[0] as string);
       expect(sql).toEqual([
-         'DROP TABLE IF EXISTS "MY_SCHEMA"."orders_v1_abcdef123456"',
-         'CREATE TABLE "MY_SCHEMA"."orders_v1_abcdef123456" AS (SELECT * FROM t)',
+         'DROP TABLE IF EXISTS "MY_SCHEMA"."orders_v1_abcdef12g001"',
+         'CREATE TABLE "MY_SCHEMA"."orders_v1_abcdef12g001" AS (SELECT * FROM t)',
          // Snowflake: renamed aside, the new table renamed in, the old dropped.
          'ALTER TABLE "MY_SCHEMA"."orders_v1" RENAME TO "MY_SCHEMA"."orders_v1_oabcdef12345"',
-         'ALTER TABLE "MY_SCHEMA"."orders_v1_abcdef123456" RENAME TO "MY_SCHEMA"."orders_v1"',
+         'ALTER TABLE "MY_SCHEMA"."orders_v1_abcdef12g001" RENAME TO "MY_SCHEMA"."orders_v1"',
          'DROP TABLE IF EXISTS "MY_SCHEMA"."orders_v1_oabcdef12345"',
-         "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE lower(table_name) = lower('orders_v1') AND lower(table_schema) = lower('MY_SCHEMA') ORDER BY ordinal_position",
+         "SELECT table_catalog, table_schema, table_name, column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns WHERE table_name = 'orders_v1' AND table_schema = 'MY_SCHEMA' ORDER BY ordinal_position",
       ]);
       // The manifest keeps the logical name the control plane sent.
       expect(entry.physicalTableName).toBe("MY_SCHEMA.orders_v1");
@@ -216,7 +224,7 @@ describe("buildOneSource", () => {
          "ALTER TABLE `mydataset`.`orders_v1` RENAME TO `orders_v1_oabcdef12345`",
       );
       expect(sql[3]).toBe(
-         "ALTER TABLE `mydataset`.`orders_v1_abcdef123456` RENAME TO `orders_v1`",
+         "ALTER TABLE `mydataset`.`orders_v1_abcdef12g001` RENAME TO `orders_v1`",
       );
    });
 
@@ -229,7 +237,7 @@ describe("buildOneSource", () => {
          "create boom",
       );
       expect(runSQL.lastCall.args[0]).toBe(
-         'DROP TABLE IF EXISTS "orders_v1_abcdef123456"',
+         'DROP TABLE IF EXISTS "orders_v1_abcdef12g001"',
       );
    });
 
@@ -246,7 +254,7 @@ describe("buildOneSource", () => {
          await expect(
             callBuildOneSource({ runSQL }, "orders_v1"),
          ).rejects.toThrow("create boom");
-         const leaks = linesMentioning(errorSpy, "orders_v1_abcdef123456");
+         const leaks = linesMentioning(errorSpy, "orders_v1_abcdef12g001");
          expect(leaks).toHaveLength(1);
          expect(String(leaks[0][0])).toContain("physical leak");
       } finally {
@@ -254,7 +262,7 @@ describe("buildOneSource", () => {
       }
       expect(runSQL.callCount).toBe(3);
       expect(runSQL.lastCall.args[0]).toBe(
-         'DROP TABLE IF EXISTS "orders_v1_abcdef123456"',
+         'DROP TABLE IF EXISTS "orders_v1_abcdef12g001"',
       );
    });
 
@@ -270,7 +278,7 @@ describe("buildOneSource", () => {
          "Build cancelled",
       );
       expect(runSQL.lastCall.args[0]).toBe(
-         'DROP TABLE IF EXISTS "orders_v1_abcdef123456"',
+         'DROP TABLE IF EXISTS "orders_v1_abcdef12g001"',
       );
    });
 
@@ -286,10 +294,10 @@ describe("buildOneSource", () => {
 
       const sql = runSQL.getCalls().map((c) => c.args[0] as string);
       expect(sql).toEqual([
-         "DROP TABLE IF EXISTS `ds`.`orders_v1_abcdef123456`",
-         "CREATE TABLE `ds`.`orders_v1_abcdef123456` AS (SELECT * FROM t)",
+         "DROP TABLE IF EXISTS `ds`.`orders_v1_abcdef12g001`",
+         "CREATE TABLE `ds`.`orders_v1_abcdef12g001` AS (SELECT * FROM t)",
          "ALTER TABLE `ds`.`orders_v1` RENAME TO `orders_v1_oabcdef12345`",
-         "ALTER TABLE `ds`.`orders_v1_abcdef123456` RENAME TO `orders_v1`",
+         "ALTER TABLE `ds`.`orders_v1_abcdef12g001` RENAME TO `orders_v1`",
          "DROP TABLE IF EXISTS `ds`.`orders_v1_oabcdef12345`",
          "SELECT column_name, data_type FROM `ds`.INFORMATION_SCHEMA.COLUMNS WHERE table_name = 'orders_v1' ORDER BY ordinal_position",
       ]);
@@ -344,6 +352,7 @@ describe("buildOneSource", () => {
          instruction: {
             sourceEntityId: "downdowndowndown",
             materializedTableId: "mt",
+            generation: 1,
             physicalTableName: "down_v1",
             realization: "COPY",
          },
@@ -384,12 +393,95 @@ describe("buildOneSource", () => {
          '"schema"."orders_base"',
       );
       // The logical (unquoted) name is what the CREATE was told to produce, and
-      // is exactly what quoteTablePath quoted for the DDL — read mirrors write.
+      // is exactly what quoteManifestTablePath quoted for the DDL — read mirrors write.
       const created = runSQL
          .getCalls()
          .map((c) => c.args[0] as string)
          .find((s) => s.startsWith("CREATE TABLE"))!;
-      expect(created).toContain('"schema"."orders_base_abcdef123456"');
+      expect(created).toContain('"schema"."orders_base_abcdef12g001"');
+   });
+});
+
+describe("buildOneSource names its run on every statement, with query metadata off", () => {
+   let ctx: ReturnType<typeof createMocks>;
+   let restore: (() => void) | undefined;
+   beforeEach(() => {
+      // The shipped default: query.metadataEnabled off.
+      restore = installSettings({ env: {} }).restore;
+      ctx = createMocks();
+   });
+   afterEach(() => restore?.());
+
+   /** Build `orders` in `dialect`, recording each statement's bag, lane and session path. */
+   async function buildOn(dialect: string) {
+      const seen: {
+         bag: unknown;
+         lane: string | undefined;
+         path: string | undefined;
+      }[] = [];
+      const runSQL = sinon.stub().callsFake(async (_sql, options) => {
+         const scope = currentSessionScope();
+         seen.push({
+            bag: options?.queryMetadata,
+            lane: scope?.lane,
+            path: scope?.path,
+         });
+      });
+      await (
+         ctx.service.collaborators as unknown as {
+            buildOneSource: (options: unknown) => Promise<unknown>;
+         }
+      ).buildOneSource({
+         persistSource: fakeSource({
+            name: "orders",
+            sourceEntityId: "abcdef1234567890",
+            sql: "SELECT * FROM t",
+            dialectName: dialect,
+         }),
+         instruction: {
+            sourceEntityId: "abcdef1234567890",
+            materializedTableId: "mt-1",
+            physicalTableName: "orders_v1",
+            realization: "COPY",
+         },
+         connection: { runSQL },
+         manifest: new Manifest(),
+         environment: {
+            getApiConnection: () => ({}),
+            getEnvironmentName: () => "env",
+            getEnvironmentPath: () => "/tmp/env",
+         },
+         builtEntries: {},
+         buildMetadata: {
+            packageMaterialization: null,
+            context: { queryClass: "materialize", runId: "caller-run" },
+            publisherRunId: "mat-9",
+         },
+      });
+      return seen;
+   }
+
+   it.each(["standardsql", "snowflake"])(
+      "tags each %s build statement publisher_run, the run's own id",
+      async (dialect) => {
+         const seen = await buildOn(dialect);
+         expect(seen.length).toBeGreaterThan(0);
+         for (const { bag } of seen) {
+            expect(bag).toEqual({ publisher_run: "mat-9" });
+         }
+      },
+   );
+
+   it("leaves a statement whose tag would be a SQL comment untagged, and names the run in the session's path for application_name", async () => {
+      const seen = await buildOn("postgres");
+      for (const { bag } of seen) expect(bag).toBeUndefined();
+      // The build's own statements; a catalog read goes in its own lane.
+      const built = seen.filter((s) => s.lane === "build");
+      expect(built.length).toBeGreaterThan(0);
+      for (const { path } of built) expect(path).toBe("build/mat-9");
+      expect(applicationName("build", "build/mat-9")).toBe(
+         "malloy-publisher/build/build/mat-9",
+      );
    });
 });
 
@@ -444,6 +536,7 @@ describe("buildOneSource reports upstreamReuse from the manifest it substituted 
       const instruction: BuildInstruction = {
          sourceEntityId: "addr-rollup",
          materializedTableId: "mt-1",
+         generation: 1,
          physicalTableName: "rollup_mz",
          realization: "COPY",
       };
@@ -451,7 +544,6 @@ describe("buildOneSource reports upstreamReuse from the manifest it substituted 
          ctx.service.collaborators as unknown as {
             buildOneSource: (...args: unknown[]) => Promise<{
                upstreamReuse?: string;
-               upstreamRecomputeReason?: string;
             }>;
          }
       ).buildOneSource({
@@ -480,31 +572,5 @@ describe("buildOneSource reports upstreamReuse from the manifest it substituted 
          },
       });
       expect(entry.upstreamReuse).toBe("reused");
-      expect(entry.upstreamRecomputeReason).toBeUndefined();
-   });
-
-   it("recomputed, with the reason, when the upstream is in no manifest and the compiler's strict render misses it", async () => {
-      const entry = await build(new Manifest(), {}, (sqlOpts) => {
-         const m = (
-            sqlOpts as {
-               buildManifest?: {
-                  strict?: boolean;
-                  entries?: Record<string, unknown>;
-               };
-            }
-         ).buildManifest;
-         if (m?.strict === true && !("addr-daily" in (m.entries ?? {}))) {
-            throw Object.assign(
-               new Error(
-                  "Persisted source 'daily@m' not found in manifest (buildId: addr-daily); strict manifest mode forbids fallback to live compilation.",
-               ),
-               { code: "runtime-manifest-strict-miss" },
-            );
-         }
-      });
-      expect(entry.upstreamReuse).toBe("recomputed");
-      expect(entry.upstreamRecomputeReason).toMatch(
-         /'daily' is not in this build's manifest/,
-      );
    });
 });

@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,11 +12,42 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/shp/shp.malloy": "persist"
+      "daily@<hammer>/shp/shp.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/shp/shp.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "shp_daily"
+        },
+        "sourceID": "daily@<hammer>/shp/shp.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/shp/shp.malloy": {
@@ -49,9 +79,9 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/shp/shp.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "shp_daily",
-          "storage": "lake"
+          "name": "shp_daily"
         },
         "columns": [
           {
@@ -68,13 +98,19 @@
         "freshness": null,
         "modelPath": "shp.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.shp_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "1d5d1b76f87e33f65cd19c385a02e96944053667d9bd7fd796612ef8a6b504f8",
+        "sourceEntityId": "50b2b506c6b21990593be32b173a50d651298e32ec681c7b45bd30f06796f450",
         "sourceID": "daily@<hammer>/shp/shp.malloy",
-        "sql": "sha256:91691cc742e1aa5d"
+        "sql": "sha256:dc508a8f9dd05486"
       }
     }
   }

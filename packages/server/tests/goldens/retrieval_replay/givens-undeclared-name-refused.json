@@ -1,0 +1,38 @@
+{
+  "case": "givens-undeclared-name-refused",
+  "about": "A search whose givens name one that no source in scope declares: the call is refused before any search, naming it.",
+  "request": {
+    "search_targets": [
+      {
+        "target_type": "measure",
+        "search_text": "order total"
+      }
+    ],
+    "scopes": [
+      {
+        "environment": "replay",
+        "package": "replay-clusters"
+      }
+    ],
+    "givens": {
+      "REGION": "west"
+    }
+  },
+  "response": {
+    "is_error": true,
+    "payload": {
+      "error": "Invalid givens: no source in this call's scope declares the given \"REGION\". No source here declares a given. Fix: send only givens a source declares, spelled as declared (each card's source_info.givens lists them).",
+      "suggestions": [
+        "Check the given's spelling against source_info.givens on a card of this package."
+      ],
+      "sources": [],
+      "retrieval_reason": "invalid-givens"
+    }
+  },
+  "traffic": {
+    "embedding_calls": 0,
+    "embedded_texts": [],
+    "judge_calls": 0,
+    "judge": []
+  }
+}

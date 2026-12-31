@@ -21,7 +21,7 @@
  *    `child` names child_id 1 'north', 2 'south'.
  */
 
-import { unrecordedAudit } from "../service/access_record";
+import { unrecordedAudit } from "../service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -39,12 +39,16 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { AccessDeniedError } from "../errors";
-import { malloyGivenToApi, type MalloyGiven } from "../service/given";
-import { Model, ModelPolicy, QueryPrivileges } from "../service/model";
+import {
+   malloyGivensToApi,
+   type MalloyGiven,
+} from "../service/governance/given";
+import { Model, ModelPolicy, QueryPrivileges } from "../service/package/model";
+import { modelFromFile } from "./model_from_file";
 import { seededDuckdb as seededTempDuckdb } from "./temp_package";
 import { governorOf } from "./governor";
 
-export const AUTHORIZE_SEED_SQL = `
+const AUTHORIZE_SEED_SQL = `
 CREATE OR REPLACE TABLE customers (id INTEGER, name VARCHAR, region VARCHAR);
 INSERT INTO customers VALUES (1, 'a', 'us-west'), (2, 'b', 'us-east');
 CREATE OR REPLACE TABLE nested_cols (
@@ -121,12 +125,12 @@ export async function loadAuthorizeModel(
       fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
       fs.writeFileSync(path.join(dir, name), text);
    }
-   const model = await Model.create(
-      "test-pkg",
-      dir,
-      entry,
-      connectionsFor(duckdb),
-   );
+   const model = await modelFromFile({
+      packageName: "test-pkg",
+      packagePath: dir,
+      modelPath: entry,
+      connections: connectionsFor(duckdb),
+   });
    return {
       model,
       duckdb,
@@ -245,7 +249,7 @@ const ROOT = "file:///authorize-tests/";
 
 /** Private `Model` members the request-time specs reach past the public
  *  surface (same idiom as `authorize_gate_walk.spec.ts`'s `GateWalker`). */
-export interface ModelInternals {
+interface ModelInternals {
    authorizeAndBindRunnable(
       runnable: QueryMaterializer,
       givens: Record<string, GivenValue>,
@@ -254,11 +258,6 @@ export interface ModelInternals {
          bypassAuthorize?: boolean;
       },
    ): Promise<QueryMaterializer>;
-   resolveGraftTarget(
-      struct: SourceDef,
-      originModelDef: ModelDef,
-      graftModelDef: ModelDef,
-   ): string | undefined;
    resolveGateShape(
       entry: {
          label: string;
@@ -282,7 +281,7 @@ export interface ModelInternals {
    modelMaterializer: ModelMaterializer;
 }
 
-export interface GatedModel {
+interface GatedModel {
    model: Model;
    internals: ModelInternals;
    mm: ModelMaterializer;
@@ -310,8 +309,8 @@ function compileRuntime(
 /**
  * A `Model` built from REAL compiled Malloy IR that skips `Model.create`'s
  * load-time validation (`validateAuthorizeProbes`, the misplaced-annotation
- * scan) and never populates `sources`/`queries`, so `hasAuthorize()` and
- * `effectiveAuthorizeFor` are inert on it. Only for tests whose gate is
+ * scan) and never populates `sources`/`queries`, so
+ * `effectiveAuthorizeFor` is inert on it. Only for tests whose gate is
  * deliberately unexpressible at the one entry point under test, or that
  * drive the graft machinery directly; everything else uses
  * {@link loadAuthorizeModel}. `text` gets the givens flag via
@@ -332,7 +331,7 @@ export async function buildGatedModel(
       compiled.givens.values(),
    ) as unknown as MalloyGiven[];
    const givens =
-      malloyGivens.length > 0 ? malloyGivens.map(malloyGivenToApi) : undefined;
+      malloyGivens.length > 0 ? malloyGivensToApi(malloyGivens) : undefined;
    const model = new Model({
       packageName: "test-pkg",
       modelPath: entry,

@@ -1,23 +1,27 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { createHash } from "crypto";
+import { credentialDigest, noCredentialIn } from "../llm/credential_file";
 import type { EmbeddingModel } from "../llm/types";
 import lunr from "lunr";
 import { logger } from "../../logger";
+import { publicMessage } from "../../http_retry";
 import {
-   EMBEDDING_BATCH_TIMEOUT_MS,
+   embeddingBatchTimeoutMs,
+   embeddingCredential,
    EMBEDDING_QUERY_TIMEOUT_MS,
+   MAX_BULK_EMBED_ROWS,
 } from "../llm/embedding_provider";
 // Shared with the package index so a query is humanized the same way
 // whichever index answers it.
-import { isRecordColumnType } from "../../service/record_column_type";
+import { isRecordColumnType } from "../../service/connections/record_column_type";
 import { humanizeName } from "./embedding_index";
 import {
    PROVIDER_FAILURE_COOLDOWN_MS,
    providerKeyFor,
    sanitizeLunrQuery,
 } from "../shared";
+import { sha256Hex } from "../../service/address/digest";
 
 /**
  * Ranking layer for `search_database_schema`: rank a schema's introspected
@@ -108,7 +112,7 @@ export const MAX_CACHED_SCHEMAS = 8;
  * name holds a dot is not one, even when its prefix names another column
  * (`a.zip_code` beside an integer `a`).
  */
-export function recordMembers(columns: readonly SchemaColumn[]): Set<string> {
+function recordMembers(columns: readonly SchemaColumn[]): Set<string> {
    const records = new Set(
       columns.filter((c) => isRecordColumnType(c.type)).map((c) => c.name),
    );
@@ -187,7 +191,8 @@ export function schemaFingerprint(tables: SchemaTableEntity[]): string {
       )
       .sort()
       .join("");
-   return createHash("sha256").update(canonical).digest("hex");
+   // Its own framing, kept: the stored embedding cache's key.
+   return sha256Hex(canonical);
 }
 
 /**
@@ -274,17 +279,22 @@ function cosineSimilarity(a: number[], b: number[]): number {
    return dot / (Math.sqrt(magA) * Math.sqrt(magB));
 }
 
-export interface VectorCacheEntry {
+interface VectorCacheEntry {
    /** Keyed by table resource. */
    vectors: Map<string, number[]>;
    fingerprint: string;
    providerKey: string;
 }
 
-export interface LexicalCacheEntry {
+interface LexicalCacheEntry {
    index: lunr.Index;
    byResource: Map<string, SchemaTableEntity>;
    fingerprint: string;
+}
+
+interface SchemaCooldown {
+   untilMs: number;
+   failedWith: string;
 }
 
 /**
@@ -294,8 +304,8 @@ export interface LexicalCacheEntry {
  */
 export class SchemaIndexCaches {
    /**
-    * Embedded schema vectors. Deliberately NOT persisted: rebuilding is one
-    * batch call per schema, and writing a customer's warehouse identifiers to
+    * Embedded schema vectors. Deliberately NOT persisted: vectors are rebuilt
+    * on cache misses, and writing a customer's warehouse identifiers to
     * disk is a separate disclosure decision.
     */
    readonly vectors = new Map<string, VectorCacheEntry>();
@@ -307,8 +317,11 @@ export class SchemaIndexCaches {
     * rebuilds.
     */
    readonly lexical = new Map<string, LexicalCacheEntry>();
-   /** Until when a schema whose embedding failed ranks lexically. */
-   readonly cooldownUntilMs = new Map<string, number>();
+   /**
+    * Until when a schema whose embedding failed ranks lexically, and the
+    * credential (a digest) it failed under: under another, it is tried at once.
+    */
+   readonly cooldowns = new Map<string, SchemaCooldown>();
 }
 
 /** Read an entry and mark it most-recently-used (Map insertion order is the LRU). */
@@ -344,11 +357,11 @@ function storeCacheEntry(
  * grows this map: a persistently failing provider never reaches the success
  * path, so pruning there would let it add an entry per schema forever.
  */
-function pruneCooldowns(cooldownUntilMs: Map<string, number>): void {
-   if (cooldownUntilMs.size <= MAX_CACHED_SCHEMAS * 4) return;
+function pruneCooldowns(cooldowns: Map<string, SchemaCooldown>): void {
+   if (cooldowns.size <= MAX_CACHED_SCHEMAS * 4) return;
    const now = Date.now();
-   for (const [k, until] of cooldownUntilMs) {
-      if (until <= now) cooldownUntilMs.delete(k);
+   for (const [k, { untilMs }] of cooldowns) {
+      if (untilMs <= now) cooldowns.delete(k);
    }
 }
 
@@ -382,12 +395,30 @@ async function tryRankSemantically(args: {
       return null;
    }
 
-   const until = caches.cooldownUntilMs.get(cacheKey);
-   if (until !== undefined && Date.now() < until) return null;
+   // Read before anything is sent, so a key written while this call runs
+   // counts as a change.
+   const credential = credentialDigest(embeddingCredential());
+   const cooldown = caches.cooldowns.get(cacheKey);
+   if (
+      cooldown &&
+      Date.now() < cooldown.untilMs &&
+      cooldown.failedWith === credential
+   ) {
+      return null;
+   }
 
    const fingerprint = schemaFingerprint(tables);
    const providerKey = providerKeyFor(provider);
    let entry = touchCacheEntry(caches.vectors, cacheKey);
+   // The package index's request size: its row cap, or the provider's batch
+   // size when that is smaller.
+   const batchSize = Math.max(
+      1,
+      Math.min(provider.maxBatch, MAX_BULK_EMBED_ROWS),
+   );
+   // Set while the table vectors are embedded, the one step whose deadline is
+   // `retrieval.embedding.timeoutMs`.
+   let tableDeadlineMs: number | undefined;
 
    try {
       if (
@@ -398,10 +429,17 @@ async function tryRankSemantically(args: {
          const texts = tables.map(
             (t) => (provider.documentPrefix ?? "") + tableIndexText(t),
          );
-         const vectors = await provider.embedBatch(
-            texts,
-            EMBEDDING_BATCH_TIMEOUT_MS,
-         );
+         tableDeadlineMs = embeddingBatchTimeoutMs();
+         const vectors: number[][] = [];
+         for (let i = 0; i < texts.length; i += batchSize) {
+            vectors.push(
+               ...(await provider.embedBatch(
+                  texts.slice(i, i + batchSize),
+                  tableDeadlineMs,
+               )),
+            );
+         }
+         tableDeadlineMs = undefined;
          if (vectors.length !== tables.length) {
             throw new Error(
                `Embedding provider returned ${vectors.length} vectors for ${tables.length} inputs`,
@@ -435,18 +473,31 @@ async function tryRankSemantically(args: {
       scored.sort((a, b) => b.score - a.score);
       return { hits: scored.slice(0, limit), matched: scored.length };
    } catch (error) {
-      caches.cooldownUntilMs.set(
-         cacheKey,
-         Date.now() + PROVIDER_FAILURE_COOLDOWN_MS,
-      );
-      pruneCooldowns(caches.cooldownUntilMs);
+      // No key in the credential file is not a provider failure: no request
+      // was sent, and a key written next must be used at the next call.
+      if (!noCredentialIn(error)) {
+         caches.cooldowns.set(cacheKey, {
+            untilMs: Date.now() + PROVIDER_FAILURE_COOLDOWN_MS,
+            failedWith: credential,
+         });
+         pruneCooldowns(caches.cooldowns);
+      }
       // The message can carry a provider body excerpt but never the API key,
       // which stays in the Authorization header.
+      const message = error instanceof Error ? error.message : String(error);
       logger.warn(
          "[MCP Tool searchDatabaseSchema] Embedding failed; ranking lexically",
          {
             cacheKey,
-            error: error instanceof Error ? error.message : String(error),
+            error: message,
+            // A timeout of the table vectors is the failure a setting changes.
+            // An HTTP error whose body mentions a timeout is not one.
+            ...(tableDeadlineMs !== undefined &&
+            /^Embedding request failed: timed out\b/.test(publicMessage(error))
+               ? {
+                    deadline: `${tableDeadlineMs} ms for each request of up to ${batchSize} tables (retrieval.embedding.timeoutMs)`,
+                 }
+               : {}),
          },
       );
       return null;

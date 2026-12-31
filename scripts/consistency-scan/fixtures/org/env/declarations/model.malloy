@@ -1,0 +1,34 @@
+##! experimental { persistence composite_sources }
+source: raw is duckdb.sql("SELECT 1 AS x, 2 AS y")
+#@ persist
+source:
+  #@ name="t1"
+  s1 is raw -> { select: * }
+#@ persist
+source:
+  #@ storage="lake"
+  s2 is raw -> { select: * }
+#@ persist storage=""
+source: s3 is raw -> { select: * }
+#(materialize) storage=""
+source: s4 is raw extend { dimension: z is 1 }
+#(materialize) freshness.window="24h"
+#(materialize) freshness.fallback="fail"
+source: s5 is raw extend { dimension: z is 1 }
+#@ persist storage="old"
+#@ storage="lake"
+source: s6 is raw -> { select: * }
+source: s7 is raw extend {
+  #(rollup) grain=["x"] storage="lake"
+  #(rollup) grain=["y"] storage=""
+  measure: m is count()
+}
+#(materialize) storage="lake"
+#(materialize) -storage
+source: s8 is raw extend { dimension: z is 1 }
+source: s9 is raw extend {
+  #(rollup) grain=["x"] freshness.fallback="fail"
+  measure:
+    #(rollup) grain=["y"] freshness.fallback="live"
+    m is count()
+}

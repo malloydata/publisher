@@ -12,7 +12,7 @@ import { authorModelLiftContext } from "./author_model";
 // A compiled model's `contents`, reduced to what the walk and the lift read.
 // sourceIDs are the names with an `@` suffix so a wrong lookup is visible in a
 // failure. Which names are persist sources is the PLAN's to say (the
-// `isPersisted` argument), never a definition's: `#@ persist` is inherited, a
+// `isPersisted` argument), never a definition's: `#(materialize)` is inherited, a
 // plain extension or rename of a persisted source is a persist source sharing
 // the base's table, and the compiler copies the base's note onto an extension,
 // so no definition can tell an inheritor from the source that wrote the
@@ -161,6 +161,7 @@ describe("reachPersisted", () => {
          raw: false,
          rawLeaves: [],
          rawVia: [],
+         rawReaches: [],
          visited: ["daily_wider", "daily_wide", "daily"],
       });
    });
@@ -209,6 +210,7 @@ describe("reachPersisted", () => {
          raw: true,
          rawLeaves: ["regions"],
          rawVia: ["daily_regional"],
+         rawReaches: [{ leaf: "regions", via: "daily_regional" }],
          visited: ["daily_regional", "regions"],
       });
    });
@@ -329,5 +331,78 @@ describe("reachPersisted", () => {
          rawLeaves: ["(unnamed)"],
          rawVia: ["wide"],
       });
+   });
+});
+
+describe("reachPersisted through a table or SQL source's joins", () => {
+   // `d_raw is conn.table(…) extend { join_one: cur is crm_current }`,
+   // `src` the same but stored (a persisted `.sql()` or `#(materialize)`
+   // source), and stages over each. The run reads the same walk
+   // (run/source_build.ts, run/storage_build_strategy.ts,
+   // text/chain_build_files.ts).
+   const tableWithJoin = (name: string, join: string) => ({
+      ...tableDef(name),
+      fields: [joinField(join)],
+   });
+   const contents = {
+      orders: tableDef("orders"),
+      crm_current: persistedDef("crm_current", "orders"),
+      d_raw: tableWithJoin("d_raw", "crm_current"),
+      src: tableWithJoin("src", "crm_current"),
+      stage: queryDef("stage", "d_raw"),
+      over_src: queryDef("over_src", "src"),
+   };
+   const isPersisted = persistedIn("crm_current", "src");
+
+   it("reaches a stored source joined in by a table source a stage reads", () => {
+      const reached = reachPersisted(modelCtx(contents), "stage", isPersisted);
+      expect(reached.persisted).toEqual([stop("crm_current")]);
+      expect(reached.rawLeaves).toEqual(["d_raw"]);
+   });
+
+   it("reaches what a stored table source joins, past the stop", () => {
+      const reached = reachPersisted(
+         modelCtx(contents),
+         "over_src",
+         isPersisted,
+      );
+      expect(reached.persisted).toEqual([stop("src"), stop("crm_current")]);
+      expect(reached.raw).toBe(false);
+   });
+
+   it("leaves out the root's own joins, which its read applies", () => {
+      const reached = reachPersisted(modelCtx(contents), "src", isPersisted);
+      expect(reached.persisted).toEqual([]);
+      expect(reached.rawLeaves).toEqual(["src"]);
+   });
+});
+
+describe("reachPersisted through a stored table source's joins", () => {
+   // A stored table source with two joins, both applied when it is read: a
+   // build over its table reaches the stored sources each join reads.
+   const contents = {
+      orders: tableDef("orders"),
+      items: tableDef("items"),
+      crm_current: persistedDef("crm_current", "orders"),
+      pair_held: persistedDef("pair_held", "items"),
+      pair: {
+         ...tableDef("pair"),
+         fields: [joinField("pair_held"), joinField("crm_current")],
+      },
+      over_pair: queryDef("over_pair", "pair"),
+   };
+   const isPersisted = persistedIn("crm_current", "pair_held", "pair");
+
+   it("follows every join of a stored table source", () => {
+      const reached = reachPersisted(
+         modelCtx(contents),
+         "over_pair",
+         isPersisted,
+      );
+      expect(reached.persisted).toEqual([
+         stop("pair"),
+         stop("pair_held"),
+         stop("crm_current"),
+      ]);
    });
 });

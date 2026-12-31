@@ -13,11 +13,14 @@
  * which killed macOS CI runs mid-suite. Two measures:
  *
  * 1. Each instance a test opens without its own `threads` setting gets two
- *    threads (override with PUBLISHER_TEST_DUCKDB_THREADS). Production caps
- *    instances too, at PUBLISHER_DUCKDB_THREADS (duckdb_instance_sharing.ts);
- *    this lower cap applies first.
+ *    threads (override with PUBLISHER_TEST_DUCKDB_THREADS), and without its
+ *    own `async_threads` as many async I/O threads as it has threads: DuckDB
+ *    2.0 otherwise starts four per CPU for each instance (72 at 18 cores).
+ *    Production caps instances too, at PUBLISHER_DUCKDB_THREADS
+ *    (duckdb_instance_sharing.ts); this lower cap applies first.
  * 2. After each test, an instance whose directory a spec has already removed
- *    is closed. Most leaked instances are the per-package `duckdb` sandboxes
+ *    is closed, and so is an in-memory one of a spec file that has ended
+ *    (memory_database_per_spec.ts). Most leaked instances are the per-package `duckdb` sandboxes
  *    of environments a spec built in a temp directory, removed on teardown,
  *    and never closed; nothing can use them once the directory is gone. Bun
  *    runs a preload's `afterAll` once per run, not once per file, so the
@@ -46,6 +49,14 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
+import { resetLivenessStateForTests } from "./liveness_state";
+import { isOfEndedSpec } from "./memory_database_per_spec";
+import { resetDuckDBDeathForTests } from "../service/duckdb/duckdb_hard_close";
+
+// A test run is a test process whatever the shell exported: `bun test`
+// supplies NODE_ENV=test only when it is unset, and every test seam
+// (test_seam.ts), including the reset below, throws without it.
+process.env.NODE_ENV = "test";
 
 const cap = process.env.PUBLISHER_TEST_DUCKDB_THREADS ?? "2";
 
@@ -65,6 +76,9 @@ proto.buildInstanceOptions = function (
 ): Record<string, string> {
    const options = buildInstanceOptions.call(this, opts);
    if (options["threads"] === undefined) options["threads"] = cap;
+   if (options["async_threads"] === undefined) {
+      options["async_threads"] = options["threads"];
+   }
    return options;
 };
 
@@ -94,10 +108,13 @@ proto.init = function (this: Internals): Promise<void> {
 };
 
 afterEach(async () => {
+   resetDuckDBDeathForTests();
+   resetLivenessStateForTests();
    while (pendingInits.size > 0) await Promise.allSettled([...pendingInits]);
    for (const [key, activeDB] of Object.entries(DuckDBConnection.activeDBs)) {
       const directory = directoryOf.get(activeDB);
-      if (!directory || fs.existsSync(directory)) continue;
+      const removed = directory !== undefined && !fs.existsSync(directory);
+      if (!removed && !isOfEndedSpec(key)) continue;
       try {
          activeDB.instance.closeSync();
       } catch {

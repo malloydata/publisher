@@ -5,13 +5,13 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { internalErrorToHttpError, PackageVersionError } from "../errors";
-import { Environment } from "../service/environment";
+import { Environment } from "../service/environment/environment";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { PackageController } from "./package.controller";
-import { parsePackageName, VersionRef } from "../service/identity";
+import { parsePackageName, VersionRef } from "../service/core/identity";
 import { fakeOf } from "../test_helpers/store_fakes";
-import type { PackageAdmin } from "../service/environment_ports";
+import type { PackageAdmin } from "../service/server_root/environment_ports";
 import { testRetrieval } from "../test_helpers/test_retrieval";
 import {
    openTempStorage,
@@ -90,26 +90,6 @@ beforeEach(async () => {
    env.bindVersions(repo, ENV_ID, {
       downloaderFor: (_packageName, location) => async (stagingPath) => {
          await fs.promises.cp(location, stagingPath, { recursive: true });
-      },
-      ensurePackageRecord: async (packageName, description) => {
-         const existing = await repo.getPackageByName(ENV_ID, packageName);
-         if (!existing) {
-            await repo.createPackage({
-               environmentId: ENV_ID,
-               name: packageName,
-               description: description ?? undefined,
-               manifestPath: "",
-            });
-            return true;
-         }
-         if (description !== undefined) {
-            await repo.updatePackage(existing.id, { description });
-         }
-         return false;
-      },
-      removePackageRecord: async (packageName) => {
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
       },
    });
    controller = new PackageController(

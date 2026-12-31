@@ -16,21 +16,21 @@ type: typed__served is {
 
 source: ev is duckdb.table('ev')
 
-#@ persist name="typed" storage="lake"
-source: typed is __served_copy_alias_of_unknown.virtual('h0')::typed__served extend {
+#@ persist name="typed"
+source: typed is duckdb.virtual('<table of typed>')::typed__served extend {
   private rename:
     big__stored is big
     d_from_ts__stored is d_from_ts
     d_from_tz__stored is d_from_tz
     flag__stored is flag
   dimension:
-    big is big__stored::"HUGEINT"
+    big is big__stored::"BIGINT"
     d_from_ts is d_from_ts__stored::"DATE"
     d_from_tz is d_from_tz__stored::"DATE"
     flag is flag__stored::boolean
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: wide is ev extend {
   measure: n is count()
 }

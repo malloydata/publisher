@@ -9,6 +9,8 @@ SPDX-License-Identifier: MIT
 
 Publisher releases continuously off `main`; there are no maintenance branches, so only the latest
 release is supported. Fixes land in the next release — upgrade rather than expect a backport.
+For a user who cannot move yet, the maintainer can make a one-time exception for one release, dated and
+[on file](docs/process-decisions/older-lines/README.md); the line it is from stays unsupported.
 
 | Version             | Supported |
 | ------------------- | --------- |
@@ -44,7 +46,7 @@ caller-asserted conventions rather than boundaries — that shapes what counts a
 ### Working as documented (not vulnerabilities)
 
 - The REST and MCP surfaces being unauthenticated, and the REST port binding `0.0.0.0` by default
-  (MCP binds `127.0.0.1` unless `MCP_HOST` or `PUBLISHER_HOST` widens it)
+  (MCP binds `127.0.0.1` unless `PUBLISHER_MCP_HOST` or `PUBLISHER_HOST` widens it)
   ([README.md § Point your agent at it](README.md#point-your-agent-at-it),
   [docs/ai-agents.md](docs/ai-agents.md)). The supported posture is loopback for local use, an
   authenticating gateway in front for anything wider.
@@ -53,7 +55,7 @@ caller-asserted conventions rather than boundaries — that shapes what counts a
   [§ Known limitations](docs/authorize.md#known-limitations), and in
   [docs/row-level-access.md](docs/row-level-access.md).
 - A gate skipped for a request carrying `x-publisher-bypass-authorize` with the configured
-  `PUBLISHER_BYPASS_AUTHORIZE_SECRET` — the documented
+  `PUBLISHER_AUTHORIZE_BYPASS_SECRET`, or during a rotation `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS` — the documented
   data-management bypass ([docs/authorize.md § Authorize
   bypass](docs/authorize.md#authorize-bypass-for-trusted-data-management-callers)). Publisher
   bounds nobody who may send it; stripping it at the edge is the deployment's job

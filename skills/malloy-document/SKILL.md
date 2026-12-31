@@ -16,6 +16,7 @@ Add `#(doc)` tags to describe sources and fields in plain language so they are e
 | ----------- | -------------------------------------------------------------------------- | -------------------------------------- |
 | `#(doc)`    | Plain-language description for natural-language search                     | source, dimension, measure, view, join |
 | `#(filter)` | Deprecated. Never add one; declare a `given:` instead (see `malloy-model`) | source                                 |
+| `#(index)`  | Puts the dimension's values in value search (see below)                    | dimension                              |
 
 `#(doc)` is a standard Malloy annotation. It documents a field or source with a human-readable description that downstream tools can surface and search against.
 
@@ -38,6 +39,59 @@ measure:
   # currency
   revenue is sum(total)
 ```
+
+**A description longer than one line is one block.** Open it with `#|(doc)` on its own line, put the text on the lines after it, and close it with `|#` on its own line, just above the field. Malloy attaches the whole block as one description. Do not stack several `#(doc)` lines. A short description stays a one-line `#(doc)`.
+
+**One annotation per line.** After `#(index)` (or any tag route), the rest of the line is read as tag properties, and a `#` starts a comment, so `#(index) #(doc) "…"` documents nothing. Publisher fails the load on it: put `#(doc)` on its own line.
+
+### `#(index)`: values for value search
+
+`#(index)` on a dimension puts its distinct values in value search, so a question that names a value ("orders from Denver") finds the field that holds it. Write it exactly `#(index)`, on its own line, on a dimension only. Its keys are `refresh=` (`"full"` or `"incremental"`), `freshness.window=` (a whole number and one unit, such as `"24h"`) and `freshness.fallback=` (`"live"` or `"refuse"`). Anything else, or another value, fails the load, naming the line and the fix: `#(index_values)` (write `#(index)`), a bare word such as `#(index) primary_key` (a primary key is declared with `primary_key:` on the source), an unknown key such as `n=`, and `#(index)` on a measure, a view or a join.
+
+```malloy
+dimension:
+  #(index)
+  #(doc) City the store is in
+  store_city is city
+```
+
+**Index what people say, not a code.** When users ask about "Packers" and `team_code` stores `GB`, tag the team name. An indexed code can return a wrong match: with two-letter country codes indexed, a search for "Canada" returned `US`. When the data stores only codes, add a dimension that spells them out and tag that one: `state_name is code ? pick 'Ontario' when 'CA-ON' pick 'New York' when 'US-NY' else code`. In one test over state codes, "New York" returned `US-NY` and about ten unrelated codes; over names, each place returned only itself. Say what the codes mean in the code field's `#(doc)`, and tag it only when people type the code.
+
+**A local index keeps at most 5,000 values per dimension**, the ones on the most rows. A search for a value it left out returns a wrong near match or nothing, never an error. So count the values before you tag:
+
+```malloy
+run: observations -> { aggregate: names is count(species_name) }
+```
+
+At 5,000 or fewer, tag the dimension. Over 5,000, use the first of these that fits:
+
+1. **Tag the name where the facts use it, not on the full lookup table.** Each name is on one row of a lookup table, so "the most rows" picks nothing useful there. One bird taxonomy has 17,064 names: the index kept 5,000 and lost a very common bird. Only 919 of the names occur in the sightings, and a dimension on that source indexed them all. Take the tag off the lookup table, unless people search that source on its own: a search scoped to it finds no values without the tag. Then keep the tag there too, and raise the limit as in 3.
+
+   ```malloy
+   source: observations is duckdb.table('data/observations.parquet') extend {
+     join_one: species on species_code = species.species_code
+     dimension:
+       #(index)
+       #(doc) Common name of the bird that was seen
+       species_name is species.common_name
+   }
+   ```
+
+2. **For local work, index a slice.** Do this too when a source is too large to read in 60 seconds, however few values the field has. Filter the source on a given whose default keeps every row, so other queries do not change: `given: REGION :: filter<string> is f''` and `where: region ~ $REGION`. A file that declares a given starts with `##! experimental.givens`. Then list the slice in the server's own `publisher.config.json`, and restart:
+
+   ```json
+   "retrieval": { "dimensionValues": { "givens": {
+     "storefront": { "REGION": ["West"] }
+   } } }
+   ```
+
+   Each listed value is a read of its own that keeps up to 5,000, and a package may list at most 50 combinations. Write each value the way the data stores it: one that matches no rows indexes nothing, with no warning. This file is never published with a package, so it changes only your local index.
+
+3. **Raise the limit** in the package's `publisher.json`: `"retrieval": { "fcj": { "valueCap": 20000 } }`. Every value more is read from the database and, with an embedding provider, sent to it. Stay under 100,000, the most rows a query may return by default (`query.maxRows`): a longer read fails and indexes nothing.
+
+**One read may take 60 seconds, and all the reads of a build 300 seconds.** A field with four values still reads its whole source, so on a very large table it can run out of time and index nothing. Index a slice, as in 2.
+
+**Check what the index holds.** The server log line "Built the search index" lists, under `report.values`, the dimensions that were `cut` at the limit, `skipped` (not read, with the reason and often the fix) and `failed` (out of time or the server was busy: read again later). Listing givens as in 2 gets a skipped source indexed when it filters on a given with no default, or when its only gate is an `#(authorize)` or an `#(access_filter)` of the form `column = $GIVEN`. Any other gated source is never indexed (one with a secure given or another kind of filter, or a gated one that joins a source with a lock or a secure given): its values are read when a search asks, with the caller's `givens`, up to 2,000 in no set order. Then search for a value you know with a `dimensional_value` target scoped to the source. The first search after a restart can come back empty while the index builds: search again after a few seconds. Full rules: docs/configuration.md, "Dimension value search".
 
 ### Writing Doc Strings for Retrieval
 
@@ -69,9 +123,11 @@ A `#(doc)` must let a reader tell a **measured fact** from a **choice someone ma
 #(doc) Popularity band: Hit (70+), Popular (40-69), Moderate (15-39), Obscure (<15)
 
 // RIGHT - the choice is visible and auditable
-#(doc) Popularity band: Hit (70+), Popular (40-69), Moderate (15-39), Obscure (<15).
-#(doc) 70 follows the source dataset's own high-popularity cutoff; 40 and 15 are
-#(doc) working boundaries for this model, not settled by the data.
+#|(doc)
+Popularity band: Hit (70+), Popular (40-69), Moderate (15-39), Obscure (<15).
+70 follows the source dataset's own high-popularity cutoff; 40 and 15 are
+working boundaries for this model, not settled by the data.
+|#
 ```
 
 These are governed models: a threshold nobody confirmed is an assumption, and an unlabeled assumption reads as a fact to everyone downstream, including the agents that answer questions from these docs. The hedge in the `#(doc)` is the artifact-time record; the "Flag Ambiguous Descriptions" table below is the conversation-time surface for getting them confirmed, and `modeling-notes.md`'s "Open decisions" section (see `skill:malloy-modeling`) is where they wait for a subject-matter expert.
@@ -113,7 +169,7 @@ measure: order_count is count()
 dimension: member_ssn is SSN
 ```
 
-- The vocabulary is the policy's, not Malloy's: use the class names the policy document uses (`phi.direct_identifier`, `confidential`, `pci.pan`), and `none` for a field the policy has nothing to say about. Publisher checks only the shape: quoted, and a list in `["a", "b"]` form like every other list-valued annotation. One `#(classification)` per field; an unquoted or space-delimited value warns `classification-malformed`.
+- The vocabulary is the policy's, not Malloy's: use the class names the policy document uses (`phi.direct_identifier`, `confidential`, `pci.pan`), and `none` for a field the policy has nothing to say about. Publisher checks only the shape: quoted, and a list in `["a", "b"]` form like every other list-valued annotation. One `#(classification)` per field; an unquoted or space-delimited value warns `classification-unread`.
 - Write the value after the route. `#(classification "phi.clinical")` compiles with a `malformed-route` warning and declares nothing.
 - Classify a field where it is declared; the classes ride every join to it, survive `extend` and `rename:`, and a field derived from it (`dimension: x is y`, `concat(y, …)`, `count(y)`) inherits them, as the union over everything it reads. Declare classes on a derived field only to override the inherited set (a year derived from a birth date is a quasi-identifier, not a direct one).
 - `#(carries) ["<class>", …]` on a source line lists every class a caller may reach from that source. A field with any class off the list, or no class, is a leak, and a leak refuses the package load, so write it on each entry point next to its `#(authorize)` and classify everything it exposes. It is also checked per query: a caller query that reads a field with no class or a class off the list (through `extend`, a join it writes, or a source it declares) is refused with a 400, and a caller cannot write `#(classification)` or `#(carries)` in a query.

@@ -5,8 +5,8 @@
 -- ==== source mat
 -- sourceID: mat@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb
--- compiler key: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb (the sourceEntityId)
+-- sourceEntityId: 340c46f71e00b1cb5159df9512e2c3322dbb68a65fa72ea665e5a82ddbb5d753
+-- compiler key: eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -31,8 +31,8 @@ FROM (
 -- ==== source wide
 -- sourceID: wide@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: a55afd4939ad8e5de2177af551a7b36316f114ae00b27bc8af37a5e89910fb13
--- compiler key: a55afd4939ad8e5de2177af551a7b36316f114ae00b27bc8af37a5e89910fb13 (the sourceEntityId)
+-- sourceEntityId: 29f73ef8ce742b04e9c54580e5cf89bb653814dfdefa24ede978f3e19145ba24
+-- compiler key: a55afd4939ad8e5de2177af551a7b36316f114ae00b27bc8af37a5e89910fb13
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -68,8 +68,8 @@ FROM (
 -- ==== source orders__rollup__m_region__75e7c0f9
 -- sourceID: orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7
--- compiler key: 63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7 (the sourceEntityId)
+-- sourceEntityId: 2ec201b1ceaf75b4c98d48f6a12d236655d9132d390f73b5a952ba6efb15850f
+-- compiler key: 63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7
 -- build SQL:
 SELECT 
    DATE_TRUNC('month', base."created_at") as "m",
@@ -95,7 +95,7 @@ import { mat__mat__base is mat } from 'm.malloy'
 import { wide__mat__base is wide } from 'm.malloy'
 import { wide__mat__unique__customers__source is customers_raw } from 'raw.malloy'
 
-#@ persist name="mat" storage="lake"
+#@ persist name="mat"
 source: mat__mat is mat__mat__base -> {
   select:
     id,
@@ -109,7 +109,7 @@ source: mat__mat is mat__mat__base -> {
     order
 }
 
-#@ persist name="wide" storage="lake"
+#@ persist name="wide"
 source: wide__mat is wide__mat__base -> {
   select:
     id,
@@ -126,6 +126,12 @@ source: wide__mat is wide__mat__base -> {
     customers__segment is customers.segment,
     customers__home_region is customers.home_region,
     customers__signup_date is customers.signup_date
+}
+
+query: wide__mat__key_types is wide__mat__base -> {
+  select:
+    k0_joined is `customers`.`id`
+    k0_joining is `customer_id`
 }
 
 query: wide__mat__unique__customers is wide__mat__unique__customers__source -> {

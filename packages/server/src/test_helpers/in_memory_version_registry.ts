@@ -13,18 +13,21 @@
  * name (a duplicate create throws a UNIQUE error, as the store expects), the
  * package's `latest` on that row and moved only by the version calls, a
  * duplicate version is VERSION_CONFLICT, and a version recorded against a
- * package with no row throws. Spread the result into a stub repository,
+ * package with no row throws unless its commit creates the row
+ * (`createPackage`). Spread the result into a stub repository,
  * after its own package methods, so these win. Build one per test: it is the
  * database, so two stores in one test share it.
  */
 
 import { PackageVersionError } from "../errors";
 import type {
+   LastCompile,
    NewVersion,
+   PackageListRecord,
    PackageRecord,
    PromoteRule,
+   ReadOutcome,
    Version,
-   VersionArchiveStatus,
 } from "../storage/DatabaseInterface";
 
 export function inMemoryVersionRegistry(): Record<string, unknown> {
@@ -68,6 +71,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
       const row = packages.get(packageKey(environmentId, packageName))!;
       row.latestVersion = next;
       row.updatedAt = now;
+      row.revision += 1;
       const promoted = versions.get(
          versionKey(environmentId, packageName, next),
       );
@@ -82,13 +86,138 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
    const findPackageById = (id: string) =>
       [...packages.entries()].find(([, row]) => row.id === id);
 
+   const compiles = new Map<string, LastCompile>();
+   const unread = new Map<string, Date>();
+   const isResult = (
+      compile: LastCompile | ReadOutcome,
+   ): compile is LastCompile =>
+      compile.result === "succeeded" || compile.result === "failed";
+   const failed = new Map<string, PackageListRecord>();
+   const recordFailed = (
+      environmentId: string,
+      name: string,
+      compile: LastCompile | ReadOutcome,
+      location: string | null,
+   ) => {
+      const key = packageKey(environmentId, name);
+      if (packages.has(key)) {
+         if (versionsOf(environmentId, name).length > 0) return;
+         if (isResult(compile)) {
+            compiles.set(key, compile);
+            unread.delete(key);
+         } else unread.set(key, compile.finishedAt);
+         return;
+      }
+      const none = {
+         description: null,
+         location: null,
+         lastCompile: null,
+         lastReadFailureAt: null,
+      };
+      const outcome = isResult(compile)
+         ? { lastCompile: compile }
+         : {
+              lastCompile: failed.get(key)?.package.lastCompile ?? null,
+              lastReadFailureAt: compile.finishedAt,
+           };
+      failed.set(key, {
+         name,
+         versioned: false,
+         latestVersion: null,
+         package: { ...none, location, ...outcome },
+         latest: none,
+         neverPublished: true,
+      });
+   };
+
    return {
+      listPackageEntries: async (
+         environmentId: string,
+      ): Promise<PackageListRecord[]> => [
+         ...[...packages.values()]
+            .filter((row) => row.environmentId === environmentId)
+            .map((row) => {
+               const latest = versions.get(
+                  versionKey(environmentId, row.name, row.latestVersion ?? ""),
+               );
+               return {
+                  name: row.name,
+                  versioned: versionsOf(environmentId, row.name).length > 0,
+                  latestVersion: row.latestVersion ?? null,
+                  package: {
+                     description: row.description ?? null,
+                     location: null,
+                     lastCompile:
+                        compiles.get(packageKey(environmentId, row.name)) ??
+                        null,
+                     lastReadFailureAt:
+                        unread.get(packageKey(environmentId, row.name)) ?? null,
+                  },
+                  latest: {
+                     description: latest?.description ?? null,
+                     location: latest?.sourceLocation ?? null,
+                     lastCompile: null,
+                     lastReadFailureAt: null,
+                  },
+                  neverPublished: false,
+               };
+            }),
+         ...[...failed.entries()]
+            .filter(
+               ([key]) =>
+                  key.startsWith(packageKey(environmentId, "")) &&
+                  !packages.has(key),
+            )
+            .map(([, record]) => record),
+      ],
+      recordVersionCompile: async () => {},
+      recordPackageCompile: async (
+         environmentId: string,
+         name: string,
+         compile: LastCompile | ReadOutcome,
+         facts: { location?: string; description?: string } = {},
+      ) => {
+         const key = packageKey(environmentId, name);
+         if (packages.has(key) && isResult(compile)) {
+            compiles.set(key, compile);
+            unread.delete(key);
+         } else if (packages.has(key)) {
+            unread.set(key, compile.finishedAt);
+         } else if (!isResult(compile) || compile.result === "failed") {
+            recordFailed(environmentId, name, compile, facts.location ?? null);
+         } else {
+            const now = new Date();
+            packages.set(key, {
+               id: `pkg-${++nextId}`,
+               environmentId,
+               name,
+               ...(facts.description ? { description: facts.description } : {}),
+               latestVersion: null,
+               createdAt: now,
+               updatedAt: now,
+               revision: 1,
+            });
+            compiles.set(key, compile);
+         }
+      },
+      recordFailedFirstPublish: async (
+         environmentId: string,
+         name: string,
+         compile: LastCompile | ReadOutcome,
+         location: string | null,
+      ) => recordFailed(environmentId, name, compile, location),
+      deleteFailedFirstPublish: async (environmentId: string, name: string) => {
+         failed.delete(packageKey(environmentId, name));
+      },
       getPackageByName: async (environmentId: string, name: string) => {
          const row = packages.get(packageKey(environmentId, name));
          return row ? { ...row } : null;
       },
       createPackage: async (
-         data: Omit<PackageRecord, "id" | "createdAt" | "updatedAt">,
+         data: Omit<
+            PackageRecord,
+            "id" | "createdAt" | "updatedAt" | "revision"
+         >,
       ) => {
          const key = packageKey(data.environmentId, data.name);
          if (packages.has(key)) {
@@ -103,6 +232,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
             latestVersion: null,
             createdAt: now,
             updatedAt: now,
+            revision: 1,
          };
          packages.set(key, row);
          return { ...row };
@@ -113,23 +243,39 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          const [, row] = found;
          // `latest` moves only through the version calls.
          const { latestVersion: _ignored, ...rest } = updates;
-         Object.assign(row, rest, { updatedAt: new Date() });
+         Object.assign(row, rest, {
+            updatedAt: new Date(),
+            revision: row.revision + 1,
+         });
          return { ...row };
+      },
+      setPackageDescription: async (
+         environmentId: string,
+         name: string,
+         description: string | null,
+      ) => {
+         const row = packages.get(packageKey(environmentId, name));
+         if (!row) return false;
+         Object.assign(row, {
+            description,
+            updatedAt: new Date(),
+            revision: row.revision + 1,
+         });
+         return true;
       },
       deletePackage: async (id: string) => {
          const found = findPackageById(id);
-         if (!found) return;
+         if (!found) return [];
          const [key, row] = found;
          packages.delete(key);
+         const deleted: string[] = [];
          for (const v of versionsOf(row.environmentId, row.name)) {
             versions.delete(
                versionKey(v.environmentId, v.packageName, v.versionId),
             );
+            deleted.push(v.versionId);
          }
-      },
-      deletePackageRecord: async (id: string) => {
-         const found = findPackageById(id);
-         if (found) packages.delete(found[0]);
+         return deleted;
       },
 
       listVersions: async (environmentId: string, packageName: string) =>
@@ -150,9 +296,15 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          );
          return row ? { ...row } : null;
       },
-      commitPublish: async (version: NewVersion, promote: PromoteRule) => {
+      commitPublish: async (
+         version: NewVersion,
+         promote: PromoteRule,
+         options: {
+            createPackage?: boolean;
+            packageDescription?: string | null;
+         } = {},
+      ) => {
          const { environmentId, packageName, versionId } = version;
-         const current = readLatest(environmentId, packageName);
          const key = versionKey(environmentId, packageName, versionId);
          if (versions.has(key)) {
             throw new PackageVersionError(
@@ -160,19 +312,57 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
                `Version ${versionId} of package ${packageName} is already published.`,
             );
          }
+         const pkgKey = packageKey(environmentId, packageName);
+         if (options.createPackage && !packages.has(pkgKey)) {
+            const now = new Date();
+            packages.set(pkgKey, {
+               id: `pkg-${++nextId}`,
+               environmentId,
+               name: packageName,
+               latestVersion: null,
+               createdAt: now,
+               updatedAt: now,
+               revision: 1,
+            });
+         }
+         const described = packages.get(pkgKey);
+         if (described && options.packageDescription !== undefined) {
+            Object.assign(described, {
+               description: options.packageDescription,
+               updatedAt: new Date(),
+               revision: described.revision + 1,
+            });
+         }
+         const current = readLatest(environmentId, packageName);
          const promoted = current !== versionId && promote(current);
          const now = new Date();
          versions.set(key, {
             ...version,
             hostOwned: version.hostOwned === true,
-            archiveStatus: "unarchive",
+            owner: version.hostOwned === true ? "host:legacy" : "standalone",
+            archived: false,
             archivedAt: null,
             promotedAt: null,
             demotedAt: null,
-            gitCommitSha: null,
-            gitRef: null,
+            gitRef: version.gitRef ?? null,
             createdAt: now,
             updatedAt: now,
+            revision: 1,
+            // The package's highest plus one, as the repository numbers.
+            seq:
+               Math.max(
+                  0,
+                  ...[...versions.values()]
+                     .filter(
+                        (v) =>
+                           v.environmentId === environmentId &&
+                           v.packageName === packageName,
+                     )
+                     .map((v) => v.seq ?? 0),
+               ) + 1,
+            origin: "publish",
+            parentVersion: null,
+            pinned: false,
          });
          if (promoted) {
             movePointer(environmentId, packageName, current, versionId);
@@ -189,7 +379,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
             versionKey(environmentId, packageName, versionId),
          );
          if (!target) throw notFound(packageName, versionId);
-         if (target.archiveStatus === "archive") {
+         if (target.archived) {
             throw new PackageVersionError(
                "VERSION_ARCHIVED",
                `Version ${versionId} of package ${packageName} is archived; unarchive it before making it latest.`,
@@ -201,18 +391,18 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          movePointer(environmentId, packageName, current, versionId);
          return true;
       },
-      setVersionArchiveStatus: async (
+      setVersionArchived: async (
          environmentId: string,
          packageName: string,
          versionId: string,
-         status: VersionArchiveStatus,
+         archived: boolean,
       ) => {
          const target = versions.get(
             versionKey(environmentId, packageName, versionId),
          );
          if (!target) throw notFound(packageName, versionId);
-         if (target.archiveStatus === status) return { ...target };
-         if (status === "archive") {
+         if (target.archived === archived) return { ...target };
+         if (archived) {
             if (readLatest(environmentId, packageName) === versionId) {
                throw new PackageVersionError(
                   "VERSION_IS_LATEST",
@@ -220,7 +410,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
                );
             }
             const active = versionsOf(environmentId, packageName).filter(
-               (v) => v.archiveStatus === "unarchive",
+               (v) => !v.archived,
             );
             if (active.length <= 1) {
                throw new PackageVersionError(
@@ -230,9 +420,10 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
             }
          }
          const now = new Date();
-         target.archiveStatus = status;
-         target.archivedAt = status === "archive" ? now : null;
+         target.archived = archived;
+         target.archivedAt = archived ? now : null;
          target.updatedAt = now;
+         target.revision += 1;
          return { ...target };
       },
       setVersionManifestPath: async (
@@ -247,7 +438,30 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          if (!target) throw notFound(packageName, versionId);
          target.manifestPath = manifestPath;
          target.updatedAt = new Date();
+         target.revision += 1;
          return { ...target };
+      },
+      setVersionFiles: async (
+         environmentId: string,
+         packageName: string,
+         versionId: string,
+         fileManifest: string,
+      ) => {
+         const row = versions.get(
+            versionKey(environmentId, packageName, versionId),
+         );
+         if (row && !row.fileManifest) row.fileManifest = fileManifest;
+      },
+      setVersionRestoreStatus: async (
+         environmentId: string,
+         packageName: string,
+         versionId: string,
+         status: "hash_mismatch" | null,
+      ) => {
+         const row = versions.get(
+            versionKey(environmentId, packageName, versionId),
+         );
+         if (row) row.restoreStatus = status;
       },
       markVersionHostOwned: async (
          environmentId: string,
@@ -257,7 +471,11 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          const target = versions.get(
             versionKey(environmentId, packageName, versionId),
          );
-         if (target) target.hostOwned = true;
+         if (target) {
+            target.hostOwned = true;
+            if (!target.owner?.startsWith("host:"))
+               target.owner = "host:legacy";
+         }
       },
       deleteVersion: async (
          environmentId: string,
@@ -281,6 +499,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
       deletePackageIfNoVersions: async (
          environmentId: string,
          packageName: string,
+         _within?: unknown,
       ) => {
          if (versionsOf(environmentId, packageName).length > 0) return false;
          packages.delete(packageKey(environmentId, packageName));

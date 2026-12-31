@@ -1,0 +1,438 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// A version's contract holds the native types its build plan's tables are
+// addressed by (docs/inputs.md, §2), so a plan derived later names the same
+// tables with no catalog read, whatever the warehouse holds by then.
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import {
+   usePackageLoadPool,
+   writePackageFiles,
+} from "../../test_helpers/temp_package";
+import { recordConnectionsAsConfigured } from "../connections/connection_type";
+import { compileRunPlan } from "../materialization/run/run_plan";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
+import type { Package } from "../package/package";
+import {
+   contractColumnOf,
+   decodeContract,
+   readingsThroughContract,
+   upstreamTypesUnreadMessage,
+   withUpstreamReadings,
+   type PackageLoadInputs,
+   type VersionContract,
+} from "./contract";
+
+usePackageLoadPool();
+
+const MODEL = `##! experimental.persistence
+#(materialize)
+source: over_table is lake.table('t') -> { group_by: k; aggregate: n is count() }
+#(materialize)
+source: over_sql is lake.sql("""SELECT k, v FROM t""") -> { group_by: k; aggregate: total is v.sum() }
+`;
+const T = JSON.stringify(["lake", "t"]);
+
+let dir: string;
+let lake: DuckDBConnection;
+const loaded: Package[] = [];
+
+const open = () => new DuckDBConnection("lake", path.join(dir, "lake.duckdb"));
+
+/**
+ * A restart, as far as readings go: they are kept per connection object. The
+ * one before stays open for what a load left running on it.
+ */
+const opened: DuckDBConnection[] = [];
+function restart(): void {
+   opened.push(lake);
+   lake = open();
+}
+
+async function load(inputs?: PackageLoadInputs): Promise<Package> {
+   const config = new MalloyConfig({ connections: {} });
+   config.wrapConnections(() => ({
+      lookupConnection: (name?: string) =>
+         new FixedConnectionMap(
+            new Map([["lake", lake]]),
+            "lake",
+         ).lookupConnection(name),
+   }));
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "shop",
+      packagePath: dir,
+      connections: config,
+      versionId: "1.0.0",
+      contract: inputs?.contract,
+      ...(inputs?.check === "later" && { isUnchecked: true }),
+   });
+   loaded.push(pkg);
+   return pkg;
+}
+
+function addresses(pkg: Package): Record<string, string | undefined> {
+   const sources = Object.values(pkg.getBuildPlan()?.sources ?? {});
+   const out = Object.fromEntries(
+      sources.map((s) => [s.name, s.sourceEntityId]),
+   );
+   expect(Object.keys(out).sort()).toEqual(["over_sql", "over_table"]);
+   return out;
+}
+
+async function table(columns = "1::INTEGER AS k, 1::INTEGER AS v") {
+   await lake.runSQL(`CREATE OR REPLACE TABLE t AS SELECT ${columns}`);
+}
+
+beforeAll(async () => {
+   dir = fs.mkdtempSync(path.join(os.tmpdir(), "contract-readings-"));
+   writePackageFiles(
+      dir,
+      { "m.malloy": MODEL },
+      { manifest: { name: "shop" } },
+   );
+   lake = open();
+   await table();
+});
+
+afterAll(async () => {
+   for (const p of loaded) await p.releaseConnections();
+   for (const c of [...opened, lake]) await c.close();
+   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("the upstream types a contract holds", () => {
+   let first: Package;
+   let contract: VersionContract;
+
+   beforeAll(async () => {
+      first = await load();
+      contract = first.getInputContract()!;
+   });
+
+   it("are the plan's own, captured with the version", () => {
+      expect(contract.formatVersion).toBe(1);
+      expect(contract.upstreamSchemas).toEqual({
+         [T]: {
+            columns: [
+               { name: "k", nativeType: "INTEGER" },
+               { name: "v", nativeType: "INTEGER" },
+            ],
+            dialect: "duckdb",
+         },
+      });
+   });
+
+   it("address its tables after a restart, whatever the columns are by then", async () => {
+      await table("1::BIGINT AS k, 1::DOUBLE AS v");
+      restart();
+      const again = await load({ contract });
+      expect(addresses(again)).toEqual(addresses(first));
+      expect(again.getInputContract()).toEqual(contract);
+      await table();
+   });
+
+   it("plan its tables while the upstream table is gone", async () => {
+      await lake.runSQL("DROP TABLE t");
+      restart();
+      expect(addresses(await load({ contract }))).toEqual(addresses(first));
+      await table();
+   });
+
+   it("compile and plan the version while its connection does not open", async () => {
+      const down = new Error("connect ECONNREFUSED");
+      const config = new MalloyConfig({ connections: {} });
+      config.wrapConnections(() => ({
+         lookupConnection: async () => {
+            throw down;
+         },
+      }));
+      recordConnectionsAsConfigured(config, async (name) =>
+         name === "lake" ? lake : undefined,
+      );
+      const load = (contract?: VersionContract) =>
+         packageFromFolder({
+            environmentName: "env",
+            packageName: "shop",
+            packagePath: dir,
+            connections: config,
+            // A server lists it, whether it opens or not.
+            configured: {
+               connections: [{ name: "lake", type: "duckdb" }],
+               destinations: [],
+            },
+            versionId: "1.0.0",
+            contract,
+         });
+      const pkg = await load(contract);
+      loaded.push(pkg);
+      expect(addresses(pkg)).toEqual(addresses(first));
+      expect(pkg.getModel("m.malloy")!.getSources()!.length).toBe(2);
+      // With no contract the compile reads the database, and nothing compiles.
+      const bare = await load();
+      loaded.push(bare);
+      expect(Object.keys(bare.getBuildPlan()?.sources ?? {})).toEqual([]);
+   });
+
+   it("address a run's own plan, with no column read", async () => {
+      const pkg = await load({ contract });
+      await table("1::BIGINT AS k, 1::DOUBLE AS v");
+      restart();
+      // The prototype that defines them, which a spy must be on.
+      const base = Object.getPrototypeOf(
+         Object.getPrototypeOf(DuckDBConnection.prototype),
+      ) as DuckDBConnection;
+      const read = spyOn(base, "fetchSchemaForTables");
+      const readSql = spyOn(base, "fetchSchemaForSQLStruct");
+      try {
+         const { packagePlan } = await compileRunPlan(pkg);
+         expect(
+            Object.values(packagePlan.plan?.sources ?? {})
+               .map((s) => s.sourceEntityId)
+               .sort(),
+         ).toEqual(Object.values(addresses(first)).sort() as string[]);
+         expect(read).not.toHaveBeenCalled();
+         expect(readSql).not.toHaveBeenCalled();
+      } finally {
+         read.mockRestore();
+         readSql.mockRestore();
+      }
+      await table();
+   });
+
+   it("are read once for a contract captured before they were kept", async () => {
+      const { upstreamSchemas: _none, ...older } = contract;
+      restart();
+      const read = spyOn(lake, "runSQL");
+      try {
+         const completed = await load({ contract: older });
+         expect(read).toHaveBeenCalled();
+         expect(addresses(completed)).toEqual(addresses(first));
+         expect(completed.getInputContract()).toEqual(contract);
+      } finally {
+         read.mockRestore();
+      }
+   });
+});
+
+describe("a column that the catalog hides", () => {
+   it("leaves a source that reads it with no plan, at a new publish and later", async () => {
+      const hides = path.join(dir, "hides");
+      fs.mkdirSync(hides);
+      writePackageFiles(
+         hides,
+         {
+            "m.malloy": `##! experimental { persistence sql_functions }
+#(materialize)
+source: other is lake.table('t') -> { group_by: k }
+#(materialize)
+source: named is lake.table('t') -> { group_by: k, v }
+#(materialize)
+source: opaque is lake.table('t') -> { group_by: x is sql_number("\${v} + 1") }
+`,
+         },
+         { manifest: { name: "hides" } },
+      );
+      restart();
+      // Malloy's own read of the table still gives the column.
+      const real = lake.runSQL.bind(lake);
+      const read = spyOn(lake, "runSQL").mockImplementation(
+         async (sql, ...rest) => {
+            const answer = await real(sql, ...rest);
+            const rows = answer.rows.filter(
+               (row) => !Object.values(row).includes("v"),
+            );
+            return { ...answer, rows };
+         },
+      );
+      try {
+         const planned = async (inputs?: PackageLoadInputs) => {
+            const config = new MalloyConfig({ connections: {} });
+            config.wrapConnections(() => ({
+               lookupConnection: (name?: string) =>
+                  new FixedConnectionMap(
+                     new Map([["lake", lake]]),
+                     "lake",
+                  ).lookupConnection(name),
+            }));
+            const pkg = await packageFromFolder({
+               environmentName: "env",
+               packageName: "hides",
+               packagePath: hides,
+               connections: config,
+               versionId: "1.0.0",
+               contract: inputs?.contract,
+               ...(inputs?.check === "later" && { isUnchecked: true }),
+            });
+            loaded.push(pkg);
+            const names = Object.values(pkg.getBuildPlan()?.sources ?? {}).map(
+               (s) => s.name,
+            );
+            return { names, contract: pkg.getInputContract()! };
+         };
+         const { names, contract } = await planned();
+         expect(names).toEqual(["other"]);
+         expect((await planned({ contract })).names).toEqual(["other"]);
+         // One published before 0.31.0 keeps what it stores.
+         const { needsTypes: _, ...before } = contract;
+         const all = ["named", "opaque", "other"];
+         const kept = await planned({ contract: before });
+         expect(kept.names.sort()).toEqual(all);
+      } finally {
+         read.mockRestore();
+      }
+   });
+});
+
+describe("the native types a capture's catalog read did not get", () => {
+   /** `contract` as captured when the catalog read failed. */
+   const without = (contract: VersionContract): VersionContract => {
+      const { upstreamSchemas: _none, ...rest } = contract;
+      return {
+         ...rest,
+         inputs: rest.inputs.map((i) => ({
+            ...i,
+            columns: i.columns.map(({ nativeType: _type, ...c }) => c),
+         })),
+      };
+   };
+
+   it("are read by a later load for the addresses, which leaves the inputs as they were", async () => {
+      restart();
+      const captured = await load();
+      const whole = captured.getInputContract()!;
+      restart();
+      const completed = await load({ contract: without(whole) });
+      expect(completed.getInputContract()).toEqual({
+         ...without(whole),
+         upstreamSchemas: whole.upstreamSchemas,
+      });
+      const planned = (pkg: Package) =>
+         Object.values(pkg.getBuildPlan()!.sources!)
+            .map((s) => s.sourceEntityId!)
+            .sort();
+      expect(planned(captured).length).toBeGreaterThan(0);
+      expect(planned(completed)).toEqual(planned(captured));
+   });
+
+   it("are not taken from a table that changed since", async () => {
+      restart();
+      const whole = (await load()).getInputContract()!;
+      await table("'x' AS k, 1::INTEGER AS v");
+      restart();
+      const drifted = await load({ contract: without(whole) });
+      expect(drifted.getInputContract()!.inputs).toEqual(without(whole).inputs);
+      await table();
+   });
+});
+
+describe("a contract's upstream readings", () => {
+   const base: VersionContract = {
+      formatVersion: 1,
+      capturedAt: "2026-01-01T00:00:00.000Z",
+      inputs: [],
+   };
+   const int = { columns: [{ name: "k", nativeType: "INTEGER" }] };
+   const big = { columns: [{ name: "k", nativeType: "BIGINT" }] };
+   const U = JSON.stringify(["lake", "u"]);
+
+   it("are never changed, and never a failed read", () => {
+      const held = { ...base, upstreamSchemas: { [T]: int } };
+      expect(withUpstreamReadings(held, { [T]: big })).toBe(held);
+      expect(
+         withUpstreamReadings(held, {
+            [U]: { unread: "catalog_query_failed" },
+         }),
+      ).toBe(held);
+      // What the catalog holds is a reading: a table it cannot describe.
+      expect(
+         withUpstreamReadings(held, { [U]: { unread: "not_found" } })
+            .upstreamSchemas,
+      ).toEqual({ [T]: int, [U]: { unread: "not_found" } });
+   });
+
+   it("are never an earlier reading that stands in for a newer one", () => {
+      expect(
+         withUpstreamReadings(base, { [T]: { ...int, standIn: true } }),
+      ).toBe(base);
+   });
+
+   it("decode without the ones that are not a catalog's reading", () => {
+      const decode = (upstreamSchemas: unknown) =>
+         decodeContract(
+            JSON.parse(JSON.stringify({ ...base, upstreamSchemas })),
+         ).upstreamSchemas;
+      expect(
+         decode({
+            [T]: { ...int, dialect: "duckdb" },
+            a: { unread: "catalog_query_failed" },
+            b: { columns: [{ name: "k" }] },
+            c: 7,
+         }),
+      ).toEqual({ [T]: { ...int, dialect: "duckdb" } });
+      expect(decode([])).toBeUndefined();
+      expect(decode("x")).toBeUndefined();
+   });
+
+   it("keep any type a catalog gives, which no column takes unless it is safe in SQL", () => {
+      const columns = [
+         "STRUCT<update STRING>",
+         `STRUCT<${"a_member INT64, ".repeat(100)}z INT64>`,
+         "DOUBLE",
+      ].map((nativeType, i) => ({ name: `c${i}`, nativeType }));
+      const { upstreamSchemas } = decodeContract(
+         JSON.parse(
+            JSON.stringify({ ...base, upstreamSchemas: { [T]: { columns } } }),
+         ),
+      );
+      expect(upstreamSchemas).toEqual({ [T]: { columns } });
+      expect(
+         columns.map(
+            ({ name, nativeType }) =>
+               contractColumnOf({ name, type: "string" }, nativeType)
+                  ?.nativeType,
+         ),
+      ).toEqual([undefined, undefined, "DOUBLE"]);
+   });
+
+   it("that are missing are named with no storage location or credential", () => {
+      const message = upstreamTypesUnreadMessage([
+         { connectionName: "lake", table: "main.orders" },
+         {
+            connectionName: "duckdb",
+            table: "s3://private-bucket/orders.parquet?X-Amz-Signature=c0ffee",
+         },
+         {
+            connectionName: "duckdb",
+            table: "https://u:hunter2@files.example.com/orders.csv?sig=c0ffee",
+         },
+      ]);
+      expect(message).toContain('"main.orders" (connection "lake")');
+      expect(message).not.toMatch(/private-bucket|c0ffee|hunter2/);
+   });
+
+   it("answer a plan, which reads only what they lack", async () => {
+      const asked: unknown[] = [];
+      const read = async (
+         tables: { connectionName: string; table: string }[],
+      ) => {
+         asked.push(...tables.map((t) => t.table));
+         return { [U]: big };
+      };
+      const t = { connectionName: "lake", table: "t" };
+      const u = { connectionName: "lake", table: "u" };
+      const held = { upstreamSchemas: { [T]: int } };
+      expect(await readingsThroughContract(held, [t, u], read)).toEqual({
+         [T]: int,
+         [U]: big,
+      });
+      expect(asked).toEqual(["u"]);
+      await readingsThroughContract(held, [t], read);
+      expect(asked).toEqual(["u"]);
+   });
+});

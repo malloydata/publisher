@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { QuerySlots } from "../query_concurrency";
-import type { PackageLookup } from "../service/environment_ports";
-import type { Package } from "../service/package";
+import { QuerySlots } from "../service/query/query_concurrency";
+import type { PackageLookup } from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
 import { fcjStateOf } from "./index/engine_state";
 import type { ChatModel } from "./llm/types";
 import { RetrievalRegistry } from "./registry";
@@ -26,19 +26,20 @@ describe("RetrievalRegistry", () => {
       expect(two).not.toBe(one);
    });
 
-   it("takes the slot pool and resolver it is built with, or a pool of its own", () => {
+   it("takes the slot pool and wording it is built with, or a pool of its own", () => {
       const querySlots = new QuerySlots();
-      const resolver = async () => {
+      const unused = () => {
          throw new Error("unused");
       };
+      const setupWording = { modelNotFound: unused, setupError: unused };
       const built = new RetrievalRegistry({
          querySlots,
-         queryModelResolver: resolver,
+         setupWording,
       });
       expect(built.querySlots).toBe(querySlots);
-      expect(built.queryModelResolver).toBe(resolver);
+      expect(built.setupWording).toBe(setupWording);
       expect(new RetrievalRegistry().querySlots).toBeInstanceOf(QuerySlots);
-      expect(new RetrievalRegistry().queryModelResolver).toBeUndefined();
+      expect(new RetrievalRegistry().setupWording).toBeUndefined();
    });
 
    it("holds what a test seam sets, so a fresh registry starts clean", () => {

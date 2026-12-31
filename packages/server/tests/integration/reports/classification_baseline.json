@@ -300,11 +300,11 @@
             "notebookCells": [
                {
                   "type": "markdown",
-                  "text": "# Orders since\n\nA notebook whose parameters are the point. `## autorun=false` asks for an Apply\nbutton, which matters more here than on a dashboard: one parameter change\nre-runs every cell in the document."
+                  "text": "# Orders since\n\nA notebook whose parameters are the point. `## autorun=@false` asks for an Apply\nbutton, which matters more here than on a dashboard: one parameter change\nre-runs every cell in the document."
                },
                {
                   "type": "code",
-                  "text": "##! experimental.givens\n## autorun=false\n\n// An explicit title, which beats both the doc comment below it and the \"Orders\n// since\" heading above — the same precedence a dashboard's `title=` has.\n## title=\"Orders in a window\"\n##\" Order counts from a date the reader picks.\n\n// A notebook surfaces the givens it imports, exactly as a dashboard file does,\n// so the Parameters panel shows these and nothing else.\nimport { orders } from \"orders.malloy\"\nimport { BRAND, MIN_AMOUNT, SINCE } from \"givens.malloy\""
+                  "text": "##! experimental.givens\n## autorun=@false\n\n// An explicit title, which beats both the doc comment below it and the \"Orders\n// since\" heading above — the same precedence a dashboard's `title=` has.\n## title=\"Orders in a window\"\n##\" Order counts from a date the reader picks.\n\n// A notebook surfaces the givens it imports, exactly as a dashboard file does,\n// so the Parameters panel shows these and nothing else.\nimport { orders } from \"orders.malloy\"\nimport { BRAND, MIN_AMOUNT, SINCE } from \"givens.malloy\""
                },
                {
                   "type": "markdown",
@@ -1224,7 +1224,7 @@
          },
          {
             "model": "dashboards/text_block_orphan.malloy",
-            "message": "Line 4: the `(markdown)` block `unused` is not named by any entry in `tiles=[…]`, so it is not shown on the dashboard. Fix: delete the block, or list `unused { kind=text }` in `tiles`.",
+            "message": "Line 4: the `(markdown)` block `unused` is not named by any entry in `tiles=[…]`, so it is not shown on the dashboard. Fix: delete the block, or list `\"unused\" { kind=\"text\" }` in `tiles`.",
             "severity": "warn"
          },
          {
@@ -1647,7 +1647,7 @@
                {
                   "type": "code",
                   "kind": "definition",
-                  "text": "# label=\"Region\" control=select suggest { source=orders dimension=region }\ngiven: REGION :: filter<string> is f''",
+                  "text": "# label=\"Region\" control=\"select\" suggest { source=\"orders\" dimension=\"region\" }\ngiven: REGION :: filter<string> is f''",
                   "proseLines": [],
                   "codeLine": 1
                },
@@ -2224,7 +2224,7 @@
                {
                   "type": "code",
                   "kind": "definition",
-                  "text": "# description=\"Narrow to one product category. Leave empty for all\"\n# label=\"Category\" control=select suggest { source=products dimension=category }\ngiven: CATEGORY :: filter<string> is f''",
+                  "text": "# description=\"Narrow to one product category. Leave empty for all\"\n# label=\"Category\" control=\"select\" suggest { source=\"products\" dimension=\"category\" }\ngiven: CATEGORY :: filter<string> is f''",
                   "proseLines": [],
                   "codeLine": 2
                },
@@ -2444,21 +2444,21 @@
                {
                   "type": "code",
                   "kind": "definition",
-                  "text": "# description=\"Narrow to one product category. Leave empty for all\"\n# label=\"Category\" control=select suggest { source=products dimension=category }\ngiven: CATEGORY :: filter<string> is f''",
+                  "text": "# description=\"Narrow to one product category. Leave empty for all\"\n# label=\"Category\" control=\"select\" suggest { source=\"products\" dimension=\"category\" }\ngiven: CATEGORY :: filter<string> is f''",
                   "proseLines": [],
                   "codeLine": 2
                },
                {
                   "type": "code",
                   "kind": "definition",
-                  "text": "# description=\"One or more brands. Leave empty for all\"\n# label=\"Brand\" control=multiselect suggest { query=brand_suggest dimension=brand }\ngiven: BRAND :: filter<string> is f''",
+                  "text": "# description=\"One or more brands. Leave empty for all\"\n# label=\"Brand\" control=\"multiselect\" suggest { query=\"brand_suggest\" dimension=\"brand\" }\ngiven: BRAND :: filter<string> is f''",
                   "proseLines": [],
                   "codeLine": 2
                },
                {
                   "type": "code",
                   "kind": "definition",
-                  "text": "# description=\"Narrow to one US sales region. Leave empty for all\"\n# label=\"Region\" control=select suggest { source=regions dimension=region }\ngiven: REGION :: filter<string> is f''",
+                  "text": "# description=\"Narrow to one US sales region. Leave empty for all\"\n# label=\"Region\" control=\"select\" suggest { source=\"regions\" dimension=\"region\" }\ngiven: REGION :: filter<string> is f''",
                   "proseLines": [],
                   "codeLine": 2
                },

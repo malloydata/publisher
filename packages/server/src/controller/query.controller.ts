@@ -3,9 +3,9 @@
 
 import { components } from "../api";
 import { API_PREFIX } from "../constants";
-import type { AccessIdentity } from "../service/access_record";
-import type { VersionRef } from "../service/identity";
-import type { FilterParams } from "../service/filter";
+import type { AccessIdentity } from "../service/governance/access_record";
+import type { VersionRef } from "../service/core/identity";
+import type { FilterParams } from "../service/governance/filter";
 import type { GivenValue } from "@malloydata/malloy";
 import { type QueryUseCase, REST_QUERY_OPTIONS } from "../usecases/query";
 
@@ -38,14 +38,25 @@ export interface QueryRequest {
    includeHiddenFilesAndSources?: boolean;
    /** Aborted when the HTTP client disconnects: cancels the query with it. */
    clientSignal?: AbortSignal;
+   /** The request's own timeout, checked against query.maxTimeoutMs. */
+   timeoutMs?: number;
    /** The caller from the deployment's header and the trace id, for the access record. */
    identity: AccessIdentity;
 }
 
+/** `path` with its `servedBy.tableSql` left out: a compact response carries no SQL. */
+function pathWithoutTableSql<P extends { servedBy: { tableSql?: string } }>(
+   path: P,
+): P {
+   if (path.servedBy.tableSql === undefined) return path;
+   const { tableSql: _sql, ...servedBy } = path.servedBy;
+   return { ...path, servedBy };
+}
+
 /**
  * The REST adapter over {@link QueryUseCase}: runs it with
- * {@link REST_QUERY_OPTIONS} (the bypass header honored, the slot held by the
- * route's middleware, REST's 404 wording) and shapes the `QueryResult`.
+ * {@link REST_QUERY_OPTIONS} (the bypass header honored, REST's 404 wording)
+ * and shapes the `QueryResult`.
  */
 export class QueryController {
    constructor(private readonly queryUseCase: QueryUseCase) {}
@@ -54,21 +65,25 @@ export class QueryController {
     * Answer a query and emit its access record (`access_record.ts`), on
     * success and on refusal alike.
     *
-    * `querySlotLabel` is for a caller that holds no slot of its own (the MCP
-    * report panel, which answers as this route does): the slot is then taken
-    * inside the record, so a refusal at the cap is recorded too. The REST
-    * route leaves it unset, because its middleware already holds one.
+    * The query slot is taken inside the record once the model resolves,
+    * under `querySlotLabel` (the route's pattern, or the MCP report panel's
+    * fixed label): a request whose model does not resolve answers that
+    * refusal and never the cap's, and a refusal at the cap is recorded.
     */
    public async getQuery(
       request: QueryRequest,
-      { querySlotLabel }: { querySlotLabel?: string } = {},
+      {
+         querySlotLabel,
+         surface,
+      }: { querySlotLabel: string; surface?: "model" | "mcp" },
    ): Promise<ApiQuery> {
       const { environmentName, packageName, modelPath } = request;
       return this.queryUseCase.run(
          { ...request, version: request.versionId },
          {
             ...REST_QUERY_OPTIONS,
-            ...(querySlotLabel !== undefined ? { querySlotLabel } : {}),
+            querySlotLabel,
+            ...(surface !== undefined ? { surface } : {}),
             // Serialize and byte-cap exactly the shape this request receives.
             shape: request.compactJson === true ? "compact" : "full",
          },
@@ -79,6 +94,7 @@ export class QueryController {
                rowLimitSource,
                queryCorrelationId,
                servedFrom,
+               inputsCheckedAt,
                path,
                executionTimeMs,
                queryCostBytes,
@@ -98,12 +114,23 @@ export class QueryController {
                queryRowLimit: rowLimit,
                queryRowLimitSource: rowLimitSource,
                queryCorrelationId,
-               // Reports only the `storage=` tier: a database `#@ persist` hit and
-               // a declined transform both read `null`, like a live query. See the
-               // field's description in `api-doc.yaml`.
+               // The tier that answered (`servedFromOf`): `database` (a
+               // database `#@ persist` hit included), `extract`,
+               // `live_fallback`, or `null` for a live answer. See the field's description in
+               // `api-doc.yaml`.
                servedFrom,
-               // What answered and why, every tier included (D1).
-               ...(path ? { path } : {}),
+               ...(inputsCheckedAt ? { inputsCheckedAt } : {}),
+               // What answered and why, every tier included (D1). A compact
+               // response stays SQL-free, as it always was: the SQL that read
+               // the table rides only beside the full response's own `sql`.
+               ...(path
+                  ? {
+                       path:
+                          request.compactJson === true
+                             ? pathWithoutTableSql(path)
+                             : path,
+                    }
+                  : {}),
                executionTimeMs,
                queryCostBytes,
             }) as ApiQuery,

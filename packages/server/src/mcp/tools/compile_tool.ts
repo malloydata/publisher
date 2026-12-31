@@ -1,14 +1,17 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
 import { logger } from "../../logger";
 import type { CompileController } from "../../controller/compile.controller";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
-import type { QuerySlotHandle, QuerySlots } from "../../query_concurrency";
+import type {
+   QuerySlotHandle,
+   QuerySlots,
+} from "../../service/query/query_concurrency";
 import { jsonResource } from "../tool_response";
 
 const compileShape = {
@@ -21,13 +24,13 @@ const compileShape = {
    modelPath: z
       .string()
       .describe(
-         "Path to the .malloy model the check targets: the namespace the source is appended to (scope append), or the file it replaces (scope file / package-with-source).",
+         "Path to the .malloy model the check targets: the namespace the source is appended to (scope append), or the file it replaces (scope file / package-with-source). A .malloynb notebook is taken at scope append, against its code cells.",
       ),
    source: z
       .string()
       .optional()
       .describe(
-         "The Malloy source to validate; never executed. Required at scope append/file; optional at scope package (a what-if replacement for modelPath). Text with a model-level ## artifact tag is a report, wherever it lives (never public/ or the root index.malloy); its layout is the tag's layout=grid|linear, else the deprecated kind= (dashboard is grid, notebook linear), else grid when it lists tiles or has a dashboard { … } tag, else linear.",
+         'The Malloy source to validate; never executed. Required at scope append/file; optional at scope package (a what-if replacement for modelPath). Text with a model-level ## artifact tag is a report, wherever it lives (never public/ or the root index.malloy); its layout is the tag\'s layout="grid"|"linear", else the deprecated kind= (dashboard is grid, notebook linear), else grid when it lists tiles or has a dashboard { … } tag, else linear.',
       ),
    scope: z
       .enum(["append", "file", "package"])
@@ -60,7 +63,7 @@ const COMPILE_DESCRIPTION = `Compile-check Malloy without running a query; use i
 - environmentName, packageName, modelPath: required. source: required at append/file, optional at package. Caller source may not declare #(authorize) or #(access_filter) outside prose.
 
 ## Response
-{ status: "success"|"error", diagnostics: [{ severity, message, code, model, line, character, endLine, endCharacter, replacement }], sql? }. Positions are 0-based; model is the package-relative file it points at (possibly existing content, not your source). status is "error" only if an error-severity diagnostic exists; errors also appear in a plain text block.`;
+{ status: "success"|"error", diagnostics: [{ severity, message, code, model, line, character, endLine, endCharacter, replacement }], sql?, materializationSummary? }. Positions are 0-based; model is the package-relative file it points at (possibly existing content, not your source). status is "error" only if an error-severity diagnostic exists; errors also appear in a plain text block.`;
 
 /** The flattened diagnostic shape this tool returns. */
 type CompileDiagnostic = {
@@ -186,6 +189,9 @@ export function registerCompileTool(
                status: result.status,
                diagnostics,
                ...(result.sql !== undefined && { sql: result.sql }),
+               ...(result.materializationSummary !== undefined && {
+                  materializationSummary: result.materializationSummary,
+               }),
             };
 
             // isError so the agent does not treat the model as valid, with a

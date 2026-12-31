@@ -1,0 +1,10 @@
+{
+  "name": "feederwatch-dashboard-latency",
+  "description": "No questions: the FeederWatch dashboard latency example over every season. The workload is written by hand in workloads/.",
+  "datasetVersion": 1,
+  "targetPackage": "feederwatch-slow",
+  "targetModelPath": "index.malloy",
+  "truthPackage": "feederwatch-truth",
+  "truthModel": "truth.malloy",
+  "workloadNote": "Counts are runs a day for an imagined team: dashboards opened often, ad hoc questions once or twice."
+}

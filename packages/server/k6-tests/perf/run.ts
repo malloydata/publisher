@@ -11,7 +11,7 @@
 // It builds nothing: run `bun run build` at the repo root first. See
 // docs/performance.md for the options and how to read the output.
 
-import { spawn, spawnSync, type Subprocess } from "bun";
+import { spawn, spawnSync } from "bun";
 import {
    cpSync,
    existsSync,
@@ -33,17 +33,19 @@ import {
 } from "./gen-package.ts";
 import { writeReport, type RunEntry, type RunContext } from "./report.ts";
 import type { Workload } from "./lib/k6.ts";
+import {
+   checkPorts,
+   SERVER_ENTRY,
+   startServer,
+   type Server,
+} from "./lib/server.ts";
 
 const K6_DIR = path.resolve(import.meta.dir, "..");
 const SERVER_DIR = path.resolve(K6_DIR, "..");
 const REPO_ROOT = path.resolve(SERVER_DIR, "..", "..");
-const SERVER_ENTRY = path.join(SERVER_DIR, "dist", "server.mjs");
 const ENV_NAME = "perf";
 const GEN_PACKAGE = "gen";
 const STOREFRONT_DIR = path.join(REPO_ROOT, "examples", "storefront");
-
-// Ports other runs on this machine own; the harness never binds or hits them.
-const RESERVED_PORTS = new Set([4000, 4040, 4100, 4140]);
 
 const SCENARIOS = ["loads", "queries", "mixed"] as const;
 type Scenario = (typeof SCENARIOS)[number];
@@ -164,13 +166,7 @@ function parseArgs(argv: string[]): Options {
    }
    const port = Number(one("port") ?? 4200);
    const mcpPort = Number(one("mcp-port") ?? 4240);
-   for (const p of [port, mcpPort]) {
-      if (RESERVED_PORTS.has(p)) {
-         throw new Error(
-            `port ${p} is reserved for other servers on this machine; pick another`,
-         );
-      }
-   }
+   checkPorts(port, mcpPort);
    /** A numeric option, refused at once rather than after the server has booted. */
    const num = (k: string, fallback: number, min: number): number => {
       const raw = one(k);
@@ -208,126 +204,28 @@ function parseArgs(argv: string[]): Options {
 
 // ── Server ────────────────────────────────────────────────────────────────
 
-interface Server {
-   baseUrl: string;
-   proc: Subprocess;
-   stop(): Promise<void>;
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function portInUse(port: number): Promise<boolean> {
-   try {
-      const server = Bun.listen({
-         hostname: "127.0.0.1",
-         port,
-         socket: { data() {} },
-      });
-      server.stop(true);
-      return false;
-   } catch {
-      return true;
-   }
-}
-
-async function startServer(
+/** This checkout's build, quiet, with settings by their registry names. */
+function startLocal(
    opts: Options,
    serverRoot: string,
    configPath: string,
    logFile: string,
 ): Promise<Server> {
-   for (const p of [opts.port, opts.mcpPort]) {
-      if (await portInUse(p)) {
-         throw new Error(
-            `port ${p} is already in use — is a previous perf server still running?`,
-         );
-      }
-   }
-   const baseUrl = `http://127.0.0.1:${opts.port}`;
-   const log = Bun.file(logFile).writer();
-   const proc = Bun.spawn(
-      [
-         "bun",
-         "run",
-         SERVER_ENTRY,
-         "--server_root",
-         serverRoot,
-         "--config",
-         configPath,
-         "--port",
-         String(opts.port),
-         "--mcp_port",
-         String(opts.mcpPort),
-         "--host",
-         "127.0.0.1",
-         "--no-mcp-config",
-         "--init",
-      ],
-      {
-         cwd: serverRoot,
-         env: {
-            ...process.env,
-            NODE_ENV: "production",
-            DISABLE_RESPONSE_LOGGING: "true",
-            LOG_LEVEL: "warn",
-            PUBLISHER_NO_MCP_CONFIG: "1",
-            ...opts.serverEnv,
-         },
-         stdout: "pipe",
-         stderr: "pipe",
+   return startServer({
+      server: { kind: "local" },
+      serverRoot,
+      configPath,
+      port: opts.port,
+      mcpPort: opts.mcpPort,
+      logFile,
+      init: true,
+      env: {
+         PUBLISHER_LOGGING_LEVEL: "warn",
+         PUBLISHER_LOGGING_RESPONSE_BODIES_ENABLED: "false",
+         PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
+         ...opts.serverEnv,
       },
-   );
-
-   let exited = false;
-   void proc.exited.then(() => {
-      exited = true;
    });
-   let ready: "ready" | "failed" | undefined;
-   const pump = async (stream: ReadableStream<Uint8Array>): Promise<void> => {
-      let tail = "";
-      for await (const chunk of stream) {
-         log.write(chunk);
-         tail = (tail + new TextDecoder().decode(chunk)).slice(-4096);
-         if (tail.includes("PUBLISHER_READY")) ready ??= "ready";
-         if (tail.includes("PUBLISHER_INIT_FAILED")) ready ??= "failed";
-      }
-      await log.flush();
-   };
-   // Kept so stop() can wait for the last chunks before ending the log sink.
-   const pumps = Promise.all([pump(proc.stdout), pump(proc.stderr)]);
-
-   const stop = async (): Promise<void> => {
-      if (!exited) {
-         proc.kill("SIGTERM");
-         const done = await Promise.race([
-            proc.exited.then(() => true),
-            sleep(15_000).then(() => false),
-         ]);
-         if (!done) proc.kill("SIGKILL");
-         await proc.exited;
-      }
-      await pumps;
-      await log.flush();
-      await log.end();
-   };
-
-   const deadline = Date.now() + 300_000;
-   while (ready === undefined) {
-      if (exited) {
-         await stop();
-         throw new Error(`server exited during startup; see ${logFile}`);
-      }
-      if (Date.now() > deadline) {
-         await stop();
-         throw new Error(`server not ready after 300s; see ${logFile}`);
-      }
-      await sleep(200);
-   }
-   if (ready === "failed") {
-      await stop();
-      throw new Error(`server printed PUBLISHER_INIT_FAILED; see ${logFile}`);
-   }
-   return { baseUrl, proc, stop };
 }
 
 async function getJson<T>(url: string): Promise<T> {
@@ -577,7 +475,7 @@ async function main(): Promise<void> {
          `[perf] starting Publisher on :${opts.port} (mcp :${opts.mcpPort})`,
       );
       const bootStart = Date.now();
-      server = await startServer(
+      server = await startLocal(
          opts,
          serverRoot,
          configPath,

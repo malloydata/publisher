@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useServer, type ApiClients } from "../ServerProvider";
 import { givensKeyFor, type GivenInfo, type GivenRequest } from "./modelGivens";
 import type { SourceAccess } from "./sourceAccess";
+import { RETRY_WHILE_STARTING } from "../../utils/queryClient";
 
 /** How one run ended, for a host that counts them. */
 export interface QueryRunEvent {
@@ -206,6 +207,8 @@ export function runQueryOptions({
                   }),
                },
                run.includeHiddenFilesAndSources ? true : undefined,
+               // versionId: carried in the body.
+               undefined,
                { signal },
             );
             run.onQueryRun?.({ outcome: "success", durationMs: durationMs() });
@@ -218,6 +221,6 @@ export function runQueryOptions({
          }
       },
       staleTime: Infinity,
-      retry: false,
+      ...RETRY_WHILE_STARTING,
    } as const;
 }

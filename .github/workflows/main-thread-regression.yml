@@ -10,16 +10,21 @@
 #
 # - pull_request: the PR's head against its merge base, when it touches the
 #   server or the lockfile. Not a required check yet.
-# - schedule: main against the anchor release (anchor.json), nightly.
-# - workflow_call: release.yml's gate before `prepare`, main against the
-#   anchor release.
+# - push to a release branch, on the same paths: the tip against the anchor
+#   release (anchor.json), as branch CI the branch watcher reads.
+# - workflow_call: release-gates.yml's gate, a release candidate (`ref`)
+#   against the anchor release (anchor.json); the gate marks the commit with
+#   the result (publisher/main-thread).
 # - workflow_dispatch: any two refs, for calibration or a bisect.
 
 name: main-thread-regression
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+  # A push to a release branch, with the same paths: part of the branch CI the
+  # branch watcher reads, so a red holds the branch's merges
+  # (scripts/release/branch-watch.mjs). Coalesced, never cancelled.
+  push:
+    branches: ["release/**"]
     paths:
       - "packages/server/**"
       - "bun.lock"
@@ -28,9 +33,18 @@ on:
       - "!**/*.md"
       - "!packages/server/**/*.spec.ts"
       - "!packages/server/k6-tests/**"
-  schedule:
-    # 06:41 UTC: off the hour, and clear of hammer-nightly at 07:17.
-    - cron: "41 6 * * *"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    # Not on a PR into a release branch: the branch's push runs these (above).
+    branches-ignore: ["release/**"]
+    paths:
+      - "packages/server/**"
+      - "bun.lock"
+      - ".github/workflows/main-thread-regression.yml"
+      # Nothing the server runs: docs, unit specs and the k6 harness.
+      - "!**/*.md"
+      - "!packages/server/**/*.spec.ts"
+      - "!packages/server/k6-tests/**"
   workflow_dispatch:
     inputs:
       baseline:
@@ -56,11 +70,11 @@ on:
         type: string
         required: false
         default: "2"
-      skip:
-        description: "Report the check as skipped and pass (release.yml's escape hatch)"
-        type: boolean
+      ref:
+        description: "The commit to check out as the candidate; empty is the caller's github.sha. release-gates.yml passes the commit it gates."
+        type: string
         required: false
-        default: false
+        default: ""
 
 env:
   BUN_VERSION: 1.4.4
@@ -70,7 +84,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -83,36 +97,21 @@ jobs:
     # A draft PR waits for ready_for_review.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
     steps:
-      - name: Gate
-        id: gate
-        env:
-          SKIP: ${{ inputs.skip }}
-        run: |
-          if [ "$SKIP" = "true" ]; then
-            echo "::warning title=Main-thread check skipped::release.yml was dispatched with skip_main_thread_check"
-            echo "## Main-thread regression: skipped by the release dispatch" >> "$GITHUB_STEP_SUMMARY"
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/checkout@v4
-        if: steps.gate.outputs.run == 'true'
         with:
           # The PR's own head (not the merge commit), so the baseline is its merge base.
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          # Under release-gates.yml, the commit it gates (`ref`).
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.ref || '' }}
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
 
       - name: Setup Bun
-        if: steps.gate.outputs.run == 'true'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
       - name: Cache Bun dependencies
-        if: steps.gate.outputs.run == 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -121,16 +120,13 @@ jobs:
             ${{ runner.os }}-bun-${{ env.BUN_VERSION }}-
 
       - name: Install dependencies
-        if: steps.gate.outputs.run == 'true'
-        run: bun install --frozen-lockfile
+        run: scripts/ci-install-with-retry.sh bun install --frozen-lockfile
 
       - name: Unit-test the verdict
-        if: steps.gate.outputs.run == 'true'
         working-directory: packages/server
         run: bun test ./tests/perf/main-thread
 
       - name: Choose the baseline and candidate
-        if: steps.gate.outputs.run == 'true'
         id: sides
         env:
           EVENT: ${{ github.event_name }}
@@ -158,13 +154,14 @@ jobs:
           fi
           # The candidate is this checkout unless a dispatch names a ref.
           candidate="${IN_CANDIDATE:+git:$IN_CANDIDATE}"
-          echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
-          echo "candidate=${candidate:-.}" >> "$GITHUB_OUTPUT"
-          echo "rounds=${IN_ROUNDS:-2}" >> "$GITHUB_OUTPUT"
+          {
+            echo "baseline=$baseline"
+            echo "candidate=${candidate:-.}"
+            echo "rounds=${IN_ROUNDS:-2}"
+          } >> "$GITHUB_OUTPUT"
           echo "baseline=$baseline candidate=${candidate:-. ($(git rev-parse --short HEAD))}"
 
       - name: Run the A/B
-        if: steps.gate.outputs.run == 'true'
         working-directory: packages/server
         env:
           BASELINE: ${{ steps.sides.outputs.baseline }}
@@ -179,7 +176,7 @@ jobs:
             --rounds "$ROUNDS" --out "$OUT" --expect-cpus 4
 
       - name: Upload results
-        if: ${{ always() && steps.gate.outputs.run == 'true' }}
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: main-thread-regression-${{ github.run_id }}-${{ github.run_attempt }}

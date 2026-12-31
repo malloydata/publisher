@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { UnknownConnectionKeys } from "../service/address/stored_identity";
+import { storedAddressPortOf } from "../service/package/stored_address_port";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -13,10 +15,8 @@ import {
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import {
-   plannedSources,
-   type BuildPlanPackage,
-} from "../service/materialization/plan/build_plan";
+import { plannedSources } from "../service/materialization/plan/addressing";
+import { type BuildPlanPackage } from "../service/materialization/domain/plan_input";
 
 /**
  * Shared real-compile harness for the incremental specs (declaration,
@@ -27,6 +27,9 @@ import {
  */
 
 const ROOT = "file:///spec/";
+
+/** The URL {@link loadTestRuntime} serves its one model at. */
+export const TEST_MODEL_URL = `${ROOT}m.malloy`;
 
 /** One in-memory DuckDB plus the FixedConnectionMap the Runtime needs. */
 export function duckdbTestConnections(): {
@@ -129,6 +132,7 @@ export function tempBuildPlanPackages(): {
          const { duckdb, connections } = duckdbTestConnections();
          const malloyConfig = new MalloyConfig({ connections: {} });
          malloyConfig.wrapConnections(() => connections);
+         const unknownKeys = new UnknownConnectionKeys(() => {});
          return {
             getModelPaths: () => Object.keys(models),
             getPackagePath: () => dir,
@@ -137,6 +141,15 @@ export function tempBuildPlanPackages(): {
             getMaterializationConfig: () => null,
             getPackageMetadata: () => ({}),
             getVersionId: () => undefined,
+            // Each table's text address, as a package's own port answers.
+            storedAddressPort: () =>
+               storedAddressPortOf({
+                  packagePath: dir,
+                  environmentName: "env",
+                  packageName: "pkg",
+                  versionId: overrides.getVersionId?.(),
+                  unknownKeys,
+               }),
             ...overrides,
          };
       },

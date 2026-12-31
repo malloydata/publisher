@@ -80,7 +80,7 @@ const MAX_BODY_BYTES = 1_000_000;
  * CI is set by every mainstream runner, and a build has nobody to read the
  * advice: the check would be a network call and up to TIMEOUT_MS added to a job
  * that did not ask for it, and its own answer changes nothing there. This
- * repository's create-malloy-package-npm.yml scaffolds with the built bin, so
+ * repository's release (scripts/release/build-packages.sh) scaffolds with the built bin, so
  * without this line CI made the call on every run.
  *
  * NO_UPDATE_NOTIFIER is the de-facto name in this ecosystem (npm's own

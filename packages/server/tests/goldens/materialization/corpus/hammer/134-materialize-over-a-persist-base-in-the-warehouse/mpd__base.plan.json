@@ -1,0 +1,447 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "all_orders@<hammer>/mpd/base.malloy": [],
+          "east@<hammer>/mpd/base.malloy": [
+            "all_orders@<hammer>/mpd/base.malloy"
+          ]
+        },
+        "order": [
+          "all_orders@<hammer>/mpd/base.malloy",
+          "east@<hammer>/mpd/base.malloy"
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "all_orders@<hammer>/mpd/base.malloy": [],
+          "west@<hammer>/mpd/top.malloy": [
+            "all_orders@<hammer>/mpd/base.malloy"
+          ]
+        },
+        "order": [
+          "all_orders@<hammer>/mpd/base.malloy",
+          "west@<hammer>/mpd/top.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "all_orders@<hammer>/mpd/base.malloy": "materialize",
+      "east@<hammer>/mpd/base.malloy": "materialize",
+      "west@<hammer>/mpd/top.malloy": "materialize"
+    },
+    "materializePlans": {
+      "all_orders@<hammer>/mpd/base.malloy": {
+        "buildSourceName": "all_orders__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          }
+        ],
+        "persist": {
+          "name": "mpd_all"
+        },
+        "sourceID": "all_orders@<hammer>/mpd/base.malloy",
+        "sourceName": "all_orders",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "east@<hammer>/mpd/base.malloy": {
+        "buildSourceName": "east__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 45,
+                "line": 5
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/mpd/base.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 60,
+                  "line": 8
+                },
+                "start": {
+                  "character": 8,
+                  "line": 8
+                }
+              },
+              "url": "<hammer>/mpd/base.malloy"
+            }
+          ],
+          "sourceID": "all_orders@<hammer>/mpd/base.malloy",
+          "sourceName": "all_orders"
+        },
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          }
+        ],
+        "persist": {
+          "name": "mpd_east"
+        },
+        "sourceID": "east@<hammer>/mpd/base.malloy",
+        "sourceName": "east",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "west@<hammer>/mpd/top.malloy": {
+        "buildSourceName": "west__mat",
+        "buildsOver": {
+          "crossFile": {
+            "buildSourceURL": "<hammer>/mpd/base.malloy.0.materialize-level.malloy",
+            "modelFile": "<hammer>/mpd/base.malloy"
+          },
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 45,
+                "line": 5
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/mpd/base.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 60,
+                  "line": 3
+                },
+                "start": {
+                  "character": 8,
+                  "line": 3
+                }
+              },
+              "url": "<hammer>/mpd/top.malloy"
+            }
+          ],
+          "sourceID": "all_orders@<hammer>/mpd/base.malloy",
+          "sourceName": "all_orders"
+        },
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          }
+        ],
+        "persist": {
+          "name": "mpd_west"
+        },
+        "sourceID": "west@<hammer>/mpd/top.malloy",
+        "sourceName": "west",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "all_orders@<hammer>/mpd/base.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "east@<hammer>/mpd/base.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "west@<hammer>/mpd/top.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "all_orders@<hammer>/mpd/base.malloy": "base.malloy",
+      "east@<hammer>/mpd/base.malloy": "base.malloy",
+      "west@<hammer>/mpd/top.malloy": "top.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "all_orders@<hammer>/mpd/base.malloy"
+            },
+            {
+              "dependsOn": [
+                "all_orders@<hammer>/mpd/base.malloy"
+              ],
+              "sourceID": "east@<hammer>/mpd/base.malloy"
+            }
+          ]
+        ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "all_orders@<hammer>/mpd/base.malloy"
+            },
+            {
+              "dependsOn": [
+                "all_orders@<hammer>/mpd/base.malloy"
+              ],
+              "sourceID": "west@<hammer>/mpd/top.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "all_orders@<hammer>/mpd/base.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "mpd_all"
+        },
+        "columns": [
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "base.malloy",
+        "name": "all_orders",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.mpd_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "fd287dc2d7f9ce0491694a6c177cc6cfccffa5b42edaff918b50bb31f3105a27",
+        "sourceID": "all_orders@<hammer>/mpd/base.malloy",
+        "sql": "sha256:0a95e4d65b5bbe32"
+      },
+      "east@<hammer>/mpd/base.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "mpd_east"
+        },
+        "columns": [
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "base.malloy",
+        "name": "east",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.mpd_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "58878fa727ad7d3153cd6dfacc581556a1ec0a24e4024e01c220b114f538811b",
+        "sourceID": "east@<hammer>/mpd/base.malloy",
+        "sql": "sha256:616783db4fb93cf1"
+      },
+      "west@<hammer>/mpd/top.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "mpd_west"
+        },
+        "columns": [
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "top.malloy",
+        "name": "west",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.mpd_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "bef9f2f5a9a621cbeada3d5fccb3dcda7efd561e64419684e55aec632030bc36",
+        "sourceID": "west@<hammer>/mpd/top.malloy",
+        "sql": "sha256:a3cbf57662f8a881"
+      }
+    }
+  }
+}

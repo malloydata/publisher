@@ -12,7 +12,7 @@ import {
 } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { SpanStatusCode } from "@opentelemetry/api";
 import {
    BasicTracerProvider,
@@ -28,8 +28,14 @@ import {
 } from "../test_helpers/metrics_harness";
 import { getNotFoundError } from "./error_messages";
 import { initializeMcpServer } from "./server";
-import { instrumentTool, registerGuardedTool } from "./register_tool";
+import {
+   instrumentTool,
+   registerGuardedTool,
+   resultChars,
+   storedArguments,
+} from "./register_tool";
 import type { ToolResult } from "./tool_response";
+import { markStarting, startEnded } from "../starting";
 import { mcpServicesFor } from "../test_helpers/mcp_services";
 
 /** A real server over the in-memory transport, its store answering `getStatus`. */
@@ -224,6 +230,9 @@ describe("MCP tool telemetry", () => {
          ),
       ).toEqual({
          error: details.message,
+         reason: "PACKAGE_NOT_FOUND",
+         retry: "other_replica",
+         scope: "copy",
          suggestions: details.suggestions,
          things: [],
       });
@@ -274,5 +283,146 @@ describe("MCP tool telemetry", () => {
             ).toEqual([{ tool: "get_status", outcome }]);
          },
       );
+   });
+});
+
+describe("while the server starts", () => {
+   afterEach(startEnded);
+
+   it("a tool that reads an environment asks for a retry, and get_status answers", async () => {
+      markStarting();
+      const client = await connectedClient(async () => ({
+         environments: [],
+         operationalState: "initializing",
+         startup: { versions: 9, done: 4 },
+      }));
+      const call = async (name: string) => {
+         const { isError, content } = await client.callTool({
+            name,
+            arguments: {},
+         });
+         return [isError ?? false, JSON.stringify(content)] as const;
+      };
+      const [refused, why] = await call("list_packages");
+      expect(refused).toBe(true);
+      expect(why).toContain("SERVER_STARTING");
+      const [failed, status] = await call("get_status");
+      expect(failed).toBe(false);
+      expect(status.replaceAll("\\", "")).toMatch(
+         /"startup":\s*\{(n|\s)*"versions":\s*9/,
+      );
+      await client.close();
+   });
+});
+
+describe("storedArguments", () => {
+   const SECRET = "SECRET";
+
+   it.each([
+      [
+         "execute_query's givens and filterParams",
+         {
+            sourceName: "orders",
+            givens: { TENANTS: [SECRET] },
+            filterParams: { region: SECRET },
+         },
+         {
+            sourceName: "orders",
+            givens: { TENANTS: "?" },
+            filterParams: { region: "?" },
+         },
+      ],
+      [
+         "get_context's givens and snake-case filter_params",
+         {
+            search_targets: [{ target_type: "measure", search_text: "count" }],
+            givens: { TENANTS: [SECRET] },
+            filter_params: { region: [SECRET] },
+         },
+         {
+            search_targets: [{ target_type: "measure", search_text: "count" }],
+            givens: { TENANTS: "?" },
+            filter_params: { region: "?" },
+         },
+      ],
+      [
+         "report_api's givens and filterParams nested under body",
+         {
+            operation: "query",
+            body: {
+               queryName: "by_tenant",
+               givens: { TENANTS: [SECRET] },
+               filterParams: { region: SECRET },
+            },
+         },
+         {
+            operation: "query",
+            body: {
+               queryName: "by_tenant",
+               givens: { TENANTS: "?" },
+               filterParams: { region: "?" },
+            },
+         },
+      ],
+      [
+         "show_report's givens",
+         { path: "sales.malloy", givens: { CATEGORY: SECRET } },
+         { path: "sales.malloy", givens: { CATEGORY: "?" } },
+      ],
+      [
+         "a value-bearing key that is not an object",
+         { givens: SECRET, body: [{ filter_params: [SECRET] }] },
+         { givens: "?", body: [{ filter_params: "?" }] },
+      ],
+   ])("redacts %s", (_label, params, expected) => {
+      const stored = storedArguments(params);
+      expect(JSON.parse(stored)).toEqual(expected);
+      expect(stored).not.toContain(SECRET);
+   });
+
+   it("keeps arguments with no value-bearing key as they are", () => {
+      expect(storedArguments({ query: "run: a -> b", givens: null })).toBe(
+         '{"query":"run: a -> b","givens":null}',
+      );
+      expect(storedArguments(undefined)).toBe("null");
+   });
+
+   it("masks a credential inside an argument's text, such as a signed URL in Malloy", () => {
+      const source =
+         "source: t is duckdb.table('https://acct.blob.core.windows.net/c/f.parquet?sv=2021-08-06&sig=" +
+         SECRET +
+         "&se=2030')";
+      const stored = storedArguments({ source, modelPath: "m.malloy" });
+      expect(stored).not.toContain(SECRET);
+      expect(JSON.parse(stored).modelPath).toBe("m.malloy");
+   });
+
+   it("masks a credential the log line would mask", () => {
+      const stored = storedArguments({
+         connection: { name: "pg", password: SECRET },
+      });
+      expect(stored).not.toContain(SECRET);
+      expect(JSON.parse(stored).connection.name).toBe("pg");
+   });
+});
+
+describe("resultChars", () => {
+   it("counts text blocks and an embedded resource's text", () => {
+      expect(
+         resultChars({
+            content: [
+               {
+                  type: "resource",
+                  resource: {
+                     uri: "malloy://x",
+                     mimeType: "application/json",
+                     text: "12345",
+                  },
+               },
+               { type: "text", text: "abc" },
+            ],
+         } as ToolResult),
+      ).toBe(8);
+      expect(resultChars(undefined)).toBeUndefined();
    });
 });

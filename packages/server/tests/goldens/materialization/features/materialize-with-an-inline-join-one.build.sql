@@ -5,8 +5,8 @@
 -- ==== source orders_wide
 -- sourceID: orders_wide@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1
--- compiler key: e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1 (the sourceEntityId)
+-- sourceEntityId: f87dc36251d2631bbf13693e6dab59abba9768e26ca0f5871d5624a7ecee12e5
+-- compiler key: e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -44,8 +44,8 @@ FROM (
 -- ==== source orders_wide_local
 -- sourceID: orders_wide_local@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223
--- compiler key: af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223 (the sourceEntityId)
+-- sourceEntityId: 481400ecec10371960e68443fcb581a0c197e9915b8cf4336b4a42201739818c
+-- compiler key: af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -90,7 +90,7 @@ import { orders_wide__mat__unique__customers__source is customers } from 'm.mall
 import { orders_wide_local__mat__base is orders_wide_local } from 'm.malloy'
 import { orders_wide_local__mat__unique__customers__source is customers } from 'm.malloy'
 
-#@ persist name="orders_wide" storage="lake"
+#@ persist name="orders_wide"
 source: orders_wide__mat is orders_wide__mat__base -> {
   select:
     id,
@@ -109,6 +109,12 @@ source: orders_wide__mat is orders_wide__mat__base -> {
     customers__home_region is customers.home_region,
     customers__signup_date is customers.signup_date,
     customers__loud_name is customers.loud_name
+}
+
+query: orders_wide__mat__key_types is orders_wide__mat__base -> {
+  select:
+    k0_joined is `customers`.`id`
+    k0_joining is `customer_id`
 }
 
 query: orders_wide__mat__unique__customers is orders_wide__mat__unique__customers__source -> {
@@ -139,6 +145,12 @@ source: orders_wide_local__mat is orders_wide_local__mat__base -> {
     customers__home_region is customers.home_region,
     customers__signup_date is customers.signup_date,
     customers__loud_name is customers.loud_name
+}
+
+query: orders_wide_local__mat__key_types is orders_wide_local__mat__base -> {
+  select:
+    k0_joined is `customers`.`id`
+    k0_joining is `customer_id`
 }
 
 query: orders_wide_local__mat__unique__customers is orders_wide_local__mat__unique__customers__source -> {

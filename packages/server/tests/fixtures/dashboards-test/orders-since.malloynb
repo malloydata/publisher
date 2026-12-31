@@ -1,12 +1,12 @@
 >>>markdown
 # Orders since
 
-A notebook whose parameters are the point. `## autorun=false` asks for an Apply
+A notebook whose parameters are the point. `## autorun=@false` asks for an Apply
 button, which matters more here than on a dashboard: one parameter change
 re-runs every cell in the document.
 >>>malloy
 ##! experimental.givens
-## autorun=false
+## autorun=@false
 
 // An explicit title, which beats both the doc comment below it and the "Orders
 // since" heading above — the same precedence a dashboard's `title=` has.

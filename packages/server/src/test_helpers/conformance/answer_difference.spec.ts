@@ -5,12 +5,17 @@
 // must not flag differences two correct plans produce (float noise, row order, -0, a bigint and a number of one
 // value, the reference id Malloy mints per compile on a nested field), and it
 // must still flag real ones (digit strings, integers beyond float tolerance,
-// bigints above 2^53, null against a value).
+// bigints above 2^53, null against a value). Then how both comparisons pair
+// unordered rows: float noise never decides it, and a real difference still
+// fails.
 
 import { describe, expect, it } from "bun:test";
 import {
+   type Row,
+   rowDifference,
    strictFieldDifference,
    strictRowDifference,
+   withOrdering,
 } from "./answer_difference";
 
 describe("strictRowDifference: no false differences", () => {
@@ -85,6 +90,26 @@ describe("strictRowDifference: real differences still flagged", () => {
       ).toBeDefined();
       expect(strictRowDifference([{ v: 1 }], [{ v: 1 }, { v: 1 }])).toBe(
          "row counts differ: 1 against 2",
+      );
+   });
+});
+
+describe("rowDifference: values as DuckDB returns them", () => {
+   it("a digit string pairs with its number, float noise beside it", () => {
+      expect(
+         rowDifference(
+            [
+               { a: 3.3, n: "12", r: "x" },
+               { a: 3.3, n: 12, r: "y" },
+            ],
+            [
+               { a: 3.3, n: "12", r: "y" },
+               { a: 3.3000000000000003, n: 12, r: "x" },
+            ],
+         ),
+      ).toBeUndefined();
+      expect(rowDifference([{ t: ["a", "b"] }], [{ t: ["b", "a"] }])).toBe(
+         'row 0 column t: ["a","b"] against ["b","a"]',
       );
    });
 });
@@ -216,3 +241,249 @@ describe("a stored answer against live", () => {
       ).toBe("m.type");
    });
 });
+
+const NOISY = 3.3000000000000003;
+
+for (const [name, difference] of [
+   ["rowDifference", rowDifference],
+   ["strictRowDifference", strictRowDifference],
+] as const) {
+   describe(`${name}: pairing unordered rows`, () => {
+      /** Two regions a query's other columns do not tell apart. */
+      const regions = (north: number, south: number): Row[] => [
+         { a: north, c: 20, nn: 11, region: "north" },
+         { a: south, c: 20, nn: 11, region: "south" },
+      ];
+
+      it("float noise on either side does not swap rows alike in every other number", () => {
+         expect(3.3).not.toBe(NOISY);
+         for (const [x, y] of [
+            [regions(3.3, 3.3), regions(NOISY, 3.3)],
+            [regions(3.3, 3.3), regions(3.3, NOISY)],
+            [regions(NOISY, 3.3), regions(3.3, NOISY)],
+            [regions(3.3, NOISY), regions(NOISY, 3.3).reverse()],
+         ]) {
+            expect(difference(x, y)).toBeUndefined();
+            expect(difference(y, x)).toBeUndefined();
+         }
+      });
+
+      it("noise that rounds to different digits still pairs", () => {
+         // Either side of a 12-digit rounding boundary.
+         const low = 1.0000000000049;
+         const high = 1.0000000000051;
+         expect(
+            difference(regions(low, high), regions(high, low)),
+         ).toBeUndefined();
+      });
+
+      it("rows of numbers alone pair by a full matching, not the first fit", () => {
+         // 1 + 6e-10 is within tolerance of both others; they are not of
+         // each other. Taking it for the first row leaves the last unpaired.
+         const mid = 1 + 6e-10;
+         const far = 1 + 1.2e-9;
+         expect(
+            difference(
+               [{ v: mid }, { v: 1.5 }, { v: far }],
+               [{ v: mid }, { v: 1 }, { v: 1.5 }],
+            ),
+         ).toBeUndefined();
+         expect(
+            difference([{ v: 1 }, { v: 1 }], [{ v: mid }, { v: far }]),
+         ).toBeDefined();
+      });
+
+      it("agrees with trying every pairing, on small random sets", () => {
+         let seed = 7;
+         const next = (n: number) => {
+            seed = (seed * 48271) % 2147483647;
+            return seed % n;
+         };
+         const steps = [0, 6e-10, 1.2e-9, 1.8e-9];
+         const row = (): Row => ({
+            v: 1 + steps[next(4)],
+            w: 1.5 + steps[next(2)],
+            // In an order no one knows, so compared in order.
+            nest: next(3) === 0 ? [{ r: 1 }, { r: 2 }] : [{ r: 2 }, { r: 1 }],
+         });
+         const close = (x: Row, y: Row) =>
+            JSON.stringify(x.nest) === JSON.stringify(y.nest) &&
+            ["v", "w"].every((c) => {
+               const [p, q] = [x[c] as number, y[c] as number];
+               return Math.abs(p - q) <= 1e-9 * Math.max(p, q);
+            });
+         const pairs = (x: Row[], y: Row[]): boolean =>
+            x.length === 0 ||
+            y.some(
+               (r, i) =>
+                  close(x[0], r) &&
+                  pairs(
+                     x.slice(1),
+                     y.filter((_, j) => j !== i),
+                  ),
+            );
+         const seen = { equal: 0, different: 0 };
+         for (let i = 0; i < 2_000; i++) {
+            const x = Array.from({ length: 5 }, row);
+            const y = Array.from({ length: 5 }, row);
+            const equal = pairs(x, y);
+            seen[equal ? "equal" : "different"]++;
+            expect(difference(x, y) === undefined).toBe(equal);
+         }
+         expect(seen.equal).toBeGreaterThan(20);
+         expect(seen.different).toBeGreaterThan(20);
+      });
+
+      it("a value moved from one row to another is a difference", () => {
+         expect(
+            difference(
+               [
+                  { a: 3.3, region: "north" },
+                  { a: 4.4, region: "south" },
+               ],
+               [
+                  { a: 4.4, region: "north" },
+                  { a: 3.3, region: "south" },
+               ],
+            ),
+         ).toBe(
+            name === "rowDifference"
+               ? "row 0 column a: 3.3 against 4.4"
+               : "row 0 column a",
+         );
+      });
+
+      it("a row duplicated in place of another is a difference", () => {
+         const [north, south] = regions(3.3, 3.3);
+         expect(difference([north, south], [north, north])).toBeDefined();
+         expect(difference([north, north], [north, south])).toBeDefined();
+         expect(
+            difference([north, north, south], [north, south, south]),
+         ).toBeDefined();
+      });
+
+      it("a float beyond the tolerance is a difference", () => {
+         expect(
+            difference(regions(3.3, 3.3), regions(3.3, 3.3 + 1e-8)),
+         ).toBeDefined();
+      });
+
+      it("an infinity equals only itself, and NaN only NaN", () => {
+         const inf = Infinity;
+         for (const [x, y] of [
+            [inf, 5],
+            [inf, 5.5],
+            [-inf, 5.5],
+            [inf, -inf],
+            [inf, NaN],
+            [NaN, 5.5],
+         ]) {
+            expect(difference([{ v: x }], [{ v: y }])).toBeDefined();
+            expect(difference([{ v: y }], [{ v: x }])).toBeDefined();
+            expect(difference(regions(x, 3.3), regions(y, 3.3))).toBeDefined();
+         }
+         for (const x of [inf, -inf, NaN]) {
+            expect(difference([{ v: x }], [{ v: x }])).toBeUndefined();
+            expect(
+               difference(regions(x, 3.3), regions(x, 3.3).reverse()),
+            ).toBeUndefined();
+         }
+         if (name === "rowDifference") {
+            expect(difference([{ v: inf }], [{ v: 5 }])).toBe(
+               "row 0 column v: Infinity against 5",
+            );
+         }
+      });
+
+      it("an integer or a string off by one is a difference, noise beside it", () => {
+         const [north, south] = regions(3.3, 3.3);
+         expect(
+            difference(
+               [north, south],
+               [
+                  { ...north, a: NOISY },
+                  { ...south, c: 21 },
+               ],
+            ),
+         ).toBeDefined();
+         expect(
+            difference(
+               [north, south],
+               [
+                  { ...north, a: NOISY },
+                  { ...south, region: "West" },
+               ],
+            ),
+         ).toBeDefined();
+      });
+
+      it("a nest's noise pairs its row, and a nest's difference does not", () => {
+         const rows = (north: number, south: number, last = "z"): Row[] => [
+            {
+               k: 1,
+               nest: [
+                  { a: north, r: "x" },
+                  { a: 1.5, r: "y" },
+               ],
+            },
+            {
+               k: 1,
+               nest: [
+                  { a: south, r: "x" },
+                  { a: 1.5, r: last },
+               ],
+            },
+         ];
+         expect(difference(rows(3.3, 3.3), rows(NOISY, 3.3))).toBeUndefined();
+         expect(difference(rows(3.3, 3.3), rows(3.3, NOISY))).toBeUndefined();
+         expect(difference(rows(3.3, 3.3), rows(3.3, 3.4))).toBeDefined();
+         expect(
+            difference(rows(3.3, 3.3), rows(3.3, NOISY, "y")),
+         ).toBeDefined();
+         // A value moved between two rows' nests.
+         expect(difference(rows(3.3, 4.4), rows(4.4, 3.3))).toBeDefined();
+      });
+
+      it("a nest is held to its order: strictly when unknown, up to ties when known", () => {
+         const nest = (...r: string[]): Row[] => [
+            { k: 1, nest: r.map((x) => ({ n: x === "low" ? 1 : 2, r: x })) },
+         ];
+         const known = (rows: Row[]) =>
+            withOrdering(rows, {
+               orderBy: [],
+               nests: {
+                  nest: { orderBy: [{ field: "n", dir: "desc" }], nests: {} },
+               },
+            });
+         expect(difference(nest("x", "y"), nest("y", "x"))).toBeDefined();
+         expect(
+            difference(
+               known(nest("x", "y", "low")),
+               known(nest("y", "x", "low")),
+            ),
+         ).toBeUndefined();
+         expect(
+            difference(
+               known(nest("x", "y", "low")),
+               known(nest("low", "x", "y")),
+            ),
+         ).toBeDefined();
+      });
+
+      it("pairs a large noisy set of numbers quickly, and finds one bad row in it", () => {
+         const n = 20_000;
+         const rows = Array.from({ length: n }, (_, i) => ({
+            a: (i % 100) / 7,
+            id: i,
+         }));
+         const noisy = rows
+            .map((r) => ({ ...r, a: r.a * (1 + 2 ** -52) }))
+            .reverse();
+         const start = performance.now();
+         expect(difference(rows, noisy)).toBeUndefined();
+         noisy[5] = { ...noisy[5], a: noisy[5].a + 1 };
+         expect(difference(rows, noisy)).toBeDefined();
+         expect(performance.now() - start).toBeLessThan(5_000);
+      });
+   });
+}

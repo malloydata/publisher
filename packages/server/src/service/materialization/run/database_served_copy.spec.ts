@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { __setPackageLoadPoolForTests } from "../../../package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../package/load/package_load_pool";
 import type {
    Materialization,
    ResourceRepository,
@@ -12,18 +12,19 @@ import type {
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { unrecordedAudit } from "../../access_record";
-import { Environment } from "../../environment";
-import { parsePackageName, VersionRef } from "../../identity";
-import { QueryPrivileges } from "../../model_query_request";
-import type { Package } from "../../package";
-import { storageBindingResolverFor } from "../../versions/materialization_scope";
+import { unrecordedAudit } from "../../governance/access_record";
+import { Environment } from "../../environment/environment";
+import { parsePackageName, VersionRef } from "../../core/identity";
+import { QueryPrivileges } from "../../query/model_query_request";
+import type { Package } from "../../package/package";
+import { runStoreBindingResolverFor } from "./run_history";
 import { MaterializationService } from "./materialization_service";
 import {
    openTempStorage,
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
  * Database `#(materialize)` through real builds and the real router (phase 3
@@ -46,8 +47,8 @@ interface Tier {
    config: Record<string, unknown>;
    /** Where the spec's tables live: the seed and every built table. */
    schema?: string;
-   /** Incremental refresh is proven on Postgres, not DuckDB. */
-   incremental: boolean;
+   /** Whether the tier runs the Postgres-only SQL of the big-number delta. */
+   postgres: boolean;
 }
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
@@ -61,7 +62,7 @@ const TIERS: Tier[] = [
          type: "duckdb",
          duckdbConnection: { setupSQL: "SELECT 1" },
       },
-      incremental: false,
+      postgres: false,
    },
    ...(POSTGRES_URL
       ? [
@@ -73,7 +74,7 @@ const TIERS: Tier[] = [
                  postgresConnection: { connectionString: POSTGRES_URL },
               },
               schema: SCHEMA,
-              incremental: true,
+              postgres: true,
            },
         ]
       : []),
@@ -84,8 +85,7 @@ let modelOverride: ((q: (name: string) => string) => string) | undefined;
 
 function modelFor(tier: Tier): string {
    const q = (name: string) => (tier.schema ? `${tier.schema}.${name}` : name);
-   const incremental = tier.incremental
-      ? `
+   const incremental = `
 #(materialize) name="${q("ev_inc")}" refresh="incremental" watermark="d"
 source: ev_inc is ev extend {
   measure: total is amt.sum(), n is count()
@@ -96,8 +96,7 @@ source: ev_recent is ev extend {
   where: d >= now - 30 days
   measure: total is amt.sum(), n is count()
 }
-`
-      : "";
+`;
    return `source: ev is warehouse.table('${q("ev")}') extend {
   dimension: tier is pick 'high' when amt > 10 else 'low'
 }
@@ -230,7 +229,7 @@ for (const tier of TIERS)
 
       /** One query served (the switch on) and live (off), on the same package. */
       async function both(query: string) {
-         const model = (await pkg()).getModel("model.malloy");
+         const model = await heldModel(await pkg(), "model.malloy");
          if (!model) throw new Error("model.malloy did not load");
          const runQuery = () =>
             model.runQuery(
@@ -258,7 +257,6 @@ for (const tier of TIERS)
          restoreSettings = installSettings({
             env: {
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-               PUBLISHER_MATERIALIZE: "true",
             },
          }).restore;
          await __setPackageLoadPoolForTests(null);
@@ -275,23 +273,10 @@ for (const tier of TIERS)
             downloaderFor: (_packageName, location) => async (stagingPath) => {
                await fs.promises.cp(location, stagingPath, { recursive: true });
             },
-            ensurePackageRecord: async (packageName, description) => {
-               if (await repo.getPackageByName(ENV_ID, packageName))
-                  return false;
-               await repo.createPackage({
-                  environmentId: ENV_ID,
-                  name: packageName,
-                  description,
-                  manifestPath: "",
-               });
-               return true;
-            },
-            removePackageRecord: async (packageName) => {
-               const row = await repo.getPackageByName(ENV_ID, packageName);
-               if (row) await repo.deletePackage(row.id);
-            },
          });
-         env.setStorageBindingResolver(storageBindingResolverFor(repo, ENV_ID));
+         env.setRunStoreBindingResolver(
+            runStoreBindingResolverFor(repo, ENV_ID),
+         );
          service = serviceOverEnvironment(
             () => repo,
             () => env,
@@ -332,9 +317,7 @@ for (const tier of TIERS)
          ev_recent:
             "run: ev_recent -> { group_by: region; aggregate: total, n }",
       } as const;
-      const built: (keyof typeof QUERIES)[] = tier.incremental
-         ? ["ev_all", "ev_inc", "ev_recent"]
-         : ["ev_all"];
+      const built: (keyof typeof QUERIES)[] = ["ev_all", "ev_inc", "ev_recent"];
 
       async function expectServedEqualsLive(
          source: keyof typeof QUERIES,
@@ -417,9 +400,9 @@ source: ev_own is ev extend {
             expect(failures.map((f) => f.sourceName)).toEqual(["ev_taken"]);
             // Refused by the ownership check (table_ownership.ts), which
             // runs before the database name= preflight.
-            expect(failures[0].reason).toContain("table-owned-elsewhere");
+            expect(failures[0].reason).toContain("table_owned_elsewhere");
             // The code as a field, so a client never parses the prose.
-            expect(failures[0].code).toBe("table-owned-elsewhere");
+            expect(failures[0].code).toBe("table_owned_elsewhere");
             expect(failures[0].reason).toContain(
                "a table with no Publisher mark",
             );
@@ -439,7 +422,7 @@ source: ev_own is ev extend {
          { timeout: 60_000 },
       );
 
-      it.skipIf(!tier.incremental)(
+      it(
          "refreshes an incremental database source and an incremental rolling window with a delta, each still equal to live",
          async () => {
             await publish("1.0.0");
@@ -465,7 +448,10 @@ source: ev_own is ev extend {
             // The second build's clock passes them.
             await new Promise((resolve) => setTimeout(resolve, 2100));
             const second = await build();
-            expect(second.status).toBe("MANIFEST_FILE_READY");
+            expect([second.status, second.error]).toEqual([
+               "MANIFEST_FILE_READY",
+               null,
+            ]);
             const entries = Object.values(
                (second.manifest as { entries?: Record<string, unknown> })
                   ?.entries ?? {},
@@ -483,4 +469,216 @@ source: ev_own is ev extend {
          },
          { timeout: 60_000 },
       );
+
+      it.skipIf(!tier.postgres)(
+         "refreshes a number watermark past 2^53 with a delta, reading a source whose SQL ends in a -- comment",
+         async () => {
+            // Ids a JS Number cannot hold: 9007199254740993 reads as …992.
+            await sql(`CREATE TABLE ${table("big")} AS SELECT * FROM (VALUES
+            (9007199254740991::bigint, 'east', 1.0),
+            (9007199254740993::bigint, 'west', 2.0)
+          ) AS t(id, region, amt)`);
+            // The trailing comment swallowed a hand-written closing paren.
+            modelOverride = (q) => `source: big is warehouse.sql("""
+  SELECT id, region, amt FROM ${q("big")} -- the feed's own note
+""")
+
+#(materialize) name="${q("big_inc")}" refresh="incremental" watermark="id"
+source: big_inc is big extend {
+  measure: total is amt.sum(), n is count()
+}
+`;
+            await publish("1.0.0");
+            const first = await build();
+            expect(first.status).toBe("MANIFEST_FILE_READY");
+            const ledgerOf = (run: Materialization) =>
+               (
+                  Object.values(
+                     (run.manifest as { entries?: Record<string, unknown> })
+                        ?.entries ?? {},
+                  ) as {
+                     sourceName?: string;
+                     refresh?: string;
+                     ledger?: { coveredThrough?: string };
+                  }[]
+               ).find((e) => e.sourceName === "big_inc");
+            expect(ledgerOf(first)?.ledger?.coveredThrough).toBe(
+               "9007199254740993",
+            );
+            await sql(`INSERT INTO ${table("big")} VALUES
+            (9007199254740994::bigint, 'east', 4.0),
+            (9007199254740995::bigint, 'west', 8.0)`);
+            const second = await build();
+            expect(second.status).toBe("MANIFEST_FILE_READY");
+            expect(ledgerOf(second)?.refresh).toBe("delta");
+            expect(ledgerOf(second)?.ledger?.coveredThrough).toBe(
+               "9007199254740995",
+            );
+            // The range is past 993 and through 995, read exactly: through
+            // a JS Number its end read as …996 and recorded past the rows
+            // the table holds.
+            const rows = await sql(
+               `SELECT row_to_json(t) AS row FROM (SELECT id::text AS id FROM ${table(
+                  "big_inc",
+               )} ORDER BY id) t`,
+            );
+            expect(rows.map((r) => r.id)).toEqual([
+               "9007199254740991",
+               "9007199254740993",
+               "9007199254740994",
+               "9007199254740995",
+            ]);
+         },
+         { timeout: 60_000 },
+      );
+
+      if (!tier.postgres) return;
+
+      describe("a rollup of text, on a table whose spellings its GROUP BY merges", () => {
+         /** The query's rows, what answered, and what the path says of the rollup. */
+         async function asked(query: string) {
+            const { served, live } = await both(query);
+            const rows = (r: typeof served) =>
+               sortRows(r.compactResult as unknown as Row[]);
+            const rollup = served.path?.considered.find(
+               (c) => c.kind === "rollup",
+            ) as Record<string, unknown> | undefined;
+            return {
+               rows: rows(served),
+               live: rows(live),
+               servedFrom: served.servedFrom,
+               by: served.path?.servedBy.kind,
+               rollup: [rollup?.outcome, rollup?.reason].filter(
+                  (v) => v !== undefined,
+               ),
+            };
+         }
+
+         const SKIPPED = ["skipped", "COMPARISON_SEMANTICS"];
+
+         /** `t`: `a` and one other spelling of it (rows 1 and 2), then `b`. */
+         async function builtRollups() {
+            await sql(`CREATE EXTENSION IF NOT EXISTS citext`);
+            await sql(
+               `CREATE COLLATION ${table("ci")} (provider = icu, locale = 'und-u-ks-level2', deterministic = false)`,
+            );
+            await sql(
+               `CREATE DOMAIN ${table("ci_text")} AS text COLLATE ${table("ci")}`,
+            );
+            await sql(
+               `CREATE TABLE ${table("t")} (ci text COLLATE ${table("ci")}, ct citext, bp bpchar, dom ${table("ci_text")}, iv interval, ip inet, x text, c5 character(5), k int, n int)`,
+            );
+            await sql(
+               `INSERT INTO ${table("t")} VALUES ('a', 'a', 'a', 'a', '24 hours', '10.0.0.1', 'a', 'a', 1, 1), ('A', 'A', 'a ', 'A', '1 day', '10.0.0.1', 'A', 'a ', 1, 2), ('b', 'b', 'b', 'b', '2 days', '10.0.0.2', 'b', 'b', 2, 4)`,
+            );
+            const rollupOn = (column: string) => `
+source: t_${column} is t extend {
+  #(rollup) grain=["${column}"]
+  measure: total is n.sum()
+}`;
+            // Each measure's text is its own where the grain is: one text is one table.
+            modelOverride = (q) => `source: t is warehouse.table('${q("t")}')
+${["ci", "ct", "bp", "dom", "iv", "ip", "x", "c5", "k"].map(rollupOn).join("\n")}
+
+source: t_cast is t extend {
+  dimension: ct_text is ct::string
+  dimension: bp_text is concat(bp, '')
+  #(rollup) grain=["ct_text", "bp_text"]
+  measure: total is n.sum()
+}
+
+source: t_refuse is t extend {
+  #(rollup) grain=["ci"] freshness.window="1d" freshness.fallback="refuse"
+  measure: total is sum(n + 0)
+}
+
+#(materialize)
+source: t_base is t extend {
+  #(rollup) grain=["ci"]
+  measure: total is sum(n * 1)
+}
+`;
+            await publish("1.0.0");
+            expect((await build()).status).toBe("MANIFEST_FILE_READY");
+         }
+
+         it(
+            "is not used, and the path says why",
+            async () => {
+               await builtRollups();
+               const SOURCES = {
+                  // A collation that ignores case, `citext`, and unpadded `bpchar`.
+                  t_ci: "ascii(ci) = 97",
+                  t_ct: "ct::string = 'a'",
+                  t_bp: "bp ~ 'a'",
+                  // A domain over the collated text, and an interval's units.
+                  t_dom: "ascii(dom) = 97",
+                  t_iv: "concat(iv, '') = '24:00:00'",
+                  // Its table is there and fresh, so `refuse` refuses nothing.
+                  t_refuse: "ascii(ci) = 97",
+               };
+               for (const [source, where] of Object.entries(SOURCES)) {
+                  const query = `run: ${source} -> { where: ${where}; aggregate: total }`;
+                  const one = sortRows([{ total: 1 }]);
+                  expect({ query, ...(await asked(query)) }).toEqual({
+                     query,
+                     rows: one,
+                     live: one,
+                     servedFrom: null,
+                     by: "live",
+                     rollup: SKIPPED,
+                  });
+               }
+               // Over a stored base, whose table holds every row, that answers
+               // (the path then names no rollup).
+               expect(
+                  await asked(
+                     "run: t_base -> { where: ascii(ci) = 97; aggregate: total }",
+                  ),
+               ).toMatchObject({
+                  rows: sortRows([{ total: 1 }]),
+                  by: "materialized",
+                  rollup: [],
+               });
+            },
+            { timeout: 120_000 },
+         );
+
+         it(
+            "is used where the column's equal values are one spelling",
+            async () => {
+               await builtRollups();
+               for (const [query, rows] of Object.entries({
+                  "run: t_x -> { where: ascii(x) = 97; aggregate: total }": [
+                     { total: 1 },
+                  ],
+                  "run: t_c5 -> { group_by: c is concat(c5, '|'); aggregate: total }":
+                     [
+                        { c: "a    |", total: 3 },
+                        { c: "b    |", total: 4 },
+                     ],
+                  "run: t_cast -> { where: ct_text = 'a'; aggregate: total }": [
+                     { total: 1 },
+                  ],
+                  "run: t_cast -> { where: bp_text = 'a '; aggregate: total }":
+                     [{ total: 2 }],
+                  "run: t_ip -> { aggregate: total }": [{ total: 7 }],
+                  "run: t_k -> { group_by: k; aggregate: total }": [
+                     { k: 1, total: 3 },
+                     { k: 2, total: 4 },
+                  ],
+               })) {
+                  expect({ query, ...(await asked(query)) }).toEqual({
+                     query,
+                     rows: sortRows(rows),
+                     live: sortRows(rows),
+                     servedFrom: "database",
+                     by: "rollup",
+                     rollup: ["used"],
+                  });
+               }
+            },
+            { timeout: 120_000 },
+         );
+      });
    });

@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "daily_orders@<hammer>/nvt/nvt.malloy": "materialize"
     },
@@ -33,8 +31,7 @@
           }
         ],
         "persist": {
-          "name": "nvt_daily",
-          "storage": "lake"
+          "name": "nvt_daily"
         },
         "sourceID": "daily_orders@<hammer>/nvt/nvt.malloy",
         "sourceName": "daily_orders",
@@ -82,9 +79,9 @@
     "refusedSources": {},
     "sources": {
       "daily_orders@<hammer>/nvt/nvt.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "nvt_daily",
-          "storage": "lake"
+          "name": "nvt_daily"
         },
         "columns": [
           {
@@ -104,8 +101,14 @@
         "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.nvt_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "8bd0cc6964fd5e4945612e1bb0b75d4c154cbc3742504b806d548b466f2cfda6",
+        "sourceEntityId": "f70cf83a78013e20e6afa4ecf8536898172da8165140b24f56dc4563fb8f9390",
         "sourceID": "daily_orders@<hammer>/nvt/nvt.malloy",
         "sql": "sha256:7aa8a6dc5304e60e"
       }

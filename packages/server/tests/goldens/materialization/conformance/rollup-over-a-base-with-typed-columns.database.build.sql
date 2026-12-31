@@ -5,8 +5,8 @@
 -- ==== source typed__rollup__dec__dadb73aa
 -- sourceID: typed__rollup__dec__dadb73aa@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 2f2aed1542b2e149ed951f3e604311ce8e823dc4c0278a2e77709ed9b731b12a
--- compiler key: 2f2aed1542b2e149ed951f3e604311ce8e823dc4c0278a2e77709ed9b731b12a (the sourceEntityId)
+-- sourceEntityId: 78ab23750ea4369847224917d96b9f2022ff570126940b53ab77f82648b1b3f3
+-- compiler key: 2f2aed1542b2e149ed951f3e604311ce8e823dc4c0278a2e77709ed9b731b12a
 -- build SQL:
 SELECT 
    base."dec" as "dec",
@@ -27,8 +27,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source typed__rollup__g__b3e24831
 -- sourceID: typed__rollup__g__b3e24831@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: 5c1c053fa54529388c833f7ecd094d930dbe6d35bbd41903bd6e2ea7b1ae870e
--- compiler key: 5c1c053fa54529388c833f7ecd094d930dbe6d35bbd41903bd6e2ea7b1ae870e (the sourceEntityId)
+-- sourceEntityId: c280e5f4291c715b94faf0cf0adc7ac8c4d35edada467c7987ba754e76b11810
+-- compiler key: 5c1c053fa54529388c833f7ecd094d930dbe6d35bbd41903bd6e2ea7b1ae870e
 -- build SQL:
 SELECT 
    base."g" as "g",
@@ -50,8 +50,8 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source typed__rollup__tstz__7a053bfd
 -- sourceID: typed__rollup__tstz__7a053bfd@<pkg>/m.malloy.preaggregate.malloy
 -- connection: duckdb
--- sourceEntityId: c444edfd5a5741c760d9495684adbea67c59fc03012797c891f6ac0ae9f3eaa1
--- compiler key: c444edfd5a5741c760d9495684adbea67c59fc03012797c891f6ac0ae9f3eaa1 (the sourceEntityId)
+-- sourceEntityId: 7b2e52655154efa3ef7967e96b9a493961e2dc8767f9259fbf9b78908bee3e25
+-- compiler key: c444edfd5a5741c760d9495684adbea67c59fc03012797c891f6ac0ae9f3eaa1
 -- build SQL:
 SELECT 
    base."tstz" as "tstz",

@@ -100,7 +100,7 @@ source: audit is ${camps} extend {
 };
 
 /** The three deployed-customer packages above, by name. */
-export const CUSTOMER_GATE_PACKAGES: ReadonlyArray<{
+const CUSTOMER_GATE_PACKAGES: ReadonlyArray<{
    name: string;
    files: () => Record<string, string>;
 }> = [
@@ -233,7 +233,7 @@ source: sql_embeds_locked is duckdb.sql("""select * from (%{ locked -> { select:
  * extension of it one import up, and a bridge that both derives from and joins
  * through the chain.
  */
-export const gatedImportChainPackage = (): Record<string, string> => ({
+const gatedImportChainPackage = (): Record<string, string> => ({
    "base.malloy": `${GIVENS_FLAG}given: ROLES :: string[]
 given: ORGS :: string[]
 

@@ -9,11 +9,13 @@ name: Image Scan
 # built image, which is what a user actually runs. The two disagree in both
 # directions: the image carries the Debian base layer, the Bun runtime, and the
 # binaries the Dockerfile downloads (DuckDB CLI and extensions), none of which is in
-# a lockfile, and it omits whatever `bun install --production` drops.
+# a lockfile. It installs only the packages the bundle loads at run time, and their
+# dependencies; the code compiled into the bundle, and the Console's dependency
+# closure (a superset of what it ships), are seen through dist/bundled-packages.cdx.json.
 #
 # - `image` job: builds the image from this checkout with the same Dockerfile and
-#   build args as the release build and scans it. Runs on PR, on push to main, and
-#   weekly.
+#   build args as the release build and scans it. Runs on a PR into main, on a
+#   push to main or a release/<minor> branch, and weekly.
 # - `published-image` job: scans `ms2data/malloy-publisher:latest` as pulled from
 #   Docker Hub. Runs weekly and on dispatch only, since a PR cannot change it. New
 #   advisories against the base layer land here first, without anyone touching the
@@ -25,10 +27,30 @@ name: Image Scan
 # Acceptances live in the same .trivyignore.yaml as the source-tree scans.
 
 on:
+  # A change of documentation alone builds no image: the scan reads only the
+  # image's packages (`scanners: vuln`), and Markdown changes none of them. The
+  # list is the documentation docs-only.mjs skips the suites for (its
+  # DOC_DIRS); Markdown elsewhere, under skills/ or packages/, still scans.
+  # Not a required check, so a filter cannot leave one pending.
   push:
-    branches: [main]
+    branches: [main, "release/**"]
+    paths-ignore:
+      - "*.md"
+      - "docs/**/*.md"
+      - "changelog/**/*.md"
+      - ".changeset/**/*.md"
+      - ".github/**/*.md"
+  # A draft runs no image scan (build.yml, "The draft tier"); `ready_for_review`
+  # starts it.
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - "*.md"
+      - "docs/**/*.md"
+      - "changelog/**/*.md"
+      - ".changeset/**/*.md"
+      - ".github/**/*.md"
   schedule:
     # Mondays 12:00 UTC, alongside security-scan.yml.
     - cron: "0 12 * * 1"
@@ -43,22 +65,28 @@ permissions:
   security-events: write
   actions: read
 
-# One run per pull request: a new push to a PR cancels that PR's run still in
-# flight, since only its newest commit can merge. Every other event (a push to
-# main, workflow_run, schedule, workflow_dispatch) gets a group of its own
-# keyed on the run id, so it is never cancelled and never replaced while it
-# waits: every merged commit is tested. (Keying those on github.ref with
-# cancel-in-progress off would still drop runs, because a group holds only one
-# pending run and a newer one cancels it.) The weekly scheduled run, the only
-# run that executes `published-image`, has its own group like any non-PR run,
-# so a push to main cannot cancel it.
+# One run per pull request, and one per push to main: a new push to a PR
+# cancels that PR's run still in flight, since only its newest commit can
+# merge, and a new push to main cancels main's run still in flight or waiting,
+# since the newer commit holds everything the older one did. No release mark
+# comes from this workflow (the marks are release-gates.yml's alone), so a
+# cancelled main run leaves no patch or release without its evidence. Every
+# other event (schedule, workflow_dispatch) gets a group of its own keyed on the run id, so it
+# is never cancelled or replaced.
+# .github/workflows/CONTEXT.md, "Runner load", has the rule.
+# The weekly scheduled run, the only run that executes `published-image`, has
+# its own group, so a push to main cannot cancel it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A push to a release/** branch is coalesced: one group per branch, never
+  # cancelled, so only the newest waiting push runs next; every merge is
+  # covered by a run.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.ref) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   image:
     name: Trivy image scan (built from source, ${{ matrix.platform }})
+    if: ${{ !github.event.pull_request.draft }}
     # Both platforms the release publishes, each on a native runner (the same
     # ones docker-image.yml uses). The per-architecture base images and prebuilt
     # binaries differ, so a finding can exist on one platform only.
@@ -87,7 +115,11 @@ jobs:
       # the scanned image bakes the same DuckDB CLI and extensions as a release.
       - name: Resolve DuckDB version from Malloy
         id: duckdb
-        run: echo "version=$(node scripts/duckdb-version.js)" >> "$GITHUB_OUTPUT"
+        # And the runner's DuckDB extension mirror, which the Dockerfile's bake reads:
+        # set on Credible's runners, empty elsewhere.
+        run: |
+          echo "version=$(node scripts/duckdb-version.js)" >> "$GITHUB_OUTPUT"
+          echo "extension_mirror=${CI_DUCKDB_EXTENSION_MIRROR:-}" >> "$GITHUB_OUTPUT"
         shell: bash
 
       # The UTC date, passed as APT_REFRESH so the Dockerfile's `apt-get upgrade`
@@ -108,6 +140,7 @@ jobs:
           build-args: |
             DUCKDB_VERSION=${{ steps.duckdb.outputs.version }}
             APT_REFRESH=${{ steps.day.outputs.value }}
+            CI_DUCKDB_EXTENSION_MIRROR=${{ steps.duckdb.outputs.extension_mirror }}
           tags: malloy-publisher:scan
           # Read-only: build.yml's docker_smoke_test builds the same amd64 image with the
           # same arguments and writes this cache. Writing it again here would store a

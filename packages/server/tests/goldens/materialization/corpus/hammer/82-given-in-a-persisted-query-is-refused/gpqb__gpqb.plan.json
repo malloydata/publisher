@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,11 +12,101 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "outside@<hammer>/gpqb/gpqb.malloy": "persist"
+      "outside@<hammer>/gpqb/gpqb.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "outside@<hammer>/gpqb/gpqb.malloy": {
+        "buildSourceName": "outside__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 74,
+              "line": 6
+            },
+            "start": {
+              "character": 8,
+              "line": 6
+            }
+          },
+          "url": "<hammer>/gpqb/gpqb.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "ORG_ID",
+            "url": "<hammer>/gpqb/gpqb.malloy"
+          }
+        ],
+        "persist": {
+          "name": "gpqb_outside"
+        },
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 62,
+                    "line": 6
+                  },
+                  "start": {
+                    "character": 56,
+                    "line": 6
+                  }
+                },
+                "url": "<hammer>/gpqb/gpqb.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 72,
+                    "line": 6
+                  },
+                  "start": {
+                    "character": 65,
+                    "line": 6
+                  }
+                },
+                "url": "<hammer>/gpqb/gpqb.malloy"
+              }
+            ],
+            "code": "org_id = $ORG_ID",
+            "columns": [
+              "org_id"
+            ],
+            "givens": [
+              "ORG_ID"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "outside@<hammer>/gpqb/gpqb.malloy",
+        "sourceName": "outside",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "outside@<hammer>/gpqb/gpqb.malloy": {
@@ -49,6 +138,7 @@
     "refusedSources": {},
     "sources": {
       "outside@<hammer>/gpqb/gpqb.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "gpqb_outside"
         },
@@ -67,13 +157,13 @@
         "freshness": null,
         "modelPath": "gpqb.malloy",
         "name": "outside",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "942f2859572fa2acb5ad81db6a9b1b5b23d38353818b53407289545b4e2fe3fc",
+        "sourceEntityId": "afe2b658f24490d8220de901c7c4427bc663eb02408db5e55c043776ba72c774",
         "sourceID": "outside@<hammer>/gpqb/gpqb.malloy",
-        "sql": "sha256:072cc90a3a0d7ee8",
+        "sql": "sha256:56ac6115bed9c3dc",
         "strippedTerms": [
           {
             "code": "org_id = $ORG_ID",

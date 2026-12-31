@@ -5,17 +5,17 @@
  * The one refusal record: a planner's refusal finding moves into the plan's
  * `refusedSources` once, keeps its warning's code and subject as a notice,
  * and the package's not-built warnings come from the records alone, with the
- * `persist-not-built` alone (0.14's `persist-source-refused` alias is gone).
+ * `persist-not-built` alone.
  */
 
 import { describe, expect, it } from "bun:test";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import type { PackageAnnotationFinding } from "../../annotation_reader";
+import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
 import type { BuildPlan } from "../domain/types";
 import { persistRefusalWarnings } from "../package_warnings";
 import { projectRefusals } from "./build_plan";
-import { assertPersistNamesQuoted } from "./persist_annotation_validation";
+import { persistNameProblems } from "./persist_annotation_validation";
 import { measureRefusalKey } from "./rollup_plan";
 
 /** The model file's URL as a package load makes it, on this platform. */
@@ -29,7 +29,7 @@ function finding(
 ): PackageAnnotationFinding {
    return {
       route: "rollup",
-      tier: "unservable",
+      outcome: "unservable",
       code: "rollup-not-built",
       message: '#(rollup) on measure "total" is not built',
       subject: "orders.total",
@@ -88,18 +88,15 @@ describe("measureRefusalKey", () => {
       ).toBe(`orders.total@${win("D:\\pkg\\m.malloy.preaggregate.malloy")}`);
    });
 
-   it("keys two declarations on one measure apart, by grain and destination", () => {
-      const key = (grain: string[], storage?: string) =>
+   it("keys two declarations on one measure apart, by grain", () => {
+      const key = (grain: string[]) =>
          measureRefusalKey(`orders@${URL}`, "orders", "total", "time_zone", {
             grain,
-            ...(storage !== undefined ? { storage } : {}),
          }).sourceID;
       expect(key(["region", "day"])).toBe(
          `orders.total[day,region]@${COMPANION}`,
       );
-      expect(key(["day"], "lake")).toBe(
-         `orders.total[day in lake]@${COMPANION}`,
-      );
+      expect(key(["day"])).toBe(`orders.total[day]@${COMPANION}`);
    });
 
    it("keys a refusal of every rollup on a base by the base alone", () => {
@@ -117,7 +114,7 @@ describe("measureRefusalKey", () => {
 describe("projectRefusals", () => {
    it("moves each refusal finding into refusedSources once, and keeps the rest", () => {
       const kept = finding({
-         tier: "malformed",
+         outcome: "malformed",
          code: "rollup-invalid",
          refused: undefined,
       });
@@ -156,7 +153,7 @@ describe("projectRefusals", () => {
 
    it("keeps a malformed finding that carries a key until it is relaxed", () => {
       const collision = finding({
-         tier: "malformed",
+         outcome: "malformed",
          code: "materialization-table-collision",
       });
       const out = projectRefusals(null, [collision]);
@@ -187,7 +184,7 @@ describe("persistRefusalWarnings", () => {
          {
             graphs: [],
             sources: {},
-            refusedSources: record(id, { tier: "preaggregate" }),
+            refusedSources: record(id, { origin: "rollup" }),
          },
          {},
          {},
@@ -200,6 +197,7 @@ describe("persistRefusalWarnings", () => {
             message: "refused",
             code: "rollup-not-built",
             reason: "authorize",
+            neverLive: false,
             severity: "warn",
          },
       ]);
@@ -219,7 +217,7 @@ describe("persistRefusalWarnings", () => {
                ...record(view),
                ...record(materialized),
                ...record(unsupported, {
-                  reason: "storage_source_unsupported",
+                  reason: "managed_author_sql",
                }),
             },
          },
@@ -233,25 +231,43 @@ describe("persistRefusalWarnings", () => {
          ["lake", "persist-not-built"],
       ]);
    });
+
+   it("wording (refused view or query under two names): names a persisted view or query the way its author does, never by its build source", () => {
+      const view = `orders__by_x__view@${URL}.persist-view.malloy`;
+      const query = `totals__query@${URL}.persist-view.malloy`;
+      const subjects = persistRefusalWarnings(
+         {
+            graphs: [],
+            sources: {},
+            refusedSources: { ...record(view), ...record(query) },
+         },
+         {},
+         {},
+         {},
+         {
+            persistedViews: {
+               [view]: { sourceName: "orders", viewName: "by_x" },
+            },
+         },
+      ).map((w) => [w.subject, w.code]);
+      expect(subjects).toEqual([
+         ["orders -> by_x", "persist-view-not-built"],
+         ["totals", "persist-query-not-built"],
+      ]);
+   });
 });
 
-describe("assertPersistNamesQuoted", () => {
-   it("fails with one coded line per offending annotation", () => {
-      let message = "";
-      try {
-         assertPersistNamesQuoted(
-            [
-               '#@ persist name="a b"',
-               "source: x is y",
-               "#@ persist name=bare",
-               "source: z is y",
-            ].join("\n"),
-            "m.malloy",
-         );
-      } catch (error) {
-         message = (error as Error).message;
-      }
-      const lines = message.split("\n");
+describe("persistNameProblems", () => {
+   it("reports one coded line per offending annotation", () => {
+      const lines = persistNameProblems(
+         [
+            '#@ persist name="a b"',
+            "source: x is y",
+            "#@ persist name=bare",
+            "source: z is y",
+         ].join("\n"),
+         "m.malloy",
+      ).map((p) => p.line);
       expect(lines).toHaveLength(2);
       // In the order the file writes them.
       expect(lines[0]).toContain("plain identifier path");

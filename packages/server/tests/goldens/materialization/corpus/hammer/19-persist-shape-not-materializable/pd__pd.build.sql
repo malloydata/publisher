@@ -2,4 +2,29 @@
 -- Addresses are computed with a fixed connection digest (golden-digest:<connection>),
 -- so they move exactly when the SQL or the folded layout moves.
 
--- (no planned source)
+-- ==== source high_value
+-- sourceID: high_value@<hammer>/pd/pd.malloy
+-- connection: orders_pg
+-- sourceEntityId: 0adabfa31a6b8a033553d8a2c9e388764f5933801168cf7df6ecff383ca0b092
+-- compiler key: 72a9288e167b052a716c54487991bbe273dd6bf4000ef8e0eff73fe7e238027c
+-- build SQL:
+SELECT 
+   base."order_id" as "order_id",
+   base."order_date" as "order_date",
+   base."amount" as "amount"
+FROM public.pd_orders as base
+WHERE base."amount">=100
+
+-- generated files
+
+-- ==== <hammer>/pd/pd.malloy.materialize.malloy
+##! experimental.persistence
+import { high_value__mat__base is high_value } from 'pd.malloy'
+
+#@ persist name="pd_high_value"
+source: high_value__mat is high_value__mat__base -> {
+  select:
+    order_id,
+    order_date,
+    amount
+}

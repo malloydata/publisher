@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,11 +12,42 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "high_value@<hammer>/fsc/fsc.malloy": "persist"
+      "high_value@<hammer>/fsc/fsc.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "high_value@<hammer>/fsc/fsc.malloy": {
+        "buildSourceName": "high_value__mat",
+        "columns": [
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "fsc_high_value"
+        },
+        "sourceID": "high_value@<hammer>/fsc/fsc.malloy",
+        "sourceName": "high_value",
+        "storedColumns": [
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "high_value@<hammer>/fsc/fsc.malloy": {
@@ -49,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "high_value@<hammer>/fsc/fsc.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "fsc_high_value"
         },
@@ -67,13 +98,13 @@
         "freshness": null,
         "modelPath": "fsc.malloy",
         "name": "high_value",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "3a00145107d56d0efac2c2b9848ad4d707d854074c6ed879aa92ea34cd113ba8",
+        "sourceEntityId": "7b4b10984021f22a6779c0c14eae8b1929e723d490ccedf3f3d1d45dc0a800d7",
         "sourceID": "high_value@<hammer>/fsc/fsc.malloy",
-        "sql": "sha256:3beb10ad0745d80a"
+        "sql": "sha256:02716cbe575e45fc"
       }
     }
   }

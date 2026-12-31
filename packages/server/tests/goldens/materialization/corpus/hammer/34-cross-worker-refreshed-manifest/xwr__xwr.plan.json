@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -17,12 +16,84 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/xwr/xwr.malloy": "persist",
-      "monthly@<hammer>/xwr/xwr.malloy": "persist"
+      "daily@<hammer>/xwr/xwr.malloy": "materialize",
+      "monthly@<hammer>/xwr/xwr.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/xwr/xwr.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "xwr_daily"
+        },
+        "sourceID": "daily@<hammer>/xwr/xwr.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "monthly@<hammer>/xwr/xwr.malloy": {
+        "buildSourceName": "monthly__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/xwr/xwr.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/xwr/xwr.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "xwr_monthly"
+        },
+        "sourceID": "monthly@<hammer>/xwr/xwr.malloy",
+        "sourceName": "monthly",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/xwr/xwr.malloy": {
@@ -65,9 +136,9 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/xwr/xwr.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "xwr_daily",
-          "storage": "lake"
+          "name": "xwr_daily"
         },
         "columns": [
           {
@@ -84,18 +155,24 @@
         "freshness": null,
         "modelPath": "xwr.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.xwr_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "e817bcb8836ad7b5260b6688de97cee4a20dfef0d95184cfe88f139bf7b87660",
+        "sourceEntityId": "f0643fb22fd1004797993f9e065c26b052d7fae89298143861c475fabe300183",
         "sourceID": "daily@<hammer>/xwr/xwr.malloy",
-        "sql": "sha256:b1dba16ebb6f774a"
+        "sql": "sha256:d2e32d440596fcdd"
       },
       "monthly@<hammer>/xwr/xwr.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "xwr_monthly",
-          "storage": "lake"
+          "name": "xwr_monthly"
         },
         "columns": [
           {
@@ -108,13 +185,19 @@
         "freshness": null,
         "modelPath": "xwr.malloy",
         "name": "monthly",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.xwr_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "19dcbac0cc53075f77122e67318fb52df0e92c9284c3c65323aff959e818d9f4",
+        "sourceEntityId": "6bc9d3372d1b210e1cd0f0d8a7b1ad8e735b4b6a4d2babcb292ede3bd68eef03",
         "sourceID": "monthly@<hammer>/xwr/xwr.malloy",
-        "sql": "sha256:4ac968ad7638f980"
+        "sql": "sha256:e8f76d61ed17a961"
       }
     }
   }

@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,11 +12,42 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/nop/nop.malloy": "persist"
+      "daily@<hammer>/nop/nop.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/nop/nop.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "nop_daily"
+        },
+        "sourceID": "daily@<hammer>/nop/nop.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/nop/nop.malloy": {
@@ -49,9 +79,9 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/nop/nop.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "nop_daily",
-          "storage": "lake"
+          "name": "nop_daily"
         },
         "columns": [
           {
@@ -68,13 +98,19 @@
         "freshness": null,
         "modelPath": "nop.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.nop_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "702384af7c548f120a4fa7c280e7c82cd05b7ac2d1cf70e98a44b9dc0904452c",
+        "sourceEntityId": "8979995972d6515f52bc84092e86b1bd176cfffe9d8e2d06502450351e18b8c8",
         "sourceID": "daily@<hammer>/nop/nop.malloy",
-        "sql": "sha256:2d366460e3811d49"
+        "sql": "sha256:71836c36a45a53e3"
       }
     }
   }

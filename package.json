@@ -7,7 +7,7 @@
   ],
   "engines": {
     "bun": ">=1.4.4",
-    "node": ">=20"
+    "node": ">=24"
   },
   "scripts": {
     "clean": "bunx rimraf -g **/node_modules **/dist",
@@ -32,8 +32,9 @@
     "test:create-malloy-package": "cd packages/create-malloy-package && bun run test",
     "test:cli": "cd packages/cli && bun run generate-api-types && bun run test",
     "test:hammer": "bun test ./hammer/lib",
-    "test:examples": "node --test examples/storefront/tests/format.test.mjs examples/storefront/tests/controls.test.mjs examples/storefront/tests/conformance.test.mjs examples/clinical-records/tests/format.test.mjs examples/clinical-records/tests/ledger.test.mjs",
+    "test:examples": "node --test examples/storefront/tests/format.test.mjs examples/storefront/tests/controls.test.mjs examples/storefront/tests/conformance.test.mjs examples/storefront/tests/workflows.test.mjs examples/clinical-records/tests/format.test.mjs examples/clinical-records/tests/ledger.test.mjs",
     "test:scripts": "bun test ./scripts",
+    "test:drift": "bun run build:skills && rc=0; (cd packages/server && NODE_ENV=test bun run test:drift) || rc=1; (cd packages/create-malloy-package && bun run test:drift) || rc=1; (cd packages/sdk && bun run test:drift) || rc=1; (cd packages/skills && bun run test:drift) || rc=1; bun test ./scripts/path-guards.spec.ts ./scripts/ci/checked-docs.spec.ts ./scripts/ci/upgrading-guides.spec.ts ./scripts/ci/quarantine-drift.spec.ts ./scripts/ci/windows-hazards.spec.ts ./scripts/release/security-paths.spec.ts ./scripts/release/markers.spec.ts ./scripts/workflow-trigger-paths.spec.ts ./scripts/postgres-gated-specs.spec.ts || rc=1; node scripts/release/renumber-migrations.mjs --check || rc=1; node scripts/release/upgrade-guide.mjs --check || rc=1; exit $rc",
     "test:skills-python": "for t in skills/*/scripts/*_test.py; do [ -e \"$t\" ] || continue; echo \"--- $t\"; (cd \"$(dirname \"$t\")\" && python3 -m unittest \"$(basename \"$t\" .py)\") || exit 1; done",
     "test": "NODE_ENV=test bun run test:sdk && bun run test:app && bun run test:server && bun run test:skills && bun run test:create-malloy-package && bun run test:hammer && bun run test:scripts && bun run test:examples && bun run test:skills-python",
     "generate-api-types:sdk": "cd packages/sdk && bun run generate-api-types",
@@ -64,6 +65,7 @@
     "prettier:check": "bunx prettier './packages/**/*.{ts,tsx}' --check",
     "prettier:write": "bunx prettier './packages/**/*.{ts,tsx}' --write",
     "upgrade-malloy": "./scripts/upgrade-malloy.sh",
+    "malloy-gaps": "node scripts/malloy-gaps.mjs",
     "validate-duckdb-sync": "bun scripts/sync-duckdb-version.js",
     "validate-pg-sync": "bun scripts/sync-pg-version.js",
     "validate-ducklake-catalog-range": "bun scripts/validate-ducklake-catalog-range.ts",
@@ -79,9 +81,9 @@
     "@types/react-dom": "^19.1.6",
     "@types/ssh2": "^1.15.5",
     "eslint": "^8.50.0",
-    "@malloydata/malloy-filter": "^0.0.438",
+    "@malloydata/malloy-filter": "^0.0.442",
     "esbuild": "0.25.9",
-    "happy-dom": "^20.11.1",
+    "happy-dom": "^21.0.4",
     "prettier": "^3.0.0",
     "rimraf": "^5.0.1",
     "rollup": "4.63.5",
@@ -95,13 +97,16 @@
     "ssh2": "^1.17.0"
   },
   "resolutions": {
-    "pg": "8.7.3",
+    "pg": "8.23.1",
+    "@duckdb/node-api": "2.0.1-r.1",
+    "@duckdb/node-bindings": "2.0.1-r.1",
+    "mysql2": "3.25.0",
     "esbuild": "0.25.9",
-    "@malloydata/malloy-interfaces": "^0.0.438",
+    "@malloydata/malloy-interfaces": "^0.0.442",
     "@malloydata/malloy-explorer": "0.0.338-dev260215172810",
-    "@malloydata/malloy-query-builder": "^0.0.438",
-    "@malloydata/malloy-filter": "^0.0.438",
-    "@malloydata/malloy-tag": "^0.0.438",
+    "@malloydata/malloy-query-builder": "^0.0.442",
+    "@malloydata/malloy-filter": "^0.0.442",
+    "@malloydata/malloy-tag": "^0.0.442",
     "basic-ftp": "^5.3.1",
     "protobufjs": "^7.5.5",
     "concurrently": "^10.0.6",
@@ -114,6 +119,7 @@
     "seroval-plugins": "^1.6.3"
   },
   "patchedDependencies": {
-    "@malloydata/render@0.0.438": "patches/@malloydata%2Frender@0.0.438.patch"
+    "@malloydata/render@0.0.442": "patches/@malloydata%2Frender@0.0.442.patch",
+    "@malloydata/db-duckdb@0.0.442": "patches/@malloydata%2Fdb-duckdb@0.0.442.patch"
   }
 }

@@ -1,8 +1,16 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/tim/a.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/tim/a.malloy"
+        ]
+      },
       {
         "connectionName": "orders_pg",
         "dependsOn": {
@@ -15,17 +23,167 @@
           "daily@<hammer>/tim/a.malloy",
           "weekly@<hammer>/tim/b.malloy"
         ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "monthly@<hammer>/tim/c.malloy": [
+            "weekly@<hammer>/tim/b.malloy"
+          ],
+          "weekly@<hammer>/tim/b.malloy": [
+            "daily@<hammer>/tim/a.malloy"
+          ]
+        },
+        "order": [
+          "weekly@<hammer>/tim/b.malloy",
+          "monthly@<hammer>/tim/c.malloy"
+        ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/tim/a.malloy": "persist",
-      "weekly@<hammer>/tim/b.malloy": "persist"
+      "daily@<hammer>/tim/a.malloy": "materialize",
+      "monthly@<hammer>/tim/c.malloy": "materialize",
+      "weekly@<hammer>/tim/b.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/tim/a.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "tim_daily"
+        },
+        "sourceID": "daily@<hammer>/tim/a.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "monthly@<hammer>/tim/c.malloy": {
+        "buildSourceName": "monthly__mat",
+        "buildsOver": {
+          "crossFile": {
+            "buildSourceURL": "<hammer>/tim/b.malloy.materialize.malloy",
+            "modelFile": "<hammer>/tim/b.malloy"
+          },
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/tim/b.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "weekly@<hammer>/tim/b.malloy",
+          "sourceName": "weekly"
+        },
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "tim_monthly"
+        },
+        "sourceID": "monthly@<hammer>/tim/c.malloy",
+        "sourceName": "monthly",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "weekly@<hammer>/tim/b.malloy": {
+        "buildSourceName": "weekly__mat",
+        "buildsOver": {
+          "crossFile": {
+            "buildSourceURL": "<hammer>/tim/a.malloy.materialize.malloy",
+            "modelFile": "<hammer>/tim/a.malloy"
+          },
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/tim/a.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/tim/a.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "weekly_total",
+            "computed": false,
+            "dimension": "weekly_total"
+          }
+        ],
+        "persist": {
+          "name": "tim_weekly"
+        },
+        "sourceID": "weekly@<hammer>/tim/b.malloy",
+        "sourceName": "weekly",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "weekly_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/tim/a.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "monthly@<hammer>/tim/c.malloy": {
         "attributed": true,
         "classification": "row_level"
       },
@@ -36,12 +194,24 @@
     },
     "sourceModelPaths": {
       "daily@<hammer>/tim/a.malloy": "a.malloy",
+      "monthly@<hammer>/tim/c.malloy": "c.malloy",
       "weekly@<hammer>/tim/b.malloy": "b.malloy"
     }
   },
   "rollupsKeepingGates": [],
   "wirePlan": {
     "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/tim/a.malloy"
+            }
+          ]
+        ]
+      },
       {
         "connectionName": "orders_pg",
         "nodes": [
@@ -58,6 +228,25 @@
             }
           ]
         ]
+      },
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [
+                "daily@<hammer>/tim/a.malloy"
+              ],
+              "sourceID": "weekly@<hammer>/tim/b.malloy"
+            },
+            {
+              "dependsOn": [
+                "weekly@<hammer>/tim/b.malloy"
+              ],
+              "sourceID": "monthly@<hammer>/tim/c.malloy"
+            }
+          ]
+        ]
       }
     ],
     "omittedFiles": [],
@@ -65,9 +254,9 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/tim/a.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "tim_daily",
-          "storage": "lake"
+          "name": "tim_daily"
         },
         "columns": [
           {
@@ -84,18 +273,54 @@
         "freshness": null,
         "modelPath": "a.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.tim_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "77d1ee2d60220500033e17b15b7fe81dd68320356a8d460ec224f14100d5b3a6",
+        "sourceEntityId": "b0d7ff2027cd73560ec85e744eb007615a50a8f75460c97cbfe1af60ef9fb216",
         "sourceID": "daily@<hammer>/tim/a.malloy",
-        "sql": "sha256:b0b541e8be2c1128"
+        "sql": "sha256:c77f0430510857da"
+      },
+      "monthly@<hammer>/tim/c.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "tim_monthly"
+        },
+        "columns": [
+          {
+            "name": "grand_total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "c.malloy",
+        "name": "monthly",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.tim_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "71c788217de426eb5f8ad58e2aa48b1460d18dcefc6249b1f9f134949968494c",
+        "sourceID": "monthly@<hammer>/tim/c.malloy",
+        "sql": "sha256:3004e16bafb72d53"
       },
       "weekly@<hammer>/tim/b.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "tim_weekly",
-          "storage": "lake"
+          "name": "tim_weekly"
         },
         "columns": [
           {
@@ -112,13 +337,19 @@
         "freshness": null,
         "modelPath": "b.malloy",
         "name": "weekly",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.tim_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "5ec6ceb979baf8d955182e10cc2e660837d7b414db4f0eaba3c68a51a87ece53",
+        "sourceEntityId": "3cd68d4ff59a1ab66b412a75e0fe232f93272dfe111f1e4981140f75a1c91471",
         "sourceID": "weekly@<hammer>/tim/b.malloy",
-        "sql": "sha256:7371af31d2a59bf8"
+        "sql": "sha256:8952e7f3f8fc2769"
       }
     }
   }

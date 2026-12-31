@@ -1,0 +1,78 @@
+// One answer's transcript, and each target's prices. Every stored table is read as stored under `stored_<table>`
+// (history.malloy), so a table has no second source here that only renames it. Real Malloy over record.malloy,
+// the same local and hosted.
+import "record.malloy"
+import "replays.malloy"
+
+#(doc) One answer's transcript, as the answerer saw it (message_rows.py): each block in order, a long one in pieces (`part` of `parts`) to join in order.
+source: messages is message extend {
+  primary_key: `key`
+  #(doc) The answer's own key (answers.key), to open one answer's rows.
+  dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
+  view: of_answer is {
+    select: seq, part, parts, role, kind, tool, tool_use_id, is_error, text
+    order_by: seq, part
+    limit: 5000
+  }
+}
+
+#(doc) Each target's newest price card (the price card columns of a run's workflow row, `basis` price_card): the set's [performance] prices as a run last priced its options.
+source: price_card_now is workflow -> {
+  where: price_card_at is not null
+  group_by: workflow_run_id, target, `at` is price_card_at, warehouse_billing, usd_per_tib_scanned, usd_per_tb_scanned,
+    min_bytes_per_query, usd_per_compute_hour, auto_suspend_seconds, min_resume_seconds, active_hours_per_day,
+    usd_per_gb_month, lake_usd_per_compute_hour, lake_usd_per_gb_month, lake_free_compute_hours_per_month,
+    lake_free_storage_gb, table_read_ms, stored_scan_rows_per_second, stored_distinct_rows_per_second, build_factor,
+    max_query_ms, max_staleness_hours, price_basis, list_priced
+  calculate: newest is row_number() { partition_by: target; order_by: `at` desc, workflow_run_id desc }
+} -> {
+  where: newest = 1
+  select: workflow_run_id, target, `at`, warehouse_billing, usd_per_tib_scanned, usd_per_tb_scanned,
+    min_bytes_per_query, usd_per_compute_hour, auto_suspend_seconds, min_resume_seconds, active_hours_per_day,
+    usd_per_gb_month, lake_usd_per_compute_hour, lake_usd_per_gb_month, lake_free_compute_hours_per_month,
+    lake_free_storage_gb, table_read_ms, stored_scan_rows_per_second, stored_distinct_rows_per_second, build_factor,
+    max_query_ms, max_staleness_hours, price_basis, list_priced
+}
+
+#(doc) Every target with history: a workflow run, a replayed query or a simulated option names it. Malloy has no union: each kind is joined to its own slot.
+source: price_history_targets is slots extend {
+  join_many: w is workflow on slot = 1
+  join_many: t is timing -> { group_by: target } on slot = 2
+  join_many: o is option on slot = 3
+} -> {
+  where: (slot = 1 and w.target is not null) or (slot = 2 and t.target is not null) or (slot = 3 and o.target is not null)
+  group_by: target is pick w.target when slot = 1 pick t.target when slot = 2 else o.target
+}
+
+#(doc) Each target with history and no price card: it is priced at public list prices.
+source: list_priced_targets is price_history_targets extend {
+  join_one: card is price_card_now on card.target = target
+} -> {
+  where: card.target is null
+  select: target
+}
+
+// costmodel.LIST_PRICES, the public list prices for a warehouse billed by bytes scanned: a test
+// (history_model_test.WordsInTheModel) holds these numbers equal to it.
+#(doc) Each target's prices: its newest price card (`basis` price_card), else, for a target with history and no card, public list prices for a warehouse billed by bytes scanned (`basis` list_price, costmodel.LIST_PRICES). cost.malloy prices from it; no view the app runs reads it.
+source: prices is slots extend {
+  join_many: c is price_card_now on slot = 1
+  join_many: l is list_priced_targets on slot = 2
+} -> {
+  where: (slot = 1 and c.target is not null) or (slot = 2 and l.target is not null)
+  select:
+    target is pick c.target when slot = 1 else l.target
+    workflow_run_id is pick c.workflow_run_id when slot = 1 else null
+    `at` is pick c.`at` when slot = 1 else null
+    warehouse_billing is pick c.warehouse_billing when slot = 1 else 'bytes'
+    usd_per_tib_scanned is pick c.usd_per_tib_scanned when slot = 1 else 6.25
+    usd_per_tb_scanned is pick c.usd_per_tb_scanned when slot = 1 else null
+    min_bytes_per_query is pick c.min_bytes_per_query when slot = 1 else 10485760
+    usd_per_compute_hour is pick c.usd_per_compute_hour when slot = 1 else null
+    usd_per_gb_month is pick c.usd_per_gb_month when slot = 1 else 0.01862645149230957
+    price_basis is pick c.price_basis when slot = 1 else null
+    list_priced is pick c.list_priced when slot = 1 else null
+    basis is pick (pick c.price_basis when (c.price_basis ?? '') != '' else 'price_card') when slot = 1 else 'list_price'
+} extend {
+  primary_key: target
+}

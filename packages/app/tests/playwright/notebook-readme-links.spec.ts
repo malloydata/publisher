@@ -28,7 +28,7 @@ const FIXTURE_TARGET = "linked_tour.malloy";
 
 // A report's route is its path without `.malloy`, so that is what the link
 // names; `linked_tour.malloy` would open the model view instead.
-const README_SOURCE = `## artifact { layout=linear tiles=[toc { kind=text }] }
+const README_SOURCE = `## artifact { layout="linear" tiles=["toc" { kind="text" }] }
 
 ##|(markdown) toc
 # Storefront README
@@ -39,7 +39,7 @@ Table of contents:
 |##
 `;
 
-const TARGET_SOURCE = `## artifact { layout=linear tiles=[intro { kind=text }] }
+const TARGET_SOURCE = `## artifact { layout="linear" tiles=["intro" { kind="text" }] }
 
 ##|(markdown) intro
 # Linked tour

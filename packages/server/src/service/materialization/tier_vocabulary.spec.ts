@@ -2,24 +2,22 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * One tier word on the wire: a table in the source's own connection is
- * `database`, wherever a tier is produced. `colocated`, the word releases
- * before this one produced, stays an accepted value of the API enums that
- * carried it, so a client or a stored record holding it still validates.
+ * One word per place, on every wire field and metric label: a table in the
+ * source's own connection is `database`, and an extract's table, in a managed
+ * DuckLake catalog, is `extract`, wherever a tier is produced.
  */
 
 import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { BUILD_TIERS } from "../../materialization_metrics";
-import { tierOf } from "./plan/refusal_key";
 import {
-   DEPRECATED_PREAGGREGATE_ANNOTATION_CODE,
-   ROLLUP_NAMESPACE_DEPRECATED_CODE,
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
-} from "../annotation_reader";
+} from "../core/annotations/annotation_reader";
+import { GATE_TIERS } from "./domain/gate_policy";
 import { isRollupOrigin, originOf, originOfTable } from "./domain/table_plans";
+import { STORED_TIERS, TIERS } from "./domain/vocabulary";
 
 // Line endings normalized: a Windows checkout reads the file with CRLF.
 const API_DOC = fs
@@ -40,72 +38,57 @@ function enumOf(schema: string, property: string): string[] {
 }
 
 describe("the tier vocabulary", () => {
-   it("produces database, never colocated", () => {
-      expect(tierOf(undefined)).toBe("database");
-      expect(tierOf("lake")).toBe("storage");
-      expect([...BUILD_TIERS]).toEqual(["database", "storage"]);
+   it("produces database and extract, never colocated or storage", () => {
+      expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
+      expect([...TIERS]).toEqual(["database", "extract"]);
    });
 
-   it("keeps colocated an accepted value of RefusedSource.tier", () => {
-      expect(enumOf("RefusedSource", "tier")).toEqual([
-         "storage",
-         "database",
-         "preaggregate",
-         "colocated",
-      ]);
+   it("keeps stored tables, their gates and their serve verdicts in database alone", () => {
+      expect([...STORED_TIERS]).toEqual(["database"]);
+      expect([...GATE_TIERS]).toEqual(["database"]);
    });
 
-   it("documents colocated as retained on ServeVerdict.tier", () => {
+   it("lists database and extract on RefusedSource.tier", () => {
+      expect(enumOf("RefusedSource", "tier")).toEqual(["database", "extract"]);
+   });
+
+   it("documents database alone on ServeVerdict.tier", () => {
       const start = API_DOC.indexOf("\n    ServeVerdict:\n");
       const block = API_DOC.slice(start, start + 4000);
-      expect(block).toMatch(/`database`[\s\S]*`colocated` is\s+retained/);
+      expect(block).toMatch(/`database`/);
+      expect(block).not.toContain("colocated");
    });
 });
 
 describe("the rollup vocabulary", () => {
-   it("produces rollup as a rollup's origin, and reads preaggregate as one", () => {
+   it("produces rollup as a rollup's origin, and no longer reads preaggregate as one", () => {
       expect(originOfTable("rollup", "r@file:///m.malloy")).toBe("rollup");
-      expect(originOf("preaggregate")).toBe("rollup");
-      expect(originOf(undefined)).toBe("persist");
-      expect(isRollupOrigin("preaggregate")).toBe(true);
+      expect(originOf(undefined)).toBe("materialize");
+      // An entry a release before 0.28.0 stored with `persist` reads as
+      // `materialize`; null, as an absent origin, too.
+      expect(originOf("persist")).toBe("materialize");
+      expect(originOf(null)).toBe("materialize");
+      expect(originOf("rollup")).toBe("rollup");
+      expect(isRollupOrigin("preaggregate")).toBe(false);
       expect(isRollupOrigin("rollup")).toBe(true);
       expect(isRollupOrigin("persist")).toBe(false);
    });
 
-   it("names its codes for #(rollup), the old spelling only on the warning about it", () => {
+   it("names its codes for #(rollup)", () => {
       expect(ROLLUP_NOT_BUILT_CODE).toBe("rollup-not-built");
       expect(ROLLUP_INVALID_CODE).toBe("rollup-invalid");
-      expect(DEPRECATED_PREAGGREGATE_ANNOTATION_CODE).toBe(
-         "deprecated-preaggregate-annotation",
-      );
-      expect(ROLLUP_NAMESPACE_DEPRECATED_CODE).toBe(
-         "deprecated-rollup-namespace",
-      );
    });
 
-   it("keeps preaggregate an accepted origin where releases wrote it, and produces none on new fields", () => {
+   it("lists preaggregate on no origin, a manifest entry's included", () => {
       for (const schema of [
-         "PersistSourcePlan",
          "ManifestEntry",
-         "StorageServeBinding",
-      ]) {
-         expect(enumOf(schema, "origin")).toEqual([
-            "persist",
-            "materialize",
-            "view",
-            "query",
-            "rollup",
-            "preaggregate",
-         ]);
-      }
-      for (const schema of [
+         "PersistSourcePlan",
          "RefusedSource",
          "QueryPathServer",
          "QueryPathCandidate",
          "QueryPathNearby",
       ]) {
          expect(enumOf(schema, "origin")).toEqual([
-            "persist",
             "materialize",
             "view",
             "query",
@@ -114,7 +97,17 @@ describe("the rollup vocabulary", () => {
       }
    });
 
-   it("lists each renamed code as retained", () => {
+   it("lists no freshness field on a manifest entry but its dataAsOf", () => {
+      const start = API_DOC.indexOf("\n    ManifestEntry:\n");
+      const body = API_DOC.slice(start + 1);
+      const block = body.slice(0, body.search(/\n {4}[A-Za-z]+:\n/));
+      expect(block).toContain("\n        dataAsOf:\n");
+      for (const retired of ["freshnessWindowSeconds", "freshnessFallback"]) {
+         expect(block).not.toContain(`\n        ${retired}:\n`);
+      }
+   });
+
+   it("lists the rollup codes and none of their former names", () => {
       for (const code of [
          "preaggregate-invalid",
          "preaggregate-unknown-key",
@@ -125,12 +118,8 @@ describe("the rollup vocabulary", () => {
          "preaggregate-not-mergeable",
          "preaggregate-join-one-key-repeated",
       ]) {
-         expect(API_DOC).toContain(`\`${code}\``);
+         expect(API_DOC).not.toContain(`\`${code}\``);
       }
-      // The warning's old code is repeated beside the new one this release.
-      expect(API_DOC).toMatch(
-         /`preaggregate-not-built` is\s+`rollup-not-built`'s former name/,
-      );
       for (const code of [
          "rollup-not-a-measure",
          "rollup-unknown-grain",

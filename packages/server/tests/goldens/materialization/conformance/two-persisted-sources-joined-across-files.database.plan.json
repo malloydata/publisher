@@ -1,0 +1,208 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "dim_c@<pkg>/m.malloy": [],
+          "fact_s@<pkg>/m.malloy": []
+        },
+        "order": [
+          "dim_c@<pkg>/m.malloy",
+          "fact_s@<pkg>/m.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "dim_c@<pkg>/m.malloy": "materialize",
+      "fact_s@<pkg>/m.malloy": "materialize"
+    },
+    "materializePlans": {
+      "dim_c@<pkg>/m.malloy": {
+        "buildSourceName": "dim_c__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "segment",
+            "computed": false,
+            "dimension": "segment"
+          }
+        ],
+        "persist": {
+          "name": "dim_database"
+        },
+        "sourceID": "dim_c@<pkg>/m.malloy",
+        "sourceName": "dim_c",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "segment",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "fact_s@<pkg>/m.malloy": {
+        "buildSourceName": "fact_s__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "customer_id",
+            "computed": false,
+            "dimension": "customer_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "fact_database"
+        },
+        "sourceID": "fact_s@<pkg>/m.malloy",
+        "sourceName": "fact_s",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "customer_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "dim_c@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "fact_s@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "dim_c@<pkg>/m.malloy": "m.malloy",
+      "fact_s@<pkg>/m.malloy": "m.malloy"
+    }
+  },
+  "loadWarnings": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "dim_c@<pkg>/m.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "fact_s@<pkg>/m.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "dim_c@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "dim_database"
+        },
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "segment",
+            "type": "string"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "dim_c",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c",
+        "sourceID": "dim_c@<pkg>/m.malloy",
+        "sql": "sha256:bdab8c28cb0a7dbb"
+      },
+      "fact_s@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "fact_database"
+        },
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "customer_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "fact_s",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "66d9b3db4c817ea57cbccf46837b0a9a0473bfedb880b10f1e0b01518a830cae",
+        "sourceID": "fact_s@<pkg>/m.malloy",
+        "sql": "sha256:8ef05e37e9bb47eb"
+      }
+    }
+  }
+}

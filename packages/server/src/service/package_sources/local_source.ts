@@ -4,8 +4,12 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { PackageNotFoundError } from "../../errors";
+import {
+   PackageArchiveInvalidError,
+   PackageFetchFailedError,
+} from "../../errors";
 import { assertSafeEnvironmentPath } from "../../path_safety";
+import { redactLocation } from "../../redaction";
 import type { PackageFetchOptions, PackageSource } from "./types";
 import { extractZipInto } from "./zip";
 
@@ -40,7 +44,7 @@ export function resolvePackageLocation(
       const home = homeDir ?? os.homedir();
       if (!home) {
          throw new Error(
-            `Cannot expand "~" in location "${location}": home directory is not set`,
+            `Cannot expand "~" in location "${redactLocation(location)}": home directory is not set`,
          );
       }
       expanded = path.join(home, location.slice(2));
@@ -56,16 +60,19 @@ export class LocalPackageSource implements PackageSource {
    async fetch(
       environmentPath: string,
       absoluteTargetPath: string,
-      { environmentName, packageName }: PackageFetchOptions,
+      { environmentName, packageName, signal }: PackageFetchOptions,
    ): Promise<void> {
       // `environmentPath` is the operator-supplied mount source and may
       // legitimately be a relative path that resolves outside the
       // server root; only the target is asserted.
       assertSafeEnvironmentPath(absoluteTargetPath);
+      // Nothing at the location is the location refusing, as an object store's 404 is
+      // (a not-found answer is only that the environment does not hold the package).
       const notFound = () =>
-         new PackageNotFoundError(
+         new PackageFetchFailedError(
             // Named by the package: the location is the server's path.
             `Package ${packageName} for environment ${environmentName} not found at its configured location`,
+            "refused",
          );
       const source = await fs.promises.stat(environmentPath).catch((error) => {
          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -76,7 +83,7 @@ export class LocalPackageSource implements PackageSource {
       if (environmentPath.endsWith(".zip") && source.isFile()) {
          // Extract straight into the server-owned target: nothing is written
          // beside the archive, so a read-only mount works.
-         await extractZipInto(environmentPath, absoluteTargetPath);
+         await extractZipInto(environmentPath, absoluteTargetPath, { signal });
       } else if (source.isDirectory()) {
          await fs.promises.rm(absoluteTargetPath, {
             recursive: true,
@@ -90,7 +97,10 @@ export class LocalPackageSource implements PackageSource {
             verbatimSymlinks: true,
          });
       } else {
-         throw notFound();
+         // Present, but no package this server loads.
+         throw new PackageArchiveInvalidError(
+            `Package ${packageName} for environment ${environmentName} is neither a directory nor a .zip at its configured location`,
+         );
       }
    }
 }

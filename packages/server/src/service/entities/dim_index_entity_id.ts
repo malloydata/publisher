@@ -19,8 +19,9 @@
  * reports no fingerprint.
  */
 
-import { createHash } from "crypto";
-import { quotedIdentifier, quotedPath } from "../malloy_text";
+import type { RecordedBuildIds } from "../materialization/domain/index_upstreams";
+import { quotedIdentifier, quotedPath } from "../core/malloy_text";
+import { sha256Hex } from "../address/digest";
 
 /**
  * The definitional inputs reported for a single ``#(index)``-tagged
@@ -30,6 +31,11 @@ import { quotedIdentifier, quotedPath } from "../malloy_text";
 export interface DimIndexFingerprintInputs {
    sqlFingerprint: string;
    requiredFilterDimensions: string[];
+   /**
+    * The build IDs its query compiles through (`index_reach_record.ts`):
+    * internal, read by the build plan's `indexes`, never by `/entities`.
+    */
+   recordedBuildIds?: RecordedBuildIds;
 }
 
 /**
@@ -39,7 +45,8 @@ export interface DimIndexFingerprintInputs {
  * host recomputing the fingerprint in another language gets the same value.
  */
 export function computeSqlFingerprint(compiledSql: string): string {
-   return createHash("sha256").update(compiledSql, "utf8").digest("hex");
+   // Its own preimage, kept: the host recomputes it.
+   return sha256Hex(compiledSql);
 }
 
 const leafOf = (path: string): string => path.split(".").at(-1) ?? path;

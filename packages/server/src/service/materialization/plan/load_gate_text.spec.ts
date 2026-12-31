@@ -3,7 +3,7 @@
 
 import { afterAll, describe, expect, it } from "bun:test";
 import type { components } from "../../../api";
-import type { PackageAnnotationFinding } from "../../annotation_reader";
+import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
 import { loadGateText } from "./load_gate_text";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { computePackageBuildPlan } from "./build_plan_compile";
@@ -38,7 +38,7 @@ function planOf(
 
 const COLLISION: PackageAnnotationFinding = {
    route: "materialize",
-   tier: "malformed",
+   outcome: "malformed",
    code: "materialization-table-collision",
    message: '#(materialize) on source "x" is invalid: its name= `t` is a table',
    subject: "x",
@@ -66,14 +66,14 @@ describe("loadGateText", () => {
                COLLISION,
                {
                   route: "@",
-                  tier: "unservable",
+                  outcome: "unservable",
                   code: "persist-not-built",
                   message: "valid, refused alone",
                },
             ],
             incrementalDeclarations: {},
          },
-         { enforceCollisions: true, versionScoped: false },
+         { versionScoped: false },
       );
       const lines = text.split("\n");
       expect(lines[0]).toEndWith(". [materialization-table-collision]");
@@ -82,30 +82,6 @@ describe("loadGateText", () => {
       ).toHaveLength(1);
       expect(text).not.toContain("valid, refused alone");
       expect(text).not.toContain('"c"');
-   });
-
-   it("under the opt-out, refuses collisions alone rather than failing", () => {
-      expect(
-         loadGateText(
-            {
-               plan: planOf({
-                  "a@file:///m.malloy": {
-                     name: "a",
-                     tableName: "t",
-                     address: "ba",
-                  },
-                  "b@file:///m.malloy": {
-                     name: "b",
-                     tableName: "t",
-                     address: "bb",
-                  },
-               }),
-               annotationFindings: [COLLISION],
-               incrementalDeclarations: {},
-            },
-            { enforceCollisions: false, versionScoped: false },
-         ),
-      ).toBe("");
    });
 });
 
@@ -118,13 +94,13 @@ describe("loadGateText over files a run compiles", () => {
    const HEADER = "##! experimental { persistence composite_sources }\n";
    for (const [label, model, code] of [
       [
-         "#@ preaggregate bogus=1",
-         `${HEADER}source: o is ${ROWS} extend {\n  #@ preaggregate grain="category" bogus=1\n  measure: total is amount.sum()\n}\n`,
+         "#(rollup) bogus=1",
+         `${HEADER}source: o is ${ROWS} extend {\n  #(rollup) grain=["category"] bogus=1\n  measure: total is amount.sum()\n}\n`,
          "rollup-unknown-key",
       ],
       [
-         "#@ preaggregate storage=@env.X",
-         `${HEADER}source: o is ${ROWS} extend {\n  #@ preaggregate grain="category" storage=@env.X\n  measure: total is amount.sum()\n}\n`,
+         "#(rollup) storage=@env.X",
+         `${HEADER}source: o is ${ROWS} extend {\n  #(rollup) grain=["category"] storage=@env.X\n  measure: total is amount.sum()\n}\n`,
          "rollup-invalid",
       ],
       [
@@ -151,10 +127,11 @@ describe("loadGateText over files a run compiles", () => {
                   ? { modelGateLines: plan.modelGateLines }
                   : {}),
             },
-            { enforceCollisions: true, versionScoped: false },
+            { versionScoped: false },
          );
          expect(text).toContain(`[${code}]`);
-         expect(text).toContain("model.malloy: ");
+         // A near miss names its line after the file; other lines name the file alone.
+         expect(text).toMatch(/^model\.malloy( line \d+)?: /m);
       });
    }
 });

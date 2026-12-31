@@ -1,0 +1,15 @@
+##! experimental { persistence }
+source: base is duckdb.sql("SELECT 1 AS a, 2 AS b") extend {
+  #(index) refresh="full" sharing="org"
+  dimension: a2 is a
+  #(doc) "two fields"
+  dimension: c is a, d is b
+  #(carries) "pii"
+  dimension: e is b
+}
+
+#(materialize) queryMetadata.team="ops"
+source: keyed is base -> { group_by: a, b }
+
+#(materialize) freshness.window="24h" freshness.fallback="fail"
+source: fresh is base -> { group_by: a }

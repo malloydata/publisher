@@ -1,0 +1,30 @@
+# Where each step of a run finds its servers. Read, through
+# skills/eval-answer/scripts/config.py, by every eval script that takes --set;
+# a flag still overrides any of it.
+
+[model]                  # the Publisher the answerer queries
+environment = "examples"
+package     = "storefront"
+repo        = "../../storefront"    # examples/storefront, the package under test
+port        = 4811    # not 4000/4040, which a Publisher started the usual way holds
+mcp_port    = 4812
+
+[truth]                  # a second Publisher, which the answerer has no route to
+environment = "truth"
+# A copy of examples/storefront-tour-truth under the workdir (README, "Run it"),
+# outside examples/storefront: Publisher serves every .malloy under a package
+# directory, so a truth package in there is served to the answerer. The copy
+# is also the history package: R's rows and the history app go into it, and
+# this server serves them, so nothing lands in this repository.
+package_dir = "~/.malloy-eval/storefront-tour/storefront-tour-truth"
+port        = 4881
+mcp_port    = 4882
+
+[paths]
+# Runs, server roots and the rows R stores go here, outside this repository.
+workdir = "~/.malloy-eval/storefront-tour"
+
+[storage]
+# R's rows go to <[truth] package_dir>/rows, inside the served copy, where
+# R publish-recording builds the history app.
+kind = "local"

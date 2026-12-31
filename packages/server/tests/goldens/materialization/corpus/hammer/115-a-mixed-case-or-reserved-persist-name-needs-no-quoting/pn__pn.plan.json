@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -15,12 +14,83 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "mixed@<hammer>/pn/pn.malloy": "persist",
-      "reserved@<hammer>/pn/pn.malloy": "persist"
+      "mixed@<hammer>/pn/pn.malloy": "materialize",
+      "reserved@<hammer>/pn/pn.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "mixed@<hammer>/pn/pn.malloy": {
+        "buildSourceName": "mixed__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "OrdersDaily"
+        },
+        "sourceID": "mixed@<hammer>/pn/pn.malloy",
+        "sourceName": "mixed",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "reserved@<hammer>/pn/pn.malloy": {
+        "buildSourceName": "reserved__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          },
+          {
+            "column": "n",
+            "computed": false,
+            "dimension": "n"
+          }
+        ],
+        "persist": {
+          "name": "order"
+        },
+        "sourceID": "reserved@<hammer>/pn/pn.malloy",
+        "sourceName": "reserved",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "n",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "mixed@<hammer>/pn/pn.malloy": {
@@ -61,9 +131,9 @@
     "refusedSources": {},
     "sources": {
       "mixed@<hammer>/pn/pn.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "OrdersDaily",
-          "storage": "lake"
+          "name": "OrdersDaily"
         },
         "columns": [
           {
@@ -80,15 +150,22 @@
         "freshness": null,
         "modelPath": "pn.malloy",
         "name": "mixed",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.pn_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "2bf93368f93ec56cbf5330260968f708d32d8358e1481cc85525f1bf3cfc64da",
+        "sourceEntityId": "feb085aadd19a435d1cbc9d311e491a0f6b67fb83d1ea16f98c518fb4f8de5e1",
         "sourceID": "mixed@<hammer>/pn/pn.malloy",
-        "sql": "sha256:b554ed61ddcccd23"
+        "sql": "sha256:396756a1dac6012a"
       },
       "reserved@<hammer>/pn/pn.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "order"
         },
@@ -111,13 +188,19 @@
         "freshness": null,
         "modelPath": "pn.malloy",
         "name": "reserved",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.pn_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "a8e819d69e4003aeabb8a41ba2bd20188a4120cd183a0115b867e51bec4e7d6a",
+        "sourceEntityId": "7a259844483f9cea91d04d7faefc92b62fbc00b48379393e1d5f63cbbab9cfe3",
         "sourceID": "reserved@<hammer>/pn/pn.malloy",
-        "sql": "sha256:3cdc8e792f898280"
+        "sql": "sha256:f5163fa9a3f9937c"
       }
     }
   }

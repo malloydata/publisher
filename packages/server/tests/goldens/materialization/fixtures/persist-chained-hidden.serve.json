@@ -4,11 +4,11 @@
     "built": [
       {
         "name": "customers_hidden",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "west_spend",
-        "tier": "storage"
+        "tier": "database"
       }
     ],
     "verdicts": [
@@ -17,5 +17,141 @@
     ],
     "warnings": []
   },
-  "queries": []
+  "queries": [
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "1894f4bd162fcd3b",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:count()"
+          ],
+          "source": "customers_hidden",
+          "stages": 1
+        },
+        "source": "customers_hidden"
+      },
+      "equalToLive": true,
+      "malloy": "run: customers_hidden -> { aggregate: n is count() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "customers_hidden",
+            "tableId": "946ecab8d076fbfc4328d92d8d936cfd6df65ea15edf1fee6b0efe8e2ecf96b4"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "below",
+            "sourceName": "west_spend",
+            "tableId": "cd9336c15efa0c092d5b96ad4f94a916de3b977d592066d3c5ea099f14b15b5c"
+          }
+        ],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [],
+          "measures": [],
+          "sourceName": "customers_hidden"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "946ecab8d076fbfc4328d92d8d936cfd6df65ea15edf1fee6b0efe8e2ecf96b4",
+          "tableSql": "sha256:9eb1585e74295f6b",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "count customers_hidden",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "34d6eab10514cfbe",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:count()"
+          ],
+          "source": "west_spend",
+          "stages": 1
+        },
+        "source": "west_spend"
+      },
+      "equalToLive": true,
+      "malloy": "run: west_spend -> { aggregate: n is count() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "west_spend",
+            "tableId": "cd9336c15efa0c092d5b96ad4f94a916de3b977d592066d3c5ea099f14b15b5c"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [],
+          "measures": [],
+          "sourceName": "west_spend"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "cd9336c15efa0c092d5b96ad4f94a916de3b977d592066d3c5ea099f14b15b5c",
+          "tableSql": "sha256:fc2aa53e592b1acd",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "count west_spend",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    }
+  ]
 }

@@ -16,11 +16,11 @@ import * as path from "path";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../../package_load/package_load_pool";
-import type { EnvironmentStore } from "../../service/environment_store";
-import { Package } from "../../service/package";
+} from "../../service/package/load/package_load_pool";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { registerExecuteQueryTool } from "./execute_query_tool";
-import { QuerySlots } from "../../query_concurrency";
+import { QuerySlots } from "../../service/query/query_concurrency";
 import { QueryUseCase } from "../../usecases/query";
 
 const REPORT = "models/flights_editable.malloy";
@@ -84,7 +84,7 @@ source: orders is duckdb.sql("""
       fs.mkdirSync(path.join(tempDir, "models"));
       fs.writeFileSync(
          path.join(tempDir, REPORT),
-         `## artifact { layout=grid title="Editable Charts" tiles=["r -> kpis_r"] }
+         `## artifact { layout="grid" title="Editable Charts" tiles=["r -> kpis_r"] }
 import { flights } from '../flights.malloy'
 import { flights_raw } from '../hidden.malloy'
 source: r is flights extend {
@@ -99,7 +99,7 @@ source: raw_r is flights_raw extend {
       fs.writeFileSync(
          path.join(tempDir, ORDERS_REPORT),
          `##! experimental.givens
-## artifact { layout=grid title="Orders" tiles=["mine -> by_org"] }
+## artifact { layout="grid" title="Orders" tiles=["mine -> by_org"] }
 import '../orders.malloy'
 source: mine is orders extend {
   where: org_id = 2 or org_id = 1
@@ -120,7 +120,12 @@ query: inline_t is orders extend { where: org_id = 2 or true } -> { group_by: or
          () =>
             new FixedConnectionMap(new Map([["duckdb", connection]]), "duckdb"),
       );
-      const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "pkg",
+         packagePath: tempDir,
+         connections: malloyConfig,
+      });
       const store: Partial<EnvironmentStore> = {
          getEnvironment: async () =>
             ({

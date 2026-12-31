@@ -5,11 +5,7 @@
 
 import { describe, expect, it } from "bun:test";
 
-import {
-   declarableColumns,
-   storedMalloyType,
-   storedMalloyTypeFor,
-} from "./stored_column_types";
+import { storedMalloyType, storedMalloyTypeFor } from "./stored_column_types";
 
 describe("storedMalloyType", () => {
    it.each([
@@ -101,6 +97,17 @@ describe("storedMalloyTypeFor", () => {
    });
 
    it.each([
+      [
+         "a struct naming one live field twice and lacking the other",
+         "STRUCT(a VARCHAR, a VARCHAR)",
+         {
+            type: "record",
+            fields: [
+               { name: "a", type: "string" },
+               { name: "b", type: "string" },
+            ],
+         },
+      ],
       ["a bigint live keeps every digit of", "BIGINT[]", list(n("bigint"))],
       [
          "a bigint in a struct",
@@ -125,23 +132,5 @@ describe("storedMalloyTypeFor", () => {
       ["a list live types as a scalar", "VARCHAR[]", { type: "string" }],
    ])("declares nothing for %s", (_label, stored, field) => {
       expect(storedMalloyTypeFor(stored, field, true)).toBeUndefined();
-   });
-});
-
-describe("declarableColumns", () => {
-   it("declares what reads back faithfully and leaves the rest out, by name and type", () => {
-      expect(
-         declarableColumns([
-            { name: "id", type: "BIGINT" },
-            { name: "tags", type: "VARCHAR[]" },
-            { name: "attrs", type: " MAP(VARCHAR, INTEGER) " },
-         ]),
-      ).toEqual({
-         declared: [
-            { name: "id", type: "BIGINT", malloyType: "number" },
-            { name: "tags", type: "VARCHAR[]", malloyType: "string[]" },
-         ],
-         leftOut: [{ name: "attrs", type: "MAP(VARCHAR, INTEGER)" }],
-      });
    });
 });

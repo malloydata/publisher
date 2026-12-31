@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,11 +12,42 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/xm/agg.malloy": "persist"
+      "daily@<hammer>/xm/agg.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/xm/agg.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "xm_daily"
+        },
+        "sourceID": "daily@<hammer>/xm/agg.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/xm/agg.malloy": {
@@ -49,9 +79,9 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/xm/agg.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "xm_daily",
-          "storage": "lake"
+          "name": "xm_daily"
         },
         "columns": [
           {
@@ -68,13 +98,19 @@
         "freshness": null,
         "modelPath": "agg.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.xm_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "63d8dd1dc6aeee48cfe006a886d4bae882b9bcca39c2e0bf7708366cecdc0a9f",
+        "sourceEntityId": "fe482ce12133987f0fb76c465b08906b95c4fcc02aab6b3fd32165941df75a45",
         "sourceID": "daily@<hammer>/xm/agg.malloy",
-        "sql": "sha256:661c686f298f829c"
+        "sql": "sha256:1ddfd337a1837be6"
       }
     }
   }

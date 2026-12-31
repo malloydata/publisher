@@ -3,22 +3,22 @@
     "buildErrors": {},
     "built": [
       {
-        "name": "注文",
-        "tier": "storage"
+        "name": "via_sql",
+        "tier": "database"
       },
       {
         "name": "café",
-        "tier": "storage"
+        "tier": "database"
       },
       {
-        "name": "via_sql",
-        "tier": "storage"
+        "name": "注文",
+        "tier": "database"
       }
     ],
     "verdicts": [
-      "注文:serves",
       "café:serves",
-      "via_sql:serves"
+      "via_sql:serves",
+      "注文:serves"
     ],
     "warnings": []
   },
@@ -66,244 +66,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "materialize",
-            "relationship": "sibling",
-            "sourceName": "注文",
-            "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "summe"
-          ],
-          "sourceName": "café"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a non-ASCII source and field",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "件数"
-          },
-          {
-            "classifications": [],
-            "path": "地域"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "地域"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "be4c76ec8e054d3c",
-          "kind": "reduce",
-          "measures": [
-            "件数"
-          ],
-          "source": "注文",
-          "stages": 1
-        },
-        "source": "注文"
-      },
-      "equalToLive": true,
-      "malloy": "run: 注文 -> { group_by: 地域; aggregate: 件数 }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
-            "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
             "sourceName": "café",
-            "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "地域"
-          ],
-          "measures": [
-            "件数"
-          ],
-          "sourceName": "注文"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a CJK source, dimension and measure",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "region"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region",
-            "total"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "97d96320f992b849",
-          "kind": "project",
-          "measures": [],
-          "source": "via_sql",
-          "stages": 1
-        },
-        "source": "via_sql"
-      },
-      "equalToLive": true,
-      "malloy": "run: via_sql -> { select: * }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region",
-            "total"
-          ],
-          "measures": [],
-          "sourceName": "via_sql"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a source over a SQL block with Malloy in it",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "region"
-          },
-          {
-            "classifications": [],
-            "path": "summe"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "c66418bdb4e46d0b",
-          "kind": "reduce",
-          "measures": [
-            "summe"
-          ],
-          "source": "café",
-          "stages": 1
-        },
-        "source": "café"
-      },
-      "equalToLive": true,
-      "malloy": "run: café -> { group_by: region; aggregate: summe }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
+            "tableId": "4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d"
           }
         ],
         "notConsidered": [
@@ -313,7 +79,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "注文",
-            "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652"
+            "tableId": "69bbd69bdce3e98002c5d5ba4fafc726830b84d674552ca1dc95161addfa3bac"
           }
         ],
         "query": {
@@ -327,17 +93,21 @@
           "sourceName": "café"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe",
-          "tier": "storage",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d",
+          "tableSql": "sha256:d8762ab122ded980",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a non-ASCII source and field",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -385,17 +155,18 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
-            "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652"
+            "sourceName": "注文",
+            "tableId": "69bbd69bdce3e98002c5d5ba4fafc726830b84d674552ca1dc95161addfa3bac"
           }
         ],
         "notConsidered": [
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "café",
-            "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
+            "tableId": "4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d"
           }
         ],
         "query": {
@@ -409,17 +180,21 @@
           "sourceName": "注文"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
-          "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652",
-          "tier": "storage",
+          "tableId": "69bbd69bdce3e98002c5d5ba4fafc726830b84d674552ca1dc95161addfa3bac",
+          "tableSql": "sha256:d3a6d6b520b389dc",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a CJK source, dimension and measure",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -464,9 +239,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede"
+            "sourceName": "via_sql",
+            "tableId": "3fa59124aa4620aedbaa2c2a8ac68247147f0decbdb41b0d91a335acdb0a4a68"
           }
         ],
         "notConsidered": [],
@@ -480,17 +256,21 @@
           "sourceName": "via_sql"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede",
-          "tier": "storage",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "3fa59124aa4620aedbaa2c2a8ac68247147f0decbdb41b0d91a335acdb0a4a68",
+          "tableSql": "sha256:2d02156255496fdd",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a source over a SQL block with Malloy in it",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     }
   ]

@@ -61,12 +61,31 @@ describe("collection routes refuse ?reload", () => {
       );
    });
 
-   it("environments collection: 400 naming the per-environment route", async () => {
+   it("environments collection: 400 naming the per-package route", async () => {
       const { status, json } = await body(`/api/v0/environments?reload=true`);
       expect(status).toBe(400);
       expect(json.message).toContain(
-         "/api/v0/environments/{environmentName}?reload=true",
+         "/api/v0/environments/{environmentName}/packages/{packageName}?reload=true",
       );
+   });
+
+   it("one environment: reload is refused, since 0.27.0 removed it, on the legacy /projects alias too", async () => {
+      // Any value but false, before the lookup: a missing environment is 400.
+      for (const base of ["environments", "projects"]) {
+         for (const value of ["true", "1", "yes", "true&reload=1"]) {
+            const { status, json } = await body(
+               `/api/v0/${base}/${MISSING_ENV}?reload=${value}`,
+            );
+            expect(status).toBe(400);
+            expect(json.message).toContain(
+               "Environment reload was removed in 0.27.0",
+            );
+         }
+         const { status } = await body(
+            `/api/v0/${base}/${MISSING_ENV}?reload=false`,
+         );
+         expect(status).toBe(404);
+      }
    });
 
    it("the legacy /projects collections refuse it too", async () => {
@@ -85,7 +104,7 @@ describe("collection routes refuse ?reload", () => {
       const projects = await body(`/api/v0/projects?reload=true`);
       expect(projects.status).toBe(400);
       expect(projects.json.message).toContain(
-         "/api/v0/projects/{projectName}?reload=true",
+         "/api/v0/projects/{projectName}/packages/{packageName}?reload=true",
       );
    });
 
@@ -121,7 +140,6 @@ describe("collection routes refuse ?reload", () => {
       // rather than just the message is what catches the guard being attached
       // to the wrong route.
       for (const path of [
-         `/api/v0/environments/${MISSING_ENV}?reload=true`,
          `/api/v0/environments/${MISSING_ENV}/packages/nope?reload=true`,
       ]) {
          const { status, json } = await body(path);
@@ -135,12 +153,10 @@ describe("collection routes refuse ?reload", () => {
    // instead of silently read as "do not reload".
    describe("per-resource routes refuse an unusable ?reload value", () => {
       const PER_RESOURCE = [
-         `/api/v0/environments/${MISSING_ENV}`,
          `/api/v0/environments/${MISSING_ENV}/packages/nope`,
          // The legacy `/projects/...` twins are the same routes under the
          // pre-rename surface, so a typo'd value has to fail there identically —
          // otherwise the bug just moves to the older path.
-         `/api/v0/projects/${MISSING_ENV}`,
          `/api/v0/projects/${MISSING_ENV}/packages/nope`,
       ];
 
@@ -162,7 +178,7 @@ describe("collection routes refuse ?reload", () => {
       it("400s on a repeated parameter", async () => {
          // No single value to honor, so it cannot be read as either boolean.
          const { status, json } = await body(
-            `/api/v0/environments/${MISSING_ENV}?reload=true&reload=1`,
+            `/api/v0/environments/${MISSING_ENV}/packages/nope?reload=true&reload=1`,
          );
          expect(status).toBe(400);
          expect(json.message).toContain("Invalid reload value");
@@ -184,29 +200,32 @@ describe("collection routes refuse ?reload", () => {
          );
       });
 
-      it("refuses a malformed dropTables with a fix that omits it", async () => {
+      it("refuses any other dropTables, false included, with a fix that omits it", async () => {
          // The malformed-boolean fix would suggest dropTables=true, which is
-         // refused too; an old client following it would loop.
-         for (const value of ["1", "yes"]) {
+         // refused too; an old client following it would loop. dropTables=false
+         // was accepted and ignored until 0.27.0, and says so.
+         for (const value of ["1", "yes", "false"]) {
             const path = `/api/v0/environments/${MISSING_ENV}/packages/nope/materializations/m1`;
             const res = await fetch(`${baseUrl}${path}?dropTables=${value}`, {
                method: "DELETE",
             });
             expect(res.status).toBe(400);
             const json = (await res.json()) as { message: string };
+            const lead =
+               value === "false"
+                  ? `dropTables=false was removed in 0.27.0`
+                  : `Invalid dropTables value "${value}"`;
             expect(json.message).toBe(
-               `Invalid dropTables value "${value}": a materialization delete ` +
+               `${lead}: a materialization delete ` +
                   `is record-only and takes no dropTables. Fix: DELETE ${path} ` +
-                  `(omit dropTables, or send dropTables=false).`,
+                  `(omit dropTables).`,
             );
          }
       });
 
-      it("accepts dropTables=false, which older clients send on every delete", async () => {
-         // It asks for exactly what a delete does, so it passes the guard to
-         // the real lookup (404 on a nonexistent environment).
+      it("passes a delete without dropTables to the lookup", async () => {
          const res = await fetch(
-            `${baseUrl}/api/v0/environments/${MISSING_ENV}/packages/nope/materializations/m1?dropTables=false`,
+            `${baseUrl}/api/v0/environments/${MISSING_ENV}/packages/nope/materializations/m1`,
             { method: "DELETE" },
          );
          expect(res.status).toBe(404);

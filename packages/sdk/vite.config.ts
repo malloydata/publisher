@@ -30,18 +30,11 @@ export default ({ mode }) => {
                "text/index": "./src/text-entry.ts",
             },
             name: "@malloy-publisher/sdk",
-            fileName: (format, entryName) => {
-               if (entryName === "index") {
-                  return `index.${format}.js`;
-               } else if (entryName === "client/index") {
-                  return `client/index.${format}.js`;
-               } else if (entryName === "builder/index") {
-                  return `builder/index.${format}.js`;
-               } else if (entryName === "text/index") {
-                  return `text/index.${format}.js`;
-               }
-               return `${entryName}.${format}.js`;
-            },
+            // The package is "type": "module", so Node reads every `.js` file
+            // as ESM. A CommonJS file must end in `.cjs` or `require()` throws
+            // (#1775). The rollup outputs below set the same names.
+            fileName: (format, entryName) =>
+               format === "cjs" ? `${entryName}.cjs` : `${entryName}.es.js`,
             formats: ["cjs", "es"],
          },
          rollupOptions: {
@@ -101,8 +94,13 @@ export default ({ mode }) => {
                {
                   format: "cjs",
                   exports: "named",
-                  entryFileNames: "[name].cjs.js",
-                  chunkFileNames: "[name]-[hash].cjs.js",
+                  // A dependency's CommonJS build often sets `__esModule` and
+                  // puts its default export on `.default` (@emotion/styled,
+                  // markdown-to-jsx). "auto" reads `.default` there; rollup's
+                  // own default calls the module object, and require() throws.
+                  interop: "auto",
+                  entryFileNames: "[name].cjs",
+                  chunkFileNames: "[name]-[hash].cjs",
                   // Don't preserve modules for CJS to avoid resolution issues
                   preserveModules: false,
                },

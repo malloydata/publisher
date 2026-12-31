@@ -11,11 +11,11 @@
  */
 
 import { QueryController } from "./controller/query.controller";
-import { QuerySlots } from "./query_concurrency";
+import { QuerySlots } from "./service/query/query_concurrency";
 import type {
    McpExposureReader,
    PackageLookup,
-} from "./service/environment_ports";
+} from "./service/server_root/environment_ports";
 import { QueryUseCase } from "./usecases/query";
 import type { Connection } from "@malloydata/malloy";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
@@ -28,11 +28,13 @@ import {
    StorageAccessDeniedError,
 } from "./errors";
 import { logger } from "./logger";
-import { redactSignedUrlParams, redactStorageUrls } from "./pg_helpers";
-import { outcomeOf } from "./service/access_record";
-import type { ConnectionAdmin } from "./service/environment_ports";
-import { mapRunError } from "./service/query_execution";
+import { REDACTION_PASSES_FOR_TESTS } from "./redaction";
+import { outcomeOf } from "./service/governance/access_record";
+import type { ConnectionAdmin } from "./service/server_root/environment_ports";
+import { mapRunError } from "./service/query/query_execution";
 import { fakeOf } from "./test_helpers/store_fakes";
+
+const { redactSignedUrlParams, redactStorageUrls } = REDACTION_PASSES_FOR_TESTS;
 
 // DuckDB httpfs's texts, as it raises them (GCS through its https endpoint,
 // S3, and gs://), each followed by the statement it echoes.
@@ -235,12 +237,14 @@ describe("P6-21: an object store's refusal", () => {
       expect((thrown as Error).message).not.toMatch(LEAKS);
    });
 
-   it("redactStorageUrls hides every object-store and HTTP URL", () => {
+   it("redactStorageUrls hides every storage location, not another link", () => {
       expect(
          redactStorageUrls(
-            "read 's3://b/k.parquet', gs://b/o and https://h.example/p?q=1 (x)",
+            "read 's3://b/k.parquet', gs://b/o, https://storage.googleapis.com/b/o and https://h.example/p?q=1 (x)",
          ),
-      ).toBe("read '<storage path>', <storage path> and <storage path> (x)");
+      ).toBe(
+         "read '<storage path>', <storage path>, <storage path> and https://h.example/p?q=1 (x)",
+      );
    });
 });
 
@@ -288,6 +292,7 @@ describe("P6-21: the query route judges a refusal by the environment's data path
          "https://storage.googleapis.com/credible-dev-ducklake/org_123/x.parquet";
       const model = {
          carriesReportTag: () => false,
+         assertFileOnSurface: () => {},
          runQuery: async () => {
             throw new StorageAccessDeniedError(GCS, "trips", url);
          },
@@ -313,20 +318,23 @@ describe("P6-21: the query route judges a refusal by the environment's data path
       try {
          await new QueryController(
             new QueryUseCase(store, new QuerySlots()),
-         ).getQuery({
-            environmentName: "env",
-            packageName: "pkg",
-            modelPath: "m.malloy",
-            sourceName: "",
-            queryName: "",
-            query: "run: trips -> { aggregate: n is count() }",
-            compactJson: true,
-            filterParams: {},
-            givens: undefined,
-            bypassAuthorize: false,
-            includeHiddenFilesAndSources: false,
-            identity: { caller: "test@example.com" },
-         });
+         ).getQuery(
+            {
+               environmentName: "env",
+               packageName: "pkg",
+               modelPath: "m.malloy",
+               sourceName: "",
+               queryName: "",
+               query: "run: trips -> { aggregate: n is count() }",
+               compactJson: true,
+               filterParams: {},
+               givens: undefined,
+               bypassAuthorize: false,
+               includeHiddenFilesAndSources: false,
+               identity: { caller: "test@example.com" },
+            },
+            { querySlotLabel: "spec" },
+         );
       } catch (error) {
          return error as StorageAccessDeniedError;
       } finally {

@@ -23,14 +23,21 @@ the join on `opps` as written, reading that re-rooted `grants`. So the `visible`
 dimension is evaluated over exactly the grant rows the live query would join, and
 two users of the same org get different answers from the same two tables.
 
-The join is admitted because its target is itself a persisted, storage-bound
-source this gate admits, joined by name. The gate still refuses the shapes the
-serve side cannot reproduce: a given in the join's `on:`, a join through an
-inline refinement, and a target that is not materialized into storage.
+Nothing about the join is in a stored table, so the database tier serves it
+whatever its target is: a persisted grant table, as here, re-rooted with its
+`where:` kept; one refined inline or not persisted, read live beside `opps`'s
+table in the same warehouse; or a given in the join's `on:`, evaluated per
+caller at read. Each answers every caller as live does
+(`persist_join_given_scoped_target.component.spec.ts` checks every shape, row by
+row, per caller).
+
+A query reads its stored tables all together or not at all
+([A query over several stored tables](../../../../docs/materialization.md#a-query-over-several-stored-tables)).
+Once the grant table is past its bound, a query that joins it reads `opps` live
+too, and each caller still sees only what the live grants allow. A query that
+does not reach the grant table keeps its own table.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.pvj_opps
 
@@ -76,18 +83,18 @@ source: raw_opps is orders_pg.sql('SELECT opp_id, org_id, restricted, amount FRO
 source: raw_grants is orders_pg.sql('SELECT org_id, user_id, opp_id FROM public.pvj_grants')
 source: raw_accounts is orders_pg.sql('SELECT account_id, org_id FROM public.pvj_accounts')
 
-#@ persist name="pvj_accounts" storage=lake
+#(materialize) name="pvj_accounts_t"
 source: accounts is raw_accounts -> { select: * } extend {
   where: org_id = $ORG_ID
   measure: account_count is count()
 }
 
-#@ persist name="pvj_grants" storage=lake
+#(materialize) name="pvj_grants_t" freshness.window="1h" freshness.fallback="live"
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
-#@ persist name="pvj_opps" storage=lake
+#(materialize) name="pvj_opps_t"
 source: opps is raw_opps -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
@@ -101,16 +108,16 @@ source: opps is raw_opps -> { select: * } extend {
 
 ## Publish
 
-expect binding: opps -> lake
-expect binding: grants -> lake
-expect binding: accounts -> lake
+expect binding: opps -> orders_pg
+expect binding: grants -> orders_pg
+expect binding: accounts -> orders_pg
 
-## Operator lake
+## Operator orders_pg
 
 One table per source, holding every org's and every user's rows.
 
 ```sql
-SELECT (SELECT count(*) FROM lake.pvj_opps) AS opps, (SELECT count(*) FROM lake.pvj_grants) AS grants;
+SELECT (SELECT count(*) FROM pvj_opps_t) AS opps, (SELECT count(*) FROM pvj_grants_t) AS grants;
 ```
 
 Expect:
@@ -150,7 +157,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=1; USER_ID=7
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -168,7 +175,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=1; USER_ID=8
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -186,7 +193,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=2; USER_ID=9
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -204,7 +211,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=2; USER_ID=7
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -220,10 +227,20 @@ User 7's grant on opp 2 is revoked in the warehouse.
 DELETE FROM pvj_grants WHERE user_id = 7 AND opp_id = 2;
 ```
 
+## Mutate orders_pg.pvj_opps
+
+Opp 1's amount changes too, so that each answer says where both tables were read
+from. For user 7: 300 is both stored, 150 both live, 100 stored opps under live
+grants, 350 live opps under stored grants.
+
+```sql
+UPDATE pvj_opps SET amount = 150 WHERE opp_id = 1;
+```
+
 ## Query user 7 sees (again)
 
 Still 300: the grant table's artifact still holds the revoked grant, and a live
-recompute would answer 100. This is the property an author trades for the tier —
+recompute would answer 150. This is the property an author trades for the tier —
 a revocation is visible only once the grant table rebuilds, so the grant table's
 freshness window is the revocation latency.
 
@@ -232,7 +249,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=1; USER_ID=7
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -242,22 +259,20 @@ Expect:
 
 ## Manifest pvj
 
-The host keeps `opps` and `accounts` bound and marks `grants` stale past its
-window with a live fallback, so the grant table's binding is withheld.
+The host keeps all three bound, and gives `grants` data as of 2020: past the
+bound its declared 1h window gives, so the grant table has expired. Its declared
+fallback is live.
 
-- opps -> pvj_opps @ lake (fallback=live)
-- grants -> pvj_grants @ lake (fallback=live, asof=2020-01-01T00:00:00Z, fresh=60)
-- accounts -> pvj_accounts @ lake (fallback=live)
+- opps -> pvj_opps_t
+- grants -> pvj_grants_t (asof=2020-01-01T00:00:00Z)
+- accounts -> pvj_accounts_t
 
-## Query user 7 sees, with the grant table withheld
+## Query user 7 sees, with the grant table expired
 
-With `grants` left out of the query's pin, the served copy keeps `grants` as
-written on `orders_pg`, and the join from `opps`'s lake table to it is refused
-across connections. The served copy leaves that join out with what reads it, so
-this query, which reads `visible`, is answered live, from the warehouse, where the
-revocation above has landed: 100, and two opps hidden. 300 would mean `visible`
-was evaluated over the stored grants the host withheld; any other answer would
-mean it was evaluated against no grants at all.
+One choice is made for the whole query: with `grants` expired, `opps` is read live
+as well, although its own table is good. Both changes above have landed: 150, and
+two opps hidden. 300 or 350 would mean the expired grants were still honored; 100
+would mean stored opps were judged by live grants, a mix of two moments.
 
 ```malloy
 run: opps -> { aggregate: visible_amount, hidden }
@@ -269,21 +284,54 @@ Expect:
 
 | visible_amount:num | hidden:int |
 | ------------------ | ---------- |
-| 100                | 2          |
+| 150                | 2          |
 
-## Query accounts, with the grant table withheld
+## Query user 8 sees, with the grant table expired
 
-`accounts` joins nothing caller-scoped, so it keeps every refinement — including
-the model measure below — and serves from its own table. Leaving out only what
-reads the stale table is what keeps it here: the failure costs the definitions
-that need the withheld table, and no sibling.
+The same org, live: user 8 still holds both grants, so nothing is hidden. 150
+would mean the caller's user was lost on the way to the live grants.
+
+```malloy
+run: opps -> { aggregate: visible_amount, hidden }
+```
+
+givens: ORG_ID=1; USER_ID=8
+
+Expect:
+
+| visible_amount:num | hidden:int |
+| ------------------ | ---------- |
+| 750                | 0          |
+
+## Query a user asking outside their org, with the grant table expired
+
+User 7 holds no grant in org 2, live as from the tables. 800 would mean a grant
+from another caller reached this one; anything from org 1 would mean `opps` lost
+its org term.
+
+```malloy
+run: opps -> { aggregate: visible_amount, hidden }
+```
+
+givens: ORG_ID=2; USER_ID=7
+
+Expect:
+
+| visible_amount:num | hidden:int |
+| ------------------ | ---------- |
+| 0                  | 1          |
+
+## Query accounts, with the grant table expired
+
+`accounts` does not reach the grant table, and its own table is good, so that
+table answers. An expired table sends live only the queries that read it.
 
 ```malloy
 run: accounts -> { aggregate: account_count }
 ```
 
 givens: ORG_ID=1; USER_ID=7
-servedFrom: storage
+servedFrom: database
 
 Expect:
 

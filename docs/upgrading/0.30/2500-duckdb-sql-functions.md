@@ -1,0 +1,9 @@
+---
+section: authors
+breaking: yes
+situation: `levenshtein()`, `damerau_levenshtein()`, `editdist3()`, `jaccard()`, `epoch_ms()`, `string_split()`, `list_zip()`, or `approx_quantile()` or `quantile_cont()` of a decimal, in hand-written DuckDB SQL; and `mode()`, `arg_max()`, `min_by()` or `string_agg(DISTINCT …)` with no order, in Malloy too (`string_agg_distinct()`)
+before: the first four compare bytes, so `levenshtein('é', 'e')` is 2; `epoch_ms()` drops the part of a timestamp below the millisecond, so 1.5 ms is 1; `string_split('', '')` is a list with one empty text; `list_zip()` gives structs with empty names; `approx_quantile()` of a decimal is a whole number
+after: the first four compare characters, so it is 1; `epoch_ms()` rounds, so it is 2; `string_split('', '')` is an empty list; `list_zip()` gives tuples, which read back as arrays, and a source with such a column is refused as the row on column types says; `approx_quantile()` of a decimal is a decimal, which changes the column's type too, and `quantile_cont()` of one with a list can differ in the last digit. The functions with no order can choose another of several equal values, or put the texts in another order. ASCII text, timestamps with no digits past the millisecond, and `string_split()` of any other text give the same answer as before. A filter over such a value can let other rows through
+action: check each limit that you compare a distance with, if your text is not all ASCII; write `epoch_ms(date_trunc('millisecond', t))` to drop the digits; handle an empty text before `string_split(s, '')`; give an order (`order_by:` in Malloy) where the choice or the order matters
+check: Search your models' DuckDB SQL and each `setupSQL` for `levenshtein(`, `editdist3(`, `jaccard(`, `epoch_ms(`, `string_split(`, `list_zip(` and `quantile`.
+---

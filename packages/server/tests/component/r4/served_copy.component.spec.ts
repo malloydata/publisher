@@ -12,7 +12,6 @@
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import type { ModelMaterializer } from "@malloydata/malloy";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -21,6 +20,11 @@ import {
    type R4Query,
 } from "./harness";
 import type { ServedCopyServe } from "../../../src/service/materialization/serve/served_copy_serve";
+import {
+   freshLoadPool,
+   loadFixture,
+   type LoadedFixture,
+} from "../../../src/test_helpers/conformance/package_runner";
 
 const seedSql = [
    `CREATE TABLE ev AS SELECT * FROM (VALUES
@@ -31,10 +35,18 @@ const seedSql = [
     ) AS t(id, region, amt, d)`,
 ];
 
-const model = `##! experimental { persistence }
-source: ev is duckdb.table('ev')
+const EV_CSV = [
+   "id,region,amt,d",
+   "1,east,10.5,2026-01-01",
+   "2,east,20.0,2026-01-02",
+   "3,west,5.5,2026-01-02",
+   "4,west,1.0,2026-01-03",
+].join("\n");
 
-#@ persist name="daily" storage="lake"
+const modelOver = (ev: string) => `##! experimental { persistence }
+source: ev is ${ev}
+
+#(materialize)
 source: daily is ev -> {
   group_by: region, d
   aggregate: total is amt.sum(), n is count()
@@ -59,9 +71,11 @@ source: weekly is daily -> {
 }
 `;
 
+const model = modelOver("duckdb.table('ev')");
+
 async function expectServedCopy(fixture: R4Fixture, query: R4Query) {
    const run = await fixture.run(query);
-   expect(run.servedFrom).toBe("storage");
+   expect(run.servedFrom).toBe("database");
    expect(run.servedVia).toBe("served_copy");
    expect(rowDifference(run.live, run.served)).toBeUndefined();
    return run;
@@ -87,7 +101,6 @@ const queries: R4Query[] = [
 ];
 
 describe("R4: the served copy answers equal to live", () => {
-   useMaterializationOn();
    afterAll(async () => {
       await disposeScenarios();
    });
@@ -98,6 +111,7 @@ describe("R4: the served copy answers equal to live", () => {
          fixture = await buildScenario({
             files: { "m.malloy": model },
             seedSql,
+            materialize: true,
          });
       });
       for (const query of queries) {
@@ -113,6 +127,7 @@ describe("R4: the served copy answers equal to live", () => {
          fixture = await buildScenario({
             files: { "m.malloy": model },
             seedSql,
+            materialize: true,
          });
       });
       it("is declined by the served copy and recomputed", async () => {
@@ -133,6 +148,7 @@ describe("R4: the served copy answers equal to live", () => {
          fixture = await buildScenario({
             files: { "m.malloy": model },
             seedSql,
+            materialize: true,
          });
       });
       it("is declined once per compiled copy, then without compiling again", async () => {
@@ -140,9 +156,11 @@ describe("R4: the served copy answers equal to live", () => {
          await servedCopy.compiledModelDef();
          const materializer = (
             servedCopy as unknown as {
-               compiledLanes: Map<number, { materializer: ModelMaterializer }>;
+               lanes: {
+                  kept(lane: number): { materializer: ModelMaterializer };
+               };
             }
-         ).compiledLanes.get(0)!.materializer;
+         ).lanes.kept(0).materializer;
          const compiles = spyOn(materializer, "loadRestrictedQuery");
          const miss = "run: ev -> { group_by: region }";
          for (let i = 0; i < 3; i++) {
@@ -188,9 +206,11 @@ describe("R4: the served copy answers equal to live", () => {
          await servedCopy.compiledModelDef();
          const materializer = (
             servedCopy as unknown as {
-               compiledLanes: Map<number, { materializer: ModelMaterializer }>;
+               lanes: {
+                  kept(lane: number): { materializer: ModelMaterializer };
+               };
             }
-         ).compiledLanes.get(0)!.materializer;
+         ).lanes.kept(0).materializer;
          const compiles = spyOn(materializer, "loadRestrictedQuery");
          await expect(
             servedCopy.loadQuery("run: ev -> { group_by: region }"),
@@ -199,35 +219,51 @@ describe("R4: the served copy answers equal to live", () => {
       });
    });
 
+   // The R4 harness compiles one file's companion, so a stored source
+   // declared in an imported file is built and served as a package does.
    describe("through a file that imports and extends it", () => {
-      let fixture: R4Fixture;
+      let loaded: Awaited<ReturnType<typeof loadFixture>>;
+      let bound: LoadedFixture;
       beforeAll(async () => {
-         fixture = await buildScenario({
-            files: {
-               "index.malloy": `##! experimental { persistence }
+         await freshLoadPool();
+         loaded = await loadFixture({
+            "data/ev.csv": EV_CSV,
+            "index.malloy": `##! experimental { persistence }
 import { daily } from "m.malloy"
 
 source: daily_plus is daily extend {
   dimension: tiny is total < 2
 }
 `,
-               "m.malloy": model,
-            },
-            seedSql,
+            "m.malloy": modelOver("duckdb.table('data/ev.csv')"),
          });
+         bound = await loaded.bind();
       });
+      afterAll(async () => {
+         await bound?.dispose();
+         await loaded?.dispose();
+         await freshLoadPool();
+      });
+      async function expectServedThroughImport(malloy: string) {
+         const live = await loaded.run("index.malloy", malloy);
+         const served = await bound.run("index.malloy", malloy);
+         if ("error" in live) throw new Error(live.error);
+         if ("error" in served) throw new Error(served.error);
+         expect(served.answer.servedBy).toBe("materialized");
+         expect(served.answer.via).toBe("served_copy");
+         expect(
+            rowDifference(live.answer.rows, served.answer.rows),
+         ).toBeUndefined();
+      }
       it("a re-exported stored source", async () => {
-         await expectServedCopy(fixture, {
-            name: "re-exported",
-            malloy: "run: daily -> { group_by: region; aggregate: grand }",
-         });
+         await expectServedThroughImport(
+            "run: daily -> { group_by: region; aggregate: grand }",
+         );
       });
       it("an extension declared in the importing file", async () => {
-         await expectServedCopy(fixture, {
-            name: "imported extension",
-            malloy:
-               "run: daily_plus -> { group_by: tiny; aggregate: n2 is n.sum() }",
-         });
+         await expectServedThroughImport(
+            "run: daily_plus -> { group_by: tiny; aggregate: n2 is n.sum() }",
+         );
       });
    });
 });

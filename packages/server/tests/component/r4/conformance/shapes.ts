@@ -4,19 +4,29 @@
 /**
  * The conformance fixture's synthetic packages (ms2data/service#7098), each
  * shaped like a construct real packages use. A shape's model text marks every
- * annotated source with `@PERSIST(name)`, which each variant renders:
+ * annotated source with `@PERSIST(name)`, which each variant the corpus
+ * serves ({@link VARIANTS}) renders as a table built in the origin warehouse:
  *
- *  - `storage`: v1 `#@ persist name=… storage="lake"`
- *  - `database`: v1 `#@ persist name=…` (built in the origin warehouse)
+ *  - `database`: `#(materialize) name=…`, a named table
+ *  - `materialize_database`: `#(materialize)`, the table it names itself
  *
  * (`@PERSIST()` renders no `name=`, so the table takes the source's name.)
- *  - `materialize`: `#(materialize) storage="lake"` (v2)
- *  - `materialize_database`: `#(materialize)` (v2, built in the origin
- *    warehouse)
+ * `@PREAGG(dim)` (or `@PREAGG(a, b)`) marks a rollup measure
+ * (`#(rollup) grain=[…]`), and `@PVIEW(name)` a persisted view
+ * (`#(materialize) name=…`).
  *
- * `@PREAGG(dim)` marks a rollup measure (`#@ preaggregate grain=…`, with
- * `storage=` for the `storage` variant, and `#(rollup)` for
- * `materialize`, with `storage=` for `materialize` alone), and `@PVIEW(name)` a persisted view (`#@ persist name=…`).
+ * `storage` and `materialize` render the same markers with `storage="lake"`,
+ * which a package loads as a rewritten `#(extract)` (docs/extracts.md); the
+ * corpus serves neither.
+ *
+ * `extract` renders `@PERSIST`, `@PERSIST_SPLIT` and `@PVIEW` as a
+ * hand-written `#(extract) into="credible.<name>"` (the source's name, after
+ * its file's, when the marker names none) and drops `@PREAGG`, which has no
+ * extract form; {@link renderLiveFiles} drops every marker, the origin the
+ * extract's answers are compared with. The extract variant
+ * (extract_conformance.component.spec.ts) serves every shape with an
+ * extract marker, whatever its `variants`; a query's `expect.extract` and a
+ * gap keyed `extract` are its own, and nothing else is read there.
  *
  * A shape lists its queries and, per variant and switch, any outcome main does
  * not give yet (a gap): recorded with its reason so the v1 cutover can read
@@ -24,30 +34,23 @@
  */
 
 import { COVERAGE_SHAPES } from "./coverage_shapes";
+import type { Tolerance } from "./field_difference";
 import { RAW_MODEL } from "./data";
+import {
+   CROSS_CONNECTION,
+   type ExtractExpect,
+   NESTED_REFUSED,
+   NOT_QUERY,
+} from "./extract_expectations";
 
 export type Variant =
    | "storage"
    | "database"
    | "materialize"
-   | "materialize_database";
-export const VARIANTS: Variant[] = [
-   "storage",
-   "database",
-   "materialize",
-   "materialize_database",
-];
-
-/** The variants a `#(materialize)` renders, on either tier. */
-export const MATERIALIZE_VARIANTS: Variant[] = [
-   "materialize",
-   "materialize_database",
-];
-
-/** The variants whose tables sit in the origin warehouse. */
-export function isDatabase(variant: Variant): boolean {
-   return variant === "database" || variant === "materialize_database";
-}
+   | "materialize_database"
+   | "extract";
+/** The variants the corpus serves: both build their tables in the origin warehouse. */
+export const VARIANTS: Variant[] = ["database", "materialize_database"];
 
 /** The tier a served query must report. */
 export type Expect =
@@ -55,12 +58,14 @@ export type Expect =
    | "served"
    /** Live by design: the query reads no stored source, or opts out. */
    | "live"
-   /** A database table answered, whatever the variant renders. */
-   | "database"
    /** A rollup answered (`servedBy: rollup`). */
    | "rollup"
    /** A persisted view answered (`servedBy: view`). */
-   | "view";
+   | "view"
+   /** The extract variant: an extract answered (`servedBy: extract`, the default there). */
+   | "extract"
+   /** The extract variant: the extract refuses the query, which live answers. */
+   | "refused";
 
 export interface ConformanceQuery {
    name: string;
@@ -74,6 +79,13 @@ export interface ConformanceQuery {
     * Parquet run (`<variant>@parquet`) when that differs again.
     */
    expect?: Expect | Partial<Record<Variant | `${Variant}@parquet`, Expect>>;
+   /** On a real warehouse, the tier where one dialect's differs from `expect`. */
+   expectOn?: Partial<Record<"bigquery" | "snowflake" | "postgres", Expect>>;
+   /**
+    * The `extract` variant: metadata differences its answer may have from
+    * live's, each named (field_difference.ts); none by default.
+    */
+   extractTolerate?: Tolerance[];
 }
 
 /**
@@ -103,10 +115,12 @@ export interface Gap {
 }
 
 /**
- * Gaps keyed by `variant/switch` (`storage/off`), `variant` (both switches),
- * or `*`; a query's own `gaps` are read first. A gap only the Parquet run
- * has (conformance.component.spec.ts, `LAKES`) adds `@parquet` to its key
- * (`storage@parquet`, `*@parquet`), and is read before the others there.
+ * Gaps keyed by `variant/switch` (`database/cutover`), `variant` (every
+ * switch), or `*`; a query's own `gaps` are read first. A gap only the
+ * Parquet run has (conformance.component.spec.ts, `LAKES`) adds `@parquet`
+ * to its key (`database@parquet`, `*@parquet`), and is read before the
+ * others there. The warehouse variant (warehouse/warehouse_shapes.ts) reads
+ * `<dialect>:<variant>` and `<dialect>:*` first.
  */
 export type GapMap = Partial<Record<string, Gap>>;
 
@@ -123,41 +137,114 @@ export interface Shape {
    gaps?: GapMap;
    /** Settings the shape is loaded under, over the runner's. */
    env?: Record<string, string>;
+   /** The `extract` variant's expectation, when its extract does not load. */
+   extract?: ExtractExpect;
+}
+
+/** The managed connection an `extract` rendering copies into. */
+export const EXTRACT_CONNECTION = "credible";
+
+/** Whether a shape declares anything the `extract` variant copies. */
+export function hasExtractMarker(shape: Shape): boolean {
+   return Object.values(shape.files).some((t) =>
+      /@PERSIST(_SPLIT)?\(|@PVIEW\(/.test(t),
+   );
+}
+
+/**
+ * A shape's files with every marker dropped: each annotated source and view
+ * as the origin answers it.
+ */
+export function renderLiveFiles(
+   shape: Shape,
+   raw: string = RAW_MODEL,
+): Record<string, string> {
+   const out: Record<string, string> = { "raw.malloy": raw };
+   for (const [file, text] of Object.entries(shape.files)) {
+      out[file] = text.replace(
+         /^[ \t]*@(PERSIST_SPLIT|PERSIST|PVIEW|PREAGG)\([^)]*\)[^\n]*\n/gm,
+         "",
+      );
+   }
+   return out;
+}
+
+/**
+ * One file in the `extract` rendering: each `@PERSIST(name)` (the rest of its
+ * line dropped) and `@PERSIST_SPLIT(name)` an `#(extract)` into `name`, or,
+ * with no name, into `<file>_<source>`; each `@PVIEW(name)` one into `name`;
+ * each `@PREAGG(…)` line dropped.
+ */
+function renderExtract(file: string, text: string): string {
+   const stem = file.replace(/\.malloy$/, "").replace(/\W/g, "_");
+   const lines = text.split("\n");
+   const out: string[] = [];
+   for (let i = 0; i < lines.length; i++) {
+      const marker =
+         /^([ \t]*)@(PERSIST_SPLIT|PERSIST|PVIEW|PREAGG)\(([^)]*)\)/.exec(
+            lines[i],
+         );
+      if (!marker) {
+         out.push(lines[i]);
+         continue;
+      }
+      const [, indent, kind, name] = marker;
+      if (kind === "PREAGG") continue;
+      let target = name.trim();
+      if (!target) {
+         const declared = lines
+            .slice(i + 1)
+            .map((l) => /^source:\s*`?([^`\s]+)`?\s+is/.exec(l)?.[1])
+            .find((n) => n !== undefined);
+         target = `${stem}_${declared}`;
+      }
+      out.push(`${indent}#(extract) into="${EXTRACT_CONNECTION}.${target}"`);
+   }
+   return out.join("\n");
 }
 
 /** Render a shape's files for one variant. */
 export function renderFiles(
    shape: Shape,
    variant: Variant,
+   raw: string = RAW_MODEL,
 ): Record<string, string> {
-   const out: Record<string, string> = { "raw.malloy": RAW_MODEL };
+   const out: Record<string, string> = { "raw.malloy": raw };
+   if (variant === "extract") {
+      for (const [file, text] of Object.entries(shape.files)) {
+         out[file] = renderExtract(file, text);
+      }
+      return out;
+   }
+   // `@PREAGG(a, b)`: the grain as a list.
+   const grainList = (grain: string) =>
+      grain
+         .split(",")
+         .map((g) => `"${g.trim()}"`)
+         .join(", ");
    for (const [file, text] of Object.entries(shape.files)) {
       out[file] = text
          .replace(/@PREAGG\(([^)]*)\)/g, (_m, grain: string) =>
-            variant === "storage"
-               ? `#@ preaggregate grain="${grain}" storage="lake"`
-               : variant === "database"
-                 ? `#@ preaggregate grain="${grain}"`
-                 : variant === "materialize_database"
-                   ? `#(rollup) grain=["${grain}"]`
-                   : `#(rollup) grain=["${grain}"] storage="lake"`,
+            variant === "storage" || variant === "materialize"
+               ? `#(rollup) grain=[${grainList(grain)}] storage="lake"`
+               : `#(rollup) grain=[${grainList(grain)}]`,
          )
          .replace(/@PVIEW\(([^)]*)\)/g, (_m, name: string) =>
             variant === "storage"
-               ? `#@ persist name="${name}" storage="lake"`
-               : `#@ persist name="${name}"`,
+               ? `#(materialize) name="${name}" storage="lake"`
+               : `#(materialize) name="${name}"`,
          )
          .replace(/@PERSIST_SPLIT\(([^)]*)\)/g, (_m, name: string) =>
             variant === "storage"
-               ? `#@ persist name="${name}"\n#@ storage="lake"`
-               : `#@ persist\n#@ name="${name}"`,
+               ? `#(materialize) name="${name}"\n#@ storage="lake"`
+               : `#(materialize)\n#@ name="${name}"`,
          )
          .replace(/@PERSIST\(([^)]*)\)/g, (_m, name: string) => {
             switch (variant) {
                case "storage":
-                  return `#@ persist${name ? ` name="${name}"` : ""} storage="lake"`;
+                  return `#(materialize)${name ? ` name="${name}"` : ""} storage="lake"`;
                case "database":
-                  return `#@ persist${name ? ` name="${name}"` : ""}`;
+                  return `#(materialize)${name ? ` name="${name}"` : ""}`;
                case "materialize":
                   return `#(materialize) storage="lake"`;
                case "materialize_database":
@@ -172,45 +259,17 @@ const HEADER = "##! experimental { persistence }";
 
 const GIVENS_HEADER = "##! experimental { persistence givens }";
 
-/**
- * A `storage=` table and a warehouse table cannot meet in one query, so a
- * query joining a stored source to an unstored one (or rooted in an unstored
- * source joining a stored one) is answered live by design; database tables
- * sit beside the warehouse and serve it.
- */
-const LIVE_ACROSS_CONNECTIONS: Partial<Record<Variant, Expect>> = {
-   storage: "live",
-   materialize: "live",
-};
-
-/**
- * Two sources an author's `name=` puts on one table in one destination
- * (#6644's class). By default the package fails to load
- * (`materialization-table-collision`); under the operator's opt-out
- * (`PERSIST_COLLISION_ENFORCE=false`) both are refused rather than
- * mis-served, so each answers live.
- */
-const SHARED_TABLE_LIVE: Expect = "live";
-
-/** Today's serve shape answers a v1 `storage=` rollup without its measures' annotations. */
-const V1_STORAGE_ROLLUP_ANNOTATIONS: Gap = {
-   kind: "metadata",
-   reason:
-      "today's serve shape answers a v1 #@ preaggregate storage= rollup with its measures' annotations (# currency, #(doc)) dropped; the cutover's rollup leg answers with them (G4), and the serve shape retires",
-};
-
-/** A `#@ persist` view is planned and read only with the materialize switch on. */
+/** A `#(materialize)` view is planned and read only with the materialize switch on. */
 const PERSISTED_VIEW_OFF: Gap = {
    kind: "live",
-   reason:
-      "a #@ persist view is planned and served only with PUBLISHER_MATERIALIZE on (phase 4's view leg)",
+   reason: "a #(materialize) view is planned and served (the view leg)",
 };
 
-/** Guard 1: a v1 `#@ persist` in a file without the flag is not planned before the cutover. */
+/** Guard 1: a v1 `#(materialize)` in a file without the flag is not planned before the cutover. */
 const UNFLAGGED_BEFORE_CUTOVER: Gap = {
    kind: "live",
    reason:
-      "a model file without ##! experimental.persistence plans no #@ persist source before the cutover (guard 1); the cutover's build copy carries the flag (D3)",
+      "a model file without ##! experimental.persistence plans no #(materialize) source before the cutover (guard 1); the cutover's build copy carries the flag (D3)",
 };
 
 /** A query live answers wrong on Malloy 0.0.438, whose stored answer is right. */
@@ -218,6 +277,34 @@ export const LIVE_WRONG_NEST: Gap = {
    kind: "wrong",
    reason:
       "live is wrong here, not the stored answer: Malloy 0.0.438 (malloydata/malloy#3208) drops nested rows under a NULL parent key live (malloydata/malloy#3220); served_copy_conformance_gaps checks the stored answer against the truth",
+};
+
+/** The warehouse conformance variant's Postgres stand-in (warehouse/targets.ts). */
+const POSTGRES_NEST: Gap = {
+   kind: "live",
+   reason:
+      "the Postgres stand-in stores the nest in types the model does not declare (served-copy-not-served), so the served copy declines the source and it answers live",
+};
+
+/**
+ * `inline=` on a string key is built only where Publisher proves both sides
+ * compare under one collation (docs/materialization.md, `inline=`): never
+ * on Snowflake, whose collations it does not read, and on BigQuery and
+ * Postgres only when both sides are plain columns of tables, which a
+ * `wh.sql()` source and a query source are not. The source answers live.
+ */
+const STRING_KEY_UNREAD: Gap = {
+   kind: "live",
+   reason:
+      "inline= on a string key whose collation Publisher cannot read (Snowflake; a side that is not a plain table column) is refused, so the source answers live (materialize-not-built)",
+};
+
+/** BigQuery: a string compared through a query-shaped source over raw SQL. */
+const BIGQUERY_STRING_THROUGH_QUERY: Gap = {
+   kind: "live",
+   reason:
+      "a query that compares a string read through a query-shaped source is answered live on BigQuery: Publisher judges a raw SQL source's strings there by the entry source's own fields, and does not trace one that comes from the pipeline beneath it",
+   issue: "https://github.com/malloydata/publisher/issues/2795",
 };
 
 export const SHAPES: Shape[] = [
@@ -299,19 +386,13 @@ source: by_status is d -> {
          },
          {
             name: "an extension through the re-export",
+            extractTolerate: ["number-subtype"],
             malloy: "run: daily_ext -> { group_by: status; aggregate: orders }",
          },
          {
             name: "imported under another name, in the importer",
             model: "dash.malloy",
             malloy: "run: d -> { group_by: region; aggregate: grand }",
-            gaps: {
-               "storage/off": {
-                  kind: "live",
-                  reason:
-                     "the serve shape does not serve a source imported under another name (`import { d is daily }`)",
-               },
-            },
          },
          {
             name: "an importer's extension of the renamed import",
@@ -320,28 +401,15 @@ source: by_status is d -> {
          },
          {
             name: "an importer's query-shaped source over it",
+            gaps: { "bigquery:*": BIGQUERY_STRING_THROUGH_QUERY },
             malloy:
                "run: by_status -> { group_by: status; aggregate: t is s.sum() }",
-            gaps: {
-               "storage/off": {
-                  kind: "live",
-                  reason:
-                     "the serve shape does not serve a source imported under another name (`import { d is daily }`)",
-               },
-            },
          },
       ],
    },
    {
       name: "renames",
       about: "rename: in the persisted source's extend block, a chain of renames through extensions, and an aliased group_by",
-      gaps: {
-         "storage/off": {
-            kind: "live",
-            reason:
-               "the serve shape does not serve a source with rename: in its extend block or an extension renaming its fields",
-         },
-      },
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -383,6 +451,15 @@ source: daily_r3 is daily_r2 extend {
    },
    {
       name: "inline extend in joins",
+      extract: {
+         refusal: {
+            duckdb:
+               "Cannot join 'cust', which is on connection 'duckdb', into a source on connection 'credible'",
+            postgres:
+               "Cannot join 'cust', which is on connection 'pg', into a source on connection 'credible'",
+         },
+         reason: CROSS_CONNECTION,
+      },
       about: "A persisted query that reads through a join to an inline-extended source; an extension, in another file, joining an inline-extended warehouse source",
       files: {
          "m.malloy": `${HEADER}
@@ -421,14 +498,12 @@ source: by_customer_plus is by_customer extend {
             model: "plus.malloy",
             malloy:
                "run: by_customer_plus -> { group_by: cust.home; aggregate: grand }",
-            expect: LIVE_ACROSS_CONNECTIONS,
          },
          {
             name: "a join-level aggregate on the extension",
             model: "plus.malloy",
             malloy:
                "run: by_customer_plus -> { group_by: seg_up; aggregate: grand, customers is cust.count() }",
-            expect: LIVE_ACROSS_CONNECTIONS,
          },
       ],
    },
@@ -466,33 +541,18 @@ source: annotated is orders_raw -> {
             name: "an annotated output field and an annotated measure",
             malloy:
                "run: annotated -> { group_by: region, order_month; aggregate: grand }",
-            gaps: {
-               "storage/off": {
-                  kind: "metadata",
-                  issue: "#7089",
-                  reason:
-                     "the serve shape drops #(doc) and # label on a persisted query's output field",
-               },
-            },
          },
          {
             name: "a stored measure column re-aggregated",
             malloy:
                "run: annotated -> { group_by: order_month; aggregate: t is total.sum() }",
-            gaps: {
-               "storage/off": {
-                  kind: "metadata",
-                  issue: "#7089",
-                  reason: "the serve shape drops a stored column's timeframe",
-               },
-            },
          },
       ],
    },
    {
       name: "split persist annotation",
       about: "The persist tag's properties over two #@ lines (v1 only)",
-      variants: ["storage", "database"],
+      variants: ["database"],
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -532,6 +592,7 @@ source: two_stage is orders_raw -> {
       queries: [
          {
             name: "the second stage's columns",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: two_stage -> { group_by: region; aggregate: c is customers.sum(), t is t2.sum() }",
          },
@@ -570,36 +631,29 @@ query: top_regions is from_view -> {
       queries: [
          {
             name: "the view's output",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: from_view -> { group_by: status; aggregate: n2 is n.sum() }",
          },
          {
             name: "a query-shaped reader",
+            gaps: { "bigquery:*": BIGQUERY_STRING_THROUGH_QUERY },
             malloy:
                "run: from_view_rollup -> { group_by: status; aggregate: t is total2.sum() }",
          },
          {
             name: "a named query",
             malloy: "run: top_regions",
-            gaps: {
-               "storage/off": {
-                  kind: "live",
-                  reason:
-                     "the serve shape does not serve a named query (`run: q`) over a stored source",
-               },
-            },
          },
       ],
    },
    {
       name: "query-shaped: a nest",
-      about: "A persisted query with a nest: (a repeated record column)",
-      gaps: {
-         "storage/off": {
-            kind: "live",
-            reason: "the serve shape answers a persisted nest live",
-         },
+      extract: {
+         refusedAlone: "extract-type-unmapped",
+         reason: NESTED_REFUSED,
       },
+      about: "A persisted query with a nest: (a repeated record column)",
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -620,16 +674,18 @@ source: nested is orders_raw -> {
             name: "the top level",
             malloy:
                "run: nested -> { group_by: region; aggregate: t is total.sum() }",
+            gaps: {
+               // The local Postgres stand-in. Snowflake serves this query
+               // from the table: it leaves the nest out per query.
+               "postgres:*": POSTGRES_NEST,
+            },
          },
          {
             name: "through the nested rows",
             malloy:
                "run: nested -> { group_by: by_status.status; aggregate: n is by_status.n.sum() }",
             gaps: {
-               "storage/on": LIVE_WRONG_NEST,
-               "storage/cutover": LIVE_WRONG_NEST,
                "database/cutover": LIVE_WRONG_NEST,
-               "materialize/on": LIVE_WRONG_NEST,
                "materialize_database/cutover": LIVE_WRONG_NEST,
             },
          },
@@ -637,7 +693,7 @@ source: nested is orders_raw -> {
    },
    {
       name: "reserved-word names",
-      about: "A source and its fields named by reserved words, quoted in backticks, persisted under a reserved table name",
+      about: "A source and its fields named by reserved words, quoted in backticks, persisted under a reserved table name; stored output columns named month and group (campaign P2-44)",
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -649,13 +705,31 @@ source: \`order\` is orders_raw -> {
 } extend {
   measure: \`group\` is amt.sum()
 }
+
+@PERSIST(month)
+source: \`month\` is orders_raw -> {
+  group_by: \`month\` is month(order_date), \`group\` is region
+  aggregate: total is amount.sum()
+}
 `,
       },
       queries: [
          {
             name: "reserved-word fields",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: `order` -> { group_by: `select`, `order`; aggregate: c is `count`.sum(), `group` }",
+         },
+         {
+            name: "stored columns named month and group",
+            extractTolerate: ["number-subtype"],
+            malloy:
+               "run: `month` -> { group_by: `month`, `group`; aggregate: t is total.sum(); order_by: `month`, `group` }",
+         },
+         {
+            name: "a filter on the stored month and group columns",
+            malloy:
+               "run: `month` -> { where: `month` > 0 and `group` != 'none'; group_by: `group`; aggregate: t is total.sum() }",
          },
       ],
    },
@@ -780,56 +854,12 @@ source: summary is orders_raw -> {
       ],
    },
    {
-      name: "two models' sources at one name=",
-      issue: "#6644",
-      about: 'Two models each persisting a source at name="summary": one table for two sources, refused alone under the collision opt-out (by default the load fails)',
-      // The default, a load failure, is covered by
-      // materialization_load_policy.spec.ts and coverage_refusals; this
-      // holds the serve path to the opt-out.
-      env: { PERSIST_COLLISION_ENFORCE: "false" },
-      // `#(materialize)` renders no `name=`, so only the v1 forms collide.
-      variants: ["storage", "database"],
-      files: {
-         "a.malloy": `${HEADER}
-import "raw.malloy"
-
-@PERSIST(summary)
-source: summary is orders_raw -> {
-  where: status = 'placed'
-  group_by: region
-  aggregate: total is amount.sum()
-}
-`,
-         "b.malloy": `${HEADER}
-import "raw.malloy"
-
-@PERSIST(summary)
-source: summary is orders_raw -> {
-  where: status = 'shipped'
-  group_by: region
-  aggregate: total is amount.sum()
-}
-`,
-      },
-      queries: [
-         {
-            name: "summary in a.malloy",
-            model: "a.malloy",
-            malloy:
-               "run: summary -> { group_by: region; aggregate: t is total.sum() }",
-            expect: SHARED_TABLE_LIVE,
-         },
-         {
-            name: "summary in b.malloy",
-            model: "b.malloy",
-            malloy:
-               "run: summary -> { group_by: region; aggregate: t is total.sum() }",
-            expect: SHARED_TABLE_LIVE,
-         },
-      ],
-   },
-   {
       name: "joined persisted source from another file",
+      extract: {
+         refusal:
+            "which is on connection 'credible', into a source on connection",
+         reason: CROSS_CONNECTION,
+      },
       issue: "#6643",
       about: "A persisted dimension source declared in one file, joined by a persisted fact in a second, queried through an index that imports only the second",
       files: {
@@ -889,7 +919,6 @@ source: orders_j is orders_raw extend {
             model: "live_join.malloy",
             malloy:
                "run: orders_j -> { group_by: c.segment; aggregate: t is amount.sum() }",
-            expect: LIVE_ACROSS_CONNECTIONS,
             gaps: {
                "database/off": {
                   kind: "live",
@@ -955,6 +984,11 @@ source: order_facts is orders_raw -> {
    },
    {
       name: "keyed join_one with",
+      extract: {
+         refusal:
+            "which is on connection 'credible', into a source on connection",
+         reason: CROSS_CONNECTION,
+      },
       issue: "#6983",
       about: "A persisted source with primary_key: joined by `join_one: … with`, from a persisted source and from a warehouse source",
       files: {
@@ -989,21 +1023,12 @@ source: orders_k is orders_raw extend {
             name: "a persisted source joining it with `with`",
             malloy:
                "run: order_facts -> { group_by: c.segment, region; aggregate: t is amount.sum() }",
-            gaps: {
-               "storage/off": {
-                  kind: "live",
-                  issue: "#6983",
-                  reason:
-                     "the serve shape drops primary_key:, so a `join_one: … with` to a stored source answers live",
-               },
-            },
          },
          {
             name: "a warehouse source joining it with `with`",
             model: "live_join.malloy",
             malloy:
                "run: orders_k -> { group_by: c.segment; aggregate: t is amount.sum() }",
-            expect: LIVE_ACROSS_CONNECTIONS,
             gaps: {
                "database/off": {
                   kind: "live",
@@ -1053,25 +1078,11 @@ source: monthly is orders_raw -> {
             name: "a stored month, with its doc",
             malloy:
                "run: monthly -> { group_by: order_month; aggregate: share }",
-            gaps: {
-               "storage/off": {
-                  kind: "metadata",
-                  issue: "#7089",
-                  reason: "the serve shape drops a stored column's timeframe",
-               },
-            },
          },
          {
             name: "a stored hour and week",
             malloy:
                "run: monthly -> { group_by: created_hour, order_week; aggregate: t is total.sum() }",
-            gaps: {
-               "storage/off": {
-                  kind: "metadata",
-                  issue: "#7089",
-                  reason: "the serve shape drops a stored column's timeframe",
-               },
-            },
          },
          {
             name: "a filter on a stored timeframe",
@@ -1082,19 +1093,15 @@ source: monthly is orders_raw -> {
             name: "a percent column selected",
             malloy:
                "run: monthly -> { select: region, discount_rate; order_by: region, discount_rate }",
-            gaps: {
-               "storage/off": {
-                  kind: "metadata",
-                  issue: "#7089",
-                  reason:
-                     "the serve shape drops # percent on a persisted query's output field",
-               },
-            },
          },
       ],
    },
    {
       name: "extensions of persisted sources",
+      extract: {
+         refusal: "into a source on connection 'credible'",
+         reason: CROSS_CONNECTION,
+      },
       about: "A chain of extensions with a where: and a dimension; a query-shaped source over an extension; an extension in another file; and one joining a warehouse source",
       files: {
          "m.malloy": `${HEADER}
@@ -1147,6 +1154,7 @@ source: ext_joined is ext2 extend {
          },
          {
             name: "a query-shaped source over an extension",
+            gaps: { "bigquery:*": BIGQUERY_STRING_THROUGH_QUERY },
             malloy:
                "run: ext2_rollup -> { group_by: winter; aggregate: t is g.sum() }",
          },
@@ -1161,12 +1169,16 @@ source: ext_joined is ext2 extend {
             model: "joined.malloy",
             malloy:
                "run: ext_joined -> { group_by: c.segment; aggregate: grand }",
-            expect: LIVE_ACROSS_CONNECTIONS,
          },
       ],
    },
    {
       name: "a warehouse join beside a stored source",
+      extract: {
+         refusal:
+            "which is on connection 'credible', into a source on connection",
+         reason: CROSS_CONNECTION,
+      },
       about: "One model holding a persisted source and, beside it, a warehouse source that joins it: a query on the persisted source alone must still be served",
       files: {
          "m.malloy": `${HEADER}
@@ -1194,7 +1206,6 @@ source: orders_b is orders_raw extend {
             name: "the warehouse source through its join",
             malloy:
                "run: orders_b -> { group_by: c.segment; aggregate: t is amount.sum() }",
-            expect: LIVE_ACROSS_CONNECTIONS,
             gaps: {
                "database/off": {
                   kind: "live",
@@ -1255,7 +1266,7 @@ source: gated is orders_raw -> {
          },
          {
             // The extension's own gate over the `scoped` table. A v1
-            // extension inherits `#@ persist` and stores into that table under
+            // extension inherits `#(materialize)` and stores into that table under
             // its own gate, so plan admits the table past it on either tier
             // (G3). A `#(materialize)` extension inherits nothing, and its
             // base's table holds only ungated rows, so it is a G3 table on
@@ -1272,7 +1283,7 @@ source: gated is orders_raw -> {
          },
          {
             // The same table, another caller: a table is read past its own
-            // gate (G3), database or `storage=`, each caller's rows only.
+            // gate (G3), each caller's rows only.
             name: "an access-filtered persisted source, another caller",
             malloy: "run: gated -> { group_by: region; aggregate: total }",
             givens: { REGIONS: ["west"] },
@@ -1366,12 +1377,14 @@ source: orders_rollup is orders_base -> {
       queries: [
          {
             name: "the downstream source in the same file",
+            extractTolerate: ["number-subtype"],
             model: "base.malloy",
             malloy:
                "run: orders_rollup -> { group_by: status; aggregate: r is regions.sum(), t2 is t.sum() }",
          },
          {
             name: "the downstream source in another file",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: orders_rollup_x -> { group_by: region; aggregate: s is statuses.sum(), t2 is t.sum() }",
          },
@@ -1405,21 +1418,21 @@ source: raw_direct is duckdb.sql("""
       ],
    },
    {
-      name: "database and storage= in one package",
-      about: "A database dimension source and a storage= fact source in one model (fixed annotations, not rendered per variant)",
-      variants: ["storage"],
+      name: "two persisted sources joined across files",
+      about: "A persisted dimension source and a persisted fact source in one model, each alone, and the fact joined to the dimension in another file (fixed annotations, not rendered per variant)",
+      variants: ["database"],
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="dim_database"
+#(materialize) name="dim_database"
 source: dim_c is customers_raw -> {
   select: id, segment
 } extend {
   primary_key: id
 }
 
-#@ persist name="fact_stored" storage="lake"
+#(materialize) name="fact_database"
 source: fact_s is orders_raw -> {
   select: id, customer_id, region, amount
 } extend {
@@ -1436,29 +1449,27 @@ source: fact_joined is fact_s extend {
       },
       queries: [
          {
-            name: "the database source alone",
+            name: "the dimension source alone",
             malloy:
                "run: dim_c -> { group_by: segment; aggregate: n is count() }",
-            expect: "database",
          },
          {
-            name: "the storage= source alone",
+            name: "the fact source alone",
             malloy: "run: fact_s -> { group_by: region; aggregate: total }",
          },
          {
-            // The two tables are on different connections.
-            name: "the storage= source joined to the database one",
+            name: "the fact source joined to the dimension",
             model: "joined.malloy",
             malloy:
                "run: fact_joined -> { group_by: c.segment; aggregate: total }",
-            expect: "live",
          },
       ],
    },
    {
       name: "materialize: a refined source with an inline join",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "#(materialize) on a source declared by refinement, with an inline-extended join_one and computed dimensions (v2 only: v1 persists query-shaped sources)",
-      variants: MATERIALIZE_VARIANTS,
+      variants: ["materialize_database"],
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -1490,13 +1501,6 @@ source: enriched_ext is enriched extend {
             name: "the inline join's dimension",
             malloy:
                "run: enriched -> { group_by: c.seg_up, big; aggregate: total }",
-            gaps: {
-               "materialize/on": {
-                  kind: "live",
-                  reason:
-                     "the inline join_one is not stored with the source yet (phase 3), so a query through it reads a warehouse source the stored table cannot reach, and is answered live (served-copy-not-served)",
-               },
-            },
          },
          {
             name: "an extension",
@@ -1506,9 +1510,71 @@ source: enriched_ext is enriched extend {
       ],
    },
    {
+      name: "materialize: an inline join_one on a composite key",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
+      // The warehouse conformance variant: each warehouse refuses the
+      // string key (region) and the source answers live. A query's own gap
+      // is read first.
+      gaps: {
+         "snowflake:materialize_database": STRING_KEY_UNREAD,
+         "bigquery:materialize_database": STRING_KEY_UNREAD,
+         "postgres:materialize_database": STRING_KEY_UNREAD,
+      },
+      about: "#(materialize) inline= on a join_one keyed by (region, order_date): each order meets its region's day, stored as columns of the order (v2 only)",
+      variants: ["materialize_database"],
+      files: {
+         "m.malloy": `${HEADER}
+import "raw.malloy"
+
+source: region_day is orders_raw -> {
+  group_by: region, order_date
+  aggregate: day_total is amount.sum(), day_orders is count()
+}
+
+@PERSIST(with_day) inline=["d"]
+source: with_day is orders_raw extend {
+  join_one: d is region_day on
+    region = d.region
+    and order_date = d.order_date
+  measure: total is amount.sum()
+}
+`,
+      },
+      queries: [
+         {
+            name: "a joined dimension",
+            malloy:
+               "run: with_day -> { group_by: region, d.day_orders; aggregate: total }",
+         },
+         {
+            name: "a row-grain aggregate through the join",
+            malloy:
+               "run: with_day -> { group_by: region; aggregate: day_share is sum(amount / d.day_total) }",
+         },
+         {
+            name: "an order filtered on its day's total",
+            malloy:
+               "run: with_day -> { where: d.day_total > 100; aggregate: total, n is count() }",
+         },
+         {
+            name: "an aggregate at the join's own grain",
+            malloy:
+               "run: with_day -> { group_by: region; aggregate: day_rows is d.count() }",
+            gaps: {
+               "materialize_database/cutover": {
+                  kind: "live",
+                  reason:
+                     "an aggregate at an inlined join_one's own grain is answered live (COUNT_SEMANTICS): a record computes it once per row of the source",
+               },
+            },
+         },
+      ],
+   },
+   {
       name: "materialize: a refined source",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "#(materialize) on a source declared by refinement with a where:, computed dimensions and an extension (v2 only)",
-      variants: MATERIALIZE_VARIANTS,
+      variants: ["materialize_database"],
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -1546,8 +1612,8 @@ source: east_west_ext is east_west extend {
       ],
    },
    {
-      name: "v1 rollup on annotated measures",
-      about: "A #@ preaggregate rollup over measures carrying # currency and #(doc) (v2: #(rollup)); the v1 cutover's G4",
+      name: "rollup on annotated measures",
+      about: "A #(rollup) rollup over measures carrying # currency and #(doc)",
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -1569,10 +1635,6 @@ source: orders is orders_raw extend {
             name: "covered by the rollup",
             malloy: "run: orders -> { group_by: region; aggregate: total, n }",
             expect: "rollup",
-            gaps: {
-               "storage/off": V1_STORAGE_ROLLUP_ANNOTATIONS,
-               "storage/on": V1_STORAGE_ROLLUP_ANNOTATIONS,
-            },
          },
          {
             name: "a measure expression over the rollup",
@@ -1588,9 +1650,239 @@ source: orders is orders_raw extend {
       ],
    },
    {
+      name: "rollup: a distinct count of a grain field",
+      about: "#(rollup) on count(x) with x in the grain: the rollup keeps one row per value of x, and a coarser query counts the stored values; x has NULLs; at the grain, coarser, with no grain, grouped by x, filtered on a grain field, on x, on a joined field and outside the grain, a having, two distinct counts in one rollup, a nest, all() and exclude(), counts through a one-to-one, a many-to-one and a one-to-many join, a truncated time in the grain; edge values (0 and -0, NaN) and a source with no rows",
+      variants: ["materialize_database"],
+      files: {
+         "m.malloy": `${HEADER}
+import "raw.malloy"
+
+source: orders is orders_raw extend {
+  join_one: customers is customers_raw with customer_id
+  join_one: twin is orders_raw with id
+  join_many: lines is lines_raw on lines.order_id = id
+  dimension: created_day is created_at.day
+  @PREAGG(region, customer_id)
+  measure: buyers is count(customer_id)
+  @PREAGG(region, customer_id)
+  measure: shipped_buyers is count(customer_id) { where: status = 'shipped' }
+  @PREAGG(region, customer_id)
+  measure: revenue is amount.sum()
+  @PREAGG(region, customer_id)
+  measure: revenue_per_buyer is amount.sum() / count(customer_id)
+  @PREAGG(region, customers.segment)
+  measure: segments is count(customers.segment)
+  @PREAGG(region, twin.status)
+  measure: twin_statuses is count(twin.status)
+  @PREAGG(region, lines.sku)
+  measure: skus is count(lines.sku)
+  @PREAGG(region, customer_id, status)
+  measure: buyers_rs is count(customer_id)
+  @PREAGG(region, customer_id, status)
+  measure: statuses is count(status)
+  @PREAGG(region, customer_id, status)
+  measure: orders_rs is count()
+  @PREAGG(region, created_day)
+  measure: order_days is count(created_day)
+}
+
+source: edges is duckdb.sql("""
+  SELECT CAST(id AS BIGINT) AS id, region, who, CAST(x AS DOUBLE) AS x
+  FROM (VALUES (1, 'north', 'Bob', '0.0'), (2, 'south', 'bob', '-0.0'),
+               (3, 'north', 'BOB', 'NaN'), (4, 'south', 'al', 'NaN'),
+               (5, 'east', NULL, NULL), (6, 'east', 'al', '1.5')) t(id, region, who, x)
+""") extend {
+  primary_key: id
+  @PREAGG(region, who)
+  measure: whos is count(who)
+  @PREAGG(region, x)
+  measure: xs is count(x)
+}
+
+source: no_orders is duckdb.sql("""
+  SELECT CAST(id AS BIGINT) AS id, region, CAST(customer_id AS BIGINT) AS customer_id
+  FROM (VALUES (1, 'north', 1)) t(id, region, customer_id) WHERE false
+""") extend {
+  primary_key: id
+  @PREAGG(region, customer_id)
+  measure: none_buyers is count(customer_id)
+}
+`,
+      },
+      queries: [
+         {
+            name: "the query grain equal to the rollup's",
+            malloy:
+               "run: orders -> { group_by: region, customer_id; aggregate: buyers }",
+            expect: "rollup",
+         },
+         {
+            name: "a coarser grain, beside a sum",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: buyers, revenue }",
+            expect: "rollup",
+         },
+         {
+            name: "no grain at all",
+            malloy: "run: orders -> { aggregate: buyers }",
+            expect: "rollup",
+         },
+         {
+            name: "grouped by the counted field",
+            malloy:
+               "run: orders -> { group_by: customer_id; aggregate: buyers }",
+            expect: "rollup",
+         },
+         {
+            name: "a filter on a grain field",
+            malloy:
+               "run: orders -> { where: region = 'north' or region = null; aggregate: buyers }",
+            expect: "rollup",
+         },
+         {
+            name: "a filter on the counted field",
+            malloy:
+               "run: orders -> { where: customer_id > 3; group_by: region; aggregate: buyers }",
+            expect: "rollup",
+         },
+         {
+            name: "a having on the distinct count",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: buyers; having: buyers > 3 }",
+            expect: "rollup",
+         },
+         {
+            name: "a filtered distinct count",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: shipped_buyers }",
+            expect: "rollup",
+         },
+         {
+            name: "a ratio of a sum and a distinct count",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: revenue_per_buyer }",
+            expect: "rollup",
+         },
+         {
+            name: "two distinct counts beside a count, one rollup",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: buyers_rs, statuses, orders_rs }",
+            expect: "rollup",
+         },
+         {
+            name: "nested by a grain field",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: buyers; nest: by_customer is { group_by: customer_id; aggregate: buyers; order_by: customer_id } }",
+            expect: "rollup",
+         },
+         {
+            name: "beside all() and exclude() of it",
+            malloy:
+               "run: orders -> { group_by: region, customer_id; aggregate: buyers, total is all(buyers), in_region is exclude(buyers, customer_id) }",
+            expect: "rollup",
+         },
+         {
+            name: "a distinct count through a many-to-one join",
+            malloy: "run: orders -> { group_by: region; aggregate: segments }",
+            expect: "rollup",
+         },
+         {
+            name: "a distinct count through a one-to-one join",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: twin_statuses }",
+            expect: "rollup",
+         },
+         {
+            name: "a distinct count through a one-to-many join, grouped by its path",
+            malloy:
+               "run: orders -> { group_by: region, lines.sku; aggregate: skus }",
+            expect: "rollup",
+         },
+         {
+            name: "a distinct count through a one-to-many join, coarser than its path (live)",
+            malloy: "run: orders -> { group_by: region; aggregate: skus }",
+            expect: "live",
+         },
+         {
+            name: "a distinct count of a truncated time, coarser",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: order_days }",
+            expect: "rollup",
+         },
+         {
+            name: "grouped by the raw time the grain truncates (live)",
+            malloy:
+               "run: orders -> { group_by: created_at; aggregate: order_days }",
+            expect: "live",
+         },
+         {
+            name: "a distinct count of the raw time the query writes (live)",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: t is count(created_at) }",
+            expect: "live",
+         },
+         {
+            name: "a filter on a joined field (live)",
+            malloy:
+               "run: orders -> { where: customers.segment = 'smb'; aggregate: buyers }",
+            expect: "live",
+         },
+         {
+            name: "a filter outside the grain (live)",
+            malloy:
+               "run: orders -> { where: status = 'placed'; aggregate: buyers }",
+            expect: "live",
+         },
+         {
+            name: "byte-exact text, coarser",
+            malloy: "run: edges -> { aggregate: whos }",
+            expect: "rollup",
+         },
+         {
+            name: "0 and -0, and NaN, coarser",
+            malloy: "run: edges -> { aggregate: xs }",
+            expect: "rollup",
+         },
+         {
+            name: "a source with no rows",
+            malloy: "run: no_orders -> { aggregate: none_buyers }",
+            expect: "rollup",
+         },
+      ],
+   },
+   {
+      // Its own database: a `COLLATE` in one answers its text live.
+      name: "rollup: a distinct count of NOCASE text",
+      about: "#(rollup) on count(x) with x in the grain, x a DuckDB string under NOCASE",
+      variants: ["materialize_database"],
+      files: {
+         "m.malloy": `${HEADER}
+
+source: edges_nocase is duckdb.sql("""
+  SELECT CAST(id AS BIGINT) AS id, region, who COLLATE NOCASE AS who
+  FROM (VALUES (1, 'north', 'Bob'), (2, 'south', 'bob'), (3, 'north', 'BOB'),
+               (4, 'south', 'al'), (5, 'east', NULL)) t(id, region, who)
+""") extend {
+  primary_key: id
+  @PREAGG(region, who)
+  measure: whos is count(who)
+}
+`,
+      },
+      queries: [
+         {
+            // The copy cannot prove it compares as NOCASE does: live on
+            // both tiers, though a database rollup would keep the collation.
+            name: "NOCASE text, coarser (live)",
+            malloy: "run: edges_nocase -> { aggregate: whos }",
+            expect: "live",
+         },
+      ],
+   },
+   {
       name: "persisted view",
-      about: "#@ persist on a view, served only to a query that calls the view exactly (phase 4's view leg, behind PUBLISHER_MATERIALIZE)",
-      variants: ["storage", "database"],
+      about: "#(materialize) on a view, served only to a query that calls the view exactly (the view leg)",
+      variants: ["database"],
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -1606,12 +1898,12 @@ source: ov is orders_raw extend {
       },
       gaps: {
          // The view leg exists only with the materialize switch on.
-         "storage/off": PERSISTED_VIEW_OFF,
          "database/off": PERSISTED_VIEW_OFF,
       },
       queries: [
          {
             name: "the view called",
+            extractTolerate: ["drill-metadata"],
             malloy: "run: ov -> by_region",
             expect: "view",
          },
@@ -1629,8 +1921,9 @@ source: ov is orders_raw extend {
    },
    {
       name: "materialize: a base with measures and views",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "A #(materialize) source extending a base that declares measures and a view in the same file (G8: the re-root replaces the base, so it keeps the base's blocks)",
-      variants: MATERIALIZE_VARIANTS,
+      variants: ["materialize_database"],
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -1663,7 +1956,7 @@ source: orders_m is orders_base extend {
    },
    {
       name: "a file without the persistence flag",
-      about: "A v1 #@ persist in a model file with no ##! experimental.persistence: Malloy plans it only with the flag, so before the cutover it is never planned (guard 1); the cutover plans it from a build copy that carries the flag (D3)",
+      about: "A v1 #(materialize) in a model file with no ##! experimental.persistence: Malloy plans it only with the flag, so before the cutover it is never planned (guard 1); the cutover plans it from a build copy that carries the flag (D3)",
       files: {
          "m.malloy": `import "raw.malloy"
 
@@ -1677,8 +1970,6 @@ source: daily_nf is orders_raw -> {
 `,
       },
       gaps: {
-         "storage/off": UNFLAGGED_BEFORE_CUTOVER,
-         "storage/on": UNFLAGGED_BEFORE_CUTOVER,
          "database/off": UNFLAGGED_BEFORE_CUTOVER,
          "database/on": UNFLAGGED_BEFORE_CUTOVER,
       },
@@ -1715,7 +2006,7 @@ source: rehidden is customers_raw -> {
 }
 `,
       },
-      variants: ["storage", "database"],
+      variants: ["database"],
       queries: [
          {
             name: "a measure beside the excepted column",

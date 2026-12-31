@@ -1,0 +1,30 @@
+{
+  "extracts": [
+    {
+      "target": "credible.codes",
+      "targetKind": "source",
+      "queryName": "codes",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "code",
+          "type": "string"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the column",
+        "refused": "EXTRACT_REFUSED"
+      }
+    ]
+  ]
+}

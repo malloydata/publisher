@@ -1,0 +1,246 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "named@<hammer>/onx/onx.malloy": [
+            "z_daily@<hammer>/onx/onx.malloy"
+          ],
+          "z_daily@<hammer>/onx/onx.malloy": []
+        },
+        "order": [
+          "z_daily@<hammer>/onx/onx.malloy",
+          "named@<hammer>/onx/onx.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "named@<hammer>/onx/onx.malloy": "materialize",
+      "z_daily@<hammer>/onx/onx.malloy": "materialize"
+    },
+    "materializePlans": {
+      "named@<hammer>/onx/onx.malloy": {
+        "buildSourceName": "named__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/onx/onx.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 17
+                },
+                "start": {
+                  "character": 8,
+                  "line": 15
+                }
+              },
+              "url": "<hammer>/onx/onx.malloy"
+            }
+          ],
+          "sourceID": "z_daily@<hammer>/onx/onx.malloy",
+          "sourceName": "z_daily"
+        },
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          },
+          {
+            "column": "doubled",
+            "computed": true,
+            "dimension": "doubled",
+            "zoneFree": true
+          }
+        ],
+        "persist": {
+          "name": "onx_named"
+        },
+        "sourceID": "named@<hammer>/onx/onx.malloy",
+        "sourceName": "named",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "doubled",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "z_daily@<hammer>/onx/onx.malloy": {
+        "buildSourceName": "z_daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "z_daily"
+        },
+        "sourceID": "z_daily@<hammer>/onx/onx.malloy",
+        "sourceName": "z_daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "named@<hammer>/onx/onx.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "z_daily@<hammer>/onx/onx.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "named@<hammer>/onx/onx.malloy": "onx.malloy",
+      "z_daily@<hammer>/onx/onx.malloy": "onx.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "z_daily@<hammer>/onx/onx.malloy"
+            },
+            {
+              "dependsOn": [
+                "z_daily@<hammer>/onx/onx.malloy"
+              ],
+              "sourceID": "named@<hammer>/onx/onx.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "named@<hammer>/onx/onx.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "onx_named"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          },
+          {
+            "name": "doubled",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "onx.malloy",
+        "name": "named",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.onx_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "c67be44bb899edd36f8621c6ad6e137ad0a5e6f8eb11b39462173c75068fcbad",
+        "sourceID": "named@<hammer>/onx/onx.malloy",
+        "sql": "sha256:a284619097b4890b"
+      },
+      "z_daily@<hammer>/onx/onx.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "z_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "onx.malloy",
+        "name": "z_daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.onx_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "919e5d4cea76ce16cbf9062ca69821e3c6e6a0ac02099a6e3a2ff4cafeef2bc1",
+        "sourceID": "z_daily@<hammer>/onx/onx.malloy",
+        "sql": "sha256:ee1da4b12c6bf104"
+      }
+    }
+  }
+}

@@ -1,0 +1,48 @@
+# no [published] in eval.toml: the served model is not compared with the published version
+[l-261210054255_5b8717-1] 1/32 adhoc-cats-sparrows                          743.0 ms
+[l-261210054255_5b8717-1] 2/32 adhoc-raptors-by-density                     393.0 ms
+[l-261210054255_5b8717-1] 3/32 adhoc-warblers                               388.0 ms
+[l-261210054255_5b8717-1] 4/32 by-month-since-2010                         1970.0 ms
+[l-261210054255_5b8717-1] 5/32 calendar-2023-by-date                       2033.0 ms
+[l-261210054255_5b8717-1] 6/32 cl-20plus-by-season                        11298.0 ms
+[l-261210054255_5b8717-1] 7/32 cl-avg-species-state-2023                   1114.0 ms
+[l-261210054255_5b8717-1] 8/32 cl-richness-buckets                        13058.0 ms
+[l-261210054255_5b8717-1] 9/32 dash-checklists-state-2023                   709.0 ms
+[l-261210054255_5b8717-1] 10/32 dash-country-avg-species                   11477.0 ms
+[l-261210054255_5b8717-1] 11/32 dash-decade                                 3587.0 ms
+[l-261210054255_5b8717-1] 12/32 dash-richness-state-2023                     546.0 ms
+[l-261210054255_5b8717-1] 13/32 dash-season                                 3859.0 ms
+[l-261210054255_5b8717-1] 14/32 dash-sites-density-2023                       20.0 ms
+[l-261210054255_5b8717-1] 15/32 dash-sites-season                             39.0 ms
+[l-261210054255_5b8717-1] 16/32 dash-top-species-2023                        459.0 ms
+[l-261210054255_5b8717-1] 17/32 drill-CA-ON                                  236.0 ms
+[l-261210054255_5b8717-1] 18/32 drill-US-CA                                  231.0 ms
+[l-261210054255_5b8717-1] 19/32 drill-US-NY                                  247.0 ms
+[l-261210054255_5b8717-1] 20/32 drill-US-PA                                  234.0 ms
+[l-261210054255_5b8717-1] 21/32 drill-US-TX                                  209.0 ms
+[l-261210054255_5b8717-1] 22/32 export-site-seasons                         1950.0 ms
+[l-261210054255_5b8717-1] 23/32 heavy-first-seen                            2607.0 ms
+[l-261210054255_5b8717-1] 24/32 heavy-group-trend                          12671.0 ms
+[l-261210054255_5b8717-1] 25/32 heavy-raptor-seasons                        3205.0 ms
+[l-261210054255_5b8717-1] 26/32 heavy-state-profile                        16234.0 ms
+[l-261210054255_5b8717-1] 27/32 heavy-yoy-growth                            4082.0 ms
+[l-261210054255_5b8717-1] 28/32 map-grid-cells                              5570.0 ms
+[l-261210054255_5b8717-1] 29/32 near-lab-by-season                          1810.0 ms
+[l-261210054255_5b8717-1] 30/32 share-of-checklists-2023                     787.0 ms
+[l-261210054255_5b8717-1] 31/32 state-season-top3                          10704.0 ms
+[l-261210054255_5b8717-1] 32/32 widespread-species                          4833.0 ms
+
+query replay of team.jsonl: 32 queries, 0 errors, version 0.0.1 (unpublished)
+p50 1880.0 ms   p95 12845.1 ms   max 16234 ms   total 117303 ms
+  source observations                    25 queries     79588.0 ms
+  source checklists                       5 queries     37656.0 ms
+  source sites                            2 queries        59.0 ms
+  surface dashboard                      10 queries     340 runs      891410.0 ms weighted
+  surface analysis                        6 queries      28 runs      166795.0 ms weighted
+  surface heavy                           6 queries      15 runs      131116.0 ms weighted
+  surface adhoc                           4 queries      10 runs       12470.0 ms weighted
+  surface drill                           5 queries      50 runs       11570.0 ms weighted
+  surface export                          1 queries       1 runs        1950.0 ms weighted
+
+
+run directory: <workdir>/runs/l-261210054255_5b8717-1

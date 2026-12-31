@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { unrecordedAudit } from "../../access_record";
+import { unrecordedAudit } from "../../governance/access_record";
 import type {
    Materialization,
    ResourceRepository,
@@ -12,8 +12,8 @@ import type {
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { Environment } from "../../environment";
-import { parsePackageName } from "../../identity";
+import { Environment } from "../../environment/environment";
+import { parsePackageName } from "../../core/identity";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { MaterializationService } from "./materialization_service";
 import { ownedTableComment, TABLE_OWNED_ELSEWHERE } from "./table_ownership";
@@ -22,6 +22,7 @@ import {
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
  * Two packages of one environment, on one shared warehouse connection, each
@@ -53,9 +54,9 @@ function model(who: string): string {
       "##! experimental.persistence",
       `source: base1 is warehouse.sql("SELECT '${who}' AS who, 1 AS k")`,
       `source: base2 is warehouse.sql("SELECT '${who}' AS who, 2 AS k")`,
-      "#@ persist",
+      "#(materialize)",
       "source: summary is base1 -> { group_by: who }",
-      '#@ persist name="named_t"',
+      '#(materialize) name="named_t"',
       "source: named is base2 -> { group_by: who }",
       "",
    ].join("\n");
@@ -140,22 +141,43 @@ describe("two packages on one warehouse connection", () => {
       ).map((r) => String(r.table_name));
    }
 
+   /** Where DuckDB's catalog says `table` is, as a mark names it. */
+   async function locationOf(table: string): Promise<string> {
+      return String(
+         (
+            await sql(
+               `SELECT database_name || '.' || schema_name || '.' || table_name AS loc FROM duckdb_tables() WHERE table_name = '${table}'`,
+            )
+         )[0]?.loc,
+      );
+   }
+
+   /**
+    * The ownership mark on `table`, less its build stamp (`build=`, which
+    * names the build that wrote it, build_stamp.spec.ts): who holds a name
+    * is what these cases read.
+    */
    async function comment(table: string): Promise<unknown> {
-      return (
+      const found = (
          await sql(
             `SELECT comment FROM duckdb_tables() WHERE table_name = '${table}'`,
          )
       )[0]?.comment;
+      expect(typeof found !== "string" || /build=\S+$/.test(found)).toBe(true);
+      return typeof found === "string"
+         ? found.replace(/ build=\S+$/, "")
+         : found;
    }
 
    /** What `source` answers in `packageName`. */
    async function who(packageName: string, source: string): Promise<string> {
       const pkg = await env.getPackage(parsePackageName(packageName), false);
-      const result = await pkg
-         .getModel("model.malloy")!
-         .runQuery(unrecordedAudit(), {
+      const result = await (await heldModel(pkg, "model.malloy"))!.runQuery(
+         unrecordedAudit(),
+         {
             query: `run: ${source} -> { select: who }`,
-         });
+         },
+      );
       const rows = (result as unknown as { compactResult: { who: string }[] })
          .compactResult;
       return rows[0].who;
@@ -191,7 +213,9 @@ describe("two packages on one warehouse connection", () => {
       expect(await tables()).toEqual(
          [`named_t`, summaryTable("pa"), summaryTable("pb")].sort(),
       );
-      expect(await comment("named_t")).toBe(ownedTableComment(`${ENV}/pa`));
+      expect(await comment("named_t")).toBe(
+         ownedTableComment(`${ENV}/pa`, await locationOf("named_t")),
+      );
       // pb's name= is held by pa's table: refused, coded, nothing written.
       const reasons = failureReasons(b);
       expect(reasons).toHaveLength(1);
@@ -222,11 +246,15 @@ describe("two packages on one warehouse connection", () => {
       // pb builds `named_t` first; then the table is dropped outside
       // Publisher, and pa builds it.
       const b = await build("pb");
-      expect(await comment("named_t")).toBe(ownedTableComment(`${ENV}/pb`));
+      expect(await comment("named_t")).toBe(
+         ownedTableComment(`${ENV}/pb`, await locationOf("named_t")),
+      );
       await sql("DROP TABLE named_t");
       const a = await build("pa");
       expect(a.status).toBe("MANIFEST_FILE_READY");
-      expect(await comment("named_t")).toBe(ownedTableComment(`${ENV}/pa`));
+      expect(await comment("named_t")).toBe(
+         ownedTableComment(`${ENV}/pa`, await locationOf("named_t")),
+      );
       await tamper("named_t", "pa-stored-named");
 
       // pb's next build does not reuse the table its records name: it is
@@ -287,7 +315,9 @@ describe("two packages on one warehouse connection", () => {
       ).toEqual(["named_t", summaryTable("pa")].sort());
       // pa built first: its records name the unmarked `named_t`, so it
       // claimed it. pb's records name it too, but pa's mark decides.
-      expect(await comment("named_t")).toBe(ownedTableComment(`${ENV}/pa`));
+      expect(await comment("named_t")).toBe(
+         ownedTableComment(`${ENV}/pa`, await locationOf("named_t")),
+      );
       expect(failureReasons(b).join(" ")).toContain(TABLE_OWNED_ELSEWHERE);
       expect(await who("pa", "summary")).toBe("pa");
       expect(await who("pb", "summary")).toBe("pb");
@@ -309,7 +339,7 @@ describe("two packages on one warehouse connection", () => {
          // The table holds the rows of the package its mark names.
          const holder = refused[0] === a ? "pb" : "pa";
          expect(await comment("named_t")).toBe(
-            ownedTableComment(`${ENV}/${holder}`),
+            ownedTableComment(`${ENV}/${holder}`, await locationOf("named_t")),
          );
          expect((await sql("SELECT who FROM named_t"))[0].who).toBe(holder);
          expect(await who("pa", "named")).toBe("pa");
@@ -323,7 +353,7 @@ describe("two packages on one warehouse connection", () => {
          [
             "##! experimental.persistence",
             `source: base1 is warehouse.sql("SELECT 'pa' AS who, 1 AS k")`,
-            `#@ persist name="${summaryTable("pb")}"`,
+            `#(materialize) name="${summaryTable("pb")}"`,
             "source: summary is base1 -> { group_by: who }",
             "",
          ].join("\n"),
@@ -332,7 +362,7 @@ describe("two packages on one warehouse connection", () => {
       // (the build's own ownership check stays, behind it).
       await expect(
          env.getPackage(parsePackageName("pa"), true),
-      ).rejects.toThrow("[persist-invalid]");
+      ).rejects.toThrow("[materialize-invalid]");
       await build("pb");
       expect(await who("pb", "summary")).toBe("pb");
    });

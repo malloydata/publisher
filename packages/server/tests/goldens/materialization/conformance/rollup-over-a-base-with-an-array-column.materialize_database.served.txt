@@ -1,0 +1,39 @@
+// conformance: rollup over a base with an array column [materialize_database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { access_modifiers persistence virtual_source }
+
+import { listed__rollup__g__572f91d6__built is listed__rollup__g__572f91d6 } from "m.malloy.preaggregate.malloy"
+source: listed__rollup__g__572f91d6__served is listed__rollup__g__572f91d6__built extend {
+  measure:
+    #(rollup) grain=["g"]
+    total is total__partial.sum()
+}
+source: listed is listed__rollup__g__572f91d6__served include { internal: total__partial public: * }
+
+// ==== <pkg>/m.malloy.preaggregate.malloy
+##! experimental.persistence
+import { listed__rollup_base is listed } from "m.malloy.rollup-author.malloy"
+
+#@ persist
+source: listed__rollup__g__572f91d6 is listed__rollup_base -> {
+  group_by:
+    g
+  aggregate:
+    total__partial is amount.sum()
+}
+
+// ==== <pkg>/m.malloy.rollup-author.malloy
+##! experimental { persistence }
+
+source: listed is duckdb.sql("""
+  SELECT * FROM (VALUES ('a', 1.5, [1, 2]), ('a', 2.0, [3]), ('b', 4.0, []))
+    AS t(g, amount, lst)
+""") extend {
+  #(rollup) grain=["g"]
+  measure: total is amount.sum()
+}
+
+// ==== <pkg>/m.malloy.rollup.malloy
+##! experimental { access_modifiers persistence virtual_source }
+import { listed } from "m.malloy"

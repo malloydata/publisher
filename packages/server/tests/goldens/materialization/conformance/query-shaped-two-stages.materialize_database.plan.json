@@ -1,0 +1,125 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "two_stage@<pkg>/m.malloy": []
+        },
+        "order": [
+          "two_stage@<pkg>/m.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "two_stage@<pkg>/m.malloy": "materialize"
+    },
+    "materializePlans": {
+      "two_stage@<pkg>/m.malloy": {
+        "buildSourceName": "two_stage__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "customers",
+            "computed": false,
+            "dimension": "customers"
+          },
+          {
+            "column": "t2",
+            "computed": false,
+            "dimension": "t2"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "two_stage"
+        },
+        "sourceID": "two_stage@<pkg>/m.malloy",
+        "sourceName": "two_stage",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "customers",
+            "type": "BIGINT"
+          },
+          {
+            "name": "t2",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "two_stage@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "two_stage@<pkg>/m.malloy": "m.malloy"
+    }
+  },
+  "loadWarnings": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "two_stage@<pkg>/m.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "two_stage@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "two_stage"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "customers",
+            "type": "number"
+          },
+          {
+            "name": "t2",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "two_stage",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "f58aeea53601060ef41472142cf69470ed74ce9f0cb42186f64123eca7e28c9e",
+        "sourceID": "two_stage@<pkg>/m.malloy",
+        "sql": "sha256:dff08601e9628dd5"
+      }
+    }
+  }
+}

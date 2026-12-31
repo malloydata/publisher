@@ -10,7 +10,8 @@ import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { initializeSchema } from "../../storage/duckdb/schema";
-import { requestedVersionId, VersionService } from "./version_service";
+import { requestedVersionId } from "../core/version_id";
+import { VersionService } from "./version_service";
 
 const ENV_ID = "env-1";
 
@@ -36,7 +37,6 @@ async function addPackage(repo: ResourceRepository, name: string) {
    await repo.createPackage({
       environmentId: ENV_ID,
       name,
-      manifestPath: `/env/${name}`,
    });
 }
 
@@ -133,7 +133,7 @@ describe("VersionService.resolve", () => {
       await addPackage(repo, "sales");
       await publish(repo, "sales", "1.0.0", true);
       await publish(repo, "sales", "2.0.0", true);
-      await repo.setVersionArchiveStatus(ENV_ID, "sales", "1.0.0", "archive");
+      await repo.setVersionArchived(ENV_ID, "sales", "1.0.0", true);
       const service = new VersionService(repo, ENV_ID);
       await expectReason(
          service.resolve("sales", "3.0.0"),

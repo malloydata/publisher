@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { __setPackageLoadPoolForTests } from "../../../package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../package/load/package_load_pool";
 import type {
    Materialization,
    ResourceRepository,
@@ -12,22 +12,23 @@ import type {
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
-import { unrecordedAudit } from "../../access_record";
-import { Environment } from "../../environment";
-import { parsePackageName, VersionRef } from "../../identity";
-import { QueryPrivileges } from "../../model_query_request";
-import type { Package } from "../../package";
-import { storageBindingResolverFor } from "../../versions/materialization_scope";
+import { unrecordedAudit } from "../../governance/access_record";
+import { Environment } from "../../environment/environment";
+import { parsePackageName, VersionRef } from "../../core/identity";
+import { QueryPrivileges } from "../../query/model_query_request";
+import type { Package } from "../../package/package";
+import { runStoreBindingResolverFor } from "./run_history";
 import { MaterializationService } from "./materialization_service";
 import {
    openTempStorage,
    disposeTempStorage,
 } from "../../../test_helpers/temp_storage";
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
+import { heldModel } from "../../../test_helpers/spec_environment";
 
 /**
  * The v1 cutover on a real Postgres (the R4 subset the
- * fixture cannot reach, and G7): v1 database `#@ persist` tables, one of them
+ * fixture cannot reach, and G7): v1 database `#(materialize)` tables, one of them
  * incremental, built through real builds and
  * answered from the served copy equal to live, before and after a delta. Date
  * truncations stored by Postgres as timestamps exercise G5's read cast there.
@@ -45,7 +46,7 @@ function modelText(flag: boolean): string {
   dimension: tier is pick 'high' when amt > 10 else 'low'
 }
 
-#@ persist name="${q("v1_all")}"
+#(materialize) name="${q("v1_all")}"
 source: ev_all is ev -> {
   group_by: region, tier, big is amt > 10, d_day is d.day, d_month is d.month
   aggregate: amt_sum is amt.sum(), rows is count()
@@ -53,7 +54,7 @@ source: ev_all is ev -> {
   measure: total is amt_sum.sum(), n is rows.sum()
 }
 
-#@ persist name="${q("v1_inc")}" refresh="incremental" watermark="d"
+#(materialize) name="${q("v1_inc")}" refresh="incremental" watermark="d"
 source: ev_inc is ev -> {
   group_by: d, d_day is d.day, region
   aggregate: amt_sum is amt.sum(), rows is count()
@@ -139,7 +140,7 @@ function sortRows(rows: Row[]): string {
 
 for (const flag of [true, false])
    describe.skipIf(!POSTGRES_URL)(
-      `v1 database #@ persist on Postgres under the cutover (${flag ? "flagged" : "unflagged"} file)`,
+      `v1 database #(materialize) on Postgres under the cutover (${flag ? "flagged" : "unflagged"} file)`,
       () => {
          let root: string;
          let envPath: string;
@@ -193,7 +194,7 @@ for (const flag of [true, false])
          }
 
          async function run(query: string) {
-            const model = (await pkg()).getModel("model.malloy");
+            const model = await heldModel(await pkg(), "model.malloy");
             if (!model) throw new Error("model.malloy did not load");
             return model.runQuery(
                unrecordedAudit(),
@@ -224,7 +225,6 @@ for (const flag of [true, false])
             restore = installSettings({
                env: {
                   PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-                  PUBLISHER_MATERIALIZE: "true",
                },
             }).restore;
             await __setPackageLoadPoolForTests(null);
@@ -249,24 +249,9 @@ for (const flag of [true, false])
                      recursive: true,
                   });
                },
-               ensurePackageRecord: async (packageName, description) => {
-                  if (await repo.getPackageByName(ENV_ID, packageName))
-                     return false;
-                  await repo.createPackage({
-                     environmentId: ENV_ID,
-                     name: packageName,
-                     description,
-                     manifestPath: "",
-                  });
-                  return true;
-               },
-               removePackageRecord: async (packageName) => {
-                  const row = await repo.getPackageByName(ENV_ID, packageName);
-                  if (row) await repo.deletePackage(row.id);
-               },
             });
-            env.setStorageBindingResolver(
-               storageBindingResolverFor(repo, ENV_ID),
+            env.setRunStoreBindingResolver(
+               runStoreBindingResolverFor(repo, ENV_ID),
             );
             service = serviceOverEnvironment(
                () => repo,

@@ -14,11 +14,11 @@ import * as path from "path";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
-} from "../../package_load/package_load_pool";
-import type { EnvironmentStore } from "../../service/environment_store";
-import { Package } from "../../service/package";
+} from "../../service/package/load/package_load_pool";
+import type { EnvironmentStore } from "../../service/server_root/environment_store";
+import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { registerExecuteQueryTool } from "./execute_query_tool";
-import { QuerySlots } from "../../query_concurrency";
+import { QuerySlots } from "../../service/query/query_concurrency";
 import { QueryUseCase } from "../../usecases/query";
 
 const FIXTURE_DIR = path.resolve(
@@ -41,12 +41,12 @@ describe("execute_query on a served notebook", () => {
       tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-mcp-nb-"));
       fs.cpSync(FIXTURE_DIR, tempDir, { recursive: true });
       const { MalloyConfig } = await import("@malloydata/malloy");
-      const pkg = await Package.create(
-         "env",
-         "notebooks-malloyyo-surface",
-         tempDir,
-         new MalloyConfig({ connections: {} }),
-      );
+      const pkg = await packageFromFolder({
+         environmentName: "env",
+         packageName: "notebooks-malloyyo-surface",
+         packagePath: tempDir,
+         connections: new MalloyConfig({ connections: {} }),
+      });
       const store: Partial<EnvironmentStore> = {
          getEnvironment: async () =>
             ({
@@ -95,7 +95,9 @@ describe("execute_query on a served notebook", () => {
    it("does not admit the notebook's own named query by name", async () => {
       const result = await call({ queryName: "own_cells_query" });
       expect(result.isError).toBe(true);
-      expect(payload(result).error).toContain("Resource not found");
+      expect(payload(result).error).toBe(
+         'No queryable query "own_cells_query".',
+      );
    });
 
    it("refuses ad-hoc Malloy over a source the surface hides", async () => {
@@ -103,6 +105,9 @@ describe("execute_query on a served notebook", () => {
          query: "run: hidden -> { aggregate: c is count() }",
       });
       expect(result.isError).toBe(true);
-      expect(payload(result).error).toContain("Resource not found");
+      expect(payload(result).error).toBe(
+         "No published source named 'hidden' in notebooks/cells.malloy. " +
+            "Published sources: filtered, gated, locked, orders. Fix: query one of those.",
+      );
    });
 });

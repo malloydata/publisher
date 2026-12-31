@@ -13,7 +13,7 @@ SPDX-License-Identifier: MIT
 `chained-persist` proves a downstream that NAMES its stored upstream is built by
 reading the upstream's table. Models rarely name it directly: the public
 sources are `select: *` wrappers, an `extend` adds a dimension, a query reshapes
-the rows, and the `#@ persist` sits one or more sources above the one that is
+the rows, and the `#(materialize)` sits one or more sources above the one that is
 stored. Here `rollup` reads `daily` only through `daily_wide`, a non-persisted
 `extend` over it.
 
@@ -25,8 +25,6 @@ on the entry, and a rollup that still reads 375 because it was computed from
 `daily`'s snapshot, not from the warehouse.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.cti_orders
 
@@ -44,7 +42,7 @@ on the entry, and a rollup that still reads 375 because it was computed from
 
 source: orders is orders_pg.table('public.cti_orders')
 
-#@ persist name="cti_daily" storage=lake
+#(materialize) name="cti_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -54,7 +52,7 @@ source: daily_wide is daily -> { select: * } extend {
   dimension: big_day is total_amount > 100
 }
 
-#@ persist name="cti_rollup" storage=lake
+#(materialize) name="cti_rollup"
 source: rollup is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -65,8 +63,8 @@ source: rollup is daily_wide -> {
 Both materialize, and `rollup` is built from `daily`'s stored table — through
 `daily_wide`, which the build carries.
 
-expect binding: daily -> lake
-expect binding: rollup -> lake
+expect binding: daily -> orders_pg
+expect binding: rollup -> orders_pg
 expect upstreams: rollup -> reused
 
 ## Query rollup
@@ -87,13 +85,13 @@ Expect:
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-03      | 1000       |
 
-## Build (orchestrated, strict, pkg=cti)
+## Build (orchestrated, pkg=cti)
 
 Rebuild `rollup` alone, reusing the `daily` already built, under strict. The
 entry must say the upstream was reused: a recompute would have read the
 warehouse, where a 1000 now sits.
 
-- rollup -> cti_rollup__g2 @ lake (reused)
+- rollup -> cti_rollup__g2 (reused)
   reference: daily
 
 ## Bind cti

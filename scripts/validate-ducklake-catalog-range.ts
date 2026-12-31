@@ -7,7 +7,7 @@
  *
  * Derives the supported DuckLake catalog-format RANGE (1.0 <= format <= the
  * pinned engine's max) purely from the pinned `@duckdb/node-api` version and
- * the migration matrix in `packages/server/src/ducklake_version.ts`, and FAILS
+ * the migration matrix in `packages/server/src/service/connections/types/ducklake_version.ts`, and FAILS
  * THE BUILD when the pinned engine has no matrix row — i.e. a Malloy bump moved
  * the DuckDB engine to a minor line whose max DuckLake catalog format has not
  * been verified and recorded yet.
@@ -26,7 +26,7 @@ import { resolveDuckDBSpec, resolveDuckDBVersion } from "./duckdb-version.js";
 import {
   catalogFormatRangeForEngine,
   ENGINE_MAX_FORMAT,
-} from "../packages/server/src/ducklake_version";
+} from "../packages/server/src/service/connections/types/ducklake_version";
 
 const PRINT = process.argv.includes("--print");
 
@@ -49,7 +49,7 @@ if (!range) {
       `(known engine lines: ${known || "none"}).\n` +
       `  A Malloy bump moved the DuckDB engine to a new minor line. Verify ` +
       `the DuckLake extension bundled with this engine, then add a row to ` +
-      `ENGINE_MAX_FORMAT in packages/server/src/ducklake_version.ts mapping ` +
+      `ENGINE_MAX_FORMAT in packages/server/src/service/connections/types/ducklake_version.ts mapping ` +
       `engine ${version.replace(/\.\d+$/, "")} to the maximum DuckLake catalog ` +
       `format it attaches WITHOUT migration.`,
   );

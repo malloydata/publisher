@@ -7,8 +7,8 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import path from "path";
 import { fileURLToPath } from "url";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
-import { Package } from "../../../src/service/package";
-import { parseEnvironmentName } from "../../../src/service/identity";
+import { HeldVersions } from "../../../src/service/start/held_versions";
+import { parseEnvironmentName } from "../../../src/service/core/identity";
 import { bootMainServer } from "../../harness/main_server";
 import { pollFor, TERMINAL_STATUSES, waitUntilOk } from "./polling";
 
@@ -119,7 +119,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
 
       const current = (await res.json()) as Record<string, unknown>;
       if (!TERMINAL_STATUSES.includes(current.status as string)) {
-         await fetch(url(`/materializations/${id}?action=stop`), {
+         await fetch(url(`/materializations/${id}?action=cancel`), {
             method: "POST",
          });
          await pollUntilTerminal(id);
@@ -127,13 +127,11 @@ describe("Materialization REST API: single-call (E2E)", () => {
       await fetch(url(`/materializations/${id}`), { method: "DELETE" });
    }
 
-   /** Read Package.buildPlan and return its first planned source. */
+   /** Read the package's build plan and return its first planned source. */
    async function firstPlanSource(): Promise<Record<string, unknown>> {
-      const res = await fetch(url(""));
+      const res = await fetch(url("/build-plan"));
       expect(res.status).toBe(200);
-      const pkg = (await res.json()) as Record<string, unknown>;
-      const plan = pkg.buildPlan as Record<string, unknown>;
-      expect(plan).toBeDefined();
+      const plan = (await res.json()) as Record<string, unknown>;
       const sources = plan.sources as Record<string, Record<string, unknown>>;
       const values = Object.values(sources);
       expect(values.length).toBeGreaterThan(0);
@@ -159,7 +157,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
             expect(built.status).toBe("MANIFEST_FILE_READY");
 
             // The manifest carries the self-assigned physical table name (from
-            // `#@ persist name="order_summary"`).
+            // `#(materialize) name="order_summary"`).
             const manifest = built.manifest as Record<string, unknown>;
             expect(manifest).toBeDefined();
             const entries = manifest.entries as Record<
@@ -186,12 +184,20 @@ describe("Materialization REST API: single-call (E2E)", () => {
                200,
             );
 
-            // Cleanup: delete the record, as an older client does, with
-            // dropTables=false, which asks for what a delete does.
-            const deleteRes = await fetch(
+            // dropTables=false, accepted until 0.27.0, is refused too.
+            const refusedFalse = await fetch(
                url(`/materializations/${id}?dropTables=false`),
                { method: "DELETE" },
             );
+            expect(refusedFalse.status).toBe(400);
+            expect((await fetch(url(`/materializations/${id}`))).status).toBe(
+               200,
+            );
+
+            // Cleanup: delete the record.
+            const deleteRes = await fetch(url(`/materializations/${id}`), {
+               method: "DELETE",
+            });
             expect(deleteRes.status).toBe(204);
          },
          { timeout: 120_000 },
@@ -202,7 +208,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
 
    describe("orchestrated build (buildInstructions)", () => {
       it(
-         "builds directly into caller-assigned names from Package.buildPlan",
+         "builds directly into caller-assigned names from the build plan",
          async () => {
             // Read the plan off the package, derive one caller-assigned
             // instruction, and create the materialization already building it.
@@ -218,6 +224,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
                         sourceEntityId: source.sourceEntityId,
                         sourceID: source.sourceID,
                         materializedTableId: "mt-order-summary",
+                        generation: 1,
                         physicalTableName,
                         realization: "COPY",
                      },
@@ -268,6 +275,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
                   {
                      sourceEntityId: "not-a-real-build-id",
                      materializedTableId: "mt",
+                     generation: 1,
                      physicalTableName: "t",
                      realization: "COPY",
                   },
@@ -305,6 +313,23 @@ describe("Materialization REST API: single-call (E2E)", () => {
          return (JSON.parse(body.result) as { sql: string }).sql;
       }
 
+      /** Which table answered the query, and the SQL it read it with. */
+      async function servedBy(): Promise<{ kind?: string; tableSql?: string }> {
+         const res = await fetch(
+            `${baseUrl}${API}/models/${MODEL_PATH}/query`,
+            {
+               method: "POST",
+               headers: { "Content-Type": "application/json" },
+               body: JSON.stringify({ query: QUERY }),
+            },
+         );
+         expect(res.status).toBe(200);
+         const body = (await res.json()) as {
+            path?: { servedBy?: { kind?: string; tableSql?: string } };
+         };
+         return body.path?.servedBy ?? {};
+      }
+
       async function compiledSql(): Promise<string> {
          const res = await fetch(
             `${baseUrl}${API}/models/${MODEL_PATH}/compile`,
@@ -333,7 +358,8 @@ describe("Materialization REST API: single-call (E2E)", () => {
             expect(await compiledSql()).toContain("data/orders.csv");
 
             // Build + auto-load in one pass (self-assigns physicalTableName =
-            // "order_summary" from `#@ persist name="order_summary"`).
+            // "order_summary" from `#(materialize) name="order_summary"`, read as
+            // `#(materialize) name="order_summary"`).
             const createRes = await createMaterialization();
             expect(createRes.status).toBe(201);
             const { id } = (await createRes.json()) as { id: string };
@@ -341,20 +367,25 @@ describe("Materialization REST API: single-call (E2E)", () => {
             expect(built.status).toBe("MANIFEST_FILE_READY");
 
             // The payoff: the served query now scans the materialized table and
-            // no longer recomputes from the base CSV, and /compile previews the
-            // same routed SQL it would execute. Asked at once: an auto-run
+            // no longer recomputes from the base CSV. Asked at once: an auto-run
             // reports MANIFEST_FILE_READY only after its manifest is loaded.
             expect(built.metadata).toMatchObject({ autoLoad: "loaded" });
-            const routedExecuted = await executedSql();
+            // `#(materialize)` on a source is `#(materialize)`'s synonym: the served
+            // copy answers from the table, and the path report carries the SQL
+            // it read the table with.
+            const routed = await servedBy();
+            expect(routed.kind).toBe("materialized");
+            expect(routed.tableSql).not.toContain("data/orders.csv");
+            // `/compile` previews through its own compiler manifest path: it
+            // must read the bound table too, never the base CSV.
             const routedCompiled = await compiledSql();
-            expect(routedExecuted).not.toContain("data/orders.csv");
             expect(routedCompiled).not.toContain("data/orders.csv");
             // The bound table is referenced QUOTED for the connection's dialect,
             // byte-compatible with the CREATE side's quoteTablePath: a
             // case-folding engine (Snowflake uppercases unquoted identifiers)
             // can only resolve the case-preserved created table through the
-            // same quoting (Package.quoteBoundTableNames).
-            expect(routedExecuted).toContain('"order_summary"');
+            // same quoting (bindDatabaseEntries).
+            expect(routed.tableSql).toContain('"order_summary"');
             expect(routedCompiled).toContain('"order_summary"');
 
             // Cleanup: delete the record, then reload back to live so the
@@ -399,7 +430,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
       }
 
       /**
-       * Hold the next manifest load (`Package.reloadAllModels`, which the run
+       * Hold the next manifest load (`HeldVersions.rebind`, which the run
        * calls under the package's lock) until `release`; later calls pass.
        */
       function holdNextLoad() {
@@ -407,22 +438,21 @@ describe("Materialization REST API: single-call (E2E)", () => {
          const loading = new Promise<void>((r) => (entered = r));
          let release!: () => void;
          const released = new Promise<void>((r) => (release = r));
-         const original = Package.prototype.reloadAllModels;
+         const original = HeldVersions.prototype.rebind;
          let held = false;
-         const spy = spyOn(
-            Package.prototype,
-            "reloadAllModels",
-         ).mockImplementation(async function (
-            this: Package,
-            ...args: Parameters<Package["reloadAllModels"]>
-         ) {
-            if (!held) {
-               held = true;
-               entered();
-               await released;
-            }
-            return original.apply(this, args);
-         });
+         const spy = spyOn(HeldVersions.prototype, "rebind").mockImplementation(
+            async function (
+               this: HeldVersions,
+               ...args: Parameters<HeldVersions["rebind"]>
+            ) {
+               if (!held) {
+                  held = true;
+                  entered();
+                  await released;
+               }
+               return original.apply(this, args);
+            },
+         );
          return { loading, release, restore: () => spy.mockRestore() };
       }
 
@@ -504,18 +534,18 @@ describe("Materialization REST API: single-call (E2E)", () => {
          "records a load that fails on the run, which still settles, and the package serves as before",
          async () => {
             await fetch(`${baseUrl}${API}?reload=true`);
-            const original = Package.prototype.reloadAllModels;
+            const original = HeldVersions.prototype.rebind;
             let failed = false;
             const spy = spyOn(
-               Package.prototype,
-               "reloadAllModels",
+               HeldVersions.prototype,
+               "rebind",
             ).mockImplementation(async function (
-               this: Package,
-               ...args: Parameters<Package["reloadAllModels"]>
+               this: HeldVersions,
+               ...args: Parameters<HeldVersions["rebind"]>
             ) {
                if (!failed) {
                   failed = true;
-                  throw new Error("the package no longer compiles");
+                  return new Error("the bind could not be made");
                }
                return original.apply(this, args);
             });
@@ -530,8 +560,8 @@ describe("Materialization REST API: single-call (E2E)", () => {
                expect(settled.status).toBe("MANIFEST_FILE_READY");
                expect(settled.metadata).toMatchObject({
                   autoLoad: "failed",
-                  autoLoadStep: "reload",
-                  autoLoadError: "the package no longer compiles",
+                  autoLoadStep: "bind",
+                  autoLoadError: "the bind could not be made",
                });
                expect(String(settled.error)).toContain("Built, but not served");
                expect(await executedSql()).toContain("data/orders.csv");
@@ -555,7 +585,7 @@ describe("Materialization REST API: single-call (E2E)", () => {
          const { id } = (await createRes.json()) as { id: string };
 
          const stopRes = await fetch(
-            url(`/materializations/${id}?action=stop`),
+            url(`/materializations/${id}?action=cancel`),
             { method: "POST" },
          );
          expect(stopRes.status).toBe(200);

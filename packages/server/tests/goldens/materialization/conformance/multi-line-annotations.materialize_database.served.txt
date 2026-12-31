@@ -1,0 +1,31 @@
+// conformance: multi-line annotations [materialize_database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { persistence }
+## renderer_hint=table
+##! experimental { virtual_source }
+type: annotated__served is {
+   #(doc) "The order's region"
+   # label="Region"
+   region::string,
+   order_month::timestamp,
+   # currency
+   total::number
+}
+
+import "raw.malloy"
+
+#(doc) "Orders per region and month."
+#(doc) "Rebuilt nightly."
+#(materialize)
+# dashboard
+source: annotated is duckdb.virtual('51e2e976c4c2043af2fcb5581bb238da01e3349efc506b64e47a4291715f48f3')::annotated__served extend {
+  private rename:
+    order_month__stored is order_month
+  dimension:
+    order_month is (order_month__stored::"DATE").month
+  #(doc) "Total over every row"
+  # currency
+  # number="#,##0.00"
+  measure: grand is total.sum()
+}

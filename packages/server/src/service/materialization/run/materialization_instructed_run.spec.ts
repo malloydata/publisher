@@ -26,6 +26,10 @@ import { logger } from "../../../logger";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
 import { installSettings } from "../../../test_helpers/settings_env";
+import { fakeContractReads } from "../../../test_helpers/contract_fixture";
+
+// Builds over fake connections, which answer no catalog query.
+fakeContractReads();
 
 /**
  * Instructed builds (executeInstructedBuild): resolving each instruction,
@@ -56,13 +60,12 @@ describe("executeInstructedBuild", () => {
       instructions: BuildInstruction[],
       seed: Record<string, unknown>,
       apiConnections?: Record<string, unknown>,
-      strict = false,
       // The host instructed the run (orchestrated).
       hostInstructed = false,
       signal: AbortSignal = new AbortController().signal,
    ): Promise<ExecuteResult> {
-      // A stub BuildEnvironment. The `storage=` branch reads it, and so does the
-      // per-source failure path, which redacts against the connection's CONFIG.
+      // A stub BuildEnvironment. The per-source failure path reads it, and
+      // redacts against the connection's CONFIG.
       // Left unsupplied it throws, as the real one does for an unknown name --
       // which is the fallback these tests want to exercise.
       const environment = {
@@ -84,7 +87,6 @@ describe("executeInstructedBuild", () => {
                instructions: BuildInstruction[];
                seedEntries: Record<string, unknown>;
                signal: AbortSignal;
-               strict: boolean;
                [option: string]: unknown;
             }) => Promise<ExecuteResult>;
          }
@@ -94,7 +96,6 @@ describe("executeInstructedBuild", () => {
          instructions,
          seedEntries: seed,
          signal,
-         strict,
          priorRefusals: [],
          hostInstructed,
       });
@@ -117,12 +118,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "b1aaaaaaaaaaaaaa",
                materializedTableId: "mt-1",
+               generation: 1,
                physicalTableName: "s1_v1",
                realization: "COPY",
             },
             {
                sourceEntityId: "b2bbbbbbbbbbbbbb",
                materializedTableId: "mt-2",
+               generation: 1,
                physicalTableName: "s2_v1",
                realization: "COPY",
             },
@@ -174,6 +177,7 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "eonlyaaaaaaaaaa",
                   materializedTableId: "mt-o",
+                  generation: 1,
                   physicalTableName: "only_v1",
                   realization: "COPY",
                },
@@ -253,19 +257,20 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "bgoodaaaaaaaaaa",
                   materializedTableId: "mt-g",
+                  generation: 1,
                   physicalTableName: "good_v1",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "bslowssssssssss",
                   materializedTableId: "mt-s",
+                  generation: 1,
                   physicalTableName: "slow_v1",
                   realization: "COPY",
                },
             ],
             {},
             undefined,
-            false,
             false,
             run.signal,
          ),
@@ -324,12 +329,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bgoodaaaaaaaaaa",
                materializedTableId: "mt-g",
+               generation: 1,
                physicalTableName: "good_v1",
                realization: "COPY",
             },
             {
                sourceEntityId: "bbadbbbbbbbbbbb",
                materializedTableId: "mt-b",
+               generation: 1,
                physicalTableName: "bad_v1",
                realization: "COPY",
             },
@@ -354,78 +361,8 @@ describe("executeInstructedBuild", () => {
          failed?.physicalTableName,
          "the failure names the table the source was headed for",
       ).toBe("bad_v1");
-
-      // Mirrored into `entries` carrying `error`, for the deprecation window only.
-      // A consumer built against 0.0.245-0.0.246 reads the failure from there, and
-      // would otherwise see this source as merely ABSENT -- indistinguishable from
-      // a source nobody asked about, which is the fail-dangerous reading. Delete
-      // this assertion with the field.
-      const mirrored = entries["bbadbbbbbbbbbbb"] as { error?: string };
-      expect(
-         mirrored?.error,
-         "the deprecated entry must carry the same reason while it exists",
-      ).toContain("Permission denied while writing to dataset analytics");
-   });
-
-   it("gates a host-instructed rollup over a stored base as any storage rollup, never for its base being stored", async () => {
-      const runSQL = sinon.stub().resolves();
-      const orders = fakeSource({
-         name: "orders",
-         sourceEntityId: "b0r0r0r0r0r0r0r0",
-         annotationFields: { storage: "lake" },
-      });
-      const rollup = fakeSource({
-         name: "orders__preagg__category",
-         sourceEntityId: "brollrollrollroll",
-         annotationFields: { storage: "lake" },
-      });
-      const compiled = {
-         builds: [
-            {
-               connectionName: "duckdb",
-               order: ["orders", "orders__preagg__category"],
-               dependsOn: {},
-            },
-         ],
-         tables: {
-            ...persistTables({ orders }),
-            orders__preagg__category: {
-               kind: "rollup" as const,
-               source: rollup,
-               rollup: {
-                  variant: true,
-                  baseSourceName: "orders",
-                  baseSourceID: "orders",
-                  grainDimensions: ["category"],
-                  measures: [],
-               },
-            },
-         },
-         connectionDigests: { duckdb: "dig" },
-         connections: new Map([
-            ["duckdb", { runSQL } as unknown as MalloyConnection],
-         ]),
-      };
-      // Only the rollup instructed, with no destination: refused for that,
-      // as a storage rollup over any base is, so the run has nothing to build.
-      const err = await callExecute(
-         compiled,
-         [
-            {
-               sourceEntityId: "brollrollrollroll",
-               materializedTableId: "mt-r",
-               physicalTableName: "r_v1",
-               realization: "COPY",
-            },
-         ],
-         {},
-      ).then(
-         () => undefined,
-         (e: unknown) => e as Error,
-      );
-      expect(err?.message).toContain("instructed with no storage destination");
-      expect(err?.message).not.toContain("cannot build or serve yet");
-      expect(runSQL.called).toBe(false);
+      // Reported in failures only: no entry names the table it never built.
+      expect(entries["bbadbbbbbbbbbbb"]).toBeUndefined();
    });
 
    describe("classifying a failure as retryable", () => {
@@ -433,6 +370,7 @@ describe("executeInstructedBuild", () => {
          return {
             sourceEntityId: id,
             materializedTableId: `mt-${table}`,
+            generation: 1,
             physicalTableName: table,
             realization: "COPY",
          };
@@ -506,8 +444,9 @@ describe("executeInstructedBuild", () => {
             "retrying cannot help a source whose upstream fails the same way every time",
          ).toBe(false);
          expect(down.reason).toContain(
-            `upstream 'up' failed in this run: Parser Error: syntax error at or near "FORM"`,
+            `its persisted upstream 'up' failed to build in this run: Parser Error: syntax error at or near "FORM"`,
          );
+         expect(down.reason).not.toContain("not found in manifest");
       });
 
       it("keeps a dependent of a transiently failed upstream retryable", async () => {
@@ -560,25 +499,6 @@ describe("executeInstructedBuild", () => {
          expect((odd as BuildRunFailedError).retryable).toBeUndefined();
       });
 
-      // ms2data/service#6756: the instructions refused the only build there
-      // is, so the same instructions refuse it again.
-      it("marks a source refused under warehouseReach refuse deterministic, and its dependent too", async () => {
-         const { WarehouseRecomputeRefusedError } = await import(
-            "../../../errors"
-         );
-         const refused = new WarehouseRecomputeRefusedError(
-            "up",
-            "lake",
-            "'up' reads the source warehouse (regions) through 'via'",
-         );
-         const failures = await runChain(refused.message, refused);
-         expect(failures["bupupupupupupupu"].retryable).toBe(false);
-         expect(failures["bupupupupupupupu"].reason).toContain(
-            "warehouseReach: refuse",
-         );
-         expect(failures["bdowndowndowndow"].retryable).toBe(false);
-      });
-
       it("omits the field when the failure is not recognized", async () => {
          const failures = await runChain("something odd happened");
          expect("retryable" in failures["bupupupupupupupu"]).toBe(false);
@@ -628,12 +548,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "cgoodaaaaaaaaaa",
                materializedTableId: "mt-g",
+               generation: 1,
                physicalTableName: "good_v1",
                realization: "COPY",
             },
             {
                sourceEntityId: "cbadbbbbbbbbbbb",
                materializedTableId: "mt-b",
+               generation: 1,
                physicalTableName: "bad_v1",
                realization: "COPY",
             },
@@ -700,12 +622,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "cgoodaaaaaaaaaa",
                materializedTableId: "mt-g",
+               generation: 1,
                physicalTableName: "good_v1",
                realization: "COPY",
             },
             {
                sourceEntityId: "cbadbbbbbbbbbbb",
                materializedTableId: "mt-b",
+               generation: 1,
                physicalTableName: "bad_v1",
                realization: "COPY",
             },
@@ -723,7 +647,7 @@ describe("executeInstructedBuild", () => {
       );
    });
 
-   it("keeps a failed source's entry out of the storage tables it reclaims", async () => {
+   it("keeps the tables a partly failed run built reachable through its manifest", async () => {
       // Reclaim exists for a build that records nothing, because manifest-driven
       // collection only drops names a manifest carries. A partial failure now
       // does record its sources, so the tables that built stay reachable and must
@@ -757,12 +681,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "dgoodaaaaaaaaaa",
                materializedTableId: "mt-g",
+               generation: 1,
                physicalTableName: "good_v1",
                realization: "COPY",
             },
             {
                sourceEntityId: "dbadbbbbbbbbbbb",
                materializedTableId: "mt-b",
+               generation: 1,
                physicalTableName: "bad_v1",
                realization: "COPY",
             },
@@ -781,10 +707,7 @@ describe("executeInstructedBuild", () => {
       // The build returned normally, so the run is a partial success rather than a
       // total failure -- that is what keeps the healthy table's manifest committed
       // and therefore reachable, instead of reclaimed as an orphan.
-      expect(Object.keys(entries).sort()).toEqual([
-         "dbadbbbbbbbbbbb",
-         "dgoodaaaaaaaaaa",
-      ]);
+      expect(Object.keys(entries)).toEqual(["dgoodaaaaaaaaaa"]);
       expect(Object.keys(failures)).toEqual(["dbadbbbbbbbbbbb"]);
    });
 
@@ -826,12 +749,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bsameaaaaaaaaaa",
                materializedTableId: "mt-b",
+               generation: 1,
                physicalTableName: "bad_v2",
                realization: "COPY",
             },
             {
                sourceEntityId: "bfineaaaaaaaaaa",
                materializedTableId: "mt-g",
+               generation: 1,
                physicalTableName: "good_v1",
                realization: "COPY",
             },
@@ -848,18 +773,10 @@ describe("executeInstructedBuild", () => {
       );
 
       expect(failures["bsameaaaaaaaaaa"]?.reason).toContain("boom");
-      const entry = entries["bsameaaaaaaaaaa"] as {
-         error?: string;
-         physicalTableName?: string;
-      };
       expect(
-         entry?.error,
-         "the seeded entry must be replaced by the failure, not left beside it",
-      ).toContain("boom");
-      expect(
-         entry?.physicalTableName,
-         "the prior generation's table name must not survive on the entry",
-      ).not.toBe("bad_v1_prior_generation");
+         entries["bsameaaaaaaaaaa"],
+         "the seeded entry, naming the prior generation's table, must not survive the failure",
+      ).toBeUndefined();
    });
 
    it("fails the build when every source fails", async () => {
@@ -886,6 +803,7 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "bonlyaaaaaaaaaa",
                   materializedTableId: "mt-o",
+                  generation: 1,
                   physicalTableName: "only_v1",
                   realization: "COPY",
                },
@@ -922,12 +840,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "brootaaaaaaaaaa",
                materializedTableId: "mt-r",
+               generation: 1,
                physicalTableName: "root_v1",
                realization: "COPY",
             },
             {
                sourceEntityId: "bmidbbbbbbbbbbb",
                materializedTableId: "mt-m",
+               generation: 1,
                physicalTableName: "mid_v1",
                realization: "COPY",
             },
@@ -957,7 +877,7 @@ describe("executeInstructedBuild", () => {
    }
 
    it("builds one table once when several sources share its content address", async () => {
-      // `#@ persist` is inherited and `extend` does not change a source's
+      // `#(materialize)` is inherited and `extend` does not change a source's
       // materialization SQL, so a base and its extension are two names for ONE
       // table: same content address, same instruction. Iterating per source built
       // it once per name.
@@ -988,6 +908,7 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bsharedaaaaaaaa",
                materializedTableId: "mt-1",
+               generation: 1,
                physicalTableName: "rollup_v1",
                realization: "COPY",
             },
@@ -1000,12 +921,7 @@ describe("executeInstructedBuild", () => {
       ).toHaveLength(1);
       expect(entries["bsharedaaaaaaaa"].physicalTableName).toBe("rollup_v1");
       // The entry is attributed to the source that DECLARED the persist, not to
-      // the extension that inherited it. This decides the `storage=` serve path:
-      // deriveServeBindings emits one binding per entry keyed on
-      // `entry.sourceName`, so whoever owns the entry is the source that routes to
-      // the table — and the other serves LIVE. Before the dedupe, each source
-      // overwrote the entry in turn, so the winner was whoever built LAST and the
-      // declared source could silently lose its own routing.
+      // the extension that inherited it, whichever built last.
       expect(entries["bsharedaaaaaaaa"].sourceName).toBe("base");
    });
 
@@ -1040,6 +956,7 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bsharedddddddddd",
                materializedTableId: "mt-x",
+               generation: 1,
                physicalTableName: "shared_v1",
                realization: "COPY",
             },
@@ -1079,6 +996,7 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bsharedbbbbbbbb",
                materializedTableId: "mt-1",
+               generation: 1,
                physicalTableName: "shared_v1",
                realization: "COPY",
             },
@@ -1122,12 +1040,14 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "baaaaaaaaaaaaaa",
                materializedTableId: "mt-a",
+               generation: 1,
                physicalTableName: names[0],
                realization: "COPY",
             },
             {
                sourceEntityId: "bbbbbbbbbbbbbbb",
                materializedTableId: "mt-b",
+               generation: 1,
                physicalTableName: names[1],
                realization: "COPY",
             },
@@ -1135,35 +1055,6 @@ describe("executeInstructedBuild", () => {
          {},
       );
    }
-
-   it("warns, and still builds, when two definitions collide on one table and PERSIST_COLLISION_ENFORCE=false", async () => {
-      // The opt-out, matching the load/publish collision gate: a deployment
-      // that keeps a package with a latent collision keeps its rebuilds.
-      const warn = sinon.stub(logger, "warn");
-      const { restore } = installSettings({
-         env: { PERSIST_COLLISION_ENFORCE: "false" },
-      });
-      try {
-         const runSQL = sinon.stub().resolves();
-         await collidingBuild(runSQL);
-
-         expect(
-            createsFrom(runSQL).filter((s) => s.includes("rollup")),
-         ).toHaveLength(2);
-         expect(
-            warn
-               .getCalls()
-               .some((c) =>
-                  String(c.args[0]).includes(
-                     "Two definitions are materializing into one table",
-                  ),
-               ),
-         ).toBe(true);
-      } finally {
-         restore();
-         warn.restore();
-      }
-   });
 
    it.each([[["main.rollup", "rollup"]], [["rollup", "main.rollup"]]] as [
       [string, string],
@@ -1221,12 +1112,14 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "bsharedddddddddd",
                   materializedTableId: "mt-g0",
+                  generation: 1,
                   physicalTableName: "rollup__g000",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "bsharedddddddddd",
                   materializedTableId: "mt-g1",
+                  generation: 1,
                   physicalTableName: "rollup__g001",
                   realization: "COPY",
                },
@@ -1263,11 +1156,11 @@ describe("executeInstructedBuild", () => {
       const harness = await startMetricsHarness();
       resetMaterializationTelemetryForTesting();
       const warn = sinon.stub(logger, "warn");
-      const { restore } = installSettings({
-         env: { PERSIST_COLLISION_ENFORCE: "false" },
-      });
       try {
-         await collidingBuild(sinon.stub().resolves());
+         // Refused, and metered before the refusal.
+         await expect(collidingBuild(sinon.stub().resolves())).rejects.toThrow(
+            /both materialize into table 'rollup'/,
+         );
          expect(
             await harness.collectCounter(
                "publisher_materialization_table_collision_total",
@@ -1281,20 +1174,18 @@ describe("executeInstructedBuild", () => {
             ),
          ).toBe(0);
       } finally {
-         restore();
          warn.restore();
          resetMaterializationTelemetryForTesting();
          await harness.shutdown();
       }
    });
 
-   it("refuses that collision by default (PERSIST_COLLISION_ENFORCE), before any write", async () => {
-      // The refusal is the whole point of the flag, so it has to land before the
-      // first CTAS: a mid-loop throw would leave the pair's first table already
-      // replaced, and nothing puts the overwritten rows back — the failure path
-      // reclaims storage tables only, and a reclaim cannot restore data.
+   it("refuses that collision, before any write", async () => {
+      // The refusal has to land before the first CTAS: a mid-loop throw would
+      // leave the pair's first table already replaced, and nothing puts the
+      // overwritten rows back, and a reclaim cannot restore data.
       const { restore } = installSettings({
-         env: { PERSIST_COLLISION_ENFORCE: "true" },
+         env: {},
       });
       const runSQL = sinon.stub().resolves();
       try {
@@ -1341,6 +1232,7 @@ describe("executeInstructedBuild", () => {
                   sourceEntityId: "bsharedcccccccc",
                   sourceID: "base",
                   materializedTableId: "mt-g0",
+                  generation: 1,
                   physicalTableName: "rollup__g000",
                   realization: "COPY",
                },
@@ -1348,6 +1240,7 @@ describe("executeInstructedBuild", () => {
                   sourceEntityId: "bsharedcccccccc",
                   sourceID: "ext",
                   materializedTableId: "mt-g1",
+                  generation: 1,
                   physicalTableName: "rollup__g001",
                   realization: "COPY",
                },
@@ -1374,6 +1267,57 @@ describe("executeInstructedBuild", () => {
       } finally {
          warn.restore();
       }
+   });
+
+   it("F-60: a source dispatched at one address whose definition now compiles to another is reported at the dispatched address, refused, never moved", async () => {
+      const runSQL = sinon.stub().resolves();
+      const connection = { runSQL } as unknown as MalloyConnection;
+      // The plan the host read addressed c_mat at A; an upstream column
+      // added since makes this run's compile give it B.
+      const dispatched = "c_mat__ead66b000000";
+      const recomputed = "c_mat__8cc09a000000";
+      const c_mat = fakeSource({ name: "c_mat", sourceEntityId: recomputed });
+      const compiled = compiledWith(
+         { c_mat },
+         [["c_mat"]],
+         new Map([["duckdb", connection]]),
+      );
+      const { entries, failures } = (await callExecute(
+         compiled,
+         [
+            {
+               sourceEntityId: dispatched,
+               sourceID: "c_mat",
+               materializedTableId: "mt-c",
+               generation: 1,
+               physicalTableName: `${dispatched}__fdc420`,
+               realization: "COPY",
+            },
+         ],
+         {},
+         undefined,
+         true,
+      ).catch((error: unknown) => {
+         const manifest = failedRunManifestOf(error);
+         if (!manifest) throw error;
+         return { entries: {}, ...manifest } as unknown as ExecuteResult;
+      })) as ExecuteResult & {
+         failures: Record<string, { code?: string; retryable?: boolean }>;
+      };
+      expect(Object.keys(entries)).not.toContain(recomputed);
+      expect(Object.keys(failures)).toEqual([dispatched]);
+      expect(failures[dispatched]).toMatchObject({
+         sourceEntityId: dispatched,
+         sourceName: "c_mat",
+         physicalTableName: `${dispatched}__fdc420`,
+         code: "definition_changed",
+         retryable: false,
+      });
+      expect(failures[dispatched].reason).toContain(
+         "its definition changed underneath it at its origin",
+      );
+      // Nothing was written.
+      expect(createsFrom(runSQL)).toEqual([]);
    });
 
    it("seeds a downstream build with the QUOTED upstream reference (case-folding dialect)", async () => {
@@ -1416,6 +1360,7 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bdownaaaaaaaaaa",
                materializedTableId: "mt-d",
+               generation: 1,
                physicalTableName: "down_v1",
                realization: "COPY",
             },
@@ -1434,29 +1379,39 @@ describe("executeInstructedBuild", () => {
       );
    });
 
-   // ms2data/service#7087: a source moved to `storage=` keeps its content
-   // address, and a stored table's reference names the WAREHOUSE connection, so
-   // a reference to it (or to the table from before the move) read as a
-   // warehouse table, and its bare name was rendered into warehouse SQL.
-   describe("an upstream declared `storage=` is never a warehouse table", () => {
+   // ms2data/service#7087: an upstream entry the build cannot read (a table in
+   // a storage destination, or one built on another connection) is never
+   // rendered into warehouse SQL by its bare name.
+   describe("an upstream entry a build cannot read is never rendered into warehouse SQL", () => {
+      /** One render Malloy is handed, as the specs below read it. */
+      type Rendered = {
+         buildManifest?: {
+            entries?: Record<string, { tableName?: string }>;
+         };
+      };
+
       async function downstreamSees(opts: {
-         upStorage?: string;
          seed: Record<string, unknown>;
-         mode?: string;
-         strict?: boolean;
          hostInstructed?: boolean;
          /** The downstream does not read `up` (default: it does). */
          downIgnoresUp?: boolean;
          /** Another upstream nothing supplied; a strict render reports it first. */
          alsoMissing?: boolean;
-      }) {
+         /** Where to collect every render, read even when the build is refused. */
+         renders?: Rendered[];
+      }): Promise<{
+         seen:
+            | {
+                 buildManifest?: {
+                    entries?: Record<string, { tableName?: string }>;
+                 };
+              }
+            | undefined;
+         result: Awaited<ReturnType<typeof callExecute>>;
+      }> {
          // Every render Malloy is handed. The FIRST is the build SQL; later ones
          // only classify the build's upstreams and are never executed.
-         const renders: {
-            buildManifest?: {
-               entries?: Record<string, { tableName?: string }>;
-            };
-         }[] = [];
+         const renders: Rendered[] = opts.renders ?? [];
          const connection = {
             runSQL: sinon.stub().resolves(),
             dialectName: "duckdb",
@@ -1464,15 +1419,12 @@ describe("executeInstructedBuild", () => {
          const up = fakeSource({
             name: "up",
             sourceEntityId: "up",
-            ...(opts.upStorage
-               ? { annotationFields: { storage: opts.upStorage } }
-               : {}),
          });
          const down = fakeSource({
             name: "down",
             sourceEntityId: "bdownaaaaaaaaaa",
             onGetSQL: (o) => {
-               renders.push(o as (typeof renders)[number]);
+               renders.push(o as Rendered);
                // Malloy's strict render refuses an upstream it cannot find.
                const m = (
                   o as {
@@ -1501,14 +1453,17 @@ describe("executeInstructedBuild", () => {
                if (m?.entries?.up) return "SELECT * FROM up_table";
             },
          });
+         // A second connection a table may be built on, which `up` is not
+         // read on.
          const compiled = compiledWith(
             { up, down },
             [["up"], ["down"]],
-            new Map([["duckdb", connection]]),
+            new Map([
+               ["duckdb", connection],
+               ["duckdb2", connection],
+            ]),
          );
-         const { restore } = installSettings({
-            env: { PERSIST_STORAGE_MODE: opts.mode ?? "on" },
-         });
+         const { restore } = installSettings({});
          try {
             const result = await callExecute(
                compiled,
@@ -1516,13 +1471,13 @@ describe("executeInstructedBuild", () => {
                   {
                      sourceEntityId: "bdownaaaaaaaaaa",
                      materializedTableId: "mt-d",
+                     generation: 1,
                      physicalTableName: "down_v1",
                      realization: "COPY",
                   },
                ],
                opts.seed,
                undefined,
-               opts.strict ?? false,
                opts.hostInstructed ?? false,
             );
             return { seen: renders[0], result };
@@ -1531,91 +1486,22 @@ describe("executeInstructedBuild", () => {
          }
       }
 
-      it("does not render a stored upstream's unlabeled reference into warehouse SQL", async () => {
-         // The reference the control plane sends today: the stored table's
-         // name on the warehouse connection, no destination.
-         const { seen, result } = await downstreamSees({
-            upStorage: "lake",
-            seed: {
-               up: {
-                  sourceEntityId: "up",
-                  physicalTableName: "up__g004__e9c3ad40",
-                  connectionName: "duckdb",
-               },
-            },
-         });
-         expect(seen?.buildManifest?.entries?.up).toBeUndefined();
-         // Still carried in the run's manifest; only the warehouse render skips it.
-         expect(result.entries.up?.physicalTableName).toBe(
-            "up__g004__e9c3ad40",
-         );
-      });
-
-      it("does not render the warehouse table from before the upstream moved to storage", async () => {
-         const { seen } = await downstreamSees({
-            upStorage: "lake",
-            seed: {
-               up: {
-                  sourceEntityId: "up",
-                  physicalTableName: "analytics.up_v1",
-                  connectionName: "duckdb",
-               },
-            },
-         });
-         expect(seen?.buildManifest?.entries?.up).toBeUndefined();
-      });
-
-      const oldWarehouseTable = {
-         up: {
-            sourceEntityId: "up",
-            physicalTableName: "analytics.up_v1",
-            connectionName: "duckdb",
-         },
-      };
-
-      it("reads every upstream as a warehouse table while storage mode is off", async () => {
-         const { seen } = await downstreamSees({
-            upStorage: "lake",
-            mode: "off",
-            seed: oldWarehouseTable,
-         });
-         expect(seen?.buildManifest?.entries?.up?.tableName).toBe(
-            '"analytics"."up_v1"',
-         );
-      });
-
-      it("reads a storage= upstream as stored under write-only, so its warehouse table is not rendered", async () => {
-         const { seen } = await downstreamSees({
-            upStorage: "lake",
-            mode: "write-only",
-            seed: oldWarehouseTable,
-         });
-         expect(seen?.buildManifest?.entries?.up).toBeUndefined();
-      });
-
-      it("refuses a strict database build whose upstream was supplied at the wrong tier, naming both tiers", async () => {
-         // The only instructed source fails, so the run itself fails, with it.
-         const reason = await downstreamSees({
-            upStorage: "lake",
-            seed: oldWarehouseTable,
-            strict: true,
-         }).then(
+      /**
+       * {@link downstreamSees} for a build its strict render refuses: what it
+       * rendered first, and why it was refused.
+       */
+      async function refusedHaving(
+         opts: Parameters<typeof downstreamSees>[0],
+      ): Promise<{ seen: Rendered | undefined; reason: string }> {
+         const renders: Rendered[] = [];
+         const reason = await downstreamSees({ ...opts, renders }).then(
             () => "",
             (err: unknown) =>
                err instanceof Error ? err.message : String(err),
          );
-         expect(reason).toContain(
-            "'up' is declared in storage destination 'lake'",
-         );
-         expect(reason).toContain("supplied at the wrong tier");
-         expect(reason).toContain("strict upstreams forbid");
-         expect(reason).not.toContain("not found in manifest");
-      });
+         return { seen: renders[0], reason };
+      }
 
-      // Decided 2026-11-12: a host that hands a build another tier's table
-      // (two workers with separate stores sharing one config) is a case the
-      // host must prevent, so a host-instructed build refuses, strict or not,
-      // rather than recomputing the upstream across that boundary.
       const reasonOf = (p: Promise<unknown>) =>
          p.then(
             () => "",
@@ -1623,71 +1509,96 @@ describe("executeInstructedBuild", () => {
                err instanceof Error ? err.message : String(err),
          );
 
-      const unlabeledUp = {
+      // A table an older release built in a storage destination.
+      const lakeTable = {
          up: {
             sourceEntityId: "up",
             physicalTableName: "up__g004__e9c3ad40",
             connectionName: "duckdb",
+            storageDestinationName: "lake",
          },
       };
+
+      it("does not render an upstream's table in a storage destination into warehouse SQL, and refuses the build", async () => {
+         const { seen, reason } = await refusedHaving({ seed: lakeTable });
+         expect(seen).toBeDefined();
+         expect(seen?.buildManifest?.entries?.up).toBeUndefined();
+         expect(reason).toContain(
+            "its persisted upstream 'up' has no table this build can read",
+         );
+         expect(reason).not.toContain("the host supplied an upstream entry");
+      });
+
+      it("refuses a host-instructed build over it as a table it cannot read, never the host's wrong tier", async () => {
+         const reason = await reasonOf(
+            downstreamSees({ hostInstructed: true, seed: lakeTable }),
+         );
+         expect(reason).toContain(
+            "its persisted upstream 'up' has no table this build can read",
+         );
+         expect(reason).not.toContain("the host supplied an upstream entry");
+      });
+
+      // A table built on a connection `up` is not read on.
+      const otherConnectionTable = {
+         up: {
+            sourceEntityId: "up",
+            physicalTableName: "analytics.up_v1",
+            connectionName: "duckdb2",
+         },
+      };
+
+      it("refuses a database build whose upstream's table was built on another connection, naming both", async () => {
+         // The only instructed source fails, so the run itself fails, with it.
+         const reason = await downstreamSees({
+            seed: otherConnectionTable,
+         }).then(
+            () => "",
+            (err: unknown) =>
+               err instanceof Error ? err.message : String(err),
+         );
+         expect(reason).toContain(
+            "'up' is read on 'duckdb', but its manifest entry was built on 'duckdb2'",
+         );
+         expect(reason).toContain("strict upstreams forbid");
+         expect(reason).not.toContain("not found in manifest");
+      });
+
+      // Decided 2026-11-12: a host that hands a build another tier's table
+      // (two workers with separate stores sharing one config) is a case the
+      // host must prevent, so a host-instructed build refuses it by name
+      // rather than recomputing the upstream across that boundary.
 
       it("refuses the host-supplied wrong-tier upstream even when a strict render reports another miss first", async () => {
          const reason = await reasonOf(
             downstreamSees({
-               upStorage: "lake",
                hostInstructed: true,
-               strict: true,
                alsoMissing: true,
-               seed: unlabeledUp,
+               seed: otherConnectionTable,
             }),
          );
          expect(reason).toContain("the host supplied an upstream entry");
          expect(reason).toContain(
-            "'up' is declared in storage destination 'lake'",
+            "'up' is read on 'duckdb', but its manifest entry was built on 'duckdb2'",
          );
       });
 
       it("does not refuse a host-instructed build for a wrong-tier entry it does not read", async () => {
          const reason = await reasonOf(
             downstreamSees({
-               upStorage: "lake",
                hostInstructed: true,
                downIgnoresUp: true,
-               seed: unlabeledUp,
+               seed: otherConnectionTable,
             }),
          );
          expect(reason).not.toContain("the host supplied an upstream entry");
       });
 
-      it("refuses a host-instructed build whose upstream's unlabeled reference is at the wrong tier, not strict", async () => {
+      it("refuses a host-instructed build with the host-supplied message", async () => {
          const reason = await reasonOf(
             downstreamSees({
-               upStorage: "lake",
                hostInstructed: true,
-               seed: {
-                  up: {
-                     sourceEntityId: "up",
-                     physicalTableName: "up__g004__e9c3ad40",
-                     connectionName: "duckdb",
-                  },
-               },
-            }),
-         );
-         expect(reason).toContain("the host supplied an upstream entry");
-         expect(reason).toContain(
-            "'up' is declared in storage destination 'lake'",
-         );
-         expect(reason).toContain("a reference that does not say where");
-         expect(reason).not.toContain("not found in manifest");
-      });
-
-      it("refuses a host-instructed strict build with the host-supplied message", async () => {
-         const reason = await reasonOf(
-            downstreamSees({
-               upStorage: "lake",
-               hostInstructed: true,
-               strict: true,
-               seed: oldWarehouseTable,
+               seed: otherConnectionTable,
             }),
          );
          expect(reason).toContain("the host supplied an upstream entry");
@@ -1697,7 +1608,7 @@ describe("executeInstructedBuild", () => {
       it("classifies the host-supplied refusal as deterministic", async () => {
          const { classifyBuildError } = await import("./build_failure_class");
          const { HostSuppliedWrongTierError } = await import(
-            "./materialization_run_support"
+            "./build_upstreams"
          );
          expect(
             classifyBuildError(
@@ -1708,31 +1619,97 @@ describe("executeInstructedBuild", () => {
          ).toBe(false);
       });
 
-      it("still recomputes in a self-instructed build, not strict", async () => {
-         const { seen } = await downstreamSees({
-            upStorage: "lake",
-            seed: oldWarehouseTable,
+      // A failed or refused upstream's entry is removed from the run's
+      // entries, the one the host supplied with it: a downstream that reads
+      // it fails as its upstream having failed in this run, never as a
+      // host-supplied wrong tier.
+      it("fails a host-instructed downstream of an upstream that failed in this run as that failure, not the wrong tier", async () => {
+         const connection = {
+            runSQL: sinon.stub().callsFake(async (sql: string) => {
+               if (String(sql).includes("up__g005")) {
+                  throw new Error("the warehouse went away");
+               }
+            }),
+            dialectName: "duckdb",
+         } as unknown as MalloyConnection;
+         const up = fakeSource({
+            name: "up",
+            sourceEntityId: "up",
          });
-         expect(seen?.buildManifest?.entries?.up).toBeUndefined();
-      });
-
-      it("treats an entry built into the source's own database as current in a host-instructed build", async () => {
-         // No `storage=`, and a destination that is the source's own
-         // connection: the same database, so the entry is current and the host
-         // build refuses nothing (#1619's review fix).
-         const { result } = await downstreamSees({
-            hostInstructed: true,
-            seed: {
-               up: {
-                  sourceEntityId: "up",
-                  physicalTableName: "analytics.up_v1",
-                  connectionName: "duckdb",
-                  storageDestinationName: "duckdb",
-               },
+         const down = fakeSource({
+            name: "down",
+            sourceEntityId: "bdownaaaaaaaaaa",
+            onGetSQL: (o) => {
+               const m = (
+                  o as {
+                     buildManifest?: {
+                        strict?: boolean;
+                        entries?: Record<string, unknown>;
+                     };
+                  }
+               ).buildManifest;
+               if (m?.strict && !m.entries?.up) {
+                  throw Object.assign(
+                     new Error("Persisted source 'up' not found in manifest"),
+                     { code: "runtime-manifest-strict-miss" },
+                  );
+               }
+               if (m?.entries?.up) return "SELECT * FROM up_table";
             },
          });
-         expect(result.entries.bdownaaaaaaaaaa).toBeDefined();
-         expect(Object.keys(result.failures ?? {})).toEqual([]);
+         const compiled = compiledWith(
+            { up, down },
+            [["up"], ["down"]],
+            new Map([
+               ["duckdb", connection],
+               ["duckdb2", connection],
+            ]),
+         );
+         const { restore } = installSettings({
+            env: {},
+         });
+         try {
+            const reason = await reasonOf(
+               callExecute(
+                  compiled,
+                  [
+                     {
+                        sourceEntityId: "up",
+                        materializedTableId: "mt-u",
+                        generation: 1,
+                        physicalTableName: "up__g005",
+                        realization: "COPY",
+                     },
+                     {
+                        sourceEntityId: "bdownaaaaaaaaaa",
+                        materializedTableId: "mt-d",
+                        generation: 1,
+                        physicalTableName: "down_v1",
+                        realization: "COPY",
+                     },
+                  ],
+                  {
+                     // A table on a connection `up` is not read on, which
+                     // this build would refuse as the host's wrong tier.
+                     up: {
+                        sourceEntityId: "up",
+                        physicalTableName: "up__g004",
+                        connectionName: "duckdb2",
+                     },
+                  },
+                  undefined,
+                  true,
+               ),
+            );
+            expect(reason).toContain("up: the warehouse went away");
+            expect(reason).toContain(
+               "down: Failed to materialize source 'down': its persisted upstream 'up' failed to build in this run: the warehouse went away",
+            );
+            expect(reason).not.toContain("the host supplied an upstream entry");
+            expect(reason).not.toContain("supplied at the wrong tier");
+         } finally {
+            restore();
+         }
       });
 
       it("still renders a database upstream's warehouse table", async () => {
@@ -1786,6 +1763,7 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bdownaaaaaaaaaa",
                materializedTableId: "mt-d",
+               generation: 1,
                physicalTableName: "down_v1",
                realization: "COPY",
             },
@@ -1837,6 +1815,7 @@ describe("executeInstructedBuild", () => {
             {
                sourceEntityId: "bdownaaaaaaaaaa",
                materializedTableId: "mt-d",
+               generation: 1,
                physicalTableName: "down_v1",
                realization: "COPY",
             },
@@ -1867,6 +1846,7 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "b1aaaaaaaaaaaaaa",
                   materializedTableId: "mt-1",
+                  generation: 1,
                   physicalTableName: "s1_v1",
                   realization: "COPY",
                },
@@ -1913,6 +1893,7 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "b0k0k0k0k0k0k0k0",
                   materializedTableId: "mt-ok",
+                  generation: 1,
                   physicalTableName: "ok_v1",
                   realization: "COPY",
                },
@@ -1948,12 +1929,14 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "b0k0k0k0k0k0k0k0",
                   materializedTableId: "mt-ok",
+                  generation: 1,
                   physicalTableName: "ok_v1",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "bref1bref1bref1b",
                   materializedTableId: "mt-ref",
+                  generation: 1,
                   physicalTableName: "refused_v1",
                   realization: "COPY",
                },
@@ -2025,12 +2008,14 @@ describe("executeInstructedBuild", () => {
                   {
                      sourceEntityId: "b0k0k0k0k0k0k0k0",
                      materializedTableId: "mt-ok",
+                     generation: 1,
                      physicalTableName: "ok_v1",
                      realization: "COPY",
                   },
                   {
                      sourceEntityId: "bshared7078aaaaa",
                      materializedTableId: "mt-shared",
+                     generation: 1,
                      physicalTableName: "shared_v1",
                      realization: "COPY",
                   },
@@ -2038,7 +2023,7 @@ describe("executeInstructedBuild", () => {
                {},
             )) as ExecuteResult & {
                refusalsInFailures: number;
-               refusedBesideBuilt: Record<string, unknown>;
+               refusedSources: Record<string, unknown>;
             };
             expect(result.entries["b0k0k0k0k0k0k0k0"].physicalTableName).toBe(
                "ok_v1",
@@ -2056,7 +2041,13 @@ describe("executeInstructedBuild", () => {
             );
             expect(result.refusalsInFailures).toBe(1);
             expect(result.sourcesRefused).toBe(2);
-            expect(result.refusedBesideBuilt).toEqual({});
+            // The base, held back only for sharing the address, is reported
+            // too, by its own record, never dropped.
+            expect(
+               Object.values(
+                  result.refusedSources as Record<string, { name: string }>,
+               ).map((r) => r.name),
+            ).toEqual(["base"]);
             expect(
                createsFrom(runSQL).some((sql) => sql.includes("shared_v1")),
                "nothing is built on a refused database address",
@@ -2096,6 +2087,7 @@ describe("executeInstructedBuild", () => {
                   {
                      sourceEntityId: "bpair7078aaaaaaa",
                      materializedTableId: "mt-pair",
+                     generation: 1,
                      physicalTableName: "pair_v1",
                      realization: "COPY",
                   },
@@ -2106,9 +2098,7 @@ describe("executeInstructedBuild", () => {
                refused: true,
                sourceName: "ext",
             });
-            expect(result.entries["bpair7078aaaaaaa"]).toMatchObject({
-               sourceName: "ext",
-            });
+            expect(result.entries["bpair7078aaaaaaa"]).toBeUndefined();
             expect(result.refusalsInFailures).toBe(1);
             expect(runSQL.called).toBe(false);
          });
@@ -2145,12 +2135,14 @@ describe("executeInstructedBuild", () => {
                   {
                      sourceEntityId: "b0k0k0k0k0k0k0k0",
                      materializedTableId: "mt-ok",
+                     generation: 1,
                      physicalTableName: "real_ok_v1",
                      realization: "COPY",
                   },
                   {
                      sourceEntityId: "breal7078aaaaaaa",
                      materializedTableId: "mt-real",
+                     generation: 1,
                      physicalTableName: "real_shared_v1",
                      realization: "COPY",
                   },
@@ -2205,6 +2197,7 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "b0k0k0k0k0k0k0k0",
                   materializedTableId: "mt-ok",
+                  generation: 1,
                   physicalTableName: "ok_v1",
                   realization: "COPY",
                },
@@ -2261,12 +2254,14 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "b0k0k0k0k0k0k0k0",
                   materializedTableId: "mt-ok",
+                  generation: 1,
                   physicalTableName: "ok_v1",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "bauto7078aaaaaaa",
                   materializedTableId: "mt-auto",
+                  generation: 1,
                   physicalTableName: "auto_v1",
                   realization: "COPY",
                },
@@ -2328,12 +2323,14 @@ describe("executeInstructedBuild", () => {
                {
                   sourceEntityId: "b0k0k0k0k0k0k0k0",
                   materializedTableId: "mt-ok",
+                  generation: 1,
                   physicalTableName: "ok_v1",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "bonlyrefusedaaaa",
                   materializedTableId: "mt-ref",
+                  generation: 1,
                   physicalTableName: "refused_v1",
                   realization: "COPY",
                },
@@ -2367,6 +2364,7 @@ describe("executeInstructedBuild", () => {
                   {
                      sourceEntityId: "bref1bref1bref1b",
                      materializedTableId: "mt-ref",
+                     generation: 1,
                      physicalTableName: "refused_v1",
                      realization: "COPY",
                   },
@@ -2385,6 +2383,7 @@ describe("executeInstructedBuild", () => {
       const row = (id: string, table: string): BuildInstruction => ({
          sourceEntityId: id,
          materializedTableId: `mt-${table}`,
+         generation: 1,
          physicalTableName: table,
          realization: "COPY",
       });
@@ -2393,14 +2392,7 @@ describe("executeInstructedBuild", () => {
          compiled: unknown,
          instructions: BuildInstruction[],
       ): Promise<unknown> {
-         return callExecute(
-            compiled,
-            instructions,
-            {},
-            undefined,
-            false,
-            true,
-         ).then(
+         return callExecute(compiled, instructions, {}, undefined, true).then(
             () => {
                throw new Error("the run built something");
             },

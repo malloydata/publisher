@@ -6,23 +6,28 @@ import { resolveLevel } from "./get_context_levels";
 import { oneLineSummary } from "../../retrieval/model/package_entities";
 import { registerGetContextTool } from "./get_context_tool";
 import { fakeOf } from "../../test_helpers/store_fakes";
-import type { EnvironmentCatalog } from "../../service/environment_ports";
+import type { EnvironmentCatalog } from "../../service/server_root/environment_ports";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
+import type { RetrievalService } from "../../retrieval/service";
+import { z } from "zod/v3";
+import { convergedContextShape } from "./get_context_request";
 
 type Pkg = { name: string; description?: string };
 type EnvSpec = {
    packages: Pkg[];
+   /** Packages whose first publish failed. */
    failed?: Record<string, string>;
-   stale?: Record<string, string>;
-   /** Packages on their first load: listed only under includeLoading. */
-   loading?: string[];
-   /** The environment's packages cannot be listed: listPackages throws this. */
+   /** Packages that published, whose last compile failed. */
+   broken?: Record<string, string>;
+   /** Packages that published, whose last compile could not read the database. */
+   unread?: string[];
+   /** The environment's packages cannot be listed: packageRecords throws this. */
    throws?: string;
 };
 
 /** One package with a source, two fields, and a join, enough to list. */
 const servedPackage = {
-   listSkills: () => [],
+   defaultSkills: () => ({ skills: [], overrides: [] }),
    listModels: async () => [{ path: "shop.malloy" }],
    getModel: () => ({
       getSourceInfos: () => [
@@ -57,26 +62,37 @@ function storeOf(
       getEnvironment: async (name: string) => {
          const spec = envs[name];
          return {
-            listPackages: async (options?: { includeLoading?: boolean }) => {
+            packageRecords: async () => {
                if (spec.throws) throw new Error(spec.throws);
+               const failedCompile = (message: string) => ({
+                  lastCompile: {
+                     result: "failed",
+                     finishedAt: "2026-11-04T00:00:00.000Z",
+                     error: { message },
+                  },
+               });
                return [
-                  ...spec.packages,
-                  ...(options?.includeLoading
-                     ? (spec.loading ?? []).map((n) => ({
-                          name: n,
-                          status: { serving: false, loading: true },
-                       }))
-                     : []),
+                  ...spec.packages.map((pkg) => ({
+                     entry: {
+                        ...pkg,
+                        ...(spec.broken?.[pkg.name]
+                           ? failedCompile(spec.broken[pkg.name])
+                           : {}),
+                        ...(spec.unread?.includes(pkg.name)
+                           ? { lastReadFailure: { code: "c" } }
+                           : {}),
+                     },
+                     neverPublished: false,
+                  })),
+                  ...Object.entries(spec.failed ?? {}).map(
+                     ([name, message]) => ({
+                        entry: { name, ...failedCompile(message) },
+                        neverPublished: true,
+                     }),
+                  ),
                ];
             },
-            getFailedPackages: () => new Map(Object.entries(spec.failed ?? {})),
-            getStaleCompileErrors: () =>
-               new Map(
-                  Object.entries(spec.stale ?? {}).map(([k, message]) => [
-                     k,
-                     { message, failedAt: "2026-11-04T00:00:00Z" },
-                  ]),
-               ),
+            getStaleCompileErrors: () => new Map(),
             getPackage: async (pkgName: string) => ({
                ...servedPackage,
                getPackageMetadata: () => ({
@@ -95,7 +111,10 @@ type Handler = (p: Record<string, unknown>) => Promise<{
    content: Array<{ resource?: { text: string } }>;
 }>;
 
-function handlerFor(store: EnvironmentCatalog): Handler {
+function handlerFor(
+   store: EnvironmentCatalog,
+   retrieval: RetrievalService = testRetrieval(store),
+): Handler {
    let handler: Handler | undefined;
    registerGetContextTool(
       {
@@ -104,9 +123,38 @@ function handlerFor(store: EnvironmentCatalog): Handler {
          },
       } as never,
       store,
-      testRetrieval(store),
+      retrieval,
    );
    return handler!;
+}
+
+/**
+ * A RetrievalService that counts what a call reads: `search` is the only path
+ * to an embedding or judge call, and `packageIndex` the only way into a
+ * package's entities. A search answers an empty result without running.
+ */
+function spiedRetrieval(store: EnvironmentCatalog) {
+   const retrieval = testRetrieval(store);
+   const spy = {
+      retrieval,
+      searches: 0,
+      indexReads: 0,
+      searched: [] as Array<[string, string]>,
+   };
+   const realIndex = retrieval.packageIndex.bind(retrieval);
+   retrieval.packageIndex = (env: string, pkg: string) => {
+      spy.indexReads += 1;
+      return realIndex(env, pkg);
+   };
+   retrieval.search = async (args) => {
+      spy.searches += 1;
+      spy.searched.push([
+         args.request.environmentName,
+         args.request.packageName,
+      ]);
+      return { ok: true, payload: { sources: [] } } as never;
+   };
+   return spy;
 }
 
 async function call(
@@ -140,15 +188,15 @@ describe("get_context with no package named", () => {
          sources: [],
          listing: "environments",
          environments: [
-            { environment: "prod", packages: 2 },
             { environment: "dev", packages: 1 },
+            { environment: "prod", packages: 2 },
          ],
          total_available: 2,
          returned: 2,
       });
-      // A package that failed to load is not counted, and is named instead.
+      // A package that never published is not counted, and is named instead.
       expect(payload.warnings).toEqual([
-         "A package failed to load and is not listed: prod/broken. list_packages and get_status say why.",
+         "A package failed to publish and is not listed: prod/broken. list_packages says why.",
       ]);
    });
 
@@ -180,7 +228,7 @@ describe("get_context with no package named", () => {
          payload.packages.map((p: { package: string }) => p.package),
       ).toEqual(["a", "b"]);
       expect(payload.warnings).toEqual([
-         "Only environment prod has packages that loaded, so this lists its packages. Name it in environment from now on.",
+         "Only environment prod has published packages, so this lists its packages. Name it in environment from now on.",
       ]);
    });
 
@@ -254,20 +302,286 @@ describe("get_context with no package named", () => {
       );
    });
 
-   it("refuses a search across several packages, naming them", async () => {
+   it("answers a search naming no package, with several in reach, with every package and nothing searched", async () => {
+      const spy = spiedRetrieval(TWO_ENVS);
       const targets = [{ target_type: "measure", search_text: "revenue" }];
-      const one = await call(TWO_ENVS, {
-         environment: "prod",
+      const out = await handlerFor(
+         TWO_ENVS,
+         spy.retrieval,
+      )({
          search_targets: targets,
       });
-      expect(one.isError).toBe(true);
-      expect(one.payload.error).toContain(
-         'A search needs one package: Publisher indexes each package on its own. Fix: add scopes: [{"environment": "prod", "package": "<one of: sales, finance>"}].',
+      expect(out.isError ?? false).toBe(false);
+      const payload = JSON.parse(out.content[0].resource!.text);
+      // The listing a call with no targets returns, across every environment.
+      expect(payload).toMatchObject({
+         sources: [],
+         listing: "packages",
+         packages: [
+            { environment: "dev", package: "scratch" },
+            { environment: "prod", package: "finance" },
+            {
+               environment: "prod",
+               package: "sales",
+               one_line_summary: "Orders and revenue.",
+            },
+         ],
+         total_available: 3,
+         returned: 3,
+      });
+      expect(payload.warnings[0]).toBe(
+         'Search requires a package scope. Call get_context again with the same search_targets and `scopes` set to the package from this list that holds the data, e.g. [{"environment": "<environment>", "package": "<package>"}]. Nothing was searched: this server serves 3 packages.',
       );
-      const all = await call(TWO_ENVS, { search_targets: targets });
-      expect(all.isError).toBe(true);
-      expect(all.payload.error).toContain(
-         "one of prod/sales, prod/finance, dev/scratch.",
+      // A failed package is still named, as on any listing.
+      expect(payload.warnings.slice(1)).toEqual([
+         "A package failed to publish and is not listed: prod/broken. list_packages says why.",
+      ]);
+      // Nothing was searched: no index was read, so no embedding or judge
+      // call could have been made.
+      expect(spy.searches).toBe(0);
+      expect(spy.indexReads).toBe(0);
+   });
+
+   it("answers a search naming an environment with several packages with that environment's packages", async () => {
+      const spy = spiedRetrieval(TWO_ENVS);
+      const out = await handlerFor(
+         TWO_ENVS,
+         spy.retrieval,
+      )({
+         environment: "prod",
+         search_targets: [{ target_type: "measure", search_text: "revenue" }],
+         // An offset meant for search results is not a listing's offset.
+         offset: 20,
+      });
+      expect(out.isError ?? false).toBe(false);
+      const payload = JSON.parse(out.content[0].resource!.text);
+      expect(payload.listing).toBe("packages");
+      expect(
+         payload.packages.map(
+            (p: { environment: string; package: string }) =>
+               `${p.environment}/${p.package}`,
+         ),
+      ).toEqual(["prod/finance", "prod/sales"]);
+      expect(payload.warnings[0]).toBe(
+         'Search requires a package scope. Call get_context again with the same search_targets and `scopes` set to the package from this list that holds the data, e.g. [{"environment": "prod", "package": "<package>"}]. Nothing was searched: environment "prod" serves 2 packages.',
+      );
+      expect(spy.searches).toBe(0);
+      expect(spy.indexReads).toBe(0);
+   });
+
+   it("ignores an offset on a whole-server search naming no package, which has no results to page", async () => {
+      const spy = spiedRetrieval(TWO_ENVS);
+      const out = await handlerFor(
+         TWO_ENVS,
+         spy.retrieval,
+      )({
+         search_targets: [{ target_type: "measure", search_text: "revenue" }],
+         // Meant for search results, which were never produced; a listing of
+         // packages with no search would refuse it.
+         offset: 20,
+      });
+      expect(out.isError ?? false).toBe(false);
+      const payload = JSON.parse(out.content[0].resource!.text);
+      expect(payload.listing).toBe("packages");
+      expect(payload.total_available).toBe(3);
+      expect(payload.returned).toBe(3);
+      expect(payload.warnings[0]).toStartWith(
+         "Search requires a package scope.",
+      );
+      expect(spy.searches).toBe(0);
+      expect(spy.indexReads).toBe(0);
+   });
+
+   it("keeps an unscoped search's package listing within the response budget", async () => {
+      const many = Array.from({ length: 400 }, (_, i) => ({
+         name: `pkg${String(i).padStart(3, "0")}`,
+         description: `Package ${i}: ${"a description long enough to count. ".repeat(3)}`,
+      }));
+      const { isError, payload } = await call(
+         storeOf({ prod: { packages: many } }),
+         {
+            search_targets: [{ target_type: "measure", search_text: "x" }],
+         },
+      );
+      expect(isError).toBe(false);
+      expect(payload.total_available).toBe(400);
+      expect(payload.returned).toBeLessThan(400);
+      expect(JSON.stringify(payload.packages).length).toBeLessThanOrEqual(
+         35_000,
+      );
+      // The list was cut, so the first warning does not point into it as
+      // if the package meant must be there.
+      expect(payload.warnings[0]).toBe(
+         'Search requires a package scope. Call get_context again with the same search_targets and `scopes` set to the package that holds the data, e.g. [{"environment": "prod", "package": "<package>"}]. Nothing was searched: this server serves 400 packages, more than fit in this list, so the one you need may not be in it; list_packages names every package.',
+      );
+      expect(payload.warnings).toHaveLength(2);
+      expect(payload.warnings.at(-1)).toBe(
+         `Returned ${payload.returned} of 400 packages: the rest do not fit in one response. Name a package in scopes to list its sources, or call list_packages for every package.`,
+      );
+   });
+
+   it("searches the only package in reach when a search names none", async () => {
+      const store = storeOf({
+         prod: { packages: [{ name: "sales" }] },
+         empty: { packages: [] },
+      });
+      const spy = spiedRetrieval(store);
+      const out = await handlerFor(
+         store,
+         spy.retrieval,
+      )({
+         search_targets: [{ target_type: "measure", search_text: "revenue" }],
+      });
+      expect(out.isError ?? false).toBe(false);
+      expect(spy.searches).toBe(1);
+      expect(spy.searched).toEqual([["prod", "sales"]]);
+   });
+
+   it("searches a named package as before, never reading the rest of the server", async () => {
+      const store = storeOf(
+         { prod: { packages: [{ name: "sales" }, { name: "finance" }] } },
+         { catalogThrows: true },
+      );
+      const spy = spiedRetrieval(store);
+      const out = await handlerFor(
+         store,
+         spy.retrieval,
+      )({
+         search_targets: [{ target_type: "measure", search_text: "revenue" }],
+         scopes: [{ environment: "prod", package: "sales" }],
+      });
+      expect(out.isError ?? false).toBe(false);
+      expect(spy.searched).toEqual([["prod", "sales"]]);
+   });
+
+   it("answers a search whose scopes name several packages with those packages and the package-scope warning, searching nothing", async () => {
+      const params = {
+         search_targets: [{ target_type: "measure", search_text: "revenue" }],
+         scopes: [
+            { environment: "prod", package: "sales" },
+            { environment: "dev", package: "scratch" },
+         ],
+      };
+      // The input schema takes them; the handler answers.
+      expect(z.object(convergedContextShape).safeParse(params).success).toBe(
+         true,
+      );
+      const spy = spiedRetrieval(TWO_ENVS);
+      const out = await handlerFor(TWO_ENVS, spy.retrieval)(params);
+      expect(out.isError ?? false).toBe(false);
+      expect(spy.searched).toEqual([]);
+      const payload = JSON.parse(out.content[0].resource!.text);
+      expect(payload).toMatchObject({
+         sources: [],
+         listing: "packages",
+         packages: [
+            { environment: "dev", package: "scratch" },
+            { environment: "prod", package: "sales" },
+         ],
+         total_available: 2,
+      });
+      expect(payload.warnings[0]).toBe(
+         'Search requires a package scope. A search covers one package, and scopes named 2 packages that this server serves. Call get_context again with the same search_targets and `scopes` set to the one that holds the data, e.g. [{"environment": "<environment>", "package": "<package>"}], and search each other package in a call of its own. Nothing was searched.',
+      );
+   });
+
+   it("checks several scopes as it checks one: an unknown package or a contradicting environment is an error, and a failed one is named", async () => {
+      const search = [{ target_type: "measure", search_text: "revenue" }];
+      const unknown = await call(TWO_ENVS, {
+         search_targets: search,
+         scopes: [
+            { environment: "prod", package: "sales" },
+            { environment: "prod", package: "nope" },
+         ],
+      });
+      expect(unknown.isError).toBe(true);
+      expect(unknown.payload.error).toContain(
+         "Invalid scopes: prod/nope is not served here.",
+      );
+      const contradicting = await call(TWO_ENVS, {
+         search_targets: search,
+         environment: "prod",
+         scopes: [
+            { environment: "prod", package: "sales" },
+            { environment: "dev", package: "scratch" },
+         ],
+      });
+      expect(contradicting.isError).toBe(true);
+      expect(contradicting.payload.error).toContain(
+         'Invalid environment: "prod" contradicts scopes[1].environment "dev".',
+      );
+      const failed = await call(TWO_ENVS, {
+         search_targets: search,
+         scopes: [
+            { environment: "prod", package: "sales" },
+            { environment: "prod", package: "broken" },
+         ],
+      });
+      expect(failed.isError).toBe(false);
+      expect(failed.payload.packages).toEqual([
+         expect.objectContaining({ environment: "prod", package: "sales" }),
+      ]);
+      expect(failed.payload.warnings).toContain(
+         "A package failed to publish and is not listed: prod/broken. list_packages says why.",
+      );
+   });
+
+   it("refuses several scopes when none of the packages they name is serving, as it refuses one", async () => {
+      const store = storeOf({
+         prod: {
+            packages: [{ name: "sales" }],
+            failed: { broken: "Compile failed" },
+         },
+         dev: {
+            packages: [{ name: "scratch" }],
+            failed: { gone: "Compile failed" },
+         },
+      });
+      const out = await call(store, {
+         search_targets: [{ target_type: "measure", search_text: "revenue" }],
+         scopes: [
+            { environment: "prod", package: "broken" },
+            { environment: "dev", package: "gone" },
+         ],
+      });
+      expect(out.isError).toBe(true);
+      expect(out.payload.error).toBe(
+         'Invalid scopes: no package these scopes name is serving: prod/broken failed to publish; dev/gone failed to publish. list_packages says why. Fix: name one published package, e.g. [{"environment": "<environment>", "package": "<package>"}].',
+      );
+   });
+
+   it("refuses several scopes on a listing, or several entries for one package", async () => {
+      const listing = await call(TWO_ENVS, {
+         scopes: [
+            { environment: "prod", package: "sales" },
+            { environment: "prod", package: "finance" },
+         ],
+      });
+      expect(listing.isError).toBe(true);
+      expect(listing.payload.error).toContain(
+         "Invalid scopes: a listing takes one scopes entry, and this call sends 2.",
+      );
+      const onePackage = await call(TWO_ENVS, {
+         search_targets: [{ target_type: "measure", search_text: "revenue" }],
+         scopes: [
+            { environment: "prod", package: "sales", source: "orders" },
+            { environment: "prod", package: "sales", source: "refunds" },
+         ],
+      });
+      expect(onePackage.isError).toBe(true);
+      expect(onePackage.payload.error).toContain(
+         "Invalid scopes: a search takes one scopes entry for its package, and this call sends 2.",
+      );
+   });
+
+   it("still refuses a search when no package is in reach", async () => {
+      const { isError, payload } = await call(
+         storeOf({ empty: { packages: [] } }),
+         { search_targets: [{ target_type: "measure", search_text: "x" }] },
+      );
+      expect(isError).toBe(true);
+      expect(payload.error).toContain(
+         "A search needs one package, and this server serves none.",
       );
    });
 
@@ -289,6 +603,16 @@ describe("get_context with no package named", () => {
          (await call(TWO_ENVS, { environment: "prod", offset: 5 })).payload
             .error,
       ).toContain("Invalid offset: a listing of packages is not paged");
+      // entity_offset too: refused, not silently ignored.
+      expect(
+         (await call(TWO_ENVS, { entity_offset: 5 })).payload.error,
+      ).toContain(
+         "Invalid entity_offset: a listing of environments is not paged",
+      );
+      expect(
+         (await call(TWO_ENVS, { environment: "prod", entity_offset: 5 }))
+            .payload.error,
+      ).toContain("Invalid entity_offset: a listing of packages is not paged");
    });
 
    it("keeps offset when it enters the lone package, so its pages can be read", async () => {
@@ -323,48 +647,57 @@ describe("get_context with no package named", () => {
       const outcome = await resolveLevel({}, store);
       expect(outcome.kind === "scoped" && outcome.warnings).toEqual([
          "This server serves one package, so this call entered prod/sales, and lists its sources. Name it in scopes from now on.",
-         "A package failed to load and is not listed: prod/broken. list_packages and get_status say why.",
+         "A package failed to publish and is not listed: prod/broken. list_packages says why.",
       ]);
    });
 
    it("enters the lone package for a listing when the rest of the server could not be read, and names what is missing", async () => {
       const store = storeOf({
-         prod: { packages: [{ name: "sales" }], loading: ["fresh"] },
+         prod: { packages: [{ name: "sales" }] },
          bad: { packages: [], throws: "bucket unreachable" },
       });
       const outcome = await resolveLevel({}, store);
       expect(outcome.kind === "scoped" && outcome.warnings).toEqual([
          "This server serves one package, so this call entered prod/sales, and lists its sources. Name it in scopes from now on.",
          "Environment bad's packages could not be listed: bucket unreachable. Its packages are not missing; the read failed.",
-         "prod/fresh is still loading and not listed yet. Ask again in a moment.",
       ]);
    });
 
-   it("refuses to search the lone package when another environment could not be read, or a package is still loading", async () => {
+   it("does not search the lone package while the rest of the server is unread: it lists it, searching nothing", async () => {
       const search = {
          search_targets: [{ target_type: "measure", search_text: "revenue" }],
       };
-      const unreadable = await call(
+      const answer = async (
+         store: EnvironmentCatalog,
+         params: Record<string, unknown>,
+      ) => {
+         const spy = spiedRetrieval(store);
+         const out = await handlerFor(store, spy.retrieval)(params);
+         expect(out.isError ?? false).toBe(false);
+         expect(spy.searches).toBe(0);
+         expect(spy.indexReads).toBe(0);
+         return JSON.parse(out.content[0].resource!.text);
+      };
+      // Another environment could not be read: the same answer as a search
+      // with several packages in reach, with the one that was read.
+      const unreadable = await answer(
          storeOf({
             prod: { packages: [{ name: "sales" }] },
             bad: { packages: [], throws: "bucket unreachable" },
          }),
          search,
       );
-      expect(unreadable.isError).toBe(true);
-      expect(unreadable.payload.error).toContain(
-         'Only prod/sales has loaded, but environment bad could not be listed, so it may not be the package to search. Fix: name the package in scopes, e.g. scopes: [{"environment": "prod", "package": "sales"}]',
-      );
-      const loading = await call(
-         storeOf({
-            prod: { packages: [{ name: "sales" }], loading: ["fresh"] },
-         }),
-         search,
-      );
-      expect(loading.isError).toBe(true);
-      expect(loading.payload.error).toContain(
-         "Only prod/sales has loaded, but prod/fresh is still loading",
-      );
+      expect(unreadable).toMatchObject({
+         sources: [],
+         listing: "packages",
+         packages: [{ environment: "prod", package: "sales" }],
+         total_available: 1,
+         returned: 1,
+      });
+      expect(unreadable.warnings).toEqual([
+         'Search requires a package scope. Call get_context again with the same search_targets and `scopes` set to the package from this list that holds the data, e.g. [{"environment": "prod", "package": "sales"}]. Nothing was searched: this server serves 1 package.',
+         "Environment bad's packages could not be listed: bucket unreachable. Its packages are not missing; the read failed.",
+      ]);
       // Named in scopes, the same search runs.
       const named = await resolveLevel(
          {
@@ -372,7 +705,8 @@ describe("get_context with no package named", () => {
             scopes: [{ environment: "prod", package: "sales" }],
          } as never,
          storeOf({
-            prod: { packages: [{ name: "sales" }], loading: ["fresh"] },
+            prod: { packages: [{ name: "sales" }] },
+            bad: { packages: [], throws: "bucket unreachable" },
          }),
       );
       expect(named.kind).toBe("scoped");
@@ -395,10 +729,30 @@ describe("get_context with no package named", () => {
       );
    });
 
-   it("does not repeat the stale note for the package it entered", async () => {
+   it("lists a package whose last compile failed, since an earlier model may serve, and names it", async () => {
+      const { payload } = await call(
+         storeOf({
+            prod: {
+               packages: [{ name: "a" }, { name: "b" }, { name: "c" }],
+               broken: { b: "boom" },
+               unread: ["c"],
+            },
+         }),
+         { environment: "prod" },
+      );
+      expect(
+         payload.packages.map((p: { package: string }) => p.package),
+      ).toEqual(["a", "b", "c"]);
+      expect(payload.warnings).toEqual([
+         "The last compile of prod/b failed, so it answers from an earlier model, in part, or not at all. list_packages says why, and get_status what is served.",
+         "The last compile of prod/c could not read the database, so it answers from an earlier model, in part, or not at all. get_status says why.",
+      ]);
+   });
+
+   it("does not name the failed compile of the package it entered", async () => {
       const store = storeOf({
-         prod: { packages: [{ name: "sales" }], stale: { sales: "boom" } },
-         dev: { packages: [], stale: {} },
+         prod: { packages: [{ name: "sales" }], broken: { sales: "boom" } },
+         dev: { packages: [] },
       });
       const outcome = await resolveLevel({}, store);
       expect(outcome.kind === "scoped" && outcome.warnings).toEqual([
@@ -414,19 +768,19 @@ describe("get_context with no package named", () => {
       const { payload } = await call(store, {});
       expect(payload.listing).toBe("packages");
       expect(payload.warnings).toEqual([
-         "Only environment prod has packages that loaded, so this lists its packages. Name it in environment from now on.",
-         "A package failed to load and is not listed: other/gone. list_packages and get_status say why.",
+         "Only environment prod has published packages, so this lists its packages. Name it in environment from now on.",
+         "A package failed to publish and is not listed: other/gone. list_packages says why.",
       ]);
    });
 
-   it("refuses a search naming an environment with no package that loaded, rather than listing it", async () => {
+   it("refuses a search naming an environment with no published package, rather than listing it", async () => {
       const { isError, payload } = await call(TWO_ENVS, {
          environment: "empty",
          search_targets: [{ target_type: "measure", search_text: "revenue" }],
       });
       expect(isError).toBe(true);
       expect(payload.error).toContain(
-         'A search needs one package, and environment "empty" has none to search: it serves no package that loaded.',
+         'A search needs one package, and environment "empty" has none to search: it has no published package.',
       );
    });
 });
@@ -466,7 +820,7 @@ describe("get_context naming a package with no targets", () => {
       expect(payload.package_info).toBeUndefined();
       expect(
          payload.sources[0].entities.map((e: { name: string }) => e.name),
-      ).toEqual(["status", "order_count"]);
+      ).toEqual(["order_count", "status"]);
    });
 
    it("cuts a description too long to send beside the sources to its one-line summary", async () => {

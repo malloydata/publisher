@@ -23,8 +23,9 @@
  * served copy answers the table's big-integer columns live.
  */
 
+import { inMetadataLane } from "../../sessions/scope";
+import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { errMessage } from "../../../utils";
 import { nativeTypeCatalogRead, type NativeColumn } from "./warehouse_sql";
 
 /** Enough rows for any table's columns (runSQL's default is ten). */
@@ -50,9 +51,14 @@ export async function capturedNativeSchema(args: {
    const read = nativeTypeCatalogRead(args.physicalTableName, args.dialect);
    if (!read) return undefined;
    try {
-      const result = await args.run(read.sql, {
-         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
-      });
+      // A read of the committed, swapped table on a fresh lease: on the
+      // connection's catalog connection, with its caller's deadline through
+      // its scope (docs/database-sessions.md §4).
+      const result = await inMetadataLane("native-types", () =>
+         args.run(read.sql, {
+            rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+         }),
+      );
       const rows = result.rows as Record<string, unknown>[];
       const tables = new Set(read.tableOf ? rows.map(read.tableOf) : []);
       if (tables.size > 1) {
@@ -76,7 +82,7 @@ export async function capturedNativeSchema(args: {
          {
             sourceName: args.sourceName,
             physicalTableName: args.physicalTableName,
-            error: errMessage(err),
+            code: errorCodeOf(err),
          },
       );
       return undefined;

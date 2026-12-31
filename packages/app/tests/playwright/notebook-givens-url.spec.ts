@@ -30,7 +30,7 @@ const FIXTURE_NOTEBOOK = "test_givens_url_notebook.malloy";
 // The examples ship no report over these givens, so this suite adds the
 // linear report it drives to a throwaway copy of the package.
 const NOTEBOOK_SOURCE = `##! experimental.givens
-## artifact { layout=linear title="Governed analytics — interactive controls" tiles=["sales -> overview", "sales -> by_region"] }
+## artifact { layout="linear" title="Governed analytics — interactive controls" tiles=["sales -> overview", "sales -> by_region"] }
 import "orders.malloy"
 `;
 
@@ -119,7 +119,7 @@ test.describe("notebook givens are URL-addressable", () => {
       await expect(
          region.getByRole("textbox", { name: "REGION" }),
       ).toBeVisible();
-      // The `#(description=...)` annotation is the helper text, which is the
+      // The `#(doc)` note is the helper text, which is the
       // only thing telling a reader what a given means.
       await expect(
          region.getByText("Region to focus on — leave empty for all regions"),

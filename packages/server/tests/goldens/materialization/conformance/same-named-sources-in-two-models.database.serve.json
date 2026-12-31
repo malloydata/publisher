@@ -3,17 +3,17 @@
     "buildErrors": {},
     "built": [
       {
-        "name": "placed",
+        "name": "summary",
         "tier": "database"
       },
       {
-        "name": "shipped",
+        "name": "summary",
         "tier": "database"
       }
     ],
     "verdicts": [
-      "placed:serves",
-      "shipped:serves"
+      "summary:serves",
+      "summary:serves"
     ],
     "warnings": []
   },
@@ -61,9 +61,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3"
+            "sourceName": "summary",
+            "tableId": "5a6a86382485ffe04ab15bc1fd2ddb169599adcd09ab099d7fe6ba91428642ac"
           }
         ],
         "notConsidered": [],
@@ -78,319 +79,13 @@
           "sourceName": "summary"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "summary in a.malloy",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "region"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "b9fdea7dcfcfd9af",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(total)"
-          ],
-          "source": "summary",
-          "stages": 1
-        },
-        "source": "summary"
-      },
-      "equalToLive": true,
-      "malloy": "run: summary -> { group_by: region; aggregate: t is total.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "summary"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "summary in b.malloy",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "region"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "11c2af79f39d1b2b",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(total)"
-          ],
-          "source": "placed",
-          "stages": 1
-        },
-        "source": "placed"
-      },
-      "equalToLive": true,
-      "malloy": "run: placed -> { group_by: region; aggregate: t is total.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
-            "sourceName": "shipped",
-            "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "placed"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "a.malloy's summary imported as placed",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "region"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "fd14cae5c75a7b62",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(total)"
-          ],
-          "source": "shipped",
-          "stages": 1
-        },
-        "source": "shipped"
-      },
-      "equalToLive": true,
-      "malloy": "run: shipped -> { group_by: region; aggregate: t is total.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7"
-          }
-        ],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "persist",
-            "relationship": "sibling",
-            "sourceName": "placed",
-            "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "shipped"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7",
-          "tier": "database",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "b.malloy's summary imported as shipped",
-      "servedBy": "materialized",
-      "servedFrom": "database",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "region"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "region"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "b9fdea7dcfcfd9af",
-          "kind": "reduce",
-          "measures": [
-            "aggregate:sum(total)"
-          ],
-          "source": "summary",
-          "stages": 1
-        },
-        "source": "summary"
-      },
-      "equalToLive": true,
-      "malloy": "run: summary -> { group_by: region; aggregate: t is total.sum() }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "persist",
-            "outcome": "used",
-            "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "region"
-          ],
-          "measures": [
-            "total"
-          ],
-          "sourceName": "summary"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "persist",
-          "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "5a6a86382485ffe04ab15bc1fd2ddb169599adcd09ab099d7fe6ba91428642ac",
+          "tableSql": "sha256:cab9135d2c338f82",
           "tier": "database",
           "via": "served_copy"
         },
@@ -444,9 +139,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7"
+            "sourceName": "summary",
+            "tableId": "7190b2776cd3b0f4babe920cf3a911265bae4cac37785444acfcf855aa861e39"
           }
         ],
         "notConsidered": [],
@@ -461,9 +157,13 @@
           "sourceName": "summary"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "7190b2776cd3b0f4babe920cf3a911265bae4cac37785444acfcf855aa861e39",
+          "tableSql": "sha256:e3f76d8d67b9778d",
           "tier": "database",
           "via": "served_copy"
         },
@@ -517,19 +217,20 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3"
+            "sourceName": "summary",
+            "tableId": "5a6a86382485ffe04ab15bc1fd2ddb169599adcd09ab099d7fe6ba91428642ac"
           }
         ],
         "notConsidered": [
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
-            "sourceName": "shipped",
-            "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7"
+            "sourceName": "summary",
+            "tableId": "7190b2776cd3b0f4babe920cf3a911265bae4cac37785444acfcf855aa861e39"
           }
         ],
         "query": {
@@ -543,9 +244,13 @@
           "sourceName": "placed"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "5a6a86382485ffe04ab15bc1fd2ddb169599adcd09ab099d7fe6ba91428642ac",
+          "tableSql": "sha256:cab9135d2c338f82",
           "tier": "database",
           "via": "served_copy"
         },
@@ -599,19 +304,20 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
-            "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7"
+            "sourceName": "summary",
+            "tableId": "7190b2776cd3b0f4babe920cf3a911265bae4cac37785444acfcf855aa861e39"
           }
         ],
         "notConsidered": [
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
-            "sourceName": "placed",
-            "tableId": "29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3"
+            "sourceName": "summary",
+            "tableId": "5a6a86382485ffe04ab15bc1fd2ddb169599adcd09ab099d7fe6ba91428642ac"
           }
         ],
         "query": {
@@ -625,9 +331,13 @@
           "sourceName": "shipped"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
-          "origin": "persist",
-          "tableId": "16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "7190b2776cd3b0f4babe920cf3a911265bae4cac37785444acfcf855aa861e39",
+          "tableSql": "sha256:e3f76d8d67b9778d",
           "tier": "database",
           "via": "served_copy"
         },

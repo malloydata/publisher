@@ -13,10 +13,11 @@ import {
 } from "@tanstack/react-query";
 import { useServer } from "../components";
 import { ApiError } from "../components/ApiErrorDisplay";
-import { globalQueryClient } from "../utils/queryClient";
+import { globalQueryClient, RETRY_WHILE_STARTING } from "../utils/queryClient";
 
 // Re-export the global query client for backward compatibility
 export { globalQueryClient };
+
 export function useQueryWithApiError<TData = unknown, TError = ApiError>(
    options: Omit<UseQueryOptions<TData, TError>, "throwOnError" | "retry"> & {
       /**
@@ -58,7 +59,7 @@ export function useQueryWithApiError<TData = unknown, TError = ApiError>(
             throw err;
          }
       },
-      retry: false,
+      ...RETRY_WHILE_STARTING,
       throwOnError: false,
    };
 

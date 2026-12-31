@@ -12,7 +12,7 @@ import { describe, expect, test } from "bun:test";
 import { REPORT_SURFACE_FILES } from "./__fixtures__/report_surface_package";
 import { advertisedQueryability, type EntitiesQueryRoute } from "./extract";
 import type { ModelCompileResult } from "./internal_types";
-import { compileFixture } from "./test_support";
+import { compileFixture } from "../../test_helpers/entities_support";
 
 const ORDERS = { modelFilePath: "index.malloy", sourceName: "orders" };
 
@@ -119,7 +119,7 @@ import "orders.malloy"
 export { orders, items }
 `,
          "reports/both.malloy": `
-## artifact { layout=linear tiles=["both -> { aggregate: n is count() }"] }
+## artifact { layout="linear" tiles=["both -> { aggregate: n is count() }"] }
 import "../orders.malloy"
 source: both is orders extend {}
 source: both is items extend {}

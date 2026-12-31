@@ -22,9 +22,11 @@
  * Pure: the caller hands it the file reader.
  */
 
-import { routeOfNote } from "../../annotation_reader";
-import { overlayKey } from "../../overlay_key";
-import { lexAll, offsetOf } from "./malloy_lexer";
+import { routeOfNote } from "../../core/annotations/annotation_reader";
+import { overlayKey } from "../../core/overlay_key";
+import { ParseUtil } from "@malloydata/malloy-tag";
+import { lexAll } from "../../core/malloy_lexer_core";
+import { textSpan } from "../../core/text_span";
 import { SourceMap } from "./source_map";
 
 /** A zero-based range, as a note's `at.range` carries it. */
@@ -60,7 +62,7 @@ function sourceNotes(annotations: unknown, depth = 0): NoteLike[] {
 }
 
 /** One note's identity: the file it was parsed in and where it starts. */
-export function noteSpanKey(url: string, range: NoteRange): string {
+function noteSpanKey(url: string, range: NoteRange): string {
    return `${url}#${range.start.line}:${range.start.character}`;
 }
 
@@ -105,15 +107,14 @@ export function blankNoteSpans(
    if (!before) return undefined;
    let out = text;
    for (const { text: note, range: r } of notes) {
+      // Read in `text`: a blanked note keeps its length, not its characters.
+      const span = textSpan(text, r);
+      if (!span) return undefined;
       // A source-level note is one line: `#@ …` to the end of its line.
-      if (r.start.line !== r.end.line) return undefined;
-      const lineStart = offsetOf(out, { line: r.start.line, character: 0 });
-      if (lineStart < 0) return undefined;
-      const newline = out.indexOf("\n", lineStart);
-      const lineEnd = newline < 0 ? out.length : newline;
-      const from = lineStart + r.start.character;
-      const to = Math.min(lineStart + r.end.character, lineEnd);
-      if (from > lineEnd || from > to) return undefined;
+      const from = span.start;
+      const newline = text.indexOf("\n", from);
+      if (newline >= 0 && newline < span.end - 1) return undefined;
+      const to = newline < 0 ? span.end : Math.min(span.end, newline);
       const held = out.slice(from, to);
       if (!held.startsWith("#@") || held.trimEnd() !== note.trimEnd()) {
          return undefined;
@@ -158,4 +159,62 @@ export async function persistBlankedFiles(
       out.set(overlayKey(url), blanked);
    }
    return out;
+}
+
+/**
+ * `text`, the file at `url` that `modelDef` reads, with its source-level
+ * `#@` notes blanked, as a `#(materialize)` build copy reads it: a
+ * `#@ persist` on a source is `#(materialize)`'s synonym, which no copy
+ * declares to Malloy. `text` as it is when the file writes none, or when a
+ * note cannot be blanked safely (the copy's leak check then refuses what it
+ * would plan twice).
+ */
+export function persistBlankedText(
+   modelDef: unknown,
+   url: string,
+   text: string,
+): string {
+   const notes = persistNoteSpans(modelDef)?.get(url);
+   if (!notes?.length) return text;
+   return blankNoteSpans(text, notes) ?? text;
+}
+
+/**
+ * The names `text`'s top-level `export { … }` lists name, or `null` when it
+ * has none (it exports everything); undefined when it does not lex.
+ */
+export function exportListedNames(
+   text: string,
+): Set<string> | null | undefined {
+   const tokens = lexAll(text);
+   if (!tokens) return undefined;
+   let listed: Set<string> | null = null;
+   for (let k = 0; k < tokens.length; k++) {
+      const t = tokens[k];
+      if (t.kind !== "word" || t.text !== "export" || t.depth !== 0) continue;
+      if (tokens[k + 1]?.text !== "{") continue;
+      listed ??= new Set<string>();
+      let close = k + 2;
+      for (; close < tokens.length && tokens[close].text !== "}"; close++) {
+         const name = tokens[close];
+         if (name.kind === "word") listed.add(name.text);
+         else if (name.text.startsWith("`"))
+            listed.add(unquotedName(name.text));
+      }
+      if (close >= tokens.length) return undefined;
+      k = close;
+   }
+   return listed;
+}
+
+/**
+ * A backtick-quoted identifier's name, its escapes read as Malloy reads
+ * them (`` `\u006frders` `` is `orders`).
+ */
+function unquotedName(quoted: string): string {
+   try {
+      return ParseUtil.parseString(quoted, "`");
+   } catch {
+      return quoted.slice(1, -1);
+   }
 }

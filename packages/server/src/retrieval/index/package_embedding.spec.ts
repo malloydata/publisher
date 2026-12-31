@@ -21,7 +21,7 @@ import { fakeOf } from "../../test_helpers/store_fakes";
 import type {
    EnvironmentPeek,
    PackageLookup,
-} from "../../service/environment_ports";
+} from "../../service/server_root/environment_ports";
 
 afterEach(() => {
    _setEmbeddingProviderForTests(null);
@@ -98,7 +98,7 @@ describe("getPackageEmbeddingStatus", () => {
                );
                expect(status.status).toBe("error");
                expect(status.lastError?.message).toContain(
-                  "EMBEDDING_API_BASE",
+                  "PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL",
                );
             },
          );

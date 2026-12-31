@@ -3,11 +3,32 @@
 
 import { type ChildProcess, spawn } from "child_process";
 import fs from "fs";
+import http from "http";
 import net from "net";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { pollUntil as poll } from "../../src/test_helpers/poll";
+
+/** The status of a GET to `127.0.0.1:port` that names `host` in its Host header, which `fetch` will not send. */
+export function statusWithHost(port: number, host: string): Promise<number> {
+   return new Promise((resolve, reject) => {
+      http
+         .get(
+            {
+               host: "127.0.0.1",
+               port,
+               path: "/api/v0/catalogs",
+               headers: { Host: host },
+            },
+            (res) => {
+               res.resume();
+               resolve(res.statusCode ?? 0);
+            },
+         )
+         .on("error", reject);
+   });
+}
 
 /** `src/test_helpers/poll`'s pollUntil, at an interval suited to HTTP and process polls. */
 export const pollUntil = (
@@ -20,10 +41,29 @@ const SERVER_DIR = path.resolve(
    path.dirname(fileURLToPath(import.meta.url)),
    "../..",
 );
-const SERVER_ENTRY = path.join(SERVER_DIR, "src", "server.ts");
+const SERVER_ENTRY = path.join(SERVER_DIR, "src", "boot", "server.ts");
 
-/** An OS-assigned free TCP port. */
+/** Every port {@link getFreePort} has handed out in this process. */
+const handedOut = new Set<number>();
+
+/**
+ * An OS-assigned free TCP port, never one already handed out in this process.
+ * The port is released before it is returned, so the OS can assign it again:
+ * a test that picks one port for itself (an MCP or admin port) and lets
+ * `spawnServer` pick the others would otherwise boot two listeners on one port.
+ */
 export async function getFreePort(): Promise<number> {
+   for (let attempt = 0; attempt < 100; attempt++) {
+      const port = await osAssignedPort();
+      if (!handedOut.has(port)) {
+         handedOut.add(port);
+         return port;
+      }
+   }
+   throw new Error("no free port this process has not already handed out");
+}
+
+function osAssignedPort(): Promise<number> {
    return new Promise<number>((resolve, reject) => {
       const srv = net.createServer();
       srv.on("error", reject);
@@ -108,6 +148,7 @@ export interface SpawnedServer {
    baseUrl: string;
    /** Everything written to stdout and stderr so far. */
    output(): string;
+   stdout(): string;
    stderr(): string;
    exited(): boolean;
    /**
@@ -196,6 +237,8 @@ interface SpawnServerOptions {
    /** Written verbatim to the root's `publisher.config.json`, for a file that must not parse. */
    configText?: string;
    args?: string[];
+   /** A module that Bun loads into the server's process before the server. */
+   preload?: string;
    /** The process cwd, where `.mcp.json` would land. Defaults to packages/server. */
    cwd?: string;
    restPort?: number;
@@ -207,7 +250,7 @@ interface SpawnServerOptions {
 }
 
 /**
- * `bun src/server.ts` as a real process on free ports (unless given), REST
+ * `bun src/boot/server.ts` as a real process on free ports (unless given), REST
  * bound to loopback, with an empty server root unless `serverRoot` is given.
  * `config` (as JSON) or `configText` (verbatim) is written to the root's
  * `publisher.config.json`. `env` is merged over this process's; a key set to
@@ -239,7 +282,7 @@ export async function spawnServer(
                  options.restPort === undefined &&
                     portInUseLine(restPort, "--port"),
                  options.mcpPort === undefined &&
-                    portInUseLine(mcpPort, "--mcp_port"),
+                    portInUseLine(mcpPort, "--mcp-port"),
               ].filter((line): line is string => line !== false)
             : [];
       try {
@@ -293,24 +336,36 @@ function launch(
    const env: Record<string, string> = {};
    for (const [key, value] of Object.entries({
       ...process.env,
-      SERVER_ROOT: serverRoot,
+      PUBLISHER_ROOT: serverRoot,
       PUBLISHER_HOST: "127.0.0.1",
       PUBLISHER_PORT: String(restPort),
-      MCP_PORT: String(mcpPort),
-      PUBLISHER_NO_MCP_CONFIG: "true",
+      PUBLISHER_MCP_PORT: String(mcpPort),
+      PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
       ...options.env,
    })) {
       if (value !== undefined) env[key] = value;
    }
-   const proc = spawn("bun", [SERVER_ENTRY, ...(options.args ?? [])], {
-      cwd: options.cwd ?? SERVER_DIR,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-   });
+   const proc = spawn(
+      "bun",
+      [
+         ...(options.preload ? ["--preload", options.preload] : []),
+         SERVER_ENTRY,
+         ...(options.args ?? []),
+      ],
+      {
+         cwd: options.cwd ?? SERVER_DIR,
+         env,
+         stdio: ["ignore", "pipe", "pipe"],
+      },
+   );
    let all = "";
    let err = "";
+   let out = "";
    let exitCode: number | null | undefined;
-   proc.stdout?.on("data", (d: Buffer) => (all += d.toString()));
+   proc.stdout?.on("data", (d: Buffer) => {
+      all += d.toString();
+      out += d.toString();
+   });
    proc.stderr?.on("data", (d: Buffer) => {
       all += d.toString();
       err += d.toString();
@@ -337,6 +392,7 @@ function launch(
       serverRoot,
       baseUrl,
       output: () => all,
+      stdout: () => out,
       stderr: () => err,
       exited,
       waitUntilServing: async (timeoutMs = 120_000) => {

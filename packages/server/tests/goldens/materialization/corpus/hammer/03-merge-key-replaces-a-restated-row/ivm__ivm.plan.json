@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,11 +12,56 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "order_rows@<hammer>/ivm/ivm.malloy": "persist"
+      "order_rows@<hammer>/ivm/ivm.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "order_rows@<hammer>/ivm/ivm.malloy": {
+        "buildSourceName": "order_rows__mat",
+        "columns": [
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "batch",
+            "computed": false,
+            "dimension": "batch"
+          },
+          {
+            "column": "amount_total",
+            "computed": false,
+            "dimension": "amount_total"
+          }
+        ],
+        "mergeKeys": [
+          "order_id"
+        ],
+        "persist": {
+          "name": "ivm_rows",
+          "refresh": "incremental",
+          "watermark": "batch"
+        },
+        "sourceID": "order_rows@<hammer>/ivm/ivm.malloy",
+        "sourceName": "order_rows",
+        "storedColumns": [
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "batch",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "order_rows@<hammer>/ivm/ivm.malloy": {
@@ -49,11 +93,13 @@
     "refusedSources": {},
     "sources": {
       "order_rows@<hammer>/ivm/ivm.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "merge_key": "order_id",
+          "merge_key": [
+            "order_id"
+          ],
           "name": "ivm_rows",
           "refresh": "incremental",
-          "storage": "lake",
           "watermark": "batch"
         },
         "columns": [
@@ -75,13 +121,19 @@
         "freshness": null,
         "modelPath": "ivm.malloy",
         "name": "order_rows",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ivm_orders"
+          }
+        ],
         "refresh": "incremental",
-        "sourceEntityId": "0590287a429e95b9a7f1c85100e5da24bf537419ecef8ac84d2556d481d83ee3",
+        "sourceEntityId": "1b9faef5bc16af973b499dcb17947f206cafbce4ec9a454f021b0d448f105b40",
         "sourceID": "order_rows@<hammer>/ivm/ivm.malloy",
-        "sql": "sha256:4c9ea00b8753229d"
+        "sql": "sha256:d403860474395cf0"
       }
     }
   }

@@ -7,9 +7,6 @@
  * they are written in and the givens they read, and where each term is
  * written in a file, so a build copy can take it out.
  *
- * Read by the planner (`materialize_plan.ts`) and the build copy
- * (`materialize_build_copy.ts`).
- *
  * Pure.
  */
 
@@ -27,7 +24,7 @@ import type {
    MaterializeColumn,
    MaterializeGivenDeclaration,
 } from "../domain/table_plans";
-import { offsetOf } from "../text/malloy_lexer";
+import { textSpan } from "../../core/text_span";
 
 /**
  * Why a given-reading `where:` written anywhere but the materialized source's
@@ -35,7 +32,7 @@ import { offsetOf } from "../text/malloy_lexer";
  * `extend` is kept by the served copy, so only there can the build leave the
  * term out and the read re-apply it.
  */
-function givenWhereNotOwnReason(shown: string): string {
+export function givenWhereNotOwnReason(shown: string): string {
    return (
       `${shown} reads a given and is not written on this source, so it ` +
       "would not be re-applied over the stored table at read; the source " +
@@ -44,16 +41,16 @@ function givenWhereNotOwnReason(shown: string): string {
    );
 }
 
-/** `{ declaration }` when there is one, else nothing. */
 export function withDeclaration(declaration: TermUse | undefined): {
    declaration?: TermUse;
 } {
    return declaration ? { declaration } : {};
 }
 
-/** A compiled declaration's location, or undefined when it has none. */
-export function declarationOf(def: SourceDefLike): TermUse | undefined {
-   const location = def.location as
+export function declarationOf(
+   def: SourceDefLike | undefined,
+): TermUse | undefined {
+   const location = def?.location as
       | { url?: unknown; range?: MalloyRange }
       | undefined;
    if (
@@ -69,8 +66,8 @@ export function declarationOf(def: SourceDefLike): TermUse | undefined {
 /**
  * The given-reading `where:` terms of a materialized source (the `given` kind
  * of its classified terms, {@link classifyWhereTerms}), each one its own
- * declaration writes and over stored columns only, or why one is not (P2).
- * See the module comment for why each refusal is one. A term that reads both
+ * declaration writes and over stored columns only, or why one is not.
+ * A term that reads both
  * a given and the current time is not this function's: rolling_window.ts
  * refuses it.
  */
@@ -79,6 +76,13 @@ export function readTimeTermsOf(
    classified: readonly ClassifiedWhereTerm[],
    columns: readonly MaterializeColumn[],
    givens: Record<string, unknown> = {},
+   /**
+    * Keep a term written outside the source's own declaration, marked
+    * `inherited`, rather than refuse it here, so a `#(materialize)`
+    * extension's planner refuses it with the reason that fits once its
+    * parent is known (`chainExtensionTables`).
+    */
+   options: { deferInherited?: boolean } = {},
 ):
    | {
         ok: true;
@@ -121,9 +125,12 @@ export function readTimeTermsOf(
          };
       }
       // Only its own declaration's: the served copy keeps no base's text, so
-      // an inherited term (from a base in this file or another, or a
-      // materialized parent) could not be re-applied at read.
-      if (!withinDeclaration(term.at, declaration)) {
+      // an inherited term (from a base in this file or another) could not be
+      // re-applied at read. Refused by the caller instead, with
+      // `deferInherited`, once it knows whether a materialized parent is
+      // involved.
+      const inherited = !withinDeclaration(term.at, declaration);
+      if (inherited && !options.deferInherited) {
          return {
             ok: false,
             reason: givenWhereNotOwnReason(shown),
@@ -169,6 +176,7 @@ export function readTimeTermsOf(
          givens: term.givens,
          columns: term.columns,
          at: term.at,
+         ...(inherited ? { inherited: true as const } : {}),
       });
    }
    return {
@@ -181,7 +189,6 @@ export function readTimeTermsOf(
    };
 }
 
-/** A compiled given's name and declaring file, or undefined. */
 function givenDeclarationOf(
    given: unknown,
 ): { name: string; url: string } | undefined {
@@ -216,11 +223,7 @@ export function writtenSpan(
    term: { code: string; at: readonly TermUse[] },
 ): { start: number; end: number } | undefined {
    if (term.code === "" || term.at.length === 0) return undefined;
-   const uses = term.at.map((use) => ({
-      start: offsetOf(text, use.range.start),
-      end: offsetOf(text, use.range.end),
-   }));
-   if (uses.some((u) => u.start < 0 || u.end < u.start)) return undefined;
+   const uses = term.at.map((use) => textSpan(text, use.range));
    const matches: number[] = [];
    for (
       let at = text.indexOf(term.code);
@@ -228,7 +231,8 @@ export function writtenSpan(
       at = text.indexOf(term.code, at + 1)
    ) {
       const end = at + term.code.length;
-      if (uses.every((u) => u.start >= at && u.end <= end)) matches.push(at);
+      if (uses.every((u) => u && u.start >= at && u.end <= end))
+         matches.push(at);
    }
    if (matches.length !== 1) return undefined;
    return { start: matches[0], end: matches[0] + term.code.length };

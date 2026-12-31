@@ -11,15 +11,12 @@
  */
 
 import { originOf } from "../service/materialization/domain/table_plans";
-import { isPersistedQuerySourceID } from "../service/materialization/domain/table_plans";
-import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
-   FixedConnectionMap,
-   MalloyConfig,
+   type MalloyConfig,
    type ModelDef,
    type ModelMaterializer,
 } from "@malloydata/malloy";
-import { createModelRuntime } from "../service/model_runtime";
+import { createModelRuntime } from "../service/model/model_runtime";
 import { computePackageBuildPlan } from "../service/materialization/plan/build_plan_compile";
 import {
    planModelPersistedQueries,
@@ -63,9 +60,7 @@ export interface PersistedResultFixture {
 }
 
 /** What a fixture's legs read that a spec may vary. */
-export interface PersistedResultOptions {
-   /** The destinations a `storage=` table is read from, by destination name. */
-   destinations?: Record<string, DuckDBConnection>;
+interface PersistedResultOptions {
    /** Skip the build plan (a model it would refuse); the catalog is then empty. */
    noBuildPlan?: boolean;
 }
@@ -87,6 +82,9 @@ export async function persistedResultFixture(
       )) {
          if (!source.sourceEntityId) continue;
          const compilerKey = outcome.compilerKeys?.[source.sourceEntityId];
+         if (compilerKey) {
+            plannedCompilerKeys[source.sourceEntityId] = compilerKey;
+         }
          planned.set(sourceID, {
             sourceID,
             name: source.name,
@@ -104,24 +102,11 @@ export async function persistedResultFixture(
    );
    const materializer = runtime.loadModel(modelURL);
    const modelDef = (await materializer.getModel())._modelDef;
-   const destinations = options.destinations;
-   const destinationConfig = destinations
-      ? (() => {
-           const config = new MalloyConfig({ connections: {} });
-           const map = new Map(Object.entries(destinations));
-           const [first] = map.keys();
-           config.wrapConnections(
-              () => new FixedConnectionMap(map, first ?? "lake"),
-           );
-           return config;
-        })()
-      : undefined;
    const host = {
       modelPath: () => "m.malloy",
       modelDef: () => modelDef,
+      facts: () => undefined,
       modelMaterializer: () => materializer,
-      serveDestinationConfig: () =>
-         destinationConfig ? () => destinationConfig : undefined,
       catalog: () => catalog,
       planModelPersistedViews,
       planModelPersistedQueries,
@@ -132,8 +117,6 @@ export async function persistedResultFixture(
       ...host,
       planSourceRollups,
       rollupGateEnforcedAtRead,
-      // No served copy, so no join branch.
-      joinRollupBasis: async () => undefined,
    });
    views.setContext(packagePath, malloyConfig);
    queries.setContext(packagePath, malloyConfig);
@@ -171,23 +154,20 @@ export function pinnedOf(
    entries: FreshnessManifest = {},
    asOf = new Date(),
 ): Pinned {
-   return pin(makeSnapshot(bindings, entries), asOf);
+   const pinned = pin(
+      makeSnapshot(bindings, entries, { ...plannedCompilerKeys }),
+      asOf,
+   );
+   // As a serve's compile is handed it: each entry also under the key the
+   // compiler files its table by, which a table's address never is.
+   const filed = pinned.store.file(pinned.compilerManifest);
+   return Object.create(pinned, {
+      compilerManifest: { get: () => filed },
+   }) as Pinned;
 }
 
-/** A `storage=` view-kind binding of `buildSourceID`, in destination `lake`. */
-export function storedViewBinding(
-   buildSourceID: string,
-   overrides: Partial<Binding> = {},
-): Binding {
-   return {
-      kind: isPersistedQuerySourceID(buildSourceID) ? "query" : "view",
-      tier: "storage",
-      sourceName: buildSourceID.split("@")[0],
-      sourceIDs: [buildSourceID],
-      destinationName: "lake",
-      virtualHandle: "vh_1",
-      tablePath: "main.stored_view_t",
-      schema: [],
-      ...overrides,
-   };
-}
+/**
+ * The key the compiler files each planned table under, by its address, of
+ * every fixture made: what {@link pinnedOf} files a manifest's entries by.
+ */
+const plannedCompilerKeys: Record<string, string> = {};

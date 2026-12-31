@@ -1,0 +1,19 @@
+##! experimental { persistence }
+## persist
+# persist name="a_t"
+source: a is duckdb.sql("SELECT 1 AS x") -> { group_by: x }
+#@persist
+source: b is duckdb.sql("SELECT 1 AS x") -> { group_by: x }
+#(persist)
+source: c is duckdb.sql("SELECT 1 AS x") -> { group_by: x }
+#@ persits name="d_t"
+source: d is duckdb.sql("SELECT 1 AS x") -> { group_by: x }
+#(materialise)
+source: e is duckdb.sql("SELECT 1 AS x") -> { group_by: x }
+#(authorise) true
+source: f is duckdb.sql("SELECT 1 AS x")
+# test
+source: g is duckdb.sql("SELECT 1 AS x") extend {
+  #(clasification) "pii"
+  dimension: y is x
+}

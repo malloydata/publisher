@@ -4,10 +4,12 @@
 import { access } from "./access";
 import { admin } from "./admin";
 import { launch } from "./launch";
+import { logs } from "./logs";
 import { mcp } from "./mcp";
 import { query } from "./query";
 import { retrieval } from "./retrieval";
 import { server } from "./server";
+import { sessions } from "./sessions";
 import { storage } from "./storage";
 
 /**
@@ -21,9 +23,11 @@ export const REGISTRY = [
    ...mcp,
    ...admin,
    ...query,
+   ...sessions,
    ...storage,
    ...access,
    ...retrieval,
+   ...logs,
 ];
 
 export type RegisteredSetting = (typeof REGISTRY)[number];

@@ -2,11 +2,11 @@
 -- Addresses are computed with a fixed connection digest (golden-digest:<connection>),
 -- so they move exactly when the SQL or the folded layout moves.
 
--- ==== source orders__rollup__category__17b7053b
--- sourceID: orders__rollup__category__17b7053b@<hammer>/pf/pf.malloy.preaggregate.malloy
+-- ==== source orders__rollup__category__912a97c4
+-- sourceID: orders__rollup__category__912a97c4@<hammer>/pf/pf.malloy.preaggregate.malloy
 -- connection: orders_pg
--- sourceEntityId: f950521b89c57ada2bc2659cb944f87cd0bfc564e0df9b81bc5879e8df9a8e0e
--- compiler key: f950521b89c57ada2bc2659cb944f87cd0bfc564e0df9b81bc5879e8df9a8e0e (the sourceEntityId)
+-- sourceEntityId: ad05a569f505efb1d0a2274ae7b6fbf718639ab175005f9c36c59659e0292b8c
+-- compiler key: f950521b89c57ada2bc2659cb944f87cd0bfc564e0df9b81bc5879e8df9a8e0e
 -- build SQL:
 SELECT 
    base."category" as "category",
@@ -21,8 +21,8 @@ ORDER BY 2 desc NULLS LAST
 ##! experimental.persistence
 import { orders__rollup_base is orders } from "pf.malloy"
 
-#@ persist storage="lake"
-source: orders__rollup__category__17b7053b is orders__rollup_base -> {
+#@ persist
+source: orders__rollup__category__912a97c4 is orders__rollup_base -> {
   group_by:
     category
   aggregate:

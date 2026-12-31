@@ -35,21 +35,21 @@ import {
 import * as path from "path";
 import { QueryController } from "../../src/controller/query.controller";
 import { logger } from "../../src/logger";
-import { QuerySlots } from "../../src/query_concurrency";
-import type { AccessRecord } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
+import { QuerySlots } from "../../src/service/query/query_concurrency";
+import type { AccessRecord } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
 import type {
    McpExposureReader,
    PackageLookup,
-} from "../../src/service/environment_ports";
-import { parsePackageName } from "../../src/service/identity";
+} from "../../src/service/server_root/environment_ports";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type {
    Materialization,
    ResourceRepository,
 } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { fakeOf } from "../../src/test_helpers/store_fakes";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
@@ -208,20 +208,23 @@ describe("sources in an importing file, served from their bases' file's tables",
          });
          const result = (await new QueryController(
             new QueryUseCase(store, slots),
-         ).getQuery({
-            environmentName: ENV,
-            packageName: PKG,
-            modelPath,
-            sourceName: "",
-            queryName: "",
-            query,
-            compactJson: true,
-            filterParams: {},
-            givens: givens as never,
-            bypassAuthorize: false,
-            includeHiddenFilesAndSources: false,
-            identity: { caller: "test@example.com" },
-         })) as {
+         ).getQuery(
+            {
+               environmentName: ENV,
+               packageName: PKG,
+               modelPath,
+               sourceName: "",
+               queryName: "",
+               query,
+               compactJson: true,
+               filterParams: {},
+               givens: givens as never,
+               bypassAuthorize: false,
+               includeHiddenFilesAndSources: false,
+               identity: { caller: "test@example.com" },
+            },
+            { querySlotLabel: "spec" },
+         )) as {
             result: string;
             path?: {
                servedBy?: Answer["servedBy"];
@@ -263,7 +266,7 @@ describe("sources in an importing file, served from their bases' file's tables",
          name: ENV,
       }));
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       await __setPackageLoadPoolForTests(null);
       writePackageFiles(path.join(envPath, PKG), FILES, {
@@ -329,10 +332,14 @@ describe("sources in an importing file, served from their bases' file's tables",
       it("a cross-file #(materialize) extension over a #(materialize) source, filtered on a big integer, is served from its own table", async () => {
          const [model, query] = QUERIES[0];
          const answer = await served(model, query);
+         // Built over `y`'s table, as `long_same` in base.malloy is, with the
+         // same SQL: the two share one address, so one table, written under
+         // `long_same`'s name, serves both.
+         expect(entryOf("long_other")).toBeUndefined();
          expect(answer.servedBy).toMatchObject({
             kind: "materialized",
             via: "served_copy",
-            tableId: entryOf("long_other")!.sourceEntityId,
+            tableId: entryOf("long_same")!.sourceEntityId,
          });
       });
 
@@ -424,13 +431,19 @@ describe("sources in an importing file, served from their bases' file's tables",
    });
 
    describe("P2-41", () => {
-      it("a cross-file extension of a table-rooted base is served from the base's rollup, and reported so", async () => {
+      const OF_AN_EXTENSION = [
+         expect.objectContaining({
+            kind: "rollup",
+            outcome: "skipped",
+            queryKind: "extension",
+         }),
+      ];
+
+      it("a cross-file extension of a table-rooted base answers live, and says why its base's rollup does not", async () => {
          const [model, query] = QUERIES[4];
          const answer = await served(model, query);
-         expect(answer.servedBy?.kind).toBe("rollup");
-         expect(answer.considered).toEqual([
-            expect.objectContaining({ kind: "rollup", outcome: "used" }),
-         ]);
+         expect(answer.servedBy?.kind).toBe("live");
+         expect(answer.considered).toEqual(OF_AN_EXTENSION);
       });
 
       it("the base queried from a file whose sibling extension reads a column outside the grain is served from the rollup", async () => {
@@ -438,22 +451,12 @@ describe("sources in an importing file, served from their bases' file's tables",
          expect((await served(model, query)).servedBy?.kind).toBe("rollup");
       });
 
-      it("that sibling extension itself is served from the rollup", async () => {
-         const [model, query] = QUERIES[6];
-         expect((await served(model, query)).servedBy?.kind).toBe("rollup");
-      });
-
-      it("a cross-file extension grouped by its own dimension over a column outside the grain answers live with a coded reason", async () => {
-         const [model, query] = QUERIES[7];
-         const answer = await served(model, query);
-         expect(answer.servedBy?.kind).toBe("live");
-         expect(answer.considered).toEqual([
-            expect.objectContaining({
-               kind: "rollup",
-               outcome: "skipped",
-               reason: "GRAIN_TOO_COARSE",
-            }),
-         ]);
+      it("that sibling extension itself answers live, whatever it groups by", async () => {
+         for (const [model, query] of QUERIES.slice(6, 8)) {
+            const answer = await served(model, query);
+            expect(answer.servedBy?.kind).toBe("live");
+            expect(answer.considered).toEqual(OF_AN_EXTENSION);
+         }
       });
    });
 });

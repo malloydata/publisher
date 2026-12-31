@@ -5,12 +5,31 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/gc/gc.malloy
 -- connection: orders_pg
--- sourceEntityId: fb5cb32da5bc3c3d2d9355bd8bc378dae53f248ed8479e3068d7b560bfd10cf2
--- compiler key: fb5cb32da5bc3c3d2d9355bd8bc378dae53f248ed8479e3068d7b560bfd10cf2 (the sourceEntityId)
+-- sourceEntityId: 07b0e97c8cbf0ae07349c8308903f954e1d8923a9899915177fb0e7951854d34
+-- compiler key: 536d7701bdff9fe93b9d56982804827eb48c4cd563933d6e879cb030ec782950
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.gc_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.gc_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount"
+FROM __stage0 as base
+
+-- generated files
+
+-- ==== <hammer>/gc/gc.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'gc.malloy'
+
+#@ persist name="gc_daily"
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount
+}

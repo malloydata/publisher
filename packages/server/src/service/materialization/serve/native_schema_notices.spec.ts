@@ -12,7 +12,7 @@ import type { Binding } from "../domain/binding";
 import { nativeSchemaNotices } from "./native_schema_notices";
 
 /**
- * The `stored-native-schema-missing` notice names the stored column whose
+ * The `database-native-type-missing` notice names the stored column whose
  * big-integer read lacks its captured type. A v1 table stores its query's
  * output names, so when the source's renames swap two names the notice must
  * name the column that holds the BIGINT sum (`total`), not the one the sum's
@@ -32,7 +32,7 @@ describe("nativeSchemaNotices for a swapped v1 database-tier big integer", () =>
                   "file:///m.malloy",
                   `##! experimental.persistence
 source: raw is duckdb.table('raw')
-#@ persist name="sw_c"
+#(materialize) name="sw_c"
 source: sw is raw -> { group_by: sub; aggregate: total is v.sum(), n is count() } extend {
   rename: tmp is total
   rename: total is n
@@ -63,7 +63,7 @@ source: sw is raw -> { group_by: sub; aggregate: total is v.sum(), n is count() 
          kind: "persist",
          tier: "database",
          sourceName: "sw",
-         destinationName: "duckdb",
+         connectionName: "duckdb",
          virtualHandle: "addr_sw",
          tablePath: "sw_c",
          schema: [

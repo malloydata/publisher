@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The guard that lets the served copy re-root a v1 `#@ persist` source
+ * The guard that lets the served copy re-root a v1 `#(materialize)` source
  * declared by refinement alone (`high_value is raw extend { … }`) on its own
  * table: only when its base chain applies nothing the re-root would drop. The
  * filter half is reached end to end (served_copy_refinement_root); the gate

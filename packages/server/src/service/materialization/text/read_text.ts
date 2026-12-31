@@ -16,10 +16,16 @@
  * Pure.
  */
 
+import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import * as path from "path";
-import { fileURLToPath } from "url";
-import { annotationTexts, type AnnotationsDef } from "../../annotations";
-import { byCodepoint, routeOfNote } from "../../annotation_reader";
+import {
+   annotationTexts,
+   type AnnotationsDef,
+} from "../../core/annotations/annotations";
+import {
+   byCodepoint,
+   routeOfNote,
+} from "../../core/annotations/annotation_reader";
 import {
    accessLiftEdits,
    applyEdits,
@@ -27,7 +33,8 @@ import {
    termSpans,
    type TextEdit,
 } from "./declaration_text";
-import { offsetOf } from "./malloy_lexer";
+import { textSpan } from "../../core/text_span";
+import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 import {
    annotationValue,
    doubleQuotedString,
@@ -35,7 +42,7 @@ import {
    identifier,
    numberLiteral,
    stringLiteral,
-} from "../../malloy_text";
+} from "../../core/malloy_text";
 import type {
    BinaryOp,
    MeasureExpr,
@@ -43,11 +50,11 @@ import type {
 } from "../domain/rollup_measures";
 import {
    PERSISTED_VIEW_COMPANION_SUFFIX,
-   splitSourceID,
    type PersistedQueryPlan,
    type PersistedViewPlan,
    type RollupVariantPlan,
 } from "../domain/table_plans";
+import { diskFile } from "../../core/compile_root";
 
 /** The companion URL for a declaring file, as an `href`. */
 export function persistedViewCompanionHref(declaringURL: string): string {
@@ -69,15 +76,18 @@ export function generatePersistedViewFile(
    plans: readonly PersistedViewPlan[],
    importPath: string,
    extra?: { imports: string; sources: string },
+   /** Another file a build source's source is imported from, by build sourceID. */
+   importOf: (buildSourceID: string) => string | undefined = () => undefined,
 ): string | undefined {
    if (plans.length === 0 && !extra) return undefined;
    const sources = [...new Set(plans.map((p) => p.sourceName))].sort(
       byCodepoint,
    );
-   const viewImports = sources.map(
-      (s) =>
-         `import { ${identifier(baseAlias(s))} is ${identifier(s)} } from ${doubleQuotedString(importPath)}`,
-   );
+   const viewImports = sources.map((s) => {
+      const first = plans.find((p) => p.sourceName === s);
+      const from = (first && importOf(first.buildSourceID)) ?? importPath;
+      return `import { ${identifier(baseAlias(s))} is ${identifier(s)} } from ${doubleQuotedString(from)}`;
+   });
    const viewSources = plans.map(
       (p) =>
          // malloy-text: the author's own `#@` lines, verbatim (single lines, no `@env.`; see planSourcePersistedViews)
@@ -111,18 +121,27 @@ ${sourcesText}
 function persistedQueryCompanionParts(
    plans: readonly PersistedQueryPlan[],
    importPath: string,
+   importOf: (buildSourceID: string) => string | undefined = () => undefined,
 ): { imports: string; sources: string } | undefined {
    if (plans.length === 0) return undefined;
-   const names = [
-      ...new Set(
-         plans.flatMap((p) =>
-            p.sourceName !== undefined
-               ? [p.queryName, p.sourceName]
-               : [p.queryName],
-         ),
-      ),
-   ].sort(byCodepoint);
-   const imports = `import { ${names.map((n) => identifier(n)).join(", ")} } from ${doubleQuotedString(importPath)}`;
+   // One import per file, in the order each is first named.
+   const byFile = new Map<string, Set<string>>();
+   for (const p of plans) {
+      const from = importOf(p.buildSourceID) ?? importPath;
+      const names = byFile.get(from) ?? new Set<string>();
+      names.add(p.queryName);
+      if (p.sourceName !== undefined) names.add(p.sourceName);
+      byFile.set(from, names);
+   }
+   const imports = [...byFile]
+      .map(
+         ([from, names]) =>
+            `import { ${[...names]
+               .sort(byCodepoint)
+               .map((n) => identifier(n))
+               .join(", ")} } from ${doubleQuotedString(from)}`,
+      )
+      .join("\n");
    const sources = plans
       .map(
          (p) =>
@@ -143,11 +162,14 @@ export function generatePersistedResultFile(
    views: readonly PersistedViewPlan[],
    queries: readonly PersistedQueryPlan[],
    importPath: string,
+   /** Another file a build source's source is imported from, by build sourceID. */
+   importOf?: (buildSourceID: string) => string | undefined,
 ): string | undefined {
    return generatePersistedViewFile(
       views,
       importPath,
-      persistedQueryCompanionParts(queries, importPath),
+      persistedQueryCompanionParts(queries, importPath, importOf),
+      importOf,
    );
 }
 
@@ -180,15 +202,15 @@ export function packageRelativeSourceID(
    packagePath: string,
    sourceID: string,
 ): string {
-   const at = splitSourceID(sourceID);
+   const at = parseSourceID(sourceID);
    if (!at) return sourceID;
    try {
-      const file = fileURLToPath(at.url);
+      const file = diskFile(packagePath, at.url);
       const relative = path
          .relative(path.resolve(packagePath), file)
          .split(path.sep)
          .join("/");
-      return `${at.name}@${relative}`;
+      return mkSourceID(at.name, relative);
    } catch {
       return sourceID;
    }
@@ -201,9 +223,6 @@ export function rollupBaseAlias(baseDeclaredName: string): string {
 
 /** One rollup's `#@ persist` line. */
 function persistLine(plan: RollupVariantPlan): string {
-   if (plan.storage !== undefined) {
-      return `#@ persist storage=${annotationValue(plan.storage)}`;
-   }
    if (plan.namespace !== undefined) {
       return `#@ persist name=${annotationValue(`${plan.namespace}.${plan.rollupSourceName}`)}`;
    }
@@ -212,8 +231,15 @@ function persistLine(plan: RollupVariantPlan): string {
 
 /** One rollup's build source. */
 function emitRollupBuildSource(plan: RollupVariantPlan): string {
+   // A path grain (`account.region`) is grouped under its stored column's
+   // name, `account__region`, read through the join.
    const grain = plan.grainDimensions
-      .map((g) => `    ${identifier(g)}`)
+      .map((g) => {
+         const path = grainPathOf(g);
+         return path
+            ? `    ${identifier(grainColumnOf(g))} is ${identifier(path.join)}.${identifier(path.field)}`
+            : `    ${identifier(g)}`;
+      })
       .join("\n");
    const partials = plan.rollupMeasures
       .flatMap((m) => m.partials)
@@ -224,7 +250,7 @@ function emitRollupBuildSource(plan: RollupVariantPlan): string {
       .join("\n");
    // A grain an `internal` gate field is in reads it through
    // `include { public: * }`, which lifts the fields the base hides from a
-   // query (A4); the SQL, and so the table's address, is the same.
+   // query; the SQL, and so the table's address, is the same.
    const base = identifier(rollupBaseAlias(plan.baseDeclaredName));
    const from =
       (plan.internalGrain ?? []).length > 0
@@ -304,18 +330,15 @@ export function rollupBuildCopyText(
    }
    if (lift) {
       const range = plan.declaration?.range;
-      const from = range ? offsetOf(text, range.start) : -1;
-      const to = range ? offsetOf(text, range.end) : -1;
-      const lifted =
-         from >= 0 && to >= from
-            ? accessLiftEdits(text.slice(from, to))
-            : undefined;
+      const span = range && textSpan(text, range);
+      const lifted = span && accessLiftEdits(text.slice(span.start, span.end));
       if (!lifted) {
          return {
             reason:
                "the source's declaration could not be read to lift its access modifiers for the build",
          };
       }
+      const { start: from, end: to } = span;
       edits.push(
          ...lifted.map((e) => ({
             ...e,
@@ -329,12 +352,9 @@ export function rollupBuildCopyText(
       // source's statement, and each between it and the base, lifted too,
       // so the field reaches the base public in the copy.
       for (const ancestor of plan.liftedAncestors ?? []) {
-         const at = offsetOf(text, ancestor.range.start);
-         const end = offsetOf(text, ancestor.range.end);
+         const place = textSpan(text, ancestor.range);
          const ancestorLifts =
-            at >= 0 && end >= at
-               ? accessLiftEdits(text.slice(at, end))
-               : undefined;
+            place && accessLiftEdits(text.slice(place.start, place.end));
          if (!ancestorLifts) {
             return {
                reason:
@@ -344,8 +364,8 @@ export function rollupBuildCopyText(
          edits.push(
             ...ancestorLifts.map((e) => ({
                ...e,
-               start: at + e.start,
-               end: at + e.end,
+               start: place.start + e.start,
+               end: place.start + e.end,
             })),
          );
       }
@@ -502,12 +522,17 @@ export function emitMeasureExpr(e: MeasureExpr): string {
          return `(${emitMeasureExpr(e.expr)})`;
       case "partial":
          return `${identifier(e.column)}.${reaggregateText(e.reaggregate)}()`;
+      case "distinct_partial":
+         // The grain column holds each value of the counted field; a group
+         // whose partial is 0 had no row the leaf's filters kept.
+         return `count(${identifier(e.counted)}) { where: ${identifier(e.column)} > 0 }`;
    }
 }
 
 /**
  * The notes of a view field the variant carries onto its own view: every
- * route but `#@`, inherited levels included (an alias `view: v2 is v`, or an
+ * route but the stored-result declarations (`#@`, `#(materialize)`), which
+ * the copy has no table of its own for, inherited levels included (an alias `view: v2 is v`, or an
  * `include:` re-annotation, keeps the render tags of the view it names on an
  * inherited level, and live renders with them), ancestors first so a later
  * note overrides an earlier one as it does live.
@@ -517,5 +542,10 @@ export function viewNoteTexts(
 ): string[] {
    return (annotationTexts(annotations) ?? [])
       .map((t) => t.trim())
-      .filter((t) => routeOfNote(t) !== "@" && !t.includes("\n"));
+      .filter(
+         (t) =>
+            routeOfNote(t) !== "@" &&
+            routeOfNote(t) !== "materialize" &&
+            !t.includes("\n"),
+      );
 }

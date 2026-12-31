@@ -1,0 +1,6 @@
+# The goldens are read line by line, and their build SQL is compared as text
+# against the SQL the planner writes, which is LF on every platform. Git's
+# default core.autocrlf would hand a Windows checkout CRLF here, so no
+# `-- sourceID:` line would parse and every SQL compare would differ by its
+# carriage returns.
+* text=auto eol=lf

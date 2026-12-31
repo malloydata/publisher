@@ -5,35 +5,67 @@
       {
         "connectionName": "duckdb",
         "dependsOn": {
-          "summary@<pkg>/m.malloy": [],
-          "summary_kept@<pkg>/m.malloy": []
+          "summary@<pkg>/m.malloy": []
         },
         "order": [
-          "summary@<pkg>/m.malloy",
-          "summary_kept@<pkg>/m.malloy"
+          "summary@<pkg>/m.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "summary@<pkg>/m.malloy": "persist",
-      "summary_kept@<pkg>/m.malloy": "persist"
+      "summary@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "summary@<pkg>/m.malloy": {
+        "buildSourceName": "summary__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "status",
+            "computed": false,
+            "dimension": "status"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "summary"
+        },
+        "sourceID": "summary@<pkg>/m.malloy",
+        "sourceName": "summary",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "status",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "summary@<pkg>/m.malloy": {
         "attributed": true,
         "classification": "row_level"
-      },
-      "summary_kept@<pkg>/m.malloy": {
-        "attributed": true,
-        "classification": "row_level"
       }
     },
     "sourceModelPaths": {
-      "summary@<pkg>/m.malloy": "m.malloy",
-      "summary_kept@<pkg>/m.malloy": "m.malloy"
+      "summary@<pkg>/m.malloy": "m.malloy"
     }
   },
   "loadWarnings": [],
@@ -46,10 +78,6 @@
             {
               "dependsOn": [],
               "sourceID": "summary@<pkg>/m.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "summary_kept@<pkg>/m.malloy"
             }
           ]
         ]
@@ -60,6 +88,7 @@
     "refusedSources": {},
     "sources": {
       "summary@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "summary"
         },
@@ -82,44 +111,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "summary",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "2375b815017e854f15706b749efb4d263a5bc0f59e2a56b56a5e4b2ccedd16da",
+        "sourceEntityId": "6623f85d3f15f763e81ad081db37de4d8e4b0a574ae140e7eb95fbd7fc51196e",
         "sourceID": "summary@<pkg>/m.malloy",
-        "sql": "sha256:e18deb2df9b91f16"
-      },
-      "summary_kept@<pkg>/m.malloy": {
-        "annotationFields": {
-          "name": "summary"
-        },
-        "columns": [
-          {
-            "name": "region",
-            "type": "string"
-          },
-          {
-            "name": "status",
-            "type": "string"
-          },
-          {
-            "name": "total",
-            "type": "number"
-          }
-        ],
-        "connectionName": "duckdb",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "m.malloy",
-        "name": "summary_kept",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "refresh": null,
-        "sourceEntityId": "2375b815017e854f15706b749efb4d263a5bc0f59e2a56b56a5e4b2ccedd16da",
-        "sourceID": "summary_kept@<pkg>/m.malloy",
-        "sql": "sha256:e18deb2df9b91f16"
+        "sql": "sha256:48ceb5820f1627bf"
       }
     }
   }

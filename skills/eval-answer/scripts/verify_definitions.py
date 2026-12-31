@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Validate a model's DEFINITIONS once, so answer keys need not be re-derived per case.
+"""Validate a model's DEFINITIONS once, so goldens need not be re-derived per case.
 
 WHY
 
 The loop's standing rule is that a golden must never be derived through the
 model under test, because a model bug would certify its own golden. That rule
 is sound and it does not scale: on a model with real transformation, deriving
-every key independently means reimplementing the model, and you end up with two
+every golden independently means reimplementing the model, and you end up with two
 implementations and no reason to trust either.
 
 This is the other half. A definition is checked ONCE, against the layer directly
@@ -75,6 +75,7 @@ USAGE
         --model-path ecommerce.malloy
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import hashlib
@@ -89,7 +90,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from mcp_payload import entity_id                                  # noqa: E402
 from publisher_rest import try_query                               # noqa: E402
-from verify_goldens import has_second_derivation, parse_definitions  # noqa: E402
+from verify_goldens import golden_rules, parse_definitions  # noqa: E402
 
 CANNOT_RUN = 3
 
@@ -406,13 +407,9 @@ def within_model_query(rec: dict[str, Any]) -> str:
 
 def close_enough(a: Any, b: Any) -> bool:
     """Floats from two aggregation orders differ in the last places; that is
-    association, not disagreement. `verify_goldens` tolerates the same."""
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        if a == b:
-            return True
-        scale = max(abs(a), abs(b), 1.0)
-        return abs(a - b) / scale < 1e-9
-    return a == b
+    association, not disagreement. Both sides are query results, so this is
+    golden_rules.close_enough with `written=False`: the one number comparison."""
+    return golden_rules.close_enough(a, b, written=False)
 
 
 def run_authored(rec: dict[str, Any], a: argparse.Namespace) -> tuple[str, str]:
@@ -597,7 +594,7 @@ def tested_ids(case: dict[str, Any]) -> list[str]:
 
 
 def case_basis(case: dict[str, Any], ledger: dict[str, dict[str, Any]],
-               stale: set[str], set_dir: pathlib.Path | None = None) -> str:
+               stale: set[str]) -> str:
     """What this case's verdict rests on: independent, definitions, unchecked
     or disagrees.
 
@@ -606,19 +603,14 @@ def case_basis(case: dict[str, Any], ledger: dict[str, dict[str, Any]],
     Anything else is `unchecked` -- a statement about the EVIDENCE, not about
     the answer, and never to be read as a failing case.
 
-    Independence is read from `golden.verification` (or `gold/<qid>.json`) via
-    `verify_goldens.has_second_derivation`, which is the structured record of
-    "two differently shaped derivations agree". NOT from `verifiedBy`: that is
-    free text, and a first pass matched it by prefix and classified 34 goldens
-    of the ecommerce set as unchecked when every one of them says "authored and
-    re-derived against ecommerce-truth". A well-founded set reading as
-    unvalidated is the same over-claim as an unfounded one reading as validated,
-    pointed the other way.
+    A golden is derived independently when a raw data query gave its value
+    (golden_rules.rests_on: `raw` or `both`). One confirmed on the model only
+    is not: a wrong definition is in the golden too.
     """
     g = case.get("golden") or {}
     if g.get("kind") in VALUE_FREE_KINDS:
         return "independent"
-    if set_dir is not None and has_second_derivation(case, set_dir):
+    if golden_rules.rests_on(g) in ("raw", "both"):
         return "independent"
     groups = tested_groups(case)
     if not groups:
@@ -639,13 +631,12 @@ def case_basis(case: dict[str, Any], ledger: dict[str, dict[str, Any]],
 
 def evidence_basis(cases: list[dict[str, Any]],
                    ledger: dict[str, dict[str, Any]],
-                   stale: set[str],
-                   set_dir: pathlib.Path | None = None) -> dict[str, Any]:
+                   stale: set[str]) -> dict[str, Any]:
     """Counts per basis, plus the ids worth naming. Pure, so tests can pin it."""
     counts: dict[str, int] = {}
     disagreeing: set[str] = set()
     for c in cases:
-        b = case_basis(c, ledger, stale, set_dir)
+        b = case_basis(c, ledger, stale)
         counts[b] = counts.get(b, 0) + 1
         # Collected for EVERY case, not only those whose basis is "disagrees".
         # A golden derived from raw tables is trustworthy however wrong the

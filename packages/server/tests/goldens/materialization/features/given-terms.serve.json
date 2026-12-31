@@ -4,7 +4,7 @@
     "built": [
       {
         "name": "own",
-        "tier": "storage"
+        "tier": "database"
       }
     ],
     "verdicts": [
@@ -82,7 +82,8 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
-            "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e"
+            "sourceName": "own",
+            "tableId": "ef2019d1989d6223fe5c83ef2c12af90815444db4d7bc7f9811101c653ccbba9"
           }
         ],
         "notConsidered": [],
@@ -98,412 +99,21 @@
           "sourceName": "own"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
-          "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e",
-          "tier": "storage",
+          "tableId": "ef2019d1989d6223fe5c83ef2c12af90815444db4d7bc7f9811101c653ccbba9",
+          "tableSql": "sha256:f5e319b3189ad6bf",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "own term, default given",
       "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "n"
-          },
-          {
-            "classifications": [],
-            "path": "status"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [
-          "REGION"
-        ],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "status"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "48f2128da9f65ef3",
-          "kind": "reduce",
-          "measures": [
-            "n",
-            "total"
-          ],
-          "source": "own",
-          "stages": 1
-        },
-        "source": "own"
-      },
-      "equalToLive": true,
-      "givens": [
-        "REGION"
-      ],
-      "malloy": "run: own -> { group_by: status; aggregate: n, total }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "status"
-          ],
-          "measures": [
-            "n",
-            "total"
-          ],
-          "sourceName": "own"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "own term, a caller's given",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "n"
-          },
-          {
-            "classifications": [],
-            "path": "status"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [
-          "REGION"
-        ],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "status"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "736f679ce5dca3cf",
-          "kind": "reduce",
-          "measures": [
-            "n"
-          ],
-          "source": "inherited",
-          "stages": 1
-        },
-        "source": "inherited"
-      },
-      "equalToLive": true,
-      "givens": [
-        "REGION"
-      ],
-      "malloy": "run: inherited -> { group_by: status; aggregate: n }",
-      "path": {
-        "considered": [],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "materialize",
-            "relationship": "sibling",
-            "sourceName": "own",
-            "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "status"
-          ],
-          "measures": [
-            "n"
-          ],
-          "sourceName": "inherited"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "inherited term",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "n"
-          },
-          {
-            "classifications": [],
-            "path": "status"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [
-          "MIN_AMT",
-          "REGION"
-        ],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "status"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "c0bdf67456d8c2ac",
-          "kind": "reduce",
-          "measures": [
-            "n"
-          ],
-          "source": "by_base_dimension",
-          "stages": 1
-        },
-        "source": "by_base_dimension"
-      },
-      "equalToLive": true,
-      "givens": [
-        "MIN_AMT",
-        "REGION"
-      ],
-      "malloy": "run: by_base_dimension -> { group_by: status; aggregate: n }",
-      "path": {
-        "considered": [],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "materialize",
-            "relationship": "sibling",
-            "sourceName": "own",
-            "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "status"
-          ],
-          "measures": [
-            "n"
-          ],
-          "sourceName": "by_base_dimension"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "a base's dimension",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "n"
-          },
-          {
-            "classifications": [],
-            "path": "status"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [
-          "MIN_AMT",
-          "REGION"
-        ],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "status"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "5c92bd5c9c7d7203",
-          "kind": "reduce",
-          "measures": [
-            "n"
-          ],
-          "source": "both",
-          "stages": 1
-        },
-        "source": "both"
-      },
-      "equalToLive": true,
-      "givens": [
-        "MIN_AMT",
-        "REGION"
-      ],
-      "malloy": "run: both -> { group_by: status; aggregate: n }",
-      "path": {
-        "considered": [],
-        "notConsidered": [
-          {
-            "built": true,
-            "kind": "materialized",
-            "origin": "materialize",
-            "relationship": "sibling",
-            "sourceName": "own",
-            "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e"
-          }
-        ],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "status"
-          ],
-          "measures": [
-            "n"
-          ],
-          "sourceName": "both"
-        },
-        "servedBy": {
-          "kind": "live"
-        },
-        "warnings": []
-      },
-      "query": "inherited and own",
-      "servedBy": "live",
-      "servedFrom": null,
-      "switch": "off"
-    },
-    {
-      "access": {
-        "decision": "open",
-        "fieldsRead": [
-          {
-            "classifications": [],
-            "path": "n"
-          },
-          {
-            "classifications": [],
-            "path": "status"
-          },
-          {
-            "classifications": [],
-            "path": "total"
-          }
-        ],
-        "fieldsReadComplete": true,
-        "gateGivenNames": [],
-        "gates": {
-          "accessFilter": [],
-          "authorize": []
-        },
-        "givenNames": [],
-        "shape": {
-          "complete": true,
-          "dimensions": [
-            "status"
-          ],
-          "filteredDimensions": [],
-          "filters": [],
-          "key": "48f2128da9f65ef3",
-          "kind": "reduce",
-          "measures": [
-            "n",
-            "total"
-          ],
-          "source": "own",
-          "stages": 1
-        },
-        "source": "own"
-      },
-      "equalToLive": true,
-      "malloy": "run: own -> { group_by: status; aggregate: n, total }",
-      "path": {
-        "considered": [
-          {
-            "kind": "materialized",
-            "origin": "materialize",
-            "outcome": "used",
-            "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e"
-          }
-        ],
-        "notConsidered": [],
-        "query": {
-          "filteredBy": [],
-          "groupedBy": [
-            "status"
-          ],
-          "measures": [
-            "n",
-            "total"
-          ],
-          "sourceName": "own"
-        },
-        "servedBy": {
-          "kind": "materialized",
-          "origin": "materialize",
-          "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e",
-          "tier": "storage",
-          "via": "served_copy"
-        },
-        "warnings": []
-      },
-      "query": "own term, default given",
-      "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -561,7 +171,8 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
-            "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e"
+            "sourceName": "own",
+            "tableId": "ef2019d1989d6223fe5c83ef2c12af90815444db4d7bc7f9811101c653ccbba9"
           }
         ],
         "notConsidered": [],
@@ -577,17 +188,21 @@
           "sourceName": "own"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
-          "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e",
-          "tier": "storage",
+          "tableId": "ef2019d1989d6223fe5c83ef2c12af90815444db4d7bc7f9811101c653ccbba9",
+          "tableSql": "sha256:0b0f07dd3bb528d1",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "own term, a caller's given",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -635,7 +250,16 @@
       ],
       "malloy": "run: inherited -> { group_by: status; aggregate: n }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "skipped",
+            "reason": "REFUSED",
+            "sourceName": "inherited"
+          }
+        ],
         "notConsidered": [
           {
             "built": true,
@@ -643,7 +267,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "own",
-            "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e"
+            "tableId": "ef2019d1989d6223fe5c83ef2c12af90815444db4d7bc7f9811101c653ccbba9"
           }
         ],
         "query": {
@@ -713,7 +337,16 @@
       ],
       "malloy": "run: by_base_dimension -> { group_by: status; aggregate: n }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "skipped",
+            "reason": "REFUSED",
+            "sourceName": "by_base_dimension"
+          }
+        ],
         "notConsidered": [
           {
             "built": true,
@@ -721,7 +354,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "own",
-            "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e"
+            "tableId": "ef2019d1989d6223fe5c83ef2c12af90815444db4d7bc7f9811101c653ccbba9"
           }
         ],
         "query": {
@@ -791,7 +424,16 @@
       ],
       "malloy": "run: both -> { group_by: status; aggregate: n }",
       "path": {
-        "considered": [],
+        "considered": [
+          {
+            "detail": "This table is not built: the package's warnings say why.",
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "skipped",
+            "reason": "REFUSED",
+            "sourceName": "both"
+          }
+        ],
         "notConsidered": [
           {
             "built": true,
@@ -799,7 +441,7 @@
             "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "own",
-            "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e"
+            "tableId": "ef2019d1989d6223fe5c83ef2c12af90815444db4d7bc7f9811101c653ccbba9"
           }
         ],
         "query": {

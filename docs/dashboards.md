@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 # Dashboards (moved)
 
 Dashboards and notebooks are now one document type, the **report**: a `.malloy` file with an
-`## artifact` tag, anywhere in a package, whose `layout=grid` or `layout=linear` is the only
+`## artifact` tag, anywhere in a package, whose `layout="grid"` or `layout="linear"` is the only
 difference. What this page used to cover is in **[reports.md](reports.md)**.
 
 The sections that other pages linked to here:

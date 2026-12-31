@@ -2,12 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import {
-   getPersistStorageMode,
-   getVersionPromotionMode,
-   isPackageInlineFieldsEnabled,
-   isVersioningEnabled,
-} from "./config";
+import { getVersionPromotionMode } from "./config";
 import { Settings } from "./settings";
 import { withSettings } from "./test_helpers/settings_env";
 
@@ -81,81 +76,27 @@ describe("versionPromotion setting", () => {
    });
 });
 
-// PERSIST_STORAGE_MODE: blank is off, case is ignored, and a typo throws.
-describe("PERSIST_STORAGE_MODE", () => {
-   it("defaults to off when unset or blank", () => {
-      withSettings({}, () => expect(getPersistStorageMode()).toBe("off"));
-      withSettings({ env: { PERSIST_STORAGE_MODE: "  " } }, () =>
-         expect(getPersistStorageMode()).toBe("off"),
-      );
-   });
-
-   it("ignores case and surrounding space", () => {
-      withSettings({ env: { PERSIST_STORAGE_MODE: " Write-Only " } }, () =>
-         expect(getPersistStorageMode()).toBe("write-only"),
-      );
-   });
-
-   it("refuses a value outside the set", () => {
-      withSettings({ env: { PERSIST_STORAGE_MODE: "read-only" } }, () =>
-         expect(() => getPersistStorageMode()).toThrow(
-            'persist.storageMode from PERSIST_STORAGE_MODE: expected one of "off", "write-only" or "on", got "read-only"',
-         ),
-      );
-   });
-});
-
-// The transition flag: on unless set to off, so a server that sets nothing
-// publishes versions.
-describe("PUBLISHER_PACKAGE_VERSIONING", () => {
-   it("is on when unset or blank", () => {
-      withSettings({}, () => expect(isVersioningEnabled()).toBe(true));
-      withSettings({ env: { PUBLISHER_PACKAGE_VERSIONING: " " } }, () =>
-         expect(isVersioningEnabled()).toBe(true),
-      );
-   });
-
-   it("is on only for on, ignoring case and surrounding space", () => {
-      withSettings({ env: { PUBLISHER_PACKAGE_VERSIONING: " On " } }, () =>
-         expect(isVersioningEnabled()).toBe(true),
-      );
-      withSettings({ env: { PUBLISHER_PACKAGE_VERSIONING: "off" } }, () =>
-         expect(isVersioningEnabled()).toBe(false),
-      );
-   });
-
-   it("refuses a value outside on and off, naming the setting", () => {
-      withSettings({ env: { PUBLISHER_PACKAGE_VERSIONING: "true" } }, () =>
-         expect(() => isVersioningEnabled()).toThrow(
-            'packageVersioning from PUBLISHER_PACKAGE_VERSIONING: expected one of "off" or "on", got "true"',
-         ),
-      );
-   });
-});
-
-// The transition flag for the fields that moved off Package: on unless set to
-// off, so a server that sets nothing answers as it did before they moved.
+// The transition flag for the fields that moved off Package, removed in
+// 0.27.0: still set, it is ignored and said so, whatever its value, so a
+// package response never carries the fields.
 describe("PUBLISHER_PACKAGE_INLINE_FIELDS", () => {
-   it("is on when unset, empty or on, in any case", () => {
-      withSettings({}, () => expect(isPackageInlineFieldsEnabled()).toBe(true));
-      for (const value of ["", "on", " ON "]) {
-         withSettings({ env: { PUBLISHER_PACKAGE_INLINE_FIELDS: value } }, () =>
-            expect(isPackageInlineFieldsEnabled()).toBe(true),
+   it("is ignored, with a warning, in any value, from the variable and the file", () => {
+      const why =
+         "is ignored: packageInlineFields was removed, and a package response never carries the fields that moved off it: read each at its own route (GET …/packages/{pkg}/status, …/build-plan, …/entities, …/embedding-index, …/classification) (see the release notes).";
+      for (const value of ["on", "off", "false"]) {
+         const loaded = Settings.load({
+            argv: [],
+            env: { PUBLISHER_PACKAGE_INLINE_FIELDS: value },
+            cwd: "/nonexistent",
+         });
+         expect(loaded.warnings.map((w) => w.message)).toContain(
+            `PUBLISHER_PACKAGE_INLINE_FIELDS ${why}`,
          );
       }
-   });
-
-   it("is off when off", () => {
-      withSettings({ env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "off" } }, () =>
-         expect(isPackageInlineFieldsEnabled()).toBe(false),
-      );
-   });
-
-   it("refuses any other value, naming the setting and the choices", () => {
-      withSettings({ env: { PUBLISHER_PACKAGE_INLINE_FIELDS: "false" } }, () =>
-         expect(() => isPackageInlineFieldsEnabled()).toThrow(
-            'packageInlineFields from PUBLISHER_PACKAGE_INLINE_FIELDS: expected one of "off" or "on", got "false"',
-         ),
+      withSettings({ file: { packageInlineFields: "on" } }, () =>
+         expect(
+            Settings.current().warnings.map((w) => w.message),
+         ).toContainEqual(expect.stringContaining(`"packageInlineFields" in `)),
       );
    });
 });

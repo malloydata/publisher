@@ -1,0 +1,15 @@
+// conformance: query-shaped: a nest [materialize_database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { persistence }
+##! experimental { virtual_source }
+type: nested__served is {
+   region::string,
+   total::number,
+   by_status::{ status::string, n::number }[]
+}
+
+import "raw.malloy"
+
+#(materialize)
+source: nested is duckdb.virtual('548a5cd701d198558032a076ae46e8c77ca59cdd2b2d81423779a674ddde0a22')::nested__served

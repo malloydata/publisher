@@ -1,26 +1,36 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { isUnconditionalDenyAuthorize } from "../../service/entities/access_gates";
-import { isOnRoute, payloadsOnRoute } from "../../service/annotation_reader";
-import { hasEnvReference, warnEnvReferenceDropped } from "../../service/motly";
+import { parseSourceID } from "../../service/core/source_identity";
+import { isUnconditionalDenyAuthorize } from "../../service/governance/access_gates";
+import { isGeneratedExtractName } from "../../service/extracts/extract_scan";
+import {
+   isOnRoute,
+   payloadsOnRoute,
+} from "../../service/core/annotations/annotation_reader";
+import {
+   hasEnvReference,
+   warnEnvReferenceDropped,
+} from "../../service/core/annotations/motly";
+import "../../service/core/annotations/tag_copies";
 import path from "path";
-import { fileURLToPath } from "url";
 import { parseAnnotation } from "@malloydata/malloy-tag";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import type { ModelDef } from "@malloydata/malloy";
-import type { PackageLookup } from "../../service/environment_ports";
-import { Package } from "../../service/package";
-import { referencedGivenNames } from "../../service/authorize";
-import { splitSourceId } from "../../service/source_id";
-import { identifier, MALLOY_BARE_KEYWORDS } from "../../service/malloy_text";
+import type { PackageLookup } from "../../service/server_root/environment_ports";
+import { Package } from "../../service/package/package";
+import { gateOf } from "../../service/governance/gate";
+import {
+   identifier,
+   MALLOY_BARE_KEYWORDS,
+} from "../../service/core/malloy_text";
 import {
    findIrSource,
    isClassificationLine,
    readClassification,
    readSourceClassifications,
    type FieldClassification,
-} from "../../service/classification";
+} from "../../service/governance/classification";
 import { logger } from "../../logger";
 import { entityRowKey, KEY_SEPARATOR } from "../index/embedding_index";
 import { compareText } from "../../compare_text";
@@ -34,14 +44,28 @@ import type {
    SourceContextFilter,
    SourceContextGiven,
 } from "./types";
-import { parseEnvironmentName, parsePackageName } from "../../service/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+} from "../../service/core/identity";
+import { diskFile } from "../../service/core/compile_root";
+import {
+   activeName,
+   declaredTextsOf,
+   type DeclaredTexts,
+} from "../../service/model/declared_texts";
+import {
+   packageToAnswer,
+   withModelsAlone,
+} from "../../service/package/load_package";
+import type { Model } from "../../service/package/model";
 
 /**
  * Caps on doc text carried as CONTEXT alongside a field hit, where the point
  * is the grain caveat, not the model file. A source that is itself a hit
  * carries its doc in full.
  */
-export const SOURCE_DOC_MAX_CHARS = 500;
+const SOURCE_DOC_MAX_CHARS = 500;
 const JOIN_DOC_MAX_CHARS = 200;
 
 export function truncateDoc(doc: string, max: number): string {
@@ -205,52 +229,18 @@ interface FieldProvenance {
 }
 
 /**
- * The ACTIVE name of a compiled entry: `as` when a rename set one, else
- * `name`. This is what `to_stable` puts in SourceInfo, so it is what joining
- * IR onto SourceInfo must match on (`rename: b is a` compiles to
- * `{name: "a", as: "b"}`).
- */
-function activeName(v: { name?: string; as?: string }): string | undefined {
-   return v.as ?? v.name;
-}
-
-/**
- * The text a `DocumentLocation` range covers, or undefined if the range does
- * not fit the file. Ranges are zero-based, end-exclusive on the character.
- */
-export function sliceRange(
-   text: string,
-   range: {
-      start: { line: number; character: number };
-      end: { line: number; character: number };
-   },
-): string | undefined {
-   const lines = text.split("\n");
-   const { start, end } = range;
-   if (start.line < 0 || end.line >= lines.length || end.line < start.line) {
-      return undefined;
-   }
-   if (start.line === end.line) {
-      return lines[start.line].slice(start.character, end.character);
-   }
-   return [
-      lines[start.line].slice(start.character),
-      ...lines.slice(start.line + 1, end.line),
-      lines[end.line].slice(0, end.character),
-   ].join("\n");
-}
-
-/**
  * The text each compiled model was built FROM, looked up by the file URL its
  * IR reports, and remembered for one index build.
  *
  * A view's definition is sliced out of the model file at the IR's range, so
  * both must come from one revision. This reads the compile's snapshot
- * (`Model.getCompiledSourceText`) and deliberately never the file on disk: a
+ * (`Model.getIndexedSourceText`: a re-rooted file's rewrite, whose columns
+ * the IR's ranges count) and deliberately never the file on disk: a
  * package whose last reload failed (`stale: true`), or an unreloaded edit,
  * has disk ahead of the model, and slicing post-edit bytes at pre-edit
  * coordinates yields confident text that is not the view. A model with no
- * snapshot (a `.malloynb`, a compile failure) yields no view code.
+ * snapshot (a `.malloynb`, a compile failure) yields no view code. For a package that
+ * holds every model it loaded: a saved model has its texts with it.
  */
 function makeSourceTextReader(
    pkg: Package,
@@ -263,16 +253,18 @@ function makeSourceTextReader(
       let text: string | undefined;
       try {
          if (url.startsWith("file:") && packagePath) {
-            // The loader built the IR's URL as packagePath + modelPath, so the
-            // same join inverts it. A path outside the package has no snapshot.
+            // A path outside the package has no snapshot.
             const relative = path
-               .relative(packagePath, fileURLToPath(url))
+               .relative(packagePath, diskFile(packagePath, url))
                .split(path.sep)
                .join("/");
-            text =
+            const model =
                relative && !relative.startsWith("..")
-                  ? pkg.getModel?.(relative)?.getCompiledSourceText?.()
+                  ? pkg.getModel?.(relative)
                   : undefined;
+            text =
+               model?.getIndexedSourceText?.() ??
+               model?.getCompiledSourceText?.();
          }
       } catch {
          text = undefined;
@@ -296,32 +288,6 @@ function findSourceDef(
 }
 
 /**
- * A source's OWN documentation, excluding anything inherited by extending
- * another source. Undefined when the compiled model is unavailable, so the
- * caller can fall back.
- *
- * `extend` exists to CHANGE a source, so the parent's description is not the
- * child's. The IR keeps them apart (`annotations.blockNotes` vs
- * `annotations.inherits.blockNotes`), while `to_stable` flattens them with the
- * inherited notes first. A source that extends without documenting itself
- * reports no doc, which is true and fixable.
- *
- * Field docs are untouched: an inherited field IS the parent's field.
- */
-function readSourceOwnDoc(
-   modelDef: ModelDef | undefined,
-   sourceName: string,
-): string[] | undefined {
-   const annotations = findSourceDef(modelDef, sourceName)?.annotations as
-      | { blockNotes?: Array<{ text?: string }> }
-      | undefined;
-   if (!annotations) return undefined;
-   return (annotations.blockNotes ?? [])
-      .map((note) => note.text ?? "")
-      .filter(Boolean);
-}
-
-/**
  * Read per-field provenance for one source out of the compiled model IR, keyed
  * by active field name. The IR is uncurated (see Model.getModelDef), so it is
  * only a LOOKUP for fields the curated SourceInfo already admitted.
@@ -333,24 +299,18 @@ function readSourceOwnDoc(
 function readFieldProvenance(
    modelDef: ModelDef | undefined,
    sourceName: string,
-   sourceTextFor?: (url: string) => string | undefined,
+   declared: DeclaredTexts | undefined,
 ): Map<string, FieldProvenance> {
    const provenance = new Map<string, FieldProvenance>();
    const entry = findSourceDef(modelDef, sourceName);
    if (!entry?.fields) return provenance;
+   const viewCodes = new Map(declared?.views);
    for (const raw of entry.fields) {
       const field = raw as {
          name?: string;
          as?: string;
          code?: string;
          type?: string;
-         location?: {
-            url?: string;
-            range?: {
-               start: { line: number; character: number };
-               end: { line: number; character: number };
-            };
-         };
          e?: { node?: string; path?: string[] };
       };
       const fieldName = activeName(field);
@@ -369,15 +329,8 @@ function readFieldProvenance(
               : path.map(memberSegment).join(".");
       // Malloy fills `code` for scalar expressions only, so a view arrives
       // with none; its text is sliced from the file at its `location`.
-      // Turtles only: a physical column's location points at the source's
-      // table() expression.
       const viewCode =
-         field.type === "turtle" && field.location?.url && field.location.range
-            ? sliceRange(
-                 sourceTextFor?.(field.location.url) ?? "",
-                 field.location.range,
-              )
-            : undefined;
+         field.type === "turtle" ? viewCodes.get(fieldName) : undefined;
       provenance.set(fieldName, {
          ...(field.code
             ? { code: field.code }
@@ -391,6 +344,52 @@ function readFieldProvenance(
    }
    return provenance;
 }
+
+/**
+ * A field's docs ({@link entityDocs}), and for a dimension defined as exactly
+ * a one-hop join path (`region is account.region`, its compiled definition's
+ * `aliasOf`) with no doc of its own, the joined field's, marked
+ * `docInheritedFrom` with the path in plain names (`source.x`, as
+ * `GET …/entities` writes it). A dimension defined as exactly another such
+ * dimension of the source (`a_chain is a_res`), each link public and
+ * undocumented, inherits the same. A doc on the dimension wins, and an
+ * expression over the path (`upper(account.region)`) has no `aliasOf`, so
+ * inherits nothing.
+ */
+function fieldDocs(
+   field: { kind?: string; annotations?: AnnotationLines },
+   aliasOf: string | undefined,
+   siblings: readonly JoinSchemaField[],
+   aliasOfField: (name: string) => string | undefined,
+): Pick<Entity, "doc" | "embedDoc" | "docSource" | "docInheritedFrom"> {
+   const own = entityDocs(field.annotations);
+   if (field.kind !== "dimension" || own.embedDoc) return own;
+   let path = aliasOf;
+   for (let depth = 0; path !== undefined && !path.includes("."); depth++) {
+      const link = siblings.find(
+         (f) => f.kind === "dimension" && memberSegment(f.name) === path,
+      );
+      if (depth >= MAX_ALIAS_CHAIN || !link) return own;
+      if (entityDocs(link.annotations).embedDoc) return own;
+      path = aliasOfField(link.name);
+   }
+   const parts = path?.split(".") ?? [];
+   if (parts.length !== 2) return own;
+   const join = siblings.find(
+      (f) => f.kind === "join" && memberSegment(f.name) === parts[0],
+   );
+   const joined = join?.schema?.fields?.find(
+      (f) => f.kind !== "join" && memberSegment(f.name) === parts[1],
+   );
+   if (!join || !joined) return own;
+   const inherited = entityDocs(joined.annotations);
+   return inherited.embedDoc
+      ? { ...inherited, docInheritedFrom: `${join.name}.${joined.name}` }
+      : own;
+}
+
+/** How many dimension-to-dimension links {@link fieldDocs} follows. */
+const MAX_ALIAS_CHAIN = 8;
 
 /** The shape of a field inside a join's inlined schema. */
 interface JoinSchemaField {
@@ -633,8 +632,8 @@ interface CompiledJoin {
  */
 function joinTargetSource(
    join: CompiledJoin,
-): { source: string; url: string } | undefined {
-   return splitSourceId(join.sourceID ?? join.referenceID);
+): { name: string; url: string } | undefined {
+   return parseSourceID(join.sourceID ?? join.referenceID);
 }
 
 /**
@@ -703,7 +702,7 @@ function buildJoinReaches(args: {
          : undefined;
       if (target && targetModelPath !== undefined) {
          out.push({
-            targetSource: target.source,
+            targetSource: target.name,
             targetModelPath,
             path: hopPath,
             fanout: here.fanout,
@@ -848,15 +847,33 @@ function collectJoinedFields(args: {
  * and joins, and named queries. Source drill-down is applied by the caller.
  */
 async function collectEntities(pkg: Package): Promise<CollectedModel> {
+   const paths = (await pkg.listModels()).flatMap((m) =>
+      m.path ? [m.path] : [],
+   );
    // Sorted by path, codepoint order (localeCompare follows LANG/LC_ALL), so
    // two servers on identical bytes walk the package the same way: walk order
    // decides the order of equally-ranked cards and which within-file
    // duplicate wins.
-   const models = [...(await pkg.listModels())].sort((a, b) =>
-      compareText(a.path ?? "", b.path ?? ""),
+   const modelPaths = paths.sort(compareText);
+   return withModelsAlone(pkg, modelPaths, (models) =>
+      collectFrom(
+         modelPaths.flatMap((modelPath, i) => {
+            const model = models[i];
+            return model ? [{ modelPath, model }] : [];
+         }),
+         modelPaths,
+         makeSourceTextReader(pkg),
+      ),
    );
+}
 
-   const modelPaths = models.flatMap((m) => (m.path ? [m.path] : []));
+/** The walk of {@link collectEntities}, over the models it read, in its order. */
+function collectFrom(
+   models: readonly { modelPath: string; model: Model }[],
+   modelPaths: readonly string[],
+   // One reader for the whole walk: several sources share a model file.
+   sourceTextFor: ReturnType<typeof makeSourceTextReader>,
+): CollectedModel {
    const entities: Entity[] = [];
    const governance = new Map<string, SourceGovernance>();
    // Every source dropped for an unconditional deny-all gate, package-wide.
@@ -865,19 +882,15 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
    const droppedSources = new Set<string>();
    // Which sources each source reaches by joins; see buildJoinReaches.
    const topology = new Map<string, JoinReach[]>();
+   let givensUnknown = false;
    const sourceLines = new Map<string, string[]>();
    const joinLines = new Map<Entity, string[]>();
-   // One reader for the whole walk: several sources share a model file.
-   const sourceTextFor = makeSourceTextReader(pkg);
    let n = 0;
    // Each listed source's top-level field names, package-wide, and every
    // deny-all source, both before the walk: a join can name a source from a
    // later file, and joinedMembersListed reads both.
    const listedFields = new Map<string, Set<string>>();
-   for (const apiModel of models) {
-      const modelPath = apiModel.path;
-      const model = modelPath ? pkg.getModel(modelPath) : undefined;
-      if (!modelPath || !model) continue;
+   for (const { modelPath, model } of models) {
       for (const apiSource of model.getSources?.() ?? []) {
          if (apiSource.name && isUnconditionalDenyAuthorize(apiSource)) {
             droppedSources.add(sourceContextKey(modelPath, apiSource.name));
@@ -890,19 +903,21 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
          );
       }
    }
-   for (const apiModel of models) {
-      const modelPath = apiModel.path;
-      if (!modelPath) continue;
-      const model = pkg.getModel(modelPath);
-      if (!model) continue;
+   for (const { modelPath, model } of models) {
       const sourceInfos = model.getSourceInfos() ?? [];
       const queries = model.getQueries() ?? [];
       // The compiled ApiSource carries the givens in scope and the gates in
       // force. Read defensively: a spec's stand-in may not implement it.
+      if (typeof model.getSources !== "function") givensUnknown = true;
       const apiSources = model.getSources?.() ?? [];
       // The compiled IR, for a field's expression. Absent for a spec stand-in
       // or a failed compile; fields then index without provenance.
       const modelDef = model.getModelDef?.();
+      const declaredTexts = Map.groupBy(
+         model.getDeclaredTexts?.() ??
+            (modelDef ? declaredTextsOf(modelDef, sourceTextFor) : []),
+         ({ source }) => source,
+      );
 
       for (const sourceInfo of sourceInfos) {
          const sourceName = sourceInfo.name;
@@ -916,11 +931,8 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
          if (droppedSources.has(governanceKey)) {
             continue;
          }
-         const provenance = readFieldProvenance(
-            modelDef,
-            sourceName,
-            sourceTextFor,
-         );
+         const declared = declaredTexts.get(sourceName)?.[0];
+         const provenance = readFieldProvenance(modelDef, sourceName, declared);
          // Record members this source may still index (collectRecordMembers).
          // One budget for its own records and its joined sources' records:
          // Malloy lists a source's own fields before its joins, so its own
@@ -970,12 +982,14 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
                   accessFilter: (apiSource.accessFilter ?? []).map(
                      (expression) => ({
                         expression,
-                        given_names: referencedGivenNames(expression),
+                        given_names: [
+                           ...gateOf("access_filter", expression).givens,
+                        ],
                      }),
                   ),
                   authorize: (apiSource.authorize ?? []).map((expression) => ({
                      expression,
-                     given_names: referencedGivenNames(expression),
+                     given_names: [...gateOf("authorize", expression).givens],
                   })),
                   filters: (apiSource.filters ?? []).flatMap((filter) =>
                      filter.name && filter.type
@@ -994,10 +1008,9 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
                });
             }
          }
-         // The source's own doc, not an inherited one (see readSourceOwnDoc),
+         // The source's own doc, not an inherited one (see ownNotesOf),
          // falling back to the flattened annotations with no compiled model.
          // Undocumented, it takes its table's `#(dbmeta)` description.
-         const ownDoc = readSourceOwnDoc(modelDef, sourceName);
          entities.push({
             id: String(n++),
             kind: "source",
@@ -1005,7 +1018,7 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
             source: sourceName,
             modelPath,
             ...entityDocs(
-               ownDoc ?? sourceInfo.annotations,
+               declared?.ownNotes ?? sourceInfo.annotations,
                sourceInfo.annotations,
             ),
          });
@@ -1080,7 +1093,12 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
                name: field.name,
                source: sourceName,
                modelPath,
-               ...entityDocs(field.annotations),
+               ...fieldDocs(
+                  field,
+                  fieldProvenance?.aliasOf,
+                  sourceInfo.schema.fields as JoinSchemaField[],
+                  (name) => provenance.get(name)?.aliasOf,
+               ),
                ...(field.kind === "view"
                   ? {}
                   : {
@@ -1213,7 +1231,10 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
          delete e.joinTargetModelPath;
       }
    }
-   // A join reaches nothing unless its target source is itself indexed.
+   // A join reaches nothing unless its target source is itself indexed. A
+   // path that passes THROUGH a deny-all source to an indexed one is kept:
+   // gates are edge controls (docs/authorize.md), so a query entering the
+   // joining source reads it, and search offers what a query can read.
    for (const [root, reaches] of topology) {
       const kept = reaches.filter((reach) =>
          indexedSources.has(
@@ -1229,6 +1250,7 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
       entities: collapsed,
       governance,
       droppedSources,
+      givensUnknown,
       topology,
       aliasedAway: new Set(
          deduped
@@ -1298,6 +1320,8 @@ interface CollectedModel {
     * KEY_SEPARATOR.
     */
    aliasedAway: Set<string>;
+   /** Some model could not say which givens it declares (no compiled sources). */
+   givensUnknown: boolean;
 }
 
 /**
@@ -1444,6 +1468,12 @@ function collapseAliases(entities: Entity[]): Entity[] {
             keep.doc = donor.doc;
             keep.embedDoc = donor.embedDoc;
             if (donor.docSource) keep.docSource = donor.docSource;
+            // A doc the donor inherited across a join stays marked so on
+            // the spelling that survives (`a_chain is a_res`, with
+            // `a_res is account.region`).
+            if (donor.docInheritedFrom) {
+               keep.docInheritedFrom = donor.docInheritedFrom;
+            }
          }
       }
       // A class belongs to the column, so a spelling's class is the group's:
@@ -1619,9 +1649,9 @@ export async function getPackageIndex(
       parseEnvironmentName(environmentName),
       false,
    );
-   const pkg = await environment.getPackage(
+   const pkg = await packageToAnswer(
+      environment,
       parsePackageName(packageName),
-      false,
    );
    return packageIndexOf(indexes, pkg, packageName);
 }
@@ -1636,7 +1666,11 @@ export async function packageIndexOf(
    if (cached) return cached;
 
    const collected = await collectEntities(pkg);
-   const { entities } = collected;
+   // An extracts compile's own query (`__publisher_extract__…`) is no
+   // caller's to find, whatever surface it reached the walk through.
+   const entities = collected.entities.filter(
+      (e) => ![e.name, e.source].some(isGeneratedExtractName),
+   );
    const byId = new Map(entities.map((e) => [e.id, e]));
    const retrievalEntities = Object.freeze(Array.from(byId.values()));
    const built: PackageIndex = {
@@ -1652,6 +1686,7 @@ export async function packageIndexOf(
       entityCount: entities.length,
       sourceContext: buildSourceContext(collected),
       droppedSources: collected.droppedSources,
+      ...(collected.givensUnknown ? { givensUnknown: true as const } : {}),
    };
    indexes.set(pkg, built);
    logger.debug("[MCP Tool getContext] Built and cached entity index", {

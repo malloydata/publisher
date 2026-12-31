@@ -1,0 +1,25 @@
+>>>malloy
+## freshness.fallback="fail"
+##! experimental { persistence composite_sources }
+source: a is duckdb.sql("SELECT 1 AS x") extend {
+  #(rollup) grain=["x"] storage=""
+  measure: m is count()
+  #@ persist name="v"
+  view: v is { select: * }
+}
+>>>markdown
+A legacy notebook: Publisher builds no table from one, so it reads none of these.
+>>>malloy
+#(materialize) freshness.fallback="fail"
+source: b is a extend { dimension: z is 1 }
+>>>markdown
+Each note is still checked as written: these fail the load.
+>>>malloy
+source: c is a extend {
+  #(rollup) grain=["x"] nmae="t"
+  measure: m2 is count()
+  #(rollup) grain=["x"] namespace="n"
+  measure: m3 is count()
+  #@ preaggregate grain=["x"]
+  measure: m4 is count()
+}

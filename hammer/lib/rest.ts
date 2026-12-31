@@ -47,74 +47,6 @@ export class Rest {
       return `${this.baseUrl}/api/v0/environments/${this.env}/packages/${pkg}${suffix}`;
    }
 
-   private destinationUrl(dest: string, suffix = ""): string {
-      return `${this.baseUrl}/api/v0/environments/${this.env}/storageDestinations/${dest}${suffix}`;
-   }
-
-   /** `GET …/storageDestinations/{dest}/schemas/{schema}/tables` — table names. */
-   async listDestinationTables(
-      dest: string,
-      schema: string,
-   ): Promise<string[]> {
-      const res = await fetch(
-         this.destinationUrl(dest, `/schemas/${schema}/tables`),
-      );
-      if (!res.ok)
-         throw new Error(
-            `listDestinationTables ${dest}.${schema} ${res.status}: ${await res.text()}`,
-         );
-      const rows = (await res.json()) as { name: string }[];
-      return rows.map((r) => r.name);
-   }
-
-   /** The listing's HTTP status alone, for a listing expected to be refused. */
-   async listDestinationTablesStatus(
-      dest: string,
-      schema: string,
-   ): Promise<{ status: number; body: string }> {
-      const res = await fetch(
-         this.destinationUrl(dest, `/schemas/${schema}/tables`),
-      );
-      return { status: res.status, body: await res.text() };
-   }
-
-   /** `DELETE …/storageDestinations/{dest}/schemas/{schema}/tables/{table}`. */
-   async dropDestinationTable(
-      dest: string,
-      schema: string,
-      table: string,
-   ): Promise<number> {
-      const res = await fetch(
-         this.destinationUrl(dest, `/schemas/${schema}/tables/${table}`),
-         { method: "DELETE" },
-      );
-      if (!res.ok)
-         throw new Error(
-            `dropDestinationTable ${dest}.${schema}.${table} ${res.status}: ${await res.text()}`,
-         );
-      return res.status;
-   }
-
-   /** `POST …/storageDestinations/{dest}/fileCleanups` — what it reclaimed. */
-   async createFileCleanup(
-      dest: string,
-      body: { snapshotsOlderThan: string; filesOlderThan: string },
-   ): Promise<{ expiredSnapshots: number; deletedFiles: number }> {
-      const res = await fetch(this.destinationUrl(dest, "/fileCleanups"), {
-         method: "POST",
-         headers: { "Content-Type": "application/json" },
-         body: JSON.stringify(body),
-      });
-      if (res.status !== 201)
-         throw new Error(
-            `createFileCleanup ${dest} ${res.status}: ${await res.text()}`,
-         );
-      return (await res.json()) as {
-         expiredSnapshots: number;
-         deletedFiles: number;
-      };
-   }
-
    async status(): Promise<{
       operationalState?: string;
       loadErrors?: unknown;
@@ -124,29 +56,6 @@ export class Rest {
          operationalState?: string;
          loadErrors?: unknown;
       };
-   }
-
-   /**
-    * (Re-)publish a package through the author-in-the-loop gate
-    * (POST /environments/:env/packages with `{ name }`, no location — registering
-    * the already-on-disk directory). Unlike startup/reload (fail-safe, warn-only),
-    * this path is strict, so it 4xx's on e.g. a persist-target collision under
-    * PERSIST_COLLISION_ENFORCE. Returns the outcome rather than throwing so a
-    * scenario can assert either an accept or a refusal.
-    */
-   async addPackage(
-      pkg: string,
-   ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-      const res = await fetch(
-         `${this.baseUrl}/api/v0/environments/${this.env}/packages`,
-         {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ name: pkg }),
-         },
-      );
-      if (res.ok) return { ok: true };
-      return { ok: false, status: res.status, error: await res.text() };
    }
 
    /**
@@ -217,17 +126,17 @@ export class Rest {
    }
 
    /** PATCH …/versions/{v}: archive or unarchive one version. */
-   async setArchiveStatus(
+   async setArchived(
       pkg: string,
       versionId: string,
-      archiveStatus: "archive" | "unarchive",
+      archived: boolean,
    ): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
       const res = await fetch(
          this.pkgUrl(pkg, `/versions/${encodeURIComponent(versionId)}`),
          {
             method: "PATCH",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ archiveStatus }),
+            body: JSON.stringify({ archived }),
          },
       );
       return {
@@ -240,7 +149,7 @@ export class Rest {
    /** GET …/versions: the package's published versions, highest first. */
    async listVersions(
       pkg: string,
-   ): Promise<{ id: string; latest: boolean; archiveStatus: string }[]> {
+   ): Promise<{ id: string; latest: boolean; archived: boolean }[]> {
       const res = await fetch(this.pkgUrl(pkg, "/versions"));
       if (!res.ok)
          throw new Error(
@@ -249,18 +158,23 @@ export class Rest {
       return (await res.json()) as {
          id: string;
          latest: boolean;
-         archiveStatus: string;
+         archived: boolean;
       }[];
    }
 
    /**
     * This package's entries in /status: every version the server holds, each
     * with whether it is loaded (`loaded: false` for one held but not in
-    * memory; absent on an unversioned package's entry).
+    * memory; absent on an unversioned package's entry) and, for a copy in
+    * memory, its `manifestBindingStatus`.
     */
-   async statusEntries(
-      pkg: string,
-   ): Promise<{ versionId?: string | null; loaded?: boolean }[]> {
+   async statusEntries(pkg: string): Promise<
+      {
+         versionId?: string | null;
+         loaded?: boolean;
+         manifestBindingStatus?: string;
+      }[]
+   > {
       const res = await fetch(`${this.baseUrl}/api/v0/status`);
       const status = (await res.json()) as {
          environments?: {
@@ -269,6 +183,7 @@ export class Rest {
                name?: string;
                versionId?: string | null;
                loaded?: boolean;
+               manifestBindingStatus?: string;
             }[];
          }[];
       };
@@ -300,6 +215,32 @@ export class Rest {
       if (!res.ok)
          throw new Error(
             `getPackage ${pkg} ${res.status}: ${await res.text()}`,
+         );
+      return (await res.json()) as Record<string, unknown>;
+   }
+
+   /** `GET …/packages/{pkg}/status`: the package's serving fields and materialization summary. */
+   /** GET …/build-plan: the package's build plan. */
+   async getBuildPlan(pkg: string): Promise<Record<string, unknown>> {
+      const res = await fetch(this.pkgUrl(pkg, "/build-plan"));
+      if (!res.ok)
+         throw new Error(
+            `getBuildPlan ${pkg} ${res.status}: ${await res.text()}`,
+         );
+      return (await res.json()) as Record<string, unknown>;
+   }
+
+   async getPackageStatus(
+      pkg: string,
+      opts: { versionId?: string } = {},
+   ): Promise<Record<string, unknown>> {
+      const qs = opts.versionId
+         ? `?versionId=${encodeURIComponent(opts.versionId)}`
+         : "";
+      const res = await fetch(this.pkgUrl(pkg, `/status${qs}`));
+      if (!res.ok)
+         throw new Error(
+            `getPackageStatus ${pkg} ${res.status}: ${await res.text()}`,
          );
       return (await res.json()) as Record<string, unknown>;
    }
@@ -355,12 +296,12 @@ export class Rest {
 
    /** Map sourceName -> sourceEntityId from the package build plan. */
    async sourceEntityIds(pkg: string): Promise<Record<string, string>> {
-      const p = (await this.getPackage(pkg)) as {
-         buildPlan?: { sources?: Record<string, { sourceEntityId?: string }> };
+      const plan = (await this.getBuildPlan(pkg)) as {
+         sources?: Record<string, { sourceEntityId?: string }>;
       };
       const out: Record<string, string> = {};
       // Keys are sourceIDs ("sourceName@modelURL"); index by the bare source name.
-      for (const [sourceID, s] of Object.entries(p.buildPlan?.sources ?? {})) {
+      for (const [sourceID, s] of Object.entries(plan.sources ?? {})) {
          if (s.sourceEntityId) out[sourceID.split("@")[0]] = s.sourceEntityId;
       }
       return out;
@@ -373,6 +314,29 @@ export class Rest {
          throw new Error(
             `deletePackage ${pkg} ${res.status}: ${await res.text()}`,
          );
+   }
+
+   /**
+    * PATCH a package and return the outcome rather than throwing, so a step
+    * can assert a refusal (status and the error's `reason`).
+    */
+   async tryPatchPackage(
+      pkg: string,
+      body: Record<string, unknown>,
+   ): Promise<{ status: number; body: Record<string, unknown> }> {
+      const res = await fetch(this.pkgUrl(pkg), {
+         method: "PATCH",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ name: pkg, ...body }),
+      });
+      const text = await res.text();
+      let json: Record<string, unknown>;
+      try {
+         json = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+         json = { text };
+      }
+      return { status: res.status, body: json };
    }
 
    async patchPackage(

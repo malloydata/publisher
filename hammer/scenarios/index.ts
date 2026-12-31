@@ -63,8 +63,8 @@ function malformedScenario(dir: string, err: unknown): Scenario {
 /**
  * Cross-scenario collisions in state the harness does NOT isolate.
  *
- * Each scenario now gets its own environment, Postgres source database, and DuckLake
- * catalog (see run.ts), so package names and seeded table names are private and two
+ * Each scenario now gets its own environment and Postgres source database (see
+ * run.ts), so package names and seeded table names are private and two
  * scenarios may reuse them freely — copying a scenario as a template is expected to
  * work. Those are therefore no longer checked; they were, until isolation landed.
  *

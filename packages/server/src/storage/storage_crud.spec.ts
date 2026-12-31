@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it } from "bun:test";
+import { randomUUID } from "node:crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { INTERRUPTED_RUN_ERROR, StorageManager } from "./StorageManager";
-import { ResourceRepository } from "./DatabaseInterface";
+import { StorageManager } from "./StorageManager";
+import { INTERRUPTED_RUN_ERROR, ResourceRepository } from "./DatabaseInterface";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
+import { createRunLeasePolicy } from "./duckdb/run_lease";
 import { initializeSchema } from "./duckdb/schema";
+import { forgetMigrationLedger } from "../test_helpers/pre_ledger_store";
 
 /**
  * Characterizes the persistence layer end to end against a real in-memory
@@ -102,7 +105,12 @@ describe("StorageManager settles the runs a previous process left unsettled", ()
 
    /** A store on disk, so a second StorageManager is a restart over it. */
    async function open(file: string): Promise<StorageManager> {
-      const sm = new StorageManager({ type: "duckdb", duckdb: { path: file } });
+      // Each open is its own boot, as a restart is: a run left by another
+      // boot of this pid is one nothing will settle.
+      const sm = new StorageManager(
+         { type: "duckdb", duckdb: { path: file } },
+         { policy: createRunLeasePolicy({ bootId: randomUUID() }) },
+      );
       managers.push(sm);
       await sm.initialize();
       return sm;
@@ -152,14 +160,21 @@ describe("StorageManager settles the runs a previous process left unsettled", ()
          expect(m.status).toBe("FAILED");
          expect(m.error).toBe(INTERRUPTED_RUN_ERROR);
          expect(m.completedAt).toBeInstanceOf(Date);
-         // What it claimed is kept on the record, as on any failed run.
+         // What it claimed is kept on the record, as on any failed run,
+         // and it says it was interrupted, which a retry can get past.
          expect(m.metadata).toEqual(
             id === pending.id
-               ? { mode: "auto" }
+               ? {
+                    mode: "auto",
+                    errorCode: "RUN_INTERRUPTED",
+                    errorRetryable: true,
+                 }
                : {
                     mode: "auto",
                     scope: "version",
                     writesTables: ["summary_v1"],
+                    errorCode: "RUN_INTERRUPTED",
+                    errorRetryable: true,
                  },
          );
       }
@@ -197,7 +212,6 @@ describe("EnvironmentRepository (through the repository)", () => {
          name: "a",
          path: "/a",
          description: "first",
-         metadata: { team: "data" },
       });
 
       expect(a.id).toMatch(ID_FORMAT);
@@ -207,15 +221,15 @@ describe("EnvironmentRepository (through the repository)", () => {
       const byName = await repo.getEnvironmentByName("a");
       expect(byName).toEqual({ ...a });
       const byId = await repo.getEnvironmentById(b.id);
-      // A NULL description reads back as null; absent metadata as undefined.
+      // A NULL description reads back as null.
       expect(byId).toEqual({
          id: b.id,
          name: "b",
          path: "/b",
          description: null as unknown as undefined,
-         metadata: undefined,
          createdAt: b.createdAt,
          updatedAt: b.updatedAt,
+         revision: 1,
       });
       expect((await repo.listEnvironments()).map((e) => e.name)).toEqual([
          "a",
@@ -242,14 +256,12 @@ describe("EnvironmentRepository (through the repository)", () => {
          name: "e",
          path: "/q",
          description: "d",
-         metadata: { k: 1 },
       });
       expect(updated).toMatchObject({
          id: env.id,
          name: "e",
          path: "/q",
          description: "d",
-         metadata: { k: 1 },
       });
       expect(updated.createdAt).toEqual(env.createdAt);
       expect(updated.updatedAt.getTime()).toBeGreaterThan(
@@ -269,19 +281,15 @@ describe("PackageRepository (through the repository)", () => {
       const z = await repo.createPackage({
          environmentId: env.id,
          name: "z",
-         manifestPath: "/e/z",
       });
       const a = await repo.createPackage({
          environmentId: env.id,
          name: "a",
          description: "pkg",
-         manifestPath: "/e/a",
-         metadata: { v: 1 },
       });
       await repo.createPackage({
          environmentId: other.id,
          name: "elsewhere",
-         manifestPath: "/o/x",
       });
 
       expect(a.id).toMatch(ID_FORMAT);
@@ -289,7 +297,6 @@ describe("PackageRepository (through the repository)", () => {
       expect(await repo.getPackageByName(env.id, "z")).toEqual({
          ...z,
          description: null as unknown as undefined,
-         metadata: undefined,
       });
       expect(await repo.getPackageByName(other.id, "z")).toBeNull();
       expect((await repo.listPackages(env.id)).map((p) => p.name)).toEqual([
@@ -299,14 +306,10 @@ describe("PackageRepository (through the repository)", () => {
 
       const updated = await repo.updatePackage(z.id, {
          description: "now",
-         manifestPath: "/e/z2",
-         metadata: { w: 2 },
       });
       expect(updated).toMatchObject({
          name: "z",
          description: "now",
-         manifestPath: "/e/z2",
-         metadata: { w: 2 },
       });
       await expect(repo.updatePackage("missing", {})).rejects.toThrow(
          "Package with id missing not found",
@@ -316,34 +319,19 @@ describe("PackageRepository (through the repository)", () => {
       expect(await repo.getPackageById(z.id)).toBeNull();
    });
 
-   it("deletes a package's materializations and ledger rows with it", async () => {
+   it("deletes a package's materializations with it", async () => {
       const { repo } = await freshStore();
       const env = await repo.createEnvironment({ name: "e", path: "/e" });
       const pkg = await repo.createPackage({
          environmentId: env.id,
          name: "p",
-         manifestPath: "/e/p",
       });
       const m = await repo.createMaterialization(env.id, "p", "FAILED");
       const kept = await repo.createMaterialization(env.id, "q", "FAILED");
-      const table = { connectionName: "c", physicalTableName: "t" };
-      await repo.upsertIncrementalLedgerEntry({
-         environmentId: env.id,
-         packageName: "p",
-         sourceEntityId: "s",
-         coveredThroughValue: "1",
-         coveredThroughType: "number",
-         watermarkDimension: "w",
-         mergeKeyDimensions: [],
-         derivedStrategy: "range_replace",
-         advancedByMaterializationId: null,
-         ...table,
-      });
 
       await repo.deletePackage(pkg.id);
       expect(await repo.getMaterializationById(m.id)).toBeNull();
       expect(await repo.getMaterializationById(kept.id)).not.toBeNull();
-      expect(await repo.getIncrementalLedgerEntry(env.id, table)).toBeNull();
    });
 });
 
@@ -355,7 +343,8 @@ describe("ConnectionRepository (through the repository)", () => {
          environmentId: env.id,
          name: "pg",
          type: "postgres",
-         config: { host: "h", port: 5432 },
+         // An entry carries its name and type, as every caller writes it.
+         config: { name: "pg", type: "postgres", host: "h", port: 5432 },
       });
       await repo.createConnection({
          environmentId: env.id,
@@ -402,7 +391,6 @@ describe("deleteEnvironment", () => {
          await repo.createPackage({
             environmentId: env.id,
             name: "p",
-            manifestPath: "/m",
          });
          await repo.createConnection({
             environmentId: env.id,
@@ -445,7 +433,6 @@ describe("generated ids", () => {
             await repo.createPackage({
                environmentId: env.id,
                name: "p",
-               manifestPath: "/m",
             })
          ).id,
          (
@@ -524,6 +511,7 @@ describe("initializeSchema", () => {
          `INSERT INTO materializations (id, environment_id, package_name, status, created_at, updated_at)
           VALUES ('m', 'e', 'p', 'FAILED', now(), now())`,
       );
+      await forgetMigrationLedger(db);
       await initializeSchema(db);
       expect(await columnNames(db, "materializations")).toContain("manifest");
       expect(await db.all("SELECT * FROM materializations")).toHaveLength(1);

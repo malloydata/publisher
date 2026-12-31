@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// End-to-end proof for the database `#@ persist` authorize relaxation
+// End-to-end proof for the database `#(materialize)` authorize relaxation
 // (`assertDatabasePersistNotAuthorizeGated`'s `row_level` + `attributed`
 // branch, `materialization_eligibility.ts`). `materialization_eligibility.spec.ts`
 // and `build_plan_gate_classification.spec.ts` already pin the compile-time
@@ -10,7 +10,7 @@
 // artifact enforces the same row filter a live query would, over a REAL
 // compiled package with a REAL bound manifest, not a mock.
 //
-// A database `#@ persist` source with an unproven or rejected `#(authorize)`
+// A database `#(materialize)` source with an unproven or rejected `#(authorize)`
 // gate never builds at all; only the proven row_level + attributed shape
 // does. Every scenario below binds a manifest entry pointing at a
 // table that is NOT what the live query would read from (deliberately
@@ -19,14 +19,15 @@
 // applied on top of it.
 //
 // Every persist source here is a `query_source` (`X is <sql_select> -> {...}`)
-// rather than a bare `#@ persist` directly on a `sql_select`/`table`-typed
+// rather than a bare `#(materialize)` directly on a `sql_select`/`table`-typed
 // source. That is not an arbitrary style choice: an experiment against a bare
 // `duckdb.sql(...)` persisted directly (ungated, to isolate the variable) found
 // its database `buildManifest` substitution never engages at query time
 // either — a pre-existing property of how `run:` resolves a raw source type,
 // unrelated to this relaxation. Every persist fixture elsewhere in this
 // codebase already uses the query_source shape for exactly this reason.
-import { unrecordedAudit } from "../../src/service/access_record";
+import { contractFor } from "../../src/test_helpers/contract_fixture";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
@@ -34,10 +35,11 @@ import * as os from "os";
 import * as path from "path";
 
 import { AccessDeniedError } from "../../src/errors";
-import { Environment } from "../../src/service/environment";
-import type { Package } from "../../src/service/package";
+import { Environment } from "../../src/service/environment/environment";
+import type { Package } from "../../src/service/package/package";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import { parsePackageName } from "../../src/service/identity";
+import { parsePackageName } from "../../src/service/core/identity";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 let rootDir: string;
 let envPath: string;
@@ -103,7 +105,7 @@ async function run(
    query: string,
    givens: Record<string, unknown> = {},
 ) {
-   const model = pkg.getModel("model.malloy");
+   const model = await heldModel(pkg, "model.malloy");
    if (!model) throw new Error("model.malloy did not load");
    const { compactResult } = await model.runQuery(unrecordedAudit(), {
       query,
@@ -145,12 +147,14 @@ async function buildAndBindDatabase(
    if (!source) {
       throw new Error(`persist source '${sourceName}' not in build plan`);
    }
-   pkg.materialization().bind({
-      database: {
-         [source.sourceEntityId]: {
-            tableName: physicalTableName,
-            connectionName: "duckdb",
-         },
+   // As every server bind commits: the served copy compiled over the new
+   // table, and what read admission looks up (each source's string
+   // capability) read with it.
+   await bindTables(pkg, {
+      [source.sourceEntityId]: {
+         tableName: physicalTableName,
+         connectionName: "duckdb",
+         contract: contractFor(),
       },
    });
 }
@@ -171,7 +175,7 @@ source: base is duckdb.sql("""
 """)
 
 #(access_filter) org_id = $ORG
-#@ persist name="orders"
+#(materialize) name="orders"
 source: orders is base -> { select: org_id, amount } extend {}
 `,
          });
@@ -233,7 +237,7 @@ source: locked is duckdb.sql("""
   SELECT * FROM (VALUES (1, 10), (2, 20)) AS t(org_id, amount)
 """) extend {}
 
-#@ persist name="derived"
+#(materialize) name="derived"
 source: derived is locked extend {} -> { select: org_id, amount }
 `,
          });
@@ -278,7 +282,7 @@ source: base is duckdb.sql("""
 """)
 
 #(access_filter) org_id in $GROUPS
-#@ persist name="locked_out"
+#(materialize) name="locked_out"
 source: locked_out is base -> { select: org_id, amount } extend {}
 `,
          });
@@ -314,7 +318,7 @@ source: base is duckdb.sql("""
 """)
 
 #(access_filter) org_id = $ORG
-#@ persist name="orders"
+#(materialize) name="orders"
 source: orders is base -> { select: org_id, amount } extend {}
 `,
          });
@@ -372,10 +376,10 @@ source: raw is duckdb.sql("""
 """)
 
 #(access_filter) org_id = $ORG
-#@ persist name="base_orders"
+#(materialize) name="base_orders"
 source: base_orders is raw -> { select: org_id, amount }
 
-#@ persist name="rollup"
+#(materialize) name="rollup"
 source: rollup is base_orders -> { select: org_id, amount }
 `,
          });
@@ -436,7 +440,7 @@ source: member_b is duckdb.sql("""
 
 source: combo is compose(member_a, member_b)
 
-#@ persist name="comp"
+#(materialize) name="comp"
 source: comp is combo -> { select: org_id, amount }
 `,
          });
@@ -479,7 +483,7 @@ source: base is duckdb.sql("""
   SELECT * FROM (VALUES (1, 'org1', 10), (2, 'org2', 20)) AS t(id, org_id, amount)
 """)
 
-#@ persist name="orders"
+#(materialize) name="orders"
 #(access_filter) org_id = $ORG
 source: orders is base -> { select: id, org_id, amount } extend {
 }
@@ -526,7 +530,7 @@ source: base is duckdb.sql("""
 """)
 
 #(access_filter) org_id in $GROUPS
-#@ persist name="orders"
+#(materialize) name="orders"
 source: orders is base -> { select: id, org_id, amount }
 `,
          });
@@ -579,7 +583,7 @@ source: base is duckdb.sql("""
 """)
 
 #(access_filter) org_id = $ORG
-#@ persist name="orders"
+#(materialize) name="orders"
 source: orders is base -> { select: amount }
 `,
             }),

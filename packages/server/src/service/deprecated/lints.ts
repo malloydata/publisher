@@ -11,17 +11,14 @@
  */
 
 import { components } from "../../api";
-import { getMaterializeEnabled } from "../../config";
-import {
-   GIVENS_DOCS_URL,
-   MATERIALIZATION_MIGRATION_DOCS_URL,
-} from "../../constants";
+import { GIVENS_DOCS_URL } from "../../constants";
 import {
    recordDeprecatedUsage,
    type DeprecatedFeature,
-} from "../../deprecated_usage_metrics";
-import { DEPRECATED_PREAGGREGATE_ANNOTATION_CODE } from "../annotation_reader";
-import type { Model } from "../model";
+} from "../../deprecations/deprecated_usage_metrics";
+import { deprecatedRouteCode } from "../core/annotations/annotation_reader";
+import { FILTER_ROUTE } from "../governance/filter";
+import type { Model } from "../package/model";
 import { isMalloynbPath } from "./malloynb";
 
 type ApiPackageWarning = NonNullable<
@@ -31,10 +28,7 @@ type ApiPackageWarning = NonNullable<
 /** `PackageWarning.code` of a `.malloynb` notebook's deprecated-format warning. */
 const DEPRECATED_MALLOYNB_NOTEBOOK = "deprecated-malloynb-notebook";
 /** `PackageWarning.code` of a source's deprecated `#(filter)` annotations warning. */
-const DEPRECATED_FILTER_ANNOTATION = "deprecated-filter-annotation";
-/** `PackageWarning.code` of a measure's deprecated `#@ preaggregate` warning. */
-const DEPRECATED_PREAGGREGATE_ANNOTATION =
-   DEPRECATED_PREAGGREGATE_ANNOTATION_CODE;
+const DEPRECATED_FILTER = deprecatedRouteCode(FILTER_ROUTE);
 
 /** One deprecated format's warnings over a package's models. */
 type DeprecatedLint = (
@@ -66,7 +60,7 @@ const filterAnnotations: DeprecatedLint = (models) =>
       model.declaredFilterSourceNames().map((name) => ({
          model: modelPath,
          subject: name,
-         code: DEPRECATED_FILTER_ANNOTATION,
+         code: DEPRECATED_FILTER,
          severity: "warn" as const,
          message:
             `Source ${name} uses deprecated #(filter) annotations. Replace them ` +
@@ -74,46 +68,20 @@ const filterAnnotations: DeprecatedLint = (models) =>
       })),
    );
 
-/**
- * One per measure a file declares `#@ preaggregate` on (however many grains),
- * naming the source (`subject`) and the measure. Its v2 spelling is
- * `#(rollup) grain=[…]`, which materialization v2's phase 4 builds.
- */
-const preaggregateAnnotations: DeprecatedLint = (models) =>
-   Array.from(models).flatMap(([modelPath, model]) =>
-      model
-         .declaredDeprecatedPersistAnnotations()
-         .map(({ source, measure }) => ({
-            model: modelPath,
-            subject: source,
-            code: DEPRECATED_PREAGGREGATE_ANNOTATION,
-            severity: "warn" as const,
-            message:
-               `Measure ${measure} on source ${source} uses #@ preaggregate, ` +
-               `which is deprecated: its v2 spelling is #(rollup) ` +
-               `grain=[…] (see ${MATERIALIZATION_MIGRATION_DOCS_URL}). ` +
-               `Until you switch, #@ preaggregate still builds and serves ` +
-               `its rollups.`,
-         })),
-   );
-
 const DEPRECATED_LINTS: readonly {
    feature: DeprecatedFeature;
+   code: string;
    lint: DeprecatedLint;
-   /**
-    * Whether the warning is shown. Usage is counted either way, as the
-    * evidence for when to start warning. Absent: always shown.
-    */
-   shown?: () => boolean;
 }[] = [
-   { feature: "malloynb", lint: malloynbNotebooks },
-   { feature: "filter_annotation", lint: filterAnnotations },
-   // `#(rollup)` is read, built and served with the switch on, so the
-   // warning points at a spelling that works there.
    {
-      feature: "preaggregate_annotation",
-      lint: preaggregateAnnotations,
-      shown: getMaterializeEnabled,
+      feature: "malloynb",
+      code: DEPRECATED_MALLOYNB_NOTEBOOK,
+      lint: malloynbNotebooks,
+   },
+   {
+      feature: "filter_annotation",
+      code: DEPRECATED_FILTER,
+      lint: filterAnnotations,
    },
 ];
 
@@ -121,23 +89,20 @@ const DEPRECATED_LINTS: readonly {
 export function deprecatedFormatWarnings(
    models: ReadonlyMap<string, Model>,
 ): ApiPackageWarning[] {
-   return DEPRECATED_LINTS.flatMap(({ lint, shown }) =>
-      shown === undefined || shown() ? lint(models) : [],
-   );
+   return DEPRECATED_LINTS.flatMap(({ lint }) => lint(models));
 }
 
 /**
- * Count each deprecated-format warning as one use of its feature: a
- * `.malloynb` file, a source declaring `#(filter)`, or a measure declaring
- * `#@ preaggregate`, whether or not its warning is shown.
- * Called once per load
+ * Count each deprecated-format warning among `warnings` as one use of its feature: a
+ * `.malloynb` file or a source declaring `#(filter)`. Called once per load
  * or reload; the warnings themselves are computed per request, so they are
  * not where to count.
  */
 export function recordDeprecatedFormatUsage(
-   models: ReadonlyMap<string, Model>,
+   warnings: readonly ApiPackageWarning[],
 ): void {
-   for (const { feature, lint } of DEPRECATED_LINTS) {
-      recordDeprecatedUsage(feature, lint(models).length);
+   for (const { feature, code } of DEPRECATED_LINTS) {
+      const uses = warnings.filter((warning) => warning.code === code);
+      recordDeprecatedUsage(feature, uses.length);
    }
 }

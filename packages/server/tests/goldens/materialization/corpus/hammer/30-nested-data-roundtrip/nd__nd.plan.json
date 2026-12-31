@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,11 +12,51 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/nd/nd.malloy": "persist"
+      "daily@<hammer>/nd/nd.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/nd/nd.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "by_region",
+            "computed": false,
+            "dimension": "by_region"
+          }
+        ],
+        "persist": {
+          "name": "nd_daily"
+        },
+        "sourceID": "daily@<hammer>/nd/nd.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "by_region",
+            "type": "STRUCT(\"region\" VARCHAR, \"region_total\" DOUBLE)[]"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/nd/nd.malloy": {
@@ -49,9 +88,9 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/nd/nd.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "nd_daily",
-          "storage": "lake"
+          "name": "nd_daily"
         },
         "columns": [
           {
@@ -68,13 +107,19 @@
         "freshness": null,
         "modelPath": "nd.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.nd_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "2b4a5fd3342d0b1021f845a61be2f630e13af7d2f8e203eaa1bad0ce7a2667c3",
+        "sourceEntityId": "65ff5864e69456de3490a9472e43abdc47d0ea74eac4ff057fe0300240ff2d8f",
         "sourceID": "daily@<hammer>/nd/nd.malloy",
-        "sql": "sha256:678faa76feba278d"
+        "sql": "sha256:0084ef1fd8b66ddb"
       }
     }
   }

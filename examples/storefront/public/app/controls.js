@@ -17,8 +17,8 @@
 // renders, the value rides the URL, the server accepts it because the given IS
 // declared, and not one row is filtered. Skip the control tag and nothing
 // renders at all: see the end of `buildControls`, which leaves a given it has
-// no widget for alone. The tags drawn here are `control=select`,
-// `control=multiselect`, a `range_min`/`range_max` pair on a `filter<number>`
+// no widget for alone. The tags drawn here are `control="select"`,
+// `control="multiselect"`, a `range_min`/`range_max` pair on a `filter<number>`
 // given, and type `date`. Note the type: this page sends `>= n` filter syntax,
 // so the bounds alone do not draw a slider on a plain `number` given, which is
 // narrower than the rule `api-doc.yaml` states for the contract itself.
@@ -70,7 +70,7 @@ async function loadOptions(modelPath, contract) {
    const suggest = contract.suggest;
    // The server publishes a `suggest` only when it is runnable, which is a
    // query on its own OR a source-and-dimension pair (see `readGivenControlSpec`
-   // in packages/server/src/service/given.ts). Requiring a dimension here would
+   // in packages/server/src/service/governance/given.ts). Requiring a dimension here would
    // silently drop the query-alone form, leaving a picker with nothing in it and
    // no error to explain why.
    if (!suggest || (!suggest.query && !(suggest.source && suggest.dimension)))
@@ -168,7 +168,7 @@ export function buildControls(host, { modelPath, contracts, values, onChange }) 
    const widgets = [];
 
    for (const contract of contracts) {
-      // The server parses `# description="…"` off the declaration and returns
+      // The server reads the given's `#(doc)` off the declaration and returns
       // it as a field. The page used to pick it out of the raw annotation
       // strings with a regex, which was this page keeping its own copy of an
       // annotation grammar the server already parses.
@@ -323,7 +323,7 @@ function singleSelect(
 }
 
 /**
- * A checkbox popover, because `control=multiselect` means more than one value
+ * A checkbox popover, because `control="multiselect"` means more than one value
  * and a native multiple select is unusable in a filter row.
  */
 function multiSelect(

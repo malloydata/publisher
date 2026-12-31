@@ -1,0 +1,25 @@
+// conformance: a classified persisted source [materialize_database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { persistence }
+##! experimental { virtual_source }
+type: classified__served is {
+   #(classification) "pii"
+   customer_id::number,
+   #(classification) "none"
+   region::string,
+   #(classification) "none"
+   total::number
+}
+
+import "raw.malloy"
+
+#(carries) ["pii", "none"]
+#(materialize)
+source: classified is duckdb.virtual('bcb794707efd7500ece1ba9df52e6a8500e122f2ff0039ef55c17135ce6bf340')::classified__served extend {
+  private rename:
+    customer_id__stored is customer_id
+  dimension:
+    #(classification) "pii"
+    customer_id is customer_id__stored::"BIGINT"
+}

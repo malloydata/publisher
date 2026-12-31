@@ -5,8 +5,8 @@
  * A database table on BigQuery needs a dataset, which only a dotted `name=`
  * gives it: a rollup's own or its base's container, or a source's
  * dataset-qualified name. A valid declaration with none is refused at plan,
- * alone, on every mechanism (`#@ persist`, a persisted view, `#(materialize)`,
- * `#(rollup)` and `#@ preaggregate`), with the one refusal record:
+ * alone, on every mechanism (`#(materialize)` on a source or on a view,
+ * `#(rollup)`), with the one refusal record:
  * its mechanism's `*-not-built` warning and a `refusedSources` entry with the
  * reason `needs_qualified_name`. The package loads, the rest is planned, and
  * nothing reaches the warehouse: the check is the plan's.
@@ -22,7 +22,7 @@ import * as path from "path";
 import { BigQueryConnection } from "@malloydata/db-bigquery";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
-import { Package } from "../../src/service/package";
+import { packageFromFolder } from "../../src/test_helpers/package_from_folder";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 
@@ -44,6 +44,12 @@ function standInBigQuery(name: string, ran: string[]): Connection {
          return { rows: [], totalRows: 0 };
       },
    });
+   // The plan's container check reads the dataset's metadata through the
+   // client; answer it here (the dataset exists) rather than over the
+   // network, where a 404 for the stand-in project refuses every table.
+   Object.assign((connection as unknown as { bigQuery: object }).bigQuery, {
+      dataset: () => ({ getMetadata: async () => [{}] }),
+   });
    return connection;
 }
 
@@ -53,15 +59,16 @@ const rows = (conn: string, extra = "") =>
 
 const MODEL = (conn: string) => `##! experimental { persistence }
 
-// Database #@ persist: a bare name places nothing, a dotted one a dataset.
-#@ persist name="bare_t"
+// Database #(materialize) name= on a query-shaped source: a bare name places
+// nothing, a dotted one a dataset.
+#(materialize) name="bare_t"
 source: bare is ${rows(conn)} -> { group_by: k; aggregate: total is n.sum() }
-#@ persist name="scratch.placed_t"
+#(materialize) name="scratch.placed_t"
 source: placed is ${rows(conn)} -> { group_by: k; aggregate: placed_total is n.sum() }
-#@ persist
+#(materialize)
 source: unnamed is ${rows(conn)} -> { group_by: k; aggregate: unnamed_total is n.sum() }
 
-// #(materialize): refused by its own planner, for the same reason.
+// #(materialize) on a table-rooted source: refused for the same reason.
 #(materialize)
 source: mz_bare is ${rows(conn)}
 #(materialize) name="scratch.mz_t"
@@ -73,18 +80,18 @@ source: facts is ${rows(conn, ", 2 AS two")} extend {
   measure: v2_none is n.sum()
   #(rollup) grain=["k"] name="scratch.facts_rollup"
   measure: v2_named is n.max()
-  #@ preaggregate grain="k"
+  #(rollup) grain=["k"]
   measure: v1_none is n.min()
 }
-#@ persist name="scratch.based_t"
+#(materialize) name="scratch.based_t"
 source: based is ${rows(conn, ", 3 AS three")} -> { select: * } extend {
   #(rollup) grain=["k"]
   measure: inherits is n.sum()
 }
 
-// A persisted view, database, with no name.
+// A #(materialize) view, database, with no name.
 source: viewed is ${rows(conn, ", 4 AS four")} extend {
-  #@ persist
+  #(materialize)
   view: by_k is { group_by: k; aggregate: vt is n.sum() }
 }
 `;
@@ -98,12 +105,7 @@ afterEach(() => {
 });
 
 async function load(conn: string, connections: Map<string, Connection>) {
-   restore = installSettings({
-      env: {
-         PUBLISHER_MATERIALIZE: "true",
-         PUBLISHER_PACKAGE_VERSIONING: "off",
-      },
-   }).restore;
+   restore = installSettings({ env: {} }).restore;
    work = fs.mkdtempSync(path.join(os.tmpdir(), "bq-unplaceable-"));
    const dir = path.join(work, "pkg");
    writePackageFiles(
@@ -112,7 +114,12 @@ async function load(conn: string, connections: Map<string, Connection>) {
       { manifest: { name: "pkg", description: "fixture" } },
    );
    connections.set("duckdb", new DuckDBConnection("duckdb", ":memory:"));
-   const pkg = await Package.create("env", "pkg", dir, connections);
+   const pkg = await packageFromFolder({
+      environmentName: "env",
+      packageName: "pkg",
+      packagePath: dir,
+      connections,
+   });
    const plan = pkg.getBuildPlan();
    return {
       planned: Object.values(plan?.sources ?? {})
@@ -146,8 +153,7 @@ describe("a database BigQuery table with no dataset is refused at plan", () => {
          expect(refusedNames).toContain(name);
       }
       // The view's build source, and `facts`'s one unplaced rollup (its
-      // `#(rollup)` and `#@ preaggregate` measures share a grain, so
-      // one table), which stays listed beside its refusal, as a refused
+      // `#(rollup)` measures share a grain, so one table), which stays listed beside its refusal, as a refused
       // rollup does.
       expect(refusedNames.filter((n) => n.startsWith("viewed"))).toHaveLength(
          1,
@@ -172,15 +178,20 @@ describe("a database BigQuery table with no dataset is refused at plan", () => {
       // Its mechanism's not-built warning, never an error.
       expect(new Set(warnings.map((w) => w[0]))).toEqual(
          new Set([
-            "persist-not-built",
             "materialize-not-built",
-            "persist-view-not-built",
+            "materialize-view-not-built",
             "rollup-not-built",
-            // Its 0.14 code, repeated beside it this release only.
-            "preaggregate-not-built",
          ]),
       );
       expect(warnings.every((w) => w[2] === "warn")).toBe(true);
+      // Each source refused here warns for itself, `unnamed` included.
+      for (const subject of ["bare", "unnamed", "mz_bare"]) {
+         expect(warnings).toContainEqual([
+            "materialize-not-built",
+            subject,
+            "warn",
+         ]);
+      }
       expect(
          messages.some((m) => m?.includes("where a table needs a dataset")),
       ).toBe(true);

@@ -20,12 +20,13 @@ import {
    Runtime,
 } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
-import { classifyPersistSourceGate, plannedSources } from "./build_plan";
+import { classifyPersistSourceGate, gateEntryPointOf } from "./build_plan";
+import { plannedSources } from "./addressing";
 import {
    createGateClassificationDeps,
    type GateClassificationDeps,
-} from "../../gate_classification";
-import { malloyGivenToApi, type MalloyGiven } from "../../given";
+} from "../../governance/gate_classification";
+import { malloyGivensToApi, type MalloyGiven } from "../../governance/given";
 import { assertDatabasePersistNotAuthorizeGated } from "./materialization_eligibility";
 
 const ROOT = "file:///gate-classify/";
@@ -65,7 +66,7 @@ async function compileModel(model: string): Promise<{
       compiled.givens.values(),
    ) as unknown as MalloyGiven[];
    const deps = createGateClassificationDeps(
-      givens.map(malloyGivenToApi),
+      malloyGivensToApi(givens),
       "m.malloy",
    );
    return { modelDef: compiled._modelDef, materializer, deps, sources };
@@ -88,7 +89,7 @@ source: gated is base -> { select: org_id } extend {}
 `,
       );
       const outcome = await classifyPersistSourceGate(
-         sources.gated,
+         gateEntryPointOf(sources.gated),
          modelDef,
          materializer,
          deps,
@@ -128,7 +129,7 @@ source: derived is base -> { select: org_id, region } extend {}
       );
       const restrictedDeps = createGateClassificationDeps([]);
       const outcome = await classifyPersistSourceGate(
-         sources.derived,
+         gateEntryPointOf(sources.derived),
          modelDef,
          materializer,
          restrictedDeps,
@@ -162,7 +163,7 @@ source: derived is base extend {}
       );
       const restrictedDeps = createGateClassificationDeps([]);
       const outcome = await classifyPersistSourceGate(
-         sources.derived,
+         gateEntryPointOf(sources.derived),
          modelDef,
          materializer,
          restrictedDeps,
@@ -193,7 +194,7 @@ source: joiner is duckdb.sql("select 1 as x") extend {
 `,
       );
       const outcome = await classifyPersistSourceGate(
-         sources.joiner,
+         gateEntryPointOf(sources.joiner),
          modelDef,
          materializer,
          deps,
@@ -229,7 +230,7 @@ source: joiner is duckdb.sql("select 1 as x, 1 as org_id") extend {
 `,
       );
       const outcome = await classifyPersistSourceGate(
-         sources.joiner,
+         gateEntryPointOf(sources.joiner),
          modelDef,
          materializer,
          deps,
@@ -267,7 +268,7 @@ source: derived is locked extend {
 `,
       );
       const outcome = await classifyPersistSourceGate(
-         sources.derived,
+         gateEntryPointOf(sources.derived),
          modelDef,
          materializer,
          deps,
@@ -312,7 +313,7 @@ source: gated is base -> { select: org_id } extend {}
          },
       });
       const outcome = await classifyPersistSourceGate(
-         source,
+         gateEntryPointOf(source),
          modelDef,
          materializer,
          deps,

@@ -1,0 +1,108 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * What this release adds to a compiled model beside its texts and schemas, as
+ * one digest in every key: the same input under another digest is compiled again.
+ *
+ * `compiler_output.json` states it, the same on every machine and runtime:
+ *
+ * - `versions`: the packages that shape the output;
+ * - `patches`: our patches of them;
+ * - `models`: what is saved of a few fixed texts, the facts included;
+ * - `changes`: one sentence for each change of ours that `models` does not
+ *   show. Sentences, not a number: two branches that both count up would merge
+ *   without a conflict, and one value would stand for two outputs;
+ * - `sqlFacts`: the files of ours that say what an author's SQL is, as each model's
+ *   save holds it, by their hashes.
+ *
+ * Four more are in the key of a version alone, whose file holds its listing and the
+ * plan of its stored tables, so that a change of these compiles no model again:
+ *
+ * - `storedTables`: what is planned of a few fixed packages;
+ * - `listings`: what is listed of a few fixed packages;
+ * - `sqlRules`: the files of ours that say which of an author's SQL no load may
+ *   serve, by their hashes, since a version's file keeps what they said;
+ * - `planChanges`: one sentence for each change of what a file of a version holds
+ *   that these do not show.
+ *
+ * And two are in the key of a model alone that Publisher writes over stored tables
+ * (`materialization/written_models.ts`), so that a change of what it writes compiles
+ * no file again:
+ *
+ * - `written`: what is saved of those models of a few fixed packages;
+ * - `writtenChanges`: one sentence for each change that `written` does not show.
+ *
+ * `compiler_output.spec.ts`, `compile/saves/stored_tables.spec.ts`,
+ * `compile/saves/written_saves.spec.ts` and `package/version_listing.spec.ts` fail while
+ * the file is out of date, and show what to write. A release that goes back to an older compiler finds its old saves.
+ */
+
+import * as path from "path";
+import stated from "./compiler_output.json";
+import { digest } from "./digest";
+
+/** What goes into the keys, for what the file states. */
+export function outputsOf({
+   storedTables,
+   listings,
+   sqlRules,
+   planChanges,
+   written,
+   writtenChanges,
+   ...compiled
+}: typeof stated) {
+   const compilerOutput = digest([
+      "publisher-compiler-output/1",
+      compiled,
+      ...(path.sep === "\\" ? ["windows"] : []),
+   ]);
+   return {
+      compilerOutput,
+      versionOutput: digest([
+         "publisher-version-output/1",
+         compilerOutput,
+         { storedTables, listings, sqlRules, planChanges },
+      ]),
+      writtenOutput: digest([
+         "publisher-written-output/1",
+         compilerOutput,
+         { written, writtenChanges },
+      ]),
+   };
+}
+
+const outputs = outputsOf(stated);
+
+/**
+ * In the key of each model. A saved model names its files by URLs that hold a drive
+ * on Windows (core/compile_root.ts), so a server root that Windows and another
+ * system use in turn holds saves of its own for each.
+ */
+export const COMPILER_OUTPUT = outputs.compilerOutput;
+
+/** In the key of each version. */
+export const VERSION_OUTPUT = outputs.versionOutput;
+
+/**
+ * The `listings` of earlier releases, where nothing else in the file has changed since.
+ * A listing is in no model's key, so the models of those releases are still good. None
+ * now: the key of a model file changed after 0.32.2 (`changes`), so every earlier
+ * release's models are made again.
+ */
+const EARLIER_LISTINGS: readonly string[] = [];
+
+/**
+ * What a binding's row can hold where its models over stored tables are still good: this
+ * release's {@link VERSION_OUTPUT}, and those that differ from it by `listings` alone. Made
+ * from what the file states now, so any other change of it takes the earlier ones out.
+ */
+export const outputsOfGoodModels = (now: typeof stated): ReadonlySet<string> =>
+   new Set(
+      [now.listings, ...EARLIER_LISTINGS].map(
+         (listings) => outputsOf({ ...now, listings }).versionOutput,
+      ),
+   );
+
+/** In the key of each model that Publisher writes over stored tables. */
+export const WRITTEN_OUTPUT = outputs.writtenOutput;

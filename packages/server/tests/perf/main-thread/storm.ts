@@ -137,7 +137,13 @@ export interface StormResult {
    /** Positive controls: an ad-hoc query's compiles, which must be at least 1. */
    control: { queryStatus: number; queryCompiles: number };
    /** Main-thread Malloy QueryModel builds over the storm (ms2data/service#7641). */
-   queryModel: { builds: number; ms: number; byCaller: Record<string, number> };
+   queryModel: {
+      builds: number;
+      ms: number;
+      byCaller: Record<string, number>;
+      /** Positive control, after the storm ({@link countQueryModels}). */
+      controlBuilds: number;
+   };
    /**
     * One quiet load of the indexed fixture's version, from unloaded: the
     * main-thread QueryModel builds it took, against its #(index) count.
@@ -148,10 +154,44 @@ export interface StormResult {
       builds: number;
       ms: number;
       byCaller: Record<string, number>;
+      /** Positive control, after the load ({@link countQueryModels}). */
+      controlBuilds: number;
       /** The same, for three `GET …/entities` reads after it (404 before 0.12.1). */
       entitiesOk: boolean;
       entitiesBuilds: number;
       entitiesMs: number;
+   };
+   /**
+    * Quiet loads of the fixture with the most `#(index)` dimensions, from
+    * unloaded, in one probe window: the event-loop time spent in blocks of
+    * 50 ms or more, per load. 0.18.11 walked each indexed source on the main
+    * thread after every load (#2190), hundreds of ms in a block for a
+    * fleet-sized indexed package, which the storm's own figures, mixed over
+    * every package, did not separate.
+    */
+   largeIndexedLoad: {
+      ok: boolean;
+      fixture: string;
+      indexedDimensions: number;
+      loads: number;
+      blockedMsOver50PerLoad: number;
+      mainThreadCpuMsPerLoad: number;
+      maxBlockMs: number;
+   };
+   /**
+    * One quiet load of the indexed fixture whose indexes reach persisted
+    * sources (`mat-index`), from unloaded: the main-thread QueryModel builds
+    * by caller. The load worker compiles, so the load itself makes none
+    * (`unexpectedBuilds`, verdict.ts, says which callers do not count), and
+    * the positive control is a query of its own (`controlBuilds`).
+    */
+   persistedIndexLoad: {
+      ok: boolean;
+      fixture: string;
+      builds: number;
+      byCaller: Record<string, number>;
+      /** Positive control, after the load ({@link countQueryModels}). */
+      controlBuilds: number;
    };
    maxRssBytes: number;
 }
@@ -168,7 +208,6 @@ const SERVER_ENV: Record<string, string> = {
    NODE_ENV: "production",
    PUBLISHER_PACKAGE_VERSIONING: "on",
    // Dev and staging's setting, where the bind path regressed (ms2data/service#7795).
-   PUBLISHER_MATERIALIZE: "true",
    PACKAGE_LOAD_WORKERS: "4",
    // The governor only runs with a limit; prod ticks it every 2 s. The limit
    // is far above what the storm holds, so it never refuses a load.
@@ -285,6 +324,13 @@ async function stopServer(s: Server): Promise<void> {
    rmSync(s.root, { recursive: true, force: true });
 }
 
+/** The jobs among `dispatches` that compile a version: `make-saves` since 0.31.0. */
+const loadsIn = (dispatches: Record<string, number>): number =>
+   ["load-package", "load-package+manifest", "make-saves"].reduce(
+      (n, type) => n + (dispatches[type] ?? 0),
+      0,
+   );
+
 /**
  * Wait until the main thread is quiet: two consecutive one-second windows
  * with no Malloy compile, no QueryModel build and no load dispatched, so
@@ -299,11 +345,7 @@ async function waitQuiet(s: Server, limitMs = 120_000): Promise<number> {
    while (Date.now() - start < limitMs) {
       await Bun.sleep(1000);
       const w = await readProbe(s, true);
-      const busy =
-         w.compiles +
-         w.queryModelBuilds +
-         (w.dispatches["load-package"] ?? 0) +
-         (w.dispatches["load-package+manifest"] ?? 0);
+      const busy = w.compiles + w.queryModelBuilds + loadsIn(w.dispatches);
       quietFor = busy === 0 ? quietFor + 1 : 0;
       if (quietFor >= 2) return Date.now() - start;
    }
@@ -497,16 +539,17 @@ async function writeManifests(
    tables: string[],
    dir: string,
 ): Promise<boolean> {
+   // `…/build-plan` serves the plan on every build the harness compares,
+   // the anchor baseline included; the package response's inline copy is
+   // off by default.
    const r = await call(
       "GET",
-      `${s.api}/environments/${p.env}/packages/${p.pkg}?versionId=${p.version}`,
+      `${s.api}/environments/${p.env}/packages/${p.pkg}/build-plan?versionId=${p.version}`,
    );
    if (r.status !== 200) return false;
-   const plan = (
-      JSON.parse(r.body) as {
-         buildPlan?: { sources?: Record<string, BuildPlanSource> };
-      }
-   ).buildPlan;
+   const plan = JSON.parse(r.body) as {
+      sources?: Record<string, BuildPlanSource>;
+   };
    const persisted = Object.values(plan?.sources ?? {})
       .map((src) => ({
          name: src.name ?? String(src.sourceID ?? "").split("@")[0],
@@ -569,6 +612,39 @@ async function getContext(s: Server, p: Placed): Promise<Answer> {
       ? { ...a, status: 599 }
       : a;
 }
+
+/**
+ * The positive control for a count of main-thread QueryModel builds: how many
+ * one ad-hoc query over a generated package (`gen-index`, `mat-index`) counts,
+ * in a window of its own. The query declares a source, so its model is new and
+ * Malloy must build a QueryModel for it, on the main thread, in every release.
+ * A query over the package's own model would not do: the server keeps that
+ * model's QueryModel, and a background index read may have built it first.
+ */
+async function countQueryModels(
+   s: Server,
+   p: Placed,
+   pkgUrl: string,
+): Promise<number> {
+   await readProbe(s, true);
+   const a = await call("POST", `${pkgUrl}/models/index.malloy/query`, {
+      query:
+         "source: mtr_control is sales_1_1 extend { dimension: mtr_one is 1 }\n" +
+         "run: mtr_control -> { aggregate: n is count() }",
+      versionId: p.version,
+   });
+   const w = await readProbe(s, true);
+   if (a.status !== 200) {
+      console.error(
+         `[mtr] the control query on ${p.pkg} answered ${a.status}: ${a.body.slice(0, 300)}`,
+      );
+      return 0;
+   }
+   return w.queryModelBuilds;
+}
+
+/** Quiet loads of the largest indexed fixture (`largeIndexedLoad`). */
+const LARGE_INDEXED_LOADS = 3;
 
 async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
    const fixtures = set.fixtures.filter(
@@ -703,6 +779,7 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
          builds: 0,
          ms: 0,
          byCaller: {},
+         controlBuilds: 0,
          entitiesOk: false,
          entitiesBuilds: 0,
          entitiesMs: 0,
@@ -732,8 +809,90 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
             builds: loaded.queryModelBuilds,
             ms: loaded.queryModelMs,
             byCaller: loaded.queryModelByCaller,
+            controlBuilds: await countQueryModels(s, ip, pkgUrl(ip)),
             entitiesBuilds: read.queryModelBuilds,
             entitiesMs: read.queryModelMs,
+         };
+      }
+
+      // Quiet check: loads of the largest indexed package, each from
+      // unloaded, in one window.
+      const largest = fixtures.find((f) => f.indexProbe === "blocking");
+      const lp = largest
+         ? placement.find((x) => x.pkg === largest.name)
+         : undefined;
+      let largeIndexedLoad: StormResult["largeIndexedLoad"] = {
+         ok: false,
+         fixture: largest?.name ?? "",
+         indexedDimensions: largest?.indexedDimensions ?? 0,
+         loads: 0,
+         blockedMsOver50PerLoad: 0,
+         mainThreadCpuMsPerLoad: 0,
+         maxBlockMs: 0,
+      };
+      if (lp) {
+         await call("DELETE", `${pkgUrl(lp)}/versions/${lp.version}`);
+         quietMs.push(await waitQuiet(s));
+         const opened = await readProbe(s, true);
+         let ok = true;
+         for (let i = 0; i < LARGE_INDEXED_LOADS; i++) {
+            if (i > 0) {
+               await call("DELETE", `${pkgUrl(lp)}/versions/${lp.version}`);
+            }
+            const a = await call(
+               "POST",
+               `${s.api}/environments/${lp.env}/packages`,
+               { name: lp.pkg, location: lp.dir },
+            );
+            ok &&= a.status >= 200 && a.status < 300;
+         }
+         const loaded = await settle(s);
+         largeIndexedLoad = {
+            ...largeIndexedLoad,
+            ok,
+            loads: LARGE_INDEXED_LOADS,
+            blockedMsOver50PerLoad: Math.round(
+               loaded.blockedMsOver50 / LARGE_INDEXED_LOADS,
+            ),
+            mainThreadCpuMsPerLoad: Math.round(
+               (loaded.mainThreadCpuMs - opened.mainThreadCpuMs) /
+                  LARGE_INDEXED_LOADS,
+            ),
+            maxBlockMs: loaded.maxBlockMs,
+         };
+      }
+
+      // Quiet check: one load of the indexed package whose indexes reach
+      // persisted sources, from unloaded.
+      const persistedIndexed = fixtures.find(
+         (f) => f.indexProbe === "persisted",
+      );
+      const pp = persistedIndexed
+         ? placement.find((x) => x.pkg === persistedIndexed.name)
+         : undefined;
+      let persistedIndexLoad: StormResult["persistedIndexLoad"] = {
+         ok: false,
+         fixture: persistedIndexed?.name ?? "",
+         builds: 0,
+         byCaller: {},
+         controlBuilds: 0,
+      };
+      if (pp) {
+         await call("DELETE", `${pkgUrl(pp)}/versions/${pp.version}`);
+         quietMs.push(await waitQuiet(s));
+         await readProbe(s, true);
+         const a = await call(
+            "POST",
+            `${s.api}/environments/${pp.env}/packages`,
+            { name: pp.pkg, location: pp.dir },
+         );
+         const loaded = await settle(s);
+         persistedIndexLoad = {
+            ...persistedIndexLoad,
+            ok: a.status >= 200 && a.status < 300,
+            builds: loaded.queryModelBuilds,
+            byCaller: loaded.queryModelByCaller,
+            controlBuilds: await countQueryModels(s, pp, pkgUrl(pp)),
          };
       }
 
@@ -848,6 +1007,17 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
       const after = await readProbe(s);
       maxRss = Math.max(maxRss, after.rssBytes);
 
+      // Positive control: the QueryModel hook still counts after the storm,
+      // which may have unloaded the package, so load it first.
+      let stormControlBuilds = 0;
+      if (ip) {
+         await call("POST", `${s.api}/environments/${ip.env}/packages`, {
+            name: ip.pkg,
+            location: ip.dir,
+         });
+         stormControlBuilds = await countQueryModels(s, ip, pkgUrl(ip));
+      }
+
       // Quiet check after the storm: /status after unloads starts no load.
       const toUnload = envs
          .map((env) => placement.find((x) => x.env === env)!)
@@ -869,8 +1039,6 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
       await Bun.sleep(1000);
       const statusLoads = await readProbe(s);
 
-      const loadsIn = (d: Record<string, number>) =>
-         (d["load-package"] ?? 0) + (d["load-package+manifest"] ?? 0);
       const completedOps = Object.values(ops).reduce(
          (n, x) =>
             n + x.ok + Object.values(x.failed).reduce((a, b) => a + b, 0),
@@ -930,8 +1098,11 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
             builds: after.queryModelBuilds,
             ms: after.queryModelMs,
             byCaller: after.queryModelByCaller,
+            controlBuilds: stormControlBuilds,
          },
          indexedLoad,
+         largeIndexedLoad,
+         persistedIndexLoad,
          maxRssBytes: maxRss,
       };
       writeFileSync(o.out, JSON.stringify(result, null, 2));
@@ -942,7 +1113,8 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
             `longest block ${result.maxBlockMs} ms, re-bind compiles ${rebind.compiles}, ` +
             `status-started loads ${result.statusLoads.loadDispatches}, ` +
             `main-thread QueryModel builds ${after.queryModelBuilds} (${after.queryModelMs} ms), ` +
-            `indexed load ${indexedLoad.builds} builds for ${indexedLoad.indexedDimensions} #(index)`,
+            `indexed load ${indexedLoad.builds} builds for ${indexedLoad.indexedDimensions} #(index), ` +
+            `${largeIndexedLoad.fixture} blocked ${largeIndexedLoad.blockedMsOver50PerLoad} ms/load in blocks >= 50 ms`,
       );
    } finally {
       await stopServer(s);

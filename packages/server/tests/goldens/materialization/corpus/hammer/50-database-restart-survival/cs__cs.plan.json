@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -13,11 +12,42 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/cs/cs.malloy": "persist"
+      "daily@<hammer>/cs/cs.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/cs/cs.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "cs_daily"
+        },
+        "sourceID": "daily@<hammer>/cs/cs.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/cs/cs.malloy": {
@@ -49,6 +79,7 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/cs/cs.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "cs_daily"
         },
@@ -67,13 +98,19 @@
         "freshness": null,
         "modelPath": "cs.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.cs_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "13ac021bf3329e7ff66c610d268277c80237b282ffa80e41aa6209944d96ea66",
+        "sourceEntityId": "5b6eeb5c192f24c2cd088a601a0bef9d8beaff2a1e4198570f54c5823ec3924c",
         "sourceID": "daily@<hammer>/cs/cs.malloy",
-        "sql": "sha256:cd5cdfd7b5e9e87a"
+        "sql": "sha256:6a506754f9e08350"
       }
     }
   }

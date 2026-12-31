@@ -51,14 +51,12 @@ describe("DuckDB storage stack (integration)", () => {
       const env = await repo.createEnvironment({
          name: "prod",
          path: "/srv/prod",
-         metadata: { owner: "platform" },
       });
       expect(env.id).toBeTruthy();
 
       const pkg = await repo.createPackage({
          environmentId: env.id,
          name: "sales",
-         manifestPath: "/srv/prod/sales/publisher.json",
       });
 
       await repo.createConnection({
@@ -75,7 +73,13 @@ describe("DuckDB storage stack (integration)", () => {
       ]);
       const conns = await repo.listConnections(env.id);
       expect(conns.map((c) => c.name)).toEqual(["warehouse"]);
-      expect(conns[0].config).toEqual({ account: "acct", warehouse: "wh" });
+      // Read back from its settings, with the row's name and type.
+      expect(conns[0].config).toEqual({
+         name: "warehouse",
+         type: "snowflake",
+         account: "acct",
+         warehouse: "wh",
+      });
       expect(pkg.environmentId).toBe(env.id);
    });
 
@@ -84,7 +88,7 @@ describe("DuckDB storage stack (integration)", () => {
       const env = await repo.createEnvironment({
          name: "persisted",
          path: "/srv/persisted",
-         metadata: { keep: true },
+         description: "kept",
       });
       await repo.createConnection({
          environmentId: env.id,
@@ -106,12 +110,17 @@ describe("DuckDB storage stack (integration)", () => {
          const repo2 = reopened.getRepository();
          const env2 = await repo2.getEnvironmentByName("persisted");
          expect(env2).not.toBeNull();
-         expect(env2!.metadata).toEqual({ keep: true });
+         expect(env2!.description).toBe("kept");
          expect(env2!.createdAt).toBeInstanceOf(Date);
 
          const conns = await repo2.listConnections(env2!.id);
          expect(conns.map((c) => c.name)).toEqual(["pg"]);
-         expect(conns[0].config).toEqual({ host: "db.internal", port: 5432 });
+         expect(conns[0].config).toEqual({
+            name: "pg",
+            type: "postgres",
+            host: "db.internal",
+            port: 5432,
+         });
       } finally {
          await reopened.close();
       }

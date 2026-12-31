@@ -1,5 +1,5 @@
 ##! experimental.givens
-## artifact { layout=linear title="Unbound given" tiles=["orders -> { where: org_id = $ORG; aggregate: c }"] }
+## artifact { layout="linear" title="Unbound given" tiles=["orders -> { where: org_id = $ORG; aggregate: c }"] }
 
 given: ORG :: number
 

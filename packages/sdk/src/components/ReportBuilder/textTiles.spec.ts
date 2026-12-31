@@ -22,7 +22,7 @@ import { whatMoved } from "./__test__/inventory";
 
 const NOTEBOOK = `##! experimental.givens
 ##" A review.
-## artifact { layout=linear title="Review" tiles=[intro { kind=text }, "a_tiles -> cell_1", outro { kind=text colspan=6 break }] }
+## artifact { layout="linear" title="Review" tiles=["intro" { kind="text" }, "a_tiles -> cell_1", "outro" { kind="text" colspan=6 break }] }
 import { a } from "../m.malloy"
 
 ##|(markdown) intro
@@ -71,15 +71,15 @@ async function writes(
 
 describe("readTileList", () => {
    it("splits quoted and object entries and keeps them as written", () => {
-      const line = `## artifact { title="x" tiles=[a { kind=text colspan=6 }, "s -> v", b{kind=text}] }`;
+      const line = `## artifact { title="x" tiles=["a" { kind="text" colspan=6 }, "s -> v", "b"{kind="text"}] }`;
       const list = readTileList(line);
       expect(list?.entries.map((e) => e.text)).toEqual([
-         "a { kind=text colspan=6 }",
+         '"a" { kind="text" colspan=6 }',
          '"s -> v"',
-         "b{kind=text}",
+         '"b"{kind="text"}',
       ]);
       expect(line.slice(list!.open, list!.close + 1)).toBe(
-         '[a { kind=text colspan=6 }, "s -> v", b{kind=text}]',
+         '["a" { kind="text" colspan=6 }, "s -> v", "b"{kind="text"}]',
       );
    });
 
@@ -154,7 +154,7 @@ describe("readDashboardDocument: text tiles and layout", () => {
 
    it("refuses a notebook with no tiles list: the cell format is no longer read", async () => {
       const result = await readDashboardDocument(
-         `## artifact { layout=linear title="Old" }\nimport { a } from "../m.malloy"\n\nrun: a -> v\n`,
+         `## artifact { layout="linear" title="Old" }\nimport { a } from "../m.malloy"\n\nrun: a -> v\n`,
       );
       if (!readFailed(result)) throw new Error("expected a refusal");
       expect(result.reason).toBe(CELLS_REMOVED_REASON);
@@ -162,7 +162,7 @@ describe("readDashboardDocument: text tiles and layout", () => {
 
    it("refuses a grid report with no tiles list for a missing tile list", async () => {
       const result = await readDashboardDocument(
-         `## artifact { layout=grid title="D" }\nimport { a } from "../m.malloy"\n`,
+         `## artifact { layout="grid" title="D" }\nimport { a } from "../m.malloy"\n`,
       );
       if (!readFailed(result)) throw new Error("expected a refusal");
       expect(result.reason).not.toBe(CELLS_REMOVED_REASON);
@@ -179,16 +179,16 @@ describe("readDashboardDocument: text tiles and layout", () => {
 
    it("reads an empty tiles list on a notebook as a layout notebook with no tiles", async () => {
       const document = await openDocument(
-         `## artifact { layout=linear title="E" tiles=[] }\n`,
+         `## artifact { layout="linear" title="E" tiles=[] }\n`,
       );
       expect(document.tiles).toEqual([]);
       expect(document.layout).toBe("linear");
    });
 
-   it("refuses an entry that is neither quoted nor kind=text", async () => {
+   it('refuses an entry that is neither quoted nor kind="text"', async () => {
       const result = await readDashboardDocument(
          NOTEBOOK.replace(
-            "outro { kind=text colspan=6 break }",
+            '"outro" { kind="text" colspan=6 break }',
             "outro { kind=md }",
          ),
       );
@@ -206,7 +206,7 @@ describe("readDashboardDocument: text tiles and layout", () => {
 
    it("refuses two text tiles of one name", async () => {
       const result = await readDashboardDocument(
-         NOTEBOOK.replace("outro {", "intro {"),
+         NOTEBOOK.replace('"outro" {', '"intro" {'),
       );
       if (!readFailed(result)) throw new Error("expected a refusal");
       expect(result.reason).toContain("intro");
@@ -261,7 +261,7 @@ describe("spliceDashboardDocument: text tiles", () => {
          });
       });
       expect(out).toContain(
-         'tiles=[intro { kind=text }, middle { kind=text colspan=6 }, "a_tiles -> cell_1", outro { kind=text colspan=6 break }]',
+         'tiles=["intro" { kind="text" }, "middle" { kind="text" colspan=6 }, "a_tiles -> cell_1", "outro" { kind="text" colspan=6 break }]',
       );
       expect(out.endsWith("##|(markdown) middle\nBetween.\n|##\n")).toBe(true);
       // Nothing above the appended block moved.
@@ -288,7 +288,7 @@ describe("spliceDashboardDocument: text tiles", () => {
       const { out, document } = await writes(bare, (d) => {
          d.tiles.unshift({ kind: "text", name: "lead", markdown: "Lead." });
       });
-      expect(out).toContain('tiles=[lead { kind=text }, "a_tiles -> x"]');
+      expect(out).toContain('tiles=["lead" { kind="text" }, "a_tiles -> x"]');
       expect(out).toContain(
          "\n\n##|(markdown) lead\nLead.\n|##\n\nsource: a_tiles is a extend",
       );
@@ -314,7 +314,7 @@ describe("spliceDashboardDocument: text tiles", () => {
       });
       expect(out).toBe(
          NOTEBOOK.replace(
-            ", outro { kind=text colspan=6 break }]",
+            ', "outro" { kind="text" colspan=6 break }]',
             "]",
          ).replace("\n##|(markdown) outro\nBye.\n|##\n", ""),
       );
@@ -326,7 +326,7 @@ describe("spliceDashboardDocument: text tiles", () => {
       });
       expect(out).not.toContain("##|(markdown) intro");
       expect(out).not.toMatch(/\n\n\n/);
-      expect(out).toContain('tiles=["a_tiles -> cell_1", outro');
+      expect(out).toContain('tiles=["a_tiles -> cell_1", "outro"');
    });
 
    it("removes a listed text tile whose block is already gone", async () => {
@@ -355,7 +355,7 @@ describe("spliceDashboardDocument: text tiles", () => {
       expect(afterLast.out).toContain(
          "Bye.\n|##\n\n##|(markdown) coda\nEnd.\n|##\n",
       );
-      const bare = `## artifact { layout=linear tiles=[] }\nimport { a } from "../m.malloy"\n`;
+      const bare = `## artifact { layout="linear" tiles=[] }\nimport { a } from "../m.malloy"\n`;
       const none = await writes(bare, (d) => {
          d.tiles.push({ kind: "text", name: "solo", markdown: "Only." });
       });
@@ -369,7 +369,7 @@ describe("spliceDashboardDocument: text tiles", () => {
          d.tiles.reverse();
       });
       expect(out).toContain(
-         'tiles=[outro { kind=text colspan=6 break }, "a_tiles -> cell_1", intro { kind=text }]',
+         'tiles=["outro" { kind="text" colspan=6 break }, "a_tiles -> cell_1", "intro" { kind="text" }]',
       );
       expect(document.tiles.map((t) => t.name)).toEqual([
          "outro",
@@ -386,8 +386,8 @@ describe("spliceDashboardDocument: text tiles", () => {
 
    it("changes a text tile's width and row break in its entry, keeping any other property", async () => {
       const source = NOTEBOOK.replace(
-         "outro { kind=text colspan=6 break }",
-         'outro { kind=text note="a  b break colspan=1" colspan=6 break }',
+         '"outro" { kind="text" colspan=6 break }',
+         '"outro" { kind="text" note="a  b break colspan=1" colspan=6 break }',
       );
       const { out, document } = await writes(source, (d) => {
          const outro = text(d, "outro");
@@ -395,7 +395,7 @@ describe("spliceDashboardDocument: text tiles", () => {
          delete outro.break;
       });
       expect(out).toContain(
-         'outro { kind=text note="a  b break colspan=1" colspan=4 }',
+         '"outro" { kind="text" note="a  b break colspan=1" colspan=4 }',
       );
       expect(text(document, "outro")).toMatchObject({ colspan: 4 });
       expect(text(document, "outro").break).toBeUndefined();
@@ -404,7 +404,7 @@ describe("spliceDashboardDocument: text tiles", () => {
          delete text(d, "outro").colspan;
       });
       expect(cleared.out).toContain(
-         'outro { kind=text note="a  b break colspan=1" break }',
+         '"outro" { kind="text" note="a  b break colspan=1" break }',
       );
    });
 
@@ -414,7 +414,7 @@ describe("spliceDashboardDocument: text tiles", () => {
          text(d, "intro").break = true;
       });
       expect(out).toContain(
-         'tiles=[intro { kind=text colspan=12 break }, "a_tiles -> cell_1"',
+         'tiles=["intro" { kind="text" colspan=12 break }, "a_tiles -> cell_1"',
       );
    });
 
@@ -505,7 +505,7 @@ describe("spliceDashboardDocument: text tiles", () => {
 
       it("refuses removing the last tile of a list", async () => {
          const reason = await refused(
-            `## artifact { title="T" tiles=[only { kind=text }] }\n\n##|(markdown) only\nx\n|##\n`,
+            `## artifact { title="T" tiles=["only" { kind="text" }] }\n\n##|(markdown) only\nx\n|##\n`,
             (d) => {
                d.tiles = [];
             },
@@ -525,7 +525,7 @@ describe("spliceDashboardDocument: text tiles", () => {
 describe("spliceDashboardDocument: text edits move nothing else", () => {
    const RICH = `// the page
 ##! experimental.givens
-## artifact { layout=linear title="Rich" tiles=[intro { kind=text }, "a_tiles -> cell_1", "a_tiles -> cell_2"] }
+## artifact { layout="linear" title="Rich" tiles=["intro" { kind="text" }, "a_tiles -> cell_1", "a_tiles -> cell_2"] }
 import { a } from "../m.malloy"
 
 // about the intro
@@ -605,7 +605,7 @@ describe("spliceDashboardDocument: switching layout", () => {
          delete d.columns;
       });
       expect(out).toContain(
-         '## artifact { title="D" tiles=["a_tiles -> x"] layout=linear }',
+         '## artifact { title="D" tiles=["a_tiles -> x"] layout="linear" }',
       );
       expect(out).not.toContain("dashboard {");
       expect(document.layout).toBe("linear");
@@ -615,14 +615,14 @@ describe("spliceDashboardDocument: switching layout", () => {
       );
    });
 
-   it("turns a linear report back into a grid: layout=grid, width written", async () => {
+   it('turns a linear report back into a grid: layout="grid", width written', async () => {
       const { out, document } = await writes(NOTEBOOK, (d) => {
          d.layout = "grid";
          d.columns = 12;
       });
-      expect(out).toContain("layout=grid");
-      expect(out).not.toContain("layout=linear");
-      expect(out).toContain("kind=text");
+      expect(out).toContain('layout="grid"');
+      expect(out).not.toContain('layout="linear"');
+      expect(out).toContain('kind="text"');
       expect(out).toContain("dashboard { columns=12 }");
       expect(document.layout).toBe("grid");
       expect(document.columns).toBe(12);
@@ -632,27 +632,27 @@ describe("spliceDashboardDocument: switching layout", () => {
       const { out } = await writes(NOTEBOOK, (d) => {
          d.layout = "grid";
       });
-      expect(out).toBe(NOTEBOOK.replace("layout=linear", "layout=grid"));
+      expect(out).toBe(NOTEBOOK.replace('layout="linear"', 'layout="grid"'));
       const back = await writes(out, (d) => {
          d.layout = "linear";
       });
       expect(back.out).toBe(NOTEBOOK);
    });
 
-   it("does not take a text tile's kind=text for the document's layout", async () => {
-      const source = `## artifact { tiles=[a { kind=text }] title="T" }\n\n##|(markdown) a\nx\n|##\n`;
+   it("does not take a text tile's kind=\"text\" for the document's layout", async () => {
+      const source = `## artifact { tiles=["a" { kind="text" }] title="T" }\n\n##|(markdown) a\nx\n|##\n`;
       const { out, document } = await writes(source, (d) => {
          d.layout = "linear";
       });
-      expect(out).toContain("a { kind=text }");
-      expect(out).toContain("layout=linear");
+      expect(out).toContain('"a" { kind="text" }');
+      expect(out).toContain('layout="linear"');
       expect(document.layout).toBe("linear");
       const back = await writes(out, (d) => {
          d.layout = "grid";
       });
-      expect(back.out).toContain("a { kind=text }");
-      expect(back.out).toContain("layout=grid");
-      expect(back.out).not.toContain("layout=linear");
+      expect(back.out).toContain('"a" { kind="text" }');
+      expect(back.out).toContain('layout="grid"');
+      expect(back.out).not.toContain('layout="linear"');
    });
 
    it("keeps the width through a switch to linear, and never writes a linear report's width", async () => {
@@ -662,7 +662,7 @@ describe("spliceDashboardDocument: switching layout", () => {
          layout: "linear",
       });
       if (spliceFailed(result)) throw new Error(result.reason);
-      expect(result.source).toContain("layout=linear");
+      expect(result.source).toContain('layout="linear"');
       const reason = await refused(NOTEBOOK, (d) => {
          d.columns = 6;
       });

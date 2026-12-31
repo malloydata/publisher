@@ -18,11 +18,11 @@ import {
    EmbeddingProvider,
    _setEmbeddingProviderForTests,
 } from "../retrieval/llm/embedding_provider";
-import type { Environment } from "../service/environment";
-import type { EnvironmentCatalog } from "../service/environment_ports";
+import type { Environment } from "../service/environment/environment";
+import type { EnvironmentCatalog } from "../service/server_root/environment_ports";
 import { RetrievalRegistry } from "../retrieval/registry";
 import { RetrievalService } from "../retrieval/service";
-import type { RetryPolicy } from "../service/http_retry";
+import type { RetryPolicy } from "../http_retry";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import {
    createCatalogTables,
@@ -45,6 +45,8 @@ export interface ScriptedChat {
    model: ChatModel;
    /** Every prompt the model received, in arrival order (repair re-asks included). */
    prompts: string[];
+   /** The system prompt of every request, in the same order as `prompts`. */
+   systems: Array<string | undefined>;
    /** The `maxTokens` of every request, in arrival order. */
    maxTokens: Array<number | undefined>;
    /** Most requests ever in flight at once. */
@@ -60,12 +62,14 @@ export function scriptedChat(
    options: { delayMs?: number } = {},
 ): ScriptedChat {
    const prompts: string[] = [];
+   const systems: Array<string | undefined> = [];
    const maxTokens: Array<number | undefined> = [];
    let inFlight = 0;
    let peak = 0;
    const raw: RawChat = {
       async send(req) {
          prompts.push(req.prompt);
+         systems.push(req.system);
          maxTokens.push(req.maxTokens);
          inFlight += 1;
          peak = Math.max(peak, inFlight);
@@ -86,6 +90,7 @@ export function scriptedChat(
          retry: NO_WAIT_RETRY,
       }),
       prompts,
+      systems,
       maxTokens,
       maxInFlight: () => peak,
    };
@@ -156,7 +161,7 @@ export function stubEmbeddingProvider(): EmbeddingProvider {
    );
 }
 
-export type Handler = (
+type Handler = (
    params: Record<string, unknown>,
    extra?: unknown,
 ) => Promise<{
@@ -205,6 +210,7 @@ export async function semanticHarness(): Promise<SemanticHarness> {
          const environment = {
             getPackage: async () => pkg,
             getStaleCompileErrors: () => stale,
+            listApiConnections: () => [],
          } as unknown as Environment;
          const store: EnvironmentCatalog = {
             getEnvironment: async () => environment,

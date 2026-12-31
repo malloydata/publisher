@@ -129,7 +129,7 @@ describe("AGENTS.md: a workspace whose package.json is someone else's", () => {
    test("mixes: an npm start that is ours, a reset that is not", () => {
       writePackageJson({
          start:
-            `npx -y @malloy-publisher/server --server_root . ` +
+            `npx -y @malloy-publisher/server --root . ` +
             `--config ./publisher.config.json --host 127.0.0.1 ` +
             `--watch-env default`,
          reset: "./wipe-db.sh",
@@ -185,7 +185,7 @@ describe("AGENTS.md: the bind address", () => {
    test("tells the reader to read --host rather than asserting loopback", () => {
       writePackageJson({
          start:
-            `npx -y @malloy-publisher/server --server_root . ` +
+            `npx -y @malloy-publisher/server --root . ` +
             `--config ./publisher.config.json --host 0.0.0.0 ` +
             `--watch-env default`,
       });
@@ -214,7 +214,7 @@ describe("AGENTS.md: prose about the commands swaps with the commands", () => {
       expect(agents).not.toContain("if it goes through npm");
       // Whatever it says about the port flags, it does not describe them as
       // sitting behind a separator this workspace's commands do not carry.
-      for (const line of agents.split("\n")) {
+      for (const line of agents.split(/\r?\n/)) {
          if (line.includes("separator")) {
             expect(line).toMatch(/where|if/i);
          }

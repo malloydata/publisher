@@ -1,0 +1,22 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# Two local Publishers: the model under test, which the answering agent queries, and the truth
+# package, which only the scoring scripts query. Run examples/feederwatch/scripts/fetch.sh first.
+
+[model]
+environment = "examples"
+package     = "feederwatch"
+repo        = "../../feederwatch"
+port        = 4811
+mcp_port    = 4812
+
+[truth]
+environment = "truth"
+package_dir = "../../feederwatch-truth"
+port        = 4881
+mcp_port    = 4882
+
+[paths]
+# Every run of this set is answered by the same server release.
+publisher_version = "0.22.1"

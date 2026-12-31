@@ -1,0 +1,78 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+##! experimental.access_modifiers
+
+#(doc) FeederWatch site descriptions: one row per site per season, as the participant described the count site that season (yard, nearby habitat, feeders, cats and squirrels, housing density). Not every site files a description every season. Holds the same seasons as the observations.
+source: sites is duckdb.table('data/sites.parquet')
+include {
+  public:
+    #(doc) Latitude of the count site, in decimal degrees. Usually the participant's home, so it locates a person.
+    latitude
+
+    #(doc) Longitude of the count site, in decimal degrees. Usually the participant's home, so it locates a person.
+    longitude
+
+  internal: *
+}
+extend {
+  dimension:
+    #(doc) Site (location) identifier, such as "L100016".
+    site_id is loc_id
+
+    #(doc) The season this description applies to, named by the year it starts: season 2023 runs November 2023 to April 2024. Naming by the start year is this model's convention; FeederWatch's own project period names it by the end year ("PFW_2024").
+    # number="0"
+    season is cast(substr(proj_period_id, 5, 4) as number) - 1
+
+    #(doc) Housing density around the site as a code: 1 rural, 2 rural/suburban, 3 suburban, 4 urban.
+    housing_density_code is housing_density
+
+    #(index)
+    #(doc) Housing density around the site, in words: Rural, Rural/suburban, Suburban or Urban.
+    housing_density_label is housing_density ?
+      pick 'Rural' when 1
+      pick 'Rural/suburban' when 2
+      pick 'Suburban' when 3
+      pick 'Urban' when 4
+      else null
+
+    #(doc) True when the participant reported cats in the count area.
+    has_cats is cats = 1
+
+    #(doc) True when the participant reported squirrels in the count area.
+    has_squirrels is squirrels = 1
+
+    #(doc) True when the participant feeds birds year-round.
+    feeds_year_round is fed_yr_round = 1
+
+    #(doc) Total feeders of every kind the participant reported (suet, ground, hanging, platform, hummingbird, water, thistle, fruit, hopper, tube, other), counting a blank as zero.
+    total_feeders is
+      ifnull(numfeeders_suet, 0) + ifnull(numfeeders_ground, 0) + ifnull(numfeeders_hanging, 0)
+      + ifnull(numfeeders_platfrm, 0) + ifnull(numfeeders_humming, 0) + ifnull(numfeeders_water, 0)
+      + ifnull(numfeeders_thistle, 0) + ifnull(numfeeders_fruit, 0) + ifnull(numfeeders_hopper, 0)
+      + ifnull(numfeeders_tube, 0) + ifnull(numfeeders_other, 0)
+
+  measure:
+    #(doc) Number of site descriptions, one per site per season.
+    site_description_count is count()
+
+    #(doc) Number of distinct sites described.
+    described_site_count is count(loc_id)
+
+    #(doc) Average total feeders per site description. A description that left every feeder question blank counts as zero feeders.
+    avg_feeders is total_feeders.avg()
+
+  #(doc) Site descriptions and average feeders per site, each season.
+  view: sites_by_season is {
+    group_by: season
+    aggregate: site_description_count, avg_feeders
+    order_by: season
+  }
+
+  #(doc) Sites described in season 2023, by housing density.
+  view: housing_density_2023 is {
+    where: season = 2023
+    group_by: housing_density_label
+    aggregate: described_site_count
+  }
+}

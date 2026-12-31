@@ -84,7 +84,7 @@ describe("a versioned package's sub-resources", () => {
       expect((await at("/status")).json).toMatchObject({
          versionId: "2.0.0",
          loaded: true,
-         archiveStatus: "unarchive",
+         archived: false,
       });
       expect((await at("/status", "1.0.0")).json).toMatchObject({
          versionId: "1.0.0",
@@ -105,12 +105,9 @@ describe("a versioned package's sub-resources", () => {
       }
    }, 60_000);
 
-   it("with inline fields off, GET /status lists one slim entry per version", async () => {
-      // Installed over the process's variables, which do not hold the suite's
-      // versioning, so this keeps it on beside inline fields off.
+   it("GET /status lists one slim entry per version, even with the retired inline setting on", async () => {
       restoreInline = installVariables({
-         PUBLISHER_PACKAGE_VERSIONING: "on",
-         PUBLISHER_PACKAGE_INLINE_FIELDS: "off",
+         PUBLISHER_PACKAGE_INLINE_FIELDS: "on",
       });
       const entries = await r.statusEntries("shop");
       expect(entries.map((e) => e.versionId).sort()).toEqual([
@@ -119,16 +116,23 @@ describe("a versioned package's sub-resources", () => {
       ]);
       for (const entry of entries) {
          expect(Object.keys(entry).sort()).toEqual([
-            "archiveStatus",
+            "archived",
+            // What confirms a bind: the slim entry keeps it.
+            "boundManifestDigest",
             "boundManifestUri",
+            "contentHash",
             "latestVersion",
             "loaded",
             "manifestBindingStatus",
             "name",
             "resource",
+            "saved",
             "status",
             "versionId",
          ]);
+         expect(entry.contentHash).toMatch(/^[0-9a-f]{64}$/);
       }
+      // The two versions hold different models.
+      expect(new Set(entries.map((e) => e.contentHash)).size).toBe(2);
    }, 60_000);
 });

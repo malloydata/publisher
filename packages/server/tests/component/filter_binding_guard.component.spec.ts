@@ -17,7 +17,7 @@
  * `buildGatedModel` to skip `Model.create`'s load-time preflight — same
  * convention, and same two helpers (copied rather than imported, this
  * file's own convention already documented in
- * `tests/component/authorize/load_validation.spec.ts`), as that file.
+ * `tests/component/authorize/load_validation.component.spec.ts`), as that file.
  *
  * `org_id`/`owner` are deliberately DIFFERENT per row (see `SEED_SQL`) so a
  * misbound query returns a DIFFERENT row set than the correctly-bound query,
@@ -25,7 +25,7 @@
  * than mere denial, and also lets a genuinely-served (non-misbound) query be
  * told apart from an accidentally-passing one.
  */
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -40,10 +40,13 @@ import {
 import { describe, expect, it, spyOn } from "bun:test";
 import { AccessDeniedError } from "../../src/errors";
 import { logger } from "../../src/logger";
-import { malloyGivenToApi, type MalloyGiven } from "../../src/service/given";
-import { Model, ModelPolicy } from "../../src/service/model";
+import {
+   malloyGivensToApi,
+   type MalloyGiven,
+} from "../../src/service/governance/given";
+import { Model, ModelPolicy } from "../../src/service/package/model";
 import { governorOf } from "../../src/test_helpers/governor";
-import type { Package } from "../../src/service/package";
+import type { Package } from "../../src/service/package/package";
 import {
    createTempModel,
    loadTempPackage,
@@ -51,7 +54,8 @@ import {
    type LoadedTempPackage,
    type TempModel,
 } from "../../src/test_helpers/temp_package";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const ROOT = "file:///filter-binding-guard-tests/";
 
@@ -98,7 +102,7 @@ async function createModel(
  * DuckDB, so a table this process seeded via `runSQL` is invisible there —
  * every fixture below reads its rows from an inline `duckdb.sql("select …
  * union all select …")` literal instead of `duckdb.table(...)`, the same
- * workaround `tests/component/authorize/row_level_enforcement.spec.ts`'s own worker-pool test
+ * workaround `tests/component/authorize/row_level_enforcement.component.spec.ts`'s own worker-pool test
  * uses.
  */
 async function createPackageWithFiles(
@@ -129,7 +133,7 @@ async function expectDeniedViaPackage(
    queryText: string,
    givens: Record<string, GivenValue> = {},
 ): Promise<void> {
-   const model = pkg.getModel(modelPath);
+   const model = await heldModel(pkg, modelPath);
    expect(model).toBeDefined();
    await expect(
       model!.runQuery(
@@ -146,14 +150,16 @@ async function expectBindingDeniedViaPackage(
    modelPath: string,
    queryText: string,
 ): Promise<void> {
-   const debug = spyOn(logger, "debug");
+   const debug = spyOn(logger, "info");
    try {
       await expectDeniedViaPackage(pkg, modelPath, queryText);
       const reasons = debug.mock.calls
          .filter(
             (c) =>
                String(c[0]) ===
-               "Inherited source filter binding check failed; denying",
+                  "Inherited where: could not be verified; denying" ||
+               String(c[0]) ===
+                  "Inherited access filter could not be verified; denying",
          )
          .map((c) =>
             String(
@@ -175,7 +181,7 @@ async function expectServesWithCountViaPackage(
    expected: number,
    givens: Record<string, GivenValue> = {},
 ): Promise<void> {
-   const model = pkg.getModel(modelPath);
+   const model = await heldModel(pkg, modelPath);
    expect(model).toBeDefined();
    const result = await model!.runQuery(
       unrecordedAudit(),
@@ -191,19 +197,9 @@ function compilationErrorOf(model: Model): Error | undefined {
    return (model as unknown as { compilationError?: Error }).compilationError;
 }
 
-/** A notebook cell's `result` is Malloy's own wire-format JSON, not the
- *  `compactResult` shape `runQuery` returns — same helper
- *  `tests/component/authorize/row_level_enforcement.spec.ts` keeps its own copy of. */
-function firstCellResultValue(resultJson: string): unknown {
-   const parsed = JSON.parse(resultJson);
-   const row = parsed?.data?.array_value?.[0]?.record_value?.[0];
-   return (
-      row?.number_value ??
-      row?.string_value ??
-      row?.boolean_value ??
-      row?.timestamp_value ??
-      null
-   );
+/** The `n` of a one-row aggregate, as `runQuery`'s `compactResult` holds it. */
+function firstN(result: { compactResult: unknown }): unknown {
+   return (result.compactResult as unknown as { n: number }[])[0].n;
 }
 
 /** Assert `queryText` denies with `AccessDeniedError` — the shared shape for
@@ -243,7 +239,7 @@ async function expectServesWithCount(
 /**
  * Build a `Model` from real compiled Malloy IR while skipping `Model.create`'s
  * pre-flight `validateAuthorizeProbes` call — see
- * `tests/component/authorize/load_validation.spec.ts`'s identical helper (that file
+ * `tests/component/authorize/load_validation.component.spec.ts`'s identical helper (that file
  * owns the canonical version; duplicated per its own documented convention).
  * Used ONLY for gates deliberately unexpressible at the one entry point
  * under test, so the test reaches request time instead of aborting at load.
@@ -276,7 +272,7 @@ async function buildGatedModel(
       compiled.givens.values(),
    ) as unknown as MalloyGiven[];
    const givens =
-      malloyGivens.length > 0 ? malloyGivens.map(malloyGivenToApi) : undefined;
+      malloyGivens.length > 0 ? malloyGivensToApi(malloyGivens) : undefined;
    const model = new Model({
       packageName: "test-pkg",
       modelPath,
@@ -837,8 +833,12 @@ run: filtered_parent extend { except: val } extend { rename: val is note } -> { 
       );
       try {
          expect(compilationErrorOf(model)).toBeUndefined();
+         // The cell's query, run on the notebook's path with the filter value.
          await expect(
-            model.executeNotebookCell(unrecordedAudit(), 1, { val: "a" }),
+            model.runQuery(unrecordedAudit(), {
+               query: "run: filtered_parent extend { except: val } extend { rename: val is note } -> { group_by: id; aggregate: n is count() }",
+               filterParams: { val: "a" },
+            }),
          ).rejects.toBeInstanceOf(AccessDeniedError);
       } finally {
          await cleanup();
@@ -1230,17 +1230,12 @@ run: gated_parent extend { where: id = 1 } -> { aggregate: n is count() }
          );
          try {
             expect(compilationErrorOf(model)).toBeUndefined();
-            const result = await model.executeNotebookCell(
-               unrecordedAudit(),
-               1,
-               {},
-               false,
-               {
-                  GROUPS: [1],
-               },
-            );
-            expect(result.result).toBeDefined();
-            expect(firstCellResultValue(result.result!)).toBe(1);
+            const result = await model.runQuery(unrecordedAudit(), {
+               query: "run: gated_parent extend { where: id = 1 } -> { aggregate: n is count() }",
+               filterParams: {},
+               givens: { GROUPS: [1] },
+            });
+            expect(firstN(result)).toBe(1);
          } finally {
             await cleanup();
          }
@@ -1323,24 +1318,28 @@ import "child_dimension_misbind.malloy"
 run: child_src -> { aggregate: n is count() }
 `,
    };
+   /** Each notebook's last cell, sent to the notebook's own path. */
+   const CELL = "run: child_src -> { aggregate: n is count() }";
 
    // A MODEL-declared misbind (the model file itself, not the caller's query
    // text, does the `except:`/`rename:`), spread across an IMPORT boundary
-   // and run from a notebook cell — the one shape `findFilterAnnotationDeclaringSource`
-   // can genuinely fail to resolve on its own (a notebook's per-cell compile
-   // does not always carry an imported base source forward as its own
-   // `modelDef.contents` entry) and needs the sibling-model lookup to reach
-   // `base.malloy`'s real declaration. Reaching it must not admit THIS
+   // and run on a notebook's path — a shape `findFilterAnnotationDeclaringSource`
+   // can fail to resolve on its own (an imported base source is not always
+   // carried forward as its own `modelDef.contents` entry) and needs the
+   // sibling-model lookup to reach `base.malloy`'s real declaration. Reaching it must not admit THIS
    // shape merely because it cannot tell it apart from the innocent one —
    // the field-binding check that runs against the sibling's struct is what
    // still denies it.
    it("denies a misbound derivation declared across an import, run directly from a notebook cell", async () => {
       const { pkg, cleanup } = await createPackageWithFiles(FILES);
       try {
-         const model = pkg.getModel("nb.malloynb");
+         const model = await heldModel(pkg, "nb.malloynb");
          expect(model).toBeDefined();
          await expect(
-            model!.executeNotebookCell(unrecordedAudit(), 1, { org_id: "2" }),
+            model!.runQuery(unrecordedAudit(), {
+               query: CELL,
+               filterParams: { org_id: "2" },
+            }),
          ).rejects.toBeInstanceOf(AccessDeniedError);
       } finally {
          await cleanup();
@@ -1350,13 +1349,13 @@ run: child_src -> { aggregate: n is count() }
    it("an unmodified cross-file inheritance still serves from a notebook cell (negative)", async () => {
       const { pkg, cleanup } = await createPackageWithFiles(FILES);
       try {
-         const model = pkg.getModel("nb_unmodified.malloynb");
+         const model = await heldModel(pkg, "nb_unmodified.malloynb");
          expect(model).toBeDefined();
-         const result = await model!.executeNotebookCell(unrecordedAudit(), 1, {
-            org_id: "2",
+         const result = await model!.runQuery(unrecordedAudit(), {
+            query: CELL,
+            filterParams: { org_id: "2" },
          });
-         expect(result.result).toBeDefined();
-         expect(firstCellResultValue(result.result!)).toBe(2);
+         expect(firstN(result)).toBe(2);
       } finally {
          await cleanup();
       }
@@ -1372,10 +1371,13 @@ run: child_src -> { aggregate: n is count() }
    it("denies a misbind that redeclares with dimension: instead of rename:, run from a notebook cell", async () => {
       const { pkg, cleanup } = await createPackageWithFiles(FILES);
       try {
-         const model = pkg.getModel("nb_dimension_misbind.malloynb");
+         const model = await heldModel(pkg, "nb_dimension_misbind.malloynb");
          expect(model).toBeDefined();
          await expect(
-            model!.executeNotebookCell(unrecordedAudit(), 1, { org_id: "2" }),
+            model!.runQuery(unrecordedAudit(), {
+               query: CELL,
+               filterParams: { org_id: "2" },
+            }),
          ).rejects.toBeInstanceOf(AccessDeniedError);
       } finally {
          await cleanup();

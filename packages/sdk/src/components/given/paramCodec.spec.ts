@@ -8,7 +8,10 @@ import type { GivenValue } from "../../hooks/givenValue";
 import {
    givenToParam,
    givensToParams,
+   decodeGivenList,
+   encodeGivenList,
    givensToRequest,
+   listElementType,
    paramToGiven,
    paramsToGivens,
    pickedDayToUtc,
@@ -853,5 +856,159 @@ describe("whitespace, which is not the same as empty", () => {
       expect(paramToGiven("timestamptz", "2024-03-01 12:30 05:30")).toEqual(
          new Date("2024-03-01T07:00:00.000Z"),
       );
+   });
+});
+
+describe("a list-typed given", () => {
+   // The rule in `paramCodec.ts`: the value is ONE escaped string in the page
+   // and in the address, and the request carries the decoded list, each
+   // element read by the element type. A control used to send `"US-NY"` for a
+   // `string[]` given, which the server refuses.
+   const types = new Map([
+      ["STATES", "string[]"],
+      ["GROUPS", "string[]"],
+      ["COUNTS", "number[]"],
+      ["FLAGS", "boolean[]"],
+      ["DAYS", "date[]"],
+      ["NAME", "string"],
+   ]);
+   const request = (name: string, value: GivenValue) =>
+      givensToRequest(new Map([[name, value]]), types);
+   /** The address round trip `useGivensState` makes, through a real URL. */
+   const throughAddress = (name: string, value: GivenValue) => {
+      const query = new URLSearchParams(
+         givensToParams(new Map([[name, value]]), types),
+      ).toString();
+      return paramsToGivens(
+         Object.fromEntries(new URLSearchParams(query)),
+         types,
+      );
+   };
+
+   it("reads the element type from the declared spelling", () => {
+      expect(listElementType("string[]")).toBe("string");
+      expect(listElementType("number[]")).toBe("number");
+      expect(listElementType("boolean[]")).toBe("boolean");
+      expect(listElementType("timestamptz[]")).toBe("timestamptz");
+      expect(listElementType("string")).toBe(undefined);
+      expect(listElementType("filter<string>")).toBe(undefined);
+      expect(listElementType("record_element[]")).toBe(undefined);
+   });
+
+   it("sends one value with no comma as a list of one", () => {
+      expect(request("STATES", "US-NY")).toEqual({ STATES: ["US-NY"] });
+   });
+
+   it("sends values separated by commas as a list", () => {
+      expect(request("STATES", "US-NY, US-VT")).toEqual({
+         STATES: ["US-NY", "US-VT"],
+      });
+      expect(request("STATES", "US-NY,US-VT")).toEqual({
+         STATES: ["US-NY", "US-VT"],
+      });
+   });
+
+   it("round-trips a value containing a comma through the address and the request", () => {
+      const written = encodeGivenList(["Ben & Jerry, Inc", "Acme"]);
+      expect(written).toBe("Ben & Jerry\\, Inc, Acme");
+      const back = throughAddress("STATES", written);
+      expect(back.get("STATES")).toBe(written);
+      expect(givensToRequest(back, types)).toEqual({
+         STATES: ["Ben & Jerry, Inc", "Acme"],
+      });
+   });
+
+   it("types each element by the element type", () => {
+      expect(request("COUNTS", "1, 2.5, 3")).toEqual({ COUNTS: [1, 2.5, 3] });
+      expect(request("COUNTS", "-3")).toEqual({ COUNTS: [-3] });
+      expect(request("FLAGS", "true, false")).toEqual({ FLAGS: [true, false] });
+      expect(request("DAYS", "2024-01-05, 2024-02-01")).toEqual({
+         DAYS: ["2024-01-05", "2024-02-01"],
+      });
+   });
+
+   it("sends an element that does not read as its type as typed, for the server to name", () => {
+      expect(request("COUNTS", "1, abc")).toEqual({ COUNTS: [1, "abc"] });
+   });
+
+   it("treats a non-string value as a list of one", () => {
+      // A drill or a host can hand a control a bare number.
+      expect(request("COUNTS", 7)).toEqual({ COUNTS: [7] });
+   });
+
+   it("is unset when empty, in the address and in the request", () => {
+      expect(request("STATES", "")).toEqual({});
+      expect(request("STATES", "  ")).toEqual({});
+      expect(paramToGiven("string[]", "")).toBeNull();
+      expect(paramToGiven("number[]", "")).toBeNull();
+   });
+
+   it("keeps the address form the one string the control shows", () => {
+      expect(givenToParam("US-NY, US-VT", "string[]")).toBe("US-NY, US-VT");
+      expect(paramToGiven("string[]", "US-NY, US-VT")).toBe("US-NY, US-VT");
+   });
+
+   it("reads typed values literally: only a comma and a backslash are special", () => {
+      // The filter codec read `_` and `%` as wildcards and a leading `-` as a
+      // negation, so `data_team, analysts` went out as one value.
+      expect(request("GROUPS", "data_team, analysts")).toEqual({
+         GROUPS: ["data_team", "analysts"],
+      });
+      expect(request("GROUPS", "-internal, 100%")).toEqual({
+         GROUPS: ["-internal", "100%"],
+      });
+   });
+
+   it("leaves a scalar string given with a comma as one string", () => {
+      expect(request("NAME", "Ben & Jerry, Inc")).toEqual({
+         NAME: "Ben & Jerry, Inc",
+      });
+   });
+});
+
+describe("the list form, encodeGivenList and decodeGivenList", () => {
+   it("splits on commas and trims each value", () => {
+      expect(decodeGivenList("US-NY")).toEqual(["US-NY"]);
+      expect(decodeGivenList(" US-NY ,US-VT ")).toEqual(["US-NY", "US-VT"]);
+      expect(decodeGivenList("data_team, analysts")).toEqual([
+         "data_team",
+         "analysts",
+      ]);
+      expect(decodeGivenList("-internal, 100%")).toEqual(["-internal", "100%"]);
+      expect(decodeGivenList(`'quoted', "x y"`)).toEqual(["'quoted'", '"x y"']);
+   });
+
+   it("drops empty items, and empty text lists nothing", () => {
+      expect(decodeGivenList("a,, ,b,")).toEqual(["a", "b"]);
+      expect(decodeGivenList("")).toEqual([]);
+      expect(decodeGivenList("  ")).toEqual([]);
+      expect(encodeGivenList(["", "  "])).toBe("");
+   });
+
+   it("reads an escaped comma and an escaped backslash, and keeps any other backslash", () => {
+      // `\,` is a comma and `\\` a backslash inside a value. A backslash
+      // before anything else, or at the end, is kept as typed.
+      expect(decodeGivenList("Ben \\& Jerry\\, Inc, Acme")).toEqual([
+         "Ben \\& Jerry, Inc",
+         "Acme",
+      ]);
+      expect(decodeGivenList("a\\\\b")).toEqual(["a\\b"]);
+      expect(decodeGivenList("a\\b")).toEqual(["a\\b"]);
+      expect(decodeGivenList("a\\")).toEqual(["a\\"]);
+   });
+
+   it("returns the same list from encode then decode", () => {
+      for (const list of [
+         ["US-NY"],
+         ["data_team", "analysts"],
+         ["-internal", "100%"],
+         ["Ben \\& Jerry, Inc", "Acme"],
+         ["a\\b"],
+         ["a\\", "b"],
+         ["a\\,b"],
+         ["'quoted'", '"x y"'],
+      ]) {
+         expect(decodeGivenList(encodeGivenList(list))).toEqual(list);
+      }
    });
 });

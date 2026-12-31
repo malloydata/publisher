@@ -8,7 +8,7 @@
  * table of ROWS rows. Counts the run's statements that scan the raw rows and
  * times the child's build, then times the child built from the warehouse
  * (its planned SQL) on the same connection. With `rollup`, the same for a
- * database `#@ persist` base and its `#@ preaggregate` rollup
+ * database `#(materialize)` base and its `#(rollup)` rollup
  * (rollup_reuse_bench.ts has more).
  *
  *   bun tests/perf/chain_reuse_bench.ts [rows] [rollup]
@@ -18,9 +18,9 @@ import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckd
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Environment } from "../../src/service/environment";
-import type { EnvironmentStore } from "../../src/service/environment_store";
-import { parsePackageName } from "../../src/service/identity";
+import { Environment } from "../../src/service/environment/environment";
+import type { EnvironmentStore } from "../../src/service/server_root/environment_store";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
@@ -31,7 +31,7 @@ import { installSettings } from "../../src/test_helpers/settings_env";
 const ROWS = Number(process.argv[2] ?? 5_000_000);
 const CHAIN = process.argv[3] !== "rollup";
 const MARK = "bench_raw_rows";
-if (CHAIN) installSettings({ env: { PUBLISHER_MATERIALIZE: "true" } });
+if (CHAIN) installSettings({ env: {} });
 
 const MODEL = `##! experimental.persistence
 source: raw is duckdb.sql("""
@@ -39,14 +39,14 @@ source: raw is duckdb.sql("""
   FROM range(${ROWS}) AS t(i)
 """)
 
-#@ persist
+#(materialize)
 source: daily is raw -> {
   group_by: cat, sub
   aggregate: total is amt.sum(), n is count()
 } extend {
-  #@ preaggregate grain="cat"
+  #(rollup) grain=["cat"]
   measure: grand is total.sum()
-  #@ preaggregate grain="cat"
+  #(rollup) grain=["cat"]
   measure: rows is n.sum()
 }
 `;

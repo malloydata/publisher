@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -17,12 +16,84 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/sim/orders.malloy": "persist",
-      "weekly@<hammer>/sim/orders.malloy": "persist"
+      "daily@<hammer>/sim/orders.malloy": "materialize",
+      "weekly@<hammer>/sim/orders.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/sim/orders.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "sim_daily"
+        },
+        "sourceID": "daily@<hammer>/sim/orders.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "weekly@<hammer>/sim/orders.malloy": {
+        "buildSourceName": "weekly__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/sim/orders.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/sim/orders.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "sim_weekly"
+        },
+        "sourceID": "weekly@<hammer>/sim/orders.malloy",
+        "sourceName": "weekly",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/sim/orders.malloy": {
@@ -65,9 +136,9 @@
     "refusedSources": {},
     "sources": {
       "daily@<hammer>/sim/orders.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "sim_daily",
-          "storage": "lake"
+          "name": "sim_daily"
         },
         "columns": [
           {
@@ -84,18 +155,24 @@
         "freshness": null,
         "modelPath": "orders.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.sim_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "bca6f544d948e815fb8e735b47787915a4b52dbcc87e7d257e951af41ab7e5d3",
+        "sourceEntityId": "b5c0b0f393b66bcaa6f0f2872fefa3e6f853d88c3d9075015aca0e921fe23c78",
         "sourceID": "daily@<hammer>/sim/orders.malloy",
-        "sql": "sha256:c82ed3437e494633"
+        "sql": "sha256:956819d11c1d6aa0"
       },
       "weekly@<hammer>/sim/orders.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "sim_weekly",
-          "storage": "lake"
+          "name": "sim_weekly"
         },
         "columns": [
           {
@@ -108,13 +185,19 @@
         "freshness": null,
         "modelPath": "orders.malloy",
         "name": "weekly",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.sim_orders"
+          }
+        ],
         "refresh": null,
-        "sourceEntityId": "cc7a8093a2fc454e407e504b031e3bf381b1d4004d6bc8b76e9e95f6898cf179",
+        "sourceEntityId": "348384102ef7a62abfceb061c53e67bb0c71c1eeba496d5edd3c46b787504b3a",
         "sourceID": "weekly@<hammer>/sim/orders.malloy",
-        "sql": "sha256:6a2fd2da4e6da0a6"
+        "sql": "sha256:72ad8ffafac49f02"
       }
     }
   }

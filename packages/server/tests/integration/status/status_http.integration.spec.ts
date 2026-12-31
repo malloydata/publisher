@@ -8,7 +8,7 @@
  * always there, a healthy package has no `loadErrors` entry, and a failed
  * reload leaves a `stale: true` entry for a package `environments` still lists
  * as serving. The store's own rules are unit-tested in
- * `src/service/environment_store.spec.ts`; this pins the body the route sends.
+ * `src/service/server_root/environment_store.spec.ts`; this pins the body the route sends.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";

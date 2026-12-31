@@ -4,123 +4,159 @@
 /**
  * The package facade: one package version's materialization, composing
  * plan/, run/ and serve/ for `Package` and `Environment`, and the module's
- * one door for them. It holds the version's bindings and snapshot itself, and
- * delegates the rest to three collaborators:
+ * one door for them. It holds whether a host owns the version, the run
+ * outcomes and findings its summary and warnings report, and delegates the
+ * rest to four collaborators:
  *
  * | Concern | Held by |
  * | --- | --- |
  * | The plan: load, stale, refresh, when current | {@link PlanLifecycle} (`plan_lifecycle.ts`) |
+ * | Bind a manifest, swap the snapshot, push it to the models; the lapse, the retries, the holds | {@link BindingLifecycle} (`binding_lifecycle.ts`) |
  * | Serve verdicts, the preview, the path report's catalog | {@link ServeVerdicts} (`serve_verdicts.ts`) |
  * | Package warnings and publish rejections | `package_warnings.ts` |
- * | Bind a manifest, swap the snapshot, push it to the models | this facade |
  *
- * Effects: logs, and the bind metrics.
+ * Its public surface is wide, not narrow, and it has grown: most members are
+ * one accessor or one warning list each, in these groups: the package's
+ * identity and files; the plan's lifecycle; the binding (bind, mark bound,
+ * live, failed or host-owned, the manifest it holds); what it pushes to the
+ * models (serving context, destinations, deployment facts); the serve
+ * verdicts; and one method per package-warning family plus the load gate's
+ * text, which `Package` composes in its own order. `facade_surface.spec.ts`
+ * lists every public name, so a member added is a reviewed change and one
+ * removed must be struck from the list; nothing stops the list growing.
+ *
+ * Effects: none of its own beyond its collaborators'.
  */
 
-import type { Connection, MalloyConfig } from "@malloydata/malloy";
+import { connectionConfigNamed } from "../connections/connection_type";
+import { UPSTREAM_CHECK_INCOMPLETE } from "./domain/omitted_sources";
+import { mkSourceID, parseSourceID } from "../core/source_identity";
+import type { SimulatedBuild } from "./simulated_build";
+import { packageRelativeSourceID } from "./text/read_text";
+import * as path from "path";
+import {
+   type TargetContainer,
+   type TargetContainerReadings,
+} from "./domain/target_containers";
+import { containersToRead, containerWarnings } from "./plan/container_warnings";
+import type { Connection, MalloyConfig, ModelDef } from "@malloydata/malloy";
 import { components } from "../../api";
-import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
-import {
-   getMaterializeEnabled,
-   getPersistCollisionEnforce,
-   getPersistStorageMode,
-} from "../../config";
+import { callerVisibleText } from "../../package_relative_text";
 import { logger } from "../../logger";
+import { outsideQueryPin } from "../extracts/extract_pin";
+import { errorCodeOf } from "../../error_code";
 import {
-   recordSourceBound,
-   recordSourceDeclined,
-   recordStoredColumnTypeMismatch,
-} from "../../materialization_metrics";
-import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
-import type { Model } from "../model";
-import type { PackageModelPolicy } from "../model_policy";
-import type { BuildPlanPackage } from "./plan/build_plan";
+   materializationDigest,
+   extractBoundKey,
+   materializationSummary,
+   type MaterializationDigest,
+   type MaterializationItem,
+   type MaterializationSummary,
+   type MaterializationSummaryInput,
+} from "./materialization_summary";
+import type { VersionContract } from "../inputs/contract";
+import type { Model } from "../package/model";
+import type { PackageModelPolicy } from "../model/model_policy";
+import type { BuildPlanPackage } from "./domain/plan_input";
 import {
    collisionGateLines,
-   incrementalGateLines,
+   freshnessGateFindings,
+   freshnessGateLines,
    invalidFindingLines,
+   loadGateText,
+   nearMissGateLines,
    planCollisions,
 } from "./plan/load_gate_text";
+import { indexFreshnessFactsOf } from "../core/annotations/annotation_facts";
+import type { FreshnessCheckFinding } from "./plan/freshness_checks";
+import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
+import type { PersistNameProblem } from "./domain/package_plan";
+import type { PlannedExtract } from "./domain/extract_generation";
+import { entryGeneration } from "./domain/generation";
+import type { Snapshot, WrittenSaves } from "./domain/binding";
+import { nativeSchemaNotices } from "./serve/native_schema_notices";
+import type { BoundVersion } from "./bind_version";
 import {
-   incrementalPolicyAdvisories,
-   incrementalPolicyRejections,
-} from "./plan/incremental_policy";
+   type AskedStrings,
+   type StringAnswer,
+   stringCapabilitiesFrom,
+   stringQuestions,
+} from "./serve/string_answers";
 import {
-   type Binding,
-   type BindingKind,
-   makeSnapshot,
-   pin,
-   type Snapshot,
-} from "./domain/binding";
-import { observedDatabaseColumns } from "./run/database_column_read";
-import {
-   applyObservedColumns,
-   type DriftDeclaration,
-   bindDatabaseEntries,
-   bindStorageEntries,
-   deriveDatabaseServeBindings,
-   type ObservedDrift,
-   type UnreadTable,
-   kindFromPlan,
-   v1StoredColumnsOf,
-} from "./serve/bind";
-import type { ServeVerdict, ViewServeVerdict } from "./serve/serve_verdict";
-import {
-   type BoundTableTypeFinding,
-   boundTableTypeFindings,
-   type DatabaseDriftFinding,
-   databaseDriftFindings,
-} from "./serve/storage_bindings";
-import { STORED_COLUMN_TYPE_MISMATCH_CODE } from "./stored_column_types";
-import { tablePathParts } from "../quoting";
-import * as warnings from "./package_warnings";
-import { PlanLifecycle } from "./plan_lifecycle";
-import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
-import { SourceMap } from "./text/source_map";
-import type { KeptTable } from "./domain/types";
-import { isRollupOrigin, originOfTable } from "./domain/table_plans";
-import { queryTimezoneOf } from "../governance/ir/compiled_model";
+   recordStringCapabilities,
+   stringCapabilitiesOf,
+} from "./serve/source_capability";
+import type { ModelFacts } from "../model/version_facts";
+import { manifestUnreadWhy, type ServeVerdict } from "./serve/serve_verdict";
+import { withDeclaredFreshness } from "./domain/freshness";
 import type {
-   BuildManifest,
+   FreshnessFacts,
+   IndexFreshnessFact,
+} from "./domain/freshness_facts";
+import { tableFreshnessStatus } from "./freshness_status";
+import { getMaterializationSchedulerConfig } from "../../config";
+import * as warnings from "./package_warnings";
+import type { IncrementalCheckState } from "./package_warnings";
+import type { IncrementalCheckFinding } from "./domain/incremental";
+import { PlanLifecycle } from "./plan_lifecycle";
+import type { IndexUpstreamsEntry } from "./domain/index_upstreams";
+import {
+   type IndexedField,
+   indexedDataIdentity,
+   fieldsReadAny,
+   renderIndexes,
+} from "./plan/index_upstreams";
+import {
+   type CopiesAsIfBuilt,
+   type DeploymentFacts,
+   ServeVerdicts,
+   type VersionTables,
+} from "./serve_verdicts";
+import { SourceMap } from "./text/source_map";
+import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
+import { servedFreshnessIndex } from "./run/freshness_stamp";
+import { scheduledVersions, scopeOf } from "./run/schedule_eligibility";
+import type { KeptTable } from "./domain/types";
+import { type UnprovenGeneration } from "./domain/incremental";
+import { splitManifestEntries } from "./run/manifest_loader";
+import { readableManifestLocation } from "../package_sources/https_fetch";
+import { isRollupOrigin } from "./domain/table_plans";
+import type {
    BuildPlan,
    FreshnessManifest,
    ManifestEntry,
-   ObservedColumns,
 } from "./domain/types";
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
 
-/**
- * Project wire entries to the `sourceEntityId -> { tableName }` map that
- * hydrates models. Freshness fields gate the serve path per query, not hydration.
- */
-export function toTableNameManifest(
-   entries: FreshnessManifest,
-): BuildManifest["entries"] {
-   const out: BuildManifest["entries"] = {};
-   for (const [sourceEntityId, entry] of Object.entries(entries)) {
-      out[sourceEntityId] = { tableName: entry.tableName };
-   }
-   return out;
-}
+/** The one plan's base for a package that declares no stored table. */
+const EMPTY_SERVED_PLAN: BuildPlan = Object.freeze({
+   graphs: [],
+   sources: {},
+   refusedSources: {},
+   omittedSources: [],
+   omittedFiles: [],
+});
 
-/** A bound table's path as a person reads it: its parts, unquoted. */
-function tableNameOf(name: string | undefined): { tableName?: string } {
-   if (!name) return {};
-   return { tableName: (tablePathParts(name, "") ?? [name]).join(".") };
-}
-
-/** Tries to read a table a bind left unread, before polls alone retry it. */
-const UNREAD_RETRY_ATTEMPTS = 10;
-/** The first retry's delay; each next one doubles, up to {@link UNREAD_RETRY_MAX_MS}. */
-const UNREAD_RETRY_BASE_MS = 1_000;
-const UNREAD_RETRY_MAX_MS = 60_000;
+import type { BoundTables, StoredEntriesOnly } from "./host";
+import {
+   BindingLifecycle,
+   askStringsLogged,
+   REREAD_REFUSALS,
+   simulatedColumns,
+   warehouseColumns,
+} from "./binding_lifecycle";
+import { diskFile } from "../core/compile_root";
 
 /** What a {@link PackageMaterialization} reads of the package that holds it. */
 export interface PackageMaterializationOwner {
    packageName(): string;
+   /** The environment that holds the package, for the logs. */
+   environmentName?(): string | undefined;
    versionId(): string | undefined;
+   /** The published version's input contract, which its compiles answer from. */
+   inputContract?(): VersionContract | undefined;
    metadata(): ApiPackage;
    /** The models in service now; replaced wholesale on a reload. */
    models(): Map<string, Model>;
@@ -139,924 +175,1253 @@ export interface PackageMaterializationOwner {
    publishedSurface():
       | { modelPath: string; names: string[]; queries?: string[] }[]
       | undefined;
+   /**
+    * Whether `entries` bind a generation of `extract` that its readers
+    * accept (the extract binding's own check). Absent: no extract reads as
+    * bound.
+    */
+   extractGenerationBound?(
+      entries: readonly ManifestEntry[],
+      extract: PlannedExtract,
+   ): boolean;
+   /** These extract entries are being bound, in the same step. */
+   extractsBound?(entries: readonly ManifestEntry[]): void;
+   /** A read or a build found the tables at `addresses` altered: they are to be bound anew. */
+   incompatibleFound?(addresses: readonly string[]): void;
+   /** Of a version that keeps no model in memory: see `ServeVerdictsHost`. */
+   copiesAsIfBuilt?(): Promise<CopiesAsIfBuilt>;
 }
 
-/** The facade as `Package.materialization()` hands it out: without the plan's state. */
-export type PackageMaterializationView = Omit<PackageMaterialization, "plan">;
+/** How long a `/status` digest is reused while what it reads stands. */
+const DIGEST_TTL_MS = 5_000;
+
+/** How long a run waits to know how its sources compare strings: then it reads no table that needs it. */
+const STRINGS_TIMEOUT_MS = 15_000;
+
+/**
+ * The plan lifecycle's members a caller outside `Package` reaches, through
+ * `Package.materialization().plan`. The rest (load, mark stale, the setters
+ * a load writes) is `Package`'s alone.
+ */
+export const PLAN_VIEW_MEMBERS = [
+   "connectionNames",
+   "isStale",
+   "refresh",
+   "whenCurrent",
+] as const;
+
+/**
+ * The binding lifecycle's members a caller outside `Package` reaches,
+ * through `Package.materialization().binding`.
+ */
+export const BINDING_VIEW_MEMBERS = [
+   "bindingState",
+   "forgetKeyUniqueness",
+   "getBuildManifestEntries",
+   "getFreshCompilerManifest",
+   "hasBoundTableNameManifest",
+   "markServingLive",
+   "readDatabaseColumns",
+   "snapshot",
+   "widenedTables",
+] as const;
+
+/**
+ * The facade as `Package.materialization()` hands it out: its plan and
+ * binding narrowed to {@link PLAN_VIEW_MEMBERS} and
+ * {@link BINDING_VIEW_MEMBERS}.
+ */
+export type PackageMaterializationView = Omit<
+   PackageMaterialization,
+   "plan" | "binding"
+> & {
+   readonly plan: Pick<PlanLifecycle, (typeof PLAN_VIEW_MEMBERS)[number]>;
+   readonly binding: Pick<
+      BindingLifecycle,
+      (typeof BINDING_VIEW_MEMBERS)[number]
+   >;
+};
+
+/** No planned extracts: one list, so a memo over it holds. */
+const NO_PLANNED_EXTRACTS: readonly PlannedExtract[] = Object.freeze([]);
 
 export class PackageMaterialization {
    /**
-    * The plan, and everything compiled beside it. Read by the facade's
-    * collaborators; `Package`'s test hooks set its eligibility through it,
-    * and `Package.materialization()` leaves it out.
+    * The plan, and everything compiled beside it: its derivation, refresh
+    * and staleness. `Package` reaches all of it here; a caller outside it,
+    * through `Package.materialization()`, only {@link PLAN_VIEW_MEMBERS}.
+    * The facade does not forward it.
     */
    readonly plan: PlanLifecycle;
    /** The serve verdicts over the plan and the bindings here. */
    readonly verdicts: ServeVerdicts;
-   /** The environment's storage destinations for a serve-shape compile. */
-   private serveDestinationConfig?: () => MalloyConfig;
    /** The environment's deployment facts, read live. */
    private deploymentFacts?: DeploymentFacts;
-   /** A destination's schema by name, resolved live. */
-   private serveDestinationSchema?: (
-      destinationName: string,
-   ) => string | undefined;
-   /**
-    * The database manifest entries bound now, freshness fields and key
-    * checks included: the snapshot's `entries`. Undefined when serving live.
-    */
-   private databaseEntries: FreshnessManifest | undefined;
    /**
     * The tables the newest auto-run lists as kept after a rename
     * (Reclaimer.reclaimRenamedTables), set by that run.
     */
    private keptTables: readonly KeptTable[] = [];
    /**
-    * The same entries as table names only, the manifest models hydrate with
-    * and /compile reads. Surfaced on /status so the control plane can confirm
-    * a worker bound it.
+    * What this server's newest refreshes found of each incremental source's
+    * checks, by content address, while one is unpassed (see
+    * noteIncrementalCheck). In memory, so only a check that could not run is
+    * warned of from here (after a restart, the next run that finds it again
+    * restores it): a repeated merge key is warned of from the bound
+    * manifest's entries, which every replica binds
+    * ({@link incrementalCheckWarnings}).
     */
-   private buildManifestEntries: BuildManifest["entries"] | undefined;
+   private incrementalChecks = new Map<string, IncrementalCheckState>();
+   /** See {@link setUnprovenGenerations}. */
+   private unprovenGenerations: readonly UnprovenGeneration[] = [];
    /**
-    * What the bind read of each database table's columns from its warehouse
-    * ({@link readDatabaseColumns}), for the entries bound with it: one read
-    * per table per bind, never per query. Undefined for a bind that read
-    * none (a hand-made bind), whose tables are read as their build wrote them.
+    * A host owns this version's binding: a manifest it named bound, or its
+    * instructed run committed (see Environment.isHostOwned). Never cleared:
+    * a later clear leaves the version live, not back on this server's store.
     */
-   private observedColumns: ReadonlyMap<string, ObservedColumns> | undefined;
-   /** What the last snapshot found of the observation: drift, and tables not read. */
-   /** The pending re-read of the tables the last read left unread. */
-   /** Set by {@link dispose}: the package is released. */
-   private disposed = false;
-   private unreadRetry:
-      | { timer: ReturnType<typeof setTimeout>; attempt: number }
-      | undefined;
-   private observedOutcome: {
-      drifted: ObservedDrift[];
-      unread: UnreadTable[];
-   } = { drifted: [], unread: [] };
-   /** The `storage=` bindings a host's or a run's manifest made. */
-   private storageBindings: readonly Binding[] = [];
-   /** {@link snapshot}, keyed on every fact it is made from. */
-   private snapshotMemo:
-      | { key: readonly unknown[]; snapshot: Snapshot; signature: string }
-      | undefined;
-   /** The bindings the models last compiled their served copies over. */
-   private publishedBindings: readonly Binding[] | undefined;
-   private manifestBindingStatus: "unbound" | "bound" | "bind_failed" =
-      "unbound";
-   private manifestEntryCount = 0;
-   private boundManifestUri: string | null = null;
+   private hostOwned = false;
    /**
-    * The type findings of the bound `storage=` tables a model's own
-    * `#@ persist` check does not make ({@link boundTableTypeFindings}), as of
-    * the last publish.
+    * Simulated materialization serves this package: its tables are
+    * predicted, never built ({@link markSimulated}).
     */
-   private boundTypeFindings: readonly BoundTableTypeFinding[] = [];
-   private preaggregateEntityIdCache:
-      | { plan: BuildPlan | null; ids: ReadonlySet<string> }
+   private simulated = false;
+   /**
+    * The simulated build bound now ({@link applySimulation}): what the
+    * bind's reads answer for its tables, which do not exist.
+    */
+   private simulation: SimulatedBuild | undefined;
+   /**
+    * Simulated materialization left this package's `manifestLocation`
+    * unbound and unfetched, so it serves live
+    * ({@link markManifestSkippedUnderSimulation}).
+    */
+   private manifestSkippedUnderSimulation = false;
+   /**
+    * The sources this server's builds last failed, by sourceEntityId, with
+    * why: each run adds its failures and clears the addresses it built.
+    */
+   private buildFailures: Record<string, { reason: string }> = {};
+   /**
+    * For each extract in {@link buildFailures}, the generation bound when its
+    * failure was recorded (`0` for none): a bind that later accepts a newer
+    * generation of it serves newer data than the failed build, so the
+    * failure is forgotten ({@link pruneSupersededExtractFailures}).
+    */
+   private extractFailureGenerations = new Map<string, number>();
+   /**
+    * Why this server's last run skipped each table's due refresh, by
+    * sourceEntityId: a run that builds a table clears it
+    * (skip_unchanged_inputs.ts).
+    */
+   private skippedRefreshes: Record<string, string> = {};
+   /** {@link materializationDigest}, briefly kept for `/status` polls. */
+   private digestMemo:
+      | {
+           key: readonly unknown[];
+           at: number;
+           digest: MaterializationDigest | undefined;
+        }
       | undefined;
 
+   /**
+    * The binding over its life: bind, commit, lapse, retries, holds.
+    * `Package` reaches all of it here; a caller outside it, through
+    * `Package.materialization()`, only {@link BINDING_VIEW_MEMBERS}. The
+    * facade does not forward it.
+    */
+   readonly binding: BindingLifecycle;
+   /** Each indexed dimension's reach (`recordIndexUpstreams`); unset before. */
+   private indexEntries: IndexUpstreamsEntry[] | undefined;
+   /** Each wire plan with its `indexes`, rendered once. */
+   private indexedPlans = new WeakMap<BuildPlan, BuildPlan>();
+   /** Told after each bind that changed the data bound ({@link onBoundDataChanged}). */
+   private readonly boundDataListeners = new Set<
+      (changed: ReadonlySet<string>) => void
+   >();
+
    constructor(private readonly owner: PackageMaterializationOwner) {
-      this.plan = new PlanLifecycle(owner, () => this.publish());
+      this.plan = new PlanLifecycle(owner, () => this.binding.planChanged());
+      this.binding = new BindingLifecycle({
+         owner,
+         plan: this.plan,
+         mode: () => this.snapshotMode(),
+         columns: warehouseColumns({
+            plan: this.plan,
+            connection: (name) => owner.connection(name),
+            connectionConfig: (name) =>
+               connectionConfigNamed(owner.malloyConfig?.(), name),
+         }),
+         planInstaller: () => this.deploymentFacts?.planInstaller?.(),
+      });
       this.verdicts = new ServeVerdicts({
          plan: this.plan,
          packageName: () => owner.packageName(),
+         environmentName: () => owner.environmentName?.(),
          models: () => owner.models(),
          publishedSurface: () => owner.publishedSurface(),
-         snapshot: () => this.snapshot(),
-         storageBindings: () => this.storageBindings,
-         databaseEntries: () => this.databaseEntries,
+         snapshot: () => this.binding.servedSnapshot(),
+         databaseEntries: () => this.binding.servedDatabaseEntries(),
+         contractVerdicts: () => this.binding.servedContractVerdicts(),
          deploymentFacts: () => this.deploymentFacts,
-         destinationSchema: (name) => this.serveDestinationSchema?.(name),
-         declarationOf: this.declarationLookup,
-         persistedViewBuildIDs: () => this.persistedViewBuildIDs(),
+         declarationOf: this.binding.declarationLookup,
+         persistedViewBuildIDs: () => this.binding.persistedViewBuildIDs(),
+         versionTables: () => this.version,
+         copiesAsIfBuilt: async () => {
+            if (!owner.copiesAsIfBuilt) {
+               throw new Error("Nothing says how it would be read.");
+            }
+            return owner.copiesAsIfBuilt();
+         },
+      });
+   }
+
+   // ---- A version that keeps no model in memory ---------------------------
+
+   /** What its file says of its stored tables. Absent: the models are read. */
+   private version: (VersionTables & { bound?: BoundVersion }) | undefined;
+
+   /** Reads the plan, the binding and the models' part in them from `version` from now on. */
+   adopt(version: VersionTables & { bound?: BoundVersion; failed?: string }) {
+      const { version: last } = this;
+      if (last && last.bound === version.bound) return;
+      const before = this.binding.boundDataIdentities();
+      this.version = version;
+      this.plan.adopt(version.bound?.plan ?? null, version.failed);
+      this.indexEntries = version.stored?.indexes ?? [];
+      this.indexedPlans = new WeakMap();
+      this.binding.adopt(version.bound);
+      if (version.bound?.status.boundManifestUri) {
+         this.clearFailuresOfBoundTables();
+      }
+      this.tellBoundData(before);
+   }
+
+   /** The sources whose table this server's settings refuse, which the version's file does not know. */
+   private refusedNow(): ReadonlySet<string> {
+      const known = this.version?.stored?.plan.plan?.refusedSources ?? {};
+      return new Set(
+         Object.entries(this.plan.buildPlan?.refusedSources ?? {}).flatMap(
+            ([sourceID, { name, modelPath }]) =>
+               sourceID in known ? [] : mkSourceID(name, modelPath ?? ""),
+         ),
+      );
+   }
+
+   private indexFreshnessNow(): IndexFreshnessFact[] {
+      const refused = this.refusedNow();
+      return (this.version?.stored?.indexFreshness ?? []).map((fact) => ({
+         ...fact,
+         stored:
+            fact.stored &&
+            !refused.has(mkSourceID(fact.source, fact.model ?? "")),
+      }));
+   }
+
+   /** Has the models of `policy` answer from `bound` alone, whatever is bound later. */
+   serveBinding(
+      policy: PackageModelPolicy,
+      { bound, written }: { bound?: BoundVersion; written: WrittenSaves },
+   ): void {
+      const snapshot = bound
+         ? Object.freeze({ ...bound.snapshot, models: written })
+         : this.binding.servedSnapshot();
+      const rollups = rollupAddressesOf(bound?.plan?.plan ?? null);
+      policy.setServingResolvers({
+         snapshot: () => snapshot,
+         preaggregateEntityIds: () => rollups,
+         materializedTables: () => this.verdicts.tableCatalog(),
+         reportIncompatible: (handles) => this.binding.onIncompatible(handles),
+         versionId: () => this.owner.versionId(),
+         inputContract: () => this.owner.inputContract?.(),
+      });
+   }
+
+   /**
+    * Gives a model that has just come to memory what it answers from the tables of
+    * `bound` with. `siblingAt`: the model of another file, by the URL that imports it.
+    */
+   serveModel(
+      model: Model,
+      facts: ModelFacts,
+      { bound, strings }: { bound?: BoundVersion; strings?: AskedStrings },
+      siblingAt: (url: string) => ModelDef | undefined,
+   ): void {
+      model.setServedCopyContext(
+         this.owner.packagePath(),
+         this.owner.malloyConfig(),
+         bound?.plan?.materializePlans ?? {},
+         (sourceID) => {
+            const at = parseSourceID(sourceID);
+            const declaring = at && siblingAt(at.url);
+            return declaring && SourceMap.of(declaring).node(sourceID)?.def;
+         },
+      );
+      const modelDef = model.getModelDef();
+      if (modelDef && strings) {
+         recordStringCapabilities(
+            facts,
+            stringCapabilitiesFrom(modelDef, strings),
+         );
+      }
+   }
+
+   /**
+    * Asks how the sources of `model` compare strings where they reach a table of
+    * `snapshot`, a run's own. A bind asks only of the tables that it binds, and a
+    * table that this run built first is bound after the run.
+    */
+   async askStringsFor(model: Model, { entries }: Snapshot): Promise<void> {
+      const { stored, bound } = this.version ?? {};
+      const facts = model.versionFacts();
+      const modelDef = model.getModelDef();
+      if (!stored || !facts || !modelDef) return;
+      const questions = stringQuestions(
+         stored.strings,
+         new Set(
+            Object.entries(bound?.plan?.plan?.sources ?? {}).flatMap(
+               ([sourceID, { sourceEntityId = "" }]) =>
+                  sourceEntityId in entries ? sourceID : [],
+            ),
+         ),
+         (connection) => connection,
+      );
+      const signal = AbortSignal.timeout(STRINGS_TIMEOUT_MS);
+      const answers = new Map<string, StringAnswer>();
+      const { connections } = this.owner.malloyConfig();
+      for (const name of new Set(questions.map((one) => one.connection))) {
+         const connection = await connections
+            .lookupConnection(name)
+            .catch(() => undefined);
+         if (!connection) continue;
+         const own = questions.filter((one) => one.connection === name);
+         for (const one of await askStringsLogged(own, connection, signal)) {
+            answers.set(...one);
+         }
+      }
+      const known = await stringCapabilitiesOf(facts);
+      const now = stringCapabilitiesFrom(modelDef, { questions, answers });
+      recordStringCapabilities(facts, {
+         connections: new Map([
+            ...(known?.connections ?? []),
+            ...now.connections,
+         ]),
+         sources: new Map([...(known?.sources ?? []), ...now.sources]),
       });
    }
 
    // ---- The plan (PlanLifecycle) ------------------------------------------
 
-   getBuildPlan(): BuildPlan | null {
-      return this.plan.buildPlan;
+   /**
+    * The package's one build plan, as a host reads it (`GET …/build-plan`):
+    * every table it plans, stored entries and extracts alike (an extract's
+    * entry carries `extract`), and each `#(index)` dimension's upstreams
+    * rendered against it. A package that plans nothing answers an empty
+    * plan, its indexes listed all the same. While the extracts are still
+    * being planned, a BuildPlanRefreshingError (extract_plan_state.ts).
+    *
+    * Code that must skip extracts says so: with `{ mechanism: "stored" }`,
+    * the stored entries alone, the plan as the load derived it before its
+    * extracts were planned (the same object while it stands); null when
+    * the package declares no stored table or the plan could not be derived.
+    * That form never waits on the extract planning, so never throws.
+    */
+   getBuildPlan(): BuildPlan;
+   getBuildPlan(only: StoredEntriesOnly): BuildPlan | null;
+   getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null {
+      if (only?.mechanism === "stored") return this.plan.buildPlan;
+      return this.withIndexUpstreams(
+         this.plan.servedBuildPlan(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
+      );
    }
 
-   /** Whether the build plan could not be derived, so `getBuildPlan` says nothing. */
-   isBuildPlanUnavailable(): boolean {
-      return this.plan.failed;
+   /**
+    * `plan` with its `indexes` rendered against the plan in force; `plan`
+    * as it is when no load recorded them (a dry run), which a host reads as
+    * every index unknown.
+    */
+   withIndexUpstreams(plan: BuildPlan): BuildPlan {
+      if (!this.indexEntries) return plan;
+      let rendered = this.indexedPlans.get(plan);
+      if (!rendered) {
+         rendered = { ...plan, indexes: this.renderIndexes(plan).indexes };
+         this.indexedPlans.set(plan, rendered);
+      }
+      return rendered;
    }
 
-   /** See {@link PlanLifecycle.load}. */
-   applyLoadBuildPlan(
-      workerPlan: LoadPackageOutcome["buildPlan"],
-   ): Promise<number | undefined> {
-      return this.plan.load(workerPlan);
+   private renderIndexes(plan: BuildPlan): ReturnType<typeof renderIndexes> {
+      return renderIndexes(this.indexEntries ?? [], plan, {
+         resolvedConnections: new Set(Object.keys(this.plan.connectionDigests)),
+         rollupBases: this.plan.rollupBases,
+      });
    }
 
-   /** See {@link PlanLifecycle.markStale}. */
-   markBuildPlanStale(changedConnections: Iterable<string> = []): void {
-      this.plan.markStale(changedConnections);
-   }
-
-   lastBuildPlanRefreshFailedTransiently(): boolean {
-      return this.plan.lastRefreshFailedTransiently();
-   }
-
-   isBuildPlanStale(): boolean {
-      return this.plan.isStale();
-   }
-
-   /** See {@link PlanLifecycle.refresh}; publishes the snapshot after. */
-   refreshBuildPlan(
-      derive: () => Promise<LoadPackageOutcome["buildPlan"]>,
-      options: { retryFailed?: boolean; isStale?: () => boolean } = {},
-   ): Promise<boolean> {
-      return this.plan.refresh(derive, options);
-   }
-
-   /** See {@link PlanLifecycle.whenCurrent}. */
-   whenBuildPlanCurrent(timeoutMs?: number): Promise<void> {
-      return this.plan.whenCurrent(timeoutMs);
-   }
-
-   /** See {@link PlanLifecycle.connectionNames}. */
-   planConnectionNames(): ReadonlySet<string> | null {
-      return this.plan.connectionNames();
+   /**
+    * The sources the plan bindings are matched against refused for what it
+    * read of the warehouse ({@link REREAD_REFUSALS}) that `planned`, a run's
+    * own plan of this package, plans: the warehouse moved since this plan
+    * was derived (a schema created after the load), so the run built tables
+    * this plan would decline to serve until it is derived again. Sorted
+    * sourceIDs; empty when the two agree.
+    */
+   refusalsPlannedBy(planned: ReadonlySet<string>): string[] {
+      const plan = this.plan.servingPlan();
+      const refused = plan?.refusedSources ?? {};
+      // A source left out because its upstream check could not finish
+      // (`upstream_check_incomplete`) is one too: a run that plans it read
+      // what this plan could not.
+      const incomplete = (plan?.omittedSources ?? [])
+         .filter((o) => o.reason === UPSTREAM_CHECK_INCOMPLETE)
+         .map((o) => o.sourceID);
+      return [
+         ...new Set([
+            ...Object.entries(refused)
+               .filter(([, refusal]) => REREAD_REFUSALS.has(refusal.reason))
+               .map(([sourceID]) => sourceID),
+            ...incomplete,
+         ]),
+      ]
+         .filter((sourceID) => planned.has(sourceID))
+         .sort();
    }
 
    // ---- Bindings and the snapshot -----------------------------------------
 
    /**
-    * What the package is bound to, for `Package.getOperationalFields`: the
-    * binding's status and size, its manifest, and the sources served from
-    * storage. `origin` marks rows (rollups) whose `sourceName` is in no model
-    * file.
+    * What the package binds now, read live ({@link BoundTables}): what
+    * `Package` and, through it, a run read of the bound tables.
     */
-   bindingState(): {
-      manifestBindingStatus: "unbound" | "bound" | "bind_failed";
-      manifestEntryCount: number;
-      boundManifestUri: string | null;
-      storageServeBindings: NonNullable<ApiPackage["storageServeBindings"]>;
-   } {
-      return {
-         manifestBindingStatus: this.manifestBindingStatus,
-         manifestEntryCount: this.manifestEntryCount,
-         boundManifestUri: this.boundManifestUri,
-         storageServeBindings: this.storageBindings.map((b) => ({
-            origin: originOfTable(b.kind, b.sourceIDs?.[0] ?? ""),
-            sourceName: b.sourceName,
-            storageDestinationName: b.destinationName,
-            tablePath: b.tablePath,
-         })),
-      };
-   }
-
-   /** The bound manifest entries, or undefined when serving live; reused by /compile. */
-   getBuildManifestEntries(): BuildManifest["entries"] | undefined {
-      return this.buildManifestEntries;
+   boundTables(): BoundTables {
+      return this.binding;
    }
 
    /**
-    * Whether a non-empty database manifest is bound. A pure-storage refresh may
-    * skip the recompile only if nothing is substituted now or was before.
+    * The snapshot a bind of a run's database `entries` would make, without
+    * binding them ({@link BindingLifecycle.snapshotOver}): what a build
+    * over this run's stored tables routes its query through.
     */
-   hasBoundTableNameManifest(): boolean {
+   async snapshotOver(
+      entries: Record<string, ManifestEntry>,
+      /** Of a held version, whose models over the tables are saved. */
+      overBuilt?: (tables: FreshnessManifest) => Promise<Snapshot | undefined>,
+   ): Promise<Snapshot> {
+      const { tableNameManifest } = splitManifestEntries(
+         entries,
+         "a run's entries",
+         { quiet: true },
+      );
       return (
-         this.buildManifestEntries !== undefined &&
-         Object.keys(this.buildManifestEntries).length > 0
+         (await overBuilt?.(tableNameManifest)) ??
+         this.binding.snapshotOver(tableNameManifest)
       );
    }
 
-   /** Whether `storage=` serve bindings exist, so a refresh whose entries vanished still clears them. */
-   hasStorageServeBindings(): boolean {
-      return this.storageBindings.length > 0;
+   /**
+    * Forget the recorded build failure of each address a host's manifest
+    * just bound a table for: that table is newer than the failed build.
+    */
+   private clearFailuresOfBoundTables(): void {
+      this.noteRunOutcome(this.binding.boundAddresses(), {});
    }
 
    /**
-    * The database entries a query may read at `now` (fresh, un-gated, or
-    * stale under `stale_ok`), as table names: what /compile reads. Undefined
-    * when nothing is bound.
+    * Record that simulated materialization serves this package, so its
+    * summary, digest and `/status` entry say `simulated` rather than
+    * `local`. A published version or a host-owned one stays `published`.
     */
-   getFreshBuildManifest(
-      now: number = Date.now(),
-   ): BuildManifest["entries"] | undefined {
-      if (!this.databaseEntries) return undefined;
-      return pin(this.snapshot(), new Date(now)).compilerManifest.entries;
-   }
-
-   /** Point every model's policy at this package's snapshot; idempotent. */
-   wireServingResolvers(): void {
-      this.owner.modelPolicy().setServingResolvers({
-         snapshot: () => this.snapshot(),
-         preaggregateEntityIds: () => this.getPreaggregateEntityIds(),
-         materializedTables: () => this.verdicts.tableCatalog(),
-      });
+   markSimulated(): void {
+      this.simulated = true;
    }
 
    /**
-    * Every table this package serves now, as one immutable snapshot: the
-    * `storage=` bindings, each kind read off the current plan, the database
-    * tables the served copy reads, and the database entries. Memoized on
-    * every fact it is made from, and the bindings array is kept while they
-    * do not change, so caches keyed by it survive an unrelated rebind.
+    * Take `build` as this package's simulated build: from now on the bind's
+    * reads ({@link BindingLifecycle.readDatabaseColumns}) answer
+    * its predicted columns for every table, for the bind, the rebind from
+    * the catalog and the retries alike, and the package's mode is
+    * `simulated`. The caller binds `build`'s entries after.
     */
-   snapshot(): Snapshot {
-      const plan = this.plan;
-      const key = [
-         this.storageBindings,
-         this.databaseEntries,
-         this.observedColumns,
-         plan.buildPlan,
-         plan.servingPlan(),
-         plan.materializePlans,
-         plan.databaseSourceEligibility,
-         this.owner.models(),
-         getMaterializeEnabled(),
-      ];
-      const memo = this.snapshotMemo;
-      if (memo && memo.key.every((part, i) => part === key[i])) {
-         return memo.snapshot;
-      }
-      const kindOf = this.bindingKinds();
-      // Each database table held to the columns its warehouse holds now.
-      const observed = applyObservedColumns({
-         entries: this.databaseEntries ?? {},
-         bindings: this.databaseServeBindings(),
-         observed: this.observedColumns,
-         declared: (id) => this.driftDeclaration(id),
-      });
-      this.observedOutcome = {
-         drifted: observed.drifted,
-         unread: observed.unread,
-      };
-      const bindings = [
-         ...this.storageBindings.map((b) => {
-            const kind = kindOf(b);
-            return kind === b.kind ? b : { ...b, kind };
-         }),
-         ...observed.bindings,
-      ];
-      const signature = JSON.stringify(bindings);
-      const snapshot = makeSnapshot(
-         memo && memo.signature === signature
-            ? memo.snapshot.bindings
-            : Object.freeze(bindings),
-         this.observedColumns ? observed.entries : (this.databaseEntries ?? {}),
+   applySimulation(build: SimulatedBuild): void {
+      this.simulation = build;
+      this.binding.readColumnsFrom(simulatedColumns(build));
+      this.markSimulated();
+   }
+
+   /** Each simulated table's facts, by its content address. */
+   private simulatedFacts(
+      build: SimulatedBuild,
+   ): ReadonlyMap<string, MaterializationSummary["items"][number]["facts"]> {
+      return new Map(
+         [...build.tables].map(([address, table]) => [
+            address,
+            [...table.facts],
+         ]),
       );
-      this.snapshotMemo = { key, snapshot, signature };
-      return snapshot;
+   }
+
+   /** The simulated build bound now, when simulation serves this package. */
+   simulatedBuild(): SimulatedBuild | undefined {
+      return this.simulation;
    }
 
    /**
-    * The host port's `chainBuildText` for this package version: the text a
-    * chained `storage=` build of the request's downstream compiles from,
-    * written by the served copy of a model that declares it, the downstream's
-    * own file first. Declines when no model of the package declares it.
+    * Record that simulated materialization left this package's
+    * `manifestLocation` unbound, its manifest never fetched: it serves live,
+    * and says why in a `simulation-manifest-bound` warning.
     */
-   chainBuildText(request: ChainBuildRequest): ChainBuildText {
-      const declaringURL = request.downstream.sourceID
-         .split("@")
-         .slice(1)
-         .join("@");
-      const models = [...this.owner.models()].sort(
-         ([a], [b]) =>
-            Number(declaringURL.endsWith(`/${b}`)) -
-            Number(declaringURL.endsWith(`/${a}`)),
-      );
-      for (const [, model] of models) {
-         const text = model.chainBuildText(request);
-         if (text !== undefined) return text;
-      }
-      return { declined: "no model of this package declares the downstream" };
+   markManifestSkippedUnderSimulation(): void {
+      this.manifestSkippedUnderSimulation = true;
+      this.binding.markServingLive();
    }
 
-   /**
-    * The `sourceEntityId`s pre-aggregation synthesized, read off the plan's
-    * `origin` (never the rollup naming convention, which an author's source
-    * could share). Memoized on plan identity; the plan is replaced wholesale.
-    */
-   getPreaggregateEntityIds(): ReadonlySet<string> {
-      const plan = this.plan.buildPlan;
-      if (this.preaggregateEntityIdCache?.plan === plan) {
-         return this.preaggregateEntityIdCache.ids;
+   /** Record that a host owns this version's binding ({@link hostOwned}). */
+   markHostOwned(): void {
+      this.hostOwned = true;
+   }
+
+   /** Whether a host owns this version's binding ({@link hostOwned}). */
+   isHostOwned(): boolean {
+      return this.hostOwned;
+   }
+
+   /** Tells the {@link onBoundDataChanged} listeners what is bound otherwise than `before`. */
+   private tellBoundData(before: ReadonlyMap<string, string>): void {
+      if (this.boundDataListeners.size === 0) return;
+      const after = this.binding.boundDataIdentities();
+      const changed = new Set<string>();
+      for (const [address, identity] of after) {
+         if (before.get(address) !== identity) changed.add(address);
       }
-      const ids = new Set<string>();
-      for (const source of Object.values(plan?.sources ?? {})) {
-         if (isRollupOrigin(source.origin) && source.sourceEntityId) {
-            ids.add(source.sourceEntityId);
+      for (const address of before.keys()) {
+         if (!after.has(address)) changed.add(address);
+      }
+      if (changed.size === 0) return;
+      for (const listener of this.boundDataListeners) {
+         try {
+            // What a listener starts outlives this bind, and reads the
+            // generations bound when it runs, never a query's pin.
+            outsideQueryPin(() => listener(changed));
+         } catch (error) {
+            logger.warn("A bound-data listener failed", {
+               packageName: this.owner.packageName(),
+               code: errorCodeOf(error),
+            });
          }
       }
-      this.preaggregateEntityIdCache = { plan, ids };
-      return ids;
    }
 
    /**
-    * Record that `uri`'s manifest is bound. Asserted rather than derived from
-    * the entry count (a bind may carry no database entries); called after both
-    * tiers apply.
+    * Call `listener` after each bind that commits new data, with the content
+    * addresses whose bound table, generation or `dataAsOf` it changed: what
+    * an `#(index)` dimension's values may have changed with. Returns the
+    * unsubscribe.
     */
-   markManifestBound(uri: string): void {
-      this.boundManifestUri = uri;
-      this.manifestBindingStatus = "bound";
+   onBoundDataChanged(
+      listener: (changed: ReadonlySet<string>) => void,
+   ): () => void {
+      this.boundDataListeners.add(listener);
+      return () => this.boundDataListeners.delete(listener);
    }
 
    /**
-    * Record that no manifest is bound and the package serves live: a cleared
-    * `manifestLocation` with nothing taking its place. The status otherwise
-    * keeps naming a manifest that bound nothing (an empty one) or did not
-    * bind (a failed fetch). Binds nothing; a caller with tables bound drops
-    * them too.
+    * Which bound data an `#(index)` dimension's values are read from now
+    * (`indexedDataIdentity`): changes exactly when a bind serves new data on
+    * its reach. Read just before the values are.
     */
-   markServingLive(): void {
-      this.boundManifestUri = null;
-      this.manifestBindingStatus = "unbound";
-   }
-
-   /**
-    * Mark that a configured `manifestLocation` could not be fetched/bound, so
-    * the package is serving live despite intending to be materialized-routed.
-    */
-   markManifestBindFailed(): void {
-      this.manifestBindingStatus = "bind_failed";
-   }
-
-   /**
-    * Bind a manifest, either half or both, and swap the snapshot every model
-    * reads by one reference: a query already routing keeps the one it
-    * pinned.
-    *
-    * - `database`: the database entries, filtered POSITIVELY against the
-    *   database eligibility (a miss is dropped, not fatal) and quoted for
-    *   their dialects; an empty map reverts that tier to live. With
-    *   `databaseAsGiven`, recorded as given: a reload that recompiled every
-    *   model against them, which relies on the per-query `#(authorize)`
-    *   graft, not on this filter.
-    * - `storage`: the `storage=` entries a host vouches for, minus any this
-    *   package's eligibility gate refuses and any built from another
-    *   definition of their source. The host knows WHICH table backs a source,
-    *   not WHETHER a frozen table may serve it: only a compile knows that.
-    */
-   bind(update: {
-      database?: FreshnessManifest;
-      databaseAsGiven?: boolean;
-      /**
-       * What {@link readDatabaseColumns} read of `database`'s tables: each
-       * table is then read as its warehouse holds it now. Every server bind
-       * passes it; absent, the tables are read as their builds wrote them.
-       */
-      observed?: ReadonlyMap<string, ObservedColumns>;
-      storage?: Record<string, ManifestEntry>;
-      /** Models a reload just installed: publish to them even when the bindings did not move. */
-      models?: "installed";
-   }): void {
-      if (update.database) {
-         this.adoptDatabase(
-            update.databaseAsGiven
-               ? update.database
-               : this.admitDatabase(update.database),
-         );
-         this.observedColumns = update.observed;
-         this.cancelUnreadRetry();
-      }
-      if (update.storage) {
-         this.storageBindings = this.admitStorage(update.storage);
-      }
-      this.publish(update.models);
-      if (update.database && update.observed) {
-         this.logObservedOutcome();
-         this.scheduleUnreadRetry(1);
-      }
-   }
-
-   /**
-    * Whether the bound database tables include one the bind could not read
-    * (it answers live): a poll that finds the manifest unchanged binds again
-    * rather than skip, so the table is read once it can be.
-    */
-   hasUnreadDatabaseTables(): boolean {
-      return this.knownUnread().length > 0;
-   }
-
-   /**
-    * The unread tables this package reads: an entry whose address its plan
-    * or a served binding names. A manifest entry for a table no source here
-    * reads (another definition's) is neither warned of nor rebound for.
-    */
-   private knownUnread(): UnreadTable[] {
-      this.snapshot();
-      // The bindings before the observation leaves the unread ones out.
-      const known = new Set<string>(
-         this.databaseServeBindings().map((b) => b.virtualHandle),
-      );
-      for (const source of Object.values(
-         (this.plan.servingPlan() ?? this.plan.buildPlan)?.sources ?? {},
-      )) {
-         if (source.sourceEntityId) known.add(source.sourceEntityId);
-      }
-      return this.observedOutcome.unread.filter((u) =>
-         known.has(u.sourceEntityId),
+   indexedDataIdentity(field: IndexedField): string {
+      return indexedDataIdentity(
+         this.servedIndexes(),
+         this.binding.boundDataIdentities(),
+         field,
       );
    }
 
    /**
-    * The package is released: cancel the unread tables' retry, and schedule
-    * none after it, so no timer outlives its package.
+    * Whether new data bound for `changed` reaches any of `fields`, by the
+    * rule {@link indexedDataIdentity} keys their values on.
     */
-   dispose(): void {
-      this.disposed = true;
-      this.cancelUnreadRetry();
+   boundDataReachesIndex(
+      changed: ReadonlySet<string>,
+      fields: readonly IndexedField[],
+   ): boolean {
+      return fieldsReadAny(this.servedIndexes(), fields, changed);
    }
 
-   private cancelUnreadRetry(): void {
-      if (this.unreadRetry) clearTimeout(this.unreadRetry.timer);
-      this.unreadRetry = undefined;
-   }
-
-   /**
-    * Read again, with backoff, the tables this bind left unread (a read that
-    * failed or timed out), so a transient failure does not keep a table live
-    * until something else binds. Stops when every table is read, when a bind
-    * replaces these entries, or after {@link UNREAD_RETRY_ATTEMPTS} tries.
-    */
-   private scheduleUnreadRetry(attempt: number): void {
-      this.cancelUnreadRetry();
-      if (this.disposed) return;
-      const observed = this.observedColumns;
-      const entries = this.databaseEntries;
-      if (!observed || !entries || attempt > UNREAD_RETRY_ATTEMPTS) return;
-      // Only tables a source here reads: another definition's never is.
-      const unread = this.knownUnread()
-         .map((u) => u.sourceEntityId)
-         .filter((id) => {
-            const o = observed.get(id);
-            return (
-               o !== undefined && "unread" in o && Object.hasOwn(entries, id)
-            );
-         });
-      if (unread.length === 0) return;
-      const delay = Math.min(
-         UNREAD_RETRY_BASE_MS * 2 ** (attempt - 1),
-         UNREAD_RETRY_MAX_MS,
-      );
-      const timer = setTimeout(() => {
-         void this.retryUnread(entries, observed, unread, attempt);
-      }, delay);
-      (timer as { unref?: () => void }).unref?.();
-      this.unreadRetry = { timer, attempt };
-   }
-
-   private async retryUnread(
-      entries: FreshnessManifest,
-      observed: ReadonlyMap<string, ObservedColumns>,
-      unread: string[],
-      attempt: number,
-   ): Promise<void> {
-      const current = () =>
-         !this.disposed &&
-         this.databaseEntries === entries &&
-         this.observedColumns === observed;
-      if (!current()) return;
-      const reread = await this.readDatabaseColumns(
-         Object.fromEntries(unread.map((id) => [id, entries[id]])),
-      );
-      // A bind while the read ran replaced what it was reading for.
-      if (!current()) return;
-      const next = new Map(observed);
-      for (const [id, o] of reread) next.set(id, o);
-      this.observedColumns = next;
-      this.publish();
-      // Only what this retry read: the rest was logged and counted already.
-      this.logObservedOutcome(new Set(unread));
-      this.scheduleUnreadRetry(attempt + 1);
-   }
-
-   /**
-    * Read each database table's columns from its warehouse, for a bind of
-    * `entries` ({@link bind}'s `observed`): one schema read per table, on
-    * the connection its entry names (else its plan source's). A table whose
-    * read fails is answered live at that bind, with a warning.
-    */
-   async readDatabaseColumns(
-      entries: FreshnessManifest,
-   ): Promise<ReadonlyMap<string, ObservedColumns>> {
-      const planConnections = new Map<string, string>();
-      for (const source of Object.values(this.plan.buildPlan?.sources ?? {})) {
-         if (source.sourceEntityId && source.connectionName) {
-            planConnections.set(source.sourceEntityId, source.connectionName);
-         }
+   /** The served plan's `indexes`; undefined while it cannot be read. */
+   private servedIndexes(): BuildPlan["indexes"] | undefined {
+      try {
+         return this.getBuildPlan().indexes;
+      } catch {
+         return undefined;
       }
-      return observedDatabaseColumns({
-         entries,
-         connectionNameOf: (id) =>
-            entries[id]?.connectionName ?? planConnections.get(id),
-         connection: (name) => this.owner.connection(name),
-      });
-   }
-
-   /**
-    * Log and count what the bind's column read found: drifted tables, each
-    * column of them the package warning reports counted as a `storage=`
-    * table's is, and tables it could not read. `only`: the tables a retry
-    * read again, so a table is counted and logged once per read of it.
-    */
-   private logObservedOutcome(only?: ReadonlySet<string>): void {
-      const read = (id: string) => only === undefined || only.has(id);
-      for (const finding of this.databaseDriftFindings()) {
-         if (!read(finding.sourceEntityId)) continue;
-         for (const m of finding.mismatches) {
-            recordStoredColumnTypeMismatch("serve", m.declaredType);
-         }
-      }
-      for (const drift of this.observedOutcome.drifted) {
-         if (!read(drift.sourceEntityId)) continue;
-         const asDouble = drift.columns.filter((c) => c.storedAsDouble);
-         if (asDouble.length > 0) {
-            logger.warn(
-               "A DuckLake table holds a 128-bit integer column as a DOUBLE, so it is never read as exact: each such column is answered live where live keeps more digits",
-               {
-                  code: warnings.DATABASE_COLUMN_TYPE_MISMATCH_CODE,
-                  packageName: this.owner.packageName(),
-                  sourceEntityId: drift.sourceEntityId,
-                  columns: asDouble,
-               },
-            );
-            if (asDouble.length === drift.columns.length) continue;
-         }
-         const reported = drift.columns.filter(
-            (c) => !c.storedAsDouble && !c.castOnly,
-         );
-         if (reported.length === 0) continue;
-         logger.warn(
-            "A database table's column types changed outside a build; each changed column is read through a faithful cast or answered live",
-            {
-               code: warnings.DATABASE_COLUMN_TYPE_MISMATCH_CODE,
-               packageName: this.owner.packageName(),
-               sourceEntityId: drift.sourceEntityId,
-               columns: reported,
-            },
-         );
-      }
-      for (const miss of this.observedOutcome.unread) {
-         if (!read(miss.sourceEntityId)) continue;
-         logger.warn(
-            "Could not read a database table's column types at bind; its sources answer live, and it is read again",
-            {
-               packageName: this.owner.packageName(),
-               sourceEntityId: miss.sourceEntityId,
-               reason: miss.reason,
-               ...(miss.detail !== undefined ? { error: miss.detail } : {}),
-            },
-         );
-      }
-   }
-
-   /** The database entries bound now, by identity: a bind replaces them wholesale. */
-   boundDatabaseEntries(): FreshnessManifest | undefined {
-      return this.databaseEntries;
-   }
-
-   /**
-    * Drop the rollup key checks (known limitation 29) bound for these content
-    * addresses: a run is about to write their tables, so what a check found
-    * over the rows before no longer describes them. The routing itself is
-    * kept; the join-to-rollup branch reads the table as unknown until a run
-    * binds a new check.
-    */
-   forgetKeyUniqueness(sourceEntityIds: Iterable<string>): void {
-      const ids = new Set(sourceEntityIds);
-      // A stored table's own primary key check, and a stored rollup's key
-      // check, on its storage binding.
-      const checked = (b: Binding) =>
-         (b.primaryKeys || b.rollupKey) && ids.has(b.virtualHandle);
-      if (this.storageBindings.some(checked)) {
-         this.storageBindings = this.storageBindings.map((b) => {
-            if (!checked(b)) return b;
-            const {
-               primaryKeys: _forgotten,
-               rollupKey: _forgottenKey,
-               ...rest
-            } = b;
-            return rest;
-         });
-      }
-      const entries = this.databaseEntries;
-      let next: FreshnessManifest | undefined;
-      for (const id of ids) {
-         const entry = entries?.[id];
-         if (!entry?.keyUniqueness) continue;
-         next ??= { ...entries };
-         const { keyUniqueness: _forgotten, ...rest } = entry;
-         next[id] = rest;
-      }
-      // A database pair table's leaf key check rides on its binding
-      // (`primaryKeys`, known limitation 40): the snapshot drops it too.
-      if (next) this.databaseEntries = next;
-      this.publish();
-   }
-
-   /** Store the database entries; an empty map reverts to live (unbound). */
-   private adoptDatabase(entries: FreshnessManifest): void {
-      const count = Object.keys(entries).length;
-      this.databaseEntries = count > 0 ? entries : undefined;
-      this.buildManifestEntries =
-         count > 0 ? toTableNameManifest(entries) : undefined;
-      this.manifestEntryCount = count;
-      this.manifestBindingStatus = count > 0 ? "bound" : "unbound";
-      if (count === 0) {
-         this.boundManifestUri = null;
-      }
-   }
-
-   /** The database entries the bind admits, logging and counting the rest. */
-   private admitDatabase(entries: FreshnessManifest): FreshnessManifest {
-      const eligibility = this.plan.databaseSourceEligibility;
-      const dialects = new Map<string, string>();
-      for (const source of Object.values(this.plan.buildPlan?.sources ?? {})) {
-         if (source.sourceEntityId && source.dialect) {
-            dialects.set(source.sourceEntityId, source.dialect);
-         }
-      }
-      const admitted = bindDatabaseEntries({ entries, eligibility, dialects });
-      for (const _entry of Object.keys(admitted.entries)) recordSourceBound();
-      for (const decline of admitted.declined) {
-         recordSourceDeclined(decline.reason);
-         logger.warn(
-            "Refusing a database serve binding: the source is not eligible to be served from a materialized table",
-            {
-               packageName: this.owner.packageName(),
-               sourceEntityId: decline.sourceEntityId,
-               reason: decline.detail,
-            },
-         );
-      }
-      if (eligibility === undefined && admitted.declined.length > 0) {
-         // The whole default tier just reverted to live, not one source.
-         logger.warn(
-            "Database serve bindings dropped package-wide: the build plan never computed, so no source could be examined for eligibility",
-            {
-               packageName: this.owner.packageName(),
-               droppedCount: admitted.declined.length,
-            },
-         );
-      }
-      return admitted.entries;
-   }
-
-   /** The `storage=` bindings the bind admits, logging the rest. */
-   private admitStorage(entries: Record<string, ManifestEntry>): Binding[] {
-      const admitted = bindStorageEntries({
-         entries,
-         plan: this.plan.servingPlan(),
-         destinationSchema: this.serveDestinationSchema,
-         eligibility: this.plan.sourceEligibility,
-         kindOf: this.bindingKinds(),
-      });
-      // Once per stored table: a source's alias names share its binding's
-      // virtual handle.
-      for (const _table of new Set(
-         admitted.bindings.map((b) => b.virtualHandle),
-      ))
-         recordSourceBound();
-      for (const sourceName of admitted.otherDefinition) {
-         // Its own table is missing: the one there is another definition's.
-         recordSourceDeclined("missing_table");
-         logger.info(
-            "Serving a source live: its stored table was built from another definition",
-            {
-               packageName: this.owner.packageName(),
-               ...(this.owner.versionId() !== undefined
-                  ? { versionId: this.owner.versionId() }
-                  : {}),
-               sourceName,
-            },
-         );
-      }
-      for (const decline of admitted.declined) {
-         recordSourceDeclined(decline.reason);
-         logger.warn(
-            "Refusing a storage serve binding: the source is not eligible to be served from a materialized table",
-            {
-               packageName: this.owner.packageName(),
-               sourceName: decline.sourceName,
-               // A generated rollup name means nothing to an operator alone.
-               ...(decline.rollup ? { kind: "pre-aggregation rollup" } : {}),
-               reason: decline.detail,
-            },
-         );
-      }
-      return admitted.bindings;
-   }
-
-   /** A binding's kind, read off the current plan (`kindFromPlan`). */
-   private bindingKinds(): (b: Binding) => BindingKind {
-      const plan = {
-         materializeSourceIDs: new Set(Object.keys(this.plan.materializePlans)),
-         viewBuildSourceIDs: this.persistedViewBuildIDs(),
-      };
-      return (b) => kindFromPlan(b, plan);
-   }
-
-   /**
-    * A declaration's compiled definition, from the package model that holds it
-    * as a node of its own (the model that declares or imports it). A model
-    * that reaches a source only through a join holds the join, not the
-    * declaration, so its served copy finds the declaration here. One function
-    * for the package's life: the served-copy context is compared by identity.
-    */
-   /**
-    * A rollup's base, by its name in the model the plan entry came from, as
-    * the rollup leg reads the base's zone.
-    */
-   private baseDeclaration(source: {
-      modelPath?: string;
-      preaggregate?: { baseSourceName?: string } | null;
-   }): unknown {
-      const name = source.preaggregate?.baseSourceName;
-      const model = source.modelPath
-         ? this.owner.models().get(source.modelPath)
-         : undefined;
-      if (!name || !model) return undefined;
-      const map = SourceMap.of(model.getModelDef());
-      const id = map.sourceIDOf(name);
-      return id === undefined ? undefined : map.node(id)?.def;
-   }
-
-   private readonly declarationLookup = (sourceID: string): unknown => {
-      for (const model of this.owner.models().values()) {
-         const def = SourceMap.of(model.getModelDef()).node(sourceID)?.def;
-         if (def) return def;
-      }
-      return undefined;
-   };
-
-   /**
-    * The served copy's bindings for the database `#(materialize)` and v1
-    * `#@ persist` tables the bound build manifest holds, admitted by the
-    * database tier's positive eligibility, keyed by content address.
-    */
-   private databaseServeBindings(): Binding[] {
-      const sources = this.plan.servingPlan()?.sources ?? {};
-      const eligible = this.plan.databaseSourceEligibility?.eligibleEntityIds;
-      const viewBuilds = this.persistedViewBuildIDs();
-      return deriveDatabaseServeBindings({
-         entries: this.databaseEntries,
-         planSources: sources,
-         materializePlans: this.plan.materializePlans,
-         eligible: (sourceID) =>
-            !!eligible?.has(sources[sourceID]?.sourceEntityId ?? ""),
-         v1Schema: (sourceID) =>
-            v1StoredColumnsOf(this.declarationLookup(sourceID)),
-         notV1: (sourceID) => viewBuilds.has(sourceID),
-      });
-   }
-
-   /** Every model's persisted views' generated build sources, by sourceID. */
-   private persistedViewBuildIDs(): Set<string> {
-      const ids = new Set<string>();
-      for (const model of this.owner.models().values()) {
-         for (const b of model.persistedViewBuilds() ?? []) {
-            ids.add(b.buildSourceID);
-         }
-      }
-      return ids;
-   }
-
-   /**
-    * Recompute the snapshot and, when its bindings changed (or for models a
-    * reload just installed), hand every model its served copy's context and
-    * have it compile its served copy over the snapshot now, so a copy that
-    * does not compile is a package warning before any query. Never throws.
-    * Models read the snapshot itself per query, through their policy
-    * ({@link wireServingResolvers}).
-    */
-   private publish(models?: "installed"): void {
-      const { bindings } = this.snapshot();
-      if (bindings === this.publishedBindings && !models) return;
-      this.publishedBindings = bindings;
-      for (const model of this.owner.models().values()) {
-         this.setServedCopyContextOn(model);
-         void model.prepareServedCopy();
-      }
-      this.bindTypeFindings(bindings);
-   }
-
-   /**
-    * Read the bound tables' type findings once per publish, counting and
-    * logging each table's mismatched columns there, as a model's own are.
-    */
-   private bindTypeFindings(bindings: readonly Binding[]): void {
-      this.boundTypeFindings = boundTableTypeFindings(
-         bindings,
-         this.plan.buildPlan,
-         {
-            materializePlans: this.plan.materializePlans,
-            queryTimezone: (sourceID, source) =>
-               queryTimezoneOf(
-                  source.preaggregate
-                     ? this.baseDeclaration(source)
-                     : this.declarationLookup(sourceID),
-               ),
-         },
-      );
-      for (const finding of this.boundTypeFindings) {
-         for (const m of finding.mismatches) {
-            recordStoredColumnTypeMismatch("serve", m.declaredType);
-         }
-         logger.warn(
-            "Stored column types do not match the declared Malloy types",
-            {
-               code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-               packageName: this.owner.packageName(),
-               source: finding.subject,
-               kind: finding.binding.kind,
-               columns: finding.mismatches,
-            },
-         );
-      }
-   }
-
-   /**
-    * Hand every loaded model the package directory, connections and plans its
-    * served copy, rollup and persisted-view legs compile with, before any
-    * binding exists. A database rollup is read through the build manifest,
-    * which a bind sets without pushing bindings, so its leg needs this from
-    * load.
-    */
-   pushServedCopyContextToModels(): void {
-      for (const model of this.owner.models().values()) {
-         this.setServedCopyContextOn(model);
-      }
-   }
-
-   private setServedCopyContextOn(model: Model): void {
-      model.setServedCopyContext(
-         this.owner.packagePath(),
-         this.owner.malloyConfig(),
-         this.plan.materializePlans,
-         this.declarationLookup,
-      );
-   }
-
-   /**
-    * How a serve binding names a destination's schema, so it reads the table
-    * where the build wrote it. Absent, every destination is `main`.
-    */
-   setServeDestinationSchema(
-      resolver: (destinationName: string) => string | undefined,
-   ): void {
-      this.serveDestinationSchema = resolver;
    }
 
    /**
     * Give the package the environment's deployment facts its publish warnings
-    * read (P13), read live on every package read, so a destination configured
-    * after the load clears its warning with no reload.
+    * read, read live on every package read, so a connection edited after the
+    * load changes its warning with no reload.
     */
    setDeploymentFacts(facts: DeploymentFacts): void {
       this.deploymentFacts = facts;
    }
 
-   /**
-    * Set the connections stored tables are read through: the environment's
-    * storage destinations, kept apart from the package's own MalloyConfig so
-    * no author model can reach a destination. Absent ⇒ queries serve live.
-    */
-   setServeDestinationConfig(provider: () => MalloyConfig): void {
-      this.serveDestinationConfig = provider;
-      this.pushServeDestinationConfigToModels();
-   }
-
-   pushServeDestinationConfigToModels(): void {
-      if (!this.serveDestinationConfig) return;
-      for (const model of this.owner.models().values()) {
-         model.setServeDestinationConfig(this.serveDestinationConfig);
-      }
-   }
-
-   /** Drop every model's compiled serving legs, when its destinations are replaced. */
-   invalidateCompiledLegs(): void {
-      for (const model of this.owner.models().values()) {
-         model.invalidateCompiledLegs();
-      }
-   }
-
    // ---- Verdicts (ServeVerdicts) ------------------------------------------
 
-   /** See {@link ServeVerdicts.verdicts}. */
-   serveVerdicts(
-      views?: ReadonlyMap<string, ViewServeVerdict[]>,
-   ): ServeVerdict[] {
-      return this.verdicts.verdicts(views);
+   /**
+    * One verdict per table of every kind: each stored table's
+    * ({@link ServeVerdicts.verdicts}) and each `#(extract)`'s its load did
+    * not refuse ({@link withExtractVerdicts}), the same rows a dry run's
+    * preview judges.
+    */
+   serveVerdicts(): ServeVerdict[] {
+      return this.withExtractVerdicts(
+         this.withFreshnessStatus(this.withAsOfBuild(this.verdicts.verdicts())),
+         this.plannedExtracts(),
+      );
    }
 
-   /** See {@link ServeVerdicts.preview}. */
-   previewServeVerdicts(): Promise<ServeVerdict[]> {
-      return this.verdicts.preview();
+   /**
+    * Each planned table's verdict with its freshness status
+    * (freshness_status.ts): its window and where it came from, its state
+    * while bound, when it is next due, and why its last refresh was skipped.
+    */
+   private withFreshnessStatus(verdicts: ServeVerdict[]): ServeVerdict[] {
+      // Status only adds to the verdicts: a plan or binding that cannot be
+      // read leaves them as they are.
+      let sources: NonNullable<BuildPlan["sources"]>;
+      let bound: FreshnessManifest;
+      let materialization: ApiPackage["materialization"];
+      let declared: ReturnType<typeof servedFreshnessIndex>;
+      let facts: FreshnessFacts;
+      try {
+         sources = this.plan.buildPlan?.sources ?? {};
+         bound = this.binding.boundDatabaseEntries() ?? {};
+         materialization = this.owner.metadata?.().materialization;
+         // A bound entry carries only its `dataAsOf`: held to the
+         // declarations serving holds it to (binding_lifecycle.ts).
+         declared = servedFreshnessIndex(
+            this.plan.servingPlan(),
+            this.simulated,
+         );
+         facts = this.plan.freshnessFacts;
+      } catch {
+         return verdicts;
+      }
+      const schedule = this.armedSchedule(materialization?.schedule);
+      const now = new Date();
+      return verdicts.map((verdict) => {
+         const source = sources[verdict.sourceID];
+         if (!source) return verdict;
+         const entry = bound[source.sourceEntityId];
+         // Where the planner resolved the window from: the table's own
+         // declaration, or the stored base a rollup follows.
+         const follows = facts.follows[verdict.sourceID];
+         const ownWindow =
+            facts.declared[verdict.sourceID]?.window ??
+            (follows ? facts.declared[follows]?.window : undefined);
+         const status = tableFreshnessStatus({
+            window: source.freshness?.window,
+            ownWindow,
+            packageWindow: materialization?.freshness?.window,
+            schedule,
+            simulated: this.simulated,
+            bound: entry
+               ? withDeclaredFreshness(
+                    entry,
+                    declared.factsAt(source.sourceEntityId),
+                 )
+               : undefined,
+            skipReason: this.skippedRefreshes[source.sourceEntityId],
+            now,
+         });
+         return { ...verdict, ...status };
+      });
+   }
+
+   // ---- The materialization summary ---------------------------------------
+
+   /**
+    * The package schedule when this server's scheduler arms it, else
+    * undefined: the scheduler is off, or {@link scheduleDisarmedReason}
+    * names why it is not armed.
+    */
+   private armedSchedule(
+      schedule: string | null | undefined,
+   ): string | undefined {
+      if (!schedule || getMaterializationSchedulerConfig() === null) {
+         return undefined;
+      }
+      try {
+         // Until the version rows are read, which version is `latest` is
+         // not known, so no package-scoped due time is claimed.
+         return this.disarmedReason() === undefined ? schedule : undefined;
+      } catch {
+         return undefined;
+      }
+   }
+
+   /**
+    * Why a scheduler would not arm this package's declared schedule, read
+    * from the package alone; undefined when it would. `host_owned`: a host
+    * owns the binding (a manifest location, or one bound before).
+    * `invalid_policy`: the persistence policy disarms it (a schedule beside
+    * a window). `not_latest`: a published version that is not its package's
+    * `latest`, under a package-scoped schedule, which arms only for
+    * `latest`; a version-scoped one arms on every version
+    * (schedule_eligibility.ts, as the scheduler reads it). Until the
+    * version rows are read, which version is `latest` is not known: no
+    * reason is given, and the scheduler's own sweep answers. Throws when
+    * the package's metadata cannot be read.
+    */
+   scheduleDisarmedReason():
+      | "host_owned"
+      | "invalid_policy"
+      | "not_latest"
+      | undefined {
+      const reason = this.disarmedReason();
+      return reason === "latest_unknown" ? undefined : reason;
+   }
+
+   /** {@link scheduleDisarmedReason}, with an unread `latest` named. */
+   private disarmedReason():
+      | "host_owned"
+      | "invalid_policy"
+      | "not_latest"
+      | "latest_unknown"
+      | undefined {
+      if (this.hostOwned) return "host_owned";
+      const metadata = this.owner.metadata();
+      if (metadata.manifestLocation) return "host_owned";
+      if (this.persistencePolicyWarnings().length > 0) return "invalid_policy";
+      const versionId = this.owner.versionId();
+      if (versionId === undefined) return undefined;
+      const scope = scopeOf(metadata.scope, metadata.materialization);
+      if (scope === null) return "invalid_policy";
+      if (scope === "version") return undefined;
+      const packageName = this.owner.packageName();
+      const versions = this.deploymentFacts?.versionsOf?.(packageName);
+      if (versions === undefined) return "latest_unknown";
+      const latest = scheduledVersions(
+         versions.filter((v) => !v.archived),
+         (name) => this.deploymentFacts?.latestOf?.(name),
+      ).get(packageName)?.versionId;
+      return latest === versionId ? undefined : "not_latest";
+   }
+
+   /** The addresses built since this copy loaded: a target warning on one is over. */
+   private readonly builtSinceLoad = new Set<string>();
+
+   /**
+    * Record a run's outcome for the summary: the addresses it built clear
+    * any failure or skip recorded for them, and its failures and skips are
+    * recorded.
+    */
+   noteRunOutcome(
+      built: Iterable<string>,
+      failures: Readonly<Record<string, { reason: string }>>,
+      skipped: Readonly<Record<string, string>> = {},
+   ): void {
+      const next = { ...this.buildFailures };
+      const skips = { ...this.skippedRefreshes, ...skipped };
+      for (const sourceEntityId of built) {
+         this.builtSinceLoad.add(sourceEntityId);
+         delete next[sourceEntityId];
+         delete skips[sourceEntityId];
+         this.extractFailureGenerations.delete(sourceEntityId);
+      }
+      const extracts = Object.keys(failures).length
+         ? this.plannedExtracts()
+         : [];
+      for (const [sourceEntityId, failure] of Object.entries(failures)) {
+         next[sourceEntityId] = { reason: failure.reason };
+         // A table this run tried to build was not skipped.
+         delete skips[sourceEntityId];
+         const extract = extracts.find(
+            (p) => p.sourceEntityId === sourceEntityId,
+         );
+         if (extract) {
+            this.extractFailureGenerations.set(
+               sourceEntityId,
+               this.boundExtractGeneration(extract),
+            );
+         }
+      }
+      this.buildFailures = next;
+      this.skippedRefreshes = skips;
+   }
+
+   /**
+    * Forget each extract failure a bind has since superseded: a generation
+    * of that extract is bound now that its readers accept, and it is newer
+    * than the one bound when the build failed. A host's manifest bind, or
+    * another replica's build bound at reload, serves newer data than the
+    * failed build, which only a local build of it cleared before. A bind
+    * back to an older generation, or a manifest its readers refuse as a
+    * whole, keeps the failure.
+    */
+   private pruneSupersededExtractFailures(): void {
+      if (this.extractFailureGenerations.size === 0) return;
+      const extracts = this.plannedExtracts();
+      let next: Record<string, { reason: string }> | undefined;
+      for (const [id, atFailure] of this.extractFailureGenerations) {
+         const extract = extracts.find((p) => p.sourceEntityId === id);
+         if (!extract) continue;
+         if (this.boundExtractGeneration(extract) <= atFailure) continue;
+         next ??= { ...this.buildFailures };
+         delete next[id];
+         this.extractFailureGenerations.delete(id);
+      }
+      if (next) this.buildFailures = next;
+   }
+
+   /**
+    * The generation of `extract` bound now that its readers accept (`0` for
+    * none). Its readers judge the whole entry set (an older-address entry
+    * beside a newer generation of one target is ambiguous, and read as
+    * neither), so the set is checked first and the generation read from the
+    * entry they accept.
+    */
+   private boundExtractGeneration(extract: PlannedExtract): number {
+      const accepts = this.owner.extractGenerationBound;
+      if (!accepts) return 0;
+      const entries = this.binding.boundExtractEntries();
+      if (!accepts.call(this.owner, entries, extract)) return 0;
+      let generation = 0;
+      for (const entry of entries) {
+         const g = entryGeneration(entry);
+         if (
+            typeof g === "number" &&
+            g > generation &&
+            accepts.call(this.owner, [entry], extract)
+         ) {
+            generation = g;
+         }
+      }
+      return generation;
+   }
+
+   /**
+    * How this package's tables came to be: `published` for a published
+    * version or one a host owns, `simulated` for a package simulated
+    * materialization serves ({@link markSimulated}), `local` for a package
+    * this server builds in place.
+    */
+   materializationMode(): MaterializationSummary["mode"] {
+      if (this.owner.versionId() !== undefined || this.hostOwned) {
+         return "published";
+      }
+      return this.simulated ? "simulated" : "local";
+   }
+
+   /**
+    * The mode the snapshot carries for every query that pins it: `simulated`
+    * whenever simulation serves this package, so a routed answer's SQL never
+    * runs, else {@link materializationMode}. A test's owner that names no
+    * version leaves the mode unknown, never simulated.
+    */
+   private snapshotMode(): MaterializationSummary["mode"] | undefined {
+      if (this.simulated) return "simulated";
+      return typeof this.owner.versionId === "function"
+         ? this.materializationMode()
+         : undefined;
+   }
+
+   /**
+    * One row per materialized item; undefined when it materializes nothing.
+    * With `draft`, a plan a compile derived from files not yet served: its
+    * items are judged against the tables bound here and this server's build
+    * failures, by the same addresses, and serving is not judged.
+    */
+   materializationSummary(
+      draft?: MaterializationSummaryInput["plan"],
+      verdicts?: ServeVerdict[],
+   ): MaterializationSummary | undefined {
+      const extracts = draft === undefined ? this.plannedExtracts() : [];
+      this.pruneSupersededExtractFailures();
+      const summary = materializationSummary({
+         plan: draft ?? {
+            plan: this.plan.buildPlan,
+            persistedViews: this.plan.persistedViews,
+            refusedRollups: this.plan.refusedRollups,
+         },
+         mode: this.materializationMode(),
+         ...(draft === undefined && {
+            verdicts: this.withExtractVerdicts(
+               verdicts ?? this.serveVerdicts(),
+               extracts,
+            ),
+         }),
+         ...(extracts.length > 0 && {
+            extracts: {
+               planned: extracts,
+               bound: this.boundExtracts(extracts),
+            },
+         }),
+         bound: { database: this.binding.boundDatabaseEntries() ?? {} },
+         failures: this.buildFailures,
+         notFound: new Set(this.version?.bound?.outcome.notFound),
+         ...(draft === undefined && this.simulation
+            ? { simulatedFacts: this.simulatedFacts(this.simulation) }
+            : {}),
+      });
+      return summary && this.callerVisible(summary);
+   }
+
+   /**
+    * {@link materializationSummary} as a package's serving state carries it,
+    * over `verdicts` the caller already computed: only the items `/status`
+    * may name (on the package's published surface), with the rest counted
+    * in `hiddenItems`, as the `/status` digest counts them.
+    */
+   servingSummary(
+      verdicts: ServeVerdict[],
+   ): MaterializationSummary | undefined {
+      const summary = this.materializationSummary(undefined, verdicts);
+      if (!summary) return undefined;
+      const items = summary.items.filter(this.onPublishedSurface());
+      return {
+         ...summary,
+         items,
+         hiddenItems: summary.items.length - items.length,
+      };
+   }
+
+   /**
+    * `summary` as a caller may read it, on every surface: each `sourceID`
+    * package-relative, and every message, fix and fact naming the package's
+    * files package-relative and no other place the server keeps anything (a
+    * build failure's text can quote either).
+    */
+   private callerVisible(
+      summary: MaterializationSummary,
+   ): MaterializationSummary {
+      const packagePath = this.owner.packagePath();
+      const visible = (text: string) => callerVisibleText(text, packagePath);
+      return {
+         ...summary,
+         items: summary.items.map((item) => ({
+            ...item,
+            sourceID: visible(
+               packageRelativeSourceID(packagePath, item.sourceID),
+            ),
+            ...(item.message !== undefined && {
+               message: visible(item.message),
+            }),
+            ...(item.fixes && { fixes: item.fixes.map(visible) }),
+            ...(item.readsThrough && {
+               readsThrough: {
+                  ...item.readsThrough,
+                  sourceID: visible(
+                     packageRelativeSourceID(
+                        packagePath,
+                        item.readsThrough.sourceID,
+                     ),
+                  ),
+               },
+            }),
+            ...(item.facts && {
+               facts: item.facts.map((f) => ({
+                  ...f,
+                  value: visible(f.value),
+               })),
+            }),
+         })),
+      };
+   }
+
+   /**
+    * Whether an item may be named to an unauthenticated `/status` poll: it is
+    * reached by a name on the package's published surface (a source, a
+    * view's source, a rollup's base, a named query). Everything is, when the
+    * package curates nothing.
+    */
+   private onPublishedSurface(): (item: MaterializationItem) => boolean {
+      const surface = this.owner.publishedSurface();
+      // No surface: the package curates nothing, or declares
+      // `queryableSources: "all"`. Every source is then queryable by name,
+      // so naming every item tells a poll nothing it could not query.
+      if (surface === undefined) return () => true;
+      const exported = this.exportedDeclarations(surface);
+      return (item) => {
+         // A view's, a rollup's or a view extract's root is its source.
+         const root =
+            item.kind === "view" || item.kind === "rollup"
+               ? item.source
+               : item.kind === "extract"
+                 ? (item.source ?? item.name)
+                 : item.name;
+         return (
+            root !== undefined &&
+            item.modelPath !== undefined &&
+            exported.has(mkSourceID(root, item.modelPath))
+         );
+      };
+   }
+
+   /**
+    * Each name the published surface exports, as `name@file` with the name
+    * and file that declare it, read from the source's `sourceID`: a hidden
+    * source that shares an exported source's name in another file is not on
+    * the surface, and an export renamed on import (`orders is
+    * internal_orders`) is keyed by the source it declares.
+    */
+   declaredOnSurface(): string[] {
+      const surface = this.owner.publishedSurface();
+      return surface ? [...this.exportedDeclarations(surface)].sort() : [];
+   }
+
+   private exportedDeclarations(
+      surface: { modelPath: string; names: string[]; queries?: string[] }[],
+   ): Set<string> {
+      if (this.version) return new Set(this.version.declaredOnSurface);
+      const root = this.owner.packagePath();
+      const models = this.owner.models();
+      const exported = new Set<string>();
+      for (const { modelPath, names, queries } of surface) {
+         const contents = models.get(modelPath)?.getModelDef()?.contents;
+         for (const name of [...names, ...(queries ?? [])]) {
+            const def = contents?.[name] as
+               | { sourceID?: string; location?: { url?: string } }
+               | undefined;
+            const declared = parseSourceID(def?.sourceID);
+            const url = declared?.url ?? def?.location?.url;
+            let file = modelPath;
+            if (url?.startsWith("file:")) {
+               try {
+                  file = path
+                     .relative(root, diskFile(root, url))
+                     .split(path.sep)
+                     .join("/");
+               } catch {
+                  // Not a file this package holds: named by its model.
+               }
+            }
+            exported.add(mkSourceID(declared?.name ?? name, file));
+         }
+      }
+      return exported;
+   }
+
+   /**
+    * {@link materializationSummary} as `/status` carries it. Kept for a few
+    * seconds while the plan, the bindings and the failures stand, since a
+    * control plane polls it and a verdict's freshness moves only with time.
+    */
+   materializationDigest(): MaterializationDigest | undefined {
+      this.pruneSupersededExtractFailures();
+      const key = [
+         this.plan.buildPlan,
+         this.binding.snapshot(),
+         this.buildFailures,
+         this.materializationMode(),
+      ];
+      const now = Date.now();
+      const memo = this.digestMemo;
+      if (
+         memo &&
+         now - memo.at < DIGEST_TTL_MS &&
+         memo.key.every((part, i) => part === key[i])
+      ) {
+         return memo.digest;
+      }
+      const summary = this.materializationSummary();
+      const digest = summary
+         ? materializationDigest(summary, this.onPublishedSurface())
+         : undefined;
+      this.digestMemo = { key, at: now, digest };
+      return digest;
+   }
+
+   /**
+    * See {@link ServeVerdicts.preview}; with a verdict for each `#(extract)`
+    * not refused at load ({@link extractVerdicts}).
+    */
+   async previewServeVerdicts(): Promise<ServeVerdict[]> {
+      return this.withExtractVerdicts(
+         this.withAsOfBuild(await this.verdicts.preview()),
+         this.plannedExtracts(),
+      );
+   }
+
+   /** The package's planned extracts; none while that plan is being made. */
+   private plannedExtracts(): readonly PlannedExtract[] {
+      try {
+         return this.plan.extractPlan;
+      } catch {
+         // One empty list, so a memo over it holds while the plan is made.
+         return NO_PLANNED_EXTRACTS;
+      }
+   }
+
+   /**
+    * Which of `extracts` have a generation bound now that their readers
+    * accept (the read path's own check, `generationOf`), by
+    * `extractBoundKey`: an entry it rejects, such as one with no snapshot,
+    * is not bound.
+    */
+   private boundExtracts(extracts: readonly PlannedExtract[]): Set<string> {
+      const entries = this.binding.boundExtractEntries();
+      const out = new Set<string>();
+      const accepts = this.owner.extractGenerationBound;
+      if (entries.length === 0 || !accepts) return out;
+      for (const p of extracts) {
+         if (accepts.call(this.owner, entries, p)) {
+            out.add(extractBoundKey(p.target, p.address));
+         }
+      }
+      return out;
+   }
+
+   /**
+    * `verdicts` with one for each of `extracts` it lacks and its load did
+    * not refuse: `serves` while a generation of it is bound, else
+    * `awaiting_build`. An extract is never answered live, so it has no
+    * `live` verdict; a refused one has none (its summary row says why).
+    */
+   private withExtractVerdicts(
+      verdicts: ServeVerdict[],
+      extracts: readonly PlannedExtract[],
+   ): ServeVerdict[] {
+      if (extracts.length === 0) return verdicts;
+      const judged = new Set(verdicts.map((v) => v.sourceID));
+      const bound = this.boundExtracts(extracts);
+      const { manifestUnread } = this.binding.snapshot();
+      const added: ServeVerdict[] = [];
+      for (const p of extracts) {
+         if (p.refusal || judged.has(p.sourceID)) continue;
+         const serves = bound.has(extractBoundKey(p.target, p.address));
+         added.push({
+            sourceName: p.queryName,
+            sourceID: p.sourceID,
+            modelPath: p.modelPath,
+            origin: "extract",
+            tier: "extract",
+            verdict: serves ? "serves" : "awaiting_build",
+            ...(!serves && manifestUnread
+               ? manifestUnreadWhy(`The copy ${p.target}`, true)
+               : {
+                    message: serves
+                       ? `A generation of ${p.target} is bound: queries on it read that copy, never its origin.`
+                       : `No generation of ${p.target} serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.`,
+                 }),
+         });
+      }
+      return added.length > 0 ? [...verdicts, ...added] : verdicts;
+   }
+
+   /**
+    * A verdict that serves a table stored as of its build says so in its
+    * message: its answers are as of its last build, not of each query.
+    */
+   private withAsOfBuild(verdicts: ServeVerdict[]): ServeVerdict[] {
+      const asOfBuild = this.plan.asOfBuild;
+      return verdicts.map((v) =>
+         v.verdict === "serves" && asOfBuild[v.sourceID]
+            ? {
+                 ...v,
+                 message:
+                    `${v.message} Its answers are as of its last build, ` +
+                    `since its relation reads the current time; it is ` +
+                    `rebuilt on every run.`,
+              }
+            : v,
+      );
    }
 
    // ---- Warnings and publish rejections (package_warnings.ts) -------------
 
+   /**
+    * Every materialization warning family the package's warnings list, in
+    * the order they ride there, with the package's own annotation near-misses
+    * (`nearMisses`, Package.annotationNearMissWarnings) right after the
+    * annotation findings, where they always rode.
+    */
+   warnings(nearMisses: readonly ApiPackageWarning[]): ApiPackageWarning[] {
+      return [
+         ...this.dataInliningWarnings(),
+         ...this.nativeSchemaWarnings(),
+         ...this.binding.databaseTableUnreadWarnings(),
+         ...this.servedCopyWarnings(),
+         ...this.gateJoinFreshnessWarnings(),
+         ...this.repeatedJoinOneKeyWarnings(),
+         ...this.lateRowWarnings(),
+         ...this.simulationManifestWarnings(),
+         ...this.contentManifestWarnings(),
+         ...this.incrementalCheckWarnings(),
+         ...this.unprovenGenerationWarnings(),
+         ...this.keptTableWarnings(),
+         ...this.annotationFindingWarnings(),
+         ...nearMisses,
+         ...this.persistRefusalWarnings(),
+         ...this.asOfBuildWarnings(),
+         ...this.extractRefusalWarnings(),
+         // One verdict pass: unreachable, and the deployment facts.
+         ...this.verdictWarnings(),
+      ];
+   }
+
    annotationFindingWarnings(): ApiPackageWarning[] {
-      return warnings.annotationFindingWarnings(this.plan.annotationFindings);
+      const sources = this.plan.buildPlan?.sources ?? {};
+      const findings = [
+         ...this.plan.annotationFindings,
+         ...this.containerFindings(),
+      ];
+      return warnings.annotationFindingWarnings(
+         findings.filter(({ plannedSourceID }) => {
+            const address = plannedSourceID
+               ? sources[plannedSourceID]?.sourceEntityId
+               : undefined;
+            return !address || !this.builtSinceLoad.has(address);
+         }),
+         this.extractPlanSoFar(),
+         sources,
+      );
+   }
+
+   private containersRead: TargetContainerReadings | undefined;
+
+   /**
+    * Asks, by `read`, whether the schemas and datasets that the version's tables are
+    * placed in are there, for the warnings of {@link annotationFindingWarnings}.
+    */
+   async readContainers(
+      read: (containers: TargetContainer[]) => Promise<TargetContainerReadings>,
+   ): Promise<void> {
+      const { stored } = this.version ?? {};
+      const containers = stored ? containersToRead(stored) : [];
+      if (containers.length > 0) this.containersRead = await read(containers);
+   }
+
+   private containerFindings() {
+      const { stored, bound } = this.version ?? {};
+      return this.containersRead && stored && bound?.plan
+         ? containerWarnings(bound.plan, stored, this.containersRead)
+         : [];
+   }
+
+   /** The extract plan, or none while it is still being made. */
+   extractPlanSoFar(): readonly PlannedExtract[] {
+      try {
+         return this.plan.extractPlan;
+      } catch {
+         return [];
+      }
+   }
+
+   /**
+    * One `extract-refused` warning per planned extract refused at load;
+    * none while the extract plan is still being made (it is the plan's to
+    * say, once made).
+    */
+   private extractRefusalWarnings(): ApiPackageWarning[] {
+      const extracts = this.extractPlanSoFar();
+      // A refusal can quote the warehouse's error, which can name a place
+      // the server keeps files: shown package-relative, as every caller
+      // surface shows it.
+      const packagePath = this.owner.packagePath();
+      return warnings.extractRefusalWarnings(extracts).map((w) => ({
+         ...w,
+         message: callerVisibleText(w.message, packagePath),
+      }));
    }
 
    /** The refusal warnings a planner's finding made (see annotationFindingWarnings). */
@@ -1071,15 +1436,80 @@ export class PackageMaterialization {
       this.keptTables = tables;
    }
 
-   keptTableWarnings(): ApiPackageWarning[] {
+   private keptTableWarnings(): ApiPackageWarning[] {
       return warnings.keptTableWarnings(this.plan.buildPlan, this.keptTables);
+   }
+
+   /**
+    * What a run found of a source's incremental check: a finding that is not
+    * `passed` is kept, and warned of, until that check passes.
+    */
+   noteIncrementalCheck(
+      sourceEntityId: string,
+      finding: IncrementalCheckFinding,
+   ): void {
+      const state = { ...this.incrementalChecks.get(sourceEntityId) };
+      if (finding.outcome === "passed") delete state[finding.check];
+      else state[finding.check] = finding;
+      if (Object.keys(state).length === 0) {
+         this.incrementalChecks.delete(sourceEntityId);
+      } else {
+         this.incrementalChecks.set(sourceEntityId, state);
+      }
+   }
+
+   /** See package_warnings.ts, `incrementalCheckWarnings`. */
+   private incrementalCheckWarnings(): ApiPackageWarning[] {
+      return warnings.incrementalCheckWarnings(
+         this.plan.buildPlan,
+         warnings.incrementalCheckStates(
+            this.incrementalChecks,
+            this.binding.boundMergeKeysNotUnique(),
+         ),
+      );
+   }
+
+   /** The extensions the newest run could not prove a parent build for. */
+   setUnprovenGenerations(list: readonly UnprovenGeneration[]): void {
+      this.unprovenGenerations = list;
+   }
+
+   /** See package_warnings.ts, `unprovenGenerationWarnings`. */
+   unprovenGenerationWarnings(): ApiPackageWarning[] {
+      return warnings.unprovenGenerationWarnings(
+         this.plan.buildPlan,
+         this.unprovenGenerations,
+      );
+   }
+
+   /** See package_warnings.ts, `simulationManifestWarnings`. */
+   simulationManifestWarnings(): ApiPackageWarning[] {
+      return warnings.simulationManifestWarnings(
+         this.manifestSkippedUnderSimulation,
+      );
+   }
+
+   /** See package_warnings.ts, `contentManifestWarnings`. */
+   private contentManifestWarnings(): ApiPackageWarning[] {
+      const named = this.owner.metadata().manifestLocation;
+      return warnings.contentManifestWarnings(
+         Boolean(named) &&
+            readableManifestLocation(this.owner.versionId(), named) === null,
+      );
+   }
+
+   /** See package_warnings.ts, `lateRowWarnings`. */
+   private lateRowWarnings(): ApiPackageWarning[] {
+      return warnings.lateRowWarnings(
+         this.plan.buildPlan,
+         this.binding.boundLateRows(),
+      );
    }
 
    repeatedJoinOneKeyWarnings(): ApiPackageWarning[] {
       return warnings.repeatedJoinOneKeyWarnings(
          this.plan.buildPlan,
-         this.databaseEntries,
-         this.storageBindings,
+         this.binding.boundDatabaseEntries(),
       );
    }
 
@@ -1091,98 +1521,111 @@ export class PackageMaterialization {
          this.plan.refusedRollups,
          this.plan.materializePlans,
          this.plan.refusalNotices,
+         {
+            persistedViews: this.plan.persistedViews,
+            persistedQueries: this.plan.persistedQueries,
+         },
          only,
+         this.plan.neverLiveUnknown,
       );
    }
 
-   storageWarnings(): ApiPackageWarning[] {
-      return warnings.storageWarnings(
-         this.plan.buildPlan,
-         getPersistStorageMode(),
+   /** See package_warnings.ts, `asOfBuildWarnings`. */
+   private asOfBuildWarnings(): ApiPackageWarning[] {
+      return warnings.asOfBuildWarnings(
+         this.plan.asOfBuild,
+         this.plan.persistedViews,
       );
+   }
+
+   /** The `ducklake-data-inlining-on` warnings, read live from the facts. */
+   private dataInliningWarnings(): ApiPackageWarning[] {
+      const facts = this.deploymentFacts;
+      if (!facts?.dataInliningLimit) return [];
+      return warnings.dataInliningWarnings(this.plan.buildPlan, (name) =>
+         facts.dataInliningLimit?.(name),
+      );
+   }
+
+   /** Memo for {@link gateJoinFreshnessWarnings}, by the plan it judged. */
+   private gateJoinFreshnessMemo:
+      | { plan: unknown; eligibility: unknown; warnings: ApiPackageWarning[] }
+      | undefined;
+
+   /**
+    * `gate-field-through-join-no-freshness`: a database table over a gated
+    * source, read past its gate, whose gate field reads through a join the
+    * table bakes in, with no freshness window falling back to live
+    * (`plan/gate_join_freshness.ts`). Memoized per plan: the status poll
+    * reads it.
+    */
+   private gateJoinFreshnessWarnings(): ApiPackageWarning[] {
+      if (this.version) {
+         const refused = this.refusedNow();
+         return (this.version.stored?.warnings ?? []).filter(
+            ({ model = "", subject = "" }) =>
+               !refused.has(mkSourceID(subject, model)),
+         );
+      }
+      const plan = this.plan.buildPlan;
+      const eligibility = this.plan.databaseSourceEligibility;
+      const memo = this.gateJoinFreshnessMemo;
+      if (memo?.plan === plan && memo.eligibility === eligibility) {
+         return memo.warnings;
+      }
+      const maps = [...this.owner.models()].flatMap(([modelPath, model]) => {
+         const def = model.getModelDef();
+         return def ? [[modelPath, SourceMap.of(def)] as const] : [];
+      });
+      const warnings = gateJoinFreshnessWarnings(
+         eligibility,
+         plan,
+         this.plan.materializePlans,
+         maps,
+      );
+      this.gateJoinFreshnessMemo = { plan, eligibility, warnings };
+      return warnings;
    }
 
    servedCopyWarnings(): ApiPackageWarning[] {
-      const materialized = this.plan.materializePlans;
-      return warnings.servedCopyWarnings(this.owner.models(), (sourceID) =>
-         Object.hasOwn(materialized, sourceID),
+      return warnings.servedCopyWarnings(
+         this.version
+            ? this.version.copies.map(
+                 ({ modelPath, report }) =>
+                    [modelPath, report?.problems ?? []] as const,
+              )
+            : Array.from(
+                 this.owner.models(),
+                 ([modelPath, model]) =>
+                    [modelPath, model.servedCopyProblems() ?? []] as const,
+              ),
       );
    }
 
-   storedColumnTypeWarnings(): ApiPackageWarning[] {
-      return warnings.storedColumnTypeWarnings(
-         this.owner.models(),
-         this.boundTypeFindings,
-         this.databaseDriftFindings(),
-      );
-   }
-
-   /**
-    * The database tables whose columns the last bind found moved outside a
-    * build, as the `storage-column-type-mismatch` warning reports them.
-    */
-   private databaseDriftFindings(): DatabaseDriftFinding[] {
-      this.snapshot();
-      const { drifted } = this.observedOutcome;
-      if (drifted.length === 0) return [];
-      return databaseDriftFindings(drifted, this.plan.buildPlan, {
-         queryTimezone: this.driftQueryTimezone,
-      });
-   }
-
-   /** The time zone a moved column of `source`'s table is read in. */
-   private readonly driftQueryTimezone = (
-      sourceID: string,
-      source: NonNullable<NonNullable<BuildPlan>["sources"]>[string],
-   ): string | undefined =>
-      queryTimezoneOf(
-         source.preaggregate
-            ? this.baseDeclaration(source)
-            : this.declarationLookup(sourceID),
-      );
-
-   /**
-    * What a substituted database table's moved columns must read as, by its
-    * content address: its build source's declared columns and reader's time
-    * zone, the inputs {@link databaseDriftFindings} reads, so the bind and
-    * the warning decide each column alike.
-    */
-   private driftDeclaration(
-      sourceEntityId: string,
-   ): DriftDeclaration | undefined {
-      const found = Object.entries(this.plan.buildPlan?.sources ?? {}).find(
-         ([, s]) => s.sourceEntityId === sourceEntityId,
-      );
-      if (!found) return undefined;
-      const [sourceID, source] = found;
-      const queryTimezone = this.driftQueryTimezone(sourceID, source);
-      return {
-         columns: source.columns ?? [],
-         connectionName: source.connectionName,
-         ...(queryTimezone ? { queryTimezone } : {}),
-      };
-   }
-
-   /**
-    * A warning per bound database table the bind could not read, while it
-    * is unread (`database-table-unread`).
-    */
-   databaseTableUnreadWarnings(): ApiPackageWarning[] {
-      return warnings.databaseTableUnreadWarnings(
-         this.knownUnread().map((u) => ({
-            ...u,
-            ...tableNameOf(this.databaseEntries?.[u.sourceEntityId]?.tableName),
-         })),
-         this.plan.servingPlan() ?? this.plan.buildPlan,
-         this.unreadRetry !== undefined,
-      );
-   }
-
-   nativeSchemaWarnings(): ApiPackageWarning[] {
+   private nativeSchemaWarnings(): ApiPackageWarning[] {
+      if (this.version) {
+         return warnings.nativeSchemaWarnings(
+            this.version.copies.map(
+               ({ modelPath, report }) =>
+                  [modelPath, report?.nativeTypes ?? []] as const,
+            ),
+         );
+      }
+      const { bindings } = this.binding.snapshot();
       return warnings.nativeSchemaWarnings(
-         this.snapshot().bindings,
-         this.owner.models(),
-         this.plan.materializePlans,
+         Array.from(this.owner.models(), ([modelPath, model]) => {
+            const modelDef = model.getModelDef();
+            return [
+               modelPath,
+               modelDef
+                  ? nativeSchemaNotices(
+                       bindings,
+                       modelDef,
+                       this.plan.materializePlans,
+                    )
+                  : [],
+            ] as const;
+         }),
       );
    }
 
@@ -1195,6 +1638,101 @@ export class PackageMaterialization {
    incrementalPolicyAdvisories(): ApiPackageWarning[] {
       return incrementalPolicyAdvisories(this.plan.incrementalPolicySources);
    }
+
+   /**
+    * The freshness checks' findings (plan/freshness_checks.ts) over the
+    * plan in force, its facts, the package's `materialization` and its
+    * models' `#(index)` dimensions that only warn: a structural chain link.
+    * Every other one fails the load ({@link loadGateText}), so one here was
+    * found after the gate, and is a warning too.
+    */
+   freshnessCheckWarnings(): ApiPackageWarning[] {
+      return warnings.freshnessCheckWarnings(this.freshnessCheckFindings(), {
+         servedLate: true,
+      });
+   }
+
+   /**
+    * The findings behind {@link freshnessCheckWarnings} and the load gate,
+    * each with whether it fails the load (a structural chain link never
+    * does). None while the plan is failed: a package whose plan
+    * fails is not checked. Over the stored entries and the planned
+    * extracts: the plan the memo holds changes when either does.
+    */
+   freshnessCheckFindings(): FreshnessCheckFinding[] {
+      if (this.plan.failed) return [];
+      const stored = this.plan.buildPlan;
+      // The checks read the extracts' entries too (check 9 holds an
+      // extract's freshness.max to the schedule as a stored table's), once
+      // they are planned; until then the stored entries alone.
+      const extracts = this.plannedExtracts();
+      const plan =
+         extracts.length > 0
+            ? this.plan.servedBuildPlan(stored ?? EMPTY_SERVED_PLAN)
+            : stored;
+      const facts = this.plan.freshnessFacts;
+      const { version } = this;
+      const models = version ? undefined : this.owner.models();
+      const materialization = this.owner.metadata().materialization;
+      // Once per plan generation: a package read lists its warnings, and
+      // the checks walk every model's index notes and a schedule's gaps.
+      const memo = this.freshnessFindingsMemo;
+      const config = JSON.stringify(materialization ?? null);
+      if (
+         memo &&
+         memo.plan === plan &&
+         memo.extracts === extracts &&
+         memo.facts === facts &&
+         memo.models === models &&
+         memo.config === config
+      ) {
+         return memo.findings;
+      }
+      const findings = freshnessGateFindings(
+         { plan, freshnessFacts: facts },
+         materialization,
+         models
+            ? indexFreshnessFactsOf(models, stored, facts)
+            : this.indexFreshnessNow(),
+         warnings.scheduleGapSeconds,
+         // The metadata may be a PATCH's, newer than the policy the plan
+         // was derived under: judge the policy in the metadata, the
+         // extracts' own freshness.max included, which the extract scan
+         // judged under publisher.json.
+         true,
+         extracts,
+      );
+      this.freshnessFindingsMemo = {
+         plan,
+         extracts,
+         facts,
+         models,
+         config,
+         findings,
+      };
+      return findings;
+   }
+
+   /**
+    * The enforceable freshness findings, one coded line each, or "" when
+    * there is none: the freshness part of {@link loadGateText}, which a
+    * PATCH that edits the policy is judged by.
+    */
+   formatFreshnessGateText(): string {
+      return freshnessGateLines(this.freshnessCheckFindings()).join("\n");
+   }
+
+   /** {@link freshnessCheckFindings}' last answer, and what it was over. */
+   private freshnessFindingsMemo:
+      | {
+           plan: unknown;
+           extracts: unknown;
+           facts: unknown;
+           models: unknown;
+           config: string;
+           findings: FreshnessCheckFinding[];
+        }
+      | undefined;
 
    /** See `persistencePolicyWarnings` in package_warnings.ts. */
    persistencePolicyWarnings(): string[] {
@@ -1212,7 +1750,7 @@ export class PackageMaterialization {
    /**
     * Every invalid materialization annotation, one per line with its code, or
     * "" when there is none: every `malformed` finding, and two sources an
-    * author's names put on one table (unless `PERSIST_COLLISION_ENFORCE=false`).
+    * author's names put on one table.
     * Each fails the publish AND the load, on every path: an invalid annotation
     * is the author's to fix, never something to serve around. A valid
     * annotation Publisher cannot build is a `*-not-built` warning instead.
@@ -1220,67 +1758,57 @@ export class PackageMaterialization {
    formatInvalidAnnotations(): string {
       return [
          ...invalidFindingLines(this.plan.annotationFindings),
-         ...(getPersistCollisionEnforce()
-            ? collisionGateLines(this.persistenceCollisions())
-            : []),
+         ...collisionGateLines(this.persistenceCollisions()),
       ].join("\n");
    }
 
    /**
-    * The materialization half of the load gate's text, or "" when the package
-    * is valid: invalid annotations and collisions, invalid incremental
-    * declarations, invalid `#@ preaggregate` ones. The same text a run over
-    * the files and a re-derivation read (plan/load_gate_text.ts).
+    * The load gate's text, or "" when the package is valid: the one text
+    * (plan/load_gate_text.ts) over this load's plan, its models' own lines
+    * and the raw text's `name=` problems, the same a run over the files, a
+    * re-derivation and a package compile read off the plan they derive;
+    * then each enforceable freshness finding ({@link freshnessCheckFindings}),
+    * which reads the package's `materialization` too, as a package compile
+    * does (`loadVerdictOfPlan`).
     */
-   formatLoadGateText(): string {
-      return [
-         this.formatInvalidAnnotations(),
-         this.formatInvalidIncrementalPolicy(),
-         this.formatInvalidPreaggregatePolicy(),
-      ]
+   loadGateText(nameProblems: readonly PersistNameProblem[]): string {
+      const plan = loadGateText(
+         {
+            plan: this.plan.buildPlan,
+            annotationFindings: this.plan.annotationFindings,
+            incrementalDeclarations: this.plan.incrementalDeclarations,
+            materializePlans: this.plan.materializePlans,
+            persistedViews: this.plan.persistedViews,
+            persistedQueries: this.plan.persistedQueries,
+            modelGateLines: {
+               nearMiss: this.nearMissLines(),
+               nameProblems: [...nameProblems],
+            },
+         },
+         {
+            versionScoped: this.plan.versionOwnsTables(),
+         },
+      );
+      return [plan, ...freshnessGateLines(this.freshnessCheckFindings())]
          .filter(Boolean)
          .join("\n");
    }
 
-   /**
-    * REJECTION messages for incremental-refresh declarations. Unlike
-    * {@link persistencePolicyWarnings}, a non-empty result also fails the LOAD.
-    */
-   incrementalPolicyWarnings(): string[] {
-      return incrementalPolicyRejections(this.plan.incrementalPolicySources);
-   }
-
-   /** The {@link incrementalPolicyWarnings}, one per line with its route's code, or "". */
-   formatInvalidIncrementalPolicy(): string {
-      return incrementalGateLines(this.plan.incrementalPolicySources).join(
-         "\n",
+   /** Each model's misspelled materialization routes, one line each. */
+   nearMissLines(): string[] {
+      return [...this.owner.models()].flatMap(([modelPath, model]) =>
+         nearMissGateLines(modelPath, model.annotationNearMisses?.() ?? []),
       );
-   }
-
-   /** See `formatInvalidPreaggregatePolicy` in package_warnings.ts. */
-   formatInvalidPreaggregatePolicy(): string {
-      return warnings.formatInvalidPreaggregatePolicy(this.owner.models());
    }
 
    /**
     * Within-package persist-target COLLISIONS: distinct sources resolving to
     * one physical table in one destination, where each build would overwrite
-    * the other. A publish refusal unless `PERSIST_COLLISION_ENFORCE=false`,
-    * and a warning at load either way; none is served from the shared table.
+    * the other. A publish and load refusal; none is served from the shared
+    * table.
     */
    persistenceCollisionWarnings(): string[] {
       return this.persistenceCollisions().map((c) => c.message);
-   }
-
-   /** The collisions as refusals, under `PERSIST_COLLISION_ENFORCE=false`. */
-   persistenceCollisionRefusals(): ApiPackageWarning[] {
-      return this.persistenceCollisions().map(({ message, code, subject }) => ({
-         message,
-         code,
-         subject,
-         reason: "table_name_collision",
-         severity: "warn" as const,
-      }));
    }
 
    private persistenceCollisions(): ReturnType<typeof planCollisions> {
@@ -1289,6 +1817,20 @@ export class PackageMaterialization {
          this.plan.buildPlan,
          this.plan.materializePlans,
          this.plan.versionOwnsTables(),
+         {
+            persistedViews: this.plan.persistedViews,
+            persistedQueries: this.plan.persistedQueries,
+         },
       );
    }
+}
+
+/** The addresses of the tables that pre-aggregation made. */
+function rollupAddressesOf(plan: BuildPlan | null): ReadonlySet<string> {
+   return new Set(
+      Object.values(plan?.sources ?? {}).flatMap(
+         ({ origin, sourceEntityId }) =>
+            isRollupOrigin(origin) && sourceEntityId ? sourceEntityId : [],
+      ),
+   );
 }

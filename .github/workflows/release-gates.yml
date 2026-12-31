@@ -1,0 +1,432 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# The release gates: the whole suite on Windows, the main-thread check, and the
+# upgrade test (the last release builds, this commit serves). It also starts the
+# Mac tests on the commit, as a run of their own (release-macs.yml): no gate
+# waits for them, and the platform mark names each Mac job that has not passed.
+# Each run marks the commit it tested (publisher/cross-platform,
+# publisher/main-thread, publisher/upgrade), and a release takes a commit
+# whose marks all pass (release.yml, RELEASING.md).
+#
+# They run on release candidates only, never on every push to main
+# (docs/process-decisions.md, 2026-12-21):
+#
+# - a patch: the commit its ledger's `gates-on-main` step names,
+#   `gh workflow run release-gates.yml --ref main -f commit=<sha>`.
+# - a minor: the release branch's tip before the landing,
+#   `gh workflow run release-gates.yml --ref release/<minor>`, then the landing
+#   merge commit, `--ref main -f commit=<merge sha>`, which reuses the tip's
+#   run because the trees are equal.
+#
+# `commit` names the commit to test; empty means the head of --ref. It must be
+# a full sha on --ref's history, and off main it must be --ref's head. The gates check it out and test it with the
+# gate workflows of --ref's head. The one commit off main a run from main tests is
+# an older line's that main holds an entry for (scripts/release/older-line.mjs);
+# its upgrade gate starts from that line's previous release. Only a run dispatched with --ref main posts
+# marks (the evidence App's environment admits main alone); every run records
+# what it found (the gate-marks artifact).
+#
+# A gate run of this tree that already passed is reused (`reuse`,
+# scripts/release/gate-reuse.mjs): when an earlier run tested a commit with the
+# same git tree, with the same gate workflows, and passed a gate, that gate's
+# job is skipped and `mark` marks this commit from that run. Only runs of main
+# or a release branch are reused, and their gate code is hashed from git at the
+# run's head, never taken from the run's record. The upgrade gate is reused
+# only when the run upgraded from npm's `latest` of now and ran the downgrade.
+# Any lookup error reuses nothing.
+#
+# Nothing on the merge path waits on a gate. When a run on main ends, the
+# "Next release" issue is rewritten with what it found (preview.mjs).
+
+name: Release gates
+# The tested commit, which gate-reuse.mjs reads back to find a run of a tree.
+run-name: Release gates on ${{ inputs.commit || github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Full sha of the commit to gate, on --ref's history; empty gates --ref's head"
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+# One run per tested commit at a time: a second dispatch of the same commit
+# waits for the first and then reuses it. Never cancel-in-progress: a
+# cancelled gate leaves no mark.
+concurrency:
+  group: release-gates-${{ github.ref_name }}-${{ inputs.commit || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  reuse:
+    name: Reuse a passing run of this tree
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      # Set only for an older line's commit: the release its upgrade starts from.
+      upgrade_from: ${{ steps.commit.outputs.upgrade_from }}
+      reused: ${{ steps.find.outputs.reused }}
+    steps:
+      # Every commit and tree, no blobs but the head's: the tested commit's
+      # tree and its place on --ref's history are read from here.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # The commit the gates test and `mark` marks. Fails the run, so nothing
+      # runs or is marked, unless it is a full sha on --ref's history, or on main
+      # an older line's commit that main holds an entry for.
+      - name: The commit to gate
+        id: commit
+        env:
+          COMMIT: ${{ inputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="${COMMIT:-$GITHUB_SHA}"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit must be a full 40-character sha, not \"$sha\""
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$sha" "$GITHUB_SHA" 2>/dev/null &&
+            { [ "$GITHUB_REF" != refs/heads/main ] ||
+              ! node scripts/release/older-line.mjs gate --commit "$sha"; }; then
+            echo "::error::$sha is not on $GITHUB_REF_NAME's history (head $GITHUB_SHA)"
+            exit 1
+          fi
+          # Off main a run's check runs land on the ref's head, and a landing
+          # reads them there (merge-when-green.mjs GATE_CHECKS): it may test
+          # only that head.
+          if [ "$GITHUB_REF" != refs/heads/main ] && [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "::error::off main the gates test the head of $GITHUB_REF_NAME ($GITHUB_SHA) only, not $sha"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Gating $sha with the gate workflows of $GITHUB_REF_NAME at $GITHUB_SHA"
+      # Fails closed: an error answers {}, and every gate runs.
+      - name: Find a run to reuse
+        id: find
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: node scripts/release/gate-reuse.mjs find --sha "$SHA" --run "$GITHUB_RUN_ID"
+
+  # A gate job runs unless `reuse` found a passing run for its context. Each
+  # gate needs `reuse` and tests its own context in `if` (gate-reuse.spec.ts).
+  cross-platform:
+    name: Gate (Windows)
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.result == 'success' && !fromJSON(needs.reuse.outputs.reused || '{}')['publisher/cross-platform'] }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cross-platform-tests.yml
+    with:
+      linux: false
+      macos_windows: true
+      macos: false
+      restore_cache: false
+      ref: ${{ needs.reuse.outputs.sha }}
+      older_line: ${{ needs.reuse.outputs.upgrade_from != '' }}
+
+  # The Mac tests of the same commit, in a run of their own that nothing waits
+  # for. Not when the platform gate is reused: that run started them for this
+  # tree. Once per commit, and a failure to start them holds nothing: the
+  # platform mark then names every Mac job as missing.
+  macs:
+    name: Start the Mac tests
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.result == 'success' && !fromJSON(needs.reuse.outputs.reused || '{}')['publisher/cross-platform'] }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      # On the step, so that a failed start leaves this job, and the run, passed.
+      - name: Dispatch release-macs.yml
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.reuse.outputs.sha }}
+          OLDER_LINE: ${{ needs.reuse.outputs.upgrade_from != '' }}
+        run: |
+          set -euo pipefail
+          started="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release-macs.yml/runs?event=workflow_dispatch&per_page=100" \
+            --jq "[.workflow_runs[] | select(.display_title == \"Release Mac tests on $SHA\")] | length")"
+          if [ "$started" != 0 ]; then
+            echo "The Mac tests of $SHA were started already."
+            exit 0
+          fi
+          gh workflow run release-macs.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f commit="$SHA" -f older_line="$OLDER_LINE"
+
+  main-thread:
+    name: Gate (main thread)
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.result == 'success' && !fromJSON(needs.reuse.outputs.reused || '{}')['publisher/main-thread'] }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/main-thread-regression.yml
+    with:
+      ref: ${{ needs.reuse.outputs.sha }}
+
+  upgrade:
+    name: Gate (upgrade)
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.result == 'success' && !fromJSON(needs.reuse.outputs.reused || '{}')['publisher/upgrade'] }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/upgrade-test.yml
+    with:
+      ref: ${{ needs.reuse.outputs.sha }}
+      from: ${{ needs.reuse.outputs.upgrade_from }}
+
+  mark:
+    name: Mark the gates
+    needs: [reuse, cross-platform, main-thread, upgrade]
+    # Not when `reuse` refused the commit: there is nothing to mark. always(), so
+    # a cancelled run marks the gates that had finished; a gate the cancel
+    # stopped gets no mark. It does not need `macs`, nor wait for the Mac tests.
+    if: ${{ always() && needs.reuse.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only main reaches the App's key; a run on another branch (the merge
+    # train) judges its gates and records them, and posts nothing.
+    environment: ${{ github.ref == 'refs/heads/main' && 'ci-evidence' || '' }}
+    permissions:
+      contents: read
+      actions: read
+      # A cancelled job's annotations: whether it ever got a runner. Write: a
+      # reused gate's roll-up check run, posted on this commit.
+      checks: write
+    steps:
+      - name: CI evidence App token
+        id: app
+        if: ${{ github.ref == 'refs/heads/main' }}
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.CI_EVIDENCE_CLIENT_ID }}
+          private-key: ${{ secrets.CI_EVIDENCE_PRIVATE_KEY }}
+          permission-statuses: write
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # The gates tested SHA, `reuse`'s commit (github.sha unless the dispatch
+      # named one). A gate is a
+      # success only when its own jobs ran and passed: a called workflow whose
+      # legs were skipped also reports success. A gate that was cancelled says
+      # nothing about the commit, so it leaves no mark. Nor does a gate whose
+      # every job that did not pass was cancelled because GitHub found no
+      # runner for it ("The job was not acquired by Runner of type hosted"),
+      # beside the roll-up over them: none of them ran a test.
+      # rerun-preempted.yml reruns them, and the rerun marks the commit. A job
+      # cancelled any other way, or one that failed, marks the gate failed.
+      # The platform gate is the Windows suite. Its mark also names each Mac job
+      # that has not passed when it is written (scripts/release/unavailable-macs.mjs).
+      - name: Mark the commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RUN_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.reuse.outputs.sha }}
+          CROSS_PLATFORM: ${{ needs.cross-platform.result }}
+          MAIN_THREAD: ${{ needs.main-thread.result }}
+          UPGRADE: ${{ needs.upgrade.result }}
+          UPGRADE_FROM: ${{ needs.upgrade.outputs.from_version }}
+          UPGRADE_DOWNGRADE: ${{ needs.upgrade.outputs.downgrade }}
+          REUSED: ${{ needs.reuse.outputs.reused }}
+          MARKS: ${{ runner.temp }}/marks.tsv
+          ON_MAIN: ${{ github.ref == 'refs/heads/main' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          jobs="$(GH_TOKEN="$RUN_TOKEN" gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | "\(.id)\t\(.conclusion)\t\(.name)"')"
+          passed="$(awk -F'\t' '$2 == "success" { print $3 }' <<<"$jobs")"
+          verdict() {  # the gate's result, its job-name prefix, then the jobs that must each have passed
+            local result="$1" prefix="$2"; shift 2
+            case "$result" in
+              success) ;;
+              failure)
+                # Every job of the gate that did not pass, but the roll-ups,
+                # must be a cancel for want of a runner.
+                local unrun="" id conclusion name msgs
+                while IFS=$'\t' read -r id conclusion name; do
+                  [ -n "$id" ] || continue
+                  case "$conclusion" in success | skipped) continue ;; esac
+                  [ "${name#"$prefix"}" != "$name" ] || continue
+                  printf '%s\n' "$@" | grep -qxF "$name" && continue
+                  msgs=""
+                  if [ "$conclusion" = cancelled ]; then
+                    msgs="$(GH_TOKEN="$RUN_TOKEN" gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations?per_page=100" \
+                      --jq '.[].message')" || msgs=""
+                  fi
+                  if grep -q 'was not acquired by Runner' <<<"$msgs"; then
+                    unrun="$unrun $name"
+                  else
+                    echo failure; return
+                  fi
+                done <<<"$jobs"
+                if [ -n "$unrun" ]; then
+                  echo "Never got a runner:$unrun" >&2
+                  echo none
+                else
+                  echo failure
+                fi
+                return ;;
+              *) echo none; return ;;
+            esac
+            for name in "$@"; do
+              grep -qxF "$name" <<<"$passed" || { echo failure; return; }
+            done
+            echo success
+          }
+          # A gate that did not run here (none) takes the mark of the run
+          # `reuse` found for it, description and link included.
+          : >"$MARKS"
+          mark() {  # context, state[, description[, a note on the Macs]]
+            local state="$2" description="${3:-$2}" note="${4:-}" url="$RUN_URL" from posted
+            from="$(jq -r --arg c "$1" '.[$c] // empty | "\(.url)\t\(.description)"' <<<"${REUSED:-"{}"}")" || from=""
+            if [ "$state" = none ] && [ -n "$from" ]; then
+              state=success url="${from%%$'\t'*}" description="${from#*$'\t'}"
+              # What it said of the Macs was true when that run ended.
+              description="${description%%; Macs not *}"
+            fi
+            if [ "$state" = success ] && [ -n "$note" ]; then description="$description; $note"; fi
+            if [ "$state" = none ]; then echo "$1: no mark"; return; fi
+            printf '%s\t%s\t%s\t%s\n' "$1" "$state" "$description" "$url" >>"$MARKS"
+            posted="$description"
+            [ "$url" = "$RUN_URL" ] || posted="$description (reused: same tree)"
+            if [ "$ON_MAIN" != true ]; then echo "$1=$state (not main: recorded only)"; return; fi
+            node scripts/release/statuses.mjs set --sha "$SHA" --context "$1" \
+              --state "$state" --description "$posted" --url "$url"
+          }
+          # The roll-up passes only when every Windows job (the client suites
+          # and each server shard) ran and passed.
+          platform="$(verdict "$CROSS_PLATFORM" "Gate (Windows) / " \
+            "Gate (Windows) / Platform: (Windows)")"
+          # The Mac tests were started by the run that ran the platform gate:
+          # this one, or the one it is reused from.
+          tested="$(jq -r '.["publisher/cross-platform"].url // empty' <<<"${REUSED:-"{}"}")"
+          tested="${tested##*/}"
+          macs="$(GH_TOKEN="$RUN_TOKEN" node scripts/release/unavailable-macs.mjs --gate-run "${tested:-$GITHUB_RUN_ID}")" ||
+            macs="Macs not read"
+          if [ -n "$macs" ]; then echo "::warning title=Release gates::$macs. They hold nothing; watch them."; fi
+          mark publisher/cross-platform "$platform" "$platform" "$macs"
+          mark publisher/main-thread "$(verdict "$MAIN_THREAD" "Gate (main thread) / " \
+            "Gate (main thread) / main-thread regression")"
+          # The upgrade result holds for the release it upgraded from, so its
+          # mark names it ("success from 0.27.3"): a reuse of the mark must
+          # check that baseline is still npm's latest. The downgrade back to
+          # that release follows it ("; downgrade skipped: rollback floor
+          # v0.29.0 declared in docs/plans/0.30.0-plan.md"); a failed
+          # downgrade fails the gate ("failure from 0.28.3; downgrade FAILED").
+          upgrade="$(verdict "$UPGRADE" "Gate (upgrade) / " "Gate (upgrade) / upgrade test")"
+          mark publisher/upgrade "$upgrade" "$upgrade${UPGRADE_FROM:+ from $UPGRADE_FROM}${UPGRADE_DOWNGRADE:+; downgrade $UPGRADE_DOWNGRADE}"
+      # A gate reused from a run of the same tree ran no job here, so its
+      # roll-up check run, which a landing reads on the release branch's tip
+      # (merge-when-green.mjs GATE_CHECKS), is posted on this commit with the
+      # reused result and that run's link. Off main only: on main the marks
+      # are the record, and nothing reads these.
+      - name: Post the reused gates' roll-ups
+        if: ${{ github.ref != 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.reuse.outputs.sha }}
+          REUSED: ${{ needs.reuse.outputs.reused }}
+          CROSS_PLATFORM: ${{ needs.cross-platform.result }}
+          MAIN_THREAD: ${{ needs.main-thread.result }}
+          UPGRADE: ${{ needs.upgrade.result }}
+        run: |
+          set -euo pipefail
+          rollup() {  # context, the gate job's result, the roll-up's name
+            local url said
+            [ "$2" = skipped ] || return 0
+            url="$(jq -r --arg c "$1" '.[$c].url // empty' <<<"${REUSED:-"{}"}")"
+            [ -n "$url" ] || return 0
+            said="$(jq -r --arg c "$1" '.[$c].description // empty' <<<"${REUSED:-"{}"}")"
+            gh api "repos/$GITHUB_REPOSITORY/check-runs" --silent \
+              -f name="$3" -f head_sha="$SHA" -f status=completed -f conclusion=success \
+              -f details_url="$url" -f "output[title]=Reused: same tree" \
+              -f "output[summary]=Passed in $url, a run of a commit with this tree${said:+ ($said)}."
+            echo "$3: posted from $url"
+          }
+          rollup publisher/cross-platform "$CROSS_PLATFORM" "Gate (Windows) / Platform: (Windows)"
+          rollup publisher/main-thread "$MAIN_THREAD" "Gate (main thread) / main-thread regression"
+          rollup publisher/upgrade "$UPGRADE" "Gate (upgrade) / upgrade test"
+      # What this run decided, for a later run of the same tree to reuse.
+      # always(), so a run a person cancelled records its marks too.
+      - name: Record the marks
+        if: ${{ always() }}
+        env:
+          MARKS: ${{ runner.temp }}/marks.tsv
+          SHA: ${{ needs.reuse.outputs.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/gate-marks"
+          touch "$MARKS"
+          node scripts/release/gate-reuse.mjs record --sha "$SHA" \
+            --marks "$MARKS" --out "$RUNNER_TEMP/gate-marks/marks.json"
+      # A rerun of `mark` (rerun-preempted.yml) replaces the first record.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() }}
+        with:
+          name: gate-marks
+          overwrite: true
+          path: ${{ runner.temp }}/gate-marks/marks.json
+          retention-days: 14
+
+  preview:
+    name: Next release issue
+    needs: mark
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The issue is best effort: its failure, or a cancellation by a shared
+    # concurrency group, would read as the gates' own. Outside release.yml's
+    # release-preview group for the same reason; a push's rewrite racing this
+    # one can leave the issue a push behind until the next rewrite.
+    continue-on-error: true
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: read
+      actions: read
+    env:
+      EVIDENCE_BOT: "malloy-publisher-ci-evidence[bot]"
+      # A merge that names a release branch but is not its landing fails the
+      # step (scripts/release/git.mjs).
+      RELEASE_LANDINGS: strict
+    steps:
+      # main's head, not the commit this run tested: the issue is of main now.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Rewrite the Next release issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/preview.mjs update --creator "$EVIDENCE_BOT"

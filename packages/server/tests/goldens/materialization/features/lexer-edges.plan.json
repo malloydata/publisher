@@ -5,31 +5,87 @@
       {
         "connectionName": "duckdb",
         "dependsOn": {
+          "café@<pkg>/m.malloy": [],
+          "via_sql@<pkg>/m.malloy": [],
           "注文@<pkg>/m.malloy": []
         },
         "order": [
-          "注文@<pkg>/m.malloy"
-        ]
-      },
-      {
-        "connectionName": "duckdb",
-        "dependsOn": {
-          "café@<pkg>/m.malloy": [],
-          "via_sql@<pkg>/m.malloy": []
-        },
-        "order": [
           "café@<pkg>/m.malloy",
-          "via_sql@<pkg>/m.malloy"
+          "via_sql@<pkg>/m.malloy",
+          "注文@<pkg>/m.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "café@<pkg>/m.malloy": "persist",
-      "via_sql@<pkg>/m.malloy": "persist",
+      "café@<pkg>/m.malloy": "materialize",
+      "via_sql@<pkg>/m.malloy": "materialize",
       "注文@<pkg>/m.malloy": "materialize"
     },
     "materializePlans": {
+      "café@<pkg>/m.malloy": {
+        "buildSourceName": "café__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "größe",
+            "computed": false,
+            "dimension": "größe"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "caf_850f7dc4"
+        },
+        "sourceID": "café@<pkg>/m.malloy",
+        "sourceName": "café",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "größe",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "via_sql@<pkg>/m.malloy": {
+        "buildSourceName": "via_sql__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "via_sql"
+        },
+        "sourceID": "via_sql@<pkg>/m.malloy",
+        "sourceName": "via_sql",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
       "注文@<pkg>/m.malloy": {
         "buildSourceName": "注文__mat",
         "columns": [
@@ -86,8 +142,7 @@
           }
         ],
         "persist": {
-          "name": "orders_cjk",
-          "storage": "lake"
+          "name": "orders_cjk"
         },
         "sourceID": "注文@<pkg>/m.malloy",
         "sourceName": "注文",
@@ -166,22 +221,15 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "注文@<pkg>/m.malloy"
-            }
-          ]
-        ]
-      },
-      {
-        "connectionName": "duckdb",
-        "nodes": [
-          [
-            {
-              "dependsOn": [],
               "sourceID": "café@<pkg>/m.malloy"
             },
             {
               "dependsOn": [],
               "sourceID": "via_sql@<pkg>/m.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "注文@<pkg>/m.malloy"
             }
           ]
         ]
@@ -192,8 +240,9 @@
     "refusedSources": {},
     "sources": {
       "café@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "storage": "lake"
+          "name": "caf_850f7dc4"
         },
         "columns": [
           {
@@ -210,17 +259,18 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "café",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe",
+        "sourceEntityId": "4e081b786c33dd59be75dd1ec6a6edfcc52ce4127044c5c4d86e13de7ca9ee5d",
         "sourceID": "café@<pkg>/m.malloy",
-        "sql": "sha256:8fd9507f4e361a0c"
+        "sql": "sha256:e855a1717c8cedfe"
       },
       "via_sql@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "storage": "lake"
+          "name": "via_sql"
         },
         "columns": [
           {
@@ -237,18 +287,18 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "via_sql",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede",
+        "sourceEntityId": "3fa59124aa4620aedbaa2c2a8ac68247147f0decbdb41b0d91a335acdb0a4a68",
         "sourceID": "via_sql@<pkg>/m.malloy",
-        "sql": "sha256:fae23182c7b575c7"
+        "sql": "sha256:7a895750a9a7fcca"
       },
       "注文@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "orders_cjk",
-          "storage": "lake"
+          "name": "orders_cjk"
         },
         "columns": [
           {
@@ -301,7 +351,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652",
+        "sourceEntityId": "69bbd69bdce3e98002c5d5ba4fafc726830b84d674552ca1dc95161addfa3bac",
         "sourceID": "注文@<pkg>/m.malloy",
         "sql": "sha256:98304b3de5930b27"
       }

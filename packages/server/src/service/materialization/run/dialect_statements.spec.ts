@@ -4,10 +4,10 @@
 /**
  * Every statement whose text depends on the warehouse dialect, per dialect,
  * frozen in `dialect_statements.golden.json`: the ownership probe and mark,
- * the relation and view probes and the view drop, the incremental refresh's
- * probes, bounds, range replace, merge and pair delta, the database swap
+ * the relation probe, the incremental refresh's
+ * probes, bounds, range replace, merge and pair delta, the late-row check, the database swap
  * and drop, the native-type catalog read, the read-cost and query-tag
- * statements, and the leftover `name=` view's in-transaction drop. A statement a dialect
+ * statements. A statement a dialect
  * refuses is recorded as the refusal's message.
  *
  * It pins the text so that moving these emitters behind one dialect table
@@ -21,43 +21,41 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import {
-   bigQueryQueryLabelValue,
+   snowflakeBuildSessionSQL,
    snowflakeSessionCheckSQL,
    snowflakeSessionParitySQL,
    snowflakeSetQueryTagSQL,
-} from "./build_query_tag";
+} from "./passthrough/snowflake";
+import { bigQueryQueryLabelValue } from "./passthrough/bigquery";
 import { DatabaseTier, swapIntoPlace } from "./database_build_strategy";
 import { capturedNativeSchema } from "./database_native_types";
-import { describeDialects } from "../domain/dialect";
+import { describeDialects, dialectsWith } from "../domain/dialect";
 import {
    decodeTablePathSegments,
    deltaScript,
    deltaSelect,
    deltaStatements,
-   INCREMENTAL_SOURCE_RANGE_DIALECTS,
-   INCREMENTAL_TARGET_DML_DIALECTS,
-   MERGE_CAPABLE_DIALECTS,
-   pairDeltaStatements,
+   lateRowsSql,
    probeMaxWatermark,
-   probePostgresVersion,
+   probeServerVersion,
+   probeStoredWatermark,
    probeTargetColumns,
    renderSqlBound,
    type WatermarkBound,
 } from "./incremental_apply";
-import { replaceOwnViewStatements } from "./leftover_name_views";
 import {
    BIGQUERY_COST_COLUMNS,
-   dropViewSql,
    ownedTableProbeSql,
    probeSelect,
-   relationProbeSql,
-   relationProbeSupported,
    snowflakeCostSQL,
    snowflakeScriptingBlock,
    sqlString,
-   viewReadsSql,
 } from "./warehouse_sql";
 import { ownedTableMarkSql } from "./table_ownership";
+import { sqlOf } from "./sql";
+
+const relationProbeSql = (segments: string[], dialect: string) =>
+   sqlOf(dialect).relationProbe(segments, dialect);
 
 const GOLDEN = path.join(__dirname, "dialect_statements.golden.json");
 
@@ -149,8 +147,7 @@ const BOUNDS: Record<string, WatermarkBound> = {
 async function statements(): Promise<Record<string, unknown>> {
    const out: Record<string, unknown> = {};
 
-   // The relation, ownership and view probes, the mark and the view drop.
-   out.relationProbeSupported = perDialect((d) => relationProbeSupported(d));
+   // The relation and ownership probes, and the mark.
    out.sqlString = perDialect((d) => sqlString("it's \\ here", d));
    out["sqlString.lineBreaks"] = perDialect((d) => sqlString("a\nb\rc", d));
    for (const [shape, segments] of Object.entries(PATHS)) {
@@ -163,28 +160,13 @@ async function statements(): Promise<Record<string, unknown>> {
       out[`ownedTableMarkSql.${shape}`] = perDialect((d) =>
          ownedTableMarkSql(segments, "env/pkg's", d),
       );
-      out[`viewReadsSql.${shape}`] = perDialect((d) =>
-         viewReadsSql(segments, [...segments.slice(0, -1), "target"], d),
-      );
-      out[`dropViewSql.${shape}`] = perDialect((d) => dropViewSql(segments, d));
    }
-   out.replaceOwnViewStatements = perDialect((d) =>
-      replaceOwnViewStatements(
-         {
-            name: "v",
-            target: "t__m1",
-            comment: "malloy-publisher:name-view owner=env%2Fpkg",
-            definition: "CREATE VIEW v AS SELECT * FROM t__m1;",
-         },
-         { dialect: d, segments: (name) => ["sch", name] },
-      ),
-   );
 
    // The incremental refresh: dialect sets, paths, probes, bounds and DML.
    out.incrementalDialects = {
-      sourceRange: describeDialects(INCREMENTAL_SOURCE_RANGE_DIALECTS),
-      targetDml: describeDialects(INCREMENTAL_TARGET_DML_DIALECTS),
-      merge: describeDialects(MERGE_CAPABLE_DIALECTS),
+      sourceRange: describeDialects(dialectsWith("incrementalSourceRange")),
+      targetDml: describeDialects(dialectsWith("incrementalTargetDml")),
+      merge: describeDialects(dialectsWith("merge")),
    };
    out.decodeTablePathSegments = perDialect((d) => ({
       bare: decodeTablePathSegments(d, "Cat.Sch.Orders") ?? null,
@@ -209,9 +191,35 @@ async function statements(): Promise<Record<string, unknown>> {
       );
       return r.statements;
    });
+   out.probeStoredWatermark = await perDialectAsync(async (d) => {
+      const r = recorder();
+      for (const atOrBelow of [START, BOUNDS.date]) {
+         await probeStoredWatermark({
+            runner: r.run,
+            dialect: d,
+            quotedTablePath: "tgt",
+            column: "updated_at",
+            atOrBelow,
+         });
+      }
+      return r.statements;
+   });
+   out.lateRowsSql = perDialect((d) => {
+      const late = (matchColumns: string[]) =>
+         lateRowsSql({
+            dialect: d,
+            quotedTablePath: "tgt",
+            windowSQL: "SELECT * FROM src",
+            watermark: "updated_at",
+            matchColumns,
+            from: START,
+            to: END,
+         });
+      return { merge: late(["id", "region"]), rangeReplace: late([]) };
+   });
    {
       const r = recorder();
-      await probePostgresVersion(r.run);
+      await probeServerVersion(r.run, "postgres");
       out.probePostgresVersion = r.statements;
    }
    out.renderSqlBound = perDialect((d) =>
@@ -267,25 +275,6 @@ async function statements(): Promise<Record<string, unknown>> {
    out["deltaStatements.mergeAllKeys"] = perDialect((d) =>
       deltaStatements({ ...delta(d), columns: ["id"], mergeKeys: ["id"] }),
    );
-   out.pairDeltaStatements = perDialect((d) =>
-      pairDeltaStatements({
-         dialect: d,
-         quotedTablePath: "tgt",
-         deltaSQL: "SELECT * FROM src",
-         columns: ["id", "child_id", "__parent_row"],
-         pair: {
-            parentKey: "id",
-            parentRow: "__parent_row",
-            stagingTable: "tgt__stage",
-            checks: [
-               { flag: "__parent_row", keys: ["id"], lane: 0 },
-               { flag: "__level_1_row", keys: ["id", "child_id"], lane: 1 },
-            ],
-            laneColumn: "__lane",
-            lanes: 2,
-         },
-      }),
-   );
    out.snowflakeScriptingBlock = snowflakeScriptingBlock([
       "DELETE FROM t",
       "INSERT INTO t SELECT 1",
@@ -306,21 +295,6 @@ async function statements(): Promise<Record<string, unknown>> {
       });
       return r.statements;
    });
-   out.swapIntoPlaceReplacingAView = await perDialectAsync(async (d) => {
-      const r = recorder();
-      await swapIntoPlace({
-         connection: { runSQL: r.run } as never,
-         runOptions: {},
-         dialect: d,
-         physicalTableName: "sch.orders",
-         stagingTableName: "sch.orders__staging",
-         backupTableName: "sch.orders__backup",
-         connectionName: "wh",
-         replacesView: ["DROP VIEW IF EXISTS sch.orders"],
-      });
-      return r.statements;
-   });
-
    // The swap's failure paths: the statement at `failAt` (1-based) fails
    // once, as a warehouse error that is not a missing table, and every
    // statement sent is recorded with the refusal the swap answers with.
@@ -423,6 +397,8 @@ async function statements(): Promise<Record<string, unknown>> {
    // P3-06..09: Malloy's live session parameters, set on the build session.
    out.snowflakeSessionParitySQL = snowflakeSessionParitySQL("sec'ret");
    out.snowflakeSessionCheckSQL = snowflakeSessionCheckSQL("sec'ret");
+   // A build session's own: a statement whose client went away is aborted.
+   out.snowflakeBuildSessionSQL = snowflakeBuildSessionSQL("sec'ret");
    out.bigQueryQueryLabelValue = bigQueryQueryLabelValue(metadata) ?? null;
    return out;
 }

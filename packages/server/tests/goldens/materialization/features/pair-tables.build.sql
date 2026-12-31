@@ -5,8 +5,8 @@
 -- ==== source customers_blocks
 -- sourceID: customers_blocks@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9
--- compiler key: c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9 (the sourceEntityId)
+-- sourceEntityId: 5c9dcdff5ee4c72c864fd6ff06cd813f27c3c02bc93b1f7f4b35c148e6aa5081
+-- compiler key: c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9
 -- build SQL:
 SELECT * FROM ((SELECT 
    base."id" as "id",
@@ -117,8 +117,8 @@ ORDER BY 1 ASC NULLS LAST
 -- ==== source customers_path
 -- sourceID: customers_path@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373
--- compiler key: 86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373 (the sourceEntityId)
+-- sourceEntityId: 3dcbaf8ddf51d9c0592c5ee021bf10be41e5ab38195891b2d714c2ad3db35574
+-- compiler key: 86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -168,8 +168,8 @@ ORDER BY 1 ASC NULLS LAST
 -- ==== source orders_pair
 -- sourceID: orders_pair@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: 19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016
--- compiler key: 19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016 (the sourceEntityId)
+-- sourceEntityId: e5e23f81f857038266912415753699c7e2dc2a3097971b9cd2460e8d5d9eb1a6
+-- compiler key: 19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -221,7 +221,7 @@ import { orders_pair__mat__base is orders_pair } from 'm.malloy'
 import { orders_pair__mat__pair_key__source is orders_pair } from 'm.malloy'
 import { orders_pair__mat__pair_leaf_key__lines__source is lines } from 'm.malloy'
 
-#@ persist name="customers_blocks" storage="lake"
+#@ persist name="customers_blocks"
 source: customers_blocks__mat is duckdb.sql("""
 SELECT * FROM (%{ customers_blocks__mat__base -> {
   group_by:
@@ -296,6 +296,16 @@ SELECT * FROM (%{ customers_blocks__mat__base -> {
 } }) AS __pair_lane_1
 """)
 
+query: customers_blocks__mat__key_types is customers_blocks__mat__base -> {
+  select:
+    k0_joined is `orders`.`customer_id`
+    k0_joining is `id`
+    k1_joined is `orders`.`lines`.`order_id`
+    k1_joining is `orders`.`id`
+    k2_joined is `big_orders`.`customer_id`
+    k2_joining is `id`
+}
+
 query: customers_blocks__mat__pair_key is customers_blocks__mat__pair_key__source -> {
   group_by: id
   aggregate: matches is count()
@@ -332,7 +342,7 @@ query: customers_blocks__mat__pair_leaf_key__big_orders is customers_blocks__mat
   limit: 1
 }
 
-#@ persist name="customers_path" storage="lake"
+#@ persist name="customers_path"
 source: customers_path__mat is customers_path__mat__base -> {
   group_by:
     id,
@@ -357,6 +367,14 @@ source: customers_path__mat is customers_path__mat__base -> {
     __parent_row is row_number() { partition_by: id } = 1
     __child_row is row_number() { partition_by: id, orders__id } = 1
   order_by: id
+}
+
+query: customers_path__mat__key_types is customers_path__mat__base -> {
+  select:
+    k0_joined is `orders`.`customer_id`
+    k0_joining is `id`
+    k1_joined is `orders`.`lines`.`order_id`
+    k1_joining is `orders`.`id`
 }
 
 query: customers_path__mat__pair_key is customers_path__mat__pair_key__source -> {
@@ -386,7 +404,7 @@ query: customers_path__mat__pair_leaf_key__orders__lines is customers_path__mat_
   limit: 1
 }
 
-#@ persist name="orders_pair" storage="lake"
+#@ persist name="orders_pair"
 source: orders_pair__mat is orders_pair__mat__base -> {
   group_by:
     id,
@@ -405,6 +423,12 @@ source: orders_pair__mat is orders_pair__mat__base -> {
   calculate:
     __parent_row is row_number() { partition_by: id } = 1
   order_by: id
+}
+
+query: orders_pair__mat__key_types is orders_pair__mat__base -> {
+  select:
+    k0_joined is `lines`.`order_id`
+    k0_joining is `id`
 }
 
 query: orders_pair__mat__pair_key is orders_pair__mat__pair_key__source -> {

@@ -5,23 +5,12 @@
  * End to end, through the real package and environment: a database table
  * read by Malloy's build-manifest substitution (a rollup, a persisted view, a
  * persisted query), built by a real run and then altered in its warehouse,
- * takes each moved column by the rule the served copy of a `#(materialize)`
- * or `#@ persist` table takes it (`driftedColumnRead`), once the package binds
- * again (`Package.reloadAllModels`, the path a run's commit, a manifest bind
- * and a restart take):
- *
- * | Drift                           | Read                                    |
- * | ------------------------------- | --------------------------------------- |
- * | a wider integer (a widening)    | as it is: served                        |
- * | a timestamp that gained a zone  | DuckDB: as it is (UTC); else left out   |
- * | a dropped column                | left out                                |
- * | a type Malloy cannot read       | left out                                |
- * | a boolean now an integer        | a faithful cast, in the projection      |
- *
- * A left-out column sends only the queries that read it live: a rollup keeps
- * serving every other query, and a persisted view or query, whose every
- * query reads all its columns, answers live. Every answer equals live's,
- * read before the first build, when nothing is built.
+ * no longer matches the column contract its build recorded, once the package
+ * binds again, as a run's commit, a manifest bind and a restart do. Whatever the drift (a wider integer, a zone, a
+ * dropped column, a type Malloy cannot read, a boolean now an integer), the
+ * table is left out, never cast or narrowed: every query on it answers live,
+ * equal to live's answer read before the first build, and the serve verdict
+ * says `incompatible`, naming the table and the columns that moved.
  *
  * DuckDB, and Postgres when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */
@@ -31,12 +20,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -48,6 +37,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -81,13 +71,13 @@ source: raw is warehouse.sql("""
 
 source: viewed is raw extend {
 ${KINDS.map(
-   (k) => `  #@ persist
+   (k) => `  #(materialize)
   view: v_${k} is { group_by: ${GROUPING[k]}; aggregate: total; order_by: 1 }`,
 ).join("\n")}
 }
 
 ${KINDS.map(
-   (k) => `#@ persist
+   (k) => `#(materialize)
 query: q_${k} is raw -> { group_by: ${GROUPING[k]}; aggregate: total; order_by: 1 }`,
 ).join("\n")}
 
@@ -301,13 +291,11 @@ interface Answer {
 
 /** The answer to `query` through the package, with what served it. */
 async function ask(f: Fixture, query: string): Promise<Answer> {
-   const result = await f.pkg
-      .getModel("m.malloy")!
-      .runQuery(
-         unrecordedAudit(),
-         { query } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query } as never,
+      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+   );
    const report = result.path as
       | { servedBy?: { kind?: string }; skipped?: unknown }
       | undefined;
@@ -354,8 +342,6 @@ for (const tier of tiers) {
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PUBLISHER_MATERIALIZE: "true",
-               PERSIST_STORAGE_MODE: "off",
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },
          }).restore;
@@ -404,8 +390,9 @@ for (const tier of tiers) {
             }
          }
          // The bind every run, manifest and restart takes.
-         await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+         await bindTables(
+            f.pkg,
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
       }, 300_000);
       afterAll(async () => {
@@ -416,10 +403,10 @@ for (const tier of tiers) {
       });
 
       it("built and served every mechanism from its table, equal to live, before the alter", () => {
-         // A view and the query of its text share one table, so five
-         // tables for both; and the rollup's (both measures share it), one
-         // column per drift (the partial of `rtotal` for a number's).
-         expect(altered.length).toBe(5 + 5);
+         // A view and the query of one SQL are two texts, so a table each:
+         // ten tables for both; and the rollup's (both measures share it),
+         // one column per drift (the partial of `rtotal` for a number's).
+         expect(altered.length).toBe(5 + 5 + 5);
          for (const [name, answer] of Object.entries(before)) {
             expect({ name, rows: answer.rows }).toEqual({
                name,
@@ -432,47 +419,104 @@ for (const tier of tiers) {
          }
       });
 
+      // A view's or a query's own table whose number column widened from
+      // INTEGER to BIGINT holds as built: a lossless widening keeps every
+      // value, so it serves on, equal to live.
+      const WIDENED = new Set(["view num", "query num"]);
       for (const name of Object.keys(QUERIES)) {
-         const kind = KINDS.find((k) => name.endsWith(` ${k}`));
-         const answersLive = kind !== undefined && tier.live.includes(kind);
-         it(`${name}: ${answersLive ? "answered live" : "still served from its table"}, equal to live`, async () => {
+         if (WIDENED.has(name)) {
+            it(`${name}: served from its widened table, equal to live`, async () => {
+               const after = await ask(f, QUERIES[name]);
+               expect(after.rows).toEqual(live[name].rows);
+               expect(after.kind).not.toBe("live");
+            });
+            continue;
+         }
+         it(`${name}: answered live, its table incompatible with its contract, equal to live`, async () => {
             const after = await ask(f, QUERIES[name]);
             expect(after.rows).toEqual(live[name].rows);
-            if (answersLive) {
-               expect(after.kind).toBe("live");
-            } else {
-               expect({ kind: after.kind, skipped: after.skipped }).toEqual({
-                  kind: before[name].kind,
-                  skipped: after.skipped,
-               });
-            }
+            expect(after.kind).toBe("live");
          });
       }
 
-      it("warns per column: cast or answered live, by the same rule", () => {
-         const warnings = (f.pkg.getPackageMetadata().warnings ?? []).filter(
-            (w) => w.code === "database-column-type-mismatch",
-         );
-         const cast = warnings.filter((w) =>
-            (w.message ?? "").includes("read through a cast"),
-         );
-         const lost = warnings.filter((w) =>
-            (w.message ?? "").includes(
-               "answered live until the table is rebuilt",
-            ),
-         );
-         // The view and query of one text share a table: it and the rollup
-         // each cast `flag`.
-         expect(cast.length).toBe(2);
-         // No warning answers the whole table live any more.
-         expect(
-            warnings.filter((w) =>
-               (w.message ?? "").includes("every query on it"),
-            ),
-         ).toEqual([]);
-         // Each left-out drift, on the shared view-and-query table and on
-         // the rollup's.
-         expect(lost.length).toBe(2 * tier.live.length);
+      it("says why on each table's verdict: incompatible, never a cast", () => {
+         const incompatible = f.pkg
+            .materialization()
+            .serveVerdicts()
+            .filter((v) => v.reason === "incompatible");
+         expect(incompatible.length).toBeGreaterThan(0);
+         for (const v of incompatible) {
+            expect(v.table?.physicalTableName).toBeTruthy();
+            expect(v.incompatibility?.columns.length).toBeGreaterThan(0);
+         }
       });
    });
 }
+
+describe("a stored read that finds its table gone since the bind (the drift handler's failed-read trigger)", () => {
+   let restore: () => void;
+   let f: Fixture;
+   let drop: (() => Promise<void>) | undefined;
+   const live: Record<string, Answer> = {};
+   let dropped = "";
+   const QUERY = QUERIES["view num"];
+   beforeAll(async () => {
+      restore = installSettings({
+         env: {
+            PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
+         },
+      }).restore;
+      await freshLoadPool();
+      const w = await tiers[0].warehouse();
+      drop = w.drop;
+      f = await fixture(w.config);
+      live.before = await ask(f, QUERY);
+      const run = await build(f);
+      expect(run.status).toBe("MANIFEST_FILE_READY");
+      // Out of band, with no bind after it: the view's table is dropped.
+      const warehouse = await f.env.getMalloyConnection("warehouse");
+      dropped = Object.values(
+         (
+            run.manifest as {
+               entries: Record<string, { physicalTableName: string }>;
+            }
+         ).entries,
+      )
+         .map((e) => e.physicalTableName)
+         .find((t) => t.includes("v_num") || t.includes("q_num"))!;
+      await warehouse.runSQL(`DROP TABLE ${dropped}`);
+   }, 300_000);
+   afterAll(async () => {
+      await f?.cleanup();
+      await drop?.();
+      restore();
+      await freshLoadPool();
+   });
+
+   it("answers that query live, equal to live, rather than failing it", async () => {
+      expect(dropped).not.toBe("");
+      const answer = await ask(f, QUERY);
+      expect(answer.rows).toEqual(live.before.rows);
+      expect(answer.kind).toBe("live");
+   });
+
+   it("fails the table closed, then the rebind judges it: never served again until it is rebuilt", async () => {
+      const deadline = Date.now() + 20_000;
+      let verdict: { reason?: string; table?: { physicalTableName: string } } =
+         {};
+      while (Date.now() < deadline) {
+         verdict =
+            f.pkg
+               .materialization()
+               .serveVerdicts()
+               .find((v) => v.table?.physicalTableName === dropped) ?? {};
+         if (verdict.reason !== undefined) break;
+         await new Promise((r) => setTimeout(r, 100));
+      }
+      // Gone at the rebind's read: unread (not_found), or failed closed.
+      expect(["incompatible", "stale", undefined]).toContain(verdict.reason);
+      const again = await ask(f, QUERY);
+      expect(again.rows).toEqual(live.before.rows);
+      expect(again.kind).toBe("live");
+   });
+});

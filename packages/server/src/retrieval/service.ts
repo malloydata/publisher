@@ -5,8 +5,9 @@ import type {
    CatalogDatabase,
    EnvironmentPeek,
    PackageLookup,
-} from "../service/environment_ports";
-import type { Package } from "../service/package";
+} from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
+import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import type { EmbeddingIndexStatus } from "./index/embedding_index";
 import {
    deleteEnvironmentEmbeddings,
@@ -23,22 +24,19 @@ import { RetrievalRegistry } from "./registry";
 import { type FcjQueryArgs, runFcjQuery } from "./search/engine";
 
 /** One ranked search: everything runFcjQuery takes but the registry, the store, the catalog and its own signal. */
-export type SearchArgs = Omit<
+type SearchArgs = Omit<
    FcjQueryArgs,
    "registry" | "environmentStore" | "catalog" | "signal"
 >;
 
 /** One search_database_schema ranking: everything rankTables takes but the caches. */
-export type RankSchemaTablesArgs = Omit<
-   Parameters<typeof rankTables>[0],
-   "caches"
->;
+type RankSchemaTablesArgs = Omit<Parameters<typeof rankTables>[0], "caches">;
 
 /**
  * What retrieval reads from the environment store: packages by name, and
  * (when the store can say) whether a package is still the one served.
  */
-export type RetrievalStore = PackageLookup & Partial<EnvironmentPeek>;
+type RetrievalStore = PackageLookup & Partial<EnvironmentPeek>;
 
 /**
  * The catalog for a RetrievalService that never builds or purges an index
@@ -116,6 +114,7 @@ export class RetrievalService {
          environmentName,
          packageName,
          loaded,
+         this.catalog,
       );
    }
 
@@ -143,14 +142,26 @@ export class RetrievalService {
     * Drop what retrieval stored for a deleted package, or for a whole
     * environment when `packageName` is omitted: embeddings, keyphrases,
     * source summaries and the engine's rows. Rejects on a storage failure;
-    * the caller decides whether that matters.
+    * the caller decides whether that matters. One transaction, so a failure
+    * leaves every row; with `within` (the transaction that deletes the
+    * package's or environment's own row, on this same database) the rows
+    * go in that commit instead.
     */
-   async purge(environmentName: string, packageName?: string): Promise<void> {
+   async purge(
+      environmentName: string,
+      packageName?: string,
+      within?: TransactionQueries,
+   ): Promise<void> {
       const db = this.catalog.getDuckDbConnection();
       if (packageName === undefined) {
-         await deleteEnvironmentEmbeddings(db, environmentName);
+         await deleteEnvironmentEmbeddings(db, environmentName, within);
       } else {
-         await deletePackageEmbeddings(db, environmentName, packageName);
+         await deletePackageEmbeddings(
+            db,
+            environmentName,
+            packageName,
+            within,
+         );
       }
    }
 }

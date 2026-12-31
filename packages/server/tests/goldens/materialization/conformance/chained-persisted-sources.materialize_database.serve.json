@@ -1,0 +1,299 @@
+{
+  "bind": {
+    "buildErrors": {},
+    "built": [
+      {
+        "name": "orders_base",
+        "tier": "database"
+      },
+      {
+        "name": "orders_rollup",
+        "tier": "database"
+      },
+      {
+        "name": "orders_rollup_x",
+        "tier": "database"
+      }
+    ],
+    "verdicts": [
+      "orders_base:serves",
+      "orders_rollup:serves",
+      "orders_rollup_x:serves"
+    ],
+    "warnings": []
+  },
+  "queries": [
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "regions"
+          },
+          {
+            "classifications": [],
+            "path": "status"
+          },
+          {
+            "classifications": [],
+            "path": "t"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "status"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "d24f0dcabd2a3fb7",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:sum(regions)",
+            "aggregate:sum(t)"
+          ],
+          "source": "orders_rollup",
+          "stages": 1
+        },
+        "source": "orders_rollup"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders_rollup -> { group_by: status; aggregate: r is regions.sum(), t2 is t.sum() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "orders_rollup",
+            "tableId": "f760b9f36e521801bfb129c868cf54b16e75acabc4c1a88aaff770e06fa6143c"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "status"
+          ],
+          "measures": [
+            "regions",
+            "t"
+          ],
+          "sourceName": "orders_rollup"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "f760b9f36e521801bfb129c868cf54b16e75acabc4c1a88aaff770e06fa6143c",
+          "tableSql": "sha256:b65be46d93d0fb01",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "the downstream source in the same file",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "region"
+          },
+          {
+            "classifications": [],
+            "path": "statuses"
+          },
+          {
+            "classifications": [],
+            "path": "t"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "b072f11e98ad9ecb",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:sum(statuses)",
+            "aggregate:sum(t)"
+          ],
+          "source": "orders_rollup_x",
+          "stages": 1
+        },
+        "source": "orders_rollup_x"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders_rollup_x -> { group_by: region; aggregate: s is statuses.sum(), t2 is t.sum() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "orders_rollup_x",
+            "tableId": "e0c9454d868da83dae52c391aed1eda81671b08b5d81c60a3c4d7e58f89f14d6"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "orders_rollup",
+            "tableId": "f760b9f36e521801bfb129c868cf54b16e75acabc4c1a88aaff770e06fa6143c"
+          }
+        ],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "statuses",
+            "t"
+          ],
+          "sourceName": "orders_rollup_x"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "e0c9454d868da83dae52c391aed1eda81671b08b5d81c60a3c4d7e58f89f14d6",
+          "tableSql": "sha256:db5511d2212be989",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "the downstream source in another file",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "status"
+          },
+          {
+            "classifications": [],
+            "path": "total_amount"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "status"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "d34c6dd6ba807123",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:sum(total_amount)"
+          ],
+          "source": "orders_base",
+          "stages": 1
+        },
+        "source": "orders_base"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders_base -> { group_by: status; aggregate: t is total_amount.sum() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "sourceName": "orders_base",
+            "tableId": "625a92a24c8b175a7f400c7ef78c7aa6cdb056d1b70180a27b8c66624be0e87d"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "below",
+            "sourceName": "orders_rollup",
+            "tableId": "f760b9f36e521801bfb129c868cf54b16e75acabc4c1a88aaff770e06fa6143c"
+          },
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "below",
+            "sourceName": "orders_rollup_x",
+            "tableId": "e0c9454d868da83dae52c391aed1eda81671b08b5d81c60a3c4d7e58f89f14d6"
+          }
+        ],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "status"
+          ],
+          "measures": [
+            "total_amount"
+          ],
+          "sourceName": "orders_base"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "625a92a24c8b175a7f400c7ef78c7aa6cdb056d1b70180a27b8c66624be0e87d",
+          "tableSql": "sha256:00e6a75bf7ea5710",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "the upstream source through the importer",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    }
+  ]
+}

@@ -14,12 +14,128 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "recent_body@<pkg>/m.malloy": "persist",
-      "recent_read@<pkg>/m.malloy": "persist"
+      "recent_body@<pkg>/m.malloy": "materialize",
+      "recent_read@<pkg>/m.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "recent_body@<pkg>/m.malloy": {
+        "buildReadsCurrentTime": true,
+        "buildSourceName": "recent_body__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "created_at",
+            "computed": false,
+            "dimension": "created_at"
+          }
+        ],
+        "persist": {
+          "name": "recent_body"
+        },
+        "sourceID": "recent_body@<pkg>/m.malloy",
+        "sourceName": "recent_body",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "created_at",
+            "type": "TIMESTAMP"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "recent_read@<pkg>/m.malloy": {
+        "buildSourceName": "recent_read__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "created_at",
+            "computed": false,
+            "dimension": "created_at"
+          }
+        ],
+        "persist": {
+          "name": "recent_read"
+        },
+        "readTimeTerms": [
+          {
+            "code": "created_at >= now - 3650 days",
+            "columns": [
+              "created_at"
+            ],
+            "kind": "current_time",
+            "window": {
+              "field": "created_at",
+              "offset": {
+                "amount": 3650,
+                "sign": -1,
+                "unit": "day"
+              },
+              "op": ">="
+            }
+          }
+        ],
+        "sourceID": "recent_read@<pkg>/m.malloy",
+        "sourceName": "recent_read",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "created_at",
+            "type": "TIMESTAMP"
+          }
+        ]
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "recent_body@<pkg>/m.malloy": {
@@ -38,10 +154,9 @@
   },
   "loadWarnings": [
     {
-      "code": "persist-not-built",
-      "message": "Source 'recent_body' cannot be materialized: the relation it persists reads the current time (`now`), in its query, a view it runs, the `where:`, a field or a join of the source that query reads, or the query of a query-shaped source it is built from or joins. Its table would hold the rows as of the build and serve them until the next rebuild, while a live query reads `now` again every time, so it is not built and is answered live. To serve it from a table, move the `now` into the persisted source's own extend block (a `where:`, dimension or measure there is applied at every read), or stop persisting this source.",
+      "code": "materialize-reads-current-time",
+      "message": "#(materialize) on source \"recent_body\" stores a relation that reads the current time (`where: created_at >= now - 3650 days`), so its answers are as of its last build rather than of each query, and it is rebuilt on every run. To answer as of each query instead, move the window out of the query into the source's own extend block as a rolling window (`where: ts >= now - 7 days`), which is applied again at every read, or materialize a finer source that keeps the time column and filter it at query time.",
       "model": "m.malloy",
-      "reason": "current_time",
       "severity": "warn",
       "subject": "recent_body"
     }
@@ -66,19 +181,47 @@
     ],
     "omittedFiles": [],
     "omittedSources": [],
-    "refusedSources": {
+    "refusedSources": {},
+    "sources": {
       "recent_body@<pkg>/m.malloy": {
-        "message": "Source 'recent_body' cannot be materialized: the relation it persists reads the current time (`now`), in its query, a view it runs, the `where:`, a field or a join of the source that query reads, or the query of a query-shaped source it is built from or joins. Its table would hold the rows as of the build and serve them until the next rebuild, while a live query reads `now` again every time, so it is not built and is answered live. To serve it from a table, move the `now` into the persisted source's own extend block (a `where:`, dimension or measure there is applied at every read), or stop persisting this source.",
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {
+          "name": "recent_body"
+        },
+        "asOfBuild": true,
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "created_at",
+            "type": "timestamp"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
         "modelPath": "m.malloy",
         "name": "recent_body",
-        "origin": "persist",
-        "reason": "current_time",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "5a70bb0741e7b5da2fe63fb17f00f601f339d058a462847d5c97202fb2786e2c",
         "sourceID": "recent_body@<pkg>/m.malloy",
-        "tier": "database"
-      }
-    },
-    "sources": {
+        "sql": "sha256:a6e3bff1204d788c"
+      },
       "recent_read@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "recent_read"
         },
@@ -105,13 +248,13 @@
         "freshness": null,
         "modelPath": "m.malloy",
         "name": "recent_read",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3",
+        "sourceEntityId": "0aa9568d848e19bba4c51cf0484b38c62a0630051277d43f09f9f8806024a1b9",
         "sourceID": "recent_read@<pkg>/m.malloy",
-        "sql": "sha256:8abac9b75b117861"
+        "sql": "sha256:86d7f2d0f65a6ae0"
       }
     }
   }

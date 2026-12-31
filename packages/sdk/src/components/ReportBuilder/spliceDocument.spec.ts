@@ -13,7 +13,7 @@ import {
 } from "./spliceDocument";
 import { openDocument, refused, splice, spliced } from "./testing/fixtures";
 import { whatMoved } from "./__test__/inventory";
-import { lintNotebookText } from "../../../../server/src/service/notebook_lint";
+import { lintNotebookText } from "../../../../server/src/service/reports/notebook_lint";
 import { queryTile } from "./testing/fixtures";
 
 const REPO = path.resolve(import.meta.dir, "../../../../..");
@@ -834,7 +834,7 @@ source: a is one extend {
       expect(out).toContain(
          `import { one, products } from "../m.malloy"
 
-# label="Category" control=select suggest { source=products dimension="category" }
+# label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 `,
       );
@@ -879,7 +879,7 @@ given: SINCE :: date is @2023-01-01
 import "../m.malloy"
 
 // Why the page filters by category at all.
-# label="Category" control=select
+# label="Category" control="select"
 given: CATEGORY :: filter<string> is f''
 # label="Since"
 given: SINCE :: date is @2023-01-01
@@ -935,7 +935,7 @@ source: a is one extend {
          d.localGivens![0].label = "Product category";
          d.localGivens![0].control = "multiselect";
       });
-      expect(out).toContain(`# label="Product category" control=multiselect
+      expect(out).toContain(`# label="Product category" control="multiselect"
 given: CATEGORY :: filter<string> is f''`);
       expect(out).not.toContain(`label="Category"`);
    });
@@ -946,7 +946,7 @@ describe("spliceDashboardDocument: a given's suggest", () => {
 ## artifact { title="T" tiles=["a -> x"] }
 import "../m.malloy"
 
-# label="Brand" suggest { query=brand_suggest dimension="brand" }
+# label="Brand" suggest { query="brand_suggest" dimension="brand" }
 given: BRAND :: filter<string> is f''
 
 source: a is one extend {
@@ -985,7 +985,7 @@ source: a is one extend {
   # label="Category"
   dimension: cat is products.category
 
-  # drill { to=self given=BRAND }
+  # drill { to="self" given="BRAND" }
   dimension: brand is products.brand
 
   view: x is vx
@@ -1007,7 +1007,7 @@ source: a is one extend {
       expect(out).toContain(
          `  // The dimension a view groups by, declared here so it can be tagged here.
   # label="Category"
-  # drill { to=["self", "regions"] given=CATEGORY }
+  # drill { to=["self", "regions"] given="CATEGORY" }
   dimension: cat is products.category`,
       );
       // And it reads back as written.
@@ -1026,7 +1026,7 @@ source: a is one extend {
          d.drills = [{ ...(d.drills ?? [])[0], to: ["brands"] }];
       });
       expect(retargeted).toContain(
-         "  # drill { to=brands given=BRAND }\n  dimension: brand is products.brand",
+         '  # drill { to="brands" given="BRAND" }\n  dimension: brand is products.brand',
       );
       const removed = await spliced(WITH_DIMENSION, (d) => {
          delete d.drills;
@@ -1041,7 +1041,7 @@ source: a is one extend {
             d.drills = [{ ...(d.drills ?? [])[0], to: [to] }];
          });
          expect(out).toContain(
-            `  # drill { to="${to}" given=BRAND }\n  dimension: brand is products.brand`,
+            `  # drill { to="${to}" given="BRAND" }\n  dimension: brand is products.brand`,
          );
          const reread = await readDashboardDocument(out);
          if (readFailed(reread)) throw new Error(reread.reason);
@@ -1099,7 +1099,7 @@ describe("spliceDashboardDocument: the page's own settings", () => {
          d.startingGivens = { CATEGORY: "Jeans" };
       });
       expect(out).toContain(
-         '## artifact { title="Probe" tiles=["a -> by_cat", "a -> by_brand"] autorun=false givens { CATEGORY="Jeans" } } dashboard { columns=12 }',
+         '## artifact { title="Probe" tiles=["a -> by_cat", "a -> by_brand"] autorun=@false givens { CATEGORY="Jeans" } } dashboard { columns=12 }',
       );
       const back = await spliced(out, (d) => {
          delete d.autorun;
@@ -1135,7 +1135,7 @@ describe("spliceDashboardDocument: the page's own settings", () => {
    });
 
    describe('how many `##"` lines a description writes', () => {
-      const NB = `##" Old\n## artifact { layout=linear title="T" tiles=["a -> x"] }\nimport "../m.malloy"\n\nsource: a is one extend {\n  view: x is vx\n}`;
+      const NB = `##" Old\n## artifact { layout="linear" title="T" tiles=["a -> x"] }\nimport "../m.malloy"\n\nsource: a is one extend {\n  view: x is vx\n}`;
 
       it("writes one line for a one-line description, however it ends", async () => {
          for (const description of [
@@ -1195,7 +1195,7 @@ describe("spliceDashboardDocument: the page's own settings", () => {
          d.tiles.reverse();
       });
       expect(out).toContain(
-         'tiles=["orders -> kpis", intro { kind=text colspan=12 }]',
+         'tiles=["orders -> kpis", "intro" { kind="text" colspan=12 }]',
       );
       expect(out).toContain(
          "##|(markdown) intro\n## How to read this page\n|##",
@@ -1204,7 +1204,7 @@ describe("spliceDashboardDocument: the page's own settings", () => {
       const renamed = await spliced(source, (d) => {
          d.title = "Renamed";
       });
-      expect(renamed).toContain("intro { kind=text colspan=12 }");
+      expect(renamed).toContain('"intro" { kind="text" colspan=12 }');
       expect(renamed).toContain('title="Renamed"');
    });
 
@@ -1229,7 +1229,7 @@ describe("spliceDashboardDocument: the page's own settings", () => {
       it("moves a description read from below the tag above it", async () => {
          const source = `${artifact}\n##" Legacy\n##" text\n${TAIL}`;
          expect(lintCodes(source)).toEqual([
-            "notebook-description-below-artifact",
+            "report-description-below-artifact",
          ]);
          const out = await spliced(source, (d) => {
             d.description = "Edited\ntext";
@@ -1995,7 +1995,7 @@ given: CATEGORY :: filter<string> is f''`);
          d.localGivens![0].control = "multiselect";
       });
       expect(result).toContain(
-         `# audit_scope=finance\n# label="Category" control=multiselect\ngiven: CATEGORY`,
+         `# audit_scope=finance\n# label="Category" control="multiselect"\ngiven: CATEGORY`,
       );
    });
 
@@ -2003,16 +2003,169 @@ given: CATEGORY :: filter<string> is f''`);
       const source = FILE(`// Why this is scoped: one category at a time.
 #(secure)
 # description="Narrow to one category"
-# label="Category" control=select
+# label="Category" control="select"
 given: CATEGORY :: filter<string> is f''`);
       const result = await spliced(source, (d) => {
          d.localGivens![0].label = "Product category";
       });
       expect(result).toContain(
          `// Why this is scoped: one category at a time.\n#(secure)\n` +
-            `# label="Product category" description="Narrow to one category" control=select\n` +
+            `#(doc) Narrow to one category\n` +
+            `# label="Product category" control="select"\n` +
             `given: CATEGORY :: filter<string> is f''`,
       );
+   });
+
+   it.each([
+      ["#(description=…)", `#(description="Narrow to one category")`],
+      ["#(description) …", `#(description) Narrow to one category`],
+      ["# description=", `# description="Narrow to one category"`],
+   ])(
+      "writes a deprecated %s as #(doc) when it rewrites the given",
+      async (_name, note) => {
+         const source = FILE(`${note}
+# label="Category"
+given: CATEGORY :: filter<string> is f''`);
+         const result = await spliced(source, (d) => {
+            d.localGivens![0].label = "Product category";
+         });
+         expect(result).toContain(
+            `#(doc) Narrow to one category\n# label="Product category"\ngiven: CATEGORY`,
+         );
+         expect(result).not.toContain("description");
+      },
+   );
+
+   it("drops a deprecated description beside a #(doc), which wins", async () => {
+      const source = FILE(`#(doc) The current text
+# label="Category" description="The old text"
+given: CATEGORY :: filter<string> is f''`);
+      const result = await spliced(source, (d) => {
+         d.localGivens![0].label = "Product category";
+      });
+      expect(result).toContain(
+         `#(doc) The current text\n# label="Product category"\ngiven: CATEGORY`,
+      );
+      expect(result).not.toContain("The old text");
+   });
+
+   it.each([
+      [`# bogus=1 description="A b"`, "# bogus=1", "A b"],
+      [`# bogus=1 description="""A b"""`, "# bogus=1", "A b"],
+      [
+         `# bogus="""x "description=no" """ description="A b"`,
+         `# bogus="""x "description=no" """`,
+         "A b",
+      ],
+      [
+         `# bogus="x description=\\"no\\"" description="A b" other=2`,
+         `# bogus="x description=\\"no\\"" other=2`,
+         "A b",
+      ],
+      [
+         `# bogus { description="its own" } description="A b"`,
+         `# bogus { description="its own" }`,
+         "A b",
+      ],
+      ['# `bo\'gus`=1 description="A b"', "# `bo'gus`=1", "A b"],
+      [
+         '# `bo description=x`=1 description="A b"',
+         "# `bo description=x`=1",
+         "A b",
+      ],
+   ])(
+      "takes description= off a line it keeps for a key it does not know: %s",
+      async (line, kept, text) => {
+         const source = FILE(`${line}
+given: CATEGORY :: filter<string> is f''`);
+         const result = await spliced(source, (d) => {
+            d.localGivens![0].label = "Product category";
+         });
+         expect(result).toContain(
+            `${kept}\n#(doc) ${text}\n# label="Product category"\ngiven: CATEGORY`,
+         );
+      },
+   );
+
+   it.each([
+      [`# bogus="open description=Ab`, "", ""],
+      [`# bogus=1 description="A b" z=it's`, "", ""],
+      // The line above gives the text, so this one is read for its key.
+      [`# bogus="open description=Ab`, `# description="A b"\n`, "#(doc) A b\n"],
+   ])(
+      "keeps a line whose quote never closes as written: %s",
+      async (line, above, doc) => {
+         const source = FILE(`${above}${line}
+given: CATEGORY :: filter<string> is f''`);
+         const result = await spliced(source, (d) => {
+            d.localGivens![0].label = "Product category";
+         });
+         expect(result).toContain(
+            `${line}\n${doc}# label="Product category"\ngiven: CATEGORY`,
+         );
+      },
+   );
+
+   // Linear in the line: at the square of its length this took 18 s, past the
+   // test's timeout.
+   it("reads a long line of quotes that never close at once", async () => {
+      const quotes = 'description=\\" '.repeat(20_000).trimEnd();
+      const source = FILE(`# description="A b"
+# bogus=1 ${quotes}
+given: CATEGORY :: filter<string> is f''`);
+      const result = await spliced(source, (d) => {
+         d.localGivens![0].label = "Product category";
+      });
+      expect(result.includes(quotes.slice(quotes.indexOf('"')))).toBe(true);
+      expect(result).toContain(
+         `#(doc) A b\n# label="Product category"\ngiven: CATEGORY`,
+      );
+   }, 5_000);
+
+   it("replaces the #(doc) when the description is set", async () => {
+      const source = FILE(`#(secure)
+#(doc) The current text
+# label="Category"
+given: CATEGORY :: filter<string> is f''`);
+      const result = await spliced(source, (d) => {
+         d.localGivens![0].description = "The new text";
+      });
+      expect(result).toContain(
+         `#(secure)\n#(doc) The new text\n# label="Category"\ngiven: CATEGORY`,
+      );
+      expect(result).not.toContain("The current text");
+   });
+
+   it("replaces a #|(doc) block whole when the description is set", async () => {
+      const source = FILE(`#|(doc)
+The current text
+|#
+# label="Category"
+given: CATEGORY :: filter<string> is f''`);
+      const result = await spliced(source, (d) => {
+         d.localGivens![0].description = "The new text";
+      });
+      expect(result).toContain(
+         `#(doc) The new text\n# label="Category"\ngiven: CATEGORY`,
+      );
+      expect(result).not.toContain("The current text");
+      expect(result).not.toContain("|#");
+   });
+
+   it("leaves a deprecated description alone on a given the edit does not touch", async () => {
+      const source =
+         FILE(`# label="Category" description="Narrow to one category"
+given: CATEGORY :: filter<string> is f''
+
+# label="Brand"
+given: BRAND :: filter<string> is f''`);
+      const result = await spliced(source, (d) => {
+         d.localGivens![1].label = "Maker";
+      });
+      expect(result).toContain(
+         `# label="Category" description="Narrow to one category"\ngiven: CATEGORY`,
+      );
+      expect(result).toContain(`# label="Maker"\ngiven: BRAND`);
    });
 
    it("keeps the marker through a redeclaration", async () => {
@@ -2133,7 +2286,7 @@ describe("spliceDashboardDocument: an ask no planner could place", () => {
 import "../m.malloy"
 
 source: a is one extend {
-  # label="Category" drill { to=self given=BRAND }
+  # label="Category" drill { to="self" given="BRAND" }
   dimension: cat is category
 
   view: x is vx
@@ -2202,7 +2355,9 @@ source: a is one extend {
          d.localGivens![0].description = description;
       });
       const reread = await openDocument(result);
-      expect(reread.localGivens?.[0].description).toBe(description);
+      const given = reread.localGivens?.[0];
+      expect(given?.annotations).toEqual([`#(doc) ${description}`]);
+      expect(given?.description).toBeUndefined();
    });
 
    it("keeps a quote in a tile subtitle", async () => {
@@ -2483,7 +2638,7 @@ source: a is scoped_orders extend {
 
 describe("spliceDashboardDocument: the (markdown) route", () => {
    const TEXT_TILE = `##" Above
-## artifact { title="T" tiles=[intro { kind=text colspan=12 }, "a -> x"] }
+## artifact { title="T" tiles=["intro" { kind="text" colspan=12 }, "a -> x"] }
 ##(markdown) a floating one-liner
 import "../m.malloy"
 
@@ -2513,7 +2668,7 @@ source: a is one extend {
       const out = await spliced(TEXT_TILE, (d) => {
          d.tiles.pop();
       });
-      expect(out).toContain("tiles=[intro { kind=text colspan=12 }]");
+      expect(out).toContain('tiles=["intro" { kind="text" colspan=12 }]');
       expect(out).toContain(
          "##|(markdown) intro\n## How to read this page\n|##\n",
       );
@@ -2632,7 +2787,7 @@ import "../m.malloy"
 #|(markdown)
 # About
 |#
-# label="Category" control=select
+# label="Category" control="select"
 given: CATEGORY :: filter<string> is f''
 
 /*
@@ -2659,7 +2814,7 @@ source: a is one extend {
 
    const FLOATING = (
       body: string,
-      tag = '# label="Category" control=select',
+      tag = '# label="Category" control="select"',
    ) => `##! experimental.givens
 ## artifact { title="T" tiles=["a -> x"] }
 import "../m.malloy"
@@ -2687,7 +2842,7 @@ source: a is one extend {
 
    it("does not read a floating text block's # line as the given's label", async () => {
       const doc = await openDocument(
-         FLOATING('# label="Introduction"', "# control=select"),
+         FLOATING('# label="Introduction"', '# control="select"'),
       );
       const given = doc.localGivens?.find((g) => g.name === "CATEGORY");
       expect(given?.label).toBeUndefined();
@@ -2716,5 +2871,58 @@ describe("spliceDashboardDocument: a CRLF file", () => {
 
    it("leaves it byte-identical when nothing changed", async () => {
       expect(await spliced(CRLF, () => {})).toBe(CRLF);
+   });
+});
+
+/**
+ * A given's other notes (`#(doc)`, `#(secure)`) are the file's: the reader
+ * keeps them on `annotations`, and the writer never writes or moves one.
+ */
+describe("spliceDashboardDocument: a given's notes", () => {
+   const FILE = `##! experimental.givens
+## artifact { title="T" tiles=["a -> x"] }
+import "../m.malloy"
+
+#(doc) Narrow to one category
+#(secure)
+# label="Cat"
+given: CATEGORY :: filter<string> is f''
+
+source: a is one extend {
+  # label="X"
+  view: x is vx
+}`;
+
+   it("keeps them through a retag", async () => {
+      const result = await spliced(FILE, (d) => {
+         d.localGivens![0].label = "Category";
+      });
+      expect(result).toContain("#(doc) Narrow to one category\n#(secure)\n");
+      const reread = await openDocument(result);
+      expect(reread.localGivens?.[0].label).toBe("Category");
+      expect(reread.localGivens?.[0].annotations).toEqual([
+         "#(doc) Narrow to one category",
+         "#(secure)",
+      ]);
+   });
+
+   it("saves a document that leaves them out, such as an older draft", async () => {
+      const result = await spliced(FILE, (d) => {
+         delete d.localGivens![0].annotations;
+         d.localGivens![0].label = "Category";
+         queryTile(d, 0).label = "Y";
+      });
+      expect(result).toContain("#(doc) Narrow to one category\n#(secure)\n");
+      const reread = await openDocument(result);
+      expect(queryTile(reread, 0).label).toBe("Y");
+      expect(reread.localGivens?.[0].label).toBe("Category");
+   });
+
+   it("takes them with a removed given", async () => {
+      const result = await spliced(FILE, (d) => {
+         delete d.localGivens;
+      });
+      expect(result).not.toContain("#(doc)");
+      expect(result).not.toContain("#(secure)");
    });
 });

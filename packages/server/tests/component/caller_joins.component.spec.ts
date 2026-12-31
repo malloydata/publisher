@@ -6,20 +6,25 @@
 // grafted into the caller join's ON, and a source off the query boundary is
 // unreachable. Author (model-declared) joins keep the entry-point-only rule.
 
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Connection, GivenValue } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import path from "path";
-import { AccessDeniedError, NotQueryableError } from "../../src/errors";
-import { Model, ModelPolicy } from "../../src/service/model";
+import {
+   AccessDeniedError,
+   internalErrorToHttpError,
+   NotQueryableError,
+} from "../../src/errors";
+import { type Model, ModelPolicy } from "../../src/service/package/model";
+import { modelFromFile } from "../../src/test_helpers/model_from_file";
 import { governorOf } from "../../src/test_helpers/governor";
 import {
    seededDuckdb,
    writeTempPackage,
 } from "../../src/test_helpers/temp_package";
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 let PKG_DIR: string;
 let removePkgDir: () => void;
@@ -89,10 +94,19 @@ source: qs_over_locked is gated -> { select: id, secret } extend { primary_key: 
 source: hidden_rg is duckdb.table('t') extend { primary_key: id }
 source: qs_over_hidden_rg is hidden_rg -> { select: id, region } extend { primary_key: id }
 
+// Exported, but reading a source the file does not export.
+source: comp_h is compose(hidden_gated, plain)
+source: comp_h_nested is compose(comp_h, plain)
+source: comp_h_ext is comp_h extend { dimension: e is 1 }
+source: comp_hrg is compose(hidden_rg, plain)
+query: q_over_comp_h is comp_h -> { group_by: id, hsecret }
+query: q_over_hidden_rg is hidden_rg -> { group_by: id, region }
+
 export {
   gated, rowgated, plain, open_src, gated_ext, gated_sql, gated_q,
   rg_q, hq_exp, nq_author, comp, comp_rg, comp_plain,
-  rg_anon, rg_anon_qs, lock_anon, qs_over_locked, qs_over_hidden_rg
+  rg_anon, rg_anon_qs, lock_anon, qs_over_locked, qs_over_hidden_rg,
+  comp_h, comp_h_nested, comp_h_ext, comp_hrg, q_over_comp_h, q_over_hidden_rg
 }
 `;
 
@@ -103,25 +117,25 @@ let plainModel: Model;
 let boundaryModel: Model;
 
 async function loadModel(boundary: boolean): Promise<Model> {
-   return Model.create(
-      "test-pkg",
-      PKG_DIR,
-      "m.malloy",
-      new Map<string, Connection>([["duckdb", duck as Connection]]),
-      {
-         policy: boundary
-            ? // What `Package` decides for a curated package (a root index.malloy).
-              ModelPolicy.fixed({
-                 discoveryCuration: true,
-                 queryBoundary: {
-                    mode: "declared",
-                    exploresDeclared: true,
-                    isQueryEntryPoint: true,
-                 },
-              })
-            : ModelPolicy.standalone(),
-      },
-   );
+   return modelFromFile({
+      packageName: "test-pkg",
+      packagePath: PKG_DIR,
+      modelPath: "m.malloy",
+      connections: new Map<string, Connection>([
+         ["duckdb", duck as Connection],
+      ]),
+      policy: boundary
+         ? // What `Package` decides for a curated package (a root index.malloy).
+           ModelPolicy.fixed({
+              discoveryCuration: true,
+              queryBoundary: {
+                 mode: "declared",
+                 exploresDeclared: true,
+                 isQueryEntryPoint: true,
+              },
+           })
+         : ModelPolicy.standalone(),
+   });
 }
 
 async function run(
@@ -170,6 +184,52 @@ async function expectNotQueryable(
    }
    expect(caught).toBeInstanceOf(NotQueryableError);
    expect((caught as Error).message).toBe("Query target is not queryable.");
+}
+
+/**
+ * The answer to `query`, as the query route would send it: its status and
+ * body, or "admitted".
+ */
+async function answerOf(
+   model: Model,
+   query: string,
+   givens: Record<string, GivenValue>,
+   bypassAuthorize: boolean,
+): Promise<string> {
+   try {
+      await run(model, query, givens, bypassAuthorize);
+      return "admitted";
+   } catch (err) {
+      const { status, json } = internalErrorToHttpError(err as Error, {
+         log: false,
+      });
+      return JSON.stringify({ status, json });
+   }
+}
+
+/**
+ * Refused, and byte for byte the answer the same text gets with `hidden`, a
+ * name the model declares but does not export, swapped for a name of the same
+ * length that it does not declare at all.
+ */
+async function expectAnswersAsMissing(
+   model: Model,
+   query: string,
+   givens: Record<string, GivenValue>,
+   hidden: string,
+   bypassAuthorize = false,
+): Promise<void> {
+   const missing = ("nx_" + "x".repeat(hidden.length)).slice(0, hidden.length);
+   const word = new RegExp(`\\b${hidden}\\b`, "g");
+   const asHidden = await answerOf(model, query, givens, bypassAuthorize);
+   const asMissing = await answerOf(
+      model,
+      query.replace(word, missing),
+      givens,
+      bypassAuthorize,
+   );
+   expect(asHidden).not.toBe("admitted");
+   expect(asHidden).toBe(asMissing.split(missing).join(hidden));
 }
 
 beforeAll(async () => {
@@ -378,8 +438,9 @@ describe("a caller join into an #(access_filter) row gate", () => {
          { r_region: "US", a_region: "US" },
       ]);
       // The caller join carries the gate; the author join's ON is its own key only.
+      // Since Malloy 0.0.439 (malloydata/malloy#3251) the `1=1` may come parenthesised.
       expect(sql).toMatch(
-         /JOIN t AS r_0\s+ON 1=1 AND \(+r_0\."region" IN \('US'\)/,
+         /JOIN t AS r_0\s+ON \(?1=1\)? AND \(+r_0\."region" IN \('US'\)/,
       );
       expect(sql).toMatch(
          /JOIN t AS author_rg_0\s+ON base\."id"=author_rg_0\."id"\s*\n/,
@@ -583,24 +644,92 @@ describe("a caller join into an #(access_filter) row gate", () => {
    });
 });
 
-describe("the query boundary reaches caller joins", () => {
-   it("control: the hidden source is not queryable as a run target", async () => {
-      await expectNotQueryable(
+describe("a caller join into an exported source whose gate is on an unexported one", () => {
+   const join = (declares: string, source: string, field: string) =>
+      `${declares}run: plain extend { join_one: j is ${source} on id = j.id } -> { group_by: id, v is j.${field} }`;
+   const LOCKED: Array<[string, string]> = [
+      ["a composite", join("", "comp_h", "hsecret")],
+      ["a composite, reading only a shared field", join("", "comp_h", "name")],
+      ["a nested composite", join("", "comp_h_nested", "hsecret")],
+      ["an extend of a composite", join("", "comp_h_ext", "hsecret")],
+      ["a named query over a composite", join("", "q_over_comp_h", "hsecret")],
+      [
+         "a query expression over a composite",
+         join("", "(comp_h -> { select: id, hsecret })", "hsecret"),
+      ],
+      [
+         "a caller alias of a composite",
+         join("source: mine is comp_h\n", "mine", "hsecret"),
+      ],
+      [
+         "a composite, beside a caller source under the member's name",
+         join("source: hidden_gated is plain\n", "comp_h", "hsecret"),
+      ],
+   ];
+   for (const [label, query] of LOCKED) {
+      it(`decides the lock through ${label}`, async () => {
+         await expectDenied(boundaryModel, query, DENY, "j");
+         const { rows } = await run(boundaryModel, query, ADMIT);
+         expect(rows).toHaveLength(2);
+      });
+   }
+
+   it("refuses a composite with a row-filtered member", async () => {
+      await expectDenied(
          boundaryModel,
-         "run: helper -> { group_by: name }",
+         join("", "comp_hrg", "region"),
          ADMIT,
+         "j",
       );
    });
 
-   it("a join into a hidden source is 404", async () => {
-      await expectNotQueryable(
+   it("filters a named query over a row-filtered source", async () => {
+      const { rows } = await run(
+         boundaryModel,
+         join("", "q_over_hidden_rg", "region"),
+         ADMIT,
+      );
+      expect(byId(rows)).toEqual([
+         { id: 1, v: "US" },
+         { id: 2, v: null },
+      ]);
+   });
+
+   it("does not apply the unexported source's lock to a caller's own source of that name", async () => {
+      const { rows } = await run(
+         boundaryModel,
+         join(
+            "source: hidden_gated is plain extend { dimension: own is 'mine' }\n",
+            "hidden_gated",
+            "own",
+         ),
+         DENY,
+      );
+      expect(byId(rows)).toEqual([
+         { id: 1, v: "mine" },
+         { id: 2, v: "mine" },
+      ]);
+   });
+});
+
+describe("the query boundary reaches caller joins", () => {
+   it("control: the hidden source is not queryable as a run target", async () => {
+      // A run target is refused by name, before the joins are read.
+      await expect(
+         run(boundaryModel, "run: helper -> { group_by: name }", ADMIT),
+      ).rejects.toThrow(/^No published source named 'helper' in m\.malloy\. /);
+   });
+
+   it("a join into a hidden source answers as one into a missing name", async () => {
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: plain extend { join_one: h is helper on id = h.id } -> { group_by: h.name }",
          ADMIT,
+         "helper",
       );
    });
 
-   it("a join into an exported query source over an anonymous base is admitted and filtered; a hidden one is 404", async () => {
+   it("a join into an exported query source over an anonymous base is admitted and filtered; a hidden one answers as a missing name", async () => {
       const { rows } = await run(
          boundaryModel,
          "run: plain extend { join_one: a is rg_anon on id = a.id } -> { group_by: id, a.region }",
@@ -610,14 +739,15 @@ describe("the query boundary reaches caller joins", () => {
          { id: 1, region: "US" },
          { id: 2, region: null },
       ]);
-      await expectNotQueryable(
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: plain extend { join_one: h is hidden_anon on id = h.id } -> { group_by: id, h.region }",
          { GROUPS: ["US"] },
+         "hidden_anon",
       );
    });
 
-   it("an exported query source over an unexported named base: a caller join and `run:` agree, and the base itself stays 404", async () => {
+   it("an exported query source over an unexported named base: a caller join and `run:` agree, and the base itself answers as a missing name", async () => {
       const expected = [
          { id: 1, region: "US" },
          { id: 2, region: null },
@@ -635,36 +765,41 @@ describe("the query boundary reaches caller joins", () => {
       );
       expect(byId(joined.rows)).toEqual(expected);
       expect(joined.sql).toMatch(/"region" IN \('US'\)/);
-      await expectNotQueryable(
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: plain extend { join_one: h is hidden_rg on id = h.id } -> { group_by: id, h.region }",
          { GROUPS: ["US"] },
+         "hidden_rg",
       );
    });
 
-   it("a join into a hidden AND gated source is 404 even for a caller the lock admits", async () => {
-      await expectNotQueryable(
+   it("a join into a hidden AND gated source answers as a missing name, even for a caller the lock admits", async () => {
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: plain extend { join_one: h is hidden_gated on id = h.id } -> { group_by: h.hsecret }",
          ADMIT,
+         "hidden_gated",
       );
-      await expectNotQueryable(
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: plain extend { join_one: h is hidden_gated on id = h.id } -> { group_by: h.hsecret }",
          DENY,
+         "hidden_gated",
       );
    });
 
-   it("a join into a non-exported named query over a hidden AND gated source is 404 whether or not the lock admits", async () => {
-      await expectNotQueryable(
+   it("a join into a non-exported named query over a hidden AND gated source answers as a missing name whether or not the lock admits", async () => {
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: plain extend { join_one: hq is hgq on id = hq.id } -> { group_by: hq.hsecret }",
          DENY,
+         "hgq",
       );
-      await expectNotQueryable(
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: plain extend { join_one: hq is hgq on id = hq.id } -> { group_by: hq.hsecret }",
          ADMIT,
+         "hgq",
       );
       // control: an exported named query over the same kind of locked source
       // is admitted for an admitted caller.
@@ -676,35 +811,39 @@ describe("the query boundary reaches caller joins", () => {
       expect(rows.length).toBe(2);
    });
 
-   it("an inline extend over a hidden table source is 404", async () => {
-      await expectNotQueryable(
+   it("an inline extend over a hidden table source answers as a missing name", async () => {
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: plain extend { join_one: e is helper extend { dimension: z is 1 } on id = e.id } -> { group_by: e.name }",
          ADMIT,
+         "helper",
       );
    });
 
-   it("a caller alias of a hidden source, joined, is 404", async () => {
-      await expectNotQueryable(
+   it("a caller alias of a hidden source, joined, answers as a missing name", async () => {
+      await expectAnswersAsMissing(
          boundaryModel,
          "source: mine is helper extend {}\nrun: plain extend { join_one: m is mine on id = m.id } -> { group_by: m.name }",
          ADMIT,
+         "helper",
       );
    });
 
-   it("a query-expression join over a hidden source is 404", async () => {
-      await expectNotQueryable(
+   it("a query-expression join over a hidden source answers as a missing name", async () => {
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: plain extend { join_one: q is helper -> { group_by: id, name } on id = q.id } -> { group_by: q.name }",
          ADMIT,
+         "helper",
       );
    });
 
-   it("a named query the boundary does not curate is 404; a curated one over a curated source is admitted", async () => {
-      await expectNotQueryable(
+   it("a named query the boundary does not curate answers as a missing name; a curated one over a curated source is admitted", async () => {
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: plain extend { join_one: q is hidden_q on id = q.id } -> { group_by: q.name }",
          ADMIT,
+         "hidden_q",
       );
       const { rows } = await run(
          boundaryModel,
@@ -714,12 +853,22 @@ describe("the query boundary reaches caller joins", () => {
       expect(rows.length).toBe(2);
    });
 
-   it("a nonexistent column on a hidden join is 404 before compiling", async () => {
-      await expectNotQueryable(
+   it("a nonexistent column on a hidden join answers as one on a missing name, naming no column", async () => {
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: plain extend { join_one: h is helper on id = h.id } -> { group_by: h.no_such_field }",
          ADMIT,
+         "helper",
       );
+      // The compiler's opinion of a column on the hidden source is not in it.
+      expect(
+         await answerOf(
+            boundaryModel,
+            "run: plain extend { join_one: h is helper on id = h.id } -> { group_by: h.no_such_field }",
+            ADMIT,
+            false,
+         ),
+      ).not.toContain("no_such_field");
    });
 
    it("a curated join is admitted and an author join to a hidden source is not walked", async () => {
@@ -731,11 +880,12 @@ describe("the query boundary reaches caller joins", () => {
       expect(rows.length).toBe(2);
    });
 
-   it("bypassAuthorize still 404s a hidden join, and admits a locked one", async () => {
-      await expectNotQueryable(
+   it("bypassAuthorize still refuses a hidden join as a missing name, and admits a locked one", async () => {
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: plain extend { join_one: h is helper on id = h.id } -> { group_by: h.name }",
          DENY,
+         "helper",
          true,
       );
       const { rows } = await run(
@@ -788,12 +938,14 @@ source: plain is duckdb.table('t')
 source: helper is duckdb.table('t')
 `,
       );
-      const ungated = await Model.create(
-         "test-pkg",
-         PKG_DIR,
-         "ungated.malloy",
-         new Map<string, Connection>([["duckdb", duck as Connection]]),
-      );
+      const ungated = await modelFromFile({
+         packageName: "test-pkg",
+         packagePath: PKG_DIR,
+         modelPath: "ungated.malloy",
+         connections: new Map<string, Connection>([
+            ["duckdb", duck as Connection],
+         ]),
+      });
       const { rows } = await run(
          ungated,
          "source: mine is compose(plain, helper)\nrun: plain extend { join_one: m is mine on id = m.id } -> { group_by: m.name }",
@@ -844,11 +996,12 @@ describe("a composite run target with a caller extend join", () => {
       expect(sql).toMatch(/r_0\."region" IN \('US'\)/);
    });
 
-   it("is 404 for a hidden join", async () => {
-      await expectNotQueryable(
+   it("answers a hidden join as a missing name", async () => {
+      await expectAnswersAsMissing(
          boundaryModel,
          "run: comp_plain extend { join_one: h is helper on id = h.id } -> { group_by: h.name }",
          ADMIT,
+         "helper",
       );
    });
 });
@@ -945,12 +1098,14 @@ source: nq2_author is duckdb.table('t') extend {
 }
 `,
       );
-      const imported = await Model.create(
-         "test-pkg",
-         PKG_DIR,
-         "imported.malloy",
-         new Map<string, Connection>([["duckdb", duck as Connection]]),
-      );
+      const imported = await modelFromFile({
+         packageName: "test-pkg",
+         packagePath: PKG_DIR,
+         modelPath: "imported.malloy",
+         connections: new Map<string, Connection>([
+            ["duckdb", duck as Connection],
+         ]),
+      });
       const alone = await run(
          imported,
          "run: nq2_author -> { group_by: id, qr is q.region }",
@@ -1025,11 +1180,22 @@ describe("a caller join under an author named-query run target", () => {
       ]);
    });
 
-   it("holds the join to the boundary", async () => {
-      await expectNotQueryable(
-         boundaryModel,
-         "run: rg_q + { extend: { join_one: h is hidden_q on id = h.id } group_by: h.name }",
-         ADMIT,
+   it("answers a join to a hidden query as one to a name that does not exist", async () => {
+      // #1161 (Q1=A): a derivation over an exported query is admitted as
+      // `run: q` is, and a hidden name then reads as a missing one (a 400).
+      const joining = (name: string) =>
+         answerOf(
+            boundaryModel,
+            `run: rg_q + { extend: { join_one: h is ${name} on id = h.id } group_by: h.name }`,
+            ADMIT,
+            false,
+         );
+      // The same length as `hidden_q`, so every position in the message matches.
+      const hidden = await joining("hidden_q");
+      const missing = await joining("nosuch_q");
+      expect(JSON.parse(hidden).status).toBe(400);
+      expect(hidden.replaceAll("hidden_q", "<name>")).toBe(
+         missing.replaceAll("nosuch_q", "<name>"),
       );
    });
 });

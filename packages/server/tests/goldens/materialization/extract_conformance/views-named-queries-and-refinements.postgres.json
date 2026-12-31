@@ -1,0 +1,276 @@
+{
+  "extracts": [
+    {
+      "target": "credible.by_status",
+      "targetKind": "query",
+      "queryName": "by_status",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.ov_by_region",
+      "targetKind": "view",
+      "queryName": "ov.by_region",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        },
+        {
+          "name": "n",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.ov_pairs",
+      "targetKind": "view",
+      "queryName": "ov.pairs",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the view called",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "total": 885,
+            "n": "11n"
+          },
+          {
+            "region": "north",
+            "total": 1316,
+            "n": "11n"
+          },
+          {
+            "region": "south",
+            "total": 1257.5,
+            "n": "11n"
+          },
+          {
+            "region": "west",
+            "total": 1112.5,
+            "n": "11n"
+          },
+          {
+            "region": null,
+            "total": 71.5,
+            "n": "4n"
+          }
+        ]
+      },
+      {
+        "query": "a view of dimensions only",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "region": "east"
+          },
+          {
+            "status": "placed",
+            "region": "north"
+          },
+          {
+            "status": "placed",
+            "region": "south"
+          },
+          {
+            "status": "placed",
+            "region": "west"
+          },
+          {
+            "status": "placed",
+            "region": null
+          },
+          {
+            "status": "returned",
+            "region": "east"
+          },
+          {
+            "status": "returned",
+            "region": "north"
+          },
+          {
+            "status": "returned",
+            "region": "south"
+          },
+          {
+            "status": "returned",
+            "region": "west"
+          },
+          {
+            "status": "returned",
+            "region": null
+          },
+          {
+            "status": "shipped",
+            "region": "east"
+          },
+          {
+            "status": "shipped",
+            "region": "north"
+          },
+          {
+            "status": "shipped",
+            "region": "south"
+          },
+          {
+            "status": "shipped",
+            "region": "west"
+          },
+          {
+            "status": "shipped",
+            "region": null
+          }
+        ]
+      },
+      {
+        "query": "a later stage after the view",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "n": "11n"
+          },
+          {
+            "region": "north",
+            "n": "11n"
+          },
+          {
+            "region": "south",
+            "n": "11n"
+          },
+          {
+            "region": "west",
+            "n": "11n"
+          },
+          {
+            "region": null,
+            "n": "4n"
+          }
+        ]
+      },
+      {
+        "query": "the view refined on a projection",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "north",
+            "total": 1316,
+            "n": "11n"
+          }
+        ]
+      },
+      {
+        "query": "a nest of the view",
+        "refused": "EXTRACT_REFINEMENT_REFUSED"
+      },
+      {
+        "query": "another query on the view's source",
+        "servedBy": "live",
+        "rows": [
+          {
+            "status": "placed",
+            "total": 1658.25
+          },
+          {
+            "status": "returned",
+            "total": 1347.5
+          },
+          {
+            "status": "shipped",
+            "total": 1636.75
+          }
+        ]
+      },
+      {
+        "query": "the named query",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "total": 1658.25
+          },
+          {
+            "status": "returned",
+            "total": 1347.5
+          },
+          {
+            "status": "shipped",
+            "total": 1636.75
+          }
+        ]
+      },
+      {
+        "query": "the named query refined by limit:",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "total": 1658.25
+          },
+          {
+            "status": "returned",
+            "total": 1347.5
+          }
+        ]
+      },
+      {
+        "query": "a later stage after the named query",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "t": 4642.5
+          }
+        ]
+      },
+      {
+        "query": "a reader built on the named query",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "grand": 4642.5
+          }
+        ]
+      },
+      {
+        "query": "a refinement the copy cannot compile",
+        "refused": "EXTRACT_REFINEMENT_REFUSED"
+      }
+    ]
+  ]
+}

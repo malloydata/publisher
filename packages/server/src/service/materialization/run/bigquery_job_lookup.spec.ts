@@ -5,10 +5,8 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as sinon from "sinon";
 import { logger } from "../../../logger";
-import {
-   BilledReadNotCapturedError,
-   issuePassthroughRead,
-} from "./materialization_build_session";
+import { issuePassthroughRead } from "./materialization_build_session";
+import { BilledReadNotCapturedError } from "./billed_read_error";
 
 /**
  * A labelled BigQuery read runs as a script, and its rows sit in an anonymous
@@ -114,7 +112,7 @@ describe("the BigQuery job-record lookup of a labelled read", () => {
 
       expect(fake.lookups()).toBe(3);
       expect(read.selectSQL).toBe(
-         "SELECT * FROM bigquery_scan('proj._anon.anon_tbl')",
+         "SELECT * FROM bigquery_scan('proj', 'proj._anon.anon_tbl')",
       );
       expect(read.jobId).toBe("child-1");
    });

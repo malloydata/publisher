@@ -20,11 +20,11 @@ import {
 } from "bun:test";
 import * as path from "path";
 import { logger } from "../../src/logger";
-import { Environment } from "../../src/service/environment";
+import { Environment } from "../../src/service/environment/environment";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import type { ResourceRepository } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
-import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
+import { __setPackageLoadPoolForTests } from "../../src/service/package/load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import {
@@ -40,10 +40,10 @@ const PKG = "pkg";
 
 // `afast` builds first (name order); `slow`'s CTAS takes a few seconds.
 const MODEL = `##! experimental.persistence
-#@ persist
+#(materialize)
 source: afast is duckdb.sql("""SELECT 1 AS k""")
 
-#@ persist
+#(materialize)
 source: slow is duckdb.sql("""SELECT a.range % 10 AS k, count(*) AS n FROM range(400000000) a GROUP BY 1""")
 `;
 

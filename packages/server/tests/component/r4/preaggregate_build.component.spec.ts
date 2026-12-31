@@ -10,7 +10,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -86,7 +85,6 @@ describe("R4: #(rollup) rollups build the partials their measures merge from", (
       return fixture.rollupTables[names[0] as string] as string;
    };
 
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": MODEL },

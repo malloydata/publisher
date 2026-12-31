@@ -1,16 +1,17 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { unrecordedAudit } from "../../src/service/access_record";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
 import { describe, expect, it, spyOn } from "bun:test";
 import { AccessDeniedError } from "../../src/errors";
 import { logger } from "../../src/logger";
-import type { Model } from "../../src/service/model";
+import type { Model } from "../../src/service/package/model";
 import {
    createTempModel,
    loadTempPackage,
    seededDuckdb,
 } from "../../src/test_helpers/temp_package";
+import { heldModel } from "../../src/test_helpers/spec_environment";
 
 const SEED_SQL = `
 CREATE OR REPLACE TABLE orders_daily (customer_id INTEGER, amount INTEGER);
@@ -158,7 +159,7 @@ async function count(model: Model, queryText: string): Promise<unknown> {
 }
 
 async function expectDenied(model: Model, queryText: string): Promise<void> {
-   const debug = spyOn(logger, "debug");
+   const debug = spyOn(logger, "info");
    try {
       let served: unknown = "<not served>";
       try {
@@ -169,7 +170,9 @@ async function expectDenied(model: Model, queryText: string): Promise<void> {
             debug.mock.calls.some(
                (call) =>
                   String(call[0]) ===
-                  "Inherited source filter binding check failed; denying",
+                     "Inherited where: could not be verified; denying" ||
+                  String(call[0]) ===
+                     "Inherited access filter could not be verified; denying",
             ),
          ).toBe(true);
          return;
@@ -408,7 +411,7 @@ describe("filter binding: a where: declared on a composite member", () => {
       await withModel(async (model) => {
          await expect(
             count(model, "run: large_fake -> { aggregate: n }"),
-         ).rejects.toThrow('Access denied for source "large_fake".');
+         ).rejects.toThrow(/^Access denied for source "large_fake": /);
       });
    });
 
@@ -477,7 +480,7 @@ source: monthly_public is orders_monthly_only extend { measure: total is amount.
 import "public.malloy"
 `,
 };
-import { QueryPrivileges } from "../../src/service/model_query_request";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
 
 async function withPackage(
    run: (model: Model) => Promise<void>,
@@ -487,7 +490,7 @@ async function withPackage(
       name: "test-pkg",
    });
    try {
-      const model = pkg.getModel(modelPath);
+      const model = await heldModel(pkg, modelPath);
       expect(model).toBeDefined();
       await run(model!);
    } finally {

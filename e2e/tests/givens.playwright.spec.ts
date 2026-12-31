@@ -249,7 +249,7 @@ test.describe("Notebook givens (faa-givens-demo)", () => {
  *
  * These hit the publisher directly via Playwright's request fixture
  * — no browser. The unit tests in
- * packages/server/src/filter_deprecation.spec.ts cover the helper
+ * packages/server/src/deprecations/filter_deprecation.spec.ts cover the helper
  * in isolation; this proves the server actually wires the helper
  * into the live POST /…/query route with the right inputs.
  *

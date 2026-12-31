@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Read a `rows` golden, wherever it keeps its rows.
 
-A rows golden holds its key in `golden.value` (a list of row objects) or, for a
+A rows golden holds its golden in `golden.value` (a list of row objects) or, for a
 long one, in a CSV named by `golden.path`, relative to the set folder. Code
-that read `value` alone treated a path-held golden as having no key: the judge
+that read `value` alone treated a path-held golden as having no golden: the judge
 was told the question was unanswerable, and the golden audit reported an error.
 
 `path` names a CSV with a header row, or a JSON array of row objects. `value`
@@ -14,10 +14,13 @@ case and the path.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import pathlib
 import re
 from typing import Any
+
+from ledger import SEALED  # the folder a set keeps its held-out goldens in
 
 # The most rows a judge prompt carries. A golden past this is cut, and the
 # prompt says so, rather than letting one case fill the context.
@@ -73,6 +76,11 @@ def load_rows(golden: dict[str, Any] | None, set_dir: pathlib.Path | None,
         raise GoldenRowsError(
             f"{qid}: golden.path {rel!r} is outside the set folder {root}; "
             f"keep the file under the set and give its path relative to it")
+    # A held-out golden's rows file is sealed with it (ledger.seal_set), under
+    # the same relative path in the sealed folder.
+    sealed = (root / SEALED / rel).resolve()
+    if not target.is_file() and sealed.is_file() and sealed.is_relative_to(root / SEALED):
+        target = sealed
     if not target.is_file():
         raise GoldenRowsError(
             f"{qid}: golden.path {rel!r} does not exist under {root}")
@@ -92,7 +100,7 @@ def load_rows(golden: dict[str, Any] | None, set_dir: pathlib.Path | None,
         raise GoldenRowsError(
             f"{qid}: golden.path {rel!r} could not be read: {exc}") from exc
     # A truncated export reads as zero rows, and a judge shown an empty key
-    # fails every correct answer. A key that really is "no rows" belongs in
+    # fails every correct answer. A golden that really is "no rows" belongs in
     # `value: []`, where nobody can mistake it for a lost file.
     if not rows:
         raise GoldenRowsError(
@@ -132,6 +140,16 @@ def _read_csv(target: pathlib.Path, rel: str, qid: str
         return out
 
 
+def rows_sha(golden: dict[str, Any] | None, set_dir: pathlib.Path | None, qid: str) -> str | None:
+    """A hash of the rows a golden keeps in its `path`, or None when it keeps none there. A hash of the golden
+    takes it in: the path alone stays the same when the file's rows change. Raises `GoldenRowsError`."""
+    g = golden or {}
+    if g.get("value") is not None or not g.get("path"):
+        return None
+    text = json.dumps(load_rows(g, set_dir, qid), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def key_value(golden: dict[str, Any] | None, set_dir: pathlib.Path | None,
               qid: str) -> Any:
     """The golden's key as a reader should see it: its rows when they live in
@@ -145,7 +163,7 @@ def key_value_or_note(golden: dict[str, Any] | None,
     """`key_value`, with an unreadable `path` given as a note in its place.
 
     For a prompt that shows the key to an agent: a note that says the file is
-    broken is evidence, while a missing key reads as a keyless case.
+    broken is evidence, while a missing golden reads as a keyless case.
     """
     try:
         return key_value(golden, set_dir, qid)

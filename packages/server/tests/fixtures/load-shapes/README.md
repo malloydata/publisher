@@ -1,7 +1,7 @@
 # load-shapes
 
 Import shapes the Publisher's package load has to get right (malloydata/publisher#1566, PRs #1575 and #1579).
-Every `check_*` query has a fixed answer, listed below; malloydata/publisher's `packages/server/src/package_load/load_shapes.spec.ts` pins them on this package (its `tests/fixtures/load-shapes`).
+Every `check_*` query has a fixed answer, listed below; malloydata/publisher's `packages/server/src/service/package/load/load_shapes.spec.ts` pins them on this package (its `tests/fixtures/load-shapes`).
 
 | Folder | Shape |
 |---|---|

@@ -16,7 +16,7 @@ export async function refusalNamesTheAuthorsParent(
    api: HookApi,
    assert: Assert,
 ): Promise<void> {
-   const rest = await api.use("on");
+   const rest = await api.use();
    const records = JSON.stringify(await rest.listMaterializations(PKG));
    assert.ok(
       "the refusal names the author's parent",

@@ -52,6 +52,9 @@ const serve = (
    _pkg: string,
    path: string,
    _versionId?: string,
+   _includeHidden?: boolean,
+   _givens?: string,
+   _include?: string[],
 ): Promise<{ data: unknown }> => Promise.resolve({ data: MODELS[path] });
 const getModel = mock(serve);
 mockServerProvider({ models: { getModel } });
@@ -170,7 +173,7 @@ describe("NewDocumentDialog", () => {
       });
       const [path, source] = write.mock.calls[0];
       expect(path).toBe("sales-by-region.malloy");
-      expect(source).toContain("layout=grid");
+      expect(source).toContain('layout="grid"');
       expect(source).toContain('"order_items_tiles -> by_brand_tile"');
       expect(source).toContain(
          'import { order_items } from "storefront.malloy"',
@@ -208,7 +211,7 @@ describe("NewDocumentDialog", () => {
       });
       const [path, source] = write.mock.calls[0];
       expect(path).toBe("by-category.malloy");
-      expect(source).toContain("layout=linear");
+      expect(source).toContain('layout="linear"');
       expect(source).not.toContain("kind=notebook");
       expect(source).toContain("view: by_category_tile is by_category");
    });
@@ -222,7 +225,7 @@ describe("NewDocumentDialog", () => {
       fireEvent.click(screen.getByRole("button", { name: "Create report" }));
       await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
       expect(write.mock.calls[0][0]).toBe("by-category.malloy");
-      expect(write.mock.calls[0][1]).toContain("layout=linear");
+      expect(write.mock.calls[0][1]).toContain('layout="linear"');
    });
 
    it("opens on linear when the host names no layout", async () => {
@@ -478,6 +481,9 @@ describe("NewDocumentDialog: what a model read is cached under", () => {
          "pkg",
          "storefront.malloy",
          "v3",
+         undefined,
+         undefined,
+         ["modelInfo"],
       ]);
       const [key] = cacheKeys("new-document-model");
       expect(key).toContain('"v3"');

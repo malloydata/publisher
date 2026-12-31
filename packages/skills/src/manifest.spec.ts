@@ -16,7 +16,7 @@ import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { isCredible } from "../scripts/exclusions";
+import { isCredible } from "../../server/src/service/skills/skill_files";
 import {
    manifestPath,
    manifestSkillNames,
@@ -34,6 +34,8 @@ const SKILL_REF = /skill:([a-z0-9][a-z0-9-]*)(\/[^\s`)\]]*)?/g;
 const ABSOLUTE_INSTALL_PATH = /\.(?:cursor|credible|claude)\/skills\//;
 /** A same-skill resource reference, which must resolve inside that skill. */
 const RELATIVE_REF = /(?<![\w/.`-])reference\/[\w./-]+\.md/g;
+/** A text that tells an agent to read a skill's file with `get_skill` and a `path`. */
+const GET_SKILL_PATH = /get_skill\([^)]*\bpath\b|by path through `get_skill`/;
 /** The routing skill an agent reads to find a sibling. */
 const INDEX_SKILL = "malloy-getting-started";
 
@@ -75,6 +77,15 @@ const PACKAGED_SKILLS = [
    "malloy-phrase-detection",
    "malloy-queries",
 ] as const;
+
+/**
+ * Antigravity preloads at most 24,000 bytes of a skill's SKILL.md and drops the
+ * rest with no sign that anything is missing. The downstream plugin build
+ * refuses a packaged skill over that, which stops the whole release, Claude
+ * included. The pack also stamps a `version:` line into the frontmatter, so the
+ * source keeps 100 bytes of room for it.
+ */
+const PACKAGED_SKILL_MAX_BYTES = 24_000 - 100;
 
 function skillDir(name: string): string {
    return path.join(sourceSkillsDir, name);
@@ -292,6 +303,17 @@ describe("shipped skills", () => {
       },
    );
 
+   it.each([...PACKAGED_SKILLS])(
+      "%s: SKILL.md fits Antigravity's preload budget",
+      (name) => {
+         const bytes = fs.statSync(path.join(skillDir(name), "SKILL.md")).size;
+         expect({ name, bytes }).toEqual({
+            name,
+            bytes: Math.min(bytes, PACKAGED_SKILL_MAX_BYTES),
+         });
+      },
+   );
+
    it.each(shipped)("%s: description survives YAML parsing", (name) => {
       // The budget tests above measure two different strings and both pass when
       // YAML silently drops the tail, so neither sees this. An unquoted ` #`
@@ -400,6 +422,27 @@ describe("cross-skill references", () => {
          }
       }
       expect(problems).toEqual([]);
+   });
+});
+
+describe("reading a skill's file with get_skill", () => {
+   it("comes with a check that the reply's skill.relative_filepath is the path asked for", () => {
+      // A server older than `path` ignores it and answers with SKILL.md; the echoed path is the only sign the file was not read (an older reply names it `path`, so it never matches).
+      const texts = [
+         ...shipped.flatMap(markdownFiles),
+         path.join(sourceSkillsDir, "README.md"),
+         path.join(repoRoot, "packages", "skills", "README.md"),
+      ];
+      const unchecked = texts
+         .filter((file) => {
+            const body = fs.readFileSync(file, "utf8");
+            return (
+               GET_SKILL_PATH.test(body) &&
+               !body.includes("skill.relative_filepath")
+            );
+         })
+         .map((file) => path.relative(repoRoot, file));
+      expect(unchecked).toEqual([]);
    });
 });
 

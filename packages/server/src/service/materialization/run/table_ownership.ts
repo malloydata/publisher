@@ -14,48 +14,63 @@
  * checks who holds the name:
  *
  * - nothing: built, and the table marked as this package's;
- * - a table marked as this package's, or this package's own `name=` view
- *   an earlier release left there (dropped first, leftover_name_views.ts):
- *   built;
+ * - a table marked as this package's: built;
  * - a table with no mark that this package's own committed runs say they
  *   wrote (a table built before the mark existed, or one whose mark could not
  *   be written): built, and marked;
- * - anything else (a table another package marked, another package's view, a
- *   table or view Publisher did not make, or a table with no mark that this
- *   package's records do not name): refused, `table-owned-elsewhere`, before
+ * - anything else (a table another package marked, any view, a table
+ *   Publisher did not make, or a table with no mark that this
+ *   package's records do not name): refused, `table_owned_elsewhere`, before
  *   anything is written. The source serves live.
  *
  * A name whose holder cannot be read (the probe fails, or the dialect has no
- * way to ask) is refused too, `table-ownership-unverified`: building would
+ * way to ask) is refused too, `table_ownership_unverified`: building would
  * overwrite whatever is there.
  *
  * A `name=` spelled like one of Publisher's own names (ending `__p<hash>` or
  * `__v<version>_<hash>`, see hasReservedTableSuffix) is refused,
- * `table-owned-elsewhere`: it may be another package's default-named table,
+ * `table_owned_elsewhere`: it may be another package's default-named table,
  * which carries no mark. And one server builds one `name=` at a time
  * (withOwnedNameLock), from the check until the mark is written, so two
  * packages that find the name free at once never both build it.
  *
- * The mark is a comment on the table, `malloy-publisher:table owner=<env>/<pkg>`
- * (URI-encoded), the warehouse half of ownership: it is what decides between
+ * The mark is a comment on the table, `malloy-publisher:table
+ * owner=<env>/<pkg> table=<location>` (each value URI-encoded; `location`
+ * is where the table is, fully qualified, as the warehouse's catalog reports
+ * it when the mark is written, each part URI-encoded and joined with `.`,
+ * see relationLocationOf; a mark before 0.16.0,
+ * or one whose location could not be read, has no `table`), the warehouse
+ * half of ownership: it is what decides between
  * two packages whose records both name the table (a collision from before the
  * mark existed: the first to build again claims it, and the other is
- * refused). The run records are the Publisher half. Written after every build,
- * best-effort: a table whose mark could not be written is still this
- * package's by its records once the run commits.
+ * refused). The run records are the Publisher half. Written after every
+ * database-tier build, whoever named the table (an author's `name=`,
+ * Publisher, or a host's instruction), best-effort: a table whose mark could
+ * not be written is still this package's by its records once the run
+ * commits. The mark is what lets a caller's drop
+ * (Reclaimer.dropConnectionTable) prove a table is this package's after its
+ * run's record is gone; that drop accepts a mark only on the table it names
+ * (markedFor), since a comment travels with a renamed, moved or copied table.
+ * A build and a reclaim read the owner alone, for marks of every release:
+ * they act only on a name this package's own records or `name=` hold.
  *
  * A drop (deleting a run's tables, reclaiming a version's) skips a table
- * marked as another package's (see ownedElsewhere): a table this package
+ * marked as another package's (see markedElsewhere): a table this package
  * once wrote that another package has built since is no longer this
- * package's to drop.
+ * package's to drop. A drop whose mark could not be read skips it too, and
+ * keeps it owed for a retry.
  *
  * The SQL of the ownership probe and mark is in warehouse_sql.ts.
  *
- * Host-orchestrated builds are not checked: the host chooses their names.
+ * Host-orchestrated builds are not checked (the host chooses their names),
+ * only marked.
  * Within one server only: two servers whose environments and packages have
  * the same names write the same mark.
  */
 
+import { inMetadataLane } from "../../sessions/scope";
+import { errorCodeOf } from "../../../error_code";
+import { leafKey } from "../domain/physical_table";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { PersistSource } from "@malloydata/malloy";
 import { TableOwnershipError } from "../../../errors";
@@ -63,19 +78,22 @@ import { logger } from "../../../logger";
 import { externalEnv } from "../../../settings/external";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
-import type { CompiledBuildPlan } from "../domain/compiled_build_plan";
-import { deriveAnnotationFields } from "../plan/persist_source_fields";
-import { isLegacyFailedEntry, type ManifestEntry } from "../domain/types";
-import { capabilitiesOf } from "../domain/dialect";
+import { field } from "./sql/port";
+import { isContainerGone } from "../../../relation_errors";
+import { deriveAnnotationFields, type RunPlan } from "./run_plan";
+import { type ManifestEntry, entryDestination } from "../domain/types";
+import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import { hasReservedTableSuffix } from "../domain/table_name";
 import {
+   type BuildStamp,
+   buildStampField,
    OWNED_TABLE_MARK,
-   parseNameViewComment,
+   parseBuildStampComment,
    parseOwnedTableComment,
+   parseOwnedTableMark,
 } from "./table_mark_sql";
 import { ownedTableProbeSql, tableCommentSql } from "./warehouse_sql";
-import { KeyedLock } from "./keyed_lock";
-import { tableIdentity } from "../../versions/materialization_scope";
+import { KeyedLock, LockOrderError } from "../../locks";
 import {
    atTableSite,
    type TableSite,
@@ -83,13 +101,11 @@ import {
 } from "./table_site";
 import type { BuildInstruction } from "../domain/types";
 
-export { parseOwnedTableComment };
-
 /** The code of a build refused because another holds its `name=`. */
-export const TABLE_OWNED_ELSEWHERE = "table-owned-elsewhere";
+export const TABLE_OWNED_ELSEWHERE = "table_owned_elsewhere";
 
 /** The code of a build refused because who holds its `name=` is unknown. */
-export const TABLE_OWNERSHIP_UNVERIFIED = "table-ownership-unverified";
+export const TABLE_OWNERSHIP_UNVERIFIED = "table_ownership_unverified";
 
 /**
  * A build refused before it wrote, because its table's name is held by
@@ -103,11 +119,11 @@ export { TableOwnershipError };
  * packages that probe one free name at once would both build it, and each
  * serve whichever wrote last. Held from the ownership check until the mark is
  * written, so the second build's check sees the first one's mark. Keyed by
- * `tableIdentity` (the last segment, unquoted, lower-cased): two connections
+ * `leafKey` (the last segment, unquoted, lower-cased): two connections
  * or environments may reach one schema under different names, and an
  * over-wide key only serializes.
  */
-const OWNED_NAME_LOCK = new KeyedLock();
+const OWNED_NAME_LOCK = new KeyedLock("tableName");
 
 /**
  * The owned-name holds of this async context, each marked released once
@@ -127,26 +143,46 @@ export async function withOwnedNameLock<T>(
 ): Promise<T> {
    // Nested, it would wait on itself for the same name.
    assertNoOwnedNameHeld("owned-name");
-   return OWNED_NAME_LOCK.withLock(
-      tableIdentity(physicalTableName),
-      async () => {
-         const hold = { held: true };
-         try {
-            return await ownedNameHolds.run(hold, fn);
-         } finally {
-            hold.held = false;
-         }
-      },
-   );
+   return OWNED_NAME_LOCK.withLock(leafKey(physicalTableName), async () => {
+      const hold = { held: true };
+      try {
+         return await ownedNameHolds.run(hold, fn);
+      } finally {
+         hold.held = false;
+      }
+   });
 }
 
-/** A lock taken out of the run's order (run/README.md); thrown under test. */
-export class LockOrderError extends Error {
-   constructor(message: string) {
-      super(message);
-      this.name = "LockOrderError";
+/**
+ * {@link withOwnedNameLock}, refused at once rather than waited for:
+ * `busy()` is thrown when a build (or another drop) holds the lock on the
+ * name or waits for it. A caller drop takes it so, holding the package's
+ * locks: a wait there would stall the package's loads and run starts for the
+ * length of another package's build at the same name.
+ */
+export async function withOwnedNameLockOrRefuse<T>(
+   physicalTableName: string,
+   busy: () => Error,
+   fn: () => Promise<T>,
+): Promise<T> {
+   assertNoOwnedNameHeld("owned-name");
+   const key = leafKey(physicalTableName);
+   const acquired = OWNED_NAME_LOCK.tryAcquire(key);
+   if (!acquired) throw busy();
+   const release = await acquired;
+   const hold = { held: true };
+   try {
+      return await OWNED_NAME_LOCK.holding(key, () =>
+         ownedNameHolds.run(hold, fn),
+      );
+   } finally {
+      hold.held = false;
+      release();
    }
 }
+
+/** A lock taken out of the order (service/locks); thrown under test. */
+export { LockOrderError };
 
 /**
  * Refuse, under test, taking the `lock` lock while an owned-name lock is
@@ -167,7 +203,7 @@ export function assertNoOwnedNameHeld(lock: string): void {
  * table that defaults to its source's name are Publisher's.
  */
 export function hasAuthorTableName(
-   compiled: Pick<CompiledBuildPlan, "tables">,
+   compiled: Pick<RunPlan, "tables">,
    persistSource: PersistSource,
 ): boolean {
    const table = compiled.tables[persistSource.sourceID];
@@ -182,9 +218,64 @@ function encodeMarkValue(value: string): string {
    return encodeURIComponent(value).replace(/'/g, "%27");
 }
 
-/** The ownership mark for a table `owner` (`<environment>/<package>`) wrote. */
-export function ownedTableComment(owner: string): string {
-   return `${OWNED_TABLE_MARK} owner=${encodeMarkValue(owner)}`;
+/**
+ * The ownership mark for a table `owner` (`<environment>/<package>`) wrote,
+ * naming where the table is (`table`: its `location` as the ownership probe
+ * reads it from the warehouse's catalog, fully qualified). Without `table`
+ * it is the mark releases before 0.16.0 wrote, or one written where the
+ * location could not be read, which a caller's drop does not accept as proof
+ * (see {@link markedFor}).
+ */
+export function ownedTableComment(
+   owner: string,
+   table?: string,
+   build?: BuildStamp,
+): string {
+   const mark = `${OWNED_TABLE_MARK} owner=${encodeMarkValue(owner)}`;
+   const located =
+      table === undefined ? mark : `${mark} table=${encodeMarkValue(table)}`;
+   return build === undefined
+      ? located
+      : `${located} ${buildStampField(build)}`;
+}
+
+/**
+ * Where the one table among the probe's `rows` is, as the warehouse's catalog
+ * spells it ({@link relationLocationOf}), or undefined when the rows
+ * hold no table, more than one, or none with a location.
+ */
+export function tableLocationOf(
+   rows: Record<string, unknown>[],
+): string | undefined {
+   const tables = rows.filter(
+      (row) => String(field(row, "kind") ?? "").toUpperCase() !== "VIEW",
+   );
+   if (tables.length !== 1) return undefined;
+   return relationLocationOf(tables[0]);
+}
+
+/**
+ * Where a probe row's relation is, as a mark records it: its catalog
+ * location's parts (`location_database`, absent on MySQL, then
+ * `location_schema` and `location_name`), each URI-encoded with its dots
+ * too, joined with `.`, so a database or schema name holding a dot cannot
+ * spell the same location as another. Undefined when the row has no schema
+ * or name: that location cannot be read, and proves nothing.
+ */
+export function relationLocationOf(
+   row: Record<string, unknown>,
+): string | undefined {
+   const part = (key: string) => {
+      const value = field(row, key);
+      return typeof value === "string" && value !== "" ? value : undefined;
+   };
+   const schema = part("location_schema");
+   const name = part("location_name");
+   if (schema === undefined || name === undefined) return undefined;
+   const database = part("location_database");
+   return [...(database === undefined ? [] : [database]), schema, name]
+      .map((p) => encodeURIComponent(p).replace(/\./g, "%2E"))
+      .join(".");
 }
 
 /** The dialects whose tables' holders can be read (and marked). */
@@ -197,18 +288,38 @@ export function ownedTableMarkSql(
    segments: string[],
    owner: string,
    dialect: string,
+   location?: string,
+   build?: BuildStamp,
 ): string {
-   return tableCommentSql(segments, ownedTableComment(owner), dialect);
+   return tableCommentSql(
+      segments,
+      ownedTableComment(owner, location, build),
+      dialect,
+   );
+}
+
+/**
+ * The mark of `owner`'s on the extract table `table` of `site`'s schema,
+ * written in a build's transaction. It names no `table=`: the location is
+ * unreadable until the commit, so {@link markedFor} never takes it as proof.
+ */
+export function ownedTableMarkStatement(
+   site: { destinationName: string; schema: string },
+   table: string,
+   owner: string,
+): string {
+   return ownedTableMarkSql(
+      [site.destinationName, site.schema, table],
+      owner,
+      STORAGE_DIALECT,
+   );
 }
 
 /** What holds a table's name, as `owner` sees it. */
-type TableHolder =
+export type TableHolder =
    | { state: "free" }
-   /**
-    * A table marked as `owner`'s, or (`view`) `owner`'s own `name=` view an
-    * earlier release left, which a build of the table replaces.
-    */
-   | { state: "ours"; view?: true }
+   /** A table marked as `owner`'s. */
+   | { state: "ours" }
    /** A table with no mark: `owner`'s only if its records say so. */
    | { state: "unmarked" }
    | { state: "taken"; holder: string };
@@ -220,27 +331,11 @@ export function tableHolderOf(
 ): TableHolder {
    if (rows.length === 0) return { state: "free" };
    let unmarked = false;
-   let table = false;
    for (const row of rows) {
       const kind = String(field(row, "kind") ?? "").toUpperCase();
       const comment = field(row, "comment");
-      if (kind === "VIEW") {
-         const view = parseNameViewComment(comment);
-         if (!view) {
-            return {
-               state: "taken",
-               holder: "a view Publisher did not create",
-            };
-         }
-         if (view.owner !== owner) {
-            return {
-               state: "taken",
-               holder: `a name= view package '${view.owner}' made`,
-            };
-         }
-         continue;
-      }
-      table = true;
+      // Publisher builds a table at a name, never a view, and replaces none.
+      if (kind === "VIEW") return { state: "taken", holder: "a view" };
       const marked = parseOwnedTableComment(comment);
       if (marked === undefined) {
          unmarked = true;
@@ -251,15 +346,34 @@ export function tableHolderOf(
          };
       }
    }
-   if (unmarked) return { state: "unmarked" };
-   return table ? { state: "ours" } : { state: "ours", view: true };
+   return unmarked ? { state: "unmarked" } : { state: "ours" };
 }
 
-/** A column of a result row, whatever case the driver reports it in. */
-function field(row: Record<string, unknown>, name: string): unknown {
-   if (name in row) return row[name];
-   const key = Object.keys(row).find((k) => k.toLowerCase() === name);
-   return key === undefined ? undefined : row[key];
+/**
+ * {@link tableHolderOf} for a caller's drop, which accepts a mark as proof
+ * only on the very table it names: `ours` becomes `unmarked` (proof must
+ * come from a run record) unless every row's mark names that row's
+ * own location ({@link relationLocationOf}), the place the warehouse's catalog reports
+ * for it (wherever a search path or default schema resolved the name). A
+ * renamed, moved or copied table carries the mark of the table it came from,
+ * which names another place; a mark an earlier release wrote names none, and
+ * a row with no location (the probe could not read one) proves nothing. A
+ * build and a reclaim read the owner alone.
+ */
+export function markedFor(
+   rows: Record<string, unknown>[],
+   owner: string,
+): TableHolder {
+   const holder = tableHolderOf(rows, owner);
+   if (holder.state !== "ours") return holder;
+   for (const row of rows) {
+      const location = relationLocationOf(row);
+      const marked = parseOwnedTableMark(field(row, "comment"))?.table;
+      if (location === undefined || marked !== location) {
+         return { state: "unmarked" };
+      }
+   }
+   return holder;
 }
 
 /** Where a table lives, as a manifest entry or an instruction says. */
@@ -272,7 +386,9 @@ export interface OwnedTableTarget {
 /**
  * Whether this package's own committed runs (`runs`, the package's own
  * listing) name exactly this table: the same name, on the same connection
- * and in the same destination.
+ * and in the same destination, as a table the run built: an entry a reclaim
+ * left to try again may only be a write the run recorded and never made, and
+ * has no `realization`.
  */
 export function packageRecordsName(
    runs: Pick<Materialization, "status" | "manifest">[],
@@ -283,13 +399,26 @@ export function packageRecordsName(
          run.status === "MANIFEST_FILE_READY" &&
          Object.values(run.manifest?.entries ?? {}).some(
             (entry: ManifestEntry) =>
-               !isLegacyFailedEntry(entry) &&
                entry.physicalTableName === target.physicalTableName &&
                entry.connectionName === target.connectionName &&
-               (entry.storageDestinationName ?? undefined) ===
+               entry.realization !== undefined &&
+               (entryDestination(entry) ?? undefined) ===
                   (target.storageDestinationName ?? undefined),
          ),
    );
+}
+
+/**
+ * Run an ownership probe at `site`: a read of committed catalog state on a
+ * fresh lease, so on a brokered connection it runs on its catalog
+ * connection (docs/database-sessions.md §4). The mark itself is a write and
+ * stays on `site.run` in its caller's lane.
+ */
+export function probeAt(
+   site: Pick<TableSite, "run">,
+   sql: string,
+): Promise<Record<string, unknown>[]> {
+   return inMetadataLane("ownership", () => site.run(sql));
 }
 
 /** What holds `physicalTableName` at `site`, as `owner` sees it. */
@@ -299,7 +428,8 @@ export async function probeTableHolder(
    owner: string,
 ): Promise<TableHolder> {
    return tableHolderOf(
-      await site.run(
+      await probeAt(
+         site,
          ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
       ),
       owner,
@@ -311,9 +441,7 @@ export async function probeTableHolder(
  * {@link TableOwnershipError} unless the name is free or `owner`'s
  * (`ownRecords` answers whether this package's records name the table, asked
  * only for a table with no mark). `site` is undefined when the table's
- * connection or destination cannot be reached, which refuses too. Returns
- * whether the name holds `owner`'s own leftover `name=` view, which the
- * caller drops before it builds (leftover_name_views.ts).
+ * connection or destination cannot be reached, which refuses too.
  */
 export async function assertTableOwnable(
    site: Pick<TableSite, "dialect" | "segments" | "run"> | undefined,
@@ -321,7 +449,7 @@ export async function assertTableOwnable(
    owner: string,
    sourceName: string,
    ownRecords: () => Promise<boolean>,
-): Promise<{ ownView: boolean }> {
+): Promise<void> {
    const where = target.storageDestinationName
       ? `in storage destination '${target.storageDestinationName}'`
       : `on connection '${target.connectionName}'`;
@@ -354,7 +482,7 @@ export async function assertTableOwnable(
       throw unverified(errMessage(err));
    }
    if (holder.state === "unmarked") {
-      if (await ownRecords()) return { ownView: false };
+      if (await ownRecords()) return;
       holder = {
          state: "taken",
          holder:
@@ -371,7 +499,6 @@ export async function assertTableOwnable(
             `needs it.`,
       );
    }
-   return { ownView: holder.state === "ours" && holder.view === true };
 }
 
 /**
@@ -383,50 +510,146 @@ export async function markOwnedTable(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
    physicalTableName: string,
    owner: string,
+   /** The build that wrote the table, stamped with the mark. */
+   build?: BuildStamp,
 ): Promise<void> {
    try {
+      const segments = site.segments(physicalTableName);
+      // Where the table actually is, read from the warehouse's catalog, so
+      // the mark names it however the name resolved. Unread (an unsupported
+      // dialect, a failed probe): the mark names no place, and proves
+      // nothing to a caller's drop.
+      // A location read that failed (a refused session, a transient error)
+      // writes no mark at all: a mark without a location would replace one
+      // that has it, and the table stays this package's by its records.
+      let location: string | undefined;
+      if (tableOwnershipDialectSupported(site.dialect)) {
+         let read: Record<string, unknown>[];
+         try {
+            read = await probeAt(
+               site,
+               ownedTableProbeSql(segments, site.dialect),
+            );
+         } catch (err) {
+            logger.warn(
+               "Could not read where a built table is, so it is not marked; its run's records say it is this package's",
+               { physicalTableName, owner, code: errorCodeOf(err) },
+            );
+            return;
+         }
+         location = tableLocationOf(read);
+      }
       await site.run(
-         ownedTableMarkSql(
-            site.segments(physicalTableName),
-            owner,
-            site.dialect,
-         ),
+         ownedTableMarkSql(segments, owner, site.dialect, location, build),
       );
    } catch (err) {
       logger.warn(
          "Could not mark a built table as this package's; its run's records say so instead",
-         { physicalTableName, owner, error: errMessage(err) },
+         { physicalTableName, owner, code: errorCodeOf(err) },
+      );
+   }
+}
+
+/**
+ * The build stamp on the table `physicalTableName` at `site`
+ * ({@link BuildStamp}): `none` when the table carries none (no table, no
+ * mark, a mark with no stamp), `unread` when the probe failed, and
+ * `unsupported` on a dialect whose marks cannot be read. Never throws.
+ */
+export async function readBuildStamp(
+   site: Pick<TableSite, "dialect" | "segments" | "run">,
+   physicalTableName: string,
+): Promise<BuildStamp | "none" | "unread" | "unsupported"> {
+   if (!tableOwnershipDialectSupported(site.dialect)) return "unsupported";
+   let rows: Record<string, unknown>[];
+   try {
+      rows = await probeAt(
+         site,
+         ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
+      );
+   } catch {
+      return "unread";
+   }
+   const tables = rows.filter(
+      (row) => String(field(row, "kind") ?? "").toUpperCase() !== "VIEW",
+   );
+   if (tables.length !== 1) return "none";
+   return parseBuildStampComment(field(tables[0], "comment")) ?? "none";
+}
+
+/**
+ * Stamp the staging table `stagingTableName` at `site` with `owner`'s mark
+ * and the build that wrote it, before its swap, so the rename carries the
+ * stamp onto the served name. Best-effort: a stamp that cannot be written
+ * leaves the table unstamped, which a later build reads as a build of
+ * unknown generation (it rebuilds, never skips). Never throws.
+ */
+export async function stampStagingTable(
+   site: Pick<TableSite, "dialect" | "segments" | "run">,
+   stagingTableName: string,
+   owner: string,
+   build: BuildStamp,
+): Promise<void> {
+   if (!tableOwnershipDialectSupported(site.dialect)) return;
+   try {
+      await site.run(
+         ownedTableMarkSql(
+            site.segments(stagingTableName),
+            owner,
+            site.dialect,
+            undefined,
+            build,
+         ),
+      );
+   } catch (err) {
+      logger.warn(
+         "Could not stamp a staging table with its build; the table it becomes is read as a build of unknown generation",
+         { stagingTableName, owner, code: errorCodeOf(err) },
       );
    }
 }
 
 /**
  * The package other than `owner` whose mark the table `physicalTableName`
- * names at `site` carries, or undefined (no such mark, no table, or the
- * probe cannot run). Never throws: a drop that cannot tell goes ahead as
- * before, since the table is in this package's records.
+ * names at `site` carries (`markedBy`), or why the probe could not tell
+ * (`unread`), or that the table carries `owner`'s own mark, naming this
+ * very place (`own`, {@link markedFor}), or that nothing holds the name
+ * (`gone`, its dataset or schema gone included). None of them for a table
+ * with no mark, or with `owner`'s but naming another place or none, or a
+ * dialect that cannot be asked. Never throws.
  */
-export async function ownedElsewhere(
+export async function markedElsewhere(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
    physicalTableName: string,
    owner: string,
-): Promise<string | undefined> {
-   if (!tableOwnershipDialectSupported(site.dialect)) return undefined;
+): Promise<{
+   markedBy?: string;
+   unread?: string;
+   unreadCode?: string;
+   own?: true;
+   gone?: true;
+}> {
+   if (!tableOwnershipDialectSupported(site.dialect)) return {};
+   let rows: Record<string, unknown>[];
    try {
-      const rows = await site.run(
+      rows = await probeAt(
+         site,
          ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
       );
-      for (const row of rows) {
-         if (String(field(row, "kind") ?? "").toUpperCase() === "VIEW") {
-            continue;
-         }
-         const marked = parseOwnedTableComment(field(row, "comment"));
-         if (marked !== undefined && marked !== owner) return marked;
-      }
-   } catch {
-      // Unknown: the caller drops.
+   } catch (err) {
+      // Its dataset or schema is gone, and the table with it.
+      if (isContainerGone(err)) return { gone: true };
+      return { unread: errMessage(err), unreadCode: errorCodeOf(err) };
    }
-   return undefined;
+   if (rows.length === 0) return { gone: true };
+   for (const row of rows) {
+      if (String(field(row, "kind") ?? "").toUpperCase() === "VIEW") {
+         continue;
+      }
+      const marked = parseOwnedTableComment(field(row, "comment"));
+      if (marked !== undefined && marked !== owner) return { markedBy: marked };
+   }
+   return markedFor(rows, owner).state === "ours" ? { own: true } : {};
 }
 
 /**
@@ -440,7 +663,8 @@ export async function tableExistsAt(
 ): Promise<boolean | undefined> {
    if (!tableOwnershipDialectSupported(site.dialect)) return undefined;
    try {
-      const rows = await site.run(
+      const rows = await probeAt(
+         site,
          ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
       );
       return rows.some(
@@ -471,9 +695,10 @@ export async function uncarryUnownedTables(
       const entry = carried[address];
       if (!entry?.connectionName) continue;
       const target = {
+         physicalTableName: entry.physicalTableName,
          connectionName: entry.connectionName,
-         ...(entry.storageDestinationName
-            ? { storageDestinationName: entry.storageDestinationName }
+         ...(entryDestination(entry)
+            ? { storageDestinationName: entryDestination(entry) }
             : {}),
       };
       let ours = false;
@@ -486,7 +711,7 @@ export async function uncarryUnownedTables(
                   entry.physicalTableName,
                   owner,
                );
-               return holder.state === "ours" && !holder.view;
+               return holder.state === "ours";
             })) ?? false;
       } catch {
          ours = false;
@@ -502,5 +727,47 @@ export async function uncarryUnownedTables(
             owner,
          },
       );
+   }
+}
+
+/**
+ * Before an auto-run builds: take back out of `carried` each table in
+ * `confirmExists` (from deriveSelfInstructions) that no longer exists, and
+ * rebuild it instead (its instruction joins `instructions`). Skip-if-
+ * unchanged trusts the run record, which outlives a table in the package's
+ * in-memory sandbox: without this, a restart left the table gone and every
+ * later run carried it, so its queries answered live and it was never
+ * rebuilt. A table whose existence cannot be read is kept carried.
+ */
+export async function uncarryLostTables(
+   confirmExists: Record<string, BuildInstruction>,
+   carried: Record<string, ManifestEntry>,
+   instructions: BuildInstruction[],
+   context: TableSiteContext,
+): Promise<void> {
+   for (const [address, instruction] of Object.entries(confirmExists)) {
+      const entry = carried[address];
+      if (!entry?.connectionName) continue;
+      let exists: boolean | undefined;
+      try {
+         exists = await atTableSite(
+            {
+               physicalTableName: entry.physicalTableName,
+               connectionName: entry.connectionName,
+            },
+            context,
+            (site) => tableExistsAt(site, entry.physicalTableName),
+         );
+      } catch {
+         exists = undefined;
+      }
+      if (exists !== false) continue;
+      delete carried[address];
+      instructions.push(instruction);
+      logger.info("Rebuilding a carried table that no longer exists", {
+         physicalTableName: entry.physicalTableName,
+         sourceName: entry.sourceName,
+         connectionName: entry.connectionName,
+      });
    }
 }

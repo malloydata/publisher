@@ -5,6 +5,7 @@
         "code": "rollup-not-built",
         "message": "#(rollup) on measure \"total\" of source \"zoned\" is not built, so the measure is served live: the source sets its own time zone (`timezone: 'America/Los_Angeles'`), and a query on it is never read from a rollup, whose stored times would be read in another zone, nor through a join (no source in the same zone joins it), so its table would cost a build no query reads.",
         "model": "m.malloy",
+        "outcome": "unservable",
         "refused": {
           "name": "zoned.total",
           "reason": "time_zone",
@@ -12,8 +13,7 @@
           "tier": "database"
         },
         "route": "rollup",
-        "subject": "zoned.total",
-        "tier": "unservable"
+        "subject": "zoned.total"
       }
     ],
     "builds": [
@@ -38,7 +38,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "mat@<pkg>/m.malloy": "materialize",
       "orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy": "rollup",
@@ -104,8 +103,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "mat",
-          "storage": "lake"
+          "name": "mat"
         },
         "sourceID": "mat@<pkg>/m.malloy",
         "sourceName": "mat",
@@ -231,10 +229,26 @@
         "inline": [
           "customers"
         ],
+        "keyTypeProbe": {
+          "keys": [
+            {
+              "column": "id",
+              "join": "customers",
+              "joined": [
+                "customers",
+                "id"
+              ],
+              "joining": [
+                "customer_id"
+              ]
+            }
+          ],
+          "queryName": "wide__mat__key_types",
+          "sql": "SELECT \n   customers_0.\"id\" as \"k0_joined\",\n   base.\"customer_id\" as \"k0_joining\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) as base\n LEFT JOIN (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) AS customers_0\n  ON customers_0.\"id\"=base.\"customer_id\"\n"
+        },
         "nameDefaulted": true,
         "persist": {
-          "name": "wide",
-          "storage": "lake"
+          "name": "wide"
         },
         "sourceID": "wide@<pkg>/m.malloy",
         "sourceName": "wide",
@@ -301,7 +315,9 @@
             "connectionName": "duckdb",
             "join": "customers",
             "joinedSourceID": "customers_raw@<pkg>/raw.malloy",
-            "keyColumn": "id",
+            "keyColumns": [
+              "id"
+            ],
             "queryName": "wide__mat__unique__customers",
             "sql": "SELECT \n   base.\"id\" as \"id\",\n   COUNT(1) as \"matches\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) as base\nWHERE base.\"id\" IS NOT NULL\nGROUP BY 1\nHAVING (COUNT(1))>1\nORDER BY 2 desc NULLS LAST\nLIMIT 1\n"
           }
@@ -390,14 +406,7 @@
       "code": "rollup-not-built",
       "message": "#(rollup) on measure \"total\" of source \"zoned\" is not built, so the measure is served live: the source sets its own time zone (`timezone: 'America/Los_Angeles'`), and a query on it is never read from a rollup, whose stored times would be read in another zone, nor through a join (no source in the same zone joins it), so its table would cost a build no query reads.",
       "model": "m.malloy",
-      "reason": "time_zone",
-      "severity": "warn",
-      "subject": "zoned.total"
-    },
-    {
-      "code": "preaggregate-not-built",
-      "message": "#(rollup) on measure \"total\" of source \"zoned\" is not built, so the measure is served live: the source sets its own time zone (`timezone: 'America/Los_Angeles'`), and a query on it is never read from a rollup, whose stored times would be read in another zone, nor through a join (no source in the same zone joins it), so its table would cost a build no query reads.",
-      "model": "m.malloy",
+      "neverLive": false,
       "reason": "time_zone",
       "severity": "warn",
       "subject": "zoned.total"
@@ -447,9 +456,9 @@
     },
     "sources": {
       "mat@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "mat",
-          "storage": "lake"
+          "name": "mat"
         },
         "columns": [
           {
@@ -498,11 +507,12 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
+        "sourceEntityId": "340c46f71e00b1cb5159df9512e2c3322dbb68a65fa72ea665e5a82ddbb5d753",
         "sourceID": "mat@<pkg>/m.malloy",
         "sql": "sha256:d7205aaa5763e7e3"
       },
       "orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {},
         "columns": [
           {
@@ -536,14 +546,14 @@
         },
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7",
+        "sourceEntityId": "2ec201b1ceaf75b4c98d48f6a12d236655d9132d390f73b5a952ba6efb15850f",
         "sourceID": "orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy",
         "sql": "sha256:f57a937d99ef9160"
       },
       "wide@<pkg>/m.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
-          "name": "wide",
-          "storage": "lake"
+          "name": "wide"
         },
         "columns": [
           {
@@ -612,7 +622,7 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "a55afd4939ad8e5de2177af551a7b36316f114ae00b27bc8af37a5e89910fb13",
+        "sourceEntityId": "29f73ef8ce742b04e9c54580e5cf89bb653814dfdefa24ede978f3e19145ba24",
         "sourceID": "wide@<pkg>/m.malloy",
         "sql": "sha256:95a38a42d7268032"
       }

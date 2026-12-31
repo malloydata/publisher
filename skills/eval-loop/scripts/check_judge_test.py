@@ -6,7 +6,9 @@
 one refresh could skip every fixture, and the gate printed `0/0 fixtures
 reproduce` and exited 0 having never called the judge. Reproduced by review;
 the `--repeat < 1` guard exists to stop the same failure by another road."""
+import json
 import pathlib
+import tempfile
 import sys
 import unittest
 
@@ -45,8 +47,170 @@ class FixtureAttempt(unittest.TestCase):
             "final_givens": {"region": "West"}})
         self.assertEqual(att["final_givens"], {"region": "West"})
         self.assertEqual(
-            cj.rb.queries_for_judge(att),
+            cj.score_answer.queries_for_judge(att),
             '[1] run: s -> { aggregate: n }\n    givens: {"region": "West"}')
+
+
+class SampleAnswers(unittest.TestCase):
+    """--from-run picks judged answers only, the same ones every time."""
+
+    def test_a_vetoed_answer_is_not_sampled_and_the_first_raw_vote_is_compared(self):
+        import json
+        import shutil
+        import tempfile
+        run = pathlib.Path(tempfile.mkdtemp()) / "q-run-1"
+        run.mkdir()
+        ev = [{"kind": "attempt", "qid": q, "final_query": "run: s -> v", "answer_text": "a"} for q in ("a", "b")]
+        ev += [{"kind": "score", "qid": "a", "verdict": "no_match", "scorer": "veto", "must_not_use_hits": ["x"]},
+               {"kind": "score", "qid": "b", "verdict": "needs_human", "judge_votes": "match,needs_human,no_match"}]
+        (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        try:
+            got = cj.sample_answers(run, 10)
+            self.assertEqual([(s["qid"], s["recorded"]) for s in got], [("b", "match")])
+        finally:
+            shutil.rmtree(run.parent, ignore_errors=True)
+
+    def test_judged_answers_only_and_a_stable_choice(self):
+        import json
+        import shutil
+        import tempfile
+        run = pathlib.Path(tempfile.mkdtemp()) / "q-run-1"
+        run.mkdir()
+        ev = []
+        for i in range(7):
+            q = f"q{i}"
+            ev.append({"kind": "attempt", "qid": q, "final_query": f"run: s -> v{i}", "answer_text": "a"})
+            ev.append({"kind": "tool_call", "qid": q, "tool": "execute_query", "query": f"run: s -> v{i}"})
+        ev += [{"kind": "score", "qid": "q0", "verdict": "match", "judge_votes": "match", "confidence": 9},
+               {"kind": "score", "qid": "q1", "verdict": "no_match", "judge_votes": "no_match", "confidence": 6},
+               {"kind": "score", "qid": "q2", "verdict": "match", "scorer": "code"},
+               {"kind": "score", "qid": "q3", "verdict": None, "reason": "contaminated"},
+               {"kind": "score", "qid": "q4", "verdict": "needs_human", "judge_votes": "match,no_match", "confidence": 4},
+               {"kind": "score", "qid": "q5", "verdict": "no_match", "judge_votes": "no_match", "confidence": 8},
+               # A score event with no judge_votes has no known vote: not sampled.
+               {"kind": "score", "qid": "q6", "verdict": "match", "confidence": 9}]
+        (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        try:
+            got = cj.sample_answers(run, 10)
+            # Every judged answer, the ones the judges were not sure of (q4)
+            # included; not a code-scored one (q2) or a voided one (q3).
+            self.assertEqual(sorted(s["qid"] for s in got), ["q0", "q1", "q4", "q5"])
+            self.assertEqual([s["qid"] for s in got], [s["qid"] for s in cj.sample_answers(run, 10)])
+            self.assertEqual(len(cj.sample_answers(run, 2)), 2)
+            one = next(s for s in got if s["qid"] == "q1")
+            self.assertEqual(one["attempt"]["queries"], ["run: s -> v1"])
+        finally:
+            shutil.rmtree(run.parent, ignore_errors=True)
+
+
+class JudgeSample(unittest.TestCase):
+    """--from-run: the run's own judge, errors apart from instability, and
+    nothing judged is a failure."""
+
+    def setUp(self):
+        import json
+        import tempfile
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.set = self.root / "set"
+        self.set.mkdir()
+        (self.set / "set.json").write_text('{"name": "s"}')
+        (self.set / "cases.jsonl").write_text('{"qid": "q0", "split": "dev"}\n{"qid": "q1", "split": "dev"}\n')
+        (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\n')
+        self.run = self.root / "run"
+        self.run.mkdir()
+        (self.run / "run.json").write_text(json.dumps({"judgeModel": "haiku", "publisher": "http://h",
+                                                       "environment": "e", "package": "p"}))
+        ev = []
+        for q in ("q0", "q1"):
+            ev += [{"kind": "attempt", "qid": q, "final_query": "run: s", "answer_text": "a"},
+                   {"kind": "score", "qid": q, "verdict": "match", "judge_votes": "match", "confidence": 9}]
+        (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def check(self, verdicts, *extra):
+        import contextlib
+        import io
+        import json
+        from unittest import mock
+        seen, out = [], self.root / "r.json"
+        it = iter(verdicts)
+
+        def judge(c, att, a, *rest):
+            seen.append(a.judge_model)
+            return {"verdict": next(it)}
+        with mock.patch.object(cj.score_answer, "run_judge", judge), \
+                mock.patch.object(cj.rb, "served_model_bytes", lambda *a: None), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
+                          "--out", str(out), *extra])
+        return rc, json.loads(out.read_text()), seen
+
+    def test_the_runs_own_judge_and_errors_are_not_instability(self):
+        rc, r, seen = self.check(["match", None, "match", "match"])
+        self.assertEqual((rc, set(seen), r["judgeModel"]), (0, {"haiku"}, "haiku"))
+        self.assertEqual((r["sampled"], r["unstable"], r["changed"], r["judgeErrors"]), (2, 0, 0, 1))
+
+    def test_outcomes_are_compared_not_words(self):
+        # One answer: match then needs_human, a pass and a neither, so changed
+        # (the recorded vote was match) and mixed. The other: needs_human then
+        # needs_human, both neither, so changed but not mixed.
+        _, r, _ = self.check(["match", "needs_human", "needs_human", "needs_human"])
+        self.assertEqual(sorted((x["got"][0], x["changed"], x["mixed"]) for x in r["rows"]),
+                         [("match", True, True), ("needs_human", True, False)])
+        self.assertEqual(r["unstable"], 1)
+
+    def test_a_held_out_answer_is_counted_and_never_named(self):
+        # Paid run 9, item 7: the conductor reads this output, and may not learn how a held-out question
+        # was answered, nor whether the judge agreed with itself on it. The report file still says.
+        import contextlib
+        import io
+        from unittest import mock
+        (self.set / "cases.jsonl").write_text('{"qid": "q0", "split": "dev"}\n{"qid": "q1", "split": "holdout"}\n')
+        said = io.StringIO()
+        votes = {"q0": iter(["match", "match"]), "q1": iter(["no_match", "match"])}
+        with mock.patch.object(cj.score_answer, "run_judge", lambda c, *a: {"verdict": next(votes[c["qid"]])}), \
+                mock.patch.object(cj.rb, "served_model_bytes", lambda *a: None), \
+                contextlib.redirect_stdout(said), contextlib.redirect_stderr(io.StringIO()):
+            cj.main(["--set", str(self.set), "--from-run", str(self.run), "--repeat", "2",
+                     "--out", str(self.root / "r.json")])
+        lines = {x.split()[1]: x for x in said.getvalue().splitlines() if x.split()[:1] in (["same"], ["changed"])}
+        self.assertIn("recorded match (confidence 9) got match/match", lines["q0"])
+        self.assertEqual(list(lines), ["q0"])
+        self.assertNotIn("q1", said.getvalue())
+        self.assertIn("1 held out judged again too: never named, counted in the totals below", said.getvalue())
+        self.assertEqual({x["qid"] for x in json.loads((self.root / "r.json").read_text())["rows"]}, {"q0", "q1"})
+
+    def test_a_judge_named_on_the_line_wins(self):
+        _, r, seen = self.check(["match"] * 4, "--judge-model", "opus")
+        self.assertEqual(set(seen), {"opus"})
+
+    def test_nothing_judged_fails(self):
+        rc, r, _ = self.check([None] * 4)
+        self.assertEqual((rc, r["sampled"], r["judgeErrors"]), (1, 0, 4))
+
+
+class RepeatDefault(unittest.TestCase):
+    """`--repeat` defaults to 3 under --from-run, and only when it is not given."""
+
+    def _repeat(self, *extra):
+        from unittest import mock
+        seen = {}
+        with mock.patch.object(cj, "judge_sample", lambda a: seen.setdefault("n", a.repeat) and 0):
+            cj.main(["--set", "s", "--from-run", "r", *extra])
+        return seen["n"]
+
+    def test_an_explicit_repeat_1_is_kept(self):
+        self.assertEqual(self._repeat("--repeat", "1"), 1)
+
+    def test_no_repeat_means_3(self):
+        self.assertEqual(self._repeat(), 3)
+
+    def test_an_explicit_repeat_5_is_kept(self):
+        self.assertEqual(self._repeat("--repeat", "5"), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

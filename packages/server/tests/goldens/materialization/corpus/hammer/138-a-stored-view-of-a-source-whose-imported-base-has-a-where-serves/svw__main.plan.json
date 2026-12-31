@@ -1,0 +1,86 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "obs__by_key__view@<hammer>/svw/main.malloy.persist-view.malloy": []
+        },
+        "order": [
+          "obs__by_key__view@<hammer>/svw/main.malloy.persist-view.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "obs__by_key__view@<hammer>/svw/main.malloy.persist-view.malloy": "view"
+    },
+    "materializePlans": {},
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "obs__by_key__view@<hammer>/svw/main.malloy.persist-view.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "obs__by_key__view@<hammer>/svw/main.malloy.persist-view.malloy": "main.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "obs__by_key__view@<hammer>/svw/main.malloy.persist-view.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "obs__by_key__view@<hammer>/svw/main.malloy.persist-view.malloy": {
+        "addressScheme": "publisher-stored/1",
+        "annotationFields": {},
+        "authorName": "obs -> by_key",
+        "columns": [
+          {
+            "name": "key",
+            "type": "number"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": {
+          "window": "24h"
+        },
+        "modelPath": "main.malloy",
+        "name": "obs__by_key__view",
+        "origin": "view",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.svw_obs"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "262054acb7c1f83b21ce6d430b1fb0f2cc30333b7bb2cac006af22a73157e95c",
+        "sourceID": "obs__by_key__view@<hammer>/svw/main.malloy.persist-view.malloy",
+        "sql": "sha256:b7d42350101e2c58"
+      }
+    }
+  }
+}

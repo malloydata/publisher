@@ -14,6 +14,7 @@ import {
    runReading,
    type RunContext,
 } from "./useRunQuery";
+import { RETRY_WHILE_STARTING } from "../../utils/queryClient";
 
 export const SAMPLE_LIMIT = 12;
 /** A host's values move slowly; read them again after a while. */
@@ -111,7 +112,7 @@ export function firstColumnValues(resultJson: string | undefined): string[] {
 
 /**
  * Lazily fetch sample values for a dimension. Only for dimensions the model tags
- * `#(index)` / `#(index_values)`: the tag is the modeler saying its values are
+ * `#(index)`: the tag is the modeler saying its values are
  * worth listing, and without it opening a row costs nothing. Everything else
  * resolves to "no samples", as does a host's refusal that answers the question.
  * Any other error is reported as `failed`, never as an empty list: the card
@@ -183,7 +184,7 @@ export function useDimensionSamples({
       ],
       enabled: !!fieldName && !!fetchSamples,
       staleTime: SAMPLES_STALE_MS,
-      retry: false,
+      ...RETRY_WHILE_STARTING,
       refetchOnWindowFocus: false,
       queryFn: async ({ signal }): Promise<SampleValuesPage> => {
          try {

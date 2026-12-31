@@ -1,0 +1,45 @@
+{
+  "extracts": [
+    {
+      "target": "credible.arrs",
+      "targetKind": "source",
+      "queryName": "arrs",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "nums",
+          "type": "array",
+          "elementType": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "each array value",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "v": "1n",
+            "c": 1
+          },
+          {
+            "v": "2n",
+            "c": 1
+          },
+          {
+            "v": null,
+            "c": 2
+          }
+        ]
+      }
+    ]
+  ]
+}

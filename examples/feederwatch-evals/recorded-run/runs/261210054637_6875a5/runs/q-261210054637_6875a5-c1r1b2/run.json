@@ -1,0 +1,138 @@
+{
+  "retrievalGate": "ready: semantic retrieval ready (2 consecutive probes)",
+  "coverageReport": null,
+  "runId": "q-261210054637_6875a5-c1r1b2",
+  "label": "q-261210054637_6875a5-c1r1b2",
+  "target": "local",
+  "targetVersion": null,
+  "packageVersion": {
+    "id": null,
+    "contentHash": null,
+    "latest": null,
+    "served": "publisher",
+    "baseVersion": "0.0.1"
+  },
+  "scope": null,
+  "answererModel": "sonnet",
+  "judgeModel": "sonnet",
+  "effort": null,
+  "phase": "baseline",
+  "slice": null,
+  "maxTurns": 30,
+  "answererTimeout": 900,
+  "started": "2026-12-10T06:12:18Z",
+  "judgeVersion": "7",
+  "rubricSha": "b1cf8284325885d63272387174af157d43530b5d8f74617482ed7894aae2a5be",
+  "judgePromptSha": "3faa154058be6289dd721e4013d454979b72b67a82780af8e048551861feb68a",
+  "datasetVersion": 2,
+  "datasetSha": "af4ae478ed56f7883a1273e83148e238d93267018e2c336cbaf23dd9801fe2a3",
+  "packageSha": "f3bd59c50e735fe7700298cb004115b984bdd56d82cd6fcc3ff3f4be92ef0fbd",
+  "servedRevision": "51f2008d-7453-455e-916d-1e5db2ef03bb",
+  "environment": "examples",
+  "package": "feederwatch",
+  "modelPath": "index.malloy",
+  "modelSha": "a17fa67e920bd6bfd7b4629a0407facc68ae125fd5b599d0ecef284f6db883d6",
+  "modelRepo": "~/eval-runs/fw-recording/repo/feederwatch",
+  "modelDir": null,
+  "modelGitSha": "bebc58f357d8c12918c19991fa977a5cb1e2be42",
+  "skillsVersion": "a5a94b405f79e883c4b59b7293e80e26781c53c8",
+  "skillsRoot": "~/code/work/malloy/publisher-fw-recording/skills",
+  "harnessVersion": "a5a94b405f79e883c4b59b7293e80e26781c53c8",
+  "packageSkillsMode": "off",
+  "packageSkillsSha": null,
+  "answererManifest": "publisher-local#analysis",
+  "answererSkills": [
+    "malloy-getting-started",
+    "malloy-analysis",
+    "malloy-phrase-detection",
+    "malloy-queries",
+    "malloy-charts",
+    "malloy-reports",
+    "malloy-source-unreachable",
+    "malloy-analysis-report"
+  ],
+  "judgeSkills": [
+    "eval-judge",
+    "malloy-queries"
+  ],
+  "mcpUrl": "http://localhost:4912/mcp",
+  "publisher": "http://localhost:4911",
+  "evalConfig": {
+    "path": "~/eval-runs/fw-recording/repo/evals/quality/eval.toml",
+    "values": {
+      "model": {
+        "environment": "examples",
+        "package": "feederwatch",
+        "repo": "~/eval-runs/fw-recording/repo/feederwatch",
+        "port": 4911,
+        "mcp_port": 4912
+      },
+      "truth": {
+        "environment": "opt",
+        "package_dir": "~/eval-runs/fw-recording/optimization",
+        "port": 4881,
+        "mcp_port": 4882
+      },
+      "paths": {
+        "publisher_version": "0.22.2",
+        "workdir": "~/eval-runs/fw-recording/runs-root"
+      },
+      "storage": {
+        "kind": "local"
+      },
+      "performance": {
+        "serving": "warehouse",
+        "replay_approved": true
+      }
+    }
+  },
+  "predictionsReExecuted": true,
+  "goldenCheck": "skipped by --skip-golden-check",
+  "skippedUnscorable": {},
+  "staleEntityNames": [],
+  "source": "spawned",
+  "sourceTier": "T3",
+  "answererCostUsd": 0.5261,
+  "answererCostCopiedFrom": null,
+  "judgeCostCopiedFrom": null,
+  "judgeCostUsd": 0.4712,
+  "retrievalMode": "semantic",
+  "retrievalCalls": {
+    "semantic": 6,
+    "lexical": 0,
+    "indexing": 0,
+    "error": 0,
+    "unreported": 6
+  },
+  "retrievalSplit": {
+    "found_right": 1,
+    "found_wrong": 1,
+    "missed_right": 2,
+    "missed_wrong": 2,
+    "not_checkable": 0,
+    "not_scored": 0,
+    "checked": 6,
+    "found": 2,
+    "mean_recall": 0.7778,
+    "entities_found": 15,
+    "entities_needed": 19
+  },
+  "retrievalModel": "text-embedding-3-small@1536",
+  "retrievalJudgeModel": "off",
+  "reExecution": {
+    "attempted": 6,
+    "ok": 6,
+    "failed": 0,
+    "noQuery": 0,
+    "notReExecuted": 0,
+    "notJudged": 0,
+    "missing": 0
+  },
+  "doubtedGoldens": [],
+  "truncated": [],
+  "contaminated": [],
+  "recovered": [],
+  "abortReason": null,
+  "judgeErrors": [],
+  "status": "complete"
+}

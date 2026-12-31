@@ -1,0 +1,87 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A served copy compiles the package's files as the package does: a file
+ * holding an extract note the load did not bind is refused, so the copy never answers its target live.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
+import { UnconfiguredConnectionError } from "../../../errors";
+import { ExtractBinder } from "../../extracts/extract_binding";
+import { snapshotsChangingTables } from "../../materialization/run/extract_catalog";
+import { servedCopyConfig } from "../../materialization/serve/served_copy_config";
+import { packageFiles } from "../../materialization/text/package_files";
+import { overlayKeyOfPath } from "../../core/overlay_key";
+
+const REFUSED =
+   "i.txt: [extract-invalid] declares an extract the package's load did not bind";
+
+describe("a served copy's pass over a file holding an unbound extract note", () => {
+   let realDir: string;
+   let linkDir: string;
+   let duckdb: DuckDBConnection;
+   let copyConfig: MalloyConfig;
+   let files: Map<string, string>;
+
+   beforeAll(async () => {
+      realDir = fs.realpathSync(
+         fs.mkdtempSync(path.join(os.tmpdir(), "publisher-scx-")),
+      );
+      linkDir = `${realDir}-link`;
+      fs.symlinkSync(realDir, linkDir);
+      fs.writeFileSync(path.join(realDir, "publisher.json"), '{"name":"p"}');
+      fs.writeFileSync(
+         path.join(realDir, "i.txt"),
+         `#(extract) into="credible.x"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`,
+      );
+      // The scan reads no triple-quoted import, so it does not know of i.txt.
+      const model = `import """i.txt"""\nsource: t is q\n`;
+      fs.writeFileSync(path.join(realDir, "m.malloy"), model);
+      files = new Map([
+         [overlayKeyOfPath(path.join(linkDir, "m.malloy")), model],
+      ]);
+
+      duckdb = new DuckDBConnection("duckdb", ":memory:");
+      const packageConfig = new MalloyConfig({ connections: {} });
+      packageConfig.wrapConnections(
+         () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
+      );
+      new ExtractBinder(
+         { packageName: "p", packagePath: linkDir },
+         {
+            environmentName: "e",
+            snapshotsChangingTables,
+            destinations: () => [],
+            destinationConfig: () => packageConfig,
+         },
+         async (name) => {
+            if (name === "duckdb") return duckdb;
+            throw new UnconfiguredConnectionError(name ?? "");
+         },
+      ).register(packageConfig);
+      copyConfig = servedCopyConfig(packageConfig);
+   });
+
+   afterAll(async () => {
+      await duckdb.close();
+      fs.rmSync(linkDir, { force: true });
+      fs.rmSync(realDir, { recursive: true, force: true });
+   });
+
+   it("is refused", async () => {
+      const failure = await packageFiles(linkDir, "m.malloy", copyConfig)
+         .loadModel(files)
+         .then((loaded) => loaded.materializer.getModel())
+         .then(
+            () => undefined,
+            (error: unknown) => error,
+         );
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toContain(REFUSED);
+   });
+});

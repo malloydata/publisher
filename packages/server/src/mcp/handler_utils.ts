@@ -1,12 +1,16 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { PackageLookup } from "../service/environment_ports";
 import {
+   countDuckDBRefusal,
    EnvironmentNotFoundError,
+   errorDetailFields,
+   errorRetry,
+   errorScope,
    errorMapping,
+   errorReason,
    logInternalFailure,
-   ModelNotFoundError,
+   modelNotQueryable,
    type ErrorMapping,
 } from "../errors";
 import {
@@ -16,14 +20,7 @@ import {
    getMalloyErrorDetails,
    type ErrorDetails,
 } from "./error_messages";
-import type { Model } from "../service/model";
-import type { Environment } from "../service/environment";
-import type { Package } from "../service/package";
-import {
-   resolveCommandModel,
-   resolveQueryTarget,
-   type QueryResolutionOptions,
-} from "../usecases/query";
+import type { QueryResolutionOptions } from "../usecases/query";
 import { logger } from "../logger";
 
 /** Remediation for a ServiceUnavailableError; defined with the error table. */
@@ -44,6 +41,24 @@ export { BACK_PRESSURE_SUGGESTIONS } from "../errors";
  * @param identifier The resource it failed on (e.g. 'env/package').
  */
 export function classifyToolError(
+   operation: string,
+   identifier: string,
+   error: unknown,
+): ErrorDetails {
+   countDuckDBRefusal(error);
+   const details = toolErrorDetails(operation, identifier, error);
+   const reason = errorReason(error);
+   const fields = errorDetailFields(error);
+   return {
+      ...details,
+      ...(reason ? { reason } : {}),
+      retry: errorRetry(error),
+      scope: errorScope(error),
+      ...(fields ? { details: fields } : {}),
+   };
+}
+
+function toolErrorDetails(
    operation: string,
    identifier: string,
    error: unknown,
@@ -84,23 +99,22 @@ export function classifyToolError(
 }
 
 /** The three names a query's model is resolved from. */
-export interface QueryModelIds {
+interface QueryModelIds {
    environmentName: string;
    packageName: string;
    modelPath: string;
 }
 
 /**
- * How MCP resolves a query's model, beside {@link resolveCommandModel}: a
+ * How MCP sets up a query's model: a
  * notebook or a missing model is refused while resolving, and the model is
  * compiled eagerly. execute_query and value search both run with it.
  */
 export const MCP_MODEL_RESOLUTION = {
-   resolveModel: resolveCommandModel,
    refuseNotebook: true,
    eagerCompile: true,
-   modelNotFound: (ids: QueryModelIds) =>
-      new ModelNotFoundError(modelNotFoundDetails(ids).message),
+   modelNotFound: ({ modelPath }: QueryModelIds) =>
+      modelNotQueryable(modelPath),
 } satisfies QueryResolutionOptions;
 
 /** MCP's refusal of a model the package does not serve as queryable (a notebook, or no such file). */
@@ -137,7 +151,7 @@ export function mapQuerySetupError(
          "[MCP Server Error] Error accessing package/model for query",
          { ...fields, error },
       );
-      return getInternalError("executeQuery (Setup)", error);
+      return getInternalError("executeQuery (Setup)", error, { logged: true });
    }
    logger.warn("[MCP Tool executeQuery] model setup refused", {
       ...fields,
@@ -146,45 +160,11 @@ export function mapQuerySetupError(
    return classifyToolError("executeQuery (load model)", identifier, error);
 }
 
-/**
- * Resolves the model to query, or the ErrorDetails explaining why it cannot be.
- * The Environment is returned too because it owns the connection configs the
- * per-query metadata layers are read from. Value search's resolver.
- */
-export async function getModelForQuery(
-   environmentStore: PackageLookup,
-   environmentName: string,
-   packageName: string,
-   modelPath: string,
-): Promise<
-   | { model: Model; environment: Environment; pkg: Package }
-   // `cause` is what the access record classifies; `error` is what the caller reads.
-   | { error: ErrorDetails; cause: unknown }
-> {
-   const fields = { environmentName, packageName, modelPath };
-   let refusal: ErrorDetails | undefined;
-   try {
-      // The MCP tools serve the package's `latest`.
-      const { environment, pkg, model } = await resolveQueryTarget(
-         environmentStore,
-         { ...fields, identity: {} },
-         {
-            ...MCP_MODEL_RESOLUTION,
-            modelNotFound: () => {
-               refusal = modelNotFoundDetails(fields);
-               return new ModelNotFoundError(refusal.message);
-            },
-         },
-      );
-      // refuseNotebook refused a missing model above.
-      return { model: model!, environment, pkg };
-   } catch (error) {
-      return {
-         error: refusal ?? mapQuerySetupError(error, fields),
-         cause: error,
-      };
-   }
-}
+/** How value search words a query that could not be set up: as execute_query does. */
+export const QUERY_SETUP_WORDING = {
+   modelNotFound: modelNotFoundDetails,
+   setupError: mapQuerySetupError,
+};
 
 /**
  * What a setup failure that is the caller's to act on names, from the error

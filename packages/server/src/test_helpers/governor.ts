@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { QueryGovernor } from "../service/governance/query_governor";
-import type { Model } from "../service/model";
+import type { Model } from "../service/package/model";
 
 /**
  * The {@link QueryGovernor} a `Model` delegates its authorization to, for

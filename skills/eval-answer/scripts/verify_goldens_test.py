@@ -2,7 +2,9 @@
 """Tests for the set-name lint: ids and vetoes that name nothing in the model
 under test. The rest of verify_goldens needs a live Publisher and is exercised
 by running it."""
+import contextlib
 import hashlib
+import io
 import argparse
 import json
 import pathlib
@@ -10,13 +12,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import verify_goldens  # noqa: E402
 from verify_goldens import (  # noqa: E402
-    check_value, close_enough, model_text, promotion_blocker,
+    check_value, close_enough, model_text,
     question_drift_findings, truth_isolation_findings,
     unknown_name_findings, verify)
 
@@ -37,6 +40,16 @@ def case(qid="q1", required=None, any_of=None, acceptable=None, must_not_use=Non
 
 
 class RequiredIds(unittest.TestCase):
+    def test_a_group_of_undeclared_columns_is_a_review_not_a_finding(self):
+        # Blocked a live improve edit: the group named products.retail_price, a
+        # column the source exposes and no line of the model declares.
+        f = unknown_name_findings(
+            [case(any_of=[["dimension:order_items:list_price", "dimension:nowhere:list_price"]])], MODEL)
+        self.assertEqual(len(f), 1)
+        self.assertTrue(f[0].startswith("review q1:"), f[0])
+        f = unknown_name_findings([case(any_of=[["measure:nowhere:x"]])], MODEL)
+        self.assertTrue(f[0].startswith("q1: no id in requiredAnyOf"), f[0])
+
     def test_an_id_the_model_has_is_no_finding(self):
         f = unknown_name_findings(
             [case(required=["measure:order_items:total_sales"])], MODEL)
@@ -58,6 +71,16 @@ class RequiredIds(unittest.TestCase):
             [case(required=["measure:attribution_creative_linear:total_sales"])],
             MODEL)
         self.assertEqual(len(f), 1)
+
+    def test_a_dimension_of_a_named_source_may_be_an_undeclared_column(self):
+        # signup_date, retail_price: columns a source over a table exposes
+        # with no line naming them. A prompt, not a finding that blocks.
+        f = unknown_name_findings(
+            [case(required=["dimension:order_items:created_at"])], MODEL)
+        self.assertEqual(len(f), 1)
+        self.assertTrue(f[0].startswith("review q1:"), f[0])
+        self.assertFalse(unknown_name_findings(
+            [case(required=["measure:order_items:no_such"])], MODEL)[0].startswith("review"))
 
     def test_a_two_part_id_is_checked_on_its_name(self):
         self.assertEqual(unknown_name_findings([case(required=["measure:total_sales"])],
@@ -163,7 +186,7 @@ class ModelText(unittest.TestCase):
 
 
 class ExitCodes(unittest.TestCase):
-    """The three-way signal improve.py's acceptance gate reads.
+    """The three-way signal a caller reads: drifted, clean, or not checked.
 
     An uncaught traceback exits 1 by default, and 1 is the code meaning "a
     golden drifted" -- so a missing cases.jsonl used to send someone to settle a
@@ -229,7 +252,7 @@ class ExitCodes(unittest.TestCase):
 
     def test_a_set_with_no_truth_package_exits_3_not_0(self):
         # 0 claimed "every golden re-derived, no findings" about a run that
-        # re-derived nothing, and improve.py recorded it as `clean`. No
+        # re-derived nothing. No
         # --publisher here on purpose: nothing is contacted.
         model = self.audit_set("measure:order_items:total_sales")
         p = self.run_it("--set", str(self.tmp), "--model", str(model))
@@ -242,8 +265,17 @@ class ExitCodes(unittest.TestCase):
         # lint, and the early return skipped all of them on exactly the set
         # whose names nobody had verified.
         model = self.audit_set("measure:other_package:creative_name")
-        p = self.run_it("--set", str(self.tmp), "--model", str(model))
+        p = self.run_it("--set", str(self.tmp), "--model", str(model), "--show-values")
         self.assertIn("creative_name", p.stdout)
+
+    def test_a_finding_is_named_by_its_question_only_unless_a_person_asks(self):
+        # What this prints is read by the agent that edits the model, and a
+        # finding's text can quote a golden. Without --show-values: the place.
+        model = self.audit_set("measure:other_package:creative_name")
+        p = self.run_it("--set", str(self.tmp), "--model", str(model))
+        self.assertNotIn("creative_name", p.stdout + p.stderr)
+        self.assertIn("1 finding(s) besides value drift", p.stdout)
+        self.assertIn("--show-values", p.stdout)
 
     def test_a_finding_without_a_truth_package_exits_1_not_3(self):
         # A finding outranks a skip: 3 tells the caller there is nothing here
@@ -357,6 +389,9 @@ class RefreshNeverWritesAnEmptyResult(unittest.TestCase):
         stored = json.loads((self.tmp / "cases.jsonl").read_text())
         self.assertEqual(stored["golden"]["value"], {"total": 99})
         self.assertEqual(r["refreshed"], ["q1"])
+        # One query gave the new value, and nothing checked it: what verified the old one does not carry.
+        g = json.loads((self.tmp / "cases.jsonl").read_text())["golden"]
+        self.assertEqual((g["status"], g.get("verifiedBy")), ("provisional", None))
 
     def test_a_file_held_rows_golden_is_not_refreshed_into_cases(self):
         # Writing `value` would shadow `path` from then on, and the case would
@@ -394,7 +429,7 @@ class QuestionDrift(unittest.TestCase):
             asked="the reach frequency distribution")])
         self.assertEqual(len(got), 1)
         self.assertIn("questionSha", got[0])
-        self.assertIn("new qid", got[0])
+        self.assertIn("R repair --question", got[0])
 
     def test_a_non_string_stamp_is_a_finding_not_a_crash(self):
         # `len(stamp)` on a number raised TypeError, and the top-level handler
@@ -519,8 +554,7 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
     The whole `if promote:` block sat inside the value-check loop, which
     `skipped` empties -- including the branch for goldens that hold no value
     and by their own reasoning need no truth server. And a set naming no
-    truthPackage now exits 3, which `improve.py` blocks on with no opt-out. So
-    such a set could not be promoted here and could not pass the gate there,
+    truthPackage now exits 3. So such a set could not be promoted here,
     and the repair offered elsewhere ("name a truthPackage") is exactly what a
     set with no value to re-derive has nothing to put in.
     """
@@ -547,15 +581,227 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
         self.assertEqual(stored["golden"]["status"], "verified")
         self.assertEqual(stored["golden"]["verifiedBy"], "authored_criteria")
 
-    def test_an_unanswerable_set_promotes_with_no_server(self):
-        self.write({"status": "provisional", "kind": "unanswerable"})
+    def test_a_case_with_no_golden_is_left_out_not_a_crash(self):
+        (self.tmp / "cases.jsonl").write_text(
+            json.dumps({"qid": "q0", "question": "x", "split": "dev",
+                        "golden": {"status": "provisional", "kind": "criteria",
+                                   "rubric": "r"}}) + "\n"
+            + json.dumps({"qid": "q1", "question": "make a dashboard", "split": "dev"}) + "\n")
         r = verify(self.tmp, None, "samples", promote=True, quiet=True)
         self.assertEqual(r["promoted"], ["q0"])
+        stored = [json.loads(l) for l in (self.tmp / "cases.jsonl").read_text().splitlines()]
+        self.assertNotIn("golden", stored[1])
+
+    def test_an_unanswerable_golden_no_query_confirms_stays_provisional(self):
+        self.write({"status": "provisional", "kind": "unanswerable",
+                    "rubric": "Correct if it says the data ends in 2025."})
+        r = verify(self.tmp, None, "samples", promote=True, quiet=True)
+        self.assertEqual(r["promoted"], [])
+        self.assertIn("carries no query that shows the gap", r["promotionNotes"][0])
+        stored = json.loads((self.tmp / "cases.jsonl").read_text())
+        self.assertEqual(stored["golden"]["status"], "provisional")
+
+    def test_a_value_free_key_with_no_rubric_stays_provisional_and_says_why(self):
+        # With no rubric the judge has nothing to hold an answer to.
+        for kind in ("unanswerable", "criteria"):
+            self.write({"status": "provisional", "kind": kind},
+                       {"status": "provisional", "kind": kind, "rubric": "   "})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                r = verify(self.tmp, None, "samples", promote=True)
+            self.assertEqual(r["promoted"], [])
+            stored = [json.loads(l) for l in (self.tmp / "cases.jsonl").read_text().splitlines()]
+            self.assertEqual({c["golden"]["status"] for c in stored}, {"provisional"})
+            self.assertIn("no golden.rubric: q0, q1", out.getvalue())
+            self.assertIn("Fix: write each one's rubric", out.getvalue())
+
+    def test_a_value_free_key_with_no_status_promotes_like_a_provisional_one(self):
+        self.write({"kind": "criteria", "rubric": "names the gap"},
+                   {"kind": "criteria"})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r = verify(self.tmp, None, "samples", promote=True)
+        self.assertEqual(r["promoted"], ["q0"])
+        stored = [json.loads(l) for l in (self.tmp / "cases.jsonl").read_text().splitlines()]
+        self.assertEqual(stored[0]["golden"]["status"], "verified")
+        self.assertNotIn("status", stored[1]["golden"])   # no rubric: left as it was
+        self.assertIn("q0: criteria, settled by its rubric (no value to re-derive); it had no "
+                      "status, read as provisional", out.getvalue())
+        self.assertIn("no golden.rubric: q1", out.getvalue())
+
+    def test_a_promoted_value_free_key_says_why(self):
+        self.write({"status": "provisional", "kind": "criteria", "rubric": "names the gap"})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            verify(self.tmp, None, "samples", promote=True)
+        self.assertIn("q0: criteria, settled by its rubric", out.getvalue())
+
+    def refuse(self, answers, server=True, loaded=5, **golden):
+        """Promote one unanswerable golden; `answers` maps a query to (rows, error). Every source holds
+        `loaded` rows."""
+        (self.tmp / "set.json").write_text('{"name": "s", "truthPackage": "t"}')
+        self.write({"status": "provisional", "kind": "unanswerable", "rubric": "names the gap", **golden})
+        out, ran = io.StringIO(), []
+
+        def fake(base, env, pkg, model, q, **kw):
+            if q.endswith("-> { aggregate: rows__ is count() }"):
+                return ([{"rows__": loaded}], None)
+            ran.append(q)
+            return answers[q]
+        with unittest.mock.patch.object(verify_goldens, "try_query", fake), \
+             unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]), \
+             contextlib.redirect_stdout(out):
+            r = verify(self.tmp, "http://truth" if server else None, "samples", promote=True, show_values=True)
+        return r["promoted"], ran, out.getvalue()
+
+    RANGE = {"query": "run: range", "result": '[{"first": 1950, "last": 2017}]'}
+    GAP = {"query": "run: y2019 -> n", "result": "no rows"}
+
+    def test_a_refusal_s_queries_are_run_and_a_gap_that_holds_promotes(self):
+        promoted, ran, said = self.refuse(
+            {"run: range": ([{"first": 1950, "last": 2017}], None), "run: y2019 -> n": ([{"n": 0}], None)},
+            evidence=[self.RANGE, self.GAP])
+        self.assertEqual((promoted, ran), (["q0"], ["run: range", "run: y2019 -> n"]))
+        self.assertIn("2 query(s) ran and none contradicts it", said)
+
+    def test_an_answer_with_no_result_in_it_does_not_confirm_a_gap(self):
+        """A sign-in page's JSON, say, answered 200: it read as "no rows", which verified the golden."""
+        (self.tmp / "set.json").write_text('{"name": "s", "truthPackage": "t"}')
+        self.write({"status": "provisional", "kind": "unanswerable", "rubric": "names the gap", "evidence": [self.GAP]})
+
+        class Reply(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        out = io.StringIO()
+        with unittest.mock.patch("urllib.request.urlopen", lambda *a, **k: Reply(b'{"message": "sign in"}')), \
+             unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", return_value=[]), \
+             contextlib.redirect_stdout(out):
+            r = verify(self.tmp, "http://truth", "samples", promote=True, show_values=True)
+        self.assertEqual(r["promoted"], [])
+        self.assertIn("so the gap is not confirmed", out.getvalue())
+
+    def test_a_query_meant_to_find_nothing_that_finds_something_holds_it_back(self):
+        promoted, _, said = self.refuse(
+            {"run: range": ([{"first": 1950, "last": 2017}], None), "run: y2019 -> n": ([{"n": 162}], None)},
+            evidence=[self.RANGE, self.GAP])
+        self.assertEqual(promoted, [])
+        self.assertIn("evidence query 2 returned 1 row(s) with a value", said)
+        promoted, _, said = self.refuse({"run: it": ([{"n": 5}], None)}, canonicalQuery="run: it")
+        self.assertEqual(promoted, [])
+        self.assertIn("canonicalQuery returned 1 row(s) with a value", said)
+
+    def test_a_refusal_whose_query_fails_is_held_back(self):
+        promoted, _, said = self.refuse({"run: range": ([], "HTTP 400: no such field")}, evidence=[self.RANGE])
+        self.assertEqual(promoted, [])
+        self.assertIn("evidence query 1 failed", said)
+
+    def test_a_refusal_with_no_query_or_no_server_is_held_back(self):
+        """Both were promoted, saying "nothing was run"."""
+        promoted, ran, said = self.refuse({})
+        self.assertEqual((promoted, ran), ([], []))
+        self.assertIn("carries no query that shows the gap", said)
+        promoted, ran, said = self.refuse({}, server=False, evidence=[self.GAP])
+        self.assertEqual((promoted, ran), ([], []))
+        self.assertIn("could not be run", said)
+
+    def test_a_source_with_no_rows_does_not_confirm_a_gap(self):
+        """A truth package that loaded no data finds nothing for any question, so it confirmed every gap."""
+        found_none = {"run: y2019 -> { select: * }": ([], None), "run: `y2019` -> { aggregate: n }": ([{"n": 0}], None),
+                      "run: other.table('x') -> { select: * }": ([], None)}
+        for q, loaded, held, why in (("run: y2019 -> { select: * }", 0, True, "y2019 holds no rows at all"),
+                                     ("run: `y2019` -> { aggregate: n }", 0, True, "y2019 holds no rows at all"),
+                                     ("run: y2019 -> { select: * }", 5, False, "none contradicts it"),
+                                     ("run: other.table('x') -> { select: * }", 5, True, "names no source")):
+            with self.subTest(q=q, loaded=loaded):
+                promoted, _, said = self.refuse(found_none, loaded=loaded, evidence=[{"query": q, "result": "no rows"}])
+                self.assertEqual(promoted, [] if held else ["q0"])
+                self.assertIn(why, said)
+
+    def test_with_no_truth_package_a_refusal_s_queries_run_on_the_model(self):
+        """Such a set's deriver ran them there. The model must be one a person let in, as for a value."""
+        import golden_routes
+        gap = {"query": "run: y2019 -> { aggregate: n }", "result": "no rows"}
+
+        class Server:
+            model_path, publisher, environment, package = "m.malloy", "http://m", "e", "p"
+            def __init__(self, set_dir): pass
+            def content_hash(self): return "sha"
+        sent = []
+
+        def answer(base, env, pkg, model, q, **kw):
+            sent.append(q)
+            return {"rows": [{"rows__": 7}] if "rows__" in q else [], "error": None}
+        for unmerged, promoted in ((None, ["q0"]), ("the eval loop made the model served", [])):
+            self.write({"status": "provisional", "kind": "unanswerable", "rubric": "names the gap", "evidence": [gap]})
+            with unittest.mock.patch.object(golden_routes, "Server", Server), \
+                 unittest.mock.patch.object(golden_routes, "SEND", answer), \
+                 unittest.mock.patch.object(golden_routes, "unmerged", return_value=unmerged):
+                r = verify(self.tmp, None, "samples", promote=True, quiet=True)
+            self.assertEqual(r["promoted"], promoted, r["promotionNotes"])
+        self.assertEqual(sent, ["run: y2019 -> { aggregate: n }", "run: y2019 -> { aggregate: rows__ is count() }"])
+        self.assertIn("the eval loop made the model served", r["promotionNotes"][0])
+
+    def test_a_refusal_s_query_written_on_the_model_runs_there_when_the_raw_data_has_no_such_source(self):
+        """A golden written again on the model carries queries the truth package cannot run (2026-12-23)."""
+        undefined = {"run: y2019 -> n": ([], "HTTP 400: Reference to undefined object 'y2019'")}
+        for model, promoted, why in (((lambda q: ([{"n": 0 if "rows__" not in q else 5}], None)), ["q0"], "none contradicts it"),
+                                     ((lambda q: ([{"n": 162}], None)), [], "returned 1 row(s) with a value"),
+                                     ((lambda q: ([], "HTTP 400: model")), [], "undefined object 'y2019'"),
+                                     (None, [], "undefined object 'y2019'")):
+            with self.subTest(why=why), \
+                    unittest.mock.patch.object(verify_goldens, "model_asker", return_value=(model, "not merged")):
+                got, _, said = self.refuse(undefined, evidence=[self.GAP])
+                self.assertEqual(got, promoted)
+                self.assertIn(why, said)
+
+    def test_a_refusal_s_query_that_fails_on_the_raw_data_for_another_reason_does_not_run_on_the_model(self):
+        for why in ("HTTP 404: no package 'truth'", "HTTP 400: a given is required", "HTTP 503: starting", "HTTP 403: denied",
+                    "HTTP 400: missing '}' at '<EOF>'"):
+            with self.subTest(why=why), unittest.mock.patch.object(
+                    verify_goldens, "model_asker", side_effect=AssertionError("asked the model")):
+                got, _, said = self.refuse({"run: y2019 -> n": ([], why)}, evidence=[self.GAP])
+                self.assertEqual(got, [])
+                self.assertIn(why, said)
+
+    def test_rows_a_refusal_s_query_finds_are_settled_by_comparing_data_and_never_by_words(self):
+        one, years = [{"n": 12}], [{"first": 1950, "last": 2017}]
+        for said, rows, settled in (
+                ('[{"n": 12}]', one, True), ('{"n": 12}', one, True), ('[{"n": "12"}]', one, True),
+                ('[{"n": 12}]: none of the 12 has a family', one, True), ('[{"first": 1950, "last": 2017}]', years, True),
+                ('[{"d": "2019-05-01"}]', [{"d": "2019-05-01T00:00:00.000Z"}], True),
+                ('[{"b": "Wren"}, {"b": "Junco"}]', [{"b": "Junco"}, {"b": "Wren"}], True),
+                ('[{"b": "Wren", "x": null}]', [{"b": "Wren", "x": None}], True),
+                ('[{"d": "2019-05-01"}]', [{"d": "2019-05-01T10:00:00.000Z"}], False),
+                ('[{"name": null}]', [{"name": "Wren"}], False), ('[{"last": 2017}]', years, False),
+                ('[{"first": 1950, "last": 2017}]', [{"first": 1950, "last": 2019}], False),
+                ('[{"n": 12, "x": 1}]', one, False), ('[{"m": 12}]', one, False), ('[{"n": 12}, {"n": 12}]', one, False),
+                ('[{"b": "Wren"}, {"b": "Wren"}]', [{"b": "Junco"}, {"b": "Wren"}], False),
+                ("[]", one, False), ('[{"n": 0}]', one, False), ("[12]", one, False), ("12", one, False), ("[{", one, False),
+                ("One row: 0 of 12", one, False), ("One row: n 12", one, False), ("n = 12", one, False),
+                ("1 record checked: no rows", one, False), ("no rows", one, False), ("", one, False), (None, one, False),
+                ("One row: n 12", [{"n": 0}], True), ("anything", [], True)):
+            with self.subTest(said=said, rows=rows):
+                got = verify_goldens.refusal_check(
+                    {"evidence": [{"query": "run: a -> n", "result": said}]},
+                    lambda q: ([{"rows__": 5}] if "rows__" in q else rows, None))
+                self.assertEqual((bool(got.why), got.unclear), (not settled, not settled), got.why)
+                self.assertEqual(got.evidence, [{"query": "run: a -> n", "said": said, "rowsNow": rows}])
+
+    def test_a_refusal_no_agent_can_look_at_goes_to_a_person_and_a_verified_one_is_left_alone(self):
+        years = {"run: range": ([{"last": 2017}], None)}
+        words = [{"query": "run: range", "result": "One row: last 2017"}]
+        promoted, _, said = self.refuse(years, evidence=words)
+        self.assertEqual(promoted, [])
+        self.assertIn("evidence query 1 returned 1 row(s) with a value", said)
+        g = json.loads((self.tmp / "cases.jsonl").read_text().splitlines()[0])["golden"]
+        self.assertEqual((g["status"], g["needsReviewBecause"]), ("needs_review", "unchecked"))
+        promoted, ran, _ = self.refuse(years, evidence=words, status="verified")
+        g = json.loads((self.tmp / "cases.jsonl").read_text().splitlines()[0])["golden"]
+        self.assertEqual((promoted, ran, g["status"]), ([], [], "verified"))
 
     def test_a_value_free_set_is_not_reported_as_a_skipped_check(self):
         # There is nothing a truth server would have re-derived, so a missing
-        # one is not a check that did not happen -- and exit 3 would block
-        # `improve.py` over a check that does not apply.
+        # one is not a check that did not happen.
         self.write({"status": "verified", "kind": "criteria", "rubric": "r"})
         self.assertIsNone(verify(self.tmp, None, "samples",
                                  quiet=True)["skipped"])
@@ -588,8 +834,9 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def write_case(self, status="verified", ids=("measure:s:m",),
-                   verification=None):
-        g = {"status": status, "kind": "scalar", "value": {"v": 1}}
+                   verification=None, authority="data"):
+        g = {"status": status, "kind": "scalar", "value": {"v": 1}, "authority": authority,
+             "canonicalQuery": "run: s -> v"}
         if verification:
             g["verification"] = verification
         (self.tmp / "cases.jsonl").write_text(json.dumps(
@@ -629,27 +876,13 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
         r = verify(self.tmp, None, "samples", quiet=True, definitions=self.led)
         self.assertFalse(r["ledgerValidated"])
 
-    def test_promotion_through_the_ledger_still_needs_the_second_derivation(self):
-        # Validated definitions say the pieces are right; two derivations
-        # agreeing say the VALUE is. `verified` needs both.
+    def test_a_ledger_promotes_nothing(self):
+        # Validated definitions say the pieces are right, and nobody has checked the value.
         self.write_case(status="provisional")
         self.write_ledger(**{"measure:s:m": "agrees"})
-        r = verify(self.tmp, None, "samples", quiet=True, definitions=self.led,
-                   promote=True)
+        r = verify(self.tmp, None, "samples", quiet=True, definitions=self.led, promote=True)
         self.assertEqual(r["promoted"], [])
-        self.assertTrue(any("q1" in n for n in r["promotionNotes"]),
-                        r["promotionNotes"])
-
-    def test_promotion_through_the_ledger_names_the_ledger(self):
-        self.write_case(status="provisional",
-                        verification={"primaryAxis": "a", "variesAxis": "b"})
-        self.write_ledger(**{"measure:s:m": "agrees"})
-        r = verify(self.tmp, None, "samples", quiet=True, definitions=self.led,
-                   promote=True)
-        self.assertEqual(r["promoted"], ["q1"])
-        g = json.loads((self.tmp / "cases.jsonl").read_text())["golden"]
-        self.assertEqual(g["status"], "verified")
-        self.assertIn("definition ledger", g["verifiedBy"])
+        self.assertIn("q1: not promoted, the model server cannot be asked", r["promotionNotes"][0])
 
     def test_no_ledger_keeps_the_old_behaviour(self):
         self.write_case()
@@ -658,117 +891,254 @@ class TheCompositionRuleAtTheGate(unittest.TestCase):
         self.assertFalse(r["ledgerValidated"])
 
 
-class Promotion(unittest.TestCase):
-    """`--promote` is the ONLY thing that writes `golden.status`.
-
-    Without it the loop was closed: `skill:eval-import` stamps `provisional` on
-    every golden holding a value and enforces it on write, `skill:eval-answer`
-    refuses a verdict on one, and nothing promoted -- so an imported set was
-    unscorable forever and no file said why. These pin the standard it enforces
-    rather than a softer one.
-    """
+class PromoteBase(unittest.TestCase):
+    """`--promote` is the one command that verifies a golden. One with a value is handed to the confirming agent
+    (confirm_golden.py, whose own tests hold its rules). The servers and the agent are stand-ins: `served` is what
+    the model gives, `raw` what the truth package gives (None: the set names none), `verdict` what the agent says."""
 
     def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp())
-        (self.tmp / "set.json").write_text(
-            '{"name": "s", "truthPackage": "truth"}')
+        import confirm_golden
+        import golden_routes
+        import publisher_rest
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.tmp = pathlib.Path(t.name)
+        (self.tmp / "eval.toml").write_text('[model]\npublisher = "http://model"\nenvironment = "e"\npackage = "p"\n')
+        self.served, self.raw, self.verdict, self.calls = [{"x": 42}], None, "confirmed", []
+        self.conventions = []
+        for target, name, new in (
+                (publisher_rest, "package_identity", lambda *a: {"sourceContentSha": "m"}),
+                (publisher_rest, "served_model_files", lambda *a: ({"m.malloy": "source: t"}, None)),
+                (publisher_rest, "model_doc", lambda *a: {"givens": [{"name": "STORES"}]}),
+                (golden_routes, "SEND", lambda *a: {"rows": self.served, "error": None, "path": None}),
+                (verify_goldens, "truth_isolation_findings", lambda *a, **k: []),
+                (verify_goldens, "try_query", lambda *a, **k: (self.raw, None)),
+                (confirm_golden, "ask_agent", self.agent)):
+            p = unittest.mock.patch.object(target, name, new)
+            p.start()
+            self.addCleanup(p.stop)
 
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+    def agent(self, item, server, files, **kw):
+        self.calls.append((item, kw))
+        ran = {1: {"query": "run: t -> check", "rows": self.served, "outcome": "rows"}}
+        return {"reply": {"verdict": self.verdict, "why": "nothing twice", "checks": [{"n": 1, "shows": "one row"}]},
+                "ran": ran, "costUsd": 0.2, "error": None}
 
-    def case(self, **golden):
-        g = {"status": "provisional", "kind": "scalar", "value": 42}
-        g.update(golden)
-        return {"qid": "q1", "question": "x", "golden": g}
+    def case(self, qid="q1", split="dev", **golden):
+        g = {"status": "provisional", "kind": "scalar", "value": {"x": 42}, "authority": "data",
+             "canonicalQuery": "run: t -> x", **golden}
+        return {"qid": qid, "question": "x", "split": split, "golden": g}
 
-    def write(self, case):
-        (self.tmp / "cases.jsonl").write_text(json.dumps(case) + "\n")
+    def promote(self, *cases, promote=True, **kw):
+        if cases:
+            (self.tmp / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        (self.tmp / "set.json").write_text(json.dumps({
+            "name": "s", "conventions": self.conventions, **({"truthPackage": "truth"} if self.raw is not None else {})}))
+        kw.setdefault("quiet", True)
+        return verify(self.tmp, "http://truth" if self.raw is not None else None, "samples", promote=promote, **kw)
 
-    def run_promote(self, case, value_status="ok"):
-        self.write(case)
-        with unittest.mock.patch.object(
-                verify_goldens, "check_value",
-                return_value=(value_status, "", [{"x": 42}])):
-            r = verify(self.tmp, "http://truth", "samples", promote=True,
-                       quiet=True)
-        stored = json.loads((self.tmp / "cases.jsonl").read_text())
-        return r, stored
+    def golden(self):
+        return json.loads((self.tmp / "cases.jsonl").read_text().splitlines()[0])["golden"]
 
-    SECOND = {"verification": {"primaryAxis": "day", "variesAxis": "region"}}
 
-    def test_a_re_derived_golden_with_a_second_derivation_promotes(self):
-        r, stored = self.run_promote(self.case(**self.SECOND))
-        self.assertEqual(r["promoted"], ["q1"])
-        self.assertEqual(stored["golden"]["status"], "verified")
-        self.assertEqual(stored["golden"]["verifiedBy"],
-                         "verify_goldens.py --promote")
+class Promotion(PromoteBase):
+    def test_with_no_raw_data_a_confirmed_golden_is_verified_on_the_model(self):
+        r = self.promote(self.case())
+        self.assertEqual((r["promoted"], bool(r["skipped"]), len(self.calls)), (["q1"], True, 1))
+        g = self.golden()
+        self.assertEqual((g["status"], verify_goldens.golden_rules.rests_on(g)), ("verified", "model"))
 
-    def test_promotion_does_not_bump_goldenRevision(self):
-        # The VALUE did not move, so scores taken against it stay comparable.
-        # Bumping would have read as a golden repair and invalidated them.
-        case = self.case(**self.SECOND)
-        case["goldenRevision"] = 3
-        _, stored = self.run_promote(case)
-        self.assertEqual(stored["goldenRevision"], 3)
+    def exits(self, *cases):
+        """What `verify --promote` exits with on these goldens, no truth package named, and what it says."""
+        (self.tmp / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        (self.tmp / "set.json").write_text('{"name": "s"}')
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+            return verify_goldens.main(["--set", str(self.tmp), "--promote"]), out.getvalue()
 
-    def test_one_derivation_agreeing_with_itself_does_not_promote(self):
-        r, stored = self.run_promote(self.case())
-        self.assertEqual(r["promoted"], [])
-        self.assertEqual(stored["golden"]["status"], "provisional")
-        self.assertIn("no second derivation", r["promotionNotes"][0])
+    def test_a_promotion_with_no_truth_package_that_did_what_was_asked_exits_0_and_says_what_it_rests_on(self):
+        rubric = {"qid": "r", "question": "x", "split": "dev", "golden": {
+            "status": "provisional", "kind": "criteria", "rubric": "by region"}}
+        rc, said = self.exits(self.case(), self.case("q2", status="verified"), rubric)
+        self.assertEqual(rc, 0, said)
+        self.assertIn("2 golden(s) promoted with no truth server: 1 rest on the published model alone", said)
+        self.assertEqual(self.exits(self.case(status="verified"))[0], 0)   # nothing waited for it
 
-    def test_a_drifted_value_does_not_promote(self):
-        r, stored = self.run_promote(self.case(**self.SECOND),
-                                     value_status="diff")
-        self.assertEqual(r["promoted"], [])
-        self.assertEqual(stored["golden"]["status"], "provisional")
+    def test_a_promotion_that_left_a_golden_as_it_was_or_failed_still_fails(self):
+        attested = self.case("q2", authority="attested_value")
+        rc, said = self.exits(self.case(), attested)
+        self.assertEqual(rc, verify_goldens.CANNOT_RUN, said)
+        self.assertIn("promoted 1 golden(s) and held back 1: provisional: q2", said)
+        rc, said = self.exits(self.case(), {**attested, "qid": "sealed", "split": "holdout"})
+        self.assertEqual(rc, verify_goldens.CANNOT_RUN)
+        self.assertNotIn("sealed", said)
+        self.verdict = "wrong"
+        self.assertEqual(self.exits(self.case("q3"))[0], verify_goldens.CANNOT_RUN)
 
-    def test_their_own_query_agreeing_is_not_enough(self):
-        # The exact shape eval-import step 3 describes: their query, their
-        # number, agreeing. It ran against the model under test, so a model bug
-        # would certify its own golden.
-        r, _ = self.run_promote(
-            self.case(verifiedBy="authored_query", canonicalQuery="run: a"))
-        self.assertEqual(r["promoted"], [])
+    def test_a_promotion_that_held_one_golden_back_fails_and_says_which_kind(self):
+        import confirm_golden
+        for verdict in ("wrong", "cannot_tell"):
+            def agent(item, *a, **kw):
+                got = self.agent(item, *a, **kw)
+                if item["question"] == "the other":
+                    got["reply"] = {**got["reply"], "verdict": verdict, "missing": "a field"}
+                return got
+            with self.subTest(verdict), unittest.mock.patch.object(confirm_golden, "ask_agent", agent):
+                rc, said = self.exits(self.case(f"a-{verdict}"), {**self.case(f"b-{verdict}"), "question": "the other"})
+                self.assertEqual(rc, verify_goldens.CANNOT_RUN, said)
+                self.assertIn(f"promoted 1 golden(s) and held back 1: {verdict}: b-{verdict}", said)
+        self.assertEqual(self.exits(self.case("c"), self.case("d"))[0], 0)
 
-    def test_invalid_and_ambiguous_never_promote(self):
-        # Judgements about the key that a re-derivation cannot make. They go
-        # through the golden side door and a person settles them.
-        for status in ("invalid", "ambiguous"):
+    def test_with_raw_data_the_label_says_both(self):
+        self.raw = [{"x": 42}]
+        self.assertEqual(self.promote(self.case())["promoted"], ["q1"])
+        self.assertEqual(verify_goldens.golden_rules.rests_on(self.golden()), "both")
+
+    def test_raw_data_that_differs_goes_to_a_person_and_no_agent_is_asked(self):
+        self.raw = [{"x": 41}]
+        r = self.promote(self.case())
+        self.assertEqual((r["promoted"], self.calls), ([], []))
+        g = self.golden()
+        self.assertEqual((g["status"], g["needsReviewBecause"]), ("needs_review", "disagreed"))
+        self.assertIn("disagreed", r["promotionNotes"][0])
+        self.assertNotIn("41", r["promotionNotes"][0])
+
+    def test_what_the_agent_does_not_confirm_is_not_promoted_and_says_why(self):
+        self.verdict = "wrong"
+        r = self.promote(self.case())
+        self.assertEqual((r["promoted"], self.golden()["status"]), ([], "needs_review"))
+        self.assertEqual(r["promotionNotes"], ["q1: not promoted, wrong: nothing twice"])
+
+    def test_nothing_is_written_or_asked_without_the_flag(self):
+        self.promote(self.case(), promote=False)
+        self.assertEqual((self.golden()["status"], self.calls), ("provisional", []))
+
+    def test_only_a_provisional_golden_is_confirmed(self):
+        # A verified one is not paid for again, and `invalid` and `ambiguous` are a person's to settle.
+        for status in ("verified", "invalid", "ambiguous", "needs_review"):
             with self.subTest(status):
-                r, stored = self.run_promote(
-                    self.case(status=status, **self.SECOND))
-                self.assertEqual(r["promoted"], [])
-                self.assertEqual(stored["golden"]["status"], status)
+                self.assertEqual(self.promote(self.case(status=status))["promoted"], [])
+                self.assertEqual((self.golden()["status"], self.calls), (status, []))
 
-    def test_nothing_is_written_without_the_flag(self):
-        self.write(self.case(**self.SECOND))
-        with unittest.mock.patch.object(
-                verify_goldens, "check_value",
-                return_value=("ok", "", [{"x": 42}])):
-            r = verify(self.tmp, "http://truth", "samples", quiet=True)
-        self.assertEqual(r["promoted"], [])
-        self.assertEqual(
-            json.loads((self.tmp / "cases.jsonl").read_text())["golden"]["status"],
-            "provisional")
+    def test_a_named_question_is_asked_about_again_and_the_paid_calls_are_said(self):
+        self.promote(self.case())
+        self.verdict = "wrong"
+        for kw, calls, status in (({}, 1, "verified"), ({"qids": {"q1"}, "for_run": "w"}, 1, "verified"),
+                                  ({"qids": {"q1"}}, 2, "needs_review")):
+            with self.subTest(kw=kw), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.promote(quiet=False, **kw)
+                self.assertEqual((len(self.calls), self.golden()["status"]), (calls, status))
+                self.assertEqual("asked about again" in out.getvalue() and "a paid call each" in out.getvalue(), calls == 2)
 
-    def test_every_unpromoted_golden_says_why(self):
-        # A caller that asked for promotion and got none must learn the reason,
-        # or it is back to guessing at an invisible gate.
-        r, _ = self.run_promote(self.case())
-        self.assertEqual(len(r["promotionNotes"]), 1)
-        self.assertIn("q1", r["promotionNotes"][0])
+    def test_a_refreshed_value_is_the_one_confirmed(self):
+        self.raw = self.served = [{"x": 43}]
+        r = self.promote(self.case(), refresh=True)
+        self.assertEqual((r["refreshed"], r["promoted"], self.golden()["value"]), (["q1"], ["q1"], {"x": 43}))
+        self.assertEqual(self.calls[0][0]["value"], {"x": 43})
 
-    def test_blocker_reasons_are_distinct_per_cause(self):
-        s = pathlib.Path(self.tmp)
-        self.assertIn("already verified",
-                      promotion_blocker(self.case(status="verified"), s))
-        self.assertIn("holds no value",
-                      promotion_blocker(
-                          {"qid": "q1", "golden": {"status": "provisional",
-                                                   "kind": "criteria"}}, s))
-        self.assertIsNone(promotion_blocker(self.case(**self.SECOND), s))
+    def test_the_minutes_leave_the_rest_for_the_next_run(self):
+        cases = [self.case(f"q{i}") for i in range(6)]
+        r = self.promote(*cases, minutes=0)
+        self.assertEqual((len(r["promoted"]), len(r["promotionNotes"])), (4, 2))   # the first few always start
+        self.assertIn("Run --promote again", r["promotionNotes"][0])
+        self.assertEqual(len(self.promote()["promoted"]), 2)
+        self.assertEqual(len(self.calls), 6)
 
+    def test_a_convention_that_lists_its_questions_does_not_keep_its_golden_from_being_verified(self):
+        """Whether the list agrees with the goldens is the set's check (golden_rules.convention_findings)."""
+        summer = {"id": "n", "means": "n is counted", "source": {"by": "ops", "when": "2026-12-01"}, "questions": ["q1"]}
+        case = self.case(authority="business_definition", definitions=[
+            {"term": "n", "source": "attested", "convention": "n"}])
+        for convention, promoted, why in ((summer, ["q1"], ""),
+                                          ({**summer, "source": {}}, [], "does not say who or which document")):
+            with self.subTest(source=convention["source"]):
+                self.conventions = [convention]
+                r = self.promote(case)
+                self.assertEqual(r["promoted"], promoted, r["promotionNotes"])
+                self.assertIn(why, " ".join(r["promotionNotes"]))
+        rules = verify_goldens.golden_rules
+        self.assertEqual(rules.convention_findings([summer], [case]), [])
+        self.assertIn("the goldens resting on it are ['q1']",
+                      rules.convention_findings([{**summer, "questions": ["q2"]}], [case])[0])
+
+    def test_a_held_out_question_is_counted_in_print_and_never_named(self):
+        self.raw = [{"x": 42}]
+        cases = [self.case(q, split, **g) for q, split, g in (
+            ("q-ok", "dev", {}), ("q-held-ok", "holdout", {}),
+            ("q-alone", "dev", {"authority": None}), ("q-held-alone", "test", {"authority": None}),
+            ("q-held-rubric", "holdout", {"kind": "criteria", "rubric": "says so", "value": None}),
+            ("q-held-bare", "holdout", {"kind": "criteria", "value": None}),
+            ("q-moved", "dev", {"value": {"x": 41}, "status": "verified"}),
+            ("q-held-moved", "test", {"value": {"x": 41}, "status": "verified"}))]
+
+        def run(**kw):
+            shutil.rmtree(self.tmp / "held-out", ignore_errors=True)
+            shutil.rmtree(self.tmp / "gold", ignore_errors=True)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                self.promote(*cases, refresh=True, quiet=False, **kw)
+            return out.getvalue()
+        said = run()
+        self.assertNotIn("q-held", said)
+        for line in ("held out: diff 1, ok 2, skipped 2", "promoted 5 golden(s) to verified: q-ok, q-moved, 3 held out",
+                     "refreshed 2 golden(s): q-moved, 1 held out", "q-alone", "verified: 4 (q-ok, q-moved, 2 held out)"):
+            self.assertIn(line, said)
+        self.assertIn("q-held-ok", run(show_values=True))   # a person asked to read them
+
+    def test_a_query_carries_the_givens_the_truth_model_declares(self):
+        """A server answers 400 to a given it does not know, so a raw truth package is sent only its own."""
+        sent = []
+
+        def fake(*a, givens=None, **k):
+            sent.append((a[-1], givens))
+            return [{"x": 42}], None
+        self.raw = [{"x": 42}]
+        with unittest.mock.patch.object(verify_goldens, "try_query", fake):
+            self.promote({**self.case(), "givens": {"STORES": ["north"], "NOT_THERE": 1}}, promote=False)
+        self.assertEqual(sent, [("run: t -> x", {"STORES": ["north"]})])
+
+    def test_the_audit_passes_over_a_column_the_query_lacks_and_not_over_all_of_them(self):
+        for row, want in (({"rank": 1, "x": 42}, "ok"), ({"rank": 1}, "diff")):
+            got = verify_goldens.value_against(self.case(kind="rows", value=[row]), [{"x": 42}], self.tmp)[0]
+            self.assertEqual(got, want, row)
+
+    def test_a_golden_verified_on_the_model_with_no_raw_query_is_no_error(self):
+        """Whatever words an earlier version said it with. One with no query at all still is."""
+        self.raw = [{"x": 42}]
+        for more, drifted in (({"modelQuery": "run: t -> x"}, 0), ({}, 1), ({"modelQuery": "run: t -> x", "status": "provisional"}, 0)):
+            case = self.case(status="verified", verifiedBy="other words")
+            case["golden"] = {**case["golden"], "canonicalQuery": None, **more}
+            r = self.promote(case, promote=False)
+            self.assertEqual(r["drifted"], drifted, more)
+
+    def test_the_audit_does_not_call_a_query_written_on_the_model_drift(self):
+        """The raw data cannot run it, and no raw data is needed."""
+        self.raw = []
+        rests = verify_goldens.golden_rules.VERIFIED_BY_CONFIRMED
+        with unittest.mock.patch.object(verify_goldens, "try_query", lambda *a, **k: (None, "HTTP 400: 't' is not defined")):
+            for by, drifted in ((rests["model"], 0), (rests["raw"], 1), (rests["both"], 1)):
+                r = self.promote(self.case(status="verified", verifiedBy=by), promote=False)
+                self.assertEqual(r["drifted"], drifted, by)
+
+
+class ValueColumns(unittest.TestCase):
+    def test_a_scalar_key_names_its_columns(self):
+        self.assertEqual(verify_goldens.value_columns(
+            {"revenue": 1.0, "orders": 3, "round": 2, "currency": "USD"}, []),
+            ["revenue", "orders"])
+
+    def test_rows_take_the_fractional_columns_not_an_integer_group_by(self):
+        self.assertEqual(verify_goldens.value_columns(
+            [{"customer_id": 884, "spend": 8817.56}], []), ["spend"])
+        self.assertEqual(verify_goldens.value_columns(
+            [{"zone": "JFK", "rev": 1.5}], []), ["rev"])
+
+    def test_all_whole_numbers_require_every_numeric_column(self):
+        # A count cannot be told from an integer group-by, so both are required.
+        self.assertEqual(verify_goldens.value_columns(
+            [{"month": 1, "orders": 523}], []), ["month", "orders"])
+
+    def test_a_bare_key_is_read_through_the_truth_rows(self):
+        self.assertEqual(verify_goldens.value_columns(42, [{"x": 42}]), ["x"])
 
 
 class RequiredAndAcceptableOverlap(unittest.TestCase):
@@ -783,24 +1153,13 @@ class RequiredAndAcceptableOverlap(unittest.TestCase):
         self.assertTrue(dup[0].startswith("review "))
 
 
-class VerifiedOnArrival(Promotion):
-    """unanswerable and criteria goldens hold no value; the importer marks
-    them verified on arrival, and the promoter refused them, so a set that
-    imported them provisional could never score its refusal cases."""
+class VerifiedOnArrival(PromoteBase):
+    """A criteria golden holds no value; the promoter refused it, so a set that
+    imported one provisional could never score it."""
 
-    def test_an_unanswerable_golden_promotes(self):
-        r, stored = self.run_promote(
-            self.case(kind="unanswerable", value=None, rubric="decline"),
-            value_status="skipped")
-        self.assertEqual(r["promoted"], ["q1"])
-        self.assertEqual(stored["golden"]["verifiedBy"], "authored_criteria")
-
-    def test_a_criteria_golden_promotes(self):
-        r, stored = self.run_promote(
-            self.case(kind="criteria", value=None, rubric="REQUIRED: names X"),
-            value_status="skipped")
-        self.assertEqual(r["promoted"], ["q1"])
-        self.assertEqual(stored["golden"]["status"], "verified")
+    def test_a_criteria_golden_promotes_and_no_agent_is_asked(self):
+        r = self.promote(self.case(kind="criteria", value=None, rubric="REQUIRED: names X"))
+        self.assertEqual((r["promoted"], self.golden()["status"], self.calls), (["q1"], "verified", []))
 
     def test_criteria_is_skipped_by_the_value_check_not_an_error(self):
         # It has no canonicalQuery by design; "error" counted as drift and
@@ -813,43 +1172,40 @@ class VerifiedOnArrival(Promotion):
         self.assertEqual(status, "skipped")
 
 
-class Attestation(Promotion):
-    """The human path. A person vouches for a re-derived value that has no
-    second derivation, and the record says a person did, not a query."""
+class Attestation(PromoteBase):
+    """The human path, for a golden whose authority is an attested value. A person vouches, and the record says a
+    person did, not an agent. For any other authority --attest verifies nothing."""
 
-    def attest(self, case, value_status="ok", text="jane, 2026-09-14, rows checked by hand"):
-        self.write(case)
-        with unittest.mock.patch.object(
-                verify_goldens, "check_value",
-                return_value=(value_status, "", [{"x": 42}])):
-            r = verify(self.tmp, "http://truth", "samples", promote=True,
-                       quiet=True, attest=text)
-        return r, json.loads((self.tmp / "cases.jsonl").read_text())
+    def attest(self, x=42, **golden):
+        self.raw = [{"x": x}]
+        return self.promote(self.case(**golden), attest="jane, 2026-09-14, rows checked by hand")
 
     def test_attestation_promotes_and_records_who(self):
-        r, stored = self.attest(self.case())
-        self.assertEqual(r["promoted"], ["q1"])
-        self.assertEqual(r["attested"], ["q1"])
-        g = stored["golden"]
+        r = self.attest(authority="attested_value")
+        self.assertEqual((r["promoted"], r["attested"], self.calls), (["q1"], ["q1"], []))
+        g = self.golden()
         self.assertEqual(g["status"], "verified")
         self.assertTrue(g["verifiedBy"].startswith("attested: jane"))
-        self.assertEqual(g["verification"]["variesAxis"], "human-attestation")
         self.assertIn("attestation", g["verification"])
 
     def test_attestation_never_covers_a_drifted_value(self):
-        r, stored = self.attest(self.case(), value_status="diff")
-        self.assertEqual(r["promoted"], [])
-        self.assertEqual(stored["golden"]["status"], "provisional")
+        self.assertEqual(self.attest(41, authority="attested_value")["promoted"], [])
+        self.assertEqual(self.golden()["status"], "provisional")
 
-    def test_a_real_second_derivation_is_not_marked_attested(self):
-        r, stored = self.attest(self.case(**self.SECOND))
-        self.assertEqual(r["promoted"], ["q1"])
-        self.assertEqual(r["attested"], [])
-        self.assertEqual(stored["golden"]["verifiedBy"], "verify_goldens.py --promote")
+    def test_any_other_golden_is_confirmed_and_not_marked_attested(self):
+        r = self.attest()
+        self.assertEqual((r["promoted"], r["attested"], len(self.calls)), (["q1"], [], 1))
+        self.verdict = "wrong"
+        self.assertEqual((self.attest()["promoted"], len(self.calls)), (["q1"], 1))   # the same golden: nothing new to ask
+        r = self.promote(self.case(), attest="jane", qids={"q1"})
+        self.assertEqual((r["promoted"], len(self.calls)), ([], 2))
 
-    def test_without_attest_the_note_names_the_flag(self):
-        r, _ = self.run_promote(self.case())
-        self.assertIn("--attest", r["promotionNotes"][0])
+    def test_without_attest_the_note_says_what_it_waits_for(self):
+        for raw in (None, [{"x": 42}]):
+            self.raw = raw
+            r = self.promote(self.case(authority="attested_value"))
+            self.assertEqual((r["promoted"], self.calls), ([], []))
+            self.assertIn("--attest", r["promotionNotes"][0])
 
 
 class RubricFigures(unittest.TestCase):
@@ -917,7 +1273,7 @@ class RubricFigures(unittest.TestCase):
         # correct answer failed against prose one re-derivation out of date --
         # is NOT closed here. It is closed in the judge prompt, which is told
         # that where the rubric and the golden disagree about a figure, the
-        # golden is the key. That rule holds at any precision and needs no
+        # golden is the golden. That rule holds at any precision and needs no
         # regex. This test exists so nobody re-opens the floor without
         # re-measuring.
         f = verify_goldens.rubric_number_findings(self.case(
@@ -1105,8 +1461,26 @@ class NumericRendering(unittest.TestCase):
         # an exact compare rather than being guessed at.
         self.assertFalse(close_enough("C: 75.70", "C: 75.7", None))
 
+    def test_a_half_percent_key_does_not_match_one_point_six(self):
+        # The 0.011 absolute floor this replaced matched them.
+        self.assertFalse(close_enough(0.005, 0.016, None))
+        self.assertFalse(close_enough("0.005", 0.016, None))
+
+    def test_a_key_matches_to_half_its_last_stated_place(self):
+        # The floor's one real case: a golden written to fewer places than the
+        # query returns.
+        self.assertTrue(close_enough(75.7, 75.74, None))
+        self.assertFalse(close_enough(75.7, 75.76, None))
+        self.assertTrue(close_enough("12.34", 12.3449, None))
+        self.assertFalse(close_enough(12.35, 12.36, None))
+        self.assertTrue(close_enough(12.3, 12.31, 1))    # `round` states the places
+
+    def test_an_integer_key_is_exact_up_to_the_relative_tolerance(self):
+        self.assertFalse(close_enough(91, 91.4, None))
+        self.assertTrue(close_enough(1830000, 1830000.5, None))   # within 1e-6 of the larger
+
 class VerifyQuotedFigures(unittest.TestCase):
-    """Query the numbers a prose answer key quotes, and keep the query.
+    """Query the numbers a prose golden quotes, and keep the query.
 
     The case this exists for: a criteria golden's note said "by order count it
     is Amelia Cohen (80 orders)". 80 was three customers who share a name,
@@ -1186,6 +1560,36 @@ class VerifyQuotedFigures(unittest.TestCase):
         self.assertEqual(out[0]["why"],
                          "confirmed without the query that computed it")
 
+    def reply(self, verdict, computed):
+        return self.cli(json.dumps({"verdict": verdict, "query": "q", "computed": computed,
+                                    "why": "w"}))
+
+    def test_the_script_compares_the_number_not_the_checker(self):
+        # Before: the prompt said `confirmed` "only when your query produced
+        # this figure" and named no tolerance, so each checker chose its own.
+        case = self.case("The total was 8,817.56 last year.")
+        for said, computed, want in (("confirmed", "8817.561", "confirmed"),
+                                     ("contradicted", "8817.559", "confirmed"),
+                                     ("confirmed", "8817.62", "contradicted"),
+                                     ("confirmed", 9000, "contradicted"),
+                                     ("contradicted", "8,817.56", "confirmed")):
+            with self.subTest(said=said, computed=computed):
+                out = verify_goldens.verify_figures(case, self.args(), run=self.reply(said, computed))
+                self.assertEqual(out[0]["verdict"], want)
+                if said != want:
+                    self.assertIn("golden_rules.close_enough", out[0]["why"])
+
+    def test_a_confirmation_with_no_number_is_unverifiable(self):
+        out = verify_goldens.verify_figures(self.case("We sold 12,345 units."), self.args(),
+                                            run=self.reply("confirmed", "about twelve thousand"))
+        self.assertEqual(out[0]["verdict"], "unverifiable")
+        self.assertEqual(out[0]["why"], "confirmed without a number the script can compare")
+
+    def test_the_prompt_names_no_tolerance_and_asks_for_the_unit(self):
+        self.assertIn("A script compares `computed` with the figure", verify_goldens.FIGURE_JUDGE)
+        self.assertIn("in the unit the sentence uses", verify_goldens.FIGURE_JUDGE)
+        self.assertNotIn("only when your query produced this figure", verify_goldens.FIGURE_JUDGE)
+
     def test_a_verdict_outside_the_vocabulary_is_unverifiable(self):
         out = verify_goldens.verify_figures(
             self.case("We sold 12,345 units."), self.args(),
@@ -1217,6 +1621,8 @@ class VerifyQuotedFigures(unittest.TestCase):
         then parses as empty and every figure reads `unverifiable`) or stops
         granting the curl the prompt tells the agent to use.
         """
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-loop" / "scripts"))
+        from agent_harness import NEEDED_FLAGS as needed
         with tempfile.TemporaryDirectory() as d:
             argv_log = pathlib.Path(d) / "argv.json"
             reply = json.dumps({"query": "run: t -> { aggregate: n is count() }",
@@ -1226,6 +1632,9 @@ class VerifyQuotedFigures(unittest.TestCase):
             fake.write_text(
                 "#!/usr/bin/env python3\n"
                 "import json, sys\n"
+                "if sys.argv[1] in ('--help', '--version'):\n"
+                f"    print({' '.join(needed)!r})\n"
+                "    sys.exit(0)\n"
                 f"open({str(argv_log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
                 "if 'stream-json' not in sys.argv:\n"
                 "    print('prose, as claude -p prints without the flag')\n"
@@ -1305,6 +1714,97 @@ class HeldGoldensAreNotReDerived(unittest.TestCase):
         self.assertEqual(got, "ok")
 
 
+class ADifferenceAPersonHoldsIsNoDrift(unittest.TestCase):
+    """A golden from the model that the raw data contradicts waits for a person. Counted as drift, it stopped every
+    run of the set, and `--refresh` wrote the raw value over it, before and after the person said which is right."""
+    A = argparse.Namespace(rewrite=False, publisher="http://x", environment="e", truth_package="t",
+                           truth_model="truth.malloy")
+
+    G = {"kind": "scalar", "status": "provisional", "canonicalQuery": "run: t -> { aggregate: n }", "value": {"n": 2}}
+
+    def check(self, golden, *raw, err=None):
+        with unittest.mock.patch.object(verify_goldens, "try_query",
+                                        return_value=(None if err else list(raw) or [{"n": 1}], err)):
+            return check_value({"qid": "q", "golden": golden}, self.A)[0]
+
+    def held(self, raw_value=({"n": 1},), cut=False, **golden):
+        """(waiting for a person, a person said the model is right)."""
+        rules = verify_goldens.golden_rules
+        waits = rules.mark_disagreed({**self.G, **golden}, "m", at="now", raw_value=list(raw_value), cut=cut)
+        return waits, rules.resolve_disagreement(waits, "model", "ann", "a sentence of twenty letters", "now")
+
+    def test_it_is_excused_only_while_both_sides_are_what_the_person_saw(self):
+        waits, settled = self.held()
+        rewritten = {"value": {"n": 99}}
+        for name, edit, raw, err, changed in (
+                ("both unchanged", {}, {"n": 1}, None, False), ("raw moved", {}, {"n": 50}, None, True),
+                ("raw now gives the golden's value", {}, {"n": 2}, None, True),
+                ("value rewritten", rewritten, {"n": 1}, None, True),
+                ("timed out", {}, None, "timed out", False), ("HTTP 403", {}, None, "HTTP 403: no", False),
+                ("rewritten and timed out", rewritten, None, "timed out", True)):
+            with self.subTest(name):
+                self.assertEqual(self.check({**settled, **edit}, raw, err=err), "changed" if changed else "skipped")
+                for status in ("needs_review", "provisional"):
+                    self.assertEqual(self.check({**waits, **edit, "status": status}, raw, err=err),
+                                     "changed_waiting" if changed else "skipped")
+
+    def test_of_a_value_that_was_cut_the_rows_kept_are_compared(self):
+        for cut, more in ((True, "skipped"), (False, "changed")):
+            _, settled = self.held([{"n": 1}, {"n": 3}], cut, kind="rows", value=[{"n": 2}])
+            self.assertEqual(self.check(settled, {"n": 1}, {"n": 3}, {"n": 4}), more)
+            self.assertEqual(self.check(settled, {"n": 1}, {"n": 5}, {"n": 4}), "changed")
+
+    def test_what_changed_is_said_a_waiting_one_stops_nothing_and_refresh_keeps_the_value(self):
+        waits, settled = self.held()
+        for golden, stops in ((waits, 0), (settled, 1)):
+            for qid, split in (("q1", "dev"), ("q-held", "holdout")):
+                with self.subTest(stops=stops, qid=qid), tempfile.TemporaryDirectory() as d:
+                    f = pathlib.Path(d) / "cases.jsonl"
+                    f.write_text(json.dumps({"qid": qid, "question": "x", "split": split, "golden": golden}) + "\n")
+                    (pathlib.Path(d) / "set.json").write_text('{"name": "s", "truthPackage": "truth"}')
+                    with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"n": 50}], None)), \
+                            unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", lambda *a, **k: []), \
+                            contextlib.redirect_stdout(io.StringIO()) as out:
+                        r = verify(pathlib.Path(d), "http://truth", "e", refresh=True)
+                    hard = [x for x in r["findings"] if not x.startswith("review ")]
+                    self.assertEqual((r["drifted"], len(hard), len(r["findings"]), r["refreshed"]), (stops, stops, 1, []))
+                    [now] = verify_goldens.ledger.read_cases(pathlib.Path(d))
+                    self.assertEqual(now["golden"], golden)
+                    self.assertIn("what the raw data gives changed", out.getvalue())
+                    self.assertIn("a person decides again", out.getvalue())
+                    self.assertNotIn("50", out.getvalue())
+                    self.assertNotIn("q-held", out.getvalue())
+
+    def test_refresh_never_writes_over_a_value_the_model_gave(self):
+        """Also one scored again with the difference still on it, which the plain check holds to the raw data."""
+        waits, _ = self.held()
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "cases.jsonl"
+            f.write_text(json.dumps({"qid": "q1", "question": "x", "golden": {**waits, "status": "verified"}}) + "\n")
+            (pathlib.Path(d) / "set.json").write_text('{"name": "s", "truthPackage": "truth"}')
+            with unittest.mock.patch.object(verify_goldens, "try_query", return_value=([{"n": 50}], None)), \
+                    unittest.mock.patch.object(verify_goldens, "truth_isolation_findings", lambda *a, **k: []):
+                r = verify(pathlib.Path(d), "http://truth", "e", refresh=True, quiet=True)
+            self.assertEqual((r["refreshed"], json.loads(f.read_text())["golden"]["value"]), ([], {"n": 2}))
+            self.assertIn("the model gave", " ".join(r["findings"]))
+
+    def test_it_is_skipped_while_it_waits_and_once_the_model_is_said_right(self):
+        rules = verify_goldens.golden_rules
+        g = {"kind": "scalar", "status": "provisional", "canonicalQuery": "run: t -> { aggregate: n }",
+             "value": {"n": 2}}
+        self.assertEqual(self.check(g), "diff")
+        waits = rules.mark_disagreed(g, "run: m -> { aggregate: n }", at="now", raw_value=[{"n": 1}])
+        self.assertEqual(self.check(waits), "skipped")
+        why = "a sentence of twenty letters"
+        self.assertEqual(self.check(rules.resolve_disagreement(waits, "model", "ann", why, "now")), "skipped")
+        # The raw data's value is held to the raw data, on either way in.
+        self.assertEqual(self.check(rules.resolve_disagreement(waits, "raw", "ann", why, "now")), "ok")
+        from_raw = rules.mark_disagreed(g, "run: m -> { aggregate: n }", at="now", model_value=[{"n": 3}])
+        self.assertEqual([self.check(from_raw), self.check(from_raw, {"n": 2})], ["changed_waiting", "skipped"])
+        said = rules.resolve_disagreement(from_raw, "model", "ann", why, "now")
+        self.assertEqual([self.check(said), self.check(said, {"n": 2})], ["changed", "skipped"])
+
+
 class ANotQueryableKeyNamesItsRootSource(unittest.TestCase):
     """A set authored before its truth package existed replays packaged views;
     the truth server answers 404 for each, and the bare message sent a reader
@@ -1313,7 +1813,7 @@ class ANotQueryableKeyNamesItsRootSource(unittest.TestCase):
     def test_the_root_source_and_the_remedy_are_in_the_detail(self):
         a = argparse.Namespace(rewrite=False, publisher="http://x", environment="e",
                                truth_package="t", truth_model="truth.malloy")
-        case = {"qid": "s-2", "golden": {"kind": "scalar", "status": "provisional",
+        case = {"qid": "s-2", "golden": {"kind": "scalar", "status": "verified",
                                           "canonicalQuery": "run: orders -> { aggregate: n }",
                                           "value": {"n": 1}}}
         err = 'HTTP 404: {"code":404,"message":"Query target is not queryable."}'
@@ -1389,6 +1889,16 @@ class RowsGoldenInAFile(unittest.TestCase):
         status, detail, _ = self.check([{"enabled": True}])
         self.assertEqual((status, detail), ("ok", "1 rows"))
 
+    def test_an_empty_rows_golden_is_drift_when_the_query_returns_rows(self):
+        c = {"qid": "q", "golden": {"kind": "rows", "value": [],
+                                    "canonicalQuery": "run: t -> { ... }"}}
+        with unittest.mock.patch("verify_goldens.try_query",
+                                 return_value=([{"total": 12}], None)):
+            self.assertEqual(check_value(c, self.a)[:2],
+                             ("diff", "golden has 0 rows, query returned 1"))
+        with unittest.mock.patch("verify_goldens.try_query", return_value=([], None)):
+            self.assertEqual(check_value(c, self.a)[:2], ("ok", "0 rows"))
+
     def test_an_unreadable_file_is_an_error_naming_the_path(self):
         c = {"qid": "q", "golden": {"kind": "rows", "path": "gold/none.csv",
                                     "canonicalQuery": "run: t -> { ... }"}}
@@ -1398,6 +1908,119 @@ class RowsGoldenInAFile(unittest.TestCase):
         self.assertEqual(status, "error")
         self.assertIn("gold/none.csv", detail)
 
+
+class HostedTruth(unittest.TestCase):
+    """A truth package published on a host, reached through hosted_query."""
+
+    HOSTED = {"mcp_url": "u", "server": "s", "organization": "o",
+              "environment": "e", "workdir": pathlib.Path("/tmp")}
+
+    def args(self):
+        return argparse.Namespace(publisher=None, environment="e",
+                                  truth_package="shop-truth",
+                                  truth_model="truth.malloy", rewrite=False,
+                                  hosted=self.HOSTED)
+
+    def case(self, value):
+        return {"qid": "q", "golden": {"kind": "scalar", "status": "verified",
+                                       "canonicalQuery": "run: t -> {}",
+                                       "value": value}}
+
+    def test_the_value_check_goes_to_the_host_not_a_publisher(self):
+        with unittest.mock.patch.object(
+                verify_goldens, "hosted_truth_query",
+                return_value=([{"n": 42}], None)) as hq, \
+                unittest.mock.patch.object(verify_goldens, "try_query") as tq:
+            status, _detail, _rows = verify_goldens.check_value(
+                self.case({"n": 42}), self.args())
+        self.assertEqual(status, "ok")
+        hq.assert_called_once()
+        tq.assert_not_called()
+
+    def test_a_host_value_that_differs_is_drift(self):
+        with unittest.mock.patch.object(verify_goldens, "hosted_truth_query",
+                                        return_value=([{"n": 41}], None)):
+            status, _d, _r = verify_goldens.check_value(
+                self.case({"n": 42}), self.args())
+        self.assertEqual(status, "diff")
+
+    def test_a_cut_page_is_an_error_not_rows(self):
+        # Compared against the first N rows of a longer result, a golden would
+        # pass or fail on the cut.
+        fake = types.SimpleNamespace(
+            Target=lambda **kw: kw,
+            query=lambda *a, **k: ([{"n": 1}], True, None))
+        with unittest.mock.patch.dict(sys.modules, {"hosted_query": fake}):
+            rows, err = verify_goldens.hosted_truth_query(
+                self.HOSTED, "p", "m", "run: t -> {}")
+        self.assertEqual(rows, [])
+        self.assertIn("row limit", err)
+
+    def test_a_host_error_is_returned_as_the_error(self):
+        fake = types.SimpleNamespace(
+            Target=lambda **kw: kw,
+            query=lambda *a, **k: ([], False, "403 forbidden"))
+        with unittest.mock.patch.dict(sys.modules, {"hosted_query": fake}):
+            _rows, err = verify_goldens.hosted_truth_query(
+                self.HOSTED, "p", "m", "run: t -> {}")
+        self.assertEqual(err, "403 forbidden")
+
+    def test_a_truth_package_that_is_the_package_under_test_is_refused(self):
+        self.assertTrue(verify_goldens.hosted_isolation_findings(
+            "ecommerce", "ecommerce"))
+        self.assertEqual(verify_goldens.hosted_isolation_findings(
+            "ecommerce-truth", "ecommerce"), [])
+
+    def test_the_cli_refuses_two_truth_servers(self):
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(err):
+            verify_goldens.main(["--set", "s", "--publisher", "http://x",
+                                 "--truth-mcp-url", "u",
+                                 "--truth-organization", "o",
+                                 "--environment", "e"])
+        self.assertIn("--truth-mcp-url and --publisher name two truth servers",
+                      err.getvalue())
+
+    def test_a_truth_section_in_eval_toml_is_not_a_second_server(self):
+        # [truth] fills --publisher from config; it used to do so before the
+        # check, so --truth-mcp-url was refused on every set with one.
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "set.json").write_text('{"name": "s", "truthPackage": "t"}')
+        (tmp / "eval.toml").write_text(
+            '[truth]\nenvironment = "truth"\nport = 4881\n')
+        seen = {}
+        with unittest.mock.patch.object(
+                verify_goldens, "verify",
+                side_effect=lambda *a, **k: seen.update(publisher=a[1], hosted=k["hosted"])
+                or {"findings": [], "drifted": []}):
+            verify_goldens.main(["--set", str(tmp), "--truth-mcp-url", "u",
+                                 "--truth-organization", "o", "--environment", "e"])
+        self.assertIsNone(seen["publisher"])
+        self.assertEqual(seen["hosted"]["mcp_url"], "u")
+
+    def test_the_truth_version_in_eval_toml_reaches_every_truth_query(self):
+        # `<target>-opt`'s latest can lack the truth model; [truth] version
+        # pins the one that has it, for the value check and the second route.
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "set.json").write_text('{"name": "s", "truthPackage": "t-opt"}')
+        (tmp / "eval.toml").write_text(
+            '[truth]\nenvironment = "demo"\npublisher = "https://d"\nversion = "0.1.2"\n')
+        seen = {}
+        with unittest.mock.patch.object(
+                verify_goldens, "verify",
+                side_effect=lambda *a, **k: seen.update(k) or {"findings": [], "drifted": []}):
+            verify_goldens.main(["--set", str(tmp)])
+        self.assertEqual(seen["truth_version"], "0.1.2")
+        a = argparse.Namespace(publisher="https://d", environment="demo", truth_package="t-opt",
+                               truth_model="truth/truth.malloy", rewrite=False, hosted=None,
+                               truth_version="0.1.2", set_dir=tmp)
+        with unittest.mock.patch.object(verify_goldens, "try_query",
+                                        return_value=([{"n": 1}], None)) as tq:
+            verify_goldens.check_value({"qid": "q1", "golden": {
+                "kind": "scalar", "value": {"n": 1}, "canonicalQuery": "run: t -> {}"}}, a)
+        self.assertEqual(tq.call_args.kwargs["version"], "0.1.2")
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,70 @@
+{
+  "extracts": [
+    {
+      "target": "credible.arrs",
+      "targetKind": "source",
+      "queryName": "arrs",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "nums",
+          "type": "array",
+          "elementType": "number"
+        },
+        {
+          "name": "rec",
+          "type": "record"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "each array value",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "v": "1n",
+            "c": 1
+          },
+          {
+            "v": "2n",
+            "c": 1
+          },
+          {
+            "v": null,
+            "c": 2
+          }
+        ]
+      },
+      {
+        "query": "a record's member",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "id": "1n",
+            "a": "1n",
+            "b": "x"
+          },
+          {
+            "id": "2n",
+            "a": "2n",
+            "b": "y"
+          },
+          {
+            "id": "3n",
+            "a": null,
+            "b": null
+          }
+        ]
+      }
+    ]
+  ]
+}

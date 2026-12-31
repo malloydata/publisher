@@ -20,12 +20,13 @@ import {
    type MetricsHarness,
 } from "../../../test_helpers/metrics_harness";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
-import { errorCodeOf } from "./error_code";
-import { BilledReadNotCapturedError } from "./materialization_build_session";
+import { errorCodeOf } from "../../../error_code";
+import { BilledReadNotCapturedError } from "./billed_read_error";
 import {
    buildKindOf,
    buildKindsByAddress,
    failureClassOf,
+   reportSourceFailed,
    RUN_TRIGGERS,
    RunTelemetry,
    runTriggerOf,
@@ -187,12 +188,13 @@ describe("run telemetry through the build loop", () => {
    const instruction = (id: string, table: string): BuildInstruction => ({
       sourceEntityId: id,
       materializedTableId: `mt-${table}`,
+      generation: 1,
       physicalTableName: table,
       realization: "COPY",
    });
 
    /**
-    * Two database `#@ persist` sources, built by `buildOneSource`; the first
+    * Two database `#(materialize)` sources, built by `buildOneSource`; the first
     * gated by `#(authorize)` when `gateFirst`, so the eligibility gate
     * refuses it.
     */
@@ -228,6 +230,7 @@ describe("run telemetry through the build loop", () => {
          "run-1",
          opts.mode ?? "orchestrated",
          "pkg",
+         { environmentName: "analytics", version: "1.2.0" },
       );
       const result = await withRunTelemetry(telemetry, () =>
          (
@@ -250,7 +253,6 @@ describe("run telemetry through the build loop", () => {
                ],
                seedEntries: {},
                signal: (opts.abort ?? new AbortController()).signal,
-               strict: false,
             })
             .then(
                (value) => ({ value }),
@@ -315,6 +317,8 @@ describe("run telemetry through the build loop", () => {
          meta: {
             runId: "run-1",
             packageName: "pkg",
+            environmentName: "analytics",
+            version: "1.2.0",
             sourceEntityId: "a1aaaaaaaaaaaaaa",
             sourceName: "s1",
             kind: "persist",
@@ -326,6 +330,28 @@ describe("run telemetry through the build loop", () => {
             // An auto-run made the name.
             physicalTable: "s1_v1",
          },
+      });
+      expect(finished[0].meta).not.toHaveProperty("destinationName");
+   });
+
+   it("logs a reported zero as bytesRead 0 and rows 0", async () => {
+      const build = sinon
+         .stub()
+         .callsFake(
+            async ({ instruction: i }: { instruction: BuildInstruction }) =>
+               entryFor(i.sourceEntityId, {
+                  queryCostBytes: 0,
+                  rowCount: 0,
+               }),
+         );
+      await runLoop(build, { mode: "orchestrated" });
+
+      const [finished] = captured.logs.filter(
+         (l) => l.message === "materialization.build.finished",
+      );
+      expect(finished.meta).toMatchObject({
+         bytesRead: 0,
+         rows: 0,
       });
    });
 
@@ -585,18 +611,24 @@ describe("run events", () => {
    afterEach(() => captured.restore());
 
    it("logs run.started and run.finished with the spec's fields and levels", () => {
-      const run = new RunTelemetry("run-9", "orchestrated", "pkg");
+      const startedAt = Date.now() - 1200;
+      const run = new RunTelemetry(
+         "run-9",
+         "orchestrated",
+         "pkg",
+         {},
+         startedAt,
+      );
       run.started("orchestrator", 3);
       run.tally.built = 2;
       run.tally.failed = 1;
-      run.finished("partial", 1200);
-      run.finished("success", 10);
+      run.finished("partial");
+      run.finished("success");
       run.finished(
          "failed",
-         20,
          Object.assign(new Error("SELECT 'x' failed"), { code: "XX000" }),
       );
-      run.finished("cancelled", 30, new Error("Build cancelled"));
+      run.finished("cancelled", new Error("Build cancelled"));
 
       expect(captured.logs.map((l) => [l.message, l.level])).toEqual([
          ["materialization.run.started", "info"],
@@ -617,12 +649,14 @@ describe("run events", () => {
          packageName: "pkg",
          mode: "orchestrated",
          outcome: "partial",
-         durationMs: 1200,
+         durationMs: expect.any(Number),
          built: 2,
          reused: 0,
          refused: 0,
          failed: 1,
       });
+      // Measured from the run's start, which the telemetry holds.
+      expect(captured.logs[1].meta?.durationMs).toBeGreaterThanOrEqual(1200);
       expect(captured.logs[3].meta).toMatchObject({ code: "XX000" });
       expect(JSON.stringify(captured.logs)).not.toContain("SELECT");
       // A cancellation keeps the code of what ended it: an abort can race a
@@ -631,6 +665,67 @@ describe("run events", () => {
          outcome: "cancelled",
          code: "Error",
       });
+   });
+});
+
+describe("a runtime timeout in a run's logs (N-09)", () => {
+   let captured: ReturnType<typeof captureLogs>;
+   beforeEach(() => {
+      captured = captureLogs();
+   });
+   afterEach(() => captured.restore());
+
+   /** What a cut BigQuery results poll throws: Bun's `TimeoutError`, code 23. */
+   const timedOut = () =>
+      new DOMException("The operation timed out.", "TimeoutError");
+
+   it("carries the runtime's text beside its bare code", () => {
+      expect(timedOut().code).toBe(23);
+      const run = new RunTelemetry("run-t", "auto", "pkg");
+      run.finished("failed", new Error("wrapped", { cause: timedOut() }));
+      reportSourceFailed(
+         {
+            name: "orders",
+            sourceEntityId: "abc",
+            kind: "persist",
+            tier: "database",
+            method: "full",
+         } as never,
+         timedOut(),
+         "unknown" as never,
+         false,
+      );
+      const [finished, failed] = captured.logs;
+      expect(finished.meta).toMatchObject({
+         code: "23",
+         detail: "The operation timed out.",
+      });
+      expect(failed.message).toBe("materialization.build.failed");
+      expect(failed.meta).toMatchObject({
+         code: "23",
+         detail: "The operation timed out.",
+      });
+   });
+
+   it("carries no text for any other error", () => {
+      const run = new RunTelemetry("run-u", "auto", "pkg");
+      run.finished(
+         "failed",
+         Object.assign(new Error("SELECT 'x' failed"), { code: "XX000" }),
+      );
+      // A numeric code whose error is not the runtime's own keeps its text out.
+      run.finished(
+         "failed",
+         Object.assign(new Error("SELECT 1"), {
+            name: "TimeoutError",
+            code: 7,
+         }),
+      );
+      expect(captured.logs.map((l) => l.meta.detail)).toEqual([
+         undefined,
+         undefined,
+      ]);
+      expect(JSON.stringify(captured.logs)).not.toContain("SELECT");
    });
 });
 
@@ -656,7 +751,7 @@ describe("run telemetry review findings", () => {
       const connection = {
          runSQL: sinon.stub().resolves(),
       } as unknown as MalloyConnection;
-      // A base and its `extend` (`#@ persist` is inherited) share one
+      // A base and its `extend` (`#(materialize)` is inherited) share one
       // content address: one table, one build.
       const compiled = compiledWith(
          {
@@ -713,19 +808,20 @@ describe("run telemetry review findings", () => {
                {
                   sourceEntityId: "a1aaaaaaaaaaaaaa",
                   materializedTableId: "mt-1",
+                  generation: 1,
                   physicalTableName: "t1",
                   realization: "COPY",
                },
                {
                   sourceEntityId: "a2bbbbbbbbbbbbbb",
                   materializedTableId: "mt-2",
+                  generation: 1,
                   physicalTableName: "t2",
                   realization: "COPY",
                },
             ],
             seedEntries: {},
             signal: new AbortController().signal,
-            strict: false,
          }),
       )) as {
          failures: Record<

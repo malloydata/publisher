@@ -1,0 +1,101 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+##! experimental.access_modifiers
+
+#(doc) FeederWatch observations as submitted: one row per species counted on one checklist, valid rows only. Use the observations source in feederwatch.malloy for analysis.
+source: observations_base is duckdb.table('data/observations.parquet')
+include {
+  internal: *
+}
+extend {
+  // Rows FeederWatch has not validated hold impossible counts: one reports 266,666,666 House
+  // Finches. Leaving them out is this model's choice; every measure here counts valid rows only.
+  where: VALID = 1
+
+  primary_key: OBS_ID
+
+  dimension:
+    #(doc) Checklist identifier, such as "S12345678". One checklist is one two-day count at one site.
+    checklist_id is SUB_ID
+
+    #(doc) Site (location) identifier, such as "L100016".
+    site_id is LOC_ID
+
+    #(doc) The date the count started.
+    observation_date is concat(cast(`Year` as string), '-', cast(`Month` as string), '-', cast(`Day` as string))::date
+
+    #(doc) FeederWatch season, named by the year it starts: season 2023 runs November 2023 to April 2024. Naming by the start year is this model's convention; FeederWatch's own project period names it by the end year ("PFW_2024").
+    # number="0"
+    season is cast(substr(PROJ_PERIOD_ID, 5, 4) as number) - 1
+
+    #(doc) Decade the season starts in, such as 1990 or 2010.
+    # number="0"
+    decade is floor((cast(substr(PROJ_PERIOD_ID, 5, 4) as number) - 1) / 10) * 10
+
+    #(doc) Calendar year the count started, as FeederWatch recorded it (a season spans two years).
+    # number="0"
+    count_year is `Year`
+
+    #(doc) Month of the count, 1 to 12, read from the parsed count date.
+    count_month is month(concat(cast(`Year` as string), '-', cast(`Month` as string), '-', cast(`Day` as string))::date)
+
+    #(doc) Distance from the Cornell Lab of Ornithology in Ithaca, NY, in kilometres (haversine, on the site's coordinates).
+    # number="0"
+    km_from_ithaca is 6371 * 2 * asin(sqrt(
+      pow(sin(((LATITUDE - 42.4801) * 0.017453292519943295) / 2), 2)
+      + cos(((42.4801) * 0.017453292519943295)) * cos(((LATITUDE) * 0.017453292519943295)) * pow(sin(((LONGITUDE + 76.4515) * 0.017453292519943295) / 2), 2)))
+
+    #(doc) A one-degree grid cell of the site's coordinates, such as "42,-77".
+    grid_cell is concat(cast(floor(LATITUDE) as string), ',', cast(floor(LONGITUDE) as string))
+
+    #(doc) Season as a label, such as "2023-24".
+    season_label is concat(
+      cast(substr(PROJ_PERIOD_ID, 5, 4)::"BIGINT" - 1 as string), '-',
+      substr(PROJ_PERIOD_ID, 7, 2))
+
+    #(index)
+    #(doc) State or province code, such as "US-NY" or "CA-ON".
+    state_province is SUBNATIONAL1_CODE
+
+    #(index)
+    #(doc) Country, taken from the state or province code: "US" or "CA" for almost every checklist; a few hundred carry another code, such as "XX" where the location is unknown.
+    country is substr(SUBNATIONAL1_CODE, 1, 2)
+
+    #(doc) Species code, such as "norcar" for Northern Cardinal.
+    species_code is SPECIES_CODE
+
+    #(doc) Number of individuals of the species counted on the checklist: the most seen at once during the count.
+    bird_count is HOW_MANY
+
+    #(doc) Latitude of the count site, in decimal degrees. Usually the participant's home, so it locates a person.
+    latitude is LATITUDE
+
+    #(doc) Longitude of the count site, in decimal degrees. Usually the participant's home, so it locates a person.
+    longitude is LONGITUDE
+
+    #(doc) How long the participant watched during the count, as the floor of a bucket: 0.001 under 1 hour, 1.001 for 1 to 4 hours, 4.001 for 4 to 8 hours, 8.001 over 8 hours. A bucket code, not a measurement, so do not average it.
+    effort_hours_at_least is EFFORT_HRS_ATLEAST
+
+    #(doc) Snow depth at the site during the count, as the floor of a bucket in centimetres: 0 no snow, 0.001 under 5 cm, 5 for 5 to 15 cm, 15.001 over 15 cm. A bucket code, not a measurement, so do not average it.
+    snow_depth_cm_at_least is SNOW_DEP_ATLEAST
+
+  measure:
+    #(doc) Number of observation rows: species-on-checklist records, valid rows only.
+    observation_count is count()
+
+    #(doc) Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.
+    checklist_count is count(SUB_ID)
+
+    #(doc) Total birds counted: the sum of the counts, valid rows only. A bird seen on two checklists counts twice.
+    birds_counted is HOW_MANY.sum()
+
+    #(doc) Number of distinct sites that submitted counts, valid rows only.
+    site_count is count(LOC_ID)
+
+    #(doc) Number of distinct states and provinces with counts, valid rows only.
+    state_count is count(SUBNATIONAL1_CODE)
+
+    #(doc) Average birds counted per checklist, valid rows only.
+    birds_per_checklist is birds_counted / nullif(checklist_count, 0)
+}

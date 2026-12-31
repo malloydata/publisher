@@ -7,15 +7,14 @@
  * types, never a vendor.
  */
 
-import type { RetryPolicy } from "../../service/http_retry";
+import type { RetryPolicy } from "../../http_retry";
 
-import type { ProviderName } from "./provider_names";
+import type { ProviderName } from "../../settings/registry/provider_names";
 
 export {
    EMBEDDING_PROVIDER_NAMES,
-   PROVIDER_NAMES,
    type ProviderName,
-} from "./provider_names";
+} from "../../settings/registry/provider_names";
 
 export interface ChatUsage {
    inputTokens?: number;
@@ -89,34 +88,6 @@ export interface EmbeddingModel {
       timeoutMs: number,
       retry?: RetryPolicy,
    ): Promise<number[][]>;
-}
-
-/** What `retrieval.llm` resolves to, with the API key from `LLM_API_KEY`. */
-export interface LlmSettings {
-   provider: ProviderName;
-   model: string;
-   baseUrl?: string;
-   projectId?: string;
-   location?: string;
-   apiKey?: string;
-   timeoutMs: number;
-   concurrency: number;
-   maxCallsPerSync: number;
-   maxCallsPerRequest: number;
-}
-
-/** What `retrieval.embedding` resolves to, with the key from `EMBEDDING_API_KEY`. */
-export interface EmbeddingSettings {
-   provider: ProviderName;
-   model: string;
-   dimensions?: number;
-   baseUrl?: string;
-   projectId?: string;
-   location?: string;
-   apiKey?: string;
-   minSimilarity: number;
-   queryPrefix: string;
-   documentPrefix: string;
 }
 
 export type FetchFn = typeof fetch;

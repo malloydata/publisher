@@ -55,20 +55,29 @@ bun tests/perf/main-thread/storm.ts --dist dist --fixtures /tmp/mtr-fx/fixtures.
 ## What one storm does
 
 `storm.ts` starts one built server under `bun`, as the image runs it, with
-package versioning on, `PUBLISHER_MATERIALIZE=true` (dev's setting, where the
-bind path regressed), four load workers and the memory governor ticking every
-2 s. It preloads `probe.ts` on the server's main thread (below).
+package versioning on, materialization v2 (always on; the bind path regressed
+under it), four load workers and the memory governor ticking every 2 s. It preloads `probe.ts` on the server's main thread (below).
 
 The package set (`fixtures.ts`) is `storefront` and `governed-analytics` from
 `examples/`, two generated packages of fleet-like size (8 and 24 model files),
 `mat` (a generated 10-model package with four persisted rollups), `mat-mini`
 (one model, two persisted rollups), `gen-index` (30 sources over six model
 files, re-exported by `index.malloy`, with 120 `#(index)` dimensions, four per
-source, tagged as Credible's worker storm tags them) and `gov-arrays` (access
-governed by a given over array columns and a repeated record). Each is written
-as two versions.
+source, tagged as Credible's worker storm tags them), `gen-index-large` (the
+large preset, 144 sources tagged the same way: 576 `#(index)` dimensions and
+nothing persisted, the fleet's largest indexed shape), `mat-index` (`mat` with
+its fact sources' dimensions indexed and an indexed dimension on each persisted
+rollup's report source, so an index reaches a stored table) and `gov-arrays`
+(access governed by a given over array columns and a repeated record). Each is
+written as two versions. `gen-index-large` and `mat-index` stay out of a storm
+whose baseline is the anchor release (`notWithAnchor`): the anchor's storm was
+calibrated without them, and 0.12.6 spends tens of seconds of main-thread time
+per load of `gen-index-large`, which pushes its `/status` p90 past the
+calibrated range and makes the run invalid. Their checks run on pull requests
+and on dispatches that name a baseline, and read "not run against the anchor
+release" otherwise.
 
-1. It creates four environments and places every version in each (64 versions).
+1. It creates four environments and places every version in each (80 versions).
    Each materializing version is published once so its build plan names the
    sources a build manifest binds, and two manifests are written for it.
 2. It drives 160 operations, eight at a time, from a seeded script that is the
@@ -84,12 +93,24 @@ as two versions.
    and then the two sides would not run the same one.
 3. Quiet checks, each in its own probe window, after waiting for two seconds
    with no compile, QueryModel build or load (a run that never gets there is
-   invalid). Two run before the storm, because the storm starts background work
+   invalid). Four run before the storm, because the storm starts background work
    (a `get_context` index build reading `#(index)` values) that translates
    queries on the main thread for minutes afterwards:
    - one ad-hoc query against `mat-mini` (a positive control: it must count at
      least one compile), then three identical re-binds of the same version;
-   - the first load of a `gen-index` version, then three `/entities` reads.
+   - the first load of a `gen-index` version, then three `/entities` reads;
+   - three loads of a `gen-index-large` version, each from unloaded, in one
+     window: the event-loop time spent in blocks of 50 ms or more, per load;
+   - one load of a `mat-index` version, from unloaded: the main-thread
+     QueryModel builds, but for those of the data files' listing (before
+     0.31.0) and one for a background `#(index)` read, which builds one at
+     most (`unexpectedBuilds` in `verdict.ts`). The load worker compiles, so any other is work that fell
+     back to the main thread.
+
+   A load may build no QueryModel on the main thread at all, so each count of
+   them has a positive control of its own: after the `gen-index` load, after the
+   `mat-index` load and after the storm, one ad-hoc query that declares a source,
+   for which Malloy must build one. It must count at least one.
 
    One runs after it: twenty `/status` polls after unloading three versions.
 
@@ -109,8 +130,8 @@ setting or metric to the server. From the main thread it measures:
   not counted;
 - **the longest event-loop block**, from a 10 ms timer's lateness (and
   `monitorEventLoopDelay`, reported for reference);
-- **load dispatches**, by counting `load-package` messages posted to the load
-  worker pool;
+- **load dispatches**, by counting `load-package` and `make-saves` messages
+  posted to the load worker pool;
 - **main-thread Malloy translations**, by wrapping the static `Malloy.compile`
   in the `@malloydata/malloy` the bundle resolves (every path that translates
   Malloy text goes through it), each attributed to the bundle function that
@@ -121,8 +142,8 @@ setting or metric to the server. From the main thread it measures:
 It hooks only the runtime and the external Malloy package, so it works unchanged
 against any build, a release that predates it included. Each snapshot reports
 which hooks took; a run with a hook that did not, or whose positive controls
-counted nothing (the ad-hoc query's compile, any `QueryModel` build over the
-storm), is invalid rather than a pass.
+counted nothing (the ad-hoc query's compile, the control queries' `QueryModel`
+builds), is invalid rather than a pass.
 
 ## The verdict
 
@@ -144,6 +165,8 @@ ratio moves to 1.75x before the CPU ratio moves.
 | main-thread Malloy compiles on an identical re-bind | absolute | 0 | re-binding the manifest a version already holds and translating Malloy on the main thread for it: 0.13.1's served-copy recompile, and 0.12.0 to 0.12.5's `compileErrorOf` |
 | loads started by `/status` | absolute | 0 | a heartbeat that starts a package load |
 | main-thread QueryModel builds on an indexed load | absolute | 20 | work per `#(index)` dimension on the main thread: 0.12.1 to 0.12.5 build 256 for `gen-index`'s 120 dimensions (`buildDimIndexFingerprintLookup`), every other build 4 |
+| event-loop blocking per large indexed load vs baseline (not against the anchor) | relative | 1.4x, once the candidate's is over 200 ms per load | work per indexed source on the main thread, in blocks: 0.18.11 walked each one after every load (#2190), about 500 ms per load of `gen-index-large` in blocks of 50 ms or more against 0.18.10's 300. The storm's own figures, mixed over every package, did not separate the two |
+| main-thread QueryModel builds on a persisted indexed load (not against the anchor) | absolute | 0 | a load of a package with stored tables that compiles on the main thread, which `gen-index-large` (nothing persisted) cannot show. It does not see a walk that compiles nothing, such as an index reach over `#(materialize)` sources: 0.18.11's failed this row while the fixture was written with `#@ persist`, and reads 0 now |
 
 The relative CPU check does not catch #7641 at this fixture's size: its
 fingerprints cost about 50 ms per load here, against about 1 s per load on the
@@ -160,7 +183,8 @@ A run is **invalid** (exit 2), not a pass or a fail, when:
   never serves, like `/entities` before 0.12.1, is noted and not compared;
 - the runner is not the calibrated kind (`--expect-cpus 4` in CI);
 - a quiet check never got quiet;
-- the indexed load's window counted no QueryModel build (its positive control);
+- the control query after the indexed load, the persisted indexed load or the
+  storm counted no QueryModel build;
 - the baseline is the anchor and ran beyond twice the `/status` p90 or block
   ranges `anchor.json` records for it: an overloaded or different runner.
 
@@ -216,7 +240,15 @@ jobs.
 ## Keeping it true
 
 - The fixtures may only use syntax every compared build accepts; the preflight
-  drops a package one side refuses and says so in the log.
+  drops a package one side refuses and says so in the log. The one exception is
+  the materialization annotation: `run.ts` writes the set once per side, in
+  `#@ persist` for a server before 0.14.0 (the anchor) and `#(materialize)`
+  from it on (0.28.0 refuses `#@ persist`), with the same sources, names and
+  build shapes (`materializeNote` in `fixtures.ts`). A build from a source
+  tree reads `0.0.0-dev` and gets `#(materialize)`. Against a pre-0.14.0
+  baseline the two sides still build and serve those rollups through
+  different paths (v1 persist and v2 materialization); the A/B already
+  compared them that way before 0.28.0.
 - The server settings in `storm.ts` (`SERVER_ENV`) mirror a worker with
   materialization on. Change them when the fleet's worker settings change.
 - The limits were calibrated on GitHub-hosted `ubuntu-latest` (4 vCPU, 16 GB),

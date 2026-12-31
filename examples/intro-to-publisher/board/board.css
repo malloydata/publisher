@@ -1,0 +1,160 @@
+/* Copyright (c) Credible Data Inc. SPDX-License-Identifier: MIT */
+
+/* The tour bar sits on top of the Console's own pages, so it takes the Console's light colors
+   and fonts (packages/app/src/theme): white, the slate greys, the anchor blue, Inter. */
+:root {
+  color-scheme: light;
+  --white: #ffffff;
+  --off: #f8fafc;
+  --tint: #f1f5f9;
+  --line: #e2e8f0;
+  --line-strong: #cbd5e1;
+  --mute: #64748b;
+  --ink: #0f172a;
+  --accent: #2563eb;
+  --accent-tint: #dbeafe;
+  --good: #059669;
+  --bad: #dc2626;
+  --bad-tint: #fee2e2;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0; background: var(--white); color: var(--ink);
+  font: 14px/1.45 "Inter", "Helvetica Neue", "Arial", sans-serif; letter-spacing: -0.01em;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+pre { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+a { color: var(--accent); }
+
+/* The tour bar: two compact rows over the page, on the Console's off-white. */
+.tourbar { background: var(--off); border-bottom: 1px solid var(--line); flex: none; }
+.row-top { display: flex; align-items: center; gap: 12px; padding: 5px 14px; min-width: 0; }
+.brand { font-size: 13px; font-weight: 600; white-space: nowrap; color: var(--ink); }
+
+/* The step strip. */
+.steps { flex: 1; min-width: 0; }
+.steps ol { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; gap: 5px; min-width: 0; }
+.step { display: flex; align-items: center; gap: 5px; min-width: 0; flex: none; cursor: default; }
+.step + .step::before, .lab-split + .step::before {
+  content: ""; width: 10px; height: 1px; background: var(--line-strong); flex: none;
+}
+.dot {
+  flex: none; display: inline-grid; place-items: center;
+  width: 20px; height: 20px; border-radius: 50%; font-size: 11px; font-weight: 600;
+  border: 1px solid var(--line-strong); color: var(--mute); background: var(--white);
+}
+.step.is-done .dot { background: var(--good); border-color: var(--good); color: var(--white); width: 16px; height: 16px; font-size: 10px; }
+.step.is-now .dot { background: var(--accent); border-color: var(--accent); color: var(--white); }
+.step.is-next .dot { border-color: var(--accent); color: var(--accent); }
+.step-title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step.is-now { flex: 0 1 auto; }
+/* When the strip is short of room, the next step's title gives way before the current one's. */
+.step.is-now .step-title { font-weight: 600; }
+.step.is-next { flex: 0 8 auto; }
+.step.is-next .step-title { color: var(--mute); }
+.step.is-next .step-title::before { content: "Next: "; }
+/* "| Lab 2" before the first Lab 2 step. */
+.lab-split { display: flex; align-items: center; gap: 5px; flex: none; margin: 0 2px 0 4px; font-size: 11px; color: var(--mute); }
+.lab-split .rule { width: 1px; height: 16px; background: var(--line-strong); }
+
+/* The two tabs, as the Console's segmented control. */
+.tabs { display: inline-flex; flex: none; border: 1px solid var(--line-strong); border-radius: 6px; overflow: hidden; background: var(--white); }
+.tabs button {
+  font: inherit; font-size: 12.5px; font-weight: 500; padding: 3px 10px; cursor: pointer; white-space: nowrap;
+  border: 0; background: none; color: var(--mute);
+}
+.tabs button + button { border-left: 1px solid var(--line-strong); }
+.tabs button:hover { color: var(--ink); }
+.tabs button[aria-current="page"] { background: var(--accent-tint); color: var(--accent); }
+.action {
+  flex: none; font: inherit; font-size: 12.5px; font-weight: 500; padding: 3px 10px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--line-strong); background: var(--white); color: var(--accent); text-decoration: none; white-space: nowrap;
+}
+#back-to-step { background: var(--accent); border-color: var(--accent); color: var(--white); }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* This step: the step and its goal, what the agent said, and "Your turn". */
+.brief { display: flex; gap: 16px; padding: 0 14px 7px; align-items: flex-start; }
+.said { flex: 1 1 55%; min-width: 0; }
+.step-line { margin: 0; display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; }
+.step-line .step-num { color: var(--mute); font-size: 12px; white-space: nowrap; }
+.step-line strong { font-weight: 600; white-space: nowrap; }
+.step-line .step-num.is-break { color: var(--good); font-weight: 600; font-size: 13px; }
+.step-line .goal { color: var(--mute); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.summary { margin: 2px 0 0; padding: 0; list-style: none; font-size: 13.5px; }
+.summary li { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.turn {
+  flex: 1 1 45%; min-width: 0; max-width: 620px; padding: 4px 10px 5px; background: var(--white);
+  border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px;
+}
+.turn-head { margin: 0; font-size: 11.5px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
+.do { margin: 0; padding-left: 20px; font-size: 13.5px; }
+.summary code, .do code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 0 4px; border-radius: 4px; background: var(--tint); border: 1px solid var(--line); }
+.summary strong, .do strong { font-weight: 600; }
+.do li::marker { color: var(--accent); font-weight: 600; }
+
+/* While the agent works: one quiet line in Your turn's place. */
+.working { flex: 1 1 45%; min-width: 0; max-width: 620px; padding: 4px 10px 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--white); }
+.working p { margin: 0; }
+.working-line { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--ink); min-width: 0; }
+.working-time { color: var(--mute); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+.working-meanwhile { color: var(--mute); font-size: 13px; padding-left: 16px; }
+.working code { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 0 4px; border-radius: 4px; background: var(--tint); border: 1px solid var(--line); }
+.pulse { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .pulse { animation: none; opacity: .6; } }
+
+/* The compile-error banner: one line, the message behind "Details". */
+.banner { flex: none; margin: 6px 14px 0; padding: 5px 12px; border: 1px solid var(--bad); border-radius: 6px; background: var(--bad-tint); }
+.banner-line { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: 13px; }
+.banner-line strong { color: #b91c1c; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.banner-hint { color: var(--ink); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#banner-toggle { font: inherit; font-size: 12px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--white); color: var(--accent); cursor: pointer; }
+.banner pre { margin: 6px 0 2px; white-space: pre-wrap; max-height: 30vh; overflow: auto; }
+
+.offsite { margin: 8px 14px; flex: none; }
+
+.pages { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#frame { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--white); }
+
+/* All steps. */
+.page { flex: 1; min-height: 0; overflow: auto; padding: 18px 24px 28px; }
+.ov { max-width: 860px; }
+.page h2 { margin: 0; font-size: 20px; font-weight: 500; letter-spacing: -0.025em; }
+.page h3 { margin: 0; font-size: 14.5px; font-weight: 600; }
+.lede { margin: 4px 0 14px; color: var(--mute); }
+.overview { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ov-lab { font-size: 11.5px; font-weight: 600; color: var(--mute); text-transform: uppercase; letter-spacing: .04em; margin-top: 6px; }
+.ov-task { display: flex; gap: 10px; padding: 9px 12px; background: var(--white); border: 1px solid var(--line); border-radius: 8px; }
+.ov-task .dot { margin-top: 1px; }
+.ov-task.is-done .dot { background: var(--good); border-color: var(--good); color: var(--white); }
+.ov-task.is-now { border-color: var(--accent); }
+.ov-task.is-now .dot { background: var(--accent); border-color: var(--accent); color: var(--white); }
+.ov-body { min-width: 0; }
+.ov-task .goal { margin: 0; color: var(--mute); }
+.ov-pages { margin: 6px 0 0; padding-left: 18px; }
+.ov-pages li + li { margin-top: 2px; }
+.ov-pages .note { display: block; color: var(--mute); font-size: 12.5px; }
+.ov-loose { margin-top: 16px; }
+.link { color: var(--accent); }
+
+@media (max-width: 1100px) {
+  .brand { display: none; }
+}
+@media (max-width: 860px) {
+  .brief { flex-direction: column; gap: 6px; }
+  .turn, .working { max-width: none; width: 100%; }
+  .lab-split .label, .banner-hint { display: none; }
+  .banner-line strong { white-space: normal; flex: 1; }
+}
+/* On a phone the current step keeps its title; the next step shows only its number. */
+@media (max-width: 560px) {
+  .step.is-next .step-title, .wide, .step-line .goal { display: none; }
+}
+
+body.is-framed { display: block; height: auto; }
+.framed-note { margin: 16px; font-size: 15px; }
+
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

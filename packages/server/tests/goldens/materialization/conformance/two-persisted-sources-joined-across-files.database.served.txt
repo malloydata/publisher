@@ -1,0 +1,37 @@
+// conformance: two persisted sources joined across files [database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { persistence }
+##! experimental { virtual_source }
+type: fact_s__served is {
+   id::number,
+   customer_id::number,
+   region::string,
+   amount::number
+}
+type: dim_c__served is {
+   id::number,
+   segment::string
+}
+
+import "raw.malloy"
+
+#(materialize) name="dim_database"
+source: dim_c is duckdb.virtual('698964b3b723614ac770da0cadac110c2adf09b8e1598b21220720ff29589d8c')::dim_c__served extend {
+  private rename:
+    id__stored is id
+  dimension:
+    id is id__stored::"BIGINT"
+  primary_key: id
+}
+
+#(materialize) name="fact_database"
+source: fact_s is duckdb.virtual('66d9b3db4c817ea57cbccf46837b0a9a0473bfedb880b10f1e0b01518a830cae')::fact_s__served extend {
+  private rename:
+    id__stored is id
+    customer_id__stored is customer_id
+  dimension:
+    id is id__stored::"BIGINT"
+    customer_id is customer_id__stored::"BIGINT"
+  measure: total is amount.sum()
+}

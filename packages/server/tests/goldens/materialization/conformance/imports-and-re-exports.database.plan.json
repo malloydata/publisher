@@ -5,65 +5,85 @@
       {
         "connectionName": "duckdb",
         "dependsOn": {
-          "d_plus@<pkg>/dash.malloy": [],
           "daily@<pkg>/facts.malloy": []
         },
         "order": [
-          "daily@<pkg>/facts.malloy",
-          "d_plus@<pkg>/dash.malloy"
-        ]
-      },
-      {
-        "connectionName": "duckdb",
-        "dependsOn": {
-          "daily@<pkg>/facts.malloy": [],
-          "daily_ext@<pkg>/facts.malloy": []
-        },
-        "order": [
-          "daily@<pkg>/facts.malloy",
-          "daily_ext@<pkg>/facts.malloy"
-        ]
-      },
-      {
-        "connectionName": "duckdb",
-        "dependsOn": {
-          "d_plus@<pkg>/dash.malloy": [],
-          "daily@<pkg>/facts.malloy": [],
-          "daily_ext@<pkg>/facts.malloy": []
-        },
-        "order": [
-          "daily@<pkg>/facts.malloy",
-          "daily_ext@<pkg>/facts.malloy",
-          "d_plus@<pkg>/dash.malloy"
+          "daily@<pkg>/facts.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "d_plus@<pkg>/dash.malloy": "persist",
-      "daily@<pkg>/facts.malloy": "persist",
-      "daily_ext@<pkg>/facts.malloy": "persist"
+      "daily@<pkg>/facts.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<pkg>/facts.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "status",
+            "computed": false,
+            "dimension": "status"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          },
+          {
+            "column": "n",
+            "computed": false,
+            "dimension": "n"
+          }
+        ],
+        "persist": {
+          "name": "daily"
+        },
+        "sourceID": "daily@<pkg>/facts.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "status",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "n",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
-      "d_plus@<pkg>/dash.malloy": {
-        "attributed": true,
-        "classification": "row_level"
-      },
       "daily@<pkg>/facts.malloy": {
-        "attributed": true,
-        "classification": "row_level"
-      },
-      "daily_ext@<pkg>/facts.malloy": {
         "attributed": true,
         "classification": "row_level"
       }
     },
     "sourceModelPaths": {
-      "d_plus@<pkg>/dash.malloy": "dash.malloy",
-      "daily@<pkg>/facts.malloy": "facts.malloy",
-      "daily_ext@<pkg>/facts.malloy": "facts.malloy"
+      "daily@<pkg>/facts.malloy": "facts.malloy"
     }
   },
   "loadWarnings": [],
@@ -76,44 +96,6 @@
             {
               "dependsOn": [],
               "sourceID": "daily@<pkg>/facts.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "d_plus@<pkg>/dash.malloy"
-            }
-          ]
-        ]
-      },
-      {
-        "connectionName": "duckdb",
-        "nodes": [
-          [
-            {
-              "dependsOn": [],
-              "sourceID": "daily@<pkg>/facts.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "daily_ext@<pkg>/facts.malloy"
-            }
-          ]
-        ]
-      },
-      {
-        "connectionName": "duckdb",
-        "nodes": [
-          [
-            {
-              "dependsOn": [],
-              "sourceID": "daily@<pkg>/facts.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "daily_ext@<pkg>/facts.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "d_plus@<pkg>/dash.malloy"
             }
           ]
         ]
@@ -123,46 +105,8 @@
     "omittedSources": [],
     "refusedSources": {},
     "sources": {
-      "d_plus@<pkg>/dash.malloy": {
-        "annotationFields": {
-          "name": "daily"
-        },
-        "columns": [
-          {
-            "name": "region",
-            "type": "string"
-          },
-          {
-            "name": "status",
-            "type": "string"
-          },
-          {
-            "name": "order_date",
-            "type": "date"
-          },
-          {
-            "name": "total",
-            "type": "number"
-          },
-          {
-            "name": "n",
-            "type": "number"
-          }
-        ],
-        "connectionName": "duckdb",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "dash.malloy",
-        "name": "d_plus",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "refresh": null,
-        "sourceEntityId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
-        "sourceID": "d_plus@<pkg>/dash.malloy",
-        "sql": "sha256:5ae37af8450dc240"
-      },
       "daily@<pkg>/facts.malloy": {
+        "addressScheme": "publisher-stored/1",
         "annotationFields": {
           "name": "daily"
         },
@@ -193,52 +137,13 @@
         "freshness": null,
         "modelPath": "facts.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
+        "sourceEntityId": "909f31def01b0653be059ed62f8ba53848132ebbca5a5134eeaf0cedefb59d3d",
         "sourceID": "daily@<pkg>/facts.malloy",
-        "sql": "sha256:5ae37af8450dc240"
-      },
-      "daily_ext@<pkg>/facts.malloy": {
-        "annotationFields": {
-          "name": "daily"
-        },
-        "columns": [
-          {
-            "name": "region",
-            "type": "string"
-          },
-          {
-            "name": "status",
-            "type": "string"
-          },
-          {
-            "name": "order_date",
-            "type": "date"
-          },
-          {
-            "name": "total",
-            "type": "number"
-          },
-          {
-            "name": "n",
-            "type": "number"
-          }
-        ],
-        "connectionName": "duckdb",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "facts.malloy",
-        "name": "daily_ext",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "refresh": null,
-        "sourceEntityId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
-        "sourceID": "daily_ext@<pkg>/facts.malloy",
-        "sql": "sha256:5ae37af8450dc240"
+        "sql": "sha256:9f0240867df6f7ca"
       }
     }
   }

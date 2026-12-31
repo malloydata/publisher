@@ -4,14 +4,13 @@
 /**
  * End to end, through the real package and environment: a database table
  * built by a real run, then altered in its warehouse (`ALTER TABLE`), is read
- * with the type it holds once the package binds again
- * (`Package.reloadAllModels`, the path a run's commit, a manifest bind and a
- * restart take). A number altered to text answers live's `10`, never the
+ * with the type it holds once the package binds again, as
+ * a run's commit, a manifest bind and a restart do. A number altered to text answers live's `10`, never the
  * text maximum `"9.0"`. The production wiring is what is held: a bind that
  * did not read the warehouse (`observed` undefined) answers `"9.0"` and
  * fails here.
  *
- * Every mechanism: `#(materialize)`, `#@ persist` and a `#(rollup)`
+ * Every mechanism: `#(materialize)`, `#(materialize)` and a `#(rollup)`
  * rollup, on DuckDB, and on Postgres when `PUBLISHER_TEST_POSTGRES_URL`
  * names one.
  */
@@ -21,12 +20,12 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { unrecordedAudit } from "../../src/service/access_record";
-import { Environment } from "../../src/service/environment";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/governance/access_record";
+import { Environment } from "../../src/service/environment/environment";
+import { parsePackageName } from "../../src/service/core/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
-import { QueryPrivileges } from "../../src/service/model_query_request";
-import type { Package } from "../../src/service/package";
+import { QueryPrivileges } from "../../src/service/query/model_query_request";
+import type { Package } from "../../src/service/package/package";
 import type {
    Materialization,
    ResourceRepository,
@@ -38,6 +37,7 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { bindTables, heldModel } from "../../src/test_helpers/spec_environment";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -57,7 +57,7 @@ source: mat is raw extend {
   measure: top is amt.max()
 }
 
-#@ persist name="cv5_v1"
+#(materialize) name="cv5_v1"
 source: v1 is raw -> { select: cat, amt } extend {
   measure: top is amt.max()
 }
@@ -147,13 +147,11 @@ async function ask(
    f: Fixture,
    query: string,
 ): Promise<{ rows: Record<string, unknown>[]; kind?: string }> {
-   const result = await f.pkg
-      .getModel("m.malloy")!
-      .runQuery(
-         unrecordedAudit(),
-         { query } as never,
-         QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
-      );
+   const result = await (await heldModel(f.pkg, "m.malloy"))!.runQuery(
+      unrecordedAudit(),
+      { query } as never,
+      QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+   );
    return {
       rows: result.compactResult as Record<string, unknown>[],
       kind: result.path?.servedBy?.kind,
@@ -238,8 +236,6 @@ for (const tier of tiers) {
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PUBLISHER_MATERIALIZE: "true",
-               PERSIST_STORAGE_MODE: "off",
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },
          }).restore;
@@ -280,8 +276,9 @@ for (const tier of tiers) {
             await warehouse.runSQL(tier.alter(physicalTableName, column!));
          }
          // The bind every run, manifest and restart takes.
-         await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+         await bindTables(
+            f.pkg,
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
       }, 180_000);
       afterAll(async () => {

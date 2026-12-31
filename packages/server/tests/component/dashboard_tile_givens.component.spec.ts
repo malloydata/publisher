@@ -7,7 +7,6 @@
  * and through the worker pool, because discovery reads the hydrated Model.
  */
 import { describe, expect, it } from "bun:test";
-import { getDashboard } from "../../src/service/legacy_report_views";
 import {
    loadTempPackage,
    usePackageLoadPool,
@@ -44,7 +43,7 @@ source: open_orders is duckdb.sql("select 1 as id, 'x' as region") extend {
   view: plain is { aggregate: n is count() }
 }
 
-## artifact { layout=LAYOUT tiles=["orders -> by_join", "orders -> by_dim", "orders -> multi", "orders -> plain", "orders -> plain + { where: cat = $CAT }", "open_orders -> plain", "open_orders -> nothing_here"] }
+## artifact { layout="LAYOUT" tiles=["orders -> by_join", "orders -> by_dim", "orders -> multi", "orders -> plain", "orders -> plain + { where: cat = $CAT }", "open_orders -> plain", "open_orders -> nothing_here"] }
 `;
 
 const EXPECTED: Record<string, string[] | undefined> = {
@@ -64,7 +63,7 @@ const EXPECTED: Record<string, string[] | undefined> = {
 
 type Tile = { kind?: string; query?: string; givenNames?: string[] };
 
-/** The same tiles as a dashboard, or as a notebook read through the notebook route. */
+/** The same tiles as a grid report, or as a linear one. */
 async function tileGivens(
    kind: "dashboard" | "notebook",
 ): Promise<Record<string, string[] | undefined>> {
@@ -76,11 +75,9 @@ async function tileGivens(
       ),
    });
    try {
-      const tiles: Tile[] | undefined =
-         kind === "dashboard"
-            ? (await getDashboard(pkg, "env", "d"))?.tiles
-            : (await pkg.getModel("notebooks/d.malloy")?.getNotebook())
-                 ?.dashboard?.tiles;
+      const tiles: Tile[] | undefined = (
+         await pkg.getReport(`${folder}/d.malloy`)
+      )?.tiles;
       expect(tiles).toBeDefined();
       return Object.fromEntries(
          (tiles ?? []).flatMap((tile) =>
@@ -99,7 +96,7 @@ describe("dashboard tile givenNames come from the compiled query", () => {
       expect(await tileGivens("dashboard")).toEqual(EXPECTED);
    });
 
-   it("on the notebook route, in process", async () => {
+   it("on a linear report, in process", async () => {
       expect(await tileGivens("notebook")).toEqual(EXPECTED);
    });
 
@@ -110,7 +107,7 @@ describe("dashboard tile givenNames come from the compiled query", () => {
          expect(await tileGivens("dashboard")).toEqual(EXPECTED);
       });
 
-      it("matches on the notebook route", async () => {
+      it("matches on a linear report", async () => {
          expect(await tileGivens("notebook")).toEqual(EXPECTED);
       });
    });

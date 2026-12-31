@@ -1,0 +1,47 @@
+{
+   "versions": {
+      "@creditkarma/thrift-server-core": "1.0.4",
+      "@duckdb/node-api": "2.0.1-r.1",
+      "@malloydata/malloy": "0.0.442",
+      "@malloydata/malloy-filter": "0.0.442",
+      "@malloydata/malloy-interfaces": "0.0.442",
+      "@malloydata/malloy-sql": "0.0.442",
+      "@malloydata/malloy-tag": "0.0.442",
+      "@malloydata/motly-ts-parser": "0.9.1",
+      "@malloydata/render": "0.0.442",
+      "@malloydata/render-validator": "0.0.442",
+      "@noble/hashes": "1.8.0",
+      "antlr4ts": "0.5.0-alpha.4",
+      "assert": "2.1.0",
+      "jaro-winkler": "0.2.8",
+      "lodash": "4.18.1",
+      "luxon": "3.7.2",
+      "uuid": "11.1.1"
+   },
+   "patches": {
+      "@malloydata%2Fdb-duckdb@0.0.442.patch": "0e69e8e91bc9b434edfb88fa9a304ac994f6f688fdddafc7d80a443562eb0e19",
+      "@malloydata%2Frender@0.0.442.patch": "86bedc0c27a5514784805c36414f05e9ecdce45a1c22b0d91754d60fde5faff4"
+   },
+   "models": "bcb04e0c4ad818ac912a61ec8044b1c99d1ee7f10e32b448e3df5ed8eb9167dc",
+   "changes": [
+      "The first saved models.",
+      "A model file's key holds no list of connection names."
+   ],
+   "sqlFacts": {
+      "core/native_type_names.ts": "a66f7f0eca80ecf32affd1942ae3381c6037bc2fb6cfb740ece64e83b24d8b37",
+      "model/author_sql_inventory.ts": "95bba814517ba1e2cf5514812052ee6aa41606a7b626badc162a20a2884a227d"
+   },
+   "storedTables": "bc3d8792f6fc0da08184b9742e679e985f477abbd386ac8299d2fd7c1027d071",
+   "listings": "982c54b8e99214b5f235bc5d37d310ce0a6c7dda63994445335490cb2fee47e8",
+   "sqlRules": {
+      "connections/managed_catalog_scope.ts": "d3ca117836bec0b5321480a00d43ed16b5146a6f6538be02f3f9bc34fdbc426e",
+      "core/quoting.ts": "cdf22e0fd4aff470a1e2173489171c7d70ad6425f1166af482f833d7cdb00232",
+      "core/saved_target.ts": "fdd9f95f2edcff57ed3b9fe4ae17125c3c9f881b6e2515b4cebf1d67464bc6d7",
+      "duckdb/duckdb_introspection.ts": "a569130d6a640ce0cbef815b17ff25f9d7f8fd0b5bc1e964f8a399729d5a338f",
+      "duckdb/duckdb_lockdown.ts": "f3124a4e73d8d821ed2529f542cec54c4575ceb2edc7c52e7203afbca84ab6ef",
+      "duckdb/single_select.ts": "3d352fa2e6ea4570d6f0877f2422e1d6d215049ea8c7a9a1f3e91b895cb56bb0"
+   },
+   "planChanges": [],
+   "written": "c1f6f1f858b3d9d0adfe44dd8bab63080c102743b42872ef0e1c0cc08407c389",
+   "writtenChanges": []
+}

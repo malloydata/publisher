@@ -1,0 +1,24 @@
+name: Feature request
+description: Something Publisher should do that it does not.
+labels: [enhancement, triage]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and what gets in the way today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: The behavior you have in mind. Alternatives you considered are welcome too.
+
+  - type: input
+    id: version
+    attributes:
+      label: Publisher version you use
+      description: "`curl -s http://localhost:4000/api/v0/status | jq -r .version`"
+      placeholder: "0.27.3"

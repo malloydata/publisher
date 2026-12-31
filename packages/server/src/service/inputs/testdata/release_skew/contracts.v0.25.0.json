@@ -1,0 +1,917 @@
+{
+   "postgres": {
+      "formatVersion": 1,
+      "capturedAt": "2026-12-06T00:00:00.000Z",
+      "inputs": [
+         {
+            "connectionName": "postgres_conn",
+            "handle": "analytics.orders",
+            "kind": "table",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "integer",
+                  "nativeType": "integer"
+               },
+               {
+                  "name": "big",
+                  "type": "number",
+                  "numberKind": "bigint",
+                  "nativeType": "bigint"
+               },
+               {
+                  "name": "small",
+                  "type": "number",
+                  "numberKind": "integer",
+                  "nativeType": "smallint"
+               },
+               {
+                  "name": "amount",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "numeric(10,2)"
+               },
+               {
+                  "name": "loose",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "numeric"
+               },
+               {
+                  "name": "rate",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "double precision"
+               },
+               {
+                  "name": "ratio",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "real"
+               },
+               {
+                  "name": "name",
+                  "type": "string",
+                  "nativeType": "character varying(255)"
+               },
+               {
+                  "name": "note",
+                  "type": "string",
+                  "nativeType": "text"
+               },
+               {
+                  "name": "flag",
+                  "type": "boolean",
+                  "nativeType": "boolean"
+               },
+               {
+                  "name": "day",
+                  "type": "date",
+                  "nativeType": "date"
+               },
+               {
+                  "name": "at_ntz",
+                  "type": "timestamp",
+                  "nativeType": "timestamp without time zone"
+               },
+               {
+                  "name": "at_tz",
+                  "type": "timestamptz",
+                  "nativeType": "timestamp with time zone"
+               },
+               {
+                  "name": "doc",
+                  "type": "sql native",
+                  "nativeType": "jsonb"
+               },
+               {
+                  "name": "uid",
+                  "type": "sql native",
+                  "nativeType": "uuid"
+               },
+               {
+                  "name": "tags",
+                  "type": "string",
+                  "nativeType": "text[]"
+               }
+            ],
+            "wholeRelation": true,
+            "schema": {
+               "type": "table",
+               "name": "analytics.orders",
+               "dialect": "postgres",
+               "tablePath": "analytics.orders",
+               "connection": "postgres_conn",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "integer"
+                  },
+                  {
+                     "name": "big",
+                     "type": "number",
+                     "numberType": "bigint"
+                  },
+                  {
+                     "name": "small",
+                     "type": "number",
+                     "numberType": "integer"
+                  },
+                  {
+                     "name": "amount",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "loose",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "rate",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "ratio",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "name",
+                     "type": "string"
+                  },
+                  {
+                     "name": "note",
+                     "type": "string"
+                  },
+                  {
+                     "name": "flag",
+                     "type": "boolean"
+                  },
+                  {
+                     "name": "day",
+                     "type": "date"
+                  },
+                  {
+                     "name": "at_ntz",
+                     "type": "timestamp"
+                  },
+                  {
+                     "name": "at_tz",
+                     "type": "timestamptz"
+                  },
+                  {
+                     "name": "doc",
+                     "type": "sql native",
+                     "rawType": "jsonb"
+                  },
+                  {
+                     "name": "uid",
+                     "type": "sql native",
+                     "rawType": "uuid"
+                  },
+                  {
+                     "name": "tags",
+                     "type": "string"
+                  }
+               ]
+            }
+         }
+      ]
+   },
+   "standardsql": {
+      "formatVersion": 1,
+      "capturedAt": "2026-12-06T00:00:00.000Z",
+      "inputs": [
+         {
+            "connectionName": "standardsql_conn",
+            "handle": "analytics.orders",
+            "kind": "table",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "bigint",
+                  "nativeType": "INT64"
+               },
+               {
+                  "name": "amount",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "NUMERIC"
+               },
+               {
+                  "name": "exact",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "NUMERIC(10,2)"
+               },
+               {
+                  "name": "huge",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "BIGNUMERIC"
+               },
+               {
+                  "name": "rate",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "FLOAT64"
+               },
+               {
+                  "name": "name",
+                  "type": "string",
+                  "nativeType": "STRING"
+               },
+               {
+                  "name": "flag",
+                  "type": "boolean",
+                  "nativeType": "BOOL"
+               },
+               {
+                  "name": "day",
+                  "type": "date",
+                  "nativeType": "DATE"
+               },
+               {
+                  "name": "at",
+                  "type": "timestamp",
+                  "nativeType": "TIMESTAMP"
+               },
+               {
+                  "name": "civil",
+                  "type": "sql native",
+                  "nativeType": "DATETIME"
+               },
+               {
+                  "name": "raw",
+                  "type": "sql native",
+                  "nativeType": "BYTES"
+               },
+               {
+                  "name": "doc",
+                  "type": "json",
+                  "nativeType": "JSON"
+               }
+            ],
+            "wholeRelation": true,
+            "schema": {
+               "type": "table",
+               "name": "analytics.orders",
+               "dialect": "standardsql",
+               "tablePath": "analytics.orders",
+               "connection": "standardsql_conn",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "bigint"
+                  },
+                  {
+                     "name": "amount",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "exact",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "huge",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "rate",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "name",
+                     "type": "string"
+                  },
+                  {
+                     "name": "flag",
+                     "type": "boolean"
+                  },
+                  {
+                     "name": "day",
+                     "type": "date"
+                  },
+                  {
+                     "name": "at",
+                     "type": "timestamp"
+                  },
+                  {
+                     "name": "civil",
+                     "type": "sql native",
+                     "rawType": "datetime"
+                  },
+                  {
+                     "name": "raw",
+                     "type": "sql native",
+                     "rawType": "bytes"
+                  },
+                  {
+                     "name": "doc",
+                     "type": "json"
+                  }
+               ]
+            }
+         }
+      ]
+   },
+   "snowflake": {
+      "formatVersion": 1,
+      "capturedAt": "2026-12-06T00:00:00.000Z",
+      "inputs": [
+         {
+            "connectionName": "snowflake_conn",
+            "handle": "analytics.orders",
+            "kind": "table",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "bigint",
+                  "nativeType": "NUMBER(38,0)"
+               },
+               {
+                  "name": "amount",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "NUMBER(10,2)"
+               },
+               {
+                  "name": "rate",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "FLOAT"
+               },
+               {
+                  "name": "name",
+                  "type": "string",
+                  "nativeType": "VARCHAR(16777216)"
+               },
+               {
+                  "name": "code",
+                  "type": "string",
+                  "nativeType": "VARCHAR(8)"
+               },
+               {
+                  "name": "flag",
+                  "type": "boolean",
+                  "nativeType": "BOOLEAN"
+               },
+               {
+                  "name": "day",
+                  "type": "date",
+                  "nativeType": "DATE"
+               },
+               {
+                  "name": "at_ntz",
+                  "type": "timestamp",
+                  "nativeType": "TIMESTAMP_NTZ(9)"
+               },
+               {
+                  "name": "at_tz",
+                  "type": "timestamptz",
+                  "nativeType": "TIMESTAMP_TZ(9)"
+               },
+               {
+                  "name": "at_ltz",
+                  "type": "timestamp",
+                  "nativeType": "TIMESTAMP_LTZ(9)"
+               },
+               {
+                  "name": "doc",
+                  "type": "sql native",
+                  "nativeType": "VARIANT"
+               }
+            ],
+            "wholeRelation": true,
+            "schema": {
+               "type": "table",
+               "name": "analytics.orders",
+               "dialect": "snowflake",
+               "tablePath": "analytics.orders",
+               "connection": "snowflake_conn",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "bigint"
+                  },
+                  {
+                     "name": "amount",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "rate",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "name",
+                     "type": "string"
+                  },
+                  {
+                     "name": "code",
+                     "type": "string"
+                  },
+                  {
+                     "name": "flag",
+                     "type": "boolean"
+                  },
+                  {
+                     "name": "day",
+                     "type": "date"
+                  },
+                  {
+                     "name": "at_ntz",
+                     "type": "timestamp"
+                  },
+                  {
+                     "name": "at_tz",
+                     "type": "timestamptz"
+                  },
+                  {
+                     "name": "at_ltz",
+                     "type": "timestamp"
+                  },
+                  {
+                     "name": "doc",
+                     "type": "sql native",
+                     "rawType": "VARIANT"
+                  }
+               ]
+            }
+         }
+      ]
+   },
+   "trino": {
+      "formatVersion": 1,
+      "capturedAt": "2026-12-06T00:00:00.000Z",
+      "inputs": [
+         {
+            "connectionName": "trino_conn",
+            "handle": "analytics.orders",
+            "kind": "table",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "integer",
+                  "nativeType": "integer"
+               },
+               {
+                  "name": "big",
+                  "type": "number",
+                  "numberKind": "bigint",
+                  "nativeType": "bigint"
+               },
+               {
+                  "name": "amount",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "decimal(10,2)"
+               },
+               {
+                  "name": "rate",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "double"
+               },
+               {
+                  "name": "name",
+                  "type": "string",
+                  "nativeType": "varchar"
+               },
+               {
+                  "name": "flag",
+                  "type": "boolean",
+                  "nativeType": "boolean"
+               },
+               {
+                  "name": "day",
+                  "type": "date",
+                  "nativeType": "date"
+               },
+               {
+                  "name": "at",
+                  "type": "timestamp",
+                  "nativeType": "timestamp(3)"
+               },
+               {
+                  "name": "at_tz",
+                  "type": "timestamp",
+                  "nativeType": "timestamp(3) with time zone"
+               }
+            ],
+            "wholeRelation": true,
+            "schema": {
+               "type": "table",
+               "name": "analytics.orders",
+               "dialect": "trino",
+               "tablePath": "analytics.orders",
+               "connection": "trino_conn",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "integer"
+                  },
+                  {
+                     "name": "big",
+                     "type": "number",
+                     "numberType": "bigint"
+                  },
+                  {
+                     "name": "amount",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "rate",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "name",
+                     "type": "string"
+                  },
+                  {
+                     "name": "flag",
+                     "type": "boolean"
+                  },
+                  {
+                     "name": "day",
+                     "type": "date"
+                  },
+                  {
+                     "name": "at",
+                     "type": "timestamp"
+                  },
+                  {
+                     "name": "at_tz",
+                     "type": "timestamp"
+                  }
+               ]
+            }
+         }
+      ]
+   },
+   "mysql": {
+      "formatVersion": 1,
+      "capturedAt": "2026-12-06T00:00:00.000Z",
+      "inputs": [
+         {
+            "connectionName": "mysql_conn",
+            "handle": "analytics.orders",
+            "kind": "table",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "integer",
+                  "nativeType": "int"
+               },
+               {
+                  "name": "big",
+                  "type": "number",
+                  "numberKind": "bigint",
+                  "nativeType": "bigint"
+               },
+               {
+                  "name": "amount",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "decimal(10,2)"
+               },
+               {
+                  "name": "rate",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "double"
+               },
+               {
+                  "name": "name",
+                  "type": "string",
+                  "nativeType": "varchar(255)"
+               },
+               {
+                  "name": "flag",
+                  "type": "number",
+                  "numberKind": "integer",
+                  "nativeType": "tinyint(1)"
+               },
+               {
+                  "name": "day",
+                  "type": "date",
+                  "nativeType": "date"
+               },
+               {
+                  "name": "at",
+                  "type": "timestamp",
+                  "nativeType": "datetime"
+               },
+               {
+                  "name": "stamp",
+                  "type": "timestamp",
+                  "nativeType": "timestamp"
+               }
+            ],
+            "wholeRelation": true,
+            "schema": {
+               "type": "table",
+               "name": "analytics.orders",
+               "dialect": "mysql",
+               "tablePath": "analytics.orders",
+               "connection": "mysql_conn",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "integer"
+                  },
+                  {
+                     "name": "big",
+                     "type": "number",
+                     "numberType": "bigint"
+                  },
+                  {
+                     "name": "amount",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "rate",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "name",
+                     "type": "string"
+                  },
+                  {
+                     "name": "flag",
+                     "type": "number",
+                     "numberType": "integer"
+                  },
+                  {
+                     "name": "day",
+                     "type": "date"
+                  },
+                  {
+                     "name": "at",
+                     "type": "timestamp"
+                  },
+                  {
+                     "name": "stamp",
+                     "type": "timestamp"
+                  }
+               ]
+            }
+         }
+      ]
+   },
+   "databricks": {
+      "formatVersion": 1,
+      "capturedAt": "2026-12-06T00:00:00.000Z",
+      "inputs": [
+         {
+            "connectionName": "databricks_conn",
+            "handle": "analytics.orders",
+            "kind": "table",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "integer",
+                  "nativeType": "int"
+               },
+               {
+                  "name": "big",
+                  "type": "number",
+                  "numberKind": "bigint",
+                  "nativeType": "bigint"
+               },
+               {
+                  "name": "amount",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "decimal(10,2)"
+               },
+               {
+                  "name": "rate",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "double"
+               },
+               {
+                  "name": "name",
+                  "type": "string",
+                  "nativeType": "string"
+               },
+               {
+                  "name": "flag",
+                  "type": "boolean",
+                  "nativeType": "boolean"
+               },
+               {
+                  "name": "day",
+                  "type": "date",
+                  "nativeType": "date"
+               },
+               {
+                  "name": "at",
+                  "type": "timestamp",
+                  "nativeType": "timestamp"
+               },
+               {
+                  "name": "at_ntz",
+                  "type": "sql native",
+                  "nativeType": "timestamp_ntz"
+               }
+            ],
+            "wholeRelation": true,
+            "schema": {
+               "type": "table",
+               "name": "analytics.orders",
+               "dialect": "databricks",
+               "tablePath": "analytics.orders",
+               "connection": "databricks_conn",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "integer"
+                  },
+                  {
+                     "name": "big",
+                     "type": "number",
+                     "numberType": "bigint"
+                  },
+                  {
+                     "name": "amount",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "rate",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "name",
+                     "type": "string"
+                  },
+                  {
+                     "name": "flag",
+                     "type": "boolean"
+                  },
+                  {
+                     "name": "day",
+                     "type": "date"
+                  },
+                  {
+                     "name": "at",
+                     "type": "timestamp"
+                  },
+                  {
+                     "name": "at_ntz",
+                     "type": "sql native",
+                     "rawType": "timestamp_ntz"
+                  }
+               ]
+            }
+         }
+      ]
+   },
+   "sqlserver": {
+      "formatVersion": 1,
+      "capturedAt": "2026-12-06T00:00:00.000Z",
+      "inputs": [
+         {
+            "connectionName": "sqlserver_conn",
+            "handle": "analytics.orders",
+            "kind": "table",
+            "origin": "inferred",
+            "columns": [
+               {
+                  "name": "id",
+                  "type": "number",
+                  "numberKind": "integer",
+                  "nativeType": "int"
+               },
+               {
+                  "name": "big",
+                  "type": "number",
+                  "numberKind": "bigint",
+                  "nativeType": "bigint"
+               },
+               {
+                  "name": "amount",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "decimal(10,2)"
+               },
+               {
+                  "name": "rate",
+                  "type": "number",
+                  "numberKind": "float",
+                  "nativeType": "float"
+               },
+               {
+                  "name": "name",
+                  "type": "string",
+                  "nativeType": "nvarchar(255)"
+               },
+               {
+                  "name": "flag",
+                  "type": "number",
+                  "numberKind": "integer",
+                  "nativeType": "bit"
+               },
+               {
+                  "name": "day",
+                  "type": "date",
+                  "nativeType": "date"
+               },
+               {
+                  "name": "at",
+                  "type": "timestamp",
+                  "nativeType": "datetime2"
+               },
+               {
+                  "name": "at_tz",
+                  "type": "timestamptz",
+                  "nativeType": "datetimeoffset"
+               }
+            ],
+            "wholeRelation": true,
+            "schema": {
+               "type": "table",
+               "name": "analytics.orders",
+               "dialect": "sqlserver",
+               "tablePath": "analytics.orders",
+               "connection": "sqlserver_conn",
+               "fields": [
+                  {
+                     "name": "id",
+                     "type": "number",
+                     "numberType": "integer"
+                  },
+                  {
+                     "name": "big",
+                     "type": "number",
+                     "numberType": "bigint"
+                  },
+                  {
+                     "name": "amount",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "rate",
+                     "type": "number",
+                     "numberType": "float"
+                  },
+                  {
+                     "name": "name",
+                     "type": "string"
+                  },
+                  {
+                     "name": "flag",
+                     "type": "number",
+                     "numberType": "integer"
+                  },
+                  {
+                     "name": "day",
+                     "type": "date"
+                  },
+                  {
+                     "name": "at",
+                     "type": "timestamp"
+                  },
+                  {
+                     "name": "at_tz",
+                     "type": "timestamptz"
+                  }
+               ]
+            }
+         }
+      ]
+   }
+}

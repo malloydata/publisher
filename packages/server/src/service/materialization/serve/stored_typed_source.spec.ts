@@ -5,7 +5,7 @@ import { describe, expect, it } from "bun:test";
 import { storedTypedSource } from "./stored_typed_source";
 
 const binding = {
-   destinationName: "lake",
+   connectionName: "lake",
    virtualHandle: "t_handle",
    schema: [
       { name: "carrier", type: "string" },

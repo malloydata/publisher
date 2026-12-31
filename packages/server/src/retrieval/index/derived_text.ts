@@ -49,7 +49,7 @@ function words(name: string): string {
 }
 
 /** The first sentence of a text, or the text when it has none. */
-export function firstSentence(text: string): string {
+function firstSentence(text: string): string {
    const t = text.replace(/\s+/g, " ").trim();
    const end = t.search(/[.!?](\s|$)/);
    return end === -1 ? t : t.slice(0, end + 1);
@@ -105,7 +105,7 @@ function extendsLine(
  * path, declared on its own source or on the catalog source the rest of the
  * path reaches. Undefined when that hop is on a raw table.
  */
-export function joinNodeOf(
+function joinNodeOf(
    catalog: Catalog,
    node: CatalogNode,
 ): CatalogNode | undefined {
