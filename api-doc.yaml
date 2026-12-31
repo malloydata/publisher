@@ -7902,7 +7902,10 @@ components:
             an input by the load's deadline, or its read failed without
             saying that one table is gone, such as an unreachable
             connection, a permission denied, or a missing schema or dataset;
-            the source keeps the verdict it had. On a 409 `SOURCE_REFUSED`
+            the source keeps the verdict it had. An error on a reload with
+            `strict=true` that waits for a connection that did not open or,
+            from 0.33.0, for an input whose database was not reached, which
+            was `load-table-missing` or `load-sql-refused`. On a 409 `SOURCE_REFUSED`
             it means an input the source reads through DuckDB, whose types
             DuckDB 2.0 may read otherwise, has not been checked yet since a
             version published before 0.30.0 was loaded: retry), `load-virtual-type-conflict` (warn: two declarations of one
@@ -8133,8 +8136,9 @@ components:
             The table's path as the model writes it, with a credential in it
             masked, `table:` for a path that masking does not cover, or `sql:`
             for a SQL source, whose text is not shown. `connection:` stands
-            for a connection that could not be opened (from 0.33.0): what the
-            version reads on it is not known until it opens.
+            for a connection that could not be opened, or is no longer
+            configured (from 0.33.0): what the version reads on it is not
+            known until it opens.
         reason:
           x-audience: host
           type: string
@@ -8144,10 +8148,11 @@ components:
             database did not take the SQL text, or a column of its output has
             no name of its own. `not_finished`: the read did not end, so a
             later one may succeed: the database was not reached or had no
-            room (from 0.33.0; before, one of the other two), it did not
-            answer in time or did not give its own types of the columns, or
-            the connection could not be opened. Treat a value not listed here
-            as unknown.
+            room (from 0.33.0; before, `table_unreadable` for a table and
+            `sql_refused` for a SQL text), it did not answer in time or did
+            not give its own types of the columns, or the connection could
+            not be opened, or is no longer configured. Treat a value not
+            listed here as unknown.
     PackageInput:
       type: object
       description: >-
@@ -9815,9 +9820,9 @@ components:
             Present only on the answer to a publish (`POST …/packages`) that
             could not read some of the package's inputs: each of them, as the
             404 of `GET …/versions/{versionId}/contract` lists them, and each
-            connection that could not be opened. Absent when every input was
-            read. Not on a dry run, a reload or a read
-            of the package.
+            connection that could not be opened, or is no longer configured.
+            Absent when every input was read. Not on a dry run, a reload or a
+            read of the package.
           items:
             $ref: "#/components/schemas/MissingInput"
         buildPlan:
@@ -15219,7 +15224,8 @@ components:
           description: >-
             On the 404 of `GET …/versions/{versionId}/contract`, for a version
             with no whole contract: each input in the way, and from 0.33.0
-            each connection that could not be opened. Empty when no try to
+            each connection that could not be opened, or is no longer
+            configured. Empty when no try to
             capture the contract has ended since the server started, or when
             only a model file that does not compile is in the way. Absent
             otherwise.

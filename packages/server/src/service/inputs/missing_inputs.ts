@@ -155,6 +155,21 @@ export function inputRefused(input: RefusedInput): FindingDraft {
    } as FindingDraft;
 }
 
+/** Why a connection that did not open refuses what reads it. */
+export const connectionRefused = (
+   connection: string,
+   why: string,
+): FindingDraft =>
+   ({
+      scope: "package",
+      cause: "connection",
+      code: NOT_FINISHED.code,
+      severity: "error",
+      message: `Connection ${connection} could not be opened.`,
+      why: `${NOT_FINISHED.why} ${why}`,
+      detail: { connection },
+   }) as FindingDraft;
+
 /** Why an SQL text with output columns that have no name of their own refuses a new publish. */
 function unnamedColumns({
    connectionName: connection,

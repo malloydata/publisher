@@ -57,6 +57,7 @@ import {
    withListed,
 } from "../../inputs/read_inputs";
 import {
+   connectionRefused,
    inputRefused,
    throwIfBusy,
    NOT_FINISHED,
@@ -486,17 +487,6 @@ const notCompiled = (path: string): FindingDraft =>
       message: `The compile of model file ${path} did not finish.`,
       why: "A publish compiles every model file. Publish again.",
       location: { sourceName: path },
-   }) as FindingDraft;
-
-const connectionRefused = (connection: string, why: string): FindingDraft =>
-   ({
-      scope: "package",
-      cause: "connection",
-      code: NOT_FINISHED.code,
-      severity: "error",
-      message: `Connection ${connection} could not be opened.`,
-      why: `${NOT_FINISHED.why} ${why}`,
-      detail: { connection },
    }) as FindingDraft;
 
 const virtualSourceRefused = (path: string, source: string): FindingDraft =>

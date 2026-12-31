@@ -62,6 +62,9 @@ async function answerAsRemote(request: Request): Promise<Response> {
       const { sqlStatement } = (await request.json()) as {
          sqlStatement: string;
       };
+      if (sqlStatement.includes("nope")) {
+         return Response.json({ code: 400, message: "no" }, { status: 400 });
+      }
       const source = {
          type: "sql_select",
          name: "x",
@@ -237,4 +240,82 @@ it("lists it beside a table that could not be read, until it opens", async () =>
    const again = await publish("5.0.0", "?strict=false");
    expect(again.status).toBe(200);
    expect(again.json.missingInputs).toEqual(MISSING);
+}, 180_000);
+
+const connect = async (...connections: object[]) => {
+   const { status } = await call("PATCH", `/api/v0/environments/${ENV_NAME}`, {
+      name: ENV_NAME,
+      connections,
+   });
+   expect(status).toBe(200);
+};
+const reload = (version: string, more = "") =>
+   call(
+      "GET",
+      `/api/v0/environments/${ENV_NAME}/packages/${PKG}?versionId=${version}&reload=true${more}`,
+   );
+
+it("lists the SQL text of a connection that opened, once its database refuses that", async () => {
+   await connect(far("refused"));
+   const { json } = await publish("6.0.0", "?strict=false", {
+      "far.malloy": `source: there is far.sql('SELECT nope AS id')\n`,
+   });
+   expect(json.missingInputs).toEqual([NOT_OPENED]);
+   await connect(far("good"));
+   await reload("6.0.0");
+   const refused = [
+      { connectionName: "far", handle: "sql:", reason: "sql_refused" },
+   ];
+   expect((await contractOf("6.0.0")).json.missingInputs).toEqual(refused);
+   const again = await publish("6.0.0", "?strict=false");
+   expect(again.json.missingInputs).toEqual(refused);
+}, 180_000);
+
+it("changes no status, no reason and no severity for a database that is not reached", async () => {
+   await connect({
+      name: "pg",
+      type: "postgres",
+      postgresConnection: {
+         host: "127.0.0.1",
+         port: 1,
+         userName: "u",
+         password: "p",
+         databaseName: "d",
+      },
+   });
+   const more = {
+      "pg.malloy": `source: away is pg.table('public.orders')\n`,
+   };
+   expect(await publish("7.0.0", "", more)).toMatchObject({
+      status: 503,
+      json: { reason: "DATABASE_BUSY" },
+   });
+   const { status, json } = await publish("7.0.0", "?strict=false", more);
+   expect(status).toBe(200);
+   expect((await reload("7.0.0")).status).toBe(200);
+   const strict = await reload("7.0.0", "&strict=true");
+   expect(strict).toMatchObject({
+      status: 424,
+      json: {
+         reason: "INPUTS_REFUSED",
+         inputFindings: [{ severity: "error" }],
+      },
+   });
+   const query = await call(
+      "POST",
+      `/api/v0/environments/${ENV_NAME}/packages/${PKG}/models/pg.malloy/query`,
+      { query: "run: away -> { select: id }", versionId: "7.0.0" },
+   );
+   expect(query).toMatchObject({
+      status: 503,
+      json: { reason: "UNAVAILABLE", retry: "same_target" },
+   });
+   expect((await contractOf("7.0.0")).status).toBe(404);
+   // From 0.33.0, these two alone say that the read did not finish.
+   expect(strict.json.inputFindings).toMatchObject([
+      { code: "load-check-incomplete" },
+   ]);
+   expect(json.missingInputs).toEqual([
+      { connectionName: "pg", handle: "public.orders", reason: "not_finished" },
+   ]);
 }, 180_000);

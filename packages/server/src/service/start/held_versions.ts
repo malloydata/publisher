@@ -968,9 +968,13 @@ export class HeldVersions implements VersionHolder {
          },
          missing: version.state === "loaded" ? version.missing : [],
          ...(version.state === "loaded" && {
-            unopened: connectionsLacked(
-               version.record.current.compiled!.version.files,
-            ),
+            unopened: [
+               ...new Set(
+                  connectionsLacked(
+                     version.record.current.compiled!.version.files,
+                  ),
+               ),
+            ],
             unconfigured: version.unconfigured,
             unreadContract: unreadIn(version),
             isCompiled: version.isCompiled,
@@ -1723,13 +1727,19 @@ const needsCapture = (version: VersionState): boolean =>
 
 /**
  * Whether a version, captured in part, answers all that it did `before`, and more:
- * another file, or something stored over a table whose types it lacked.
+ * another file, or something stored over a table whose types it lacked. One whose
+ * connection has opened since is taken too: it says what is in the way now.
  */
 function answersMore(
    {
       saved,
       missing,
-   }: { saved: readonly string[]; missing: readonly MissingInput[] },
+      unopened,
+   }: {
+      saved: readonly string[];
+      missing: readonly MissingInput[];
+      unopened: readonly string[];
+   },
    before: VersionState,
 ): boolean {
    if (before.state !== "loaded") return true;
@@ -1738,6 +1748,9 @@ function answersMore(
    const now = new Set(saved);
    if (answered.some(({ path }) => !now.has(path))) return false;
    if (now.size > answered.length) return true;
+   if (connectionsLacked(files).some((name) => !unopened.includes(name))) {
+      return true;
+   }
    return (
       missing.length < before.missing.length &&
       newlyMissing(missing, before.missing).length === 0

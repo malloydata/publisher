@@ -35,6 +35,7 @@ import {
 } from "../inputs/kept_contract";
 import { holderForSpecs } from "./holder_for_specs";
 import {
+   connectionRefused,
    inputRefused,
    missingInputsAnswer,
    unnamedInPublished,
@@ -6632,23 +6633,40 @@ export class Environment {
             package: packageName,
             versionId,
          };
-         const missing =
-            this.heldVersion(packageName, versionId)?.missing ?? [];
+         const { missing = [], unopened = [] } =
+            this.heldVersion(packageName, versionId) ?? {};
+         const refused = [
+            ...missing.map((input) => ({
+               draft: inputRefused(input),
+               detail: input.detail,
+            })),
+            ...unopened.map((name) => {
+               const detail =
+                  "If the connection is configured, the server's log says why it did not open.";
+               return { draft: connectionRefused(name, detail), detail };
+            }),
+         ];
+         const inTheWay = [
+            ...(missing.length > 0 || unopened.length === 0
+               ? [`${missing.length} of its inputs could not be read`]
+               : []),
+            ...unopened.map((name) => `connection ${name} could not be opened`),
+         ];
          throw new InputsRefusedError(
-            missing.map((input) =>
+            refused.map(({ draft, detail }) =>
                finishFinding(
                   {
-                     ...inputRefused(input),
-                     why: `The version has a contract once each input was read.${input.detail ? ` ${input.detail}` : ""}`,
+                     ...draft,
+                     why: `The version has a contract once each input was read.${detail ? ` ${detail}` : ""}`,
                   },
                   where,
                   new Date(),
                ),
             ),
             {
-               message: `Version ${versionId} of package ${packageName} has no whole contract yet: ${missing.length} of its inputs could not be read.`,
+               message: `Version ${versionId} of package ${packageName} has no whole contract yet: ${inTheWay.join(", and ")}.`,
                suggestions: [
-                  "Restore what could not be read, or let the connection's login read it, and send the request again.",
+                  "Restore what could not be read, let the connection's login read it, or correct the connection, and send the request again.",
                ],
             },
          );
