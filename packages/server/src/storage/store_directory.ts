@@ -49,7 +49,7 @@ export function configuredStorePlaces(root: string): StorePlaces {
    return storePlaces(root, named ? path.resolve(root, named) : root);
 }
 
-/** Proposed names: neither code is signed yet. */
+/** The codes a startup failure names, signed for 0.33.0. */
 type StoreDirectoryCode =
    | "PUBLISHER_STORE_DIRECTORY_UNUSABLE"
    | "PUBLISHER_STORE_NOT_MOVED";

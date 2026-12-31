@@ -86,8 +86,7 @@ What a start does with the directory:
 - When both the directory and the server root hold a `publisher.db`, the directory's is used, and a warning
   (`store_also_at_root`) names the other, which is not read or changed.
 
-Both codes are in `initError` on `/status` and in the `PUBLISHER_INIT_FAILED` line. Their names are
-proposed, and can change before 0.33.0 is released.
+Both codes are in `initError` on `/status` and in the `PUBLISHER_INIT_FAILED` line.
 
 To turn the setting on for a server that has a store: stop the server, move `publisher.db`, its `.wal` and
 `.unusable/` into the directory, set the setting, and start. To turn it off, move them back first: a start
