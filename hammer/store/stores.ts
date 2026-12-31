@@ -192,18 +192,26 @@ export async function readBack(
       "GET",
       `/api/v0/${prefix}/cfg/packages/cfgpkg/materializations`,
    );
+   const runs = (Array.isArray(mz.body)
+      ? mz.body
+      : ((mz.body as { materializations?: unknown[] } | undefined)
+           ?.materializations ?? [])) as unknown as {
+      id: string;
+      status: string;
+      metadata?: Record<string, unknown> | null;
+   }[];
    out.materializations =
       mz.status === 200
-         ? (
-              (Array.isArray(mz.body)
-                 ? mz.body
-                 : ((mz.body as { materializations?: unknown[] })
-                      .materializations ?? [])) as {
-                 id: string;
-                 status: string;
-              }[]
-           ).map((m) => `${m.id.slice(0, 8)}:${m.status}`)
+         ? runs.map((m) => `${m.id.slice(0, 8)}:${m.status}`)
          : brief(mz, 300);
+   // 0.32.x answers these from a run's stored metadata, later releases from
+   // its columns.
+   out.runControlFields = runs.map(({ metadata: m }) => [
+      m?.trigger,
+      m?.mode,
+      m?.scope,
+      m?.versionId,
+   ]);
    out.queryCfg = brief(
       await query(
          s.base,

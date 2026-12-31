@@ -842,8 +842,8 @@ export interface Materialization {
    /**
     * What started the run (`materializations.trigger`): `on_demand`,
     * `scheduler`, and so on. The run's control fields are read from their
-    * columns; `metadata` still carries a copy for the release before, which
-    * reads it there (#2852). Null on a run that recorded none.
+    * columns, by the API too; `metadata` still carries a copy for 0.32.x,
+    * whose API answers from it (#2852). Null on a run that recorded none.
     */
    trigger: string | null;
    /** `auto` (its own tables) or `orchestrated` (a host's instructions). */
