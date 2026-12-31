@@ -200,7 +200,9 @@ What a caller must know:
   from another list.
 - **A job that makes a version's keys again is given what they were made from**: the
   contract's inputs, and from the version file the SQL texts that could not be read
-  (`refusedSql`), which no contract holds. Such a text says its connection's
+  (`refusedSql`) and what was worked out for its extracts (`extracts`), which no
+  contract holds. The extract texts are read from the file when a job needs them, not
+  kept with the held version. A refused text says its connection's
   dialect only where neither the contract nor the connection as it is now does. The job still compares
   the key, and saves nothing over stored tables where it is another.
 - **A lost save can get another key.** `madeAgain` (`kept_versions.ts`) then makes the

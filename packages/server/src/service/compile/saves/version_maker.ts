@@ -196,6 +196,7 @@ export class VersionMaker {
                ...saves,
                contentHash,
                listing,
+               job,
             },
          );
          return written === undefined

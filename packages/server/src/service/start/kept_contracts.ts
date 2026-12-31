@@ -9,6 +9,7 @@
  * one, whose dialect the settings do not say.
  */
 
+import type { InfoConnection } from "@malloydata/malloy";
 import { ExtractDeclarationsRefusedError } from "../../errors";
 import { logger } from "../../logger";
 import { callerVisibleText } from "../../package_relative_text";
@@ -21,7 +22,11 @@ import { errMessage } from "../../utils";
 import { compiledVersionKey } from "../address/compiled_model_key";
 import { VERSION_OUTPUT } from "../address/compiler_output";
 import { type KeptVersion, NotMadeError } from "../compile/saves/kept_versions";
-import type { VersionFile } from "../compile/saves/version_file";
+import {
+   type RecordedExtracts,
+   type VersionFile,
+   VersionFiles,
+} from "../compile/saves/version_file";
 import {
    readsOfContract,
    type UsableConnection,
@@ -433,39 +438,66 @@ export function atStart(
          });
          const held = contractToMakeWith(contract);
          const usable = usableConnections(environment);
-         const scanned = declaresExtract
-            ? await Package.extractsToMakeWith(
-                 { packageName, packagePath: folder },
-                 environment.malloyConfig,
-                 environment.extracts(),
-                 held,
-              ).catch(asNotMade(folder))
-            : undefined;
-         for (const [name, bound] of scanned?.connections ?? []) {
-            usable.set(name, { ...usable.get(name), bound });
-         }
-         const { read, inputs, connections } = readsOfContract(
-            held,
-            usable,
-            (name) => dialectOf(environment, name),
-            { isPart: part !== undefined },
-         );
+         const scan = () =>
+            Package.extractsToMakeWith(
+               { packageName, packagePath: folder },
+               environment.malloyConfig,
+               environment.extracts(),
+               held,
+            ).catch(asNotMade(folder));
+         const readsWith = (bound: Iterable<[string, InfoConnection]>) => {
+            const all = new Map(usable);
+            for (const [name, connection] of bound) {
+               all.set(name, { ...all.get(name), bound: connection });
+            }
+            return readsOfContract(
+               held,
+               all,
+               (name) => dialectOf(environment, name),
+               { isPart: part !== undefined },
+            );
+         };
+         // A file has a listing, or it is of no version that a start makes.
+         const recorded =
+            declaresExtract && file?.version.hasExtracts && file.version.listing
+               ? await new VersionFiles(directory).extractsOf(file.key)
+               : undefined;
+         const scanned =
+            declaresExtract && !recorded ? await scan() : undefined;
+         const reads = readsWith(scanned?.connections ?? []);
+         const { inputs, connections } = reads;
+         const { job: extracts, readerStored = [] } = recorded ?? {
+            job: scanned?.extracts,
+            readerStored: scanned?.readerStored,
+         };
          return {
             environmentName,
             packageName,
             contentHash,
             job: {
                ...jobWith({
-                  readerStored: scanned?.readerStored ?? [],
+                  readerStored,
                   // An address of an earlier release stays as it was.
                   keepsUntyped: keepsUntyped(versionId, { contract: held }),
                }),
-               inputs: [...inputs, ...refusedIn(file, inputs)],
+               inputs: [
+                  ...inputs,
+                  ...refusedIn(file?.version, inputs),
+                  ...(recorded?.targets ?? []),
+               ],
                connections,
-               ...(scanned && { extracts: scanned.extracts }),
+               ...(extracts && { extracts }),
             },
-            read,
+            read: recorded
+               ? readBeside(
+                    recorded,
+                    reads.read,
+                    async () => readsWith((await scan()).connections).read,
+                 )
+               : reads.read,
             list: async (saves, at) => {
+               // Its keys are the file's, or it is made again without the file.
+               if (recorded) return file!.version.listing!;
                const { listing } = await Package.listOnWorker(
                   listingJob({
                      environmentName,
@@ -506,6 +538,30 @@ export function atStart(
    };
 }
 
+/**
+ * `read`, for a job that takes the package's extracts from its version's file. What a
+ * file reads beside them on a managed connection, the contract holds under the name
+ * that the bound connection gives it. That one is made by `scanned`, only if asked.
+ */
+function readBeside(
+   { job }: RecordedExtracts,
+   read: ReadOfJob,
+   scanned: () => Promise<ReadOfJob>,
+): ReadOfJob {
+   const managed = new Set(job.queries.map(({ connection }) => connection));
+   let bound: Promise<ReadOfJob> | undefined;
+   return async (missing) => {
+      const needsBound = missing.some(
+         ({ kind, connection }) =>
+            kind !== "connection" && managed.has(connection),
+      );
+      return needsBound
+         ? (await (bound ??= scanned()))(missing)
+         : read(missing);
+   };
+}
+
+type ReadOfJob = NonNullable<VersionToMake["read"]>;
 type JobInputs = VersionToMake["job"]["inputs"];
 
 /** The SQL texts that `file` says were refused, but for those that the contract holds. */
@@ -628,11 +684,32 @@ function connectionAway(error: unknown): unknown {
    if (!(error instanceof ExtractConnectionAwayError)) return error;
    return new NotMadeError(
       cannotOpen(
-         `Connection "${error.connectionName}", into which it extracts,`,
+         `Connection "${error.connectionName}", ${error.isOrigin ? "from" : "into"} which it extracts,`,
       ),
       { cause: error, triesAgain: true },
    );
 }
+
+/**
+ * `version`, for a run. It takes the extracts from the version's file, which opens
+ * nothing. A run writes into their databases, so one that does not open fails it.
+ */
+export const toRun = (version: VersionAtStart): VersionAtStart => ({
+   ...version,
+   toMake: async (file) => {
+      const made = await version.toMake(file);
+      const { connections } = version.environment.malloyConfig();
+      const { queries = [] } = made.job.extracts ?? {};
+      for (const name of new Set(queries.map(({ connection }) => connection))) {
+         await connections.lookupConnection(name).catch((cause) => {
+            throw connectionAway(
+               new ExtractConnectionAwayError(name, { cause }),
+            );
+         });
+      }
+      return made;
+   },
+});
 
 function contractToMakeWith(contract: () => VersionContract): VersionContract {
    try {

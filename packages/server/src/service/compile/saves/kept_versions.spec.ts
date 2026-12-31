@@ -180,7 +180,7 @@ describe("the versions a start finds", () => {
          const version = kept("p", "lost", {
             key,
             toMake: async (file) => {
-               was.push(file?.refusedSql);
+               was.push(file?.version.refusedSql);
                return { contentHash: "lost" } as VersionToMake;
             },
          });

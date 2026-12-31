@@ -872,13 +872,15 @@ const upstreamSchemaReader =
    (args) =>
       readUpstreamSchemas({ ...args, ...readingTypes(keeps) });
 
-/** The managed database that a package extracts into does not open now. */
+/** A database that a package extracts into, or from (`isOrigin`), does not open now. */
 export class ExtractConnectionAwayError extends Error {
+   readonly isOrigin: boolean;
    constructor(
       readonly connectionName: string,
-      options: { cause: unknown },
+      { cause, isOrigin = false }: { cause: unknown; isOrigin?: boolean },
    ) {
-      super(`connection ${connectionName} did not open`, options);
+      super(`connection ${connectionName} did not open`, { cause });
+      this.isOrigin = isOrigin;
    }
 }
 
@@ -7627,6 +7629,13 @@ export class Package implements LoadGatedPackage {
             binder.viewsReRooted(),
             binder.ownQueries(),
          ]);
+         // Its texts lack their labels, and get other keys than with it.
+         const away = binder.awayFromTexts();
+         if (away) {
+            const { name, error: cause } = away;
+            const isOrigin = !(await binder.bindsConnection(name));
+            throw new ExtractConnectionAwayError(name, { cause, isOrigin });
+         }
          const answering = new Map<string, Connection>();
          for (const { name } of environment.connections?.() ?? []) {
             if (name && (await binder.bindsConnection(name))) {
@@ -7651,6 +7660,7 @@ export class Package implements LoadGatedPackage {
             queryTargets: () => binder.queryTargets(),
          };
       } catch (cause) {
+         if (cause instanceof ExtractConnectionAwayError) throw cause;
          // The scan opens it at several places, and does not say that it did.
          for (const { name, type } of environment.connections?.() ?? []) {
             if (!name || type !== "ducklake") continue;

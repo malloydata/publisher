@@ -28,6 +28,8 @@ import {
 } from "../../extracts/own_query";
 import { extractTargetTableOf } from "../../extracts/extract_scan";
 import { modelDefOfModel } from "../../model/ir/compiled_model";
+import type { SavesJob } from "./make_saves";
+import type { RecordedExtracts } from "./version_file";
 import {
    GivenSchemas,
    type GivenInput,
@@ -65,6 +67,38 @@ export function withExtractTargets(
       read,
    );
    return (missing) => targets.read(missing);
+}
+
+/** What the version file keeps of the extracts of `job`, whose saves were made over `inputs`. */
+export function recordedExtracts(
+   { extracts, storedTables }: Pick<SavesJob, "extracts" | "storedTables">,
+   inputs: readonly GivenInput[],
+): RecordedExtracts | undefined {
+   if (!extracts) return undefined;
+   const targets = new Set(
+      extracts.queries.map((one) => nameOf(one.connection, one.target)),
+   );
+   // In one order everywhere: a folder is listed in another one on another disk.
+   const byPath = <T extends { modelPath: string }>(files: readonly T[]) =>
+      [...files].sort((a, b) => (a.modelPath < b.modelPath ? -1 : 1));
+   return {
+      job: {
+         ...extracts,
+         bound: byPath(extracts.bound),
+         rewrites: byPath(extracts.rewrites),
+      },
+      targets: inputs.filter((input) => {
+         const target =
+            input.kind === "table"
+               ? extractTargetTableOf(input.connection, input.name)
+               : undefined;
+         return (
+            target !== undefined &&
+            targets.has(nameOf(input.connection, target))
+         );
+      }),
+      readerStored: storedTables?.extractReaderStored ?? [],
+   };
 }
 
 class ExtractTargets {

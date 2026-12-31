@@ -20,6 +20,7 @@ import {
    predictedTargetSchema,
 } from "../../extracts/extract_binding";
 import { savedTargetPath } from "../../core/saved_target";
+import { recordedExtracts } from "./extract_targets";
 import type { GivenInput } from "./given_schemas";
 import type { MissingInput } from "./model_keys";
 import { SaveStore } from "./save_store";
@@ -108,6 +109,13 @@ async function savesIn(
          return { inputs, connections: [] };
       };
       const directory = path.join(folder, "saves");
+      const extracts = {
+         bound: await binder.boundFiles(),
+         ...(await binder.ownQueries()),
+         rewrites: [...(await binder.rerootedTexts())].map(
+            ([modelPath, source]) => ({ modelPath, source }),
+         ),
+      };
       const { made, inputs } = await makeWholeSaves(
          {
             folder,
@@ -119,13 +127,7 @@ async function savesIn(
                dialect: "duckdb",
             })),
             queriesLimited: false,
-            extracts: {
-               bound: await binder.boundFiles(),
-               ...(await binder.ownQueries()),
-               rewrites: [...(await binder.rerootedTexts())].map(
-                  ([modelPath, source]) => ({ modelPath, source }),
-               ),
-            },
+            extracts,
          },
          read,
       );
@@ -138,7 +140,8 @@ async function savesIn(
          saves.push(save.value as SavedModel);
       }
       const keys = made.map(({ key }) => key);
-      return { address: [...addresses][0], keys, inputs, saves };
+      const recorded = recordedExtracts({ extracts }, inputs);
+      return { address: [...addresses][0], keys, inputs, saves, recorded };
    } finally {
       await origin.close();
    }
@@ -163,6 +166,17 @@ it("saves what reads an extract alike everywhere, with no address in it", async 
          schema: { fields: [{ name: "id" }, { name: "amount" }] },
       },
    ]);
+});
+
+it("records the same for later jobs everywhere, as the version's file has one key", async () => {
+   const one = await savesIn("six", "sales", "amount DOUBLE");
+   const two = await savesIn("seven", "marketing", "amount DOUBLE");
+   expect(two.address).not.toBe(one.address);
+   expect(one.recorded).toMatchObject({
+      job: { rewrites: [{ modelPath: "copy.malloy" }] },
+      targets: [{ connection: "credible", name: "orders" }],
+   });
+   expect(two.recorded).toEqual(one.recorded);
 });
 
 it("saves it again when a column of the origin has another type", async () => {

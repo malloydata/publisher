@@ -97,7 +97,10 @@ table compiles anything.
 
 **A file's key is made when its save is made,** from the package's files, the contract and the compiler. The version file
 records it, with what a later job needs to make the same key and cannot find in the contract: the SQL texts that could
-not be read. A job that saves something under a recorded key, or beside it, makes the key again and compares:
+not be read, and what was worked out for the package's extracts, which is the texts that its files compile as and the
+columns of each target. So a later job opens no connection to work an extract out. A run opens the databases that it
+writes extracts into before it builds, and fails, to be tried again, while one does not open. A job that saves something
+under a recorded key, or beside it, makes the key again and compares:
 
 - a job that writes over a version's stored tables and makes another key saves nothing;
 - a lost save that is made again under another key is not put under the old one. The version is made again as one that

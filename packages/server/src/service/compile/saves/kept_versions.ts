@@ -38,7 +38,13 @@ export interface KeptVersion {
     * file. Throws a {@link NotMadeError} where it can name the cause. `file`: its own,
     * for a job that is to make the keys in it again.
     */
-   toMake(file?: VersionFile): Promise<Omit<VersionToMake, "background">>;
+   toMake(file?: KeptFile): Promise<Omit<VersionToMake, "background">>;
+}
+
+/** A version's file, for a job that is to make the keys in it again. */
+export interface KeptFile {
+   key: string;
+   version: VersionFile;
 }
 
 /** Why a version is not loaded, in words for a caller. */
@@ -135,7 +141,7 @@ export async function makeKeptVersions(
    };
    const lacking = new Map<string, KeptVersion[]>();
    /** Of those that lack a save: what their files record. */
-   const recorded = new Map<KeptVersion, VersionFile>();
+   const recorded = new Map<KeptVersion, KeptFile>();
    for (const version of versions) {
       const { key } = version;
       const found = key && (await fileAt(files, key, version.written));
@@ -143,7 +149,9 @@ export async function makeKeptVersions(
          settle(version, { key, file: found.version });
          continue;
       }
-      if (found) recorded.set(version, found.version);
+      if (found) {
+         recorded.set(version, { key: version.key!, version: found.version });
+      }
       // Of any environment: packages of one name are often the same files.
       const { packageName } = version;
       lacking.set(packageName, [...(lacking.get(packageName) ?? []), version]);
@@ -207,17 +215,17 @@ async function fileAt(
 
 /**
  * What `make` makes of a version whose saves are lost, given what `file`, its own,
- * records. Where that gives another key than the file has, `key`, the record is of
+ * records. Where that gives another key than the file has, the record is of
  * other inputs than the version has now, so it is made as one that has no file.
  */
 export async function madeAgain<Made extends { key?: string }>(
-   key: string | undefined,
-   file: VersionFile | undefined,
-   make: (file?: VersionFile) => Promise<Made>,
+   file: KeptFile | undefined,
+   make: (file?: KeptFile) => Promise<Made>,
 ): Promise<Made> {
    const made = await make(file);
-   const isAnother = made.key !== undefined && made.key !== key;
-   return isAnother && file?.refusedSql ? make() : made;
+   const isAnother = made.key !== undefined && made.key !== file?.key;
+   const isOfRecords = file?.version.refusedSql || file?.version.hasExtracts;
+   return isAnother && isOfRecords ? make() : made;
 }
 
 /** What the row of a version is told of one that was made. */
@@ -232,11 +240,11 @@ export const madeOf = ({
 async function makeOne(
    kept: KeptVersion,
    maker: Pick<VersionMaker, "make">,
-   file: VersionFile | undefined,
+   file: KeptFile | undefined,
 ): Promise<KeptOutcome | "disk full"> {
    const { environmentName, packageName, versionId } = kept;
    const which = { environmentName, packageName, versionId };
-   const makeWith = async (recorded?: VersionFile) => {
+   const makeWith = async (recorded?: KeptFile) => {
       // The worker hands an error back without its class.
       let unread: unknown;
       try {
@@ -262,7 +270,7 @@ async function makeOne(
          return { key: undefined, why: error };
       }
    };
-   const make = () => madeAgain(kept.key, file, makeWith);
+   const make = () => madeAgain(file, makeWith);
    let made = await make();
    if (
       made.key === undefined &&

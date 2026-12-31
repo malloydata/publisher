@@ -21,10 +21,12 @@ import {
 } from "../../model/author_sql_facts";
 import { logger } from "../../../logger";
 import { settings } from "../../../settings";
+import type { GivenInput } from "./given_schemas";
 import type { MissingInput } from "./model_keys";
+import type { BoundExtracts } from "./package_files";
 import type { SavedFailure, SavedModel, SavedReport } from "./saved_model";
 import { SaveStore, type SaveRead } from "./save_store";
-import type { PlannedTables } from "./stored_tables_job";
+import type { PlannedTables, StoredTablesJob } from "./stored_tables_job";
 
 export interface VersionFile {
    /** The version's files and `VERSION_OUTPUT`, as its key holds them. */
@@ -45,6 +47,22 @@ export interface VersionFile {
     * contract does: a job that makes one of those keys again is given them. Absent: none.
     */
    refusedSql?: { connection: string; dialect: string; sql: string }[];
+   /**
+    * Read with {@link VersionFiles.extractsOf}: `get` leaves it out. Absent: the
+    * package declares none, or an earlier release wrote the file.
+    */
+   extracts?: RecordedExtracts;
+   /** Only in what `get` answers: the file has `extracts`. */
+   hasExtracts?: true;
+}
+
+/** What was worked out for a package's extracts when the keys in a version's file were made. */
+export interface RecordedExtracts {
+   /** The texts that its files compile as, and the extracts' own queries. */
+   job: BoundExtracts;
+   /** The columns of each target that a file reads, or that it has none. */
+   targets: GivenInput[];
+   readerStored: StoredTablesJob["extractReaderStored"];
 }
 
 /** A name a file exports, and where what it names is declared. */
@@ -155,6 +173,12 @@ export async function emptySavesIfAsked(directory: string): Promise<void> {
    });
 }
 
+/** A version that is held keeps its file in memory, and the texts of its extracts are long. */
+function withoutTexts(version: VersionFile): VersionFile {
+   const { extracts, ...rest } = version;
+   return extracts ? { ...rest, hasExtracts: true } : version;
+}
+
 export class VersionFiles {
    private readonly saves: SaveStore;
    /** The version files alone, by their keys. */
@@ -168,7 +192,8 @@ export class VersionFiles {
 
    /** Answers the file as {@link get} would. */
    async put(key: string, version: VersionFile): Promise<VersionFile> {
-      return (await this.store.put(key, version)).readBack as VersionFile;
+      const { readBack } = await this.store.put(key, version);
+      return withoutTexts(readBack as VersionFile);
    }
 
    /**
@@ -181,7 +206,7 @@ export class VersionFiles {
          ? { found: true as const, value: written }
          : await this.store.get(key);
       if (!read.found) return read;
-      const version = read.value as VersionFile;
+      const version = withoutTexts(read.value as VersionFile);
       const { storedTables } = version;
       // Read as "no source has a base", it would let a `refuse` source answer live.
       if (
@@ -204,5 +229,11 @@ export class VersionFiles {
          if (!there) gone.push(file.path);
       }
       return { found: true, version, gone };
+   }
+
+   /** What the file of `key` records of the package's extracts. Undefined: nothing, or it cannot be read. */
+   async extractsOf(key: string): Promise<RecordedExtracts | undefined> {
+      const read = await this.store.get(key);
+      return read.found ? (read.value as VersionFile).extracts : undefined;
    }
 }

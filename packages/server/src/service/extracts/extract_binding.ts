@@ -4237,7 +4237,42 @@ export class ExtractBinder {
     * first open), so a connection that never opens fails as an outage, read
     * as unreachable, and never holds the check past it.
     */
-   private base(name?: string): Promise<Connection> {
+   private async base(name?: string): Promise<Connection> {
+      const key = name ?? "duckdb";
+      try {
+         const connection = await this.opened(name);
+         this.unopened.delete(key);
+         return connection;
+      } catch (error) {
+         // One that the settings do not name is no outage.
+         const isUnnamed =
+            error instanceof UnconfiguredConnectionError ||
+            error instanceof ConnectionNotFoundError;
+         if (!isUnnamed) this.unopened.set(key, error);
+         throw error;
+      }
+   }
+
+   /** The connections whose last lookup failed, with why. */
+   private readonly unopened = new Map<string, unknown>();
+   /** The first of them that kept an extract's query from compiling for its texts. */
+   private textsLack: { name: string; error: unknown } | undefined;
+
+   /** Notes, for a query that did not compile, whether that may be for want of a connection. */
+   private noteTextsLack(): void {
+      const [away] = this.unopened;
+      if (away) this.textsLack ??= { name: away[0], error: away[1] };
+   }
+
+   /**
+    * A connection that did not open while {@link rerootedTexts} compiled the extracts'
+    * queries. Those texts are then plainer than they are with it.
+    */
+   awayFromTexts(): { name: string; error: unknown } | undefined {
+      return this.textsLack;
+   }
+
+   private opened(name?: string): Promise<Connection> {
       const opens = checkOpens.getStore();
       if (!opens) {
          const open = () => this.openConnection(name);
@@ -7257,6 +7292,7 @@ export class ExtractBinder {
       try {
          compiled = await this.compile(d, scan);
       } catch {
+         this.noteTextsLack();
          return undefined;
       }
       const live = await this.outputsAsWritten(d, scan);
@@ -7340,6 +7376,7 @@ export class ExtractBinder {
             ...(call ? { call } : {}),
          };
       } catch (error) {
+         this.noteTextsLack();
          // Not a refusal: the copy answers the same rows, without these notes.
          logger.warn(
             "An extract's query did not compile as written, so its copy has no labels or docs",

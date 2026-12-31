@@ -28,7 +28,7 @@ import {
    type Read,
    type ReadInputs,
 } from "./given_schemas";
-import { withExtractTargets } from "./extract_targets";
+import { recordedExtracts, withExtractTargets } from "./extract_targets";
 import { makeSaves, type MadeSave, type SavesJob } from "./make_saves";
 import type { MissingInput, ParsedTexts } from "./model_keys";
 import type { BoundExtracts } from "./package_files";
@@ -358,8 +358,12 @@ export async function writeVersionFile(
       dialects,
       storedTables,
       listing,
+      job = {},
    }: Omit<WholeSaves, "askedTables" | "diagnostics" | "buildModels"> &
-      Pick<VersionFile, "contentHash" | "listing">,
+      Pick<VersionFile, "contentHash" | "listing"> & {
+         /** The job that made them. */
+         job?: Pick<SavesJob, "extracts" | "storedTables">;
+      },
 ): Promise<{ key: string; inputsHash: string; file: VersionFile } | undefined> {
    if (made.some(({ save }) => save)) {
       throw new Error(
@@ -402,6 +406,7 @@ export async function writeVersionFile(
       const { connection, dialect, sql } = input;
       return [{ connection, dialect, sql }];
    });
+   const extracts = recordedExtracts(job, inputs);
    const file = await versions.put(key, {
       contentHash,
       compilerOutput,
@@ -409,6 +414,7 @@ export async function writeVersionFile(
       ...(listing && { listing }),
       ...(storedTables?.facts && { storedTables: storedTables.facts }),
       ...(refusedSql.length > 0 && { refusedSql }),
+      ...(extracts && { extracts }),
    });
    return { key, inputsHash, file };
 }

@@ -247,6 +247,7 @@ export async function captureSaves(
       ...saves,
       contentHash,
       listing: listed?.listing,
+      job: captured.again,
    });
    if (!written) {
       throw new NotMadeError(NOT_COMPILED, {

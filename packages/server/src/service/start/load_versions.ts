@@ -375,9 +375,9 @@ export async function loadVersions(
          return failed("A version's file could not be used", UNREADABLE, error);
       }
       try {
-         const { version: file } = record.current.compiled!;
+         const { compiled } = record.current;
          const write = writerOf(
-            { ...version, toMake: () => version.toMake(file) },
+            { ...version, toMake: () => version.toMake(compiled) },
             { directory, maker, isWaitedFor, signal },
          );
          const done = await bind(
