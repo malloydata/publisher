@@ -49,7 +49,6 @@ import {
    type UpstreamTable,
 } from "../materialization/domain/upstream_schemas";
 import { duckdb1Names, renamedTypes } from "../duckdb/duckdb_type_names";
-import { canonicalJson } from "../address/digest";
 
 /**
  * The machine form's format; a stored contract in another is not read. A
@@ -541,19 +540,6 @@ export function contractsMalloyText(contract: VersionContract): string {
       blocks.join("\n\n"),
       "",
    ].join("\n");
-}
-
-/**
- * Whether two contracts hold the same inputs: compared on `inputs` alone,
- * as a host compares them, so when each was captured (`capturedAt`) and the
- * format it was written in (`formatVersion`) never make them differ. Object
- * keys compare in any order; arrays (inputs, columns) in theirs.
- */
-export function sameContractInputs(
-   a: Pick<VersionContract, "inputs">,
-   b: Pick<VersionContract, "inputs">,
-): boolean {
-   return canonicalJson(a.inputs) === canonicalJson(b.inputs);
 }
 
 /** One input's contract as the publish answer lists it (`inferredContracts`). */

@@ -968,13 +968,6 @@ export class Package implements LoadGatedPackage {
    private standingFindings: LoadFinding[] = [];
    /** Of each model file of a held version that did not compile, the finding. */
    private refusedFiles: ReadonlyMap<string, LoadFinding> = new Map();
-   /**
-    * The `load-contract-unreadable` finding for the inputs of a handed
-    * contract this release could not decode, which compile live: kept
-    * across a manifest bind, whose check covers only the rest
-    * (docs/inputs.md, §2).
-    */
-   private skippedInputsFinding: LoadFinding | undefined;
    /** The tables whose types this load's own contract lacks ({@link completeInputContract}). */
    private upstreamTypesUnread: readonly UpstreamTable[] = [];
    /** See {@link missingInputs}. */
@@ -3537,15 +3530,6 @@ export class Package implements LoadGatedPackage {
                  severity: "warn",
               }
             : undefined;
-   }
-
-   /**
-    * Whether this copy was handed a contract with inputs it could not
-    * decode, which compile live: such a copy never stands for a contract
-    * read whole (docs/inputs.md, §2).
-    */
-   public leftContractInputsOut(): boolean {
-      return this.skippedInputsFinding !== undefined;
    }
 
    private compile:

@@ -54,6 +54,8 @@ export interface ContractServer {
    readonly environment: Environment;
    /** The rows of its versions and their contracts. */
    readonly store: VersionContractStore;
+   /** The connection to that store. */
+   readonly db: DuckDBConnection;
    /** The connection the package's tables are read on. */
    readonly warehouse: WarehouseConnection;
    /** The tables as they are seeded, whatever a test did to them. */
@@ -139,6 +141,7 @@ export async function contractServer(
    const server: ContractServer = {
       environment: env,
       store: repo as VersionContractStore,
+      db,
       warehouse,
       async seed() {
          for (const sql of Object.values(CONTRACT_TABLES)) {

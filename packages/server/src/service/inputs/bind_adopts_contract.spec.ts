@@ -20,11 +20,7 @@ import { Environment } from "../environment/environment";
 import { MANIFEST_HTTPS_FOR_TESTS } from "../materialization/run/manifest_loader";
 import { Package } from "../package/package";
 import type { BindingRecord } from "./binding_record";
-import {
-   CONTRACT_FORMAT_VERSION,
-   sameContractInputs,
-   type VersionContract,
-} from "./contract";
+import type { VersionContract } from "./contract";
 import { inputChecksSettled } from "../../test_helpers/input_checks";
 import {
    peekVersionSlot,
@@ -136,55 +132,6 @@ beforeEach(async () => {
 afterEach(async () => {
    for (const env of opened.splice(0)) await env.closeAllConnections();
    await disposeTempStorage({ db, root });
-});
-
-describe("sameContractInputs", () => {
-   const contract: VersionContract = {
-      formatVersion: CONTRACT_FORMAT_VERSION,
-      capturedAt: "2026-01-01T00:00:00.000Z",
-      inputs: [
-         {
-            connectionName: "duckdb",
-            handle: "t",
-            kind: "table",
-            origin: "inferred",
-            columns: [{ name: "id", type: "number", numberKind: "integer" }],
-         },
-      ],
-   };
-
-   it("ignores when each was captured and the format it was written in", () => {
-      const recaptured: VersionContract = {
-         ...contract,
-         capturedAt: "2001-01-01T00:00:00.000Z",
-         formatVersion: 2 as typeof CONTRACT_FORMAT_VERSION,
-      };
-      expect(sameContractInputs(contract, recaptured)).toBe(true);
-   });
-
-   it("compares object keys in any order", () => {
-      const [input] = contract.inputs;
-      const reordered = Object.fromEntries(
-         Object.entries(input).reverse(),
-      ) as typeof input;
-      expect(sameContractInputs(contract, { inputs: [reordered] })).toBe(true);
-   });
-
-   it("tells inputs that differ apart", () => {
-      const [input] = contract.inputs;
-      expect(
-         sameContractInputs(contract, {
-            inputs: [
-               {
-                  ...input,
-                  columns: [
-                     { name: "id", type: "number", numberKind: "float" },
-                  ],
-               },
-            ],
-         }),
-      ).toBe(false);
-   });
 });
 
 describe("a manifest bind naming a contract location", () => {

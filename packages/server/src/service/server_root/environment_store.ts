@@ -5494,7 +5494,6 @@ function versionContractStoreOf(
 ): VersionContractStore | undefined {
    return repository.getVersionContract &&
       repository.putCapturedVersionContract &&
-      repository.setVersionContractLocation &&
       repository.deleteVersionContract &&
       repository.getVersionInputChecks &&
       repository.putVersionInputChecks

@@ -190,20 +190,6 @@ export function createDuckDBRepository(
          captured,
       ) =>
          contracts.putCaptured(environmentId, packageName, versionId, captured),
-      setVersionContractLocation: (
-         environmentId,
-         packageName,
-         versionId,
-         location,
-         contentHash,
-      ) =>
-         contracts.setLocation(
-            environmentId,
-            packageName,
-            versionId,
-            location,
-            contentHash,
-         ),
       deleteVersionContract: (environmentId, packageName, versionId) =>
          contracts.delete(environmentId, packageName, versionId),
       getWholeVersionContract: (environmentId, packageName, versionId) =>
