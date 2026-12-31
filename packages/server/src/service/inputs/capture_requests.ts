@@ -42,15 +42,14 @@ interface KeptPart {
    saved: readonly string[];
    /** With no word of the database's. */
    missing: readonly MissingInput[];
+   /** `settingsDigest` of each connection, before the capture. Absent before 0.33.0. */
+   connections?: Readonly<Record<string, string>>;
 }
 
 export const requestsText = (requests: CaptureRequests): string =>
    JSON.stringify(requests);
 
-/**
- * `requests` with `part`, or with the part that `before` has where fewer of those files
- * answer now: the database may only be away.
- */
+/** `requests` with `part`. */
 export function withPart(
    requests: string,
    {
@@ -58,20 +57,14 @@ export function withPart(
       missing,
       ...part
    }: Omit<KeptPart, "contract"> & { contract: string },
-   before: string | null = null,
 ): string {
-   const now = JSON.parse(requests) as CaptureRequests;
-   const kept = partIn(before, now.over);
-   const saved = new Set(part.saved);
    return requestsText({
-      ...now,
-      part: kept?.saved.some((path) => !saved.has(path))
-         ? kept
-         : {
-              ...part,
-              contract: JSON.parse(contract) as object,
-              missing: missing.map(({ detail: _, ...input }) => input),
-           },
+      ...(JSON.parse(requests) as CaptureRequests),
+      part: {
+         ...part,
+         contract: JSON.parse(contract) as object,
+         missing: missing.map(({ detail: _, ...input }) => input),
+      },
    });
 }
 

@@ -149,13 +149,16 @@ Beside the list the capture keeps **the part**: the contract of what it did read
 inputs hash of its version file, and what is missing. The part is not a contract of the version, and no answer shows it as
 one. A start serves the version from it, before the server is ready: the files that the part is whole for answer from
 their saves and stored tables, the others are refused, and no database is asked. After an upgrade the files compile over
-the part. A part is replaced by one that answers for at least the same files, so a warehouse that is away takes nothing
-away.
+the part. A part is replaced by one that answers for at least the same files, and for more or through a connection that was
+opened or edited, so a warehouse that is away takes nothing away. That is decided once, before the store is written, and
+what the server holds follows it.
 
 After such a start the version is captured again at its first query or its next reload, or at once where a connection that
 it lacked is configured now. A version that has no part is captured by the start itself, before the server is ready, or
 once it is ready when that took too long. A capture reads each input
-again, except one that the version's 0.30.x contract file holds. The inputs hash is worked out from each entry and its
+again, except one that the version's 0.30.x contract file holds. Where an input, or its column types, cannot be read
+then, the capture uses the part's reading of it, and the version stays without a contract. It does not use a reading made
+through a connection whose settings were others, or by the other rule for an address (0.30.x or later). The inputs hash is worked out from each entry and its
 schema, or from the fixed words "no schema". If a version file has that key, it is used and nothing compiles.
 
 - **An entry that got no schema by the deadline counts as "no schema",** whatever the reason: the table is gone, a right

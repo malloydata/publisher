@@ -1075,7 +1075,7 @@ type NativeTypes =
         columns?: NativeColumn[];
      };
 
-function tableTypes(
+export function tableTypes(
    readings: UpstreamSchemaReadings,
    table: UpstreamTable,
 ): NativeTypes {

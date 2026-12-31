@@ -9,6 +9,7 @@ import {
    PUBLIC_FIELDS_BY_INLINE_PATH,
    PUBLIC_FIELDS_BY_SCHEMA,
    mergeConnectionUpdate,
+   settingsDigest,
    toPublicConnection,
    toPublicConnections,
 } from "./connection_public_view";
@@ -1729,5 +1730,51 @@ describe("mergeConnectionUpdate", () => {
          userName: "writer",
          password: "stored-secret",
       });
+   });
+});
+
+describe("settingsDigest", () => {
+   const connection = (
+      postgresConnection: ApiConnection["postgresConnection"],
+      more: Partial<ApiConnection> = {},
+   ): ApiConnection => ({
+      name: "pg",
+      type: "postgres",
+      postgresConnection,
+      ...more,
+   });
+   const parts = { host: "db", databaseName: "a", userName: "u" };
+   const text = (password: string, host = "db") => ({
+      connectionString: `postgresql://u:${password}@${host}/a`,
+   });
+   const base = settingsDigest(connection(parts));
+
+   it("is another for another place, login or limit", () => {
+      for (const other of [
+         connection({ ...parts, host: "db2" }),
+         connection({ ...parts, databaseName: "b" }),
+         connection({ ...parts, userName: "v" }),
+         connection(parts, { queryPoolSize: 3 }),
+         connection(parts, { fingerprint: "f" }),
+      ]) {
+         expect(settingsDigest(other)).not.toBe(base);
+      }
+      expect(settingsDigest(connection(text("one", "db2")))).not.toBe(
+         settingsDigest(connection(text("one"))),
+      );
+   });
+
+   it("has no secret and no tag in it", () => {
+      expect(
+         settingsDigest(
+            connection(
+               { ...parts, password: "secret" },
+               { targetTag: "t", configEtag: "e" },
+            ),
+         ),
+      ).toBe(base);
+      expect(settingsDigest(connection(text("one")))).toBe(
+         settingsDigest(connection(text("two"))),
+      );
    });
 });

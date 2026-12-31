@@ -35,7 +35,7 @@ import {
    throwIfBusy,
 } from "../inputs/missing_inputs";
 import { captureByManifest } from "./capture_by_manifest";
-import { savedIn } from "./capture_kept";
+import { savedIn } from "./kept_readings";
 import { captureSaves, type CaptureWith } from "./capture_saves";
 import { madeVersion, type VersionAtStart } from "./kept_contracts";
 
@@ -115,7 +115,7 @@ export async function captureNew(
          ],
       });
    }
-   const { captured, inputsHash } = made;
+   const { captured, inputsHash, connections } = made;
    const { saves, known, fileHeldAll, missing, requests } = captured;
    const contract = made.isDecided ? captured.contract : undefined;
    refuseText(
@@ -149,6 +149,7 @@ export async function captureNew(
                     inputsHash,
                     saved: savedIn(captured),
                     missing,
+                    connections,
                  }),
               }
             : {

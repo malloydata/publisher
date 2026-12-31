@@ -258,8 +258,8 @@ sha256 (64 lower-case hex digits) of the file's exact bytes:
 A 404 with `missingInputs` says what keeps the version from having a whole contract: each input
 with its connection, its table as the model writes it (`sql:` for a SQL text, `table:` for a path that is not shown) and a `reason`.
 A connection that could not be opened, or is no longer configured, is one entry (from 0.33.0), with
-`connection:` in place of a table: what the version reads on it is not known until it opens. Such
-an entry can stay after the connection has opened, until a capture that reads more is taken. From
+`connection:` in place of a table: what the version reads on it is not known until it opens. The
+entry goes with the next capture after it opened, unless that would take away a file that answers. From
 0.33.0 an input whose database was not reached has the reason `not_finished`, which was
 `table_unreadable` for a table and `sql_refused` for a SQL text, and the finding of a reload with
 `strict=true` for it is `load-check-incomplete`, which was `load-table-missing` or `load-sql-refused`. The
@@ -267,6 +267,13 @@ version can answer queries all the same: when only a stored source needs the mis
 source alone is refused. So a 404 here does not mean that the version is down. The list is empty
 when no try to capture the contract has ended since the server started, or when a model file does not
 compile. Ask again later, or run the check of the version's inputs, which tries the capture too.
+
+Such a version is captured again while it waits. From 0.33.0, what cannot be read then counts as it was
+last read, and stays in the list, unless the connection's settings changed (a new password, key, token or
+`setupSQL` alone is not seen as a change). The new capture is taken when it answers more, or when a connection
+was opened or edited. Until then a table that changed is judged as for a whole contract, and what reads
+the change is refused. No file is added while a file that answers would be lost by it, because its table
+changed or its connection does not open.
 
 From 0.33.0 the answer to a publish has the same list, `missingInputs`, when the publish could not
 read some of the package's inputs or could not open one of its connections. It is absent when every

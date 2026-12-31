@@ -149,6 +149,7 @@ import {
 import {
    mergeConnectionUpdate,
    movedConnectionNames,
+   settingsDigest,
    toPublicConnections,
 } from "../connections/connection_public_view";
 import { PackageNode, PackageRegistry, type VersionSlot } from "./package_node";
@@ -992,6 +993,8 @@ export interface StartingEnvironment {
     * never stored or logged. Undefined: the environment has no such connection.
     */
    loginOf(connectionName: string): string | undefined;
+   /** By name, `settingsDigest` of each connection, which may be stored. */
+   connectionSettings(): Readonly<Record<string, string>>;
    malloyConfig(): MalloyConfig;
    /**
     * The connections of the copy that answers from `record`. Its own DuckDB is in its
@@ -6928,6 +6931,13 @@ export class Environment {
                now && connectionIdentity(now.config, now.destinations).value
             );
          },
+         connectionSettings: () =>
+            Object.fromEntries(
+               this.apiConnections.map((c) => [
+                  c.name ?? "",
+                  settingsDigest(c),
+               ]),
+            ),
          malloyConfig: () => this.malloyConfig.malloyConfig,
          configOf: ({ packageName, versionId }, record) => {
             const loaded = this.loadedCopyOf(packageName, versionId);

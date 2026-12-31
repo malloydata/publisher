@@ -1,11 +1,15 @@
 import { components } from "../../api";
 import { BadRequestError } from "../../errors";
 import { withoutMissingMarks } from "../../storage/sealed_values";
-import { canonicalJson } from "../address/digest";
+import { canonicalJson, digest } from "../address/digest";
 import {
    storedIdentity,
    UnknownConnectionKeys,
 } from "../address/stored_identity";
+import {
+   postgresParametersWithoutSecrets,
+   withoutSecrets,
+} from "./secret_free_digest";
 
 type ApiConnection = components["schemas"]["Connection"];
 type ApiSync = components["schemas"]["Sync"];
@@ -798,6 +802,38 @@ function comparedIdentity(config: ApiConnection): string {
          }),
    });
    return canonicalJson([config.type ?? null, located]);
+}
+
+/**
+ * Equal while `config` has the same settings, for the store. A password, a key, a token
+ * and `setupSQL` are in no digest, so an edit of one alone is not seen.
+ */
+export function settingsDigest(config: ApiConnection): string {
+   const {
+      targetTag: _t,
+      configEtag: _e,
+      withheldFields: _w,
+      ...shown
+   } = toPublicConnection(config);
+   const { postgresConnection } = config;
+   const connectionString = postgresConnection?.connectionString;
+   return digest([
+      "connectionSettings",
+      canonicalJson(shown),
+      comparedIdentity(
+         connectionString
+            ? {
+                 ...config,
+                 postgresConnection: {
+                    ...postgresConnection,
+                    connectionString: withoutSecrets(
+                       postgresParametersWithoutSecrets(connectionString),
+                    ),
+                 },
+              }
+            : config,
+      ),
+   ]);
 }
 
 // Each entry keeps the `secrets` it sends none of; no exclusive slots, since a sync secret named `password` selects nothing.

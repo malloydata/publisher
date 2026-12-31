@@ -91,6 +91,7 @@ const environmentWith = (
       digestShared: async () => ({}) as never,
       connections: () => connections,
       loginOf: () => undefined,
+      connectionSettings: () => ({}),
       malloyConfig: () => config,
       configOf: () => undefined,
       serve: async () => {},

@@ -17,11 +17,17 @@ import type { VersionCapture } from "../compile/saves/version_capture";
 import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
 import type { StartingEnvironment } from "../environment/environment";
 import type { MissingInput } from "../inputs/capture";
-import { asPublished, withPart } from "../inputs/capture_requests";
+import { asPublished, keptPart, withPart } from "../inputs/capture_requests";
 import { keepsUntyped, type VersionContract } from "../inputs/contract";
 import { inputRefused, shownInput } from "../inputs/missing_inputs";
 import { captureByManifest } from "./capture_by_manifest";
 import { captureSaves, type CaptureWith } from "./capture_saves";
+import {
+   answersMore,
+   missingOfBoth,
+   savedIn,
+   withKeptReadings,
+} from "./kept_readings";
 import {
    asNotMade,
    type ContractUnread,
@@ -41,8 +47,8 @@ interface KeptCapture {
    /** Whether the version has a whole contract now. */
    isWhole: boolean;
    missing: readonly MissingInput[];
-   /** The model files that answer. */
-   saved: readonly string[];
+   /** False: what answers now stays, and nothing was written. */
+   isTaken: boolean;
    /** Its contract is one of a later release, so it is captured again at each start. */
    laterFormat?: { why: string };
 }
@@ -55,7 +61,13 @@ interface KeptCapture {
 export async function captureKept(
    environment: StartingEnvironment,
    row: Version,
-   given: CaptureWith,
+   {
+      serving,
+      ...given
+   }: CaptureWith & {
+      /** What answers now. Absent: nothing of it is loaded. */
+      serving?: Parameters<typeof answersMore>[1];
+   },
 ): Promise<KeptCapture> {
    const { contentHash } = row;
    const key = [row.environmentId, row.packageName, row.versionId] as const;
@@ -82,22 +94,28 @@ export async function captureKept(
    const folder = await environment.folderOf(row).catch(filesGone);
    const refusedBefore = await refusalsBefore(contracts, row);
    const of = { ...given, folder, namedFile: hostsHash, background: true };
-   const made =
+   const published: "since" | "before" = since031 ? "since" : "before";
+   const first =
       since031 && !file
          ? await captureByManifest(environment, row, of).catch(
               asNotMade(folder),
            )
          : {
               isDecided: true,
+              published,
               ...(await captureSaves(environment, row, {
                  ...of,
                  file,
-                 published: since031 ? "since" : "before",
+                 published,
               }).catch(asNotMade(folder))),
            };
-   if ("refused" in made) {
-      throw new Error("Only a new publish is refused for what it reads.");
-   }
+   if ("refused" in first) throw new Error(NOT_REFUSED);
+   const part = laterFormat
+      ? undefined
+      : keptPart(requested ?? null, hostsHash);
+   const made = part
+      ? await overKept(environment, row, of, part, first)
+      : first;
    const { captured } = made;
    const forbidden = captured.missing.filter((input) => input.isForbidden);
    if (forbidden.length > 0) {
@@ -120,6 +138,8 @@ export async function captureKept(
    const saved = savedIn(captured);
    // What this server adds to its host's file makes it a contract of its own.
    let isNamed = held?.isNamed === true && contract === undefined;
+   const isWhole = !laterFormat && (contract !== undefined || fileHeldAll);
+   const isTaken = isWhole || !serving || answersMore(made, serving, part);
    if (laterFormat) {
       // It answers from what its tables hold now, until a release reads the contract.
    } else if (contract !== undefined) {
@@ -134,15 +154,18 @@ export async function captureKept(
    } else if (fileHeldAll) {
       const hash = { known: undefined, made: inputsHash, over };
       if (!(await keepInputsHash(environment, row, hash))) throw changed();
-   } else {
+   } else if (isTaken) {
+      const text = withPart(requests, {
+         contract: captured.knownText,
+         inputsHash,
+         saved,
+         missing,
+         connections: made.connections,
+      });
       const kept = await contracts?.putCaptureRequests?.(
          ...key,
          contentHash,
-         withPart(
-            requests,
-            { contract: captured.knownText, inputsHash, saved, missing },
-            requested,
-         ),
+         text,
          over,
       );
       if (kept === false) throw changed();
@@ -154,10 +177,47 @@ export async function captureKept(
          isNamed,
          refusedBefore,
       }),
-      isWhole: !laterFormat && (contract !== undefined || fileHeldAll),
+      isWhole,
       missing,
       laterFormat,
-      saved,
+      isTaken,
+   };
+}
+
+type FirstRead = Exclude<
+   Awaited<ReturnType<typeof captureByManifest>>,
+   { refused: unknown }
+>;
+
+/** `first`, compiled again with what it could not read as `part` has it. It is not whole then. */
+async function overKept(
+   environment: StartingEnvironment,
+   row: Version,
+   of: Omit<Parameters<typeof captureSaves>[2], "file" | "published">,
+   part: NonNullable<ReturnType<typeof keptPart>>,
+   first: FirstRead,
+): Promise<FirstRead> {
+   const contract = withKeptReadings(part, first);
+   if (!contract) return first;
+   const { published, connections } = first;
+   const made = await captureSaves(environment, row, {
+      ...of,
+      file: contract,
+      published,
+   }).catch(asNotMade(of.folder));
+   if ("refused" in made) throw new Error(NOT_REFUSED);
+   const { missing, requests } = first.captured;
+   return {
+      ...first,
+      ...made,
+      connections,
+      captured: {
+         ...made.captured,
+         contract: undefined,
+         fileHeldAll: false,
+         missing: missingOfBoth(missing, made.captured.missing, contract),
+         requests,
+      },
    };
 }
 
@@ -195,9 +255,7 @@ export async function captureForRun(
       background: true,
       isDryRun: true,
    }).catch(asNotMade(folder));
-   if ("refused" in made) {
-      throw new Error("Only a new publish is refused for what it reads.");
-   }
+   if ("refused" in made) throw new Error(NOT_REFUSED);
    const { captured, inputsHash } = made;
    logger.info("A run read what the contract of its version lacks", {
       environmentName: environment.environmentName,
@@ -217,10 +275,6 @@ export async function captureForRun(
    return { captured, file: read.version };
 }
 
-/** The model files that answer. */
-export const savedIn = ({ saves }: Pick<VersionCapture, "saves">): string[] =>
-   saves.made.flatMap(({ path, state }) => (state === "saved" ? [path] : []));
-
 /** A capture would take the place of a contract that is there and cannot be read. */
 export class ContractUnreadError extends NotMadeError {
    readonly unread: ContractUnread;
@@ -233,6 +287,8 @@ export class ContractUnreadError extends NotMadeError {
       this.unread = { state, reason, ...(unusable && { unusable }) };
    }
 }
+
+const NOT_REFUSED = "Only a new publish is refused for what it reads.";
 
 const AGAIN = { cause: undefined, triesAgain: true } as const;
 

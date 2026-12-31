@@ -70,7 +70,6 @@ import type { PackageOfVersion } from "../package/package";
 import { isForNow, type MissingInput } from "../inputs/capture";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import { unreadableSecretOf } from "../connections/unreadable_secret";
-import { newlyMissing } from "../inputs/missing_inputs";
 import type { JudgedBy } from "../inputs/version_permits";
 import {
    skippedInputsForCallers,
@@ -1563,6 +1562,7 @@ export class HeldVersions implements VersionHolder {
          if (loaded.state === "loaded") part = loaded;
       }
 
+      const serving = before?.state === "loaded" ? before : part;
       let captured: Awaited<ReturnType<typeof captureKept>>;
       try {
          captured = await captureKept(environment, row, {
@@ -1571,6 +1571,13 @@ export class HeldVersions implements VersionHolder {
             checks: this.given.checks(),
             signal,
             opened,
+            serving:
+               serving?.state === "loaded"
+                  ? {
+                       files: serving.record.current.compiled!.version.files,
+                       missing: serving.missing,
+                    }
+                  : undefined,
          });
       } catch (error) {
          const notMade = error instanceof NotMadeError ? error : undefined;
@@ -1596,12 +1603,9 @@ export class HeldVersions implements VersionHolder {
             ...(extracts && { extracts }),
          };
       }
-      const { version, isWhole, missing, laterFormat } = captured;
+      const { version, isWhole, isTaken, missing, laterFormat } = captured;
       tries?.ended(missing);
-      if (!isWhole && before && !answersMore(captured, before)) {
-         return "as it is";
-      }
-      if (!isWhole && part && !answersMore(captured, part)) return part;
+      if (!isTaken && serving) return serving === part ? part : "as it is";
       // Its host may have named another manifest meanwhile.
       const now = await rowNow();
       if (now?.contentHash !== row.contentHash) return undefined;
@@ -1724,29 +1728,6 @@ const needsCapture = (version: VersionState): boolean =>
    version.state === "no_contract" ||
    version.state === "lacks_input" ||
    (version.state === "loaded" && version.uncaptured === true);
-
-/**
- * Whether a version, captured in part, answers all that it did `before`, and more:
- * another file, or something stored over a table whose types it lacked.
- */
-function answersMore(
-   {
-      saved,
-      missing,
-   }: { saved: readonly string[]; missing: readonly MissingInput[] },
-   before: VersionState,
-): boolean {
-   if (before.state !== "loaded") return true;
-   const files = before.record.current.compiled!.version.files;
-   const answered = files.filter(({ state }) => state === "saved");
-   const now = new Set(saved);
-   if (answered.some(({ path }) => !now.has(path))) return false;
-   if (now.size > answered.length) return true;
-   return (
-      missing.length < before.missing.length &&
-      newlyMissing(missing, before.missing).length === 0
-   );
-}
 
 /** What the release could not read of the contract of a version that answers. */
 const unreadIn = ({

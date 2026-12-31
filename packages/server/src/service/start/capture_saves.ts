@@ -99,6 +99,8 @@ export async function captureSaves(
    | {
         captured: VersionCapture;
         inputsHash: string;
+        /** `settingsDigest` of each connection, before the first read. */
+        connections: Readonly<Record<string, string>>;
         /** Why its models may not be served, each a full text for the author. */
         refusals: readonly string[];
         /** What refuses a publish alone: a load says it as a warning. */
@@ -116,6 +118,7 @@ export async function captureSaves(
 
    const isBefore = published === "before";
    const places = checks.places(environmentId);
+   const connections = environment.connectionSettings();
    let capture: Capture;
    const { captured, listed } = await Package.withConnectionsOf(
       { packageName, packagePath: folder },
@@ -250,6 +253,7 @@ export async function captureSaves(
    return {
       captured,
       inputsHash: written.inputsHash,
+      connections,
       refusals: listed?.refusals ?? [],
       invalidExplores: listed?.invalidExplores ?? "",
    };

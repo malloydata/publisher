@@ -30,7 +30,7 @@ export async function captureByManifest(
    environment: StartingEnvironment,
    row: Version,
    given: Omit<Parameters<typeof captureSaves>[2], "published" | "file">,
-): Promise<Captured & { isDecided: boolean }> {
+): Promise<Captured & { published: "since" | "before"; isDecided: boolean }> {
    const capturedAs = async (published: "since" | "before") => {
       const made = await captureSaves(environment, row, {
          ...given,
@@ -40,7 +40,7 @@ export async function captureByManifest(
       if ("refused" in made) {
          throw new Error("Only a new publish is refused for what it reads.");
       }
-      return made;
+      return { ...made, published };
    };
    const since = await capturedAs("since");
    if (row.manifestPath === null) return { ...since, isDecided: true };

@@ -122,6 +122,7 @@ const environment = async (): Promise<StartingEnvironment> => {
          skipped: [],
       }),
       loginOf: () => undefined,
+      connectionSettings: () => ({}),
       contracts: {
          getWholeVersionContract: async () =>
             row.inputsHash === undefined
@@ -293,26 +294,30 @@ it("finds the same tables once the types that its contract lacks are read", asyn
 
 it("finds them on a server that has nothing of the version, by the manifest that its host names", async () => {
    // Its describes, which the types of a wildcard and of an SQL text come from.
-   const dryRunSQLQuery = async (sql: string) => ({
-      metadata: {
-         statistics: {
-            query: {
-               statementType: "SELECT",
-               schema: {
-                  fields: sql.includes("events_")
-                     ? [
-                          { name: "id", type: "INT64" },
-                          { name: "amount", type: "NUMERIC" },
-                       ]
-                     : [
-                          { name: "id", type: "INT64" },
-                          { name: "label", type: "STRING" },
-                       ],
+   let describes = true;
+   const dryRunSQLQuery = async (sql: string) => {
+      if (!describes) throw new Error("connect ETIMEDOUT");
+      return {
+         metadata: {
+            statistics: {
+               query: {
+                  statementType: "SELECT",
+                  schema: {
+                     fields: sql.includes("events_")
+                        ? [
+                             { name: "id", type: "INT64" },
+                             { name: "amount", type: "NUMERIC" },
+                          ]
+                        : [
+                             { name: "id", type: "INT64" },
+                             { name: "label", type: "STRING" },
+                          ],
+                  },
                },
             },
          },
-      },
-   });
+      };
+   };
    const answers = recordConnectionType(
       Object.assign(new RecordedBigQuery(folder), { dryRunSQLQuery }),
       "bigquery",
@@ -333,6 +338,7 @@ it("finds them on a server that has nothing of the version, by the manifest that
    let manifest: BindFrom | "away" = "away";
    let onManifest = () => {};
    let kept: { text: string; inputsHash: string } | undefined;
+   let requests: string | undefined;
    const empty: StartingEnvironment = {
       ...base,
       contractOf: async () => ({ state: "none" }),
@@ -344,7 +350,23 @@ it("finds them on a server that has nothing of the version, by the manifest that
                inputsHash: kept.inputsHash,
                named: false,
             },
+         getCaptureRequests: async () => requests ?? null,
+         putCaptureRequests: async (...of: string[]) => {
+            requests = of[4];
+            return true;
+         },
+         keepWholeVersionContract: async (
+            ...of: [string, string, string, string, NonNullable<typeof kept>]
+         ) => {
+            kept = of[4];
+            return { inputsHash: kept.inputsHash, named: false };
+         },
       } as never,
+      versions: async () =>
+         (await base.versions()).map((row) => ({
+            ...row,
+            manifestPath: "/m.json",
+         })),
       malloyConfig: () => config,
       extracts: () => ({ destinations: () => [] }) as never,
       manifestTables: async () => {
@@ -383,6 +405,7 @@ it("finds them on a server that has nothing of the version, by the manifest that
             .map(({ sourceEntityId }) => sourceEntityId)
             .sort(),
          commit: Object.keys(placed.commit),
+         requests: placed.commit,
          wholeContract: placed.commit.wholeContract,
       };
    };
@@ -394,6 +417,30 @@ it("finds them on a server that has nothing of the version, by the manifest that
       extracts: {},
    });
    const isWhole = ["wholeContract"];
+   /** The next captures of what was placed with `commit`, the first with no describe. */
+   const capturedLater = async ({
+      captureRequests,
+   }: {
+      captureRequests?: string;
+   }) => {
+      requests = captureRequests;
+      const name = {
+         environmentName: "env",
+         packageName: "pkg",
+         versionId: "1.0.0",
+      };
+      for (describes of [false, true]) {
+         await held.tryNow(name);
+         expect(kept !== undefined).toBe(describes);
+      }
+      const now = held.get(name);
+      if (now?.state !== "loaded") throw new Error("not loaded");
+      [kept, requests] = [undefined, undefined];
+      const { sources } = now.record.current.binding.bound!.plan!.plan!;
+      return Object.values(sources ?? {})
+         .map(({ sourceEntityId }) => sourceEntityId)
+         .sort();
+   };
    expect(await placedWith(naming(tables))).toMatchObject({
       addresses: BUILT,
       commit: isWhole,
@@ -402,12 +449,15 @@ it("finds them on a server that has nothing of the version, by the manifest that
    // Until the manifest can be read, nothing tells, and no contract is kept.
    const unread = await placedWith("away");
    expect(unread.commit).toEqual(["captureRequests"]);
+   // Then it tells, and what was read by the other rule is not taken.
+   manifest = naming(tables);
+   expect(await capturedLater(unread.requests)).toEqual(BUILT);
    // Nor while a connection is away: its tables are found by neither rule.
    onManifest = () => (isAway = true);
-   expect((await placedWith(naming(tables))).commit).toEqual([
-      "captureRequests",
-   ]);
+   const away = await placedWith(naming(tables));
+   expect(away.commit).toEqual(["captureRequests"]);
    [isAway, onManifest] = [false, () => {}];
+   expect(await capturedLater(away.requests)).toEqual(BUILT);
 
    // One that this release built holds other addresses, and keeps those.
    const { addresses: ours } = await placedWith(null);

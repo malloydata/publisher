@@ -474,6 +474,7 @@ describe("a version that a start makes from such a contract, with the warehouse 
          connections: () =>
             [configured] as ReturnType<StartingEnvironment["connections"]>,
          loginOf: () => undefined,
+         connectionSettings: () => ({}),
          malloyConfig: () => config,
          configOf: () => undefined,
          serve: async () => {},

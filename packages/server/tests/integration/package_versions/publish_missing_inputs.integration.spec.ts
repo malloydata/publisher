@@ -62,6 +62,9 @@ async function answerAsRemote(request: Request): Promise<Response> {
       const { sqlStatement } = (await request.json()) as {
          sqlStatement: string;
       };
+      if (sqlStatement.includes("nope")) {
+         return Response.json({ code: 400, message: "no" }, { status: 400 });
+      }
       const source = {
          type: "sql_select",
          name: "x",
@@ -251,6 +254,22 @@ const reload = (version: string, more = "") =>
       "GET",
       `/api/v0/environments/${ENV_NAME}/packages/${PKG}?versionId=${version}&reload=true${more}`,
    );
+
+it("lists the SQL text of a connection that opened, once its database refuses that", async () => {
+   await connect(far("refused"));
+   const { json } = await publish("6.0.0", "?strict=false", {
+      "far.malloy": `source: there is far.sql('SELECT nope AS id')\n`,
+   });
+   expect(json.missingInputs).toEqual([NOT_OPENED]);
+   await connect(far("good"));
+   await reload("6.0.0");
+   const refused = [
+      { connectionName: "far", handle: "sql:", reason: "sql_refused" },
+   ];
+   expect((await contractOf("6.0.0")).json.missingInputs).toEqual(refused);
+   const again = await publish("6.0.0", "?strict=false");
+   expect(again.json.missingInputs).toEqual(refused);
+}, 180_000);
 
 it("changes no status, no reason and no severity for a database that is not reached", async () => {
    await connect({
