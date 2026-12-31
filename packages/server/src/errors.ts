@@ -4326,12 +4326,39 @@ const REFUSED_LOGIN = new RegExp(
 );
 
 /**
+ * What this server's own MySQL session guard puts in front of the driver's
+ * words when a session does not open (mysql_session_guard.ts).
+ */
+const MYSQL_SESSION_NOT_OPENED =
+   /^MySQL connection "[^"\n]*" could not open a session: /;
+
+const FETCHING_SCHEMA = "Error fetching schema for ";
+
+/**
  * Whether `message`, a schema read's error or a driver's own, starts with a
  * driver's words for a login it rejected. Where the start does not say so, it
  * is not a login failure.
+ *
+ * `tablePath` is the table that the read asked for, where it is known. A
+ * table's read is prefixed with its path, which may hold any words (`"x: login
+ * failed"`), so the prefix is then cut by the path itself, and a prefix that
+ * names another path settles nothing.
  */
-export function saysLoginRefused(message: string): boolean {
-   return REFUSED_LOGIN.test(driverMessageOf(message).trimStart());
+export function saysLoginRefused(message: string, tablePath?: string): boolean {
+   let said = message;
+   if (tablePath !== undefined && said.startsWith(FETCHING_SCHEMA)) {
+      const prefix = [tablePath, redactSecrets(tablePath)]
+         .flatMap((path) => [
+            `${FETCHING_SCHEMA}${path}: `,
+            `${FETCHING_SCHEMA}table ${path}: `,
+         ])
+         .find((known) => said.startsWith(known));
+      if (prefix === undefined) return false;
+      said = said.slice(prefix.length);
+   }
+   return REFUSED_LOGIN.test(
+      driverMessageOf(said).replace(MYSQL_SESSION_NOT_OPENED, ""),
+   );
 }
 
 /** The marker `message` carries when its database was busy, or undefined. */

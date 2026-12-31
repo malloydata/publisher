@@ -71,7 +71,7 @@ it("says a login that the database rejected once for its connection, whatever wa
          severity: "error",
          message:
             "Connection wh could not sign in to its database, which rejected its login.",
-         why: `The 21 inputs that the package reads through it were not read. Check the credentials of the connection, and publish again. The database said: Error fetching schema for s.t0: ${LOGIN}`,
+         why: `21 inputs read through it were not read. Check the credentials of the connection, and publish again. The database said: Error fetching schema for s.t0: ${LOGIN}`,
          detail: { connection: "wh" },
       },
    ]);
@@ -89,9 +89,7 @@ it("keeps each other refusal as it was, and each connection's login apart", () =
       'Table "s.orders" on connection wh is gone or could not be read.',
       "Connection other could not sign in to its database, which rejected its login.",
    ]);
-   expect(findings[0].why).toContain(
-      "The one input that the package reads through it was not read.",
-   );
+   expect(findings[0].why).toContain("One input read through it was not read.");
    expect(findings[1].why).toContain("Restore the table");
 });
 
@@ -125,4 +123,26 @@ it("leaves what Publisher itself refuses, and a written credential, to their own
       'Table "s.orders" on connection wh is not allowed by Publisher.',
       'Table "s.orders" on connection wh has a credential written into it.',
    ]);
+});
+
+it("does not take a missing table for a login for the words of its own name", () => {
+   const asked = 'public."x: login failed y"';
+   const [finding] = refusedFindings([
+      missing({
+         asked,
+         detail: `Error fetching schema for ${asked}: Unable to read schema.`,
+      }),
+   ]);
+   expect(finding.message).toContain("is gone or could not be read");
+});
+
+it("says what to do next by what was refused: a publish, a reload or a run", () => {
+   const login = [missing({ detail: LOGIN })];
+   const cure = (finding: { why: string }) =>
+      /Check the credentials of the connection, and ([^.]+)\./.exec(
+         finding.why,
+      )?.[1];
+   expect(cure(refusedFindings(login)[0])).toBe("publish again");
+   expect(cure(refusedFindings(login, "reload")[0])).toBe("reload the package");
+   expect(cure(refusedFindings(login, "run")[0])).toBe("run again");
 });

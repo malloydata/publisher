@@ -504,7 +504,7 @@ describe("a new publish", () => {
             cause: "connection",
             message:
                "Connection wh could not sign in to its database, which rejected its login.",
-            why: 'The 2 inputs that the package reads through it were not read. Check the credentials of the connection, and publish again. The database said: password authentication failed for user "reader"',
+            why: '2 inputs read through it were not read. Check the credentials of the connection, and publish again. The database said: password authentication failed for user "reader"',
             detail: { connection: "wh" },
          },
       ]);

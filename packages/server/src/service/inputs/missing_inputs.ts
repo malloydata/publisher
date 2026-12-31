@@ -163,26 +163,35 @@ export function inputRefused(input: RefusedInput): FindingDraft {
 
 /** Whether the database rejected the connection's login when `input` was read. */
 const isLoginRefused = ({
+   kind,
+   asked,
    detail,
-   unnamed,
    isForbidden,
    holdsCredential,
 }: RefusedInput): boolean =>
-   !unnamed &&
    !isForbidden &&
    !holdsCredential &&
    detail !== undefined &&
-   saysLoginRefused(detail);
+   saysLoginRefused(detail, kind === "table" ? asked : undefined);
+
+/** What to do once the connection's credentials are right, by what was refused. */
+const AFTER_LOGIN = {
+   publish: "publish again",
+   reload: "reload the package",
+   run: "run again",
+};
 
 /**
- * Why each of `inputs` refuses a new publish. A login that a database rejected
- * is said once for its connection, in the place of the first input read through
- * it, with what the database said of that one: the inputs are not what is
- * wrong. An input of that connection that failed for another reason keeps its
- * own finding.
+ * Why each of `inputs` is refused: those of a new publish, those that a reload
+ * newly cannot read, or those of a file that a run goes without. A login that
+ * a database rejected is said once for its connection, in the place of the
+ * first input read through it, with what the database said of that one: the
+ * inputs are not what is wrong. An input of that connection that failed for
+ * another reason keeps its own finding.
  */
 export function refusedFindings(
    inputs: readonly RefusedInput[],
+   refused: keyof typeof AFTER_LOGIN = "publish",
 ): FindingDraft[] {
    const said = new Set<string>();
    return inputs.flatMap((input) => {
@@ -194,10 +203,11 @@ export function refusedFindings(
          (other) =>
             other.connectionName === connection && isLoginRefused(other),
       ).length;
+      // Of `inputs` only: a reload and a run are given some of the package's.
       const unread =
          count === 1
-            ? "The one input that the package reads through it was not read."
-            : `The ${count} inputs that the package reads through it were not read.`;
+            ? "One input read through it was not read."
+            : `${count} inputs read through it were not read.`;
       return [
          {
             scope: "package",
@@ -206,7 +216,7 @@ export function refusedFindings(
             code: REFUSED[reason].code,
             severity: "error",
             message: `Connection ${connection} could not sign in to its database, which rejected its login.`,
-            why: `${unread} Check the credentials of the connection, and publish again. The database said: ${detail}`,
+            why: `${unread} Check the credentials of the connection, and ${AFTER_LOGIN[refused]}. The database said: ${detail}`,
             detail: { connection },
          } as FindingDraft,
       ];

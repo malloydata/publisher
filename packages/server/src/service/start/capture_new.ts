@@ -272,7 +272,10 @@ function whyRefused(
    const read = [...new Set(asked.flatMap(of))];
    // What an extract reads comes before the target that it writes.
    const findings = [
-      ...refusedFindings(read.filter((c) => !c.isExtractTarget)),
+      ...refusedFindings(
+         read.filter((c) => !c.isExtractTarget),
+         "run",
+      ),
       ...read.filter((c) => c.isExtractTarget).map(targetNotKnown),
    ];
    const names = asked
@@ -382,7 +385,7 @@ export async function captureUnversioned(
       : [];
    throwIfBusy([...more, ...unopened]);
    const refused = [
-      ...refusedFindings(more),
+      ...refusedFindings(more, "reload"),
       ...unopened.map(({ connectionName, detail }) =>
          connectionRefused(connectionName, detail),
       ),
