@@ -133,7 +133,10 @@ import {
 import { UnknownConnectionKeys } from "../address/stored_identity";
 import { storedAddressPortOf } from "./stored_address_port";
 import type { VersionFiles } from "../versions/package_content_hash";
-import { droppedEntryWarnings } from "../versions/version_file_hashes";
+import {
+   dataFilesDigest,
+   droppedEntryWarnings,
+} from "../versions/version_file_hashes";
 import {
    readLiveUpstreamTypes,
    readTargetContainers,
@@ -3622,6 +3625,13 @@ export class Package implements LoadGatedPackage {
     * whose sources fold its id.
     */
    private versionFiles: VersionFiles | undefined;
+
+   /** See {@link dataFilesDigest}: none for a package that is no published version. */
+   public versionDataFiles(): string | undefined {
+      return this.getVersionId() === undefined
+         ? undefined
+         : dataFilesDigest(this.versionFiles);
+   }
 
    /**
     * The version a load of it is, with its file manifest, for the load's
