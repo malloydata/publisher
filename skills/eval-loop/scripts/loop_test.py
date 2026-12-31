@@ -13,6 +13,7 @@ import json
 import math
 import os
 import pathlib
+import random
 import shutil
 import sys
 import subprocess
@@ -1209,7 +1210,7 @@ class Stopped(BaseException):
 
 class PlainHost(loop_host_local.Host):
     """The local host with its rows in memory and a server that reads the files as they are. A source here is a line
-    `source field field ...`, and a search returns every field. It dies at the write (or put-back) it is told to."""
+    `source field field ...`. A search for x returns every field, any other the first two and those it names, and one for boom fails. It dies at the write (or put-back) it is told to."""
     writes_left: int | None = None      # writes still allowed; None is no limit
     stops = 0
     version = "1"
@@ -1257,7 +1258,11 @@ class PlainHost(loop_host_local.Host):
         return self.mode
 
     def search(self, args, mode=None):
-        return found(*((x.split()[0], x.split()[1:], []) for x in self.text().splitlines() if not x.startswith("//")))
+        said = " ".join(t["search_text"] for t in args.get("search_targets") or [{"search_text": "x"}]).split()
+        if "boom" in said:
+            return None
+        return found(*((x.split()[0], [f for n, f in enumerate(x.split()[1:]) if n < 2 or f in said or "x" in said], []) for x in self.text().splitlines()
+                       if not x.startswith("//")))
 
     def query(self, text, givens=None):
         """Every golden's query gives its value while the model has no line `broken NAME`, whatever fields it names."""
@@ -1352,6 +1357,55 @@ class WholeRun(unittest.TestCase):
                     return host, printed
         raise AssertionError("the run did not end:\n" + "\n".join(printed[-3:]))
 
+    def random_run(self, seed: int) -> tuple[PlainHost, int]:
+        """A whole run in which each agent sends its own few searches, answers and verdicts vary, and edits are any. Every command has to
+        change a row or a file, or ask for something: one that does neither would be done for ever. Gives how many of the searches sent
+        again returned nothing that is needed after an earlier one had found it all, where the agent's own search had returned something."""
+        rnd, host = random.Random(seed), self.host()
+        model = host.repo / "m.malloy"
+        model.write_text("orders total other net summer\n")
+        host._git("commit", "-qam", "more fields")
+        flaky, names = rnd.choice((0, 0.1, 0.3)), ("total", "other", "net", "summer")
+
+        def answers(questions, *_):
+            for q in list(questions):
+                asked = [{"search_targets": [{"search_text": " ".join(["look", *rnd.sample(names, rnd.choice((0, 0, 1, 2))), *["boom"] * (rnd.random() < 0.05)])}]}
+                         for _ in range(rnd.randint(0, 4))]
+                steps = loop_agents.steps_of([m for n, a in enumerate(asked) for got in [host.search(a)] for m in (
+                    said("assistant", use(str(n), "get_context", **a)), said("user", {**result(str(n), json.dumps(got) if got else "it failed"), "is_error": not got}))])
+                yield {q: {"status": "ok", "answer_text": host.text(), "final_query": None, "answer_seconds": 1.0, "usd": 0.0, "steps": steps, "why": ""}}
+
+        def judge(question, g, answer, *_):
+            has = g["golden_query"].split()[-2] in answer["answer_text"].split("\n")[0].split()[:3]
+            return {"outcome": "right" if has != (rnd.random() < flaky) else "wrong", "reason": "r", "doubt": False, "doubt_reason": None, "usd": 0.0}
+
+        def why_missed(question, fields, *_):
+            return ", ".join(f"{x}: {rnd.choice(('NOT-RETURNED', 'NOT-RETURNED', 'NEVER-ASKED'))}" for x in fields), 0.0
+
+        def submit(given):
+            (host.where / "in.json").write_text(json.dumps(given))
+            loop.cmd_submit(host, host.where / "in.json")
+        with mock.patch.object(loop_agents, "answer_all", answers), mock.patch.object(loop_judge, "judge", judge), mock.patch.object(loop_judge, "why_missed", why_missed):
+            for n in range(300):
+                before = json.dumps([[*x.values()] for x in host.saved.values()]), host.text()
+                text = loop.cmd_next(host, "improve_quality")
+                listed = loop.step(loop.State(host))[1].get("questions") if text.startswith(("DIAGNOSE", "PROPOSE")) else []
+                if text.startswith("DIAGNOSE"):
+                    submit({"findings": [{"question_id": q, "cause": "UNDEFINED-TERM", "owner": "model", "evidence": "e"} for q in listed]})
+                elif text.startswith("PROPOSE"):
+                    first, *rest = before[1].splitlines()
+                    fields = first.split()[1:]
+                    rnd.shuffle(fields)
+                    model.write_text("\n".join([f"orders {' '.join(fields)}", *rest, f"// {n}"]) + "\n")
+                    submit({"edit": {"title": f"edit {n}", "aims": [rnd.choice(listed)]}})
+                elif text.startswith("The run is over"):
+                    rows = host.rows("search_result")
+                    full = {(r["question_id"], r["try_n"], r["search_n"]) for r in rows if r["sent_by"] == "agent" and (r["found"] or r["missing"])}
+                    return host, sum(r["sent_by"] == "loop" and not r["found"] and not r["missing"] and (r["question_id"], r["try_n"], r["search_n"]) in full for r in rows)
+                else:
+                    self.assertNotEqual(before, (json.dumps([[*x.values()] for x in host.saved.values()]), host.text()), f"seed {seed}: {text}")
+        raise AssertionError(f"seed {seed}: the run did not end: {text}")
+
     @staticmethod
     def decisions(host) -> list[tuple]:
         got = {d["candidate_n"]: d for d in host.rows("decision")}
@@ -1400,6 +1454,64 @@ class WholeRun(unittest.TestCase):
             host.saved[t] = {}
         host.load("run", [run])
         return loop.State(host)
+
+    def sent_again(self, tries: dict[int, list[tuple[str, str | None, str | None]]]) -> PlainHost:
+        """A run with an edit to test on search. `tries` holds what the agent sent for `summer` on each try: (text, found, missing)."""
+        s = self.open()
+        key = next(r for r in s.host.rows("search_result") if r["question_id"] == "summer" and r["model_version"] == s.run["base_model_version"])
+        for k in [k for k, r in s.host.saved["search_result"].items() if r["question_id"] == "summer" or r["sent_by"] == "loop"]:
+            del s.host.saved["search_result"][k]
+        s.host.load("search_result", [{**key, "try_n": t, "search_n": n, "targets": json.dumps({"search_targets": [{"search_text": text}]}), "found": f, "missing": m}
+                                      for t, sent in tries.items() for n, (text, f, m) in enumerate(sent, 1)])
+        (s.host.repo / "m.malloy").write_text("orders total net summer\n")
+        s = loop.State(s.host)
+        loop.take_edit(s, "search", ["summer"], {"title": "t", "aims": ["summer"]})
+        return s.host
+
+    def test_a_later_search_that_finds_nothing_more_does_not_send_the_searches_for_ever(self):
+        """With the edit the first search finds the field, and the second returns nothing that is needed: its row names no field."""
+        host = self.sent_again({n: [("look summer", None, "orders.summer"), ("look", None, "orders.summer")] for n in (1, 2, 3)})
+        self.assertIn("saved searches again", loop.cmd_next(host, "improve_quality"))
+        self.assertEqual([(r["found"], r["missing"]) for r in host.rows("search_result", sent_by="loop", question_id="summer", try_n=1)], [("orders.summer", None), (None, None)])
+        self.assertEqual(loop.step(loop.State(host))[0], "compare")
+        self.assertIn("kept: gained 2", [loop.cmd_next(host, "improve_quality") for _ in range(2)][1])
+
+    def test_a_run_that_lacks_a_search_row_sends_that_try_again_once(self):
+        """As older code left it: the agent's second search was not sent again, so the third was saved as the second."""
+        had = ("look summer", "orders.summer", None)
+        host = self.sent_again({1: [had, ("look", None, None), had], 2: [had], 3: [had]})
+        loop.cmd_next(host, "improve_quality")
+        rows = host.saved["search_result"]
+        whole = {k: dict(r) for k, r in rows.items()}
+        second, third = (next(k for k, r in rows.items() if (r["question_id"], r["try_n"], r["search_n"], r["sent_by"]) == ("summer", 1, n, "loop")) for n in (2, 3))
+        rows[second] = {**rows.pop(third), "search_n": 2}
+        self.assertEqual(loop.step(loop.State(host)), ("search", {"version": host.served(), "tries": [("summer", 1)]}))
+        loop.cmd_next(host, "improve_quality")
+        self.assertEqual((host.saved["search_result"], loop.step(loop.State(host))[0]), (whole, "compare"))
+
+    def test_a_try_with_a_search_that_failed_is_not_known_though_the_others_found_it_all(self):
+        """The results page says so too. A failed search after one that found everything names no field either."""
+        s = self.open()
+        base = s.run["base_model_version"]
+        self.assertEqual(s.agents_found(base)["plain"], R3)
+        row = next(r for r in s.host.rows("search_result") if (r["question_id"], r["try_n"], r["model_version"]) == ("plain", 1, base))
+        s.host.load("search_result", [{**row, "search_n": 2, "returned": None, "found": None, "missing": None}])
+        s = loop.State(s.host)
+        self.assertEqual((s.agents_found(base)["plain"], s.search_tallies(base)["plain"]), ((2, 0, 2), (2, 0, 2)))
+
+    def test_kept_search_edits_that_were_committed_stop_the_run_rather_than_be_tested_for_ever(self):
+        host = self.sent_again({n: [("look", None, "orders.summer")] for n in (1, 2, 3)})
+        host.load("decision", [{"run_id": host.rows("run")[0]["run_id"], "candidate_n": 1, "result": "kept", "reason": "r"}])
+        with mock.patch.object(loop.State, "undiagnosed", lambda *_: []), mock.patch.object(loop.State, "not_found", lambda _: []):
+            self.assertEqual(loop.step(loop.State(host))[0], "together")
+            host._git("commit", "-qam", "by hand")
+            with self.assertRaisesRegex(core.Stop, "Undo the commit and keep the files"):
+                loop.cmd_next(host, "improve_quality")
+        self.assertEqual(len(host.rows("candidate")), 1)
+
+    def test_random_runs_end_and_no_command_is_done_for_ever(self):
+        """Real agents send several searches a try, and each returns only a part of the fields. The last seed asked for tries on a model that was not served any more."""
+        self.assertGreater(sum(self.random_run(seed)[1] for seed in (0, 1, 2, 34)), 3)
 
     def test_a_run_ends_rather_than_compare_across_a_change(self):
         s = self.open()

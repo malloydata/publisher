@@ -274,11 +274,16 @@ class State:
 
     def agents_searches(self, version: str) -> dict[tuple[str, int], Rows]:
         """The searches each try's agent sent on a model, for the questions whose needed fields are known."""
+        return self.sent_by("agent", version)
+
+    def sent_by(self, by: str, version: str) -> dict[tuple[str, int], Rows]:
+        """Every search of each try whose needed fields are known: then its first search names them, found or missing. A later one names none
+        when it returned none and the searches before it had found them all, so what is known is never asked of one search alone."""
         out: dict[tuple[str, int], Rows] = {}
         for r in self.search_results:
-            if r["model_version"] == version and r["sent_by"] == "agent" and r["question_id"] in self.questions and (r["found"] or r["missing"]):
+            if r["model_version"] == version and r["sent_by"] == by and r["question_id"] in self.questions:
                 out.setdefault((r["question_id"], r["try_n"]), []).append(r)
-        return out
+        return {k: rows for k, rows in out.items() if any(r["found"] or r["missing"] for r in rows)}
 
     def no_longer_found(self, candidate: Row) -> dict[str, tuple[Tally, Tally]]:
         """The questions whose fields all came back on every try before this answer edit, and not with it: the tries on both sides."""
@@ -392,18 +397,13 @@ class State:
     def searches(self, version: str) -> dict[tuple[str, int], Rows]:
         """The requests the first measurement's agents sent, as `version` answered them. On the run's own base
         those are the agents' own rows; on an edit, the same requests sent again."""
-        by = "agent" if version == self.last["base_model_version"] else "loop"
-        out: dict[tuple[str, int], Rows] = {}
-        for r in self.search_results:
-            if r["model_version"] == version and r["sent_by"] == by and (r["found"] or r["missing"]):
-                out.setdefault((r["question_id"], r["try_n"]), []).append(r)
-        return out
+        return self.sent_by("agent" if version == self.last["base_model_version"] else "loop", version)
 
     def needs(self, qid: str, version: str | None = None) -> str | None:
-        """The fields a golden's query read on a model, by default the one the run started from: each search row holds them, found or missing."""
+        """The fields a golden's query read on a model, by default the one the run started from: a try's first search holds them all, found or missing."""
         at = version or self.last["base_model_version"]
         return next((", ".join(x for x in (r["found"], r["missing"]) if x) for r in self.search_results
-                     if (r["question_id"], r["model_version"]) == (qid, at) and (r["found"] or r["missing"])), None)
+                     if (r["question_id"], r["model_version"], r["search_n"]) == (qid, at, 1) and (r["found"] or r["missing"])), None)
 
     def needed(self, version: str, questions: Iterable[str]) -> dict[str, str | None]:
         """The fields search has to find, on the model that is served, which is `version`. A query runs only when no search row of that model holds its fields yet."""
@@ -546,7 +546,8 @@ def step(s: State, served: str | None = None) -> tuple[str, dict[str, Any]]:
         compared = any(c["candidate_n"] == open_["candidate_n"] for c in s.question_changes)
         return "decide" if compared else "compare", {"candidate": open_}
     def propose(stage: str, version: str, questions: list[str]) -> tuple[str, dict[str, Any]]:
-        more = s.missing_before(version, questions)
+        # Only on the model that is served: once a search edit is kept, no agent can be asked on the one before it.
+        more = s.missing_before(version, questions) if version == s.best() else []
         if more or s.unjudged(version):
             return ("answer", {"version": version, "tries": more}) if more else ("judge", {"version": version})
         return "propose", {"stage": stage, "questions": questions}
@@ -769,10 +770,12 @@ def search(s: State, version: str, tries: list[tuple[str, int]]) -> str:
 
 def together(s: State) -> str:
     """Stage 2 starts by answering the best model of stage 1: its kept edits become one answer candidate."""
-    kept = s.edits("search", "kept")
+    kept, diff = s.edits("search", "kept"), diff_of(s.host.changed([]))
+    if not diff:      # a candidate with no diff is not an edit, so this step would come up again for ever
+        raise Stop(f"{len(kept)} search edit(s) were kept, and the model in {s.host.settings['repo']} is the same as its last commit. An edit that was "
+                   f"committed counts as no change. Undo the commit and keep the files, then run `next` again")
     title = kept[0]["title"] if len(kept) == 1 else f"search edits together: {'; '.join(c['title'] for c in kept)}"
-    n = save_candidate(s, "answer", title,
-                       diff_of(s.host.changed([])), list(dict.fromkeys(q for c in kept for q in listed(c["aims"]))),
+    n = save_candidate(s, "answer", title, diff, list(dict.fromkeys(q for c in kept for q in listed(c["aims"]))),
                        kept[-1]["model_version"], s.run["base_model_version"], s.shorter(kept[-1]["model_version"]))
     return f"Stage 1 is done: {len(kept)} search edit(s) kept. Candidate {n} is all of them, and is tested on answers now. It stays unless they get worse."
 
