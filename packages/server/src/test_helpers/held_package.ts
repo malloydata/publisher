@@ -11,7 +11,7 @@ import { ModelsInMemory } from "../service/compile/saves/models_in_memory";
 import { SaveStore } from "../service/compile/saves/save_store";
 import { VersionFiles } from "../service/compile/saves/version_file";
 import { VersionRecord } from "../service/compile/saves/version_record";
-import { toList } from "../service/compile/saves/version_to_list";
+import { listingJob, toList } from "../service/compile/saves/version_to_list";
 import { toServe } from "../service/compile/saves/version_to_serve";
 import { writeVersionFile } from "../service/compile/saves/whole_saves";
 import { ModelCache } from "../service/model/model_cache";
@@ -60,12 +60,17 @@ export async function savedPackage(folder: string) {
    const duckdb = new DuckDBConnection("duckdb", ":memory:", folder);
    const saves = await wholeSavesOf(folder, directory, duckdb);
    await duckdb.close();
-   const { listing } = await Package.listVersion({
-      environmentName: "env",
-      packageName: path.basename(folder),
-      folder,
-      ...toList(directory, saves),
-   });
+   const { listing } = await Package.listVersion(
+      toList(
+         listingJob({
+            environmentName: "env",
+            packageName: path.basename(folder),
+            folder,
+            directory,
+            saves,
+         }),
+      ),
+   );
    const versions = new VersionFiles(directory);
    const { key } = (await writeVersionFile(versions, {
       ...saves,

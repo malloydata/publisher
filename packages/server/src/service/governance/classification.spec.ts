@@ -1653,6 +1653,16 @@ ${joinChain(1, "pii")}
 export { s0 }
 `,
       );
+      // One file with a field that is classified and one that is not: a warning.
+      write(
+         "orders.malloy",
+         `source: orders is ${ROWS} extend {
+   #(classification) "pii.direct_identifier"
+   dimension: social is ssn
+   dimension: area is region
+}
+`,
+      );
       const config = new MalloyConfig({ connections: {} });
       config.wrapConnections(
          () => new FixedConnectionMap(new Map([["duckdb", duckdb]]), "duckdb"),
@@ -1665,11 +1675,14 @@ export { s0 }
             packagePath: tempDir,
             connections: config,
          });
+         // A load worker walks them, as it lists the version: the load has
+         // the warnings, and this thread walked nothing for them.
          const walkedByLoad = walk.mock.calls.length;
-         expect(walkedByLoad).toBeGreaterThan(0);
-         const first = pkg.getPackageMetadata().warnings;
+         const first = pkg.getPackageMetadata().warnings ?? [];
+         expect(first.map((w) => w.code)).toContain(CLASSIFICATION_COVERAGE);
          expect(pkg.getPackageMetadata().warnings).toEqual(first);
          expect(walk).toHaveBeenCalledTimes(walkedByLoad);
+         expect(walkedByLoad).toBe(0);
       } finally {
          walk.mockRestore();
       }

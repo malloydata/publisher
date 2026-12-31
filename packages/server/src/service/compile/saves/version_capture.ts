@@ -481,6 +481,19 @@ export const connectionsLacked = (
          : [],
    );
 
+/** Those that are configured and did not open, with why. No credential is in it. */
+export function connectionsNotOpened({
+   made,
+   connections,
+}: WholeSaves): { connectionName: string; detail: string }[] {
+   const lacked = connectionsLacked(made);
+   return connections.flatMap(({ name, refused }) =>
+      refused !== undefined && lacked.includes(name)
+         ? { connectionName: name, detail: refused }
+         : [],
+   );
+}
+
 /** Its compile was cut short, and may not be its text's fault. */
 const notCompiled = (path: string): FindingDraft =>
    ({

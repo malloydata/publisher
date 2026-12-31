@@ -8,6 +8,7 @@ import * as os from "os";
 import * as path from "path";
 import {
    PackageLoadPool,
+   PackageLoadWorkerExitedError,
    type MakeSavesJob,
 } from "../../package/load/package_load_pool";
 import { withSettings } from "../../../test_helpers/settings_env";
@@ -90,6 +91,26 @@ const filesOf = (directory: string) =>
    );
 
 describe("the maker of versions", () => {
+   it("lists with the version's signal and whether anybody waits, and names a worker that exited in the listing as it is", async () => {
+      const directory = path.join(root, "listed");
+      const { signal } = new AbortController();
+      const asked: unknown[] = [];
+      const exited = new PackageLoadWorkerExitedError("exited");
+      const made = await new VersionMaker(poolOf(1)).make(
+         versionOf("listed", directory, {
+            background: true,
+            signal,
+            list: async (_saves, at) => {
+               asked.push(at);
+               throw exited;
+            },
+         }),
+      );
+      expect(asked).toEqual([{ background: true, signal }]);
+      // What a start tries once more: see makeKeptVersions.
+      expect(made).toMatchObject({ key: undefined, why: exited });
+   }, 60_000);
+
    it("makes the same with one worker and with four", async () => {
       const results = [];
       for (const workers of [1, 4]) {

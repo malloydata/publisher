@@ -64,13 +64,15 @@ before string reads were normalized is rewritten as it is read). A string read
 with no `held` names (one from before #2092) compares as holding its `names`,
 so only a `held` that differs from them moves.
 
-One limitation remains: a source's `sourceEntityId` and `compilerKey` hash
-the stage path, which is a new temp directory on every run. A row whose digest
-includes an address (a `sourceEntityId moved` or `compilerKey moved` row, or a
-detail or finding that quotes an address) therefore gets a different digest
-every run, and cannot be allowlisted if it is ever `unexpected`. The planned
-follow-up is for `diffPlans` to replace each address and compiler key in the
-digest input with a stable token, such as `addr(<sourceID>)`.
+One limitation remains: a source's `compilerKey`, and the `sourceEntityId` of a
+base before 0.31.3, can hash the stage path, which is a new temp directory on
+every run (checked for 0.27.5, 0.28.0 and 0.28.7; 0.31.3 and later do not in the
+`sourceEntityId`). A row whose digest includes one (a `sourceEntityId moved` or
+`compilerKey moved` row, or a detail or finding that quotes an address)
+therefore gets a different digest every run, and cannot be allowlisted if it is
+ever `unexpected`. The planned follow-up is for `diffPlans` to replace each
+address and compiler key in the digest input with a stable token, such as
+`addr(<sourceID>)`.
 
 Without `--json` the same rows print as a Markdown table under a line naming
 both releases. Log lines go to stderr.
@@ -106,6 +108,28 @@ the native persist leg). E1 to E12 are accepted only when the base is `v1` and
 the candidate `v2`. On any other pair every difference is `unexpected`, and the
 row's detail names the class it resembles.
 
+**Across the address flip (0.28.0).** `--flip` compares a base from before it
+with a candidate from after it, and expects four more classes:
+
+- `F1_address_scheme_changed`: the address moved to the text address.
+- `F2_parent_edge_added`: a new edge to the stored source its query reads.
+- `F3_shared_address_split`: a table name that moved because two sources no
+  longer share one address.
+- `F4_build_reads_parent`: the `sql` and `compilerKey` of a source with an F2
+  row moved, because the build now reads the parent's table. The SQL must be
+  exactly the base's with the parent's stages as the candidate has them and one
+  stage more, which selects every column of the parent and which the next stage
+  reads.
+
+Two changes that [the 0.28 guide](../../../docs/upgrading-to-0.28.md) documents
+stay `unexpected`, to be read by hand: a source whose parent renames a column
+(the added stage then renames it too), and a query over the parent through
+sources that are not stored (it has no F2 row).
+
+**A base with no table names.** The snapshot code of 0.31.3 and
+0.32.3 could not look up the names of its tables. A name that such a base lacks
+is not compared; one that any other base lacks is a difference.
+
 **Profiles.** `--profile` is the settings profile passed to both sides. Only a
 base release reads it: there `address-dest=` set
 `persist.addressIncludesDestination`, which this release retired, so this
@@ -136,9 +160,7 @@ bun scripts/v1-cutover-conformance.ts --plan-snapshot --package <dir> --stage <d
 ```
 
 It copies the package to `<stage>/env/pkg` (the stage is emptied first), loads
-it as the cutover runner does (`storage=` on, materialization v2 on, the package
-sandbox standing in for a warehouse), and prints the plan as JSON. Exits `3`
-when it cannot plan.
+it as a server does, and prints the plan as JSON. Exits `3` when it cannot plan.
 
 ### `--package … --queries …`: live against served
 

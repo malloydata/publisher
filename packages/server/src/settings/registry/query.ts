@@ -177,7 +177,7 @@ export const query = [
       type: integer({ min: 1 }),
       default: 1,
       description: "Package-load worker threads.",
-      notes: "How many packages compile at once before the server is ready, each on a worker thread of its own. Afterwards one compiles at a time, so that queries have the other cores. Must be \u2265 1.",
+      notes: "How many packages compile at once before the server is ready, each on a worker thread of its own. Afterwards two compile at once at most, and one where this is `1`, so that queries have the other cores. Must be \u2265 1.",
       aliases: { env: ["PACKAGE_LOAD_WORKERS"] },
    }),
    setting({

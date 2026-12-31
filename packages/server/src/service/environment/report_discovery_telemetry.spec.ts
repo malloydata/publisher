@@ -58,7 +58,9 @@ const callsOf = (spy: Calls, message: string) =>
    spy.mock.calls
       .filter(
          ([text, meta]) =>
-            text === message &&
+            // An entry a load worker's job wrote has a `message` field of
+            // its line already joined to the text, as winston prints it.
+            (text === message || String(text).startsWith(`${message} `)) &&
             (meta as { packageName?: string } | undefined)?.packageName ===
                PACKAGE,
       )
@@ -81,10 +83,33 @@ describe("report discovery telemetry", () => {
       const envPath = path.join(rootDir, "env");
       await fs.mkdir(envPath, { recursive: true });
       env = await Environment.create("testEnv", envPath, []);
+      // A load worker lists the package, and the pool writes each line of
+      // that job on this thread as one entry (`logger.log`, handleWorkerLog).
+      // So a level's lines are the calls of its method and the entries of it.
+      const entries = spyOn(logger, "log");
+      spies.push(entries);
       const spy = <T extends "info" | "debug" | "warn">(level: T) => {
          const s = spyOn(logger, level);
          spies.push(s);
-         return s as unknown as Calls;
+         return {
+            mock: {
+               get calls() {
+                  const written = (entries.mock.calls as unknown[][]).flatMap(
+                     ([entry]) => {
+                        if (typeof entry !== "object" || entry === null)
+                           return [];
+                        const {
+                           level: at,
+                           message,
+                           ...meta
+                        } = entry as Record<string, unknown>;
+                        return at === level ? [[message, meta]] : [];
+                     },
+                  );
+                  return [...(s.mock.calls as unknown[][]), ...written];
+               },
+            },
+         } as Calls;
       };
       info = spy("info");
       debug = spy("debug");

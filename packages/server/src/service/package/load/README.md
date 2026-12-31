@@ -27,9 +27,9 @@ schema cache decide whether a stored table still serves a source
 [`package_load_pool.ts`](./package_load_pool.ts) (`MODULE_PUBLIC`, lint R21):
 
 - `getPackageLoadPool()` → `PackageLoadPool`, with `loadPackage(job)`,
-  `makeSaves(...)`, `oneJobAtATime()` (for when the server
-  is ready: whatever `packageLoad.workers` says, one job runs from then on, and the
-  other workers stop), `stopIdleWorkers()` (the memory governor's release
+  `makeSaves(...)`, `jobsAfterReady()` (for when the server
+  is ready: two jobs run at once from then on, or one where `packageLoad.workers` is 1, and the
+  workers past that number stop), `stopIdleWorkers()` (the memory governor's release
   pass, through `currentPackageLoadPool()`) and `shutdown()`. Called by `../package.ts`,
   `service/compile/compile_source.ts`, `service/server_root/health.ts`
   (a lazy import), `boot/main_server.ts` and `boot/load_and_exit.ts`.

@@ -3,7 +3,7 @@
 
 /**
  * How many jobs a server's load workers run at once: as many as it has workers until
- * it is ready, and from then on one, whatever is asked of it together.
+ * it is ready, and from then on two, whatever is asked of it together.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -97,11 +97,12 @@ describe("the jobs of the load workers", () => {
       expect(Math.max(...jobsNow())).toBe(WORKERS);
    });
 
-   it("run one at a time once the server is ready", async () => {
+   it("run two at once, and no more, once the server is ready", async () => {
       await publishAll("2.0.0");
       const jobs = jobsNow();
       expect(jobs.length).toBeGreaterThanOrEqual(NAMES.length);
-      expect(jobs.filter((running) => running !== 1)).toEqual([]);
+      expect(jobs.filter((running) => running > 2)).toEqual([]);
+      expect(Math.max(...jobs)).toBe(2);
    }, 120_000);
 
    it("do the same where a start makes the saves of kept versions", async () => {
@@ -135,6 +136,7 @@ describe("the jobs of the load workers", () => {
       }
       const jobs = jobsNow();
       expect(jobs.length).toBeGreaterThan(NAMES.length);
-      expect(jobs.filter((running) => running !== 1)).toEqual([]);
+      expect(jobs.filter((running) => running > 2)).toEqual([]);
+      expect(Math.max(...jobs)).toBe(2);
    }, 300_000);
 });
