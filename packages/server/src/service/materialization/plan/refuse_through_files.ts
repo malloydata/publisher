@@ -4,7 +4,7 @@
 /**
  * The sources that a `freshness.fallback="refuse"` declaration holds through files: a
  * query on one is not answered live, though its file does not import what declares it.
- * An author cannot see that in the file, so each is warned of (docs/freshness.md, 2.1).
+ * An author cannot see that in the file, so the package warns (docs/freshness.md, 2.1).
  */
 
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
@@ -60,11 +60,15 @@ function refusingSources({
    ]);
 }
 
+/** How many sources and queries of a file its warning names. */
+const MOST_NAMES = 10;
+
 /**
- * One warning for each source that is held so, in the file that declares it, or else in
- * the first that imports it with no sight of what is refused; and for a query whose file
- * names no such source. None names what is refused, or its file: a reader of the
- * package's `warnings` may not be one who may see it.
+ * One warning for each file with sources that are held so. A source is told of once: in
+ * the file that declares it, or else in the first that imports it with no sight of what
+ * is refused; and a query where its file names no such source. None names what is
+ * refused, or its file: a reader of the package's `warnings` may not be one who may see
+ * it.
  */
 export function refuseThroughFilesWarnings(
    plan: Plan,
@@ -84,7 +88,7 @@ export function refuseThroughFilesWarnings(
             model,
          })),
       );
-   const found = new Map<string, { model: string; name: string }>();
+   const found = new Map<string, (typeof held)[number]>();
    for (const one of held) {
       if (one.sourceID === undefined) continue;
       const declaredAs = packageRelativeSourceID(COMPILE_ROOT, one.sourceID);
@@ -106,17 +110,34 @@ export function refuseThroughFilesWarnings(
          found.set(one.place, one);
       }
    }
-   return [...found.values()].map(({ model, name }) => ({
-      model,
-      subject: name,
-      code: REFUSE_THROUGH_FILES_CODE,
-      severity: "warn",
-      message:
-         `\`${name}\` is written over a source that declares ` +
-         `freshness.fallback="refuse" in a file that \`${model}\` does not ` +
-         `import. A query on it that has no stored table to read answers 409 ` +
-         `SOURCE_REFUSED, never live. Build the table, or remove the declaration.`,
-   }));
+   const told = new Set(found.values());
+   const byFile = Map.groupBy(
+      held.filter((one) => told.has(one)),
+      ({ model }) => model,
+   );
+   return [...byFile].map(([model, ones]) => {
+      const names = ones.map(({ name }) => name);
+      return {
+         model,
+         subject: names[0],
+         code: REFUSE_THROUGH_FILES_CODE,
+         severity: "warn",
+         message:
+            `In \`${model}\`, ${listed(names)} written over a source that ` +
+            `declares freshness.fallback="refuse" in a file that this one does ` +
+            `not import. A query that has no stored table to read answers 409 ` +
+            `SOURCE_REFUSED, never live. Build the table, or remove the declaration.`,
+      };
+   });
+}
+
+/** `names`, the first {@link MOST_NAMES} of them, with a verb. */
+function listed(names: readonly string[]): string {
+   // malloy-text: the author's own names in a warning's message, never compiled
+   const shown = names.slice(0, MOST_NAMES).map((name) => `\`${name}\``);
+   const more = names.length - shown.length;
+   const last = more > 0 ? `${more} more` : shown.length > 1 && shown.pop();
+   return last ? `${shown.join(", ")} and ${last} are` : `${shown[0]} is`;
 }
 
 interface Held {

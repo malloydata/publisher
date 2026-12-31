@@ -306,6 +306,35 @@ describe("a refuse source reached through files", () => {
    }, 120_000);
 });
 
+describe("the 409", () => {
+   it("does not name another source of the file for the refused one", async () => {
+      const texts = {
+         ...files("refuse"),
+         "shadow.malloy": `import "b.malloy"
+source: s is duckdb.table("raw") extend { measure: rows is count() }
+`,
+      };
+      const served = await servedVersion(
+         await version(texts, "shadow"),
+         {},
+         { build: "b", entries: {} },
+      );
+      const refusalIn = async (file: string) => {
+         const model = await served.model(`${file}.malloy`);
+         return model
+            .runQuery(unrecordedAudit(), {
+               query: "run: x -> { group_by: id }",
+            })
+            .then(
+               () => "live",
+               (error: SourceRefusedError) => error.sourceName,
+            );
+      };
+      expect(await refusalIn("b")).toBe("s");
+      expect(await refusalIn("shadow")).toBe("x");
+   }, 120_000);
+});
+
 describe("a source that only a join written in place, or a refusal, reaches", () => {
    const stored =
       "#(materialize) freshness.window=1h freshness.fallback=refuse";
@@ -346,42 +375,39 @@ source: over is refused extend { dimension: over_id is id }
       expect(
          one.storedTables.warnings
             .filter(({ code }) => code === REFUSE_THROUGH_FILES_CODE)
-            .map(({ model, subject }) => `${model} ${subject}`),
-      ).toEqual(["c.malloy joined", "c.malloy over"]);
+            .map(({ model, message }) => `${model} ${message}`),
+      ).toEqual([
+         expect.stringContaining(
+            "c.malloy In `c.malloy`, `joined` and `over` are",
+         ),
+      ]);
    }, 120_000);
 });
 
 describe("the warning", () => {
+   const told = ({ message }: { message?: string }) =>
+      [...message!.matchAll(/`([^`]+)`/g)].slice(1).map(([, name]) => name);
    const warningsOf = (fallback: Fallback) =>
       made[fallback].storedTables.warnings.filter(
          ({ code }) => code === REFUSE_THROUGH_FILES_CODE,
       );
 
-   it("names each source that is held so, once, in the file that declares it or the first that imports it", () => {
+   it("is one for each file, and tells of a source once, in the file that declares it or the first that imports it", () => {
       expect(
-         warningsOf("refuse").map(
-            ({ model, subject }) => `${model} ${subject}`,
-         ),
+         warningsOf("refuse").map((w) => [w.model, w.subject, told(w)]),
       ).toEqual([
-         "d.malloy w0",
-         "aa.malloy e",
-         "c.malloy x",
-         "c.malloy x0",
-         "c.malloy xi",
-         "c.malloy xn",
-         "c.malloy good",
-         "c.malloy y",
-         "c.malloy y0",
-         "c.malloy yq",
-         "c.malloy yi",
-         "c.malloy yn",
-         "c.malloy y_rows",
-         "c.malloy hidden",
-         "c.malloy hidden_user",
-         "c.malloy over_good",
-         "d.malloy w",
-         "c.malloy placed",
+         ["aa.malloy", "e", ["e"]],
+         [
+            "c.malloy",
+            "x",
+            ["x", "x0", "xi", "xn", "placed", "good", "y", "y0", "yq", "yi"],
+         ],
+         ["d.malloy", "w", ["w", "w0"]],
       ]);
+      const [one, many, two] = warningsOf("refuse").map((w) => w.message);
+      expect(one).toStartWith("In `aa.malloy`, `e` is written over a source");
+      expect(many).toContain("`yi` and 5 more are written over");
+      expect(two).toContain("`w` and `w0` are written over");
    });
 
    it("names nothing that is refused, or where it is declared", () => {
@@ -411,7 +437,7 @@ describe("the warning", () => {
          },
          [["c.malloy", model.getModelDef()!]],
          path.join(root, "refuse", "files"),
-      ).map(({ subject }) => subject);
+      ).flatMap(told);
       expect(subjects).toContain("y");
       expect(subjects).not.toContain("yq");
    });
@@ -422,11 +448,11 @@ describe("the warning", () => {
          stored: made.refuse.storedTables,
       } as never;
       Object.defineProperty(materialization["plan"], "buildPlan", {
-         value: { refusedSources: { y: { name: "y", modelPath: "c.malloy" } } },
+         value: { refusedSources: { x: { name: "x", modelPath: "c.malloy" } } },
       });
       expect(
          materialization["gateJoinFreshnessWarnings"]().map((w) => w.subject),
-      ).toContain("y");
+      ).toContain("x");
    });
 
    it("is not given under live", () => {

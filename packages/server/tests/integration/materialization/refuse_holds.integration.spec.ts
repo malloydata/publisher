@@ -353,8 +353,8 @@ describe("a published version that declares refuse", () => {
       const warnings = await s.warnings(isThroughFiles);
       expect(warnings.map((w) => [w.model, w.subject])).toEqual([
          ["far.malloy", "near"],
-         ["far.malloy", "far"],
       ]);
+      expect(warnings[0].message).toContain("`near` and `far` are");
       for (const text of [rest.error, ...warnings].map((of) =>
          JSON.stringify(of),
       )) {
@@ -407,7 +407,7 @@ describe("a published version that declares refuse", () => {
          servedBy: { kind: "materialized" },
       });
       // The warning says what can happen, and not only what does now.
-      expect(await s.warnings(isThroughFiles)).toHaveLength(2);
+      expect(await s.warnings(isThroughFiles)).toHaveLength(1);
       for (const [query] of NEVER_BUILT) {
          expect((await s.rest(query)).status).toBe(409);
       }
@@ -488,7 +488,6 @@ describe("a watched package that declares refuse, under simulated materializatio
       });
       expect((await s.warnings(isThroughFiles)).map((w) => w.subject)).toEqual([
          "near",
-         "far",
       ]);
    });
 

@@ -472,6 +472,8 @@ function queriedSourceName(
 interface UnnamedTable {
    /** Its own source, where it is known. */
    readonly sourceName?: string;
+   /** Each source that it stores: another of the file can have the same name. */
+   readonly sourceIDs?: readonly string[];
    readonly address?: string;
    /** Whether the table is a named query's. */
    readonly storedQuery?: boolean;
@@ -1536,7 +1538,7 @@ export class ModelServing {
    /** The source that the caller is told of for `table`, which cannot answer. */
    private async nameOfTable(
       ctx: QueryContext,
-      { sourceName, storedQuery }: UnnamedTable,
+      { sourceName, sourceIDs, storedQuery }: UnnamedTable,
       live: QueryMaterializer,
    ): Promise<string | undefined> {
       // A stored query was called by its own name, not on the source that its
@@ -1547,7 +1549,19 @@ export class ModelServing {
               ({ query }) => queriedSourceName(query, ctx.request),
               () => ctx.request.sourceName,
            );
-      return this.nameForCaller(sourceName, queried, ctx.privileges);
+      const { contents } = this.host.modelDef() ?? {};
+      const own = contents?.[sourceName ?? ""] as
+         | { sourceID?: string }
+         | undefined;
+      const isAnother =
+         own?.sourceID !== undefined &&
+         sourceIDs !== undefined &&
+         !sourceIDs.includes(own.sourceID);
+      return this.nameForCaller(
+         isAnother ? undefined : sourceName,
+         queried,
+         ctx.privileges,
+      );
    }
 
    /**
@@ -3381,7 +3395,7 @@ function unreadTableWhy(
       return `${never}the model that reads it could not be read this time. The next query tries again.`;
    }
    return reason === undefined
-      ? `${never}this file has no model that reads its table.`
+      ? `${never}no source of this file reads its table. If the file imports only a query, or a source whose join extends a stored one in place, import the source that the query runs on or joins too.`
       : `${never}its text over its table does not compile or reads something else (${reason}). Neither a retry nor a rebuild repairs that. The package's served-copy-not-served warning says what to change.`;
 }
 

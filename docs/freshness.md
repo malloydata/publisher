@@ -95,12 +95,16 @@ Three rules hold from 0.33.0:
 - **It holds through files.** `a.malloy` declares a stored source with `refuse`, `b.malloy` extends
   it, and `c.malloy` imports only `b.malloy`. A query in `c.malloy` on what `b.malloy` declares, or
   on a source written over that, gets the stored source's table or the 409, as in a file that
-  imports `a.malloy`. Before, it could run live. The package's `warnings` carry
-  `freshness-refuse-through-files` for each such source, whether or not the table is there now.
-  Neither the warning nor the 409 names a source that its reader may not see. A file that imports
-  only named queries (`import { q } from "b.malloy"`) has no source to read the table through, so
-  such a query answers 409 there even when the table is good: import the whole file, or the source
-  too. A **stored view or named query** is held only under its own name on its own source:
+  imports `a.malloy`. Before, it could run live. The package's `warnings` carry one
+  `freshness-refuse-through-files` for each file with such sources, whether or not the table is
+  there now: it names up to ten and counts the rest. Neither the warning nor the 409 names the
+  refused source or its file, unless the reader can see it. Two kinds are held with no warning: a
+  source that `b.malloy` joins as it is (`join_one: s`), since the compiled source shows that to
+  every file, and all those of a version whose tables could not be planned. A file that imports only
+  named queries (`import { q } from "b.malloy"`) has no source to read the table through, so such a
+  query answers 409 there even when the table is good, and no build changes that: import the source
+  too, or the whole file. The same goes for a source imported by name whose join is written in
+  place over a stored one (`join_one: j is s extend { … }`): import `s` too. A **stored view or named query** is held only under its own name on its own source:
   `run: far -> v`, where `far` extends the source that declares the stored view `v`, and a query
   imported under another name run live, since no table can answer them. To hold those too, put
   `refuse` on the source itself.

@@ -1,0 +1,234 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A file that imports by name an extension of a stored source, as a curated
+ * `index.malloy` does: it holds neither that source nor what is between, and a query
+ * in it is answered from the source's table all the same (docs/freshness.md, 2.1).
+ * The Postgres half is opt-in: set PUBLISHER_TEST_POSTGRES_URL.
+ */
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { PostgresConnection } from "@malloydata/db-postgres";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { SourceRefusedError } from "../../errors";
+import {
+   type Database,
+   makeVersion,
+   servedVersion,
+} from "../../test_helpers/saved_version";
+import { unrecordedAudit } from "../governance/access_record";
+
+const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
+
+type Fallback = "refuse" | "live";
+
+const filesOn = (table: string, fallback: Fallback) => {
+   const stored = `#(materialize) freshness.window=1h freshness.fallback=${fallback}`;
+   return {
+      "a.malloy": `source: raw is ${table} extend { primary_key: id }
+${stored}
+source: s is ${table} extend { primary_key: id; measure: n is count() }
+${stored}
+source: sq is ${table} -> { group_by: amount; aggregate: c is count() }
+`,
+      "b.malloy": `import "a.malloy"
+source: x is s extend { where: id > 0 }
+source: xd is s extend { dimension: half is id / 2 }
+source: xq is sq extend { dimension: twice is c * 2 }
+source: xi is raw extend { join_one: j is s extend { dimension: up is upper(category) } on id = j.id }
+query: q is s -> { aggregate: n }
+`,
+      "c.malloy": `import "b.malloy"
+source: y is x extend { except: amount }
+source: yq is xq extend { except: c }
+source: yi is xi extend { except: amount }
+source: yd is xd extend { except: amount }
+source: z is yd extend { dimension: twice is id * 2 }
+source: y_rows is xd -> { group_by: id }
+`,
+      "y.malloy": `import { y } from "c.malloy"\n`,
+      "renamed.malloy": `import { mine is y } from "c.malloy"\n`,
+      "yq.malloy": `import { yq } from "c.malloy"\n`,
+      "yi.malloy": `import { yi } from "c.malloy"\n`,
+      "alone.malloy": `import "a.malloy"
+source: in_place is raw extend { join_one: j is s extend { dimension: up is upper(category) } on id = j.id }
+`,
+      "in_place.malloy": `import { in_place } from "alone.malloy"\n`,
+      "z.malloy": `import { z } from "c.malloy"\nexport { z }\n`,
+      "y_rows.malloy": `import { y_rows } from "c.malloy"\n`,
+      "again.malloy": `import { z } from "z.malloy"
+source: over is z extend { where: id < 9 }
+`,
+      "yi_and_s.malloy": `import { yi } from "c.malloy"\nimport { s } from "a.malloy"\n`,
+      "in_place_and_s.malloy": `import { in_place } from "alone.malloy"\nimport { s } from "a.malloy"\n`,
+      "q.malloy": `import { q } from "b.malloy"\n`,
+      "q_and_x.malloy": `import { q, x } from "b.malloy"\n`,
+   };
+};
+
+const QUERIES = {
+   y: "run: y -> { aggregate: n }",
+   renamed: "run: mine -> { aggregate: n }",
+   yq: "run: yq -> { aggregate: rows_ is count() }",
+   yi_and_s: "run: yi -> { aggregate: t is j.id.sum() }",
+   in_place_and_s: "run: in_place -> { aggregate: t is j.id.sum() }",
+   z: "run: z -> { aggregate: n }",
+   y_rows: "run: y_rows -> { select: id }",
+   again: "run: over -> { aggregate: n }",
+   q_and_x: "run: q",
+};
+/** Their files have no source to read the table through: a query, and a join written in place. */
+const ALONE = {
+   q: "run: q",
+   yi: "run: yi -> { aggregate: t is j.id.sum() }",
+   in_place: "run: in_place -> { aggregate: t is j.id.sum() }",
+};
+
+const TABLES = {
+   s: "SELECT * FROM raw WHERE id < 3",
+   sq: "SELECT amount, count(*) AS c FROM raw WHERE id < 3 GROUP BY 1",
+};
+
+function readsThroughNamedImports(
+   open: (
+      root: string,
+   ) => Promise<{ database: Database; close(): Promise<void> }>,
+) {
+   let root: string;
+   let on: Awaited<ReturnType<typeof open>>;
+   const made = {} as Record<Fallback, Awaited<ReturnType<typeof makeVersion>>>;
+
+   beforeAll(async () => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), "refuse-named-"));
+      on = await open(root);
+      const { database } = on;
+      await database.runSQL(
+         "CREATE TABLE raw AS SELECT id::int AS id, category::varchar AS category, amount::int AS amount FROM (VALUES (1, 'a', 1), (2, 'a', 2), (3, 'b', 4)) t(id, category, amount)",
+      );
+      const schema = database.dialectName === "postgres" ? "public." : "";
+      for (const fallback of ["refuse", "live"] as const) {
+         made[fallback] = await makeVersion(
+            {
+               folder: path.join(root, fallback, "files"),
+               directory: path.join(root, fallback, "saves"),
+            },
+            filesOn(`${database.name}.table("${schema}raw")`, fallback),
+            database,
+         );
+      }
+   }, 200_000);
+
+   afterAll(async () => {
+      await on?.close();
+      fs.rmSync(root, { recursive: true, force: true });
+   });
+
+   /** By file, where each query is answered from, or why it is not. */
+   async function answers(
+      fallback: Fallback,
+      queries: Record<string, string>,
+      tables: Partial<typeof TABLES>,
+   ) {
+      const served = await servedVersion(made[fallback], tables, {
+         build: `${fallback}_${Object.keys(tables).length}`,
+         entries: Object.fromEntries(
+            Object.keys(tables).map((name) => [
+               name,
+               {
+                  dataAsOf: new Date().toISOString(),
+                  freshnessFallback: fallback,
+               },
+            ]),
+         ),
+      });
+      const out: Record<string, string> = {};
+      for (const [file, query] of Object.entries(queries)) {
+         const model = await served.model(`${file}.malloy`);
+         try {
+            const { servedFrom } = await model.runQuery(unrecordedAudit(), {
+               query,
+            });
+            out[file] = servedFrom ?? "live";
+         } catch (error) {
+            if (!(error instanceof SourceRefusedError)) throw error;
+            out[file] = `${error.finding.code}: ${error.finding.why}`;
+         }
+      }
+      return out;
+   }
+   const each = (answer: unknown, queries: object = QUERIES) =>
+      Object.fromEntries(
+         Object.keys(queries).map((file) => [file, answer as string]),
+      );
+
+   for (const fallback of ["refuse", "live"] as const) {
+      it(`is answered from the table under ${fallback}`, async () => {
+         expect(await answers(fallback, QUERIES, TABLES)).toEqual(
+            each("database"),
+         );
+      }, 200_000);
+   }
+
+   it("is refused, or answered live, while there is no table", async () => {
+      expect(await answers("refuse", QUERIES, {})).toEqual(
+         each(expect.stringMatching(/^load-table-unbuilt: /)),
+      );
+      expect(await answers("live", QUERIES, {})).toEqual(each("live"));
+   }, 200_000);
+
+   it("says what to import where a file has no source to read the table through", async () => {
+      expect(await answers("refuse", ALONE, TABLES)).toEqual(
+         each(
+            expect.stringMatching(
+               /^load-table-withdrawn: .*import the source that the query runs on or joins/,
+            ),
+            ALONE,
+         ),
+      );
+      expect(await answers("live", ALONE, TABLES)).toEqual(each("live", ALONE));
+   }, 200_000);
+}
+
+describe("an extension that is imported by name, on DuckDB", () => {
+   readsThroughNamedImports(async (root) => {
+      const database = new DuckDBConnection(
+         "duckdb",
+         path.join(root, "data.duckdb"),
+      );
+      return { database, close: () => database.close() };
+   });
+});
+
+describe.skipIf(!POSTGRES_URL)(
+   "an extension that is imported by name, on Postgres",
+   () => {
+      readsThroughNamedImports(async () => {
+         const name = `refuse_named_${process.pid}_${Date.now()}`;
+         const admin = new PostgresConnection({
+            name: "admin",
+            connectionString: POSTGRES_URL!,
+         });
+         await admin.runSQL(`CREATE DATABASE ${name}`);
+         const own = new URL(POSTGRES_URL!);
+         own.pathname = `/${name}`;
+         const database = new PostgresConnection({
+            name: "pg",
+            connectionString: own.toString(),
+         });
+         return {
+            database,
+            close: async () => {
+               await database.close();
+               await admin.runSQL(
+                  `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`,
+               );
+               await admin.close();
+            },
+         };
+      });
+   },
+);

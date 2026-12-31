@@ -519,7 +519,11 @@ source: zq is yq extend { where: c > 0 }
    const warned = async () =>
       ((await pkg()).getPackageMetadata().warnings ?? [])
          .filter(({ code }) => code === REFUSE_THROUGH_FILES_CODE)
-         .map(({ model, subject }) => `${model} ${subject}`);
+         .flatMap(({ model, message }) =>
+            [...message!.matchAll(/`([^`]+)`/g)]
+               .slice(1)
+               .map(([, name]) => `${model} ${name}`),
+         );
 
    it("is refused through a file that does not import the one that declares it, and answered from its table once built", async () => {
       await load("refuse", through("refuse"));
