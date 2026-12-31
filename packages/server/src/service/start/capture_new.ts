@@ -231,9 +231,15 @@ export function leftOutOfRun({
       throwIfBusy(missing);
    return saves.made.flatMap((file) =>
       file.state === "failed"
-         ? [{ path: file.path, why: file.failed.message }]
+         ? [
+              {
+                 path: file.path,
+                 why: file.failed.message,
+                 canRetry: false,
+              },
+           ]
          : file.state === "refused"
-           ? [{ path: file.path, why: whyRefused(file.inputs, missing) }]
+           ? [{ path: file.path, ...whyRefused(file.inputs, missing) }]
            : [],
    );
 }
@@ -245,7 +251,7 @@ function whyRefused(
       { state: "refused" }
    >["inputs"],
    missing: readonly MissingInput[],
-): string {
+): Pick<FileLeftOut, "why" | "canRetry"> {
    const columns = missing.filter(({ lacks }) => lacks !== "types");
    const of = (input: (typeof asked)[number]) => {
       const there = columns.filter(
@@ -269,7 +275,7 @@ function whyRefused(
    const names = asked
       .filter((input) => of(input).length === 0)
       .map(({ connection }) => JSON.stringify(connection));
-   return [
+   const why = [
       ...findings.map(
          ({ message, code, why }) => `${message} (${code}) ${why}`,
       ),
@@ -279,6 +285,7 @@ function whyRefused(
            ]
          : []),
    ].join(" ");
+   return { why, canRetry: !read.some(({ isForbidden }) => isForbidden) };
 }
 
 /** Of a run: no copy of the extract need be restored, for its query is what fails. */

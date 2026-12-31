@@ -1983,7 +1983,8 @@ function recordUnresolvedInstructions(
          physicalTableName: instruction.physicalTableName,
          reason,
          code: INSTRUCTION_UNRESOLVED_CODE,
-         retryable: false,
+         // The same instruction may do once what the file reads is back.
+         retryable: without?.canRetry ?? false,
       };
    }
 }

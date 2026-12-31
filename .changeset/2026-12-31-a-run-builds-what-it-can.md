@@ -1,5 +1,7 @@
 ---
 "@malloy-publisher/server": minor
+"@malloy-publisher/cli": minor
+"@malloy-publisher/sdk": minor
 ---
 
 A run builds what it can, without the files that it cannot use
@@ -8,4 +10,4 @@ A run builds what it can, without the files that it cannot use
 
 **A run that left out every file with a stored table now settles `FAILED`** where it could settle `MANIFEST_FILE_READY` with an empty manifest. The manifest before it stays in force.
 
-**What to do:** do not read `MANIFEST_FILE_READY` alone as "everything was built". Read the run's `failures` for sources, and the build plan's `omittedFiles`, `/status` or the server's log (`Not built: files that a run goes without`) for whole files. A client that waited for `FAILED` to notice a missing table must look there instead. See [Build a materialization](https://github.com/malloydata/publisher/blob/main/docs/materialization.md#build-a-materialization).
+**What to do:** do not read `MANIFEST_FILE_READY` alone as "everything was built". Read the run's `failures` for sources, and the run's new `metadata.omittedFiles` for whole files. Each entry has the `file`, a `reason` and `retryable`: `true` when a table or a connection was away, so run it again once that is back. `malloy-pub materialize --wait` exits 1 for such a run and names the files. A client that waited for `FAILED` to notice a missing table must look there instead. See [Build a materialization](https://github.com/malloydata/publisher/blob/main/docs/materialization.md#build-a-materialization).

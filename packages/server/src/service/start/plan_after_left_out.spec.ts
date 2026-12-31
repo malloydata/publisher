@@ -6,7 +6,8 @@
  * whose source is in no list of the plan, so each source that leaves `sources` has to be
  * covered: by name, or by an `omittedFiles` entry whose `file` is what stands after the
  * `@` of its sourceID. That holds for a file whose text does not compile, and for one
- * that reads a table or a connection that is away.
+ * that reads a table or a connection that is away. The run lists the file too, under the
+ * same names, and says whether trying again can help.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -50,8 +51,12 @@ const alter = async (sql: string) => {
    await stand.server.warehouse.runSQL(sql);
    stand.server.forgetSchemas();
 };
-const planNow = async (): Promise<BuildPlan> =>
-   (await stand.server.loaded()).getBuildPlan();
+const planNow = async (): Promise<BuildPlan> => {
+   const pkg = await stand.server.loaded();
+   // An edit of the connections has it made again.
+   await pkg.whenBuildPlanCurrent();
+   return pkg.getBuildPlan();
+};
 const fileOf = (sourceID: string) => parseSourceID(sourceID)!.url;
 /** The sources of `before` that `plan` lost without a word. */
 const silentlyLost = (before: BuildPlan, plan: BuildPlan) => {
@@ -96,7 +101,9 @@ const CAUSES: Record<string, { text: string; happens(): Promise<void> }> = {
       ),
       happens: async () => {
          const { server, directory } = stand;
-         await server.store.deleteVersionContract("env-1", "pkg", "1.0.0");
+         const { inputs } = await server.contract();
+         const read = inputs.find((each) => each.connectionName === "other");
+         await contractWithout(stand, read!.handle);
          server.environment.updateConnections(
             buildEnvironmentMalloyConfig([duckdb("warehouse")], directory),
          );
@@ -110,6 +117,24 @@ const CAUSES: Record<string, { text: string; happens(): Promise<void> }> = {
          }),
    },
 };
+
+/** What a run records of the file. Nothing was at fault in it where it can be tried again. */
+const listed = (cause: string) => [
+   {
+      file: LOST,
+      reason: "model_refused",
+      retryable: [
+         "reads a table that is away",
+         "reads a connection that is away",
+      ].includes(cause),
+   },
+];
+
+/** Until the version is loaded again, the plan in force has the file's sources. */
+const STAYS_IN_PLAN = [
+   "reads a table that is away",
+   "reads a column that is gone",
+];
 
 describe.each(Object.keys(CAUSES))("a file that %s", (cause) => {
    const { text, happens } = CAUSES[cause]!;
@@ -134,8 +159,9 @@ describe.each(Object.keys(CAUSES))("a file that %s", (cause) => {
       for (const isRestarted of [false, true]) {
          if (isRestarted) await stand.restart();
          await stand.server.build();
-         const { status, error } = await lastRun();
+         const { status, error, metadata } = await lastRun();
          expect([status, error]).toEqual(["MANIFEST_FILE_READY", null]);
+         expect(metadata).toMatchObject({ omittedFiles: listed(cause) });
          expect(silentlyLost(before, await planNow())).toEqual([]);
       }
       const { sources, omittedFiles } = await planNow();
@@ -145,6 +171,19 @@ describe.each(Object.keys(CAUSES))("a file that %s", (cause) => {
       expect(omittedFiles).toEqual(
          files.map((file) => ({ file, reason: "model_refused" })),
       );
+   }, 120_000);
+
+   it("is listed by the run that fails since no other file declares a stored table", async () => {
+      await stand.server.publish({ [LOST]: text });
+      await happens();
+      await stand.server.build();
+      const { status, metadata } = await lastRun();
+      expect(status).toBe("FAILED");
+      const omittedFiles = listed(cause);
+      expect(metadata).toMatchObject({
+         omittedFiles,
+         errorRetryable: omittedFiles[0]!.retryable,
+      });
    }, 120_000);
 
    it.each([
@@ -178,11 +217,19 @@ describe.each(Object.keys(CAUSES))("a file that %s", (cause) => {
          const isInPlan = Object.keys((await planNow()).sources).some((id) =>
             lost.some(([sourceID]) => sourceID === id),
          );
-         expect(isInPlan).toBe(cause !== "has a text that does not compile");
+         expect(isInPlan).toBe(STAYS_IN_PLAN.includes(cause));
          for (const isNamed of isInPlan ? [false, true] : []) {
             await instructed(isNamed);
-            const { status, failed } = await lastRun();
+            const { status, failed, metadata } = await lastRun();
             expect(status).toBe(ends);
+            expect(metadata).toMatchObject({ omittedFiles: listed(cause) });
+            const { retryable } = listed(cause)[0]!;
+            expect(failed.map((f) => f.retryable)).toEqual(
+               lost.map(() => retryable),
+            );
+            if (ends === "FAILED") {
+               expect(metadata).toMatchObject({ errorRetryable: retryable });
+            }
             expect(
                failed.map((f) => [f.materializedTableId, f.code]).sort(),
             ).toEqual(
@@ -202,7 +249,7 @@ describe.each(Object.keys(CAUSES))("a file that %s", (cause) => {
          }
          const store = stand.server.store as unknown as ResourceRepository;
          const [last] = await store.listMaterializations("env-1", "pkg");
-         expect(last?.id).toBe(id);
+         expect(last?.id === id).toBe(true);
       },
       120_000,
    );

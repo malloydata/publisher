@@ -76,16 +76,29 @@ export function builtNotServed(materialization: Materialization): boolean {
    );
 }
 
-/** {@link statusLabel} for a run, which reads a built-but-not-served run apart. */
+/** How many files and sources a run that reached MANIFEST_FILE_READY did not build. */
+function leftOutCount(materialization: Materialization): number {
+   return materialization.status === MaterializationStatus.ManifestFileReady
+      ? omittedFilesOf(materialization).length +
+           failedSourcesOf(materialization).length
+      : 0;
+}
+
+/**
+ * {@link statusLabel} for a run, which reads apart one that is not served, and one
+ * that did not build everything.
+ */
 export function runLabel(materialization: Materialization): string {
-   return builtNotServed(materialization)
-      ? "Built, not served"
+   if (builtNotServed(materialization)) return "Built, not served";
+   const leftOut = leftOutCount(materialization);
+   return leftOut > 0
+      ? `Built, ${leftOut} left out`
       : statusLabel(materialization.status);
 }
 
-/** {@link statusColor} for a run: a built-but-not-served run is a warning. */
+/** {@link statusColor} for a run: one that {@link runLabel} reads apart is a warning. */
 export function runColor(materialization: Materialization): ChipColor {
-   return builtNotServed(materialization)
+   return builtNotServed(materialization) || leftOutCount(materialization) > 0
       ? "warning"
       : statusColor(materialization.status);
 }
@@ -128,6 +141,14 @@ export interface MaterializationMetadata {
    autoLoad?: "loaded" | "failed";
    autoLoadStep?: string;
    autoLoadError?: string;
+   /** The model files that the run went without; no failure names their sources. */
+   omittedFiles?: OmittedFile[];
+}
+
+/** A model file that a run went without: its path, and whether a later run may build it. */
+export interface OmittedFile {
+   file: string;
+   retryable?: boolean;
 }
 
 /** One source a run did not build because the eligibility gate refused it. */
@@ -156,6 +177,27 @@ export function refusedSourcesOf(
    return [...fromMetadata, ...fromFailures].sort((a, b) =>
       a.name.localeCompare(b.name),
    );
+}
+
+/** Every source that failed to build, a refused one aside, sorted by name. */
+export function failedSourcesOf(
+   materialization: Materialization,
+): RunRefusal[] {
+   return Object.values(materialization.manifest?.failures ?? {})
+      .filter((f) => !f.refused)
+      .map((f) => ({
+         name: f.sourceName ?? f.sourceEntityId,
+         message: f.reason,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The model files that the run went without. None from a server that does not list them. */
+export function omittedFilesOf(
+   materialization: Materialization,
+): OmittedFile[] {
+   const { omittedFiles } = parseMetadata(materialization);
+   return Array.isArray(omittedFiles) ? omittedFiles : [];
 }
 
 /**

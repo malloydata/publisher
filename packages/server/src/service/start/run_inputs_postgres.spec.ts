@@ -497,7 +497,12 @@ source: lost is warehouse.table('nowhere') -> { select: * }
       expect(error).toContain(
          'n.malloy: Table "nowhere" on connection warehouse is gone or could not be read.',
       );
-      expect(metadata).not.toMatchObject({ errorRetryable: true });
+      expect(metadata).toMatchObject({
+         errorRetryable: true,
+         omittedFiles: [
+            { file: "n.malloy", reason: "model_refused", retryable: true },
+         ],
+      });
    }, 120_000);
 
    for (const [what, limits, said] of [

@@ -23,8 +23,8 @@ const entry = (physicalTableName: string, of: object = {}): ManifestEntry => ({
 });
 const FILES = runFilesOf({
    leftOut: [
-      { path: "a.malloy", why: "" },
-      { path: "report.malloy", why: "" },
+      { path: "a.malloy", why: "", canRetry: true },
+      { path: "report.malloy", why: "", canRetry: true },
    ],
    built: {
       files: {

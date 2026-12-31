@@ -98,6 +98,7 @@ import {
    tableOwnersIn,
    tableOwnersOf,
 } from "./left_out";
+import { type OmittedInRun, omittedInRun } from "./omitted_in_run";
 import {
    type InputRefusals,
    inputRefusalsOf,
@@ -675,6 +676,8 @@ interface RunTarget {
    files: RunFiles;
    /** The file that declares each table of the run's plan and each extract. */
    owners: TableOwners;
+   /** What the run goes without, as its record says it. */
+   omitted: OmittedInRun;
 }
 
 /** A run's instructions, and what deriving them decided. */
@@ -2059,6 +2062,7 @@ export class MaterializationService {
                withFailedRunManifest(err as BuildRunFailedError, {
                   failures: relative.failures,
                   refusedSources: relative.refused,
+                  omitted: state.target?.omitted,
                });
                // A failed run commits no table, so it clears no failure.
                state.target?.pkg.noteRunOutcome?.([], relative.failures);
@@ -2332,6 +2336,7 @@ export class MaterializationService {
             ),
             files,
          ),
+         omitted: omittedInRun(files.leftOut, packagePlan.plan),
       };
    }
 
@@ -2960,9 +2965,10 @@ export class MaterializationService {
                   ...(leftOut.length > 0 ? [nothingBuiltWithout(leftOut)] : []),
                   ...Object.values(built.failures).map((f) => f.reason),
                ].join("; "),
-               combineRetryable(
-                  Object.values(built.failures).map((f) => f.retryable),
-               ),
+               combineRetryable([
+                  ...leftOut.map(({ canRetry }) => canRetry),
+                  ...Object.values(built.failures).map((f) => f.retryable),
+               ]),
             ),
             { failures: built.failures },
          );
@@ -2975,7 +2981,10 @@ export class MaterializationService {
          )
       ) {
          throw withFailedRunManifest(
-            new BuildRunFailedError(nothingBuiltWithout(leftOut), false),
+            new BuildRunFailedError(
+               nothingBuiltWithout(leftOut),
+               combineRetryable(leftOut.map(({ canRetry }) => canRetry)),
+            ),
             { failures: built.failures },
          );
       }
@@ -3314,6 +3323,7 @@ export class MaterializationService {
             ...(uniquenessChecks
                ? { [INLINE_UNIQUENESS_KEY]: uniquenessChecks }
                : {}),
+            ...target.omitted,
             ...(orchestrated
                ? {}
                : ownersToRecord(target, derived, Object.keys(entries))),

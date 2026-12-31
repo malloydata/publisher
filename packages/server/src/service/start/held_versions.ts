@@ -163,7 +163,7 @@ type LoadWith = Omit<
 const failedIn = ({ files }: VersionFile): ToRun["leftOut"] =>
    files.flatMap((file) =>
       file.state === "failed"
-         ? [{ path: file.path, why: file.failed.message }]
+         ? [{ path: file.path, why: file.failed.message, canRetry: false }]
          : [],
    );
 

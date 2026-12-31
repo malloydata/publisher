@@ -2624,6 +2624,9 @@ export class MaterializationEligibilityError extends Error {
     */
    runRefused?: Record<string, object>;
 
+   /** The files that the run went without, for its `metadata`. */
+   runOmitted?: object;
+
    constructor(error: { message: string; reason?: EligibilityRefusalReason }) {
       super(error.message);
       this.name = "MaterializationEligibilityError";

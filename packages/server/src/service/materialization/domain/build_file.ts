@@ -16,4 +16,6 @@ export interface FileLeftOut {
    /** In the package. */
    path: string;
    why: string;
+   /** Whether a later run may build it with no edit: what it reads was not there. */
+   canRetry: boolean;
 }
