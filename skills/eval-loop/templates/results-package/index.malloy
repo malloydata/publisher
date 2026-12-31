@@ -96,8 +96,12 @@ source: newest_run is `run` -> {
     }
 }
 
-// Building block, not published: how many goldens of each package wait for approval.
-source: goldens_waiting is goldens -> { group_by: target; aggregate: waiting is unapproved_count }
+// Building block, not published: how many goldens of each package wait for approval. A retired question's does not.
+source: goldens_waiting is golden extend { join_one: q is question with question_id } -> {
+  where: q.status != 'retired'
+  group_by: target is q.target
+  aggregate: waiting is unapproved_count
+}
 
 #|(doc)
 Runs of the optimization loops. One row per run. Use it for what ran, on which package, when,

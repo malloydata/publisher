@@ -57,6 +57,9 @@ class ResultsModel(unittest.TestCase):
         host.load("golden", [*cls.goldens, {**cls.goldens[0], "version": 0, "status": "replaced"}, {**cls.goldens[0], "question_id": "retired"}], by_a_person=True)
         host.load("question", [{"question_id": g["question_id"], "target": "t", "question_text": "?", "split": "holdout" if g["question_id"] == "q0" else "working",
                                 "status": "active"} for g in cls.goldens] + [{"question_id": "retired", "target": "t", "question_text": "?", "split": "working", "status": "retired"}])
+        for q, status in (("cost-bytes", "retired"), ("faster-bytes", "active")):        # each with a golden nobody approved
+            host.load("question", [{"question_id": q, "target": q, "question_text": "?", "split": "working", "status": status}])
+            host.load("golden", [{**cls.goldens[0], "question_id": q, "status": "proposed"}], by_a_person=True)
         host.load_all({"run": [*cls.runs.values()], "candidate": cls.candidates, "query_change": [x for rows in cls.changes.values() for x in rows],
                        "query": [{"query_id": f"{r}-{q}", "target": r, "query_text": f"run: s -> {q}", "runs_per_day": n} for r in cls.runs for q, n in QUERIES.items()]})
         package = cls.tmp / "results"
@@ -79,6 +82,10 @@ class ResultsModel(unittest.TestCase):
         self.assertEqual(page, {"the model alone": 2, "logic in the query": 2, "another value": 1, "no query": 2, "only a rubric": 1})
         self.assertEqual(loop_golden.counts(self.goldens), "What the queries of 7 goldens give on this model: the approved value from the model alone: 2. The approved value with "
                          "logic the query writes itself: 2. Another value: 1. No query that runs: 2. Goldens with only a rubric: 1.")
+
+    def test_a_retired_question_s_golden_does_not_wait_for_approval(self):
+        waiting = {x["run_id"]: x["goldens_to_approve"] for x in self.server.rows("run: runs -> { select: run_id, goldens_to_approve }")}
+        self.assertEqual({r: n for r, n in waiting.items() if n}, {"faster-bytes": 1})
 
     def test_the_best_table_is_the_one_that_the_goal_of_the_run_asks_for(self):
         best = {r: n for (r, n), x in self.page.items() if x["is_best_proposed"]}
