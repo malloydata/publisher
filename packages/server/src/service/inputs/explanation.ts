@@ -11,7 +11,7 @@
  */
 
 import { getDialect } from "@malloydata/malloy";
-import { findingWording } from "../../finding_wording";
+import { anotherKindWording, findingWording } from "../../finding_wording";
 import { redactSecrets } from "../../redaction";
 import { affectedFields, columnKey } from "./affected_fields";
 import {
@@ -364,8 +364,7 @@ function saidOf(
             cause: "connection",
             code: "load-table-unreadable",
             fixedBy: "operator",
-            message: `A connection that ${reader} reads through is now another kind of database.`,
-            why: "Set the connection back to the kind of database the version was published on, or publish a new version of the package.",
+            ...anotherKindWording(reader),
          };
    }
 }

@@ -73,11 +73,48 @@ export function findingWording(
  * Worded for the source-scope codes a refusal carries; a package- or
  * model-scope code has its own error (`MODEL_REFUSED`, `VERSION_LOAD_REFUSED`).
  */
-export function refusalClause(code: string, readThrough = false): string {
+export function refusalClause(
+   finding: { code: string; message: string },
+   readThrough = false,
+): string {
    return lowercased(
-      wordingFor(code, readThrough ? READ_THROUGH : REFERRED).message,
+      wordingOf(finding, readThrough ? READ_THROUGH : REFERRED).message,
    );
 }
+
+/** `finding`'s text in the caller's form, which names no source. */
+export function callerWording(finding: { code: string; message: string }): {
+   message: string;
+   why: string;
+} {
+   const words = wordingOf(finding, ANONYMOUS);
+   return { message: capitalized(words.message), why: words.why };
+}
+
+const ANOTHER_KIND = "is now another kind of database.";
+
+/**
+ * That a connection is another kind of database than the version was published
+ * on. `reader` is what reads through it: `source orders`, `this query`.
+ */
+export const anotherKindWording = (
+   reader: string,
+): { message: string; why: string } => ({
+   message: `A connection that ${reader} reads through ${ANOTHER_KIND}`,
+   why: "Set the connection back to the kind of database the version was published on, or publish a new version of the package.",
+});
+
+/**
+ * By its code, except for a connection of another kind: its code is also that
+ * of inputs that could not be checked, and this one was, so its message tells.
+ */
+const wordingOf = (
+   { code, message }: { code: string; message: string },
+   s: Subject,
+): { message: string; why: string } =>
+   message.endsWith(ANOTHER_KIND)
+      ? anotherKindWording(s.it)
+      : wordingFor(code, s);
 
 function wordingFor(
    code: string,

@@ -9,6 +9,7 @@ import {
    VersionLoadRefusedError,
 } from "../../errors";
 import {
+   finishFinding,
    type LoadFinding,
    modelRefused,
    statusFinding,
@@ -16,6 +17,9 @@ import {
    tableExpiredFinding,
    type UnservedTableCode,
 } from "./binding_check";
+import type { InputContract } from "./contract";
+import { callerFinding, operatorFinding } from "./explanation";
+import type { Finding } from "./judge";
 import { refusalFindingFor } from "./refusal";
 import type { InputVerdict } from "./verdict";
 
@@ -137,6 +141,69 @@ describe("a refusal whose finding is a source the named one reads", () => {
          ).message,
       ).toStartWith(
          "Source flights is refused: the stored table of a source it reads is past its freshness bound.",
+      );
+   });
+});
+
+describe("a connection that is another kind of database", () => {
+   // Its code is also that of inputs that could not be checked. This one was.
+   const KIND: Finding = {
+      kind: "dialect_changed",
+      expected: "duckdb",
+      found: "postgres",
+   };
+   const INPUT = {
+      connectionName: "wh",
+      handle: "t_orders",
+      origin: "inferred",
+      columns: [],
+   } as unknown as InputContract;
+   const WHY = "Set the connection back to the kind of database";
+   const found = finishFinding(
+      operatorFinding({ input: INPUT, finding: KIND }, "orders"),
+      WHERE,
+      AT,
+   );
+
+   it("is what a refused query or build says", () => {
+      const told = finishFinding(
+         callerFinding([{ input: INPUT, finding: KIND }], {
+            name: "orders",
+            def: undefined,
+            hasAccessRule: true,
+         }),
+         WHERE,
+         AT,
+      );
+      for (const finding of [told, statusFinding(found)]) {
+         expect(new SourceRefusedError("orders", finding).message).toStartWith(
+            `Source orders is refused: a connection that it reads through is now another kind of database. ${WHY}`,
+         );
+         expect(
+            new SourceRefusedError(undefined, finding, undefined, true).message,
+         ).toStartWith(
+            `This query is refused: a connection that a source it reads reads through is now another kind of database. ${WHY}`,
+         );
+      }
+      expect(told.code).toBe("load-table-unreadable");
+   });
+
+   it("is what /status says, with no name and neither kind", () => {
+      const { code, message, why } = statusFinding(found);
+      expect(code).toBe("load-table-unreadable");
+      expect(message).toBe(
+         "A connection that a source reads through is now another kind of database.",
+      );
+      expect(why).toStartWith(WHY);
+      expect(why).not.toMatch(/duckdb|postgres/);
+   });
+
+   it("is not said of an input that could not be checked", () => {
+      expect(
+         new SourceRefusedError("orders", stored("load-table-unreadable"))
+            .message,
+      ).toStartWith(
+         "Source orders is refused: its input could not be checked.",
       );
    });
 });

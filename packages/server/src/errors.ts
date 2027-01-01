@@ -3410,7 +3410,7 @@ function sourceRefusalMessage(
 ): string {
    const subject =
       sourceName === undefined ? "This query" : `Source ${sourceName}`;
-   return `${subject} is refused: ${refusalClause(finding.code, readThrough)} ${finding.why}`;
+   return `${subject} is refused: ${refusalClause(finding, readThrough)} ${finding.why}`;
 }
 
 /**
