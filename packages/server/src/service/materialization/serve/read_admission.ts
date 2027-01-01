@@ -347,6 +347,7 @@ export class ReadAdmission {
                  answer,
                  read,
                  (this.bind as Snapshot | undefined)?.contracts,
+                 this.query.siblingModelDef,
               )
             : undefined;
       const readsAsOfBuild = [
@@ -597,6 +598,7 @@ const ADMISSION_DECLINE_CODES = {
       query_filter_comparison: "served_copy_filter_comparison",
       result_order_comparison: "served_copy_result_order_comparison",
       joined_number_inexact: "served_copy_column_left_out",
+      field_redeclared: "served_copy_column_left_out",
    },
    rollup: {
       as_of_build_access: "rollup_as_of_build_access",
@@ -605,6 +607,7 @@ const ADMISSION_DECLINE_CODES = {
       query_filter_comparison: "rollup_filter_comparison",
       result_order_comparison: "rollup_result_order_comparison",
       joined_number_inexact: "rollup_missing_field",
+      field_redeclared: "rollup_missing_field",
    },
    view: {
       as_of_build_access: "view_as_of_build_access",
@@ -613,6 +616,7 @@ const ADMISSION_DECLINE_CODES = {
       query_filter_comparison: "view_filter_comparison",
       result_order_comparison: "view_result_order_comparison",
       joined_number_inexact: "view_missing_field",
+      field_redeclared: "view_missing_field",
    },
    query: {
       as_of_build_access: "query_as_of_build_access",
@@ -621,6 +625,7 @@ const ADMISSION_DECLINE_CODES = {
       query_filter_comparison: "query_filter_comparison",
       result_order_comparison: "query_result_order_comparison",
       joined_number_inexact: "query_missing_field",
+      field_redeclared: "query_missing_field",
    },
 } as const satisfies Record<
    LegKind,
@@ -647,6 +652,8 @@ const ADMISSION_CALLER_DETAIL = {
       "the result orders or groups by a string a stored table does not compare as its source does",
    joined_number_inexact:
       "the query reads a number of a join that a stored table does not read back exactly",
+   field_redeclared:
+      "the stored table does not hold a field that the query reads, as it is declared where the query reads it",
 } as const satisfies Record<
    Exclude<AdmissionDecline, "row_level_gate">,
    string

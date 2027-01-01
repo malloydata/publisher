@@ -52,7 +52,7 @@ export interface Scope {
 }
 
 /** A field as {@link AccessTermWalk.find} finds it, with where its expression is read. */
-interface Found {
+export interface Found {
    def: Obj;
    scope: Scope;
    /** A column of a stage's output, which stands in `scope` as that stage has it. */

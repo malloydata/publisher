@@ -52,7 +52,13 @@ source: embeds_twice is duckdb.sql("""SELECT id FROM (%{ embeds_filter -> { sele
 source: embeds_small is duckdb.sql("""SELECT id FROM (%{ s -> { select: id, acc.small } }) q""")
 `;
 
-const NOTHING = { gate: false, scope: false, query: false, output: false };
+const NOTHING = {
+   gate: false,
+   scope: false,
+   query: false,
+   output: false,
+   redeclared: false,
+};
 
 describe("the conditions that read an inexact number of a record", () => {
    const connection = new DuckDBConnection("duckdb", ":memory:");
@@ -62,7 +68,13 @@ describe("the conditions that read an inexact number of a record", () => {
       query: string,
       dialect = "snowflake",
       bigType = "NUMBER(38,0)",
-      { rerooted = ["s"], left = "", hasContract = true } = {},
+      {
+         rerooted = ["s"],
+         left = "",
+         hasContract = true,
+         unseen = [] as string[],
+         siblingModelDef = (_url: string): unknown => undefined,
+      } = {},
    ) {
       const url = new URL(testFileURL("m.malloy"));
       const runtime = new Runtime({
@@ -96,13 +108,17 @@ describe("the conditions that read an inexact number of a record", () => {
          model.loadQuery(query),
          {},
          [
-            { virtualHandle: "t", sourceIDs: rerooted.map(idOf) },
+            {
+               virtualHandle: "t",
+               sourceIDs: [...rerooted.map(idOf), ...unseen],
+            },
             { virtualHandle: "u", sourceIDs: [idOf("u")] },
          ] as never,
          new Map([
             ...(hasContract ? [["t", contractOf(columns)] as const] : []),
             ["u", contractOf(other)],
          ]),
+         siblingModelDef,
       );
    }
 
@@ -241,6 +257,27 @@ describe("the conditions that read an inexact number of a record", () => {
       }
    });
 
+   it("does not answer from the table of a source that no model holds", async () => {
+      const url = testFileURL("other.malloy");
+      const unseen = [`far@${url}`];
+      const query = "run: s -> { select: id }";
+      const unknown = { ...NOTHING, redeclared: true };
+      expect(await read(query, "duckdb", "BIGINT", { unseen })).toEqual(
+         unknown,
+      );
+      const far = {
+         type: "table",
+         name: "far",
+         sourceID: unseen[0],
+         fields: [],
+      };
+      const siblingModelDef = (at: string) =>
+         at === url ? { contents: { far } } : undefined;
+      expect(
+         await read(query, "duckdb", "BIGINT", { unseen, siblingModelDef }),
+      ).toBeUndefined();
+   });
+
    it("counts what no contract records as not exact", async () => {
       const small = "run: s -> { where: acc.small = 1; select: id }";
       const type = "NUMBER(9,0)";
@@ -253,6 +290,7 @@ describe("the conditions that read an inexact number of a record", () => {
          scope: true,
          query: true,
          output: true,
+         redeclared: false,
       });
    });
 });

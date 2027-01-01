@@ -12,6 +12,9 @@
  * A condition is a gate, a `where:`, a `having:`, the filter of a measure, the `on:` of
  * a join that the query uses, or an expression that reads a given, at any depth. What
  * is not known counts as not exact.
+ *
+ * The same walk finds a field that a table answers and that means something else where
+ * the query reads it: one over a name that is declared again there.
  */
 
 import {
@@ -20,6 +23,7 @@ import {
 } from "../../model/ir/prepared_query";
 import {
    AccessTermWalk,
+   type Found,
    listOf,
    NotKnown,
    nodesIn,
@@ -57,41 +61,59 @@ export interface InexactReads {
    readonly query: boolean;
    /** Anything that the query reads, where that is asked. */
    readonly output: boolean;
+   /** Anything that the query or a gate reads is a stored field over a name that is declared again. */
+   readonly redeclared: boolean;
+}
+
+/** The stored fields that read a name which is declared again. */
+export interface RedeclaredNames {
+   has(name: string, struct: Obj): boolean;
 }
 
 /**
  * {@link InexactReads} of `view`. `asksOutput`: whether it matters what the query reads
- * outside a condition.
+ * outside a condition. `redeclared`: absent where no source of the query has such a field.
  */
 export function inexactMemberReads(
    { query, structRef, modelDef }: PreparedQueryView,
    stored: StoredMembers,
    asksOutput: boolean,
+   redeclared?: RedeclaredNames,
 ): InexactReads {
    if (!query || !modelDef) {
-      return { gate: true, scope: true, query: true, output: asksOutput };
+      return {
+         gate: true,
+         scope: true,
+         query: true,
+         output: asksOutput,
+         redeclared: redeclared !== undefined,
+      };
    }
    const exprs = entryPointGateExprs(
       resolveStructRefSource(structRef as never, modelDef),
       modelDef,
    );
    const gates = exprs && gatePaths(exprs);
+   let isRedeclared = redeclared !== undefined && (!gates || gates.unresolved);
    const reads = (
       take: (walk: MemberWalk, entry: Scope) => void,
       takesOutput = false,
    ): boolean => {
-      const walk = new MemberWalk(modelDef, stored, takesOutput);
+      const walk = new MemberWalk(modelDef, stored, takesOutput, redeclared);
       try {
          take(walk, walk.sourceOf(query));
       } catch (error) {
          if (error instanceof NotKnown || error instanceof RangeError) {
+            isRedeclared ||= redeclared !== undefined;
             return true;
          }
          throw error;
       }
+      isRedeclared ||= walk.isRedeclared;
       return walk.isInexact;
    };
-   return {
+   const takesAll = asksOutput || redeclared !== undefined;
+   const found = {
       gate:
          !gates ||
          gates.unresolved ||
@@ -100,12 +122,15 @@ export function inexactMemberReads(
          }),
       scope: reads((walk, entry) => walk.source(entry)),
       query: reads((walk) => walk.query(query)),
-      output: asksOutput && reads((walk) => walk.query(query), true),
+      output:
+         takesAll && reads((walk) => walk.query(query), true) && asksOutput,
    };
+   return { ...found, redeclared: isRedeclared };
 }
 
 class MemberWalk extends AccessTermWalk {
    isInexact = false;
+   isRedeclared = false;
    private readonly taken = new Map<unknown, Map<unknown, Set<string>>>();
 
    constructor(
@@ -113,6 +138,7 @@ class MemberWalk extends AccessTermWalk {
       private readonly stored: StoredMembers,
       /** Whether it takes what an output is made of too, and not its conditions alone. */
       private readonly takesOutput: boolean,
+      private readonly redeclared?: RedeclaredNames,
    ) {
       // Any given can carry a rule.
       super(modelDef, () => true);
@@ -123,10 +149,16 @@ class MemberWalk extends AccessTermWalk {
       const { selectSegments } = scope.struct!;
       for (const part of listOf(selectSegments)) {
          if (typeof part !== "object") continue;
-         const walk = new MemberWalk(this.modelDef, this.stored, true);
+         const walk = new MemberWalk(
+            this.modelDef,
+            this.stored,
+            true,
+            this.redeclared,
+         );
          if (part.type === "query") walk.query(part);
          else walk.source({ struct: part });
          this.isInexact ||= walk.isInexact;
+         this.isRedeclared ||= walk.isRedeclared;
       }
       super.source(scope);
    }
@@ -140,6 +172,14 @@ class MemberWalk extends AccessTermWalk {
          }
       }
       super.output(field, scope);
+   }
+
+   protected override named(name: string, scope: Scope): Found {
+      const found = super.named(name, scope);
+      if (scope.struct && this.redeclared?.has(name, scope.struct)) {
+         this.isRedeclared = true;
+      }
+      return found;
    }
 
    /** Takes each field that `e` reads, compared or computed. */

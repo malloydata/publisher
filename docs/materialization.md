@@ -973,6 +973,14 @@ and MySQL, such a number that is only shown, grouped or summed is still read fro
 not be exact above 15 digits. This changes no other query. A source with
 `freshness.fallback="refuse"` answers such a query live too.
 
+**A name that is declared again.** An extension, or a query, can leave out (`except:`) or rename a
+field of a materialized source and declare its name again. A stored field that reads that name, at
+any depth, has another value there, so a query that reads it is answered live, and the path report
+says `MISSING_FIELD`. The fields that do not read the name, and the new field itself, are still
+answered from the table, and so is a source where the name is only left out. A query that is answered
+live here is slower, as it no longer reads the table. A source with `freshness.fallback="refuse"`
+answers such a query live too.
+
 **Integers past 2^53.** A stored table's columns are declared to Malloy as plain numbers, which it
 reads through a JavaScript number, so 9007199254740993 would come back as 9007199254740992. A
 column whose field Malloy types as a big integer (a DuckDB `BIGINT`, `HUGEINT` or `UBIGINT`, a

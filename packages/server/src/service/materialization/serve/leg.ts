@@ -78,6 +78,8 @@ export interface QueryFacts {
    readonly authorRunnable: QueryMaterializer;
    /** What the version knows of that model; absent, admission walks it. */
    readonly kept?: ModelFacts;
+   /** The model that the package compiled for a file, for what the query's own does not hold. */
+   readonly siblingModelDef?: (url: string) => unknown;
 }
 
 /** A leg that may answer a routed query from stored tables. */

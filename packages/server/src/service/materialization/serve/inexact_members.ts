@@ -4,12 +4,14 @@
 /**
  * Whether a condition of a query would be judged on a number that a stored table's
  * record of an inlined join does not give exactly (`reads/record_reads.ts`): what the
- * tables that an answer reads hold, by the types that their contracts record.
+ * tables that an answer reads hold, by the types that their contracts record. And
+ * whether it reads a stored field over a name that is declared again
+ * (`reads/redeclared_fields.ts`).
  */
 
 import type { QueryMaterializer } from "@malloydata/malloy";
 import { canonicalJson } from "../../address/digest";
-
+import { parseSourceID } from "../../core/source_identity";
 import { fieldsByName, isRealJoin } from "../../model/ir/fields";
 import { readPreparedQuery } from "../../model/ir/prepared_query";
 import type { Binding } from "../domain/binding";
@@ -22,6 +24,11 @@ import {
    type StoredMembers,
 } from "../reads/record_reads";
 import { bareFieldPath } from "../reads/read_walk";
+import {
+   type AnsweredSource,
+   isSameField,
+   RedeclaredFields,
+} from "../reads/redeclared_fields";
 import { exactInRecord, isRecordExact } from "../stored_column_types";
 import { SourceMap } from "../text/source_map";
 import type { LegAnswer } from "./leg";
@@ -37,7 +44,16 @@ const all = (output = true): InexactReads => ({
    scope: true,
    query: true,
    output,
+   redeclared: false,
 });
+
+const NOTHING: InexactReads = {
+   gate: false,
+   scope: false,
+   query: false,
+   output: false,
+   redeclared: false,
+};
 
 /** A stored source, with what its own table holds. */
 interface StoredSource {
@@ -50,39 +66,52 @@ interface StoredSource {
    readonly isExact: boolean;
 }
 
-/** {@link InexactReads} of an answer that reads `tables`; undefined where they hold no such number. */
+/** {@link InexactReads} of an answer that reads `tables`; undefined where it reads nothing of the kind. */
 export async function inexactMembersRead(
    authorRunnable: QueryMaterializer,
    answer: Pick<LegAnswer, "rollupBaseSourceID">,
    tables: readonly TableRead[],
    contracts: ReadonlyMap<string, ColumnContract> | undefined,
+   siblingModelDef?: (url: string) => unknown,
 ): Promise<InexactReads | undefined> {
    const held = tables.map((t) => {
-      const { virtualHandle, sourceIDs } = t as Partial<Binding>;
+      const {
+         virtualHandle,
+         sourceIDs,
+         sourceName = "",
+      } = t as Partial<Binding>;
       const base = answer.rollupBaseSourceID;
       return {
+         name: sourceName,
          contract: contracts?.get(virtualHandle ?? ""),
          sourceIDs: base === undefined ? (sourceIDs ?? []) : [base],
       };
    });
    if (held.some(({ contract }) => !contract)) return all();
-   if (held.every(({ contract }) => isRecordExact(contract!.dialect))) {
-      return undefined;
-   }
    const asksOutput = held.some(
       ({ contract }) => capabilitiesOf(contract!.dialect).answersInexactLive,
    );
    try {
       const view = await readPreparedQuery(authorRunnable);
       const map = SourceMap.of(view.modelDef);
+      // A file that the model reaches through an import of an import is not in it.
+      const defOf = (id: string) => {
+         const url = parseSourceID(id)?.url;
+         const sibling = url && siblingModelDef?.(url);
+         return (map.node(id) ?? SourceMap.of(sibling).node(id))?.def as
+            | Def
+            | undefined;
+      };
       const stored: StoredSource[] = [];
-      for (const { contract, sourceIDs } of held) {
+      const answered: AnsweredSource[] = [];
+      const isRollup = answer.rollupBaseSourceID !== undefined;
+      for (const { name, contract, sourceIDs } of held) {
          const columns = columnsOf(contract!);
          const defs = sourceIDs.flatMap((id) => {
             const def = map.node(id)?.def;
             return def ? [def as unknown as Def] : [];
          });
-         if (defs.length === 0) {
+         if (defs.length === 0 && !isRecordExact(contract!.dialect)) {
             // Which of its columns are a join's is not known but by their names.
             const isLeft = [...columns].some(
                ([name, isExact]) => !isExact && name.includes("__"),
@@ -94,9 +123,38 @@ export async function inexactMembersRead(
             const members = membersOf(def, columns);
             stored.push({ def, columns, members, isExact });
          }
+         // A binding with no ids, which no bind makes, is read by its source's name alone.
+         const byName = map.sourceIDOf(name);
+         const ids = sourceIDs.length > 0 || !byName ? sourceIDs : [byName];
+         for (const id of ids) {
+            const def = defOf(id);
+            // What its table holds is not known.
+            if (!def) return { ...NOTHING, redeclared: true };
+            const members = membersOf(def, columns);
+            answered.push({
+               def,
+               // A rollup's columns are not named as what they answer.
+               answers: (name) =>
+                  isRollup ||
+                  columns.has(name.toLowerCase()) ||
+                  isHeld({ members }, [name]),
+            });
+         }
       }
-      if (!stored.some(hasInexact)) return undefined;
-      return inexactMemberReads(view, storedMembers(stored), asksOutput);
+      const fields = new RedeclaredFields(answered);
+      const redeclared =
+         !view.query ||
+         !view.modelDef ||
+         fields.inQuery(view.query, view.modelDef)
+            ? fields
+            : undefined;
+      if (!redeclared && !stored.some(hasInexact)) return undefined;
+      return inexactMemberReads(
+         view,
+         storedMembers(stored),
+         asksOutput,
+         redeclared,
+      );
    } catch {
       return all(asksOutput);
    }
@@ -148,7 +206,7 @@ function storedMembers(stored: readonly StoredSource[]): StoredMembers {
          // By names alone: a join that only looks like the stored one is answered live.
          if (places.some((place) => held(place) === false)) return "inexact";
          const own = places.filter(({ one, joins: path }) =>
-            isSame(joinAt(one.def, path), struct),
+            isSameField(joinAt(one.def, path), struct),
          );
          if (own.some((place) => held(place) === true)) return "exact";
          const isUnrecorded =
@@ -162,21 +220,23 @@ function storedMembers(stored: readonly StoredSource[]): StoredMembers {
          stored.some(
             (one) =>
                one.columns.has(name.toLowerCase()) &&
-               isSame(fieldsByName<Def>(one.def).get(name), def) &&
+               isSameField(fieldsByName<Def>(one.def).get(name), def) &&
                // A column has no text of its own: it is the same where its source is.
                (def.e !== undefined || isSameBody(one.def, struct)),
          ),
       isInlined: (joins, def) =>
          from(joins).some(
             ({ one, joins: path }) =>
-               isHeld(one, path) && isSame(joinAt(one.def, path), def),
+               isHeld(one, path) && isSameField(joinAt(one.def, path), def),
          ),
    };
 }
 
 /** Whether the table of `one` holds a field of the join at `path`. */
-const isHeld = ({ members }: StoredSource, path: readonly string[]) =>
-   [...members.keys()].some((name) => name.startsWith(`${columnOf(path)}__`));
+const isHeld = (
+   { members }: Pick<StoredSource, "members">,
+   path: readonly string[],
+) => [...members.keys()].some((name) => name.startsWith(`${columnOf(path)}__`));
 
 /** Whether a join of `one` has a number that is not exact, or a field that is not recorded. */
 function hasInexact(one: StoredSource): boolean {
@@ -197,15 +257,6 @@ const joinAt = (source: Def, path: readonly string[]): Def | undefined =>
       (at, name) => at && fieldsByName<Def>(at).get(name),
       source,
    );
-
-const isSame = (a: Def | undefined, b: Def | undefined): boolean =>
-   a !== undefined &&
-   b !== undefined &&
-   (a === b || definitionOf(a) === definitionOf(b));
-
-/** What the author wrote, and where: another field of the same name has another place. */
-const definitionOf = ({ e, onExpression, location }: Def): string =>
-   canonicalJson({ e, onExpression, location });
 
 /** Whether the columns of `a` and `b` are taken from the same query or members. */
 const isSameBody = (a: Def, b: Def | undefined): boolean =>
