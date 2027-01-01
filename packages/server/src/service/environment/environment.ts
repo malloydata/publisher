@@ -5853,8 +5853,6 @@ export class Environment {
             },
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.transition(packageName, { type: "versionServing" });
-               // For its operator: no read of the version carries them.
-               this.logAccessRuleWarnings(loaded);
                // A publish binds before its version has a row to keep it by.
                void this.peekSlot(
                   packageName,
@@ -5867,6 +5865,10 @@ export class Environment {
                   this.clearPackageLoadFailure(packageName);
                   this.notifyPackageLoaded(loaded);
                }
+               // For its operator: no read of the version carries them. After
+               // the hook: this reads the copy, and a bind made while it was
+               // prepared is told at its first read, to what the hook set up.
+               this.logAccessRuleWarnings(loaded);
             },
          },
       );
@@ -8783,9 +8785,10 @@ export class Environment {
       recordAnnotationFindings(pkg.annotationFindingWarnings());
       // The deprecated forms its warnings name.
       recordDeprecatedFindings(pkg.getPackageMetadata().warnings);
-      // For its operator: no read of the package carries them.
-      this.logAccessRuleWarnings(pkg);
       this.notifyPackageLoaded(pkg);
+      // For its operator: no read of the package carries them. After the
+      // hook, as for a version.
+      this.logAccessRuleWarnings(pkg);
       // Serving, and a package that failed earlier is fixed without a restart.
       this.transition(packageName, { type: "loaded" });
    }
