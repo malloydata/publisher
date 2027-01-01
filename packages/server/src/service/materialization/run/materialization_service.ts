@@ -39,6 +39,7 @@ import {
    BadRequestError,
    BuildInstructionsInvalidError,
    BuildPlanUnavailableError,
+   ExtractOriginChangedError,
    ConnectionFailedError,
    ConnectionNotFoundError,
    databaseAccessFailure,
@@ -1505,6 +1506,15 @@ export class MaterializationService {
                `The build plan of package ${packageName} could not be derived, so the build instructions cannot be checked against it. Reload the package to derive it again.`,
             );
          }
+         // One named before an edit led its connection to another database is
+         // refused here, and the rest are held to the plan made since.
+         const moved = new Set(await pkg.replanMovedExtracts?.());
+         const instructed = buildInstructions
+            .map((i) => i.sourceEntityId)
+            .filter((address) => moved.has(address));
+         if (instructed.length > 0) {
+            throw new ExtractOriginChangedError(instructed);
+         }
          // An extract's instructions are held to the extract contract (its
          // generation, table, destination, mode and the entries it starts
          // from); the rest to the build plan's.
@@ -2739,6 +2749,18 @@ export class MaterializationService {
                     target.pkg.extractPackageFilesChanged!(planned),
               }
             : {}),
+         originChanged: async (planned) => {
+            // One set back while the run reads leads where it did, and its
+            // rows may not.
+            const moved =
+               target.connectionsAtStart &&
+               environment.movedConnectionsSince?.(target.connectionsAtStart);
+            return (
+               Object.keys(planned.readsFrom ?? {}).find((name) =>
+                  moved?.has(name),
+               ) ?? (await target.pkg.extractConnectionChanged?.(planned))
+            );
+         },
          refusedBefore: (planned) =>
             derived.inputRefusals.extracts.get(planned.target) ??
             refusedStoredUpstream(

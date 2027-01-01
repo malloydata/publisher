@@ -35,7 +35,7 @@ import {
    setPackagePatchDeprecationHeaders,
 } from "../controller/package.controller";
 import { QueryController } from "../controller/query.controller";
-import { BadRequestError } from "../errors";
+import { answerToPublish, BadRequestError } from "../errors";
 import { logger, redactSensitive } from "../logger";
 import { accessIdentityOf } from "../service/governance/access_record";
 import { apiRoute, disconnectSignal, wildcardParam } from "./json_route";
@@ -405,13 +405,14 @@ export function registerLegacyRoutes(
             );
             const contentHash = environment.contentHashOf(_package);
             return {
-               ..._package.getPackageMetadata(),
+               // A publish answers its author.
+               ..._package.getPackageMetadata({ accessRuleWarnings: true }),
                ...(contentHash === undefined ? {} : { contentHash }),
                ..._package.inputsAnswer(),
                ...loadFindingsAnswer(_package),
             };
          },
-         { cancelOnDisconnect: true },
+         { cancelOnDisconnect: true, answered: answerToPublish },
       ),
    );
 

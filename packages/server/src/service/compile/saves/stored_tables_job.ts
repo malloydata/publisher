@@ -8,6 +8,7 @@
  */
 
 import type { components } from "../../../api";
+import { SAVED_TARGET_SCHEMA } from "../../core/saved_target";
 import type { ExtractReaderStoredSource } from "../../materialization/domain/plan_input";
 import {
    upstreamTableKey,
@@ -82,6 +83,28 @@ export function typesOf(inputs: readonly GivenInput[]) {
       }
    }
    return (table: UpstreamTable) => types.get(upstreamTableKey(table));
+}
+
+/**
+ * Whether the table that a version asks for by `name` is an extract's target: it is
+ * given back under another name, that of a target, only where the package declares it.
+ * Here and not in `core/saved_target.ts`, whose hash is in the key of every version's
+ * file: this is no rule of what a load may serve.
+ */
+const isSavedTarget = (name: string, tablePath: string): boolean =>
+   name !== tablePath && tablePath.startsWith(`${SAVED_TARGET_SCHEMA}.`);
+
+/** Of the tables that a plan asks for: whether `inputs` has it as an extract's target. */
+export function targetsIn(inputs: readonly GivenInput[]) {
+   const targets = new Set(
+      inputs.flatMap(({ connection: connectionName, ...input }) => {
+         const table = input.kind === "table" && input.schema?.tablePath;
+         return table && isSavedTarget(input.name, table)
+            ? [upstreamTableKey({ connectionName, table })]
+            : [];
+      }),
+   );
+   return (table: UpstreamTable) => targets.has(upstreamTableKey(table));
 }
 
 /**

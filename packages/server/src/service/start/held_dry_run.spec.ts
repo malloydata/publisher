@@ -9,6 +9,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { resetDeprecatedUsageMetricsForTest } from "../../deprecations/deprecated_usage_metrics";
+import { answerToPublish, InputsRefusedError } from "../../errors";
 import { logger } from "../../logger";
 import type {
    ResourceRepository,
@@ -22,6 +23,7 @@ import { sha256Hex } from "../address/digest";
 import { ExtractBinder } from "../extracts/extract_binding";
 import { withModel } from "../package/load_package";
 import { Package } from "../package/package";
+import { packageLoadProblems } from "../server_root/environment_store";
 
 const FILES = {
    "orders.malloy": `source: orders is warehouse.table('orders') extend { measure: n is count() }
@@ -332,3 +334,61 @@ it("leaves the version as it was: its row, its manifest and what is in memory", 
       fs.rmSync(at, { recursive: true, force: true });
    }
 });
+
+it("names the file that reads a missing table in the answer to a publish, and leaves the earlier version", async () => {
+   const { server } = stand;
+   await server.publish(FILES);
+   const { environment } = server;
+   const files = {
+      ...FILES,
+      "other.malloy": "source: broken is warehouse.table('no_such_table')\n",
+   };
+   const staged = async (staging: string) =>
+      void writePackageFiles(staging, files, {
+         manifest: { name: "pkg", version: "1.0.1" },
+      });
+   const said =
+      'Table "no_such_table" on connection warehouse, which other.malloy reads, is gone or could not be read. (load-table-missing)';
+   const versions = environment.getVersionService()!;
+   const options = {
+      sourceLocation: "/spec/pkg",
+      promotion: "on-publish",
+   } as const;
+   for (const refuse of [
+      () =>
+         environment.dryRunInstall("pkg", staged, {
+            publish: { accepted: false },
+            describe: () => undefined,
+         }),
+      () => versions.publish("pkg", staged, options),
+   ]) {
+      const error = await refuse().then(() => undefined, answerToPublish);
+      expect(error).toBeInstanceOf(InputsRefusedError);
+      expect((error as Error).message).toContain(said);
+   }
+   const found = async () =>
+      (await versions.listVersions("pkg")).versions.map(
+         ({ versionId }) => versionId,
+      );
+   expect(await found()).toEqual(["1.0.0"]);
+   const { loaded } = (await versions.getLoaded(...KEY))!;
+   expect(
+      await withModel(loaded, "orders.malloy", (model) =>
+         answerTo(model!, "run: kept -> { select: * }"),
+      ),
+   ).toHaveProperty("rows");
+
+   // Accepted, its missing table is told as before.
+   await versions.publish("pkg", staged, { ...options, accepted: true });
+   expect(await found()).toContain("1.0.1");
+   const { loaded: next } = (await versions.getLoaded("pkg", "1.0.1"))!;
+   const missing = environment.heldVersion("pkg", "1.0.1")?.missing;
+   expect(missing).toMatchObject([{ asked: "no_such_table" }]);
+   for (const told of [
+      missing,
+      packageLoadProblems("e1", environment),
+      next.getPackageMetadata(),
+   ]) {
+      expect(JSON.stringify(told)).not.toContain("which other.malloy reads");
+   }
+}, 60_000);

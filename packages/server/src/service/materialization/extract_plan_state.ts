@@ -75,6 +75,11 @@ export class ExtractPlanState {
       return this.hasFailed;
    }
 
+   /** Whether the latest planning outran its bound and goes on. */
+   get isPending(): boolean {
+      return this.pending;
+   }
+
    /** Whether no plan is in force because its planning failed. */
    get failedFirst(): boolean {
       return this.hasFailed && !this.landed;
@@ -148,6 +153,8 @@ export class ExtractPlanState {
     */
    async refresh(
       plan: () => Promise<readonly PlannedExtract[]>,
+      /** Called once this planning's plan is in force, within the bound or after it. */
+      landed: () => void = () => {},
    ): Promise<void> {
       const seq = ++this.seq;
       // It is of the package as it was.
@@ -162,6 +169,7 @@ export class ExtractPlanState {
                if (!latest()) return;
                this.land(made);
                this.pending = false;
+               landed();
             },
             (error: unknown) => {
                settled = true;

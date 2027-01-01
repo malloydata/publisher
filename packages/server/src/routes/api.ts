@@ -34,6 +34,7 @@ import {
 } from "../controller/package.controller";
 import {
    AdmissionRefusedError,
+   answerToPublish,
    BadRequestError,
    ServiceUnavailableError,
 } from "../errors";
@@ -669,14 +670,17 @@ function registerPackageRoutes(
             // A publish also answers what the version reads and the contract
             // it captured (docs/inputs.md, §2).
             return {
-               ...(await environment.describePackage(added)),
+               // A publish answers its author.
+               ...(await environment.describePackage(added, {
+                  forAuthor: true,
+               })),
                ...added.inputsAnswer(),
                // What the load refused, so a host tells "some files refused"
                // from "nothing servable" (docs/inputs.md, §4, §5).
                ...loadFindingsAnswer(added),
             };
          },
-         { cancelOnDisconnect: true },
+         { cancelOnDisconnect: true, answered: answerToPublish },
       ),
    );
    // A package's published versions, their lifecycle and its `latest`.

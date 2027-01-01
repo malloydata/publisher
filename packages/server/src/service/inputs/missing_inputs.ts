@@ -115,10 +115,13 @@ const HOLDS_CREDENTIAL = {
    why: "A credential does not belong in a model. Change the model, and publish again.",
 };
 
-/** Why an input refuses a new publish: for its author, with credentials masked. */
+/**
+ * Why an input refuses a new publish: for its author, with credentials masked. With
+ * its `files`, it is for the answer to the publish alone.
+ */
 export function inputRefused(input: RefusedInput): FindingDraft {
    if (input.unnamed) return unnamedColumns(input);
-   const { connectionName, kind, asked, reason, detail } = input;
+   const { connectionName, kind, asked, reason, detail, files = [] } = input;
    const { code, said, why } = {
       ...REFUSED[reason],
       ...(input.isForbidden && {
@@ -128,12 +131,16 @@ export function inputRefused(input: RefusedInput): FindingDraft {
       ...(input.holdsCredential && HOLDS_CREDENTIAL),
    };
    const table = redactSecrets(asked, "operator");
+   const read =
+      files.length > 0
+         ? `, which ${files.join(", ")} ${files.length === 1 ? "reads" : "read"},`
+         : "";
    return {
       scope: "package",
       cause: "origin",
       code,
       severity: "error",
-      message: `${kind === "table" ? `Table ${JSON.stringify(table)}` : "An SQL text"} on connection ${connectionName} ${said}.`,
+      message: `${kind === "table" ? `Table ${JSON.stringify(table)}` : "An SQL text"} on connection ${connectionName}${read} ${said}.`,
       why: detail === undefined ? why : `${why} ${detail}`,
       detail: {
          connection: connectionName,

@@ -109,6 +109,11 @@ export type MissingInput = { connection: string } & (
    | { kind: "connection" }
 );
 
+export interface TableName {
+   connection: string;
+   name: string;
+}
+
 /** The version's inputs lack what a text reads, so the text has no save. */
 export class InputsNotWholeError extends Error {
    constructor(readonly missing: readonly MissingInput[]) {
@@ -174,6 +179,15 @@ export class ModelKeys {
    /** The package's files that the file at `path` imports itself. */
    async importsOf(path: string): Promise<string[]> {
       return (await this.file(path))?.imports ?? [];
+   }
+
+   /** The tables with no schema that the file at `path` names itself, not in an import. */
+   async unreadTablesOf(path: string): Promise<TableName[]> {
+      return ((await this.file(path))?.tables ?? []).flatMap((table) =>
+         table.kind === "table" && table.schema === null
+            ? { connection: table.connection, name: table.name }
+            : [],
+      );
    }
 
    /** Whether only a compile tells some SQL text that the file at `path` reads itself. */

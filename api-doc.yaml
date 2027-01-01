@@ -5133,6 +5133,11 @@ paths:
             serve). `reason:
             BUILD_PLAN_UNAVAILABLE`: the package's build plan could not be
             derived, or it serves an older model than its files.
+            `reason: EXTRACT_ORIGIN_CHANGED`: an instruction names an
+            extract's table by an address made before its connection was
+            edited to lead to another database; no run was started, and the
+            build plan was made again, so read it (503 `BUILD_PLAN_REFRESHING`
+            while it is being made) and instruct the address it names.
             `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
             `reason: VERSION_NOT_LATEST`: a run with no `buildInstructions` of
             a version that is not its package's `latest`, where the package's
@@ -5712,6 +5717,9 @@ components:
           * BUILD_PLAN_UNAVAILABLE: the package's build plan could not be
             derived when it loaded. Reload the package; retrying the read does
             not help.
+          * EXTRACT_ORIGIN_CHANGED: a run's instruction names an extract's
+            table for the database its connection led to before an edit. Read
+            the build plan again and instruct the address it names.
           * SKILL_SETS_UNAVAILABLE: the package's skill sets could not be read
             when it loaded, so its skill sets and workflows are not served,
             nor are the skills routes and `get_skill` when it declares a
@@ -9370,6 +9378,22 @@ components:
             this server's standalone scheduler holds the package's
             `materialization.schedule`. Absent when the package declares no
             schedule. Ignored on create and update requests.
+        accessRuleWarnings:
+          type: string
+          readOnly: true
+          enum: [withheld, included]
+          description: >-
+            Whether `warnings` holds the warnings of the package's access rules
+            (`access-rule-over-extract`, `access-rule-answers-live`,
+            `given-may-be-access-rule`). They are for the package's author and
+            its operator. `withheld`: this answer leaves them out, so an empty
+            `warnings` does not say that there are none. A read of a package
+            always says `withheld`, whether or not the package has any, unless
+            the server serves the package from its source directory in watch
+            mode. `included`: the answers to a publish, its dry run and a
+            manifest bind, and a read of a package served in watch mode.
+            `--check` prints them, and the server logs them when a version
+            loads.
         warnings:
           type: array
           readOnly: true
@@ -15811,7 +15835,7 @@ components:
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, DESTINATION_IN_USE, BUILD_INSTRUCTIONS_INVALID, FENCE_STALE,
-            CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
+            CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, EXTRACT_ORIGIN_CHANGED, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
             PACKAGE_NAME_CASE_CONFLICT,
@@ -18838,7 +18862,11 @@ components:
             concurrent build of the address committed first, so nothing was
             written; `retryable`, its `reason` `generation <n> of <address> was
             not written: a concurrent build of <address> committed first. Build
-            again`). The last three carry `fix: []`.
+            again`); `extract-origin-changed` (the origin's connection was
+            edited to lead to another database since the address was named, so
+            nothing was written; not `retryable`: the host builds the address
+            that a plan made since that edit names). The last
+            four carry `fix: []`.
             `incremental_merge_key_null` (a stored incremental build's delta
             held a NULL merge key, which no merge can match to a stored row,
             so nothing was written and the table is left as it was;
@@ -20071,6 +20099,7 @@ components:
         - extract-merge-key-null
         - extract-generation-unconfirmed
         - extract-build-conflict
+        - extract-origin-changed
       description: |
         The code of a
         finding that refuses one extract alone, as an `ExtractFinding`
@@ -20103,10 +20132,10 @@ components:
         It is also the code of an extract that reads a column whose type no
         database gives, in a version published on 0.31.0 or later.
 
-        Five codes are a build's failure, never decided at load:
+        Six codes are a build's failure, never decided at load:
         `extract-precision-lost`, `extract-merge-key-not-unique`,
-        `extract-merge-key-null`, `extract-generation-unconfirmed` and
-        `extract-build-conflict`. Each
+        `extract-merge-key-null`, `extract-generation-unconfirmed`,
+        `extract-build-conflict` and `extract-origin-changed`. Each
         fails one build, as its `SourceFailure` (v0 `code` `extract_finding`,
         v1 `reason` `EXTRACT_FINDING`) with the finding as `extractFinding`;
         only `extract-build-conflict` is retryable, and only

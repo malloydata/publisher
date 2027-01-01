@@ -14,8 +14,10 @@ import * as os from "os";
 import * as path from "path";
 import { DialectConnection } from "../../../test_helpers/dialect_connection";
 import type { UpstreamSchemaReading } from "../../materialization/domain/upstream_schemas";
+import { savedTargetPath } from "../../core/saved_target";
 import type { GivenInput } from "./given_schemas";
 import type { MissingInput } from "./model_keys";
+import { targetsIn } from "./stored_tables_job";
 import { VersionFiles } from "./version_file";
 import { makeWholeSaves, writeVersionFile } from "./whole_saves";
 
@@ -183,3 +185,26 @@ it("makes a version again whose file was made without the mark", async () => {
    expect((await planned(types)).key).toBe(key);
    expect((await planned(types, true)).key).not.toBe(key);
 }, 60_000);
+
+it("knows an extract's target by what declares it, and not by its schema's name", () => {
+   const path = savedTargetPath("orders");
+   const table = (connection: string, name: string) =>
+      ({
+         kind: "table",
+         connection,
+         dialect: "duckdb",
+         name,
+         schema: { tablePath: path },
+      }) as unknown as GivenInput;
+   const isTarget = targetsIn([
+      table("lake", "lake.orders"),
+      // A real table, in a schema that has that name.
+      table("pg", path),
+   ]);
+   const of = (connectionName: string, name: string) =>
+      isTarget({ connectionName, table: name });
+   expect(of("lake", path)).toBe(true);
+   expect(of("pg", path)).toBe(false);
+   expect(of("lake", savedTargetPath("items"))).toBe(false);
+   expect(of("lake", "lake.items")).toBe(false);
+});

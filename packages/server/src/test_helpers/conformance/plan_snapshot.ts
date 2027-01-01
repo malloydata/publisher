@@ -332,14 +332,14 @@ async function planStaged(args: {
          return snapshot;
       }
       const pkg = await env.getPackage(parsePackageName("pkg"), false);
-      snapshot.findings = (pkg.getPackageMetadata().warnings ?? []).map(
-         (w) => ({
-            code: w.code ?? "",
-            ...(w.subject !== undefined ? { subject: w.subject } : {}),
-            message: norm(w.message ?? ""),
-            tier: w.severity ?? "warn",
-         }),
-      );
+      snapshot.findings = (
+         pkg.getPackageMetadata({ accessRuleWarnings: true }).warnings ?? []
+      ).map((w) => ({
+         code: w.code ?? "",
+         ...(w.subject !== undefined ? { subject: w.subject } : {}),
+         message: norm(w.message ?? ""),
+         tier: w.severity ?? "warn",
+      }));
       const owners = await tableOwnersOf(pkg, norm);
       if (owners) snapshot.tableOwners = owners;
       snapshot.unboundParameters = await unboundParametersOf(pkg, norm);

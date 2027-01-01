@@ -451,13 +451,14 @@ describe("a new publish", () => {
    const refusedOf = async (files: Record<string, string>) => {
       const result = await capture(files, { published: "now" });
       if (!("refused" in result)) throw new Error("It was not refused.");
+      const { refused, withFiles = refused, ...others } = result;
       // Nothing to write: no contract, and not what was asked for.
-      expect(Object.keys(result)).toEqual(["refused"]);
-      return result.refused;
+      expect(others).toEqual({});
+      return { refused, withFiles };
    };
 
    it("is refused for a table that is not there, by its name", async () => {
-      const refused = await refusedOf({
+      const { refused } = await refusedOf({
          ...BOTH,
          "gone.malloy": "source: g is wh.table('gone')\n",
       });
@@ -470,13 +471,30 @@ describe("a new publish", () => {
       ]);
    });
 
+   it("names each file whose own text reads the table, and none that only imports one", async () => {
+      const { refused, withFiles } = await refusedOf({
+         ...BOTH,
+         "gone.malloy": "source: g is wh.table('gone')\n",
+         "again.malloy": `import "gone.malloy"
+source: h is wh.table('gone')
+source: i is wh.table('gone_too')
+`,
+         "importer.malloy": 'import "gone.malloy"\nsource: j is g\n',
+      });
+      expect(JSON.stringify(refused)).not.toContain(".malloy");
+      expect(withFiles.map(({ message }) => message).sort()).toEqual([
+         'Table "gone" on connection wh, which again.malloy, gone.malloy read, is gone or could not be read.',
+         'Table "gone_too" on connection wh, which again.malloy reads, is gone or could not be read.',
+      ]);
+   });
+
    it("is refused for a virtual source that an author wrote", async () => {
       const said = async (more: string) => {
          const text = `##! experimental.virtual_source
 type: rows is { id::number }
 source: v is wh.virtual('v')::rows
 `;
-         const refused = await refusedOf({ "v.malloy": text + more });
+         const { refused } = await refusedOf({ "v.malloy": text + more });
          return refused.map(({ code, message }) => [code, message]);
       };
       const code = "load-virtual-source";
@@ -493,7 +511,7 @@ source: v is wh.virtual('v')::rows
       ["SQL text", `source: x is wh.sql("SELECT * FROM '${SIGNED}'")\n`],
    ]) {
       it(`is refused for a credential in a ${what}, before anything reads it`, async () => {
-         const refused = await refusedOf({ "x.malloy": text });
+         const { refused } = await refusedOf({ "x.malloy": text });
          expect(refused).toHaveLength(1);
          expect(JSON.stringify(refused)).not.toContain("abc");
          expect(refused[0].why).toContain("copy the file into the package");

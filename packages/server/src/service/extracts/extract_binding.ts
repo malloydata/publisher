@@ -802,6 +802,17 @@ export function incrementalRefusal(
    return undefined;
 }
 
+type ReadsFrom = NonNullable<PlannedExtract["readsFrom"]>;
+
+/** The identity of connection `name`, or null when it has none. */
+function identityOrNull(
+   name: string,
+   config: ApiConnection | undefined,
+): string | null {
+   const found = connectionIdentityOf(name, config);
+   return "identity" in found ? found.identity : null;
+}
+
 /** One target as a binding resolves it. */
 interface BoundTarget {
    declaration: ExtractDeclaration;
@@ -829,6 +840,8 @@ interface BoundTarget {
     * build checks it read as the load did ({@link ExtractBinder.packageFilesChanged}).
     */
    packageFiles?: string[];
+   /** What each connection its query reads led to ({@link ExtractBinder.connectionChanged}). */
+   readsFrom: ReadsFrom;
 }
 
 /** What a statement may read of one target now (`ExtractResolution`). */
@@ -3383,16 +3396,30 @@ export function connectionsWaitedFor(
    };
 }
 
+/** A scan's files under one runtime: each compiled as written, or with some extracts read from their copies. */
+interface WrittenFiles {
+   runtime: Runtime;
+   /** Each declaring file's model, but one that failed ({@link keptModel}). */
+   files: Map<string, ModelMaterializer>;
+   /** The files that did not compile, or not in time: of these texts alone. */
+   fails: Set<string>;
+}
+
 /** The translations one scan's compiles share ({@link translationScope}). */
 interface ScanTranslations {
    /** Each extract's own text, and the definitions extracts share, by text. */
    ownText: Map<string, ModelMaterializer>;
    /** Each declaring file's model as written, under the scan's connections (extract_live_check.ts). */
-   live?: { runtime: Runtime; files: Map<string, ModelMaterializer> };
-   /** The declaring files whose {@link live} model did not compile in time. */
-   liveFails?: Set<string>;
+   live?: WrittenFiles;
+   /**
+    * The same, over copies ({@link ExtractBinder.filesOverCopies}), by the
+    * extracts left as written. The rest of what they compile from, the texts,
+    * the connections and the addresses of the copies, is the scan's, and no
+    * given has a value in them.
+    */
+   overCopies?: Map<string, Promise<WrittenFiles>>;
    /** One runtime for the scan's declaring files, compiled as written, and each file's model. */
-   asWritten?: { runtime: Runtime; files: Map<string, ModelMaterializer> };
+   asWritten?: WrittenFiles;
 }
 
 /**
@@ -3915,15 +3942,14 @@ function withCopied(
    return own;
 }
 
-/** The re-roots of the extracts `d` copies neither itself nor through another. */
-function othersReroots(
-   d: ExtractDeclaration,
+/** The re-roots of every extract but those of `asWritten`. */
+function rerootsBut(
+   asWritten: ReadonlySet<ExtractDeclaration>,
    scan: ExtractScan,
 ): ReadonlySet<TextEdit> {
-   const own = withCopied(d, scan);
    const out = new Set<TextEdit>();
    for (const e of scan.declarations) {
-      if (own.has(e)) continue;
+      if (asWritten.has(e)) continue;
       if (e.reroot) out.add(e.reroot);
       // The calls of a view target, each put in for its generated query.
       if (e.generatedQuery === undefined) continue;
@@ -4355,6 +4381,26 @@ export class ExtractBinder {
             throw error;
          }
          if (JSON.stringify(pinned) !== JSON.stringify(now)) return pattern;
+      }
+      return undefined;
+   }
+
+   /** The environment's connections as configured now: an edited one is another object. */
+   configuredConnections(): readonly ApiConnection[] {
+      return [...(this.env.connections?.() ?? [])];
+   }
+
+   /**
+    * The first connection of `readsFrom` (an extract's) that does not lead,
+    * now, to what it led to when the extract was named, or undefined when
+    * each still does.
+    */
+   async connectionChanged(readsFrom: ReadsFrom): Promise<string | undefined> {
+      for (const [name, was] of Object.entries(readsFrom)) {
+         const looked = await this.connectionConfig(name);
+         const now =
+            "unknown" in looked ? null : identityOrNull(name, looked.config);
+         if (now !== was) return name;
       }
       return undefined;
    }
@@ -5458,60 +5504,80 @@ export class ExtractBinder {
          scan,
          this.liveConnections(scan),
       ));
-      const text = { ...d, ...d.unchained };
-      const others = othersReroots(d, scan);
+      // Those it copies, itself or through another.
+      const copied = new Set(withCopied(d, scan));
+      copied.delete(d);
       // The live query compiles in its whole file.
-      const beside = scan.declarations.filter(
+      const inItsFile = scan.declarations.filter(
          (o) => o.modelPath === d.modelPath,
       );
       // In a load or a check, longer than one read's own limit: a read that is
       // given up is then known to be, and its connection not waited for again.
       const newDeadline = () =>
-         waits?.comparison(d, beside) ??
+         waits?.comparison(d, inItsFile) ??
          new DescribeDeadline(DEFAULT_DESCRIBE_TIMEOUT_MS + ALL_SILENT_MS);
       try {
          let deadline = newDeadline();
+         const buildOf = async (
+            text: Pick<ExtractDeclaration, "compileText" | "compileQuery">,
+         ) => {
+            const source = await deadline.bound(
+               d.queryName,
+               this.buildSourceOf(
+                  {
+                     compileText: sqlAsWritten(text.compileText),
+                     ...(text.compileQuery !== undefined
+                        ? { compileQuery: sqlAsWritten(text.compileQuery) }
+                        : {}),
+                     compileQueryName: d.compileQueryName,
+                  },
+                  scan,
+               ),
+            );
+            const sql = await deadline.bound(
+               d.queryName,
+               buildSQL(declaredBuild(source)),
+            );
+            return { sql, connectionName: source.connectionName };
+         };
+         const compiles = async (written: WrittenFiles) => {
+            if (written.fails.has(d.modelPath)) return false;
+            try {
+               await newDeadline().bound(
+                  d.queryName,
+                  this.writtenModel(written, d).getModel(),
+               );
+               return true;
+            } catch {
+               written.fails.add(d.modelPath);
+               return false;
+            }
+         };
+         const overCopies = (asWritten?: ReadonlySet<ExtractDeclaration>) => {
+            deadline = newDeadline();
+            return this.filesOverCopies(scan, deadline, d.queryName, asWritten);
+         };
          // The extract's own text first: one it cannot compile is never
          // built, and a cycle of copies is refused there, where a compile of
          // the whole file would wait on itself. Wrapped as its build wraps it:
          // Malloy can give a parameter another default there than in a query.
-         const stored = await deadline.bound(
-            d.queryName,
-            this.buildSourceOf(
-               {
-                  compileText: sqlAsWritten(text.compileText),
-                  ...(text.compileQuery !== undefined
-                     ? { compileQuery: sqlAsWritten(text.compileQuery) }
-                     : {}),
-                  compileQueryName: d.compileQueryName,
-               },
-               scan,
-            ),
-         );
-         const storedSql = await deadline.bound(
-            d.queryName,
-            buildSQL(declaredBuild(stored)),
-         );
-         // Another extract of its files whose origin does not answer, or is
-         // gone, says nothing of this one: compiled over that one's copy, as
-         // the served model is. Left to its plan at a load.
-         shared.liveFails ??= new Set();
-         if (others.size > 0 && !shared.liveFails.has(d.modelPath)) {
-            await newDeadline()
-               .bound(d.queryName, this.writtenModel(live, d).getModel())
-               .catch(() => shared.liveFails!.add(d.modelPath));
-         }
-         if (others.size > 0 && shared.liveFails.has(d.modelPath)) {
+         let stored = await buildOf({ ...d, ...d.unchained });
+         // The rest of its file may compile only over copies: a join of a
+         // target to a table of its destination, or to one of another origin,
+         // or an extract whose origin does not answer. That says nothing of
+         // this one's query, so the file is then compiled as it is served,
+         // but for the extracts this one copies. Left to its plan at a load.
+         if (!(await compiles(live))) {
             if (!building) return undefined;
-            deadline = newDeadline();
-            live = this.writtenFiles(
-               scan,
-               this.liveConnections(scan),
-               await deadline.bound(
-                  d.queryName,
-                  this.rerootedFiles(scan, (e) => others.has(e)),
-               ),
-            );
+            live = await overCopies(copied);
+            // Such a join may be on an extract that it copies: then what is
+            // built, which reads that one's copy, is compared with the query
+            // over that copy. That one is compared with its own live query,
+            // and refused with those that copy it ({@link refuseCopies}).
+            if (copied.size > 0 && !(await compiles(live))) {
+               live = await overCopies();
+               stored = await buildOf(d);
+            }
          }
          // Loading a query starts its compile, so only now.
          // malloy-text: the author's own query expression, re-emitted token for token
@@ -5542,7 +5608,7 @@ export class ExtractBinder {
                `it reads ${stored.connectionName}, and a live query reads ${asks.connectionName}`,
             );
          }
-         if (storedSql !== postgresSQLAsSource(asks.sql)) {
+         if (stored.sql !== postgresSQLAsSource(asks.sql)) {
             return invalid(
                twice
                   ? "their SQL is not the same"
@@ -5579,6 +5645,44 @@ export class ExtractBinder {
       }
       this.matchesLive.add(d);
       return undefined;
+   }
+
+   /**
+    * `scan`'s files with each extract read from its copy but those of
+    * `asWritten`; without it every one, each as an extract that copies it
+    * reads it. Made once per set in an operation ({@link translationScope}),
+    * within `deadline`: a failure is not kept, so the next asks again.
+    */
+   private async filesOverCopies(
+      scan: ExtractScan,
+      deadline: DescribeDeadline,
+      what: string,
+      asWritten?: ReadonlySet<ExtractDeclaration>,
+   ): Promise<WrittenFiles> {
+      const kept = (this.translationsOf(scan).overCopies ??= new Map());
+      const key = asWritten
+         ? scan.declarations
+              .flatMap((o, at) => (asWritten.has(o) ? [at] : []))
+              .join()
+         : "every one";
+      let made = kept.get(key);
+      if (!made) {
+         const put = asWritten && rerootsBut(asWritten, scan);
+         made = this.rerootedFiles(
+            scan,
+            put && ((e) => put.has(e)),
+            put ? "carried" : "as scanned",
+         ).then((texts) =>
+            this.writtenFiles(scan, this.liveConnections(scan), texts),
+         );
+         kept.set(key, made);
+      }
+      try {
+         return await deadline.bound(what, made);
+      } catch (error) {
+         if (kept.get(key) === made) kept.delete(key);
+         throw error;
+      }
    }
 
    /**
@@ -6328,6 +6432,12 @@ export class ExtractBinder {
             }
             configs.set(c, { config: looked.config });
          }
+         const readsFrom: ReadsFrom = Object.fromEntries(
+            [...configs].map(([c, looked]) => [
+               c,
+               looked ? identityOrNull(c, looked.config) : null,
+            ]),
+         );
          // An origin it cannot read from at all refuses it first, and alone:
          // one code, never an identity's beside it.
          for (const [c, config] of configs) {
@@ -6473,6 +6583,7 @@ export class ExtractBinder {
                address,
                qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${address}`,
                originState: originFinding,
+               readsFrom,
                ...(filePatterns.length > 0
                   ? { packageFiles: filePatterns }
                   : {}),
@@ -6497,6 +6608,7 @@ export class ExtractBinder {
             declared: `${name}.${d.target}`,
             address,
             qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${address}`,
+            readsFrom,
             ...(refusals.length > 0 ? { unaddressable: refusals[0] } : {}),
             ...(filePatterns.length > 0 ? { packageFiles: filePatterns } : {}),
          });
@@ -6612,9 +6724,11 @@ export class ExtractBinder {
       scan: ExtractScan,
       /** The re-roots put in; the others' targets stay as written. */
       only: (edit: TextEdit) => boolean = () => true,
+      /** `as scanned`: each as an extract that copies it reads it ({@link ExtractDeclaration.reroot}), carrying nothing. */
+      form: "carried" | "as scanned" = "carried",
    ): Promise<{ modelPath: string; source: string }[]> {
       if (!translationScope.getStore()?.open) {
-         return inOneOperation(() => this.rerootedFiles(scan, only));
+         return inOneOperation(() => this.rerootedFiles(scan, only, form));
       }
       // What each copy holds, for the checks a query's call of a target is
       // held to and the load's warnings.
@@ -6625,7 +6739,7 @@ export class ExtractBinder {
       const yielder = createEventLoopYielder();
       for (const d of scan.declarations) {
          await yielder.maybeYield();
-         if (!d.reroot) continue;
+         if (!d.reroot || form === "as scanned") continue;
          const text = scan.texts?.get(d.modelPath);
          if (text === undefined) continue;
          const reroot = await this.copyReroot(d, scan, text);
@@ -7069,6 +7183,7 @@ export class ExtractBinder {
             ...(target.packageFiles
                ? { packageFiles: [...target.packageFiles] }
                : {}),
+            readsFrom: { ...target.readsFrom },
             ...(refusal
                ? {
                     refusal: {
@@ -7368,7 +7483,7 @@ export class ExtractBinder {
 
    /** `d`'s declaring file's model in `written`, translated once. */
    private writtenModel(
-      { runtime, files }: NonNullable<ScanTranslations["asWritten"]>,
+      { runtime, files }: WrittenFiles,
       d: ExtractDeclaration,
    ): ModelMaterializer {
       return keptModel(files, d.modelPath, () =>
@@ -7381,7 +7496,7 @@ export class ExtractBinder {
       scan: ExtractScan,
       connections: LookupConnection<Connection>,
       texts: readonly { modelPath: string; source: string }[] = [],
-   ): NonNullable<ScanTranslations["asWritten"]> {
+   ): WrittenFiles {
       const root = nodePath.resolve(this.pkg.packagePath);
       return {
          runtime: new Runtime({
@@ -7413,6 +7528,7 @@ export class ExtractBinder {
             cacheManager: new CacheManager(new InMemoryModelCache()),
          }),
          files: new Map(),
+         fails: new Set(),
       };
    }
 }

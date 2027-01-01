@@ -234,6 +234,13 @@ export interface PlannedExtract {
     */
    packageFiles?: string[];
    /**
+    * The identity of each connection its query reads, as its address hashes
+    * it (extracts/extract_connection_identity.ts, never a credential), or
+    * null for one that has none: its build checks that each still leads
+    * there (`ExtractBuildContext.originChanged`). Never on the wire.
+    */
+   readsFrom?: Readonly<Record<string, string | null>>;
+   /**
     * A `freshness.max=` with no `freshness.window=` of its own, which the
     * package default window bounds. Never on the wire.
     */

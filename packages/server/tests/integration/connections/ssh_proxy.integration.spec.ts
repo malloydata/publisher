@@ -388,6 +388,11 @@ describe("openProxy - tunnel death", () => {
       echoServer = await startEchoServer();
       warn = spyOn(logger, "warn").mockImplementation(() => logger);
    });
+   /** The warnings of this test's tunnel: the logger is shared with every spec of the process. */
+   const ownWarnings = () =>
+      warn.mock.calls
+         .map((call) => String(call[0]))
+         .filter((message) => message.includes(String(echoServer.port)));
 
    afterEach(async () => {
       warn.mockRestore();
@@ -409,10 +414,9 @@ describe("openProxy - tunnel death", () => {
             kill(sshServer);
             await closed;
             expect(calls).toHaveLength(1);
-            expect(warn).toHaveBeenCalledTimes(1);
-            const message = String(warn.mock.calls[0]?.[0]);
+            const [message, ...more] = ownWarnings();
+            expect(more).toEqual([]);
             expect(message).toContain("127.0.0.1");
-            expect(message).toContain(String(echoServer.port));
             // The listener stays bound so the port cannot be reused by another tunnel.
             await dialAndAwaitClose(ep.port);
             expect(calls).toHaveLength(1);
@@ -450,7 +454,7 @@ describe("openProxy - tunnel death", () => {
       await ep.close();
       await new Promise((r) => setTimeout(r, 100));
       expect(fired).toBe(0);
-      expect(warn).not.toHaveBeenCalled();
+      expect(ownWarnings()).toEqual([]);
    });
 
    it("fires an onClose listener registered after the tunnel died", async () => {

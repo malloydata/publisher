@@ -47,6 +47,7 @@ import {
    ModelKeys,
    type MissingInput,
    type ParsedTexts,
+   type TableName,
 } from "./model_keys";
 import { readReportTagOfText } from "../../reports/report";
 import { reportReadingOf } from "../../reports/report_manifest";
@@ -70,6 +71,7 @@ import {
 import { storedAddressFilesOf } from "../../package/stored_address_files";
 import { PackageFiles, type BoundExtracts } from "./package_files";
 import {
+   targetsIn,
    typesOf,
    type PlannedTables,
    type StoredTablesJob,
@@ -135,6 +137,11 @@ export type MadeSave = {
     * hears it, and no file holds it.
     */
    unconfigured?: SavedFailure["failed"];
+   /**
+    * Of one that is `refused`: the tables that could not be read and that its own
+    * text names. Its `inputs` have an import's too. No file holds it.
+    */
+   unreadTables?: TableName[];
 } & Outcome;
 
 type Outcome =
@@ -217,7 +224,7 @@ class Maker {
    readonly files: PackageFiles;
    private readonly outcomes = new Map<
       string,
-      Outcome & Pick<MadeSave, "unconfigured">
+      Outcome & Pick<MadeSave, "unconfigured" | "unreadTables">
    >();
    /** What is worked out once every file has its save: each model file's. */
    private readonly models = new Map<string, SavedModel>();
@@ -438,9 +445,11 @@ class Maker {
                this.done(path, failure);
                return;
             }
+            const unreadTables = await this.keys.unreadTablesOf(path);
             this.outcomes.set(path, {
                state: "refused",
                inputs,
+               ...(unreadTables.length > 0 && { unreadTables }),
                ...(failure?.failed && { unconfigured: failure.failed }),
             });
          } else this.unsaved(path, error);
@@ -577,6 +586,7 @@ class Maker {
    }: StoredTablesJob): Parameters<StoredTablesPlanner["buildModels"]>[0] {
       return {
          typesOf: typesOf(this.job.inputs),
+         isTarget: targetsIn(this.job.inputs),
          addressFilesOf: (models) =>
             storedAddressFilesOf({
                packagePath: this.job.folder,
