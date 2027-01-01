@@ -553,6 +553,11 @@ export class Capture {
       if (of) of.isUnanswered = true;
    }
 
+   /** `read`, which a target's read may start for others: what it lacks is not that target's. */
+   ofNoTarget<T>(read: () => T): T {
+      return this.#ofTarget.exit(read);
+   }
+
    /** What `path` gives when an extract of the version writes it. */
    async #target(
       connection: InfoConnection,

@@ -19,6 +19,10 @@ import {
    type AuthorSqlFact,
    type AuthorSqlText,
 } from "../../model/author_sql_facts";
+import {
+   isKeptVerdicts,
+   type KeptVerdicts,
+} from "../../extracts/extract_live_check";
 import { logger } from "../../../logger";
 import { settings } from "../../../settings";
 import type { GivenInput } from "./given_schemas";
@@ -53,6 +57,11 @@ export interface VersionFile {
     * package declares none, or an earlier release wrote the file.
     */
    extracts?: RecordedExtracts;
+   /**
+    * Which extracts match their live queries, and why another does not: a load compares
+    * none that is here. Absent: as for `extracts`, or it was not found.
+    */
+   liveCheck?: KeptVerdicts;
    /** Only in what `get` answers: the file has `extracts`. */
    hasExtracts?: true;
 }
@@ -174,10 +183,17 @@ export async function emptySavesIfAsked(directory: string): Promise<void> {
    });
 }
 
-/** A version that is held keeps its file in memory, and the texts of its extracts are long. */
-function withoutTexts(version: VersionFile): VersionFile {
-   const { extracts, ...rest } = version;
-   return extracts ? { ...rest, hasExtracts: true } : version;
+/**
+ * `version` as it is held: without the texts of its extracts, which are long, and
+ * without verdicts that are damaged. Its extracts are then compared at the load.
+ */
+function asHeld(version: VersionFile): VersionFile {
+   const { extracts, liveCheck, ...rest } = version;
+   return {
+      ...rest,
+      ...(isKeptVerdicts(liveCheck) && { liveCheck }),
+      ...(extracts && { hasExtracts: true }),
+   };
 }
 
 export class VersionFiles {
@@ -194,7 +210,7 @@ export class VersionFiles {
    /** Answers the file as {@link get} would. */
    async put(key: string, version: VersionFile): Promise<VersionFile> {
       const { readBack } = await this.store.put(key, version);
-      return withoutTexts(readBack as VersionFile);
+      return asHeld(readBack as VersionFile);
    }
 
    /**
@@ -207,7 +223,7 @@ export class VersionFiles {
          ? { found: true as const, value: written }
          : await this.store.get(key);
       if (!read.found) return read;
-      const version = withoutTexts(read.value as VersionFile);
+      const version = written ?? asHeld(read.value as VersionFile);
       const { storedTables } = version;
       // Read as "no source has a base", it would let a `refuse` source answer live.
       if (

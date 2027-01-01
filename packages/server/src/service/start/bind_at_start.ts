@@ -611,7 +611,7 @@ async function onConnectionsOf<R>(
                : environment.folderPath(row),
       },
       environment.malloyConfig,
-      environment.extracts(),
+      { ...environment.extracts(), placesOnly: true },
       run,
    );
 }

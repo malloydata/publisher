@@ -79,6 +79,7 @@ export const MODULE_PUBLIC = {
       "describe_extract",
       "extract_types",
       "extract_binding",
+      "extract_live_check",
       "extract_scan",
       "extract_places",
       "glob_re",

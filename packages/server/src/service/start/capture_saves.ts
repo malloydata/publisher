@@ -126,10 +126,12 @@ export async function captureSaves(
          ...environment.extracts(),
          // As at a start: an extract's query compiles, and its origin describes none.
          lastOriginFindings: {},
+         comparedLater: true,
          ...(copies && { entriesAtLoad: Promise.resolve(copies) }),
          capture: {
             answered: (connection) => capture.answered(connection),
             compiled: (model) => capture.compiled(model),
+            ofNoTarget: (read) => capture.ofNoTarget(read),
          },
       },
       async (config) => {
