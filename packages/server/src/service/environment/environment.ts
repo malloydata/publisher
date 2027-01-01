@@ -49,7 +49,7 @@ import {
    type ReadContract,
    type NamedContract,
 } from "../inputs/named_contract";
-import type { CheckedConnections } from "../inputs/live_checks";
+import type { CheckedConnections } from "../inputs/connection_fit";
 import type { JudgedBy } from "../inputs/version_permits";
 import {
    finishFinding,

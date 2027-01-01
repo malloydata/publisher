@@ -38,7 +38,8 @@ import {
 import { setInputCheckModeForTests } from "./binding_check";
 import { asReadIn, readsOf } from "./columns_read";
 import type { InputStanding } from "./input_state";
-import { type ConnectionSettings, LiveChecks } from "./live_checks";
+import type { ConnectionSettings } from "./connection_fit";
+import { LiveChecks } from "./live_checks";
 import { InputObservations } from "./observations";
 import type { ContractStanding } from "./policy";
 import { VersionPermits } from "./version_permits";

@@ -455,6 +455,14 @@ const logFailure = (error: unknown): void => {
    });
 };
 
+export const systemClock: CheckClock = {
+   now: () => new Date(),
+   after: (ms, then) => {
+      const timer = setTimeout(then, ms);
+      return () => clearTimeout(timer);
+   },
+};
+
 /** The one wait of a read for a check, or for a connection to open. */
 export const WAIT_MS = 5_000;
 

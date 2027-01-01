@@ -18,7 +18,8 @@ import {
    type InputContract,
    type VersionContract,
 } from "./contract";
-import { type ConnectionSettings, LiveChecks } from "./live_checks";
+import type { ConnectionSettings } from "./connection_fit";
+import { LiveChecks } from "./live_checks";
 import { InputObservations } from "./observations";
 
 const VERSION = { environmentId: "e", packageName: "p", versionId: "1" };
