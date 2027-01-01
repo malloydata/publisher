@@ -376,6 +376,7 @@ it("counts a row's models as good only where this release wrote them", () => {
             "86bedc0c27a5514784805c36414f05e9ecdce45a1c22b0d91754d60fde5faff4",
       } as unknown as typeof stated.patches,
       changes: stated.changes.slice(0, 1),
+      planChanges: [],
       listings:
          "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b",
       storedTables:

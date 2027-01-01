@@ -172,14 +172,9 @@ describe("a stored field over a name that is declared again", () => {
          database,
       );
       const dataAsOf = new Date().toISOString();
-      live = await servedVersion(
-         made,
-         {},
-         { build: "none", findsSiblings: true },
-      );
+      live = await servedVersion(made, {}, { build: "none" });
       stored = await servedVersion(made, TABLES, {
          build: "all",
-         findsSiblings: true,
          entries: Object.fromEntries(
             Object.keys(TABLES).map((name) => [name, { dataAsOf }]),
          ),
