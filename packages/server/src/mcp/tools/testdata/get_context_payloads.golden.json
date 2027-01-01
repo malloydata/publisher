@@ -48,11 +48,15 @@
             {
               "name": "origin",
               "relationship": "one",
+              "target_source": "airports",
+              "target_model_path": "travel.malloy",
               "doc": "One row per airport."
             },
             {
               "name": "arrival",
               "relationship": "one",
+              "target_source": "airports",
+              "target_model_path": "travel.malloy",
               "doc": "One row per airport."
             }
           ]
@@ -402,11 +406,15 @@
             {
               "name": "origin",
               "relationship": "one",
+              "target_source": "airports",
+              "target_model_path": "travel.malloy",
               "doc": "One row per airport."
             },
             {
               "name": "arrival",
               "relationship": "one",
+              "target_source": "airports",
+              "target_model_path": "travel.malloy",
               "doc": "One row per airport."
             }
           ]

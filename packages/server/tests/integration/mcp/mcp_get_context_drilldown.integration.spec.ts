@@ -53,7 +53,11 @@ interface SourceCard {
    source_info: {
       resource_id: { source: string; model_path: string };
       docs?: string;
-      joins: unknown[];
+      joins: Array<{
+         name: string;
+         target_source?: string;
+         target_model_path?: string;
+      }>;
    };
    entities?: Entity[];
 }
@@ -101,6 +105,26 @@ describe.serial("get_context drill-down (E2E, real model)", () => {
          warnings?: string[];
       };
    };
+
+   it("names each join's target by its own card, in every file the source resolves in", async () => {
+      const { sources } = await getContext([{ target_type: "source" }]);
+      const listed = new Set(
+         sources.map(({ source_info: { resource_id: id } }) =>
+            [id.model_path, id.source].join("#"),
+         ),
+      );
+      const cards = sources.filter(
+         (c) => c.source_info.resource_id.source === "order_items",
+      );
+      expect(cards.length).toBeGreaterThan(1);
+      for (const { source_info } of cards) {
+         const targets = source_info.joins.map((j) =>
+            [j.target_model_path, j.target_source].join("#"),
+         );
+         expect(targets).toContain("storefront.malloy#products");
+         expect(targets.filter((target) => !listed.has(target))).toEqual([]);
+      }
+   });
 
    it("returns the scoped source's own entities, not just the source row", async () => {
       const { sources } = await getContext(FIELD_TARGETS, {

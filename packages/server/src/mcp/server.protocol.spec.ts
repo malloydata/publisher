@@ -165,9 +165,10 @@ describe("MCP server over the MCP protocol (in-memory)", () => {
          "sourceName",
          "relationship",
          // The dotted path is the only way to reach a joined field, and the
-         // response is the only place it exists -- JoinInfo does not name the
-         // source it reaches (#1100).
+         // response is the only place it exists.
          "join_path",
+         // Where a join leads, so an agent can take the next hop (#1100).
+         "target_source",
          "aliases",
          // Opt-in, and the description is where a caller learns it exists at
          // all -- an expression is the one fact a #(doc) cannot be trusted to

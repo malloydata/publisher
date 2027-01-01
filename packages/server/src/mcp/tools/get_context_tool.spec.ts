@@ -4,6 +4,7 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { sanitizeLunrQuery as sanitize } from "../../retrieval/shared";
 import { entityId } from "../../retrieval/search/response";
+import { compileModelFiles } from "../../test_helpers/get_context_join_fixture";
 import { registerGetContextTool } from "./get_context_tool";
 import { z } from "zod/v3";
 import {
@@ -1946,6 +1947,72 @@ describe("get_context discovery under a lock (secure givens)", () => {
       // `plain` is locked on a plain given, which hides nothing.
       expect(names(payload)).toEqual(["chart", "open_src", "plain"]);
       expect(payload.total_available).toBe(3);
+   });
+
+   it("names a join's target only to a caller its lock admits", async () => {
+      // The real compiler writes the sourceIDs the target is matched on.
+      const { pkg } = await compileModelFiles({
+         "clinic.malloy": `
+source: patients is duckdb.sql("select 1 as id")
+source: visits is duckdb.sql("select 1 as id, 1 as patient_id") extend {
+  join_one: person is patients on person.id = patient_id
+}
+`,
+      });
+      const inner = pkg as {
+         getModel: (path: string) => Record<string, unknown>;
+      };
+      const ROLES = { name: "ROLES", type: "string[]", secure: true };
+      const handler = captureHandler({
+         getEnvironment: async () =>
+            envWith(async () => ({
+               ...inner,
+               getModel: (path: string) => ({
+                  ...inner.getModel(path),
+                  getSources: () => [
+                     {
+                        name: "patients",
+                        givens: [ROLES],
+                        authorize: ["'clinician' in $ROLES"],
+                     },
+                     { name: "visits", givens: [] },
+                  ],
+                  lockOutcome: async (
+                     name: string,
+                     givens: { ROLES?: string[] },
+                  ) =>
+                     name === "visits" || givens.ROLES?.includes("clinician")
+                        ? "admit"
+                        : "deny",
+               }),
+            })),
+      });
+      // Refused, admitted, refused: one cached index answers all three.
+      for (const role of ["billing", "clinician", "billing"]) {
+         const payload = parse(
+            await handler({
+               search_targets: [{ target_type: "source" }],
+               scopes: [{ environment: "specs", package: "clinic" }],
+               givens: { ROLES: [role] },
+            }),
+         );
+         const visits = payload.sources.find(
+            (c: SourceCardShape) =>
+               c.source_info.resource_id.source === "visits",
+         );
+         const admitted = role === "clinician";
+         expect(visits.source_info.joins).toEqual([
+            {
+               name: "person",
+               relationship: "one",
+               ...(admitted && {
+                  target_source: "patients",
+                  target_model_path: "clinic.malloy",
+               }),
+            },
+         ]);
+         expect(JSON.stringify(payload).includes("patients")).toBe(admitted);
+      }
    });
 
    it("refuses a listing whose givens name one no source declares, as a search does, naming it", async () => {
