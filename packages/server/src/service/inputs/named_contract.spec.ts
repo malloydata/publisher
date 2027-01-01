@@ -214,7 +214,7 @@ describe("the file that a request names", () => {
          detail: { reason: "format_unsupported" },
       });
       expect(body.message).toContain(
-         'it gives connection "lake" two kinds of database, snowflake and postgres.',
+         'it gives connection "lake" two kinds of database, snowflake and postgres. Send the right contract file as `contractLocation`, or publish a new version.',
       );
    });
 

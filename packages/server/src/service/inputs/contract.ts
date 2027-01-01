@@ -685,6 +685,10 @@ function checkDialects(contract: VersionContract): void {
    }
 }
 
+/** What mends a version whose contract cannot be used ({@link unusableIn}). */
+export const MENDS_CONTRACT =
+   "Send the right contract file as `contractLocation`, or publish a new version.";
+
 /** The characters of a connection's name that a message quotes. */
 const MOST_QUOTED = 200;
 

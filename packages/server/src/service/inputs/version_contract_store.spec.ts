@@ -1053,7 +1053,7 @@ describe("a contract that this release cannot use", () => {
             json: {
                reason: "CONTRACT_UNREADABLE",
                message: expect.stringContaining(
-                  'it gives connection "duckdb" two kinds of database, postgres and duckdb.',
+                  'it gives connection "duckdb" two kinds of database, postgres and duckdb. Send the right contract file as `contractLocation`, or publish a new version.',
                ),
             },
          });

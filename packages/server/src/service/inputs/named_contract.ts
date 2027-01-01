@@ -42,6 +42,7 @@ import {
 import {
    type DecodedContract,
    decodeContractForms,
+   MENDS_CONTRACT,
    unusableIn,
 } from "./contract";
 
@@ -178,7 +179,7 @@ function decoded(
    } catch (error) {
       const unusable = unusableIn(error);
       throw new ContractLocationUnreadableError(
-         `The file at ${shown} is no contract that this release can read${unusable ? `: ${unusable}` : ""}.`,
+         `The file at ${shown} is no contract that this release can read${unusable ? `: ${unusable}. ${MENDS_CONTRACT}` : "."}`,
          "format_unsupported",
       );
    }

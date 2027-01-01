@@ -64,6 +64,7 @@ import {
    ContractUnreadableError,
    skippedInputsForCallers,
    skippedInputsText,
+   MENDS_CONTRACT,
    unusableIn,
    dialectsOf,
 } from "../inputs/contract";
@@ -331,7 +332,7 @@ const contractUnread = (
    unusable?: UnusableContract,
 ): ContractUnread => ({
    state: "contract_unread",
-   reason: `Its input contract could not be read: ${why}.${unusable ? " Send the right contract file as `contractLocation`, or publish a new version." : ""}`,
+   reason: `Its input contract could not be read: ${why}.${unusable ? ` ${MENDS_CONTRACT}` : ""}`,
    ...(unusable && { unusable }),
 });
 
