@@ -966,7 +966,9 @@ for (const { db, label, shapes } of PACKAGES) {
          });
          model = (await heldModel(pkg, "model.malloy"))!;
          warned = new Map();
-         for (const one of pkg.getPackageMetadata().warnings ?? []) {
+         for (const one of pkg.getPackageMetadata({
+            accessRuleWarnings: true,
+         }).warnings ?? []) {
             const { code = "", subject = "" } = one;
             if (!/access-rule/.test(code)) continue;
             warned.set(subject, [...(warned.get(subject) ?? []), code]);

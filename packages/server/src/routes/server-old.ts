@@ -405,7 +405,8 @@ export function registerLegacyRoutes(
             );
             const contentHash = environment.contentHashOf(_package);
             return {
-               ..._package.getPackageMetadata(),
+               // A publish answers its author.
+               ..._package.getPackageMetadata({ accessRuleWarnings: true }),
                ...(contentHash === undefined ? {} : { contentHash }),
                ..._package.inputsAnswer(),
                ...loadFindingsAnswer(_package),

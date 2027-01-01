@@ -669,7 +669,10 @@ function registerPackageRoutes(
             // A publish also answers what the version reads and the contract
             // it captured (docs/inputs.md, §2).
             return {
-               ...(await environment.describePackage(added)),
+               // A publish answers its author.
+               ...(await environment.describePackage(added, {
+                  forAuthor: true,
+               })),
                ...added.inputsAnswer(),
                // What the load refused, so a host tells "some files refused"
                // from "nothing servable" (docs/inputs.md, §4, §5).

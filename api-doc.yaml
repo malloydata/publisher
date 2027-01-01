@@ -9370,6 +9370,22 @@ components:
             this server's standalone scheduler holds the package's
             `materialization.schedule`. Absent when the package declares no
             schedule. Ignored on create and update requests.
+        accessRuleWarnings:
+          type: string
+          readOnly: true
+          enum: [withheld, included]
+          description: >-
+            Whether `warnings` holds the warnings of the package's access rules
+            (`access-rule-over-extract`, `access-rule-answers-live`,
+            `given-may-be-access-rule`). They are for the package's author and
+            its operator. `withheld`: this answer leaves them out, so an empty
+            `warnings` does not say that there are none. A read of a package
+            always says `withheld`, whether or not the package has any, unless
+            the server serves the package from its source directory in watch
+            mode. `included`: the answers to a publish, its dry run and a
+            manifest bind, and a read of a package served in watch mode.
+            `--check` prints them, and the server logs them when a version
+            loads.
         warnings:
           type: array
           readOnly: true

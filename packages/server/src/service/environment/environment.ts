@@ -712,6 +712,8 @@ const STATUS_VERSIONS_RETRIES_BEFORE_ERROR = 8;
 export type PackageListingOptions = {
    includeLoading?: boolean;
    operational?: boolean;
+   /** `--check` alone: each entry's warnings hold those of its access rules. */
+   accessRuleWarnings?: boolean;
 };
 
 /**
@@ -1680,6 +1682,66 @@ export class Environment {
          this.liveRoots.set(packageName, path.resolve(sourceDirectory));
          throw error;
       }
+   }
+
+   /** What {@link logAccessRuleWarnings} last wrote for each version, so that it writes a set once. */
+   private readonly loggedAccessRuleWarnings = new Map<string, string>();
+
+   /**
+    * Writes the warnings of `pkg`'s access rules to the server's log, one
+    * line for each code and source, for whoever runs the server: no read of
+    * the package carries them. Called at each load, after each bind and
+    * when an extract plan lands after the load, it writes a version's
+    * warnings once, and again only when they changed (a bind may be the
+    * first to learn from the database what a rule compares).
+    */
+   public logAccessRuleWarnings(pkg: Package): void {
+      const packageName = pkg.getPackageName();
+      const versionId = pkg.getVersionId();
+      const warnings = pkg.accessRuleWarnings();
+      const key = versionKey(packageName, versionId ?? "");
+      const set = JSON.stringify(
+         warnings.map(({ code, model, subject }) => [code, model, subject]),
+      );
+      const earlier = this.loggedAccessRuleWarnings.get(key) ?? "[]";
+      if (earlier === set) return;
+      // Those over an extract come with its plan: one still being made takes
+      // none of them back.
+      if (pkg.isPlanningExtracts()) {
+         const before = new Set(
+            (JSON.parse(earlier) as unknown[]).map((w) => JSON.stringify(w)),
+         );
+         const isLogged = (JSON.parse(set) as unknown[]).every((w) =>
+            before.has(JSON.stringify(w)),
+         );
+         if (isLogged) return;
+      }
+      this.loggedAccessRuleWarnings.set(key, set);
+      for (const { code, model, subject, message } of warnings) {
+         logger.warn("A warning of an access rule of a package", {
+            environmentName: this.environmentName,
+            packageName,
+            ...(versionId !== undefined && { versionId }),
+            code,
+            model,
+            subject,
+            warning: message,
+         });
+      }
+   }
+
+   /**
+    * `pkg`'s metadata as a read answers it. The warnings of its access rules
+    * are for its author and its operator: they are in it only for a package
+    * that watch mode serves from its source directory, whose reader is its
+    * author, or where `forAuthor` says that the caller published or bound it.
+    * Watch mode is chosen at launch, so two reads never differ by what is
+    * loaded.
+    */
+   public metadataForRead(pkg: Package, forAuthor = false): ApiPackage {
+      return pkg.getPackageMetadata({
+         accessRuleWarnings: forAuthor || this.isLive(pkg.getPackageName()),
+      });
    }
 
    /** Whether `packageName` is served from its source directory (watch mode). */
@@ -3142,8 +3204,14 @@ export class Environment {
             // listVersionEntries), so it skips loading the latest.
             if (options.operational) return undefined;
             if (!load)
-               return await this.listedUnloadedVersionedPackage(packageName);
-            return await this.listedVersionedPackage(packageName);
+               return await this.listedUnloadedVersionedPackage(
+                  packageName,
+                  options.accessRuleWarnings,
+               );
+            return await this.listedVersionedPackage(
+               packageName,
+               options.accessRuleWarnings,
+            );
          }
          // A slim `/status` entry reads only the binding, so it skips
          // the package's metadata and the warnings computed with it.
@@ -3154,7 +3222,10 @@ export class Environment {
          if (resident !== undefined) {
             loaded = resident;
             if (slim) return this.statusEntry(packageName, loaded);
-            metadata = resident.getPackageMetadata();
+            metadata = this.metadataForRead(
+               resident,
+               options.accessRuleWarnings,
+            );
          } else if (this.loadsInFlight.has(packageName)) {
             if (!options.includeLoading) {
                return undefined;
@@ -3193,7 +3264,7 @@ export class Environment {
                false,
             );
             if (slim) return this.statusEntry(packageName, loaded);
-            metadata = loaded.getPackageMetadata();
+            metadata = this.metadataForRead(loaded, options.accessRuleWarnings);
          }
          metadata.name = packageName;
          if (options.operational || notResident) {
@@ -4987,8 +5058,15 @@ export class Environment {
     * description is the package's own when a request set one (the version's
     * publisher.json description otherwise).
     */
-   public async describePackage(pkg: Package): Promise<ApiPackage> {
-      const metadata = pkg.getPackageMetadata();
+   public async describePackage(
+      pkg: Package,
+      /** `forAuthor`: the answer to a publish or a bind, or what `--check` lists. */
+      { forAuthor = false }: { forAuthor?: boolean } = {},
+   ): Promise<ApiPackage> {
+      // A bind may be the first to learn from the database what a rule
+      // compares: what its answer carries is in the log too.
+      if (forAuthor) this.logAccessRuleWarnings(pkg);
+      const metadata = this.metadataForRead(pkg, forAuthor);
       const versionId = metadata.versionId;
       if (!this.versionService || !versionId) {
          return metadata;
@@ -5011,6 +5089,7 @@ export class Environment {
     */
    private async listedVersionedPackage(
       packageName: string,
+      forAuthor = false,
    ): Promise<ApiPackage> {
       const latest = await this.versionService!.latestOf(packageName);
       if (latest === null) {
@@ -5028,7 +5107,10 @@ export class Environment {
             versionId: VersionRef.parse(latest),
          },
       );
-      return { ...(await this.describePackage(loaded)), name: packageName };
+      return {
+         ...(await this.describePackage(loaded, { forAuthor })),
+         name: packageName,
+      };
    }
 
    /**
@@ -5038,11 +5120,12 @@ export class Environment {
     */
    private async listedUnloadedVersionedPackage(
       packageName: string,
+      forAuthor = false,
    ): Promise<ApiPackage> {
       const loaded = this.versionService!.peekLatestLoaded(packageName);
       if (loaded !== undefined) {
          return {
-            ...(await this.describePackage(loaded)),
+            ...(await this.describePackage(loaded, { forAuthor })),
             name: packageName,
          };
       }
@@ -5639,6 +5722,10 @@ export class Environment {
             },
             onVersionDeleted: (packageName, versionId) => {
                this.releaseHeld(packageName, versionId);
+               // Published again, it is logged again.
+               this.loggedAccessRuleWarnings.delete(
+                  versionKey(packageName, versionId),
+               );
                this.forgetVersionTransientFailures(
                   this.versionTransientFailures(packageName, versionId),
                );
@@ -5806,6 +5893,8 @@ export class Environment {
             },
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.transition(packageName, { type: "versionServing" });
+               // For its operator: no read of the version carries them.
+               this.logAccessRuleWarnings(loaded);
                // A publish binds before its version has a row to keep it by.
                void this.peekSlot(
                   packageName,
@@ -7140,6 +7229,18 @@ export class Environment {
          ...this.versionHolder.served(held),
       });
       this.recordsOf.set(loaded, held.record);
+      // An extract plan that lands after the load may add to the warnings
+      // of its access rules, which no read carries: they are logged then.
+      if (!dryRun) {
+         loaded.extractPlanLanded = () => {
+            // A copy that is not yet served is logged once it is; one that
+            // was deleted or replaced has nothing more to say.
+            const served = isUnversioned
+               ? this.packages.get(packageKeyOf(packageName))
+               : this.peekVersion(packageName, held.row.versionId);
+            if (served === loaded) this.logAccessRuleWarnings(loaded);
+         };
+      }
       await this.readKeptTables(loaded);
       if (isUnversioned) {
          this.attachDeploymentFacts(loaded);
@@ -8007,6 +8108,12 @@ export class Environment {
                onlyIfMoved: options.onlyIfMoved,
                keepsServing: options.keepServingOnTransient,
             });
+            // A bind may be the first to ask the database what a rule
+            // compares: logged again only when the warnings changed.
+            if (error === undefined) {
+               const bound = this.peekVersion(packageName, versionId);
+               if (bound) this.logAccessRuleWarnings(bound);
+            }
             return error !== undefined;
          },
       );
@@ -8724,6 +8831,8 @@ export class Environment {
       recordAnnotationFindings(pkg.annotationFindingWarnings());
       // The deprecated forms its warnings name.
       recordDeprecatedFindings(pkg.getPackageMetadata().warnings);
+      // For its operator: no read of the package carries them.
+      this.logAccessRuleWarnings(pkg);
       this.notifyPackageLoaded(pkg);
       // Serving, and a package that failed earlier is fixed without a restart.
       this.transition(packageName, { type: "loaded" });
@@ -10349,7 +10458,7 @@ export class Environment {
          loaded.getLastCompile(),
          loaded,
       );
-      return loaded.getPackageMetadata();
+      return this.metadataForRead(loaded);
    }
 
    /** Apply a metadata PATCH to a loaded package. Caller holds the package mutex. */
@@ -10478,7 +10587,7 @@ export class Environment {
          _package.getLastCompile(),
          _package,
       );
-      return _package.getPackageMetadata();
+      return this.metadataForRead(_package);
    }
 
    /**
@@ -11618,6 +11727,10 @@ export class Environment {
       this.liveRoots.delete(packageName);
       // The delete is committed; cleaning up must not turn it into a failure.
       for (const versionId of deletedVersions) {
+         // Published again, its warnings are logged again.
+         this.loggedAccessRuleWarnings.delete(
+            versionKey(packageName, versionId),
+         );
          try {
             this.versionDeletedHook?.(packageName, versionId);
          } catch (error) {

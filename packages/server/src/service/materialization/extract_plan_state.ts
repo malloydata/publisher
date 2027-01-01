@@ -62,6 +62,11 @@ export class ExtractPlanState {
       return this.plan;
    }
 
+   /** Whether the latest planning outlasts its bound, so {@link current} throws. */
+   get isPending(): boolean {
+      return this.pending;
+   }
+
    /** The last plan that landed, also while a later one is made. */
    get last(): readonly PlannedExtract[] | undefined {
       return this.landed ? this.plan : undefined;
@@ -148,6 +153,8 @@ export class ExtractPlanState {
     */
    async refresh(
       plan: () => Promise<readonly PlannedExtract[]>,
+      /** Called once this planning's plan is in force, within the bound or after it. */
+      landed: () => void = () => {},
    ): Promise<void> {
       const seq = ++this.seq;
       // It is of the package as it was.
@@ -162,6 +169,7 @@ export class ExtractPlanState {
                if (!latest()) return;
                this.land(made);
                this.pending = false;
+               landed();
             },
             (error: unknown) => {
                settled = true;

@@ -656,7 +656,10 @@ export async function loadFixture(
             return [...unbound, ...unnamed];
          };
          const warningsOf = () =>
-            (pkg.getPackageMetadata().warnings ?? []).map((w) => ({
+            (
+               pkg.getPackageMetadata({ accessRuleWarnings: true }).warnings ??
+               []
+            ).map((w) => ({
                code: (w as { code?: string }).code,
                subject: (w as { subject?: string }).subject,
                message: (w as { message?: string }).message,

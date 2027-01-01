@@ -120,6 +120,9 @@ rely on the rule. It covers the conditions and joins that the source and the ext
 declare. Hold conditions in measures, views and callers' queries to the same rule, and mark a
 given that decides access `#(secure)`.
 
+[Where this warning is shown](authorize.md#where-the-warnings-of-access-rules-are-shown) is the same as for the
+others of access rules.
+
 ### Joining extracts from two connections
 
 ```malloy

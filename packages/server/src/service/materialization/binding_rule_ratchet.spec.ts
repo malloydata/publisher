@@ -375,7 +375,8 @@ const PLAN_READS: Ratchet = {
          "withServePaths previewCopies refusedReadThrough",
       "service/materialization/simulated_build.ts": `plannedInstructions simulateTable refusedBeforeRender
          simulateBuildUnmetered`,
-      "service/package/package.ts": "definitionReplanWarnings copiesAsIfBuilt",
+      "service/package/package.ts":
+         "definitionReplanWarnings copiesAsIfBuilt isPlanningExtracts",
    },
 };
 
