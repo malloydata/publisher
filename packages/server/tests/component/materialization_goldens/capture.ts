@@ -126,7 +126,9 @@ export async function recordingOverlays<T>(
       "makeSaves",
    ).mockImplementation(function (this: PackageLoadPool, request) {
       return (request.job as { written?: unknown }).written
-         ? runSavesJob(request.job, request.read)
+         ? runSavesJob(request.job, (missing) =>
+              request.read(missing, new AbortController().signal),
+           )
          : saves.call(this, request);
    });
    try {
