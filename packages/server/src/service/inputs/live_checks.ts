@@ -15,13 +15,14 @@ import { errMessage } from "../../utils";
 import { connectionIdentity } from "../address/connection_identity";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import {
+   bigQueryDefaultProject,
    dialectOfConnectionType,
    extractScopeOf,
    managedSchemasOf,
    publisherSchemasOf,
 } from "../connections/connection_type";
 import type { AuthorSqlFact } from "../model/author_sql_facts";
-import { inputKey } from "../model/ir/column_reads";
+import { inputKey, inputOfKey } from "../model/ir/column_reads";
 import {
    type CheckerParts,
    InputChecker,
@@ -44,12 +45,17 @@ import { InputObservations } from "./observations";
 import { isFileToCheck, OwnFiles } from "./own_files";
 import { askPermit, type PermitAnswer, type PermitRequest } from "./permit";
 import {
+   type HeldContract,
+   type LiveReads,
    liveReads,
    type QueryWithGivens,
    ReachedSqlLists,
+   versionInput,
 } from "./query_reads";
 import type { InputName } from "./read_inputs";
 import type { InputVerdict } from "./verdict";
+import { AskedNames, type CompiledFor, type LedElsewhere } from "./asked_names";
+import type { DestinationMove } from "../materialization/domain/destination_table_path";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -66,10 +72,14 @@ export interface ConnectionSettings {
    destinations?: readonly ApiConnection[];
    /** When its settings were last edited, or read at the start. */
    editedAt: Date;
+   /** How it moves the tables of a package that is bound for extracts there, if it can. */
+   movesTo?(): DestinationMove | undefined;
 }
 
 /** An environment's connections, as a check reads them. */
 export interface CheckedConnections {
+   /** Another number after each edit of a connection or a storage destination, and in each environment. */
+   edits(): number;
    /** Undefined once the connection is removed. */
    settings(connectionName: string): ConnectionSettings | undefined;
    open(connectionName: string): Promise<Connection>;
@@ -97,6 +107,9 @@ const NEEDS_COMPUTE: ReadonlySet<string> = new Set([
    "databricks",
    "motherduck",
 ]);
+
+/** A `virtual()` handle is the table of its name. */
+const BY_NAME = { tableOf: (_: string, handle: string) => handle };
 
 const systemClock: CheckClock = {
    now: () => new Date(),
@@ -142,6 +155,11 @@ export class LiveChecks {
    private readonly ownFiles = new Map<string, OwnFiles>();
    /** By version, the inputs that were found broken since it is held, by `inputKey`. */
    private readonly wereBroken = new Map<string, Set<string>>();
+   /** By version, what it was compiled for, and how its names stand since the last edit. */
+   private readonly compiledFor = new Map<
+      string,
+      { compiled: CompiledFor; at?: number; names?: AskedNames }
+   >();
    private readonly clock: CheckClock;
    private readonly sqlLists = new ReachedSqlLists();
    /** The dialects of opened connections, by identity: a proxy's is its remote's. */
@@ -176,15 +194,26 @@ export class LiveChecks {
     * Holds the whole `contract` of a version, in place of an earlier one.
     * Starts no check. An input of `refusedBefore`, the verdicts that an earlier
     * release left, by `inputKey`, stays refused until a check has read it.
+    * `compiledFor`: what its names led to, from the version's file.
     */
    hold(
       version: VersionKey,
       contract: VersionContract,
       {
          refusedBefore,
-      }: { refusedBefore?: ReadonlyMap<string, InputVerdict> } = {},
+         compiledFor,
+      }: {
+         refusedBefore?: ReadonlyMap<string, InputVerdict>;
+         compiledFor?: CompiledFor;
+      } = {},
    ): void {
       this.forget(version);
+      if (compiledFor) {
+         const { readAt, dialects } = compiledFor;
+         this.compiledFor.set(versionKeyOf(version), {
+            compiled: { readAt, dialects },
+         });
+      }
       this.held.hold(version, contract, refusedBefore);
    }
 
@@ -197,6 +226,66 @@ export class LiveChecks {
       const key = versionKeyOf(version);
       this.ownFiles.delete(key);
       this.wereBroken.delete(key);
+      this.compiledFor.delete(key);
+   }
+
+   /** How the names of a held version stand by the settings of now; undefined where nothing says what it was compiled for. */
+   private namesOf(version: VersionKey): AskedNames | undefined {
+      const held = this.compiledFor.get(versionKeyOf(version));
+      const connections = this.parts.connections(version.environmentId);
+      if (!held || !connections) return undefined;
+      const at = connections.edits();
+      if (!held.names || held.at !== at) {
+         held.at = at;
+         held.names = new AskedNames(held.compiled, (name) => {
+            const settings = connections.settings(name);
+            if (!settings) return undefined;
+            const { config } = settings;
+            const connectionType = String(config.type);
+            return {
+               name,
+               connectionType,
+               bigQueryProject: bigQueryDefaultProject(config),
+               movesTo: settings.movesTo?.(),
+               dialect: dialectOfConnectionType(connectionType),
+            };
+         });
+      }
+      return held.names;
+   }
+
+   /** The first table that `reads` reach and that a name of the version no longer leads to. */
+   private ledElsewhere(
+      version: VersionKey,
+      contract: HeldContract,
+      { reached, inputs }: Pick<LiveReads, "reached" | "inputs">,
+      isStored: ToPermit["isStored"],
+   ): { input: VersionInput; finding: LedElsewhere } | undefined {
+      const names = this.namesOf(version);
+      if (!names) return undefined;
+      const judged = new Set<string>();
+      for (const input of inputs) {
+         const { connectionName, handle, kind } = input.contract;
+         judged.add(inputKey(connectionName, handle));
+         if (kind !== "table") continue;
+         const led = names.table(connectionName, handle, () =>
+            isStored(connectionName, handle),
+         );
+         if (typeof led !== "string") return { input, finding: led };
+      }
+      // One that the contract does not hold any more was compiled all the same.
+      for (const key of reached) {
+         const led = judged.has(key) ? undefined : names.refused.get(key);
+         if (!led) continue;
+         const input: InputContract = {
+            ...inputOfKey(key),
+            kind: "table",
+            origin: "inferred",
+            columns: [],
+         };
+         return { input: versionInput(contract, input, BY_NAME), finding: led };
+      }
+      return undefined;
    }
 
    private noteBroken(version: VersionKey, input: InputContract): void {
@@ -327,11 +416,19 @@ export class LiveChecks {
             inputs.filter(isFileToCheck),
          ),
       );
+      const names = this.namesOf(version);
       return inputs.map(({ contract, capturedBy }, i) => {
-         if (states[i].verdict.state === "broken") {
+         const led = names?.refused.get(
+            inputKey(contract.connectionName, contract.handle),
+         );
+         // In place of what a check found: that is of the table it led to.
+         const state: InputState = led
+            ? { verdict: { state: "broken", finding: led } }
+            : states[i];
+         if (state.verdict.state === "broken") {
             this.noteBroken(version, contract);
          }
-         return [contract, states[i], capturedBy] as const;
+         return [contract, state, capturedBy] as const;
       });
    }
 
@@ -412,6 +509,10 @@ export class LiveChecks {
             connectionScopes(named, connectionOf, (name) =>
                this.isConfigured(version.environmentId, name),
             ),
+         ledElsewhere: () => {
+            const led = this.ledElsewhere(version, contract, reads, isStored);
+            return led && { kind: "input", ...led };
+         },
          runs,
          reportsBreaks,
          asRead,

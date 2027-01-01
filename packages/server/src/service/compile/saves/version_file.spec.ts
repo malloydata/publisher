@@ -142,6 +142,22 @@ describe("the file of a version", () => {
             reason: "missing",
          });
       }
+      const [place] = VERSION.readAt;
+      const [dialect] = VERSION.dialects;
+      for (const wrong of [
+         { readAt: {} },
+         { readAt: [place, null] },
+         { readAt: [{ ...place, held: undefined }] },
+         { dialects: "postgres" },
+         { dialects: [{ ...dialect, dialect: 1 }] },
+      ]) {
+         const file = { ...VERSION, ...wrong } as unknown as VersionFile;
+         await files.put(key("b"), file);
+         expect(await files.get(key("b"))).toEqual({
+            found: false,
+            reason: "missing",
+         });
+      }
    });
 
    it("is told damaged from missing", async () => {

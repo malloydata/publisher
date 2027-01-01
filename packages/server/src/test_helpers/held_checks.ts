@@ -17,7 +17,9 @@ export const NO_CHECKS: HeldChecks = {
 };
 
 /** The checks over one environment, with a store that a next start reads. */
-export function checksOver(environment: Environment) {
+export function checksOver(
+   environment: Pick<Environment, "catalogId" | "checkedConnections">,
+) {
    let rows: readonly StoredInputObservation[] = [];
    const store = {
       listInputObservations: async () => [...rows],

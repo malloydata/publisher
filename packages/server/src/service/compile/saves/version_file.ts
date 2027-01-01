@@ -207,6 +207,13 @@ function asHeld(version: VersionFile): VersionFile {
    };
 }
 
+/** Whether `list`, read from a disk, has a text under each of `names` in each entry. */
+const listsTexts = (list: unknown, names: readonly string[]): boolean =>
+   Array.isArray(list) &&
+   list.every((each: Record<string, unknown> | null) =>
+      names.every((name) => typeof each?.[name] === "string"),
+   );
+
 export class VersionFiles {
    private readonly saves: SaveStore;
    /** The version files alone, by their keys. */
@@ -235,8 +242,11 @@ export class VersionFiles {
          : await this.store.get(key);
       if (!read.found) return read;
       const version = written ?? asHeld(read.value as VersionFile);
-      // Written by a build that did not record them: it is made again.
-      if (!version.readAt || !version.dialects) {
+      // Written by a build that did not record them, or damaged: it is made again.
+      if (
+         !listsTexts(version.readAt, ["connection", "asked", "held"]) ||
+         !listsTexts(version.dialects, ["name", "dialect"])
+      ) {
          return { found: false, reason: "missing" };
       }
       const { storedTables } = version;

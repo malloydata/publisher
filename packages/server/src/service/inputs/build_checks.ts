@@ -12,7 +12,7 @@
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import type { InputChecker, InputState, VersionInput } from "./checker";
 import type { PermitRequest } from "./permit";
-import { liveReads, sqlReached } from "./query_reads";
+import { type LiveReads, liveReads, sqlReached } from "./query_reads";
 import type { CompiledQuery } from "./refusal";
 
 /**
@@ -53,7 +53,7 @@ export function readsOfBuild(
    }: { built: CompiledQuery; written: Parameters<typeof sqlReached>[0] },
    contract: Parameters<typeof liveReads>[1],
    settings: Parameters<typeof liveReads>[2],
-): Pick<PermitRequest, "reads" | "sql"> {
+): Pick<PermitRequest, "sql"> & { reads: LiveReads } {
    return {
       reads: liveReads({ ...built, asWritten: written }, contract, settings),
       sql: sqlReached(written),

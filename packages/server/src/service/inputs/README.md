@@ -90,6 +90,11 @@ The other outside imports below are ratchet entries in
   environment's connections and the contracts of the versions it holds
   ([`held_inputs.ts`](./held_inputs.ts)). It answers permits, checks a version
   on request, and says how its inputs stand.
+- [`where_read.ts`](./where_read.ts): where a connection reads a table that a model asks
+  for, by its settings alone. [`asked_names.ts`](./asked_names.ts) compares that with where
+  a version read it (`readAt` and `dialects` of its version file): which tables a name no
+  longer leads to, which connections have another dialect, and what the settings cannot say.
+  Both are pure.
 - [`input_state.ts`](./input_state.ts): what an operator is told of an input, from
   the checker's state: its row in `GET …/inputs`, and its findings. Pure.
 - [`contract_location.ts`](./contract_location.ts): allowed locations and

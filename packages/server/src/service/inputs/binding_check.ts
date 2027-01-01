@@ -40,7 +40,7 @@ import { releaseSpelling } from "../materialization/domain/native_synonyms";
 import { nativeRelation } from "./native_relation";
 import { currentRelease, releaseText } from "./release";
 import { redactSecrets } from "../../redaction";
-import { findingWording } from "../../finding_wording";
+import { callerWording, findingWording } from "../../finding_wording";
 import {
    columnNamed,
    diffColumns,
@@ -1358,7 +1358,7 @@ export function unplannedTableWhy(reason: RefusedReason): string {
  * manifest left out and which a gateway strips.
  */
 export function statusFinding(finding: LoadFinding): LoadFinding {
-   const words = findingWording(finding.code);
+   const words = callerWording(finding);
    return {
       id: finding.id,
       scope: finding.scope,

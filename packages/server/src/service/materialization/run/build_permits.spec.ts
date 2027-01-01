@@ -102,6 +102,7 @@ beforeEach(async () => {
          putInputObservations: async () => {},
       }),
       connections: () => ({
+         edits: () => 0,
          settings: () => ({
             config: WAREHOUSE as never,
             editedAt: new Date(0),

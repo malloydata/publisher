@@ -73,11 +73,48 @@ export function findingWording(
  * Worded for the source-scope codes a refusal carries; a package- or
  * model-scope code has its own error (`MODEL_REFUSED`, `VERSION_LOAD_REFUSED`).
  */
-export function refusalClause(code: string, readThrough = false): string {
+export function refusalClause(
+   finding: { code: string; message: string },
+   readThrough = false,
+): string {
    return lowercased(
-      wordingFor(code, readThrough ? READ_THROUGH : REFERRED).message,
+      wordingOf(finding, readThrough ? READ_THROUGH : REFERRED).message,
    );
 }
+
+/** `finding`'s text in the caller's form, which names no source. */
+export function callerWording(finding: { code: string; message: string }): {
+   message: string;
+   why: string;
+} {
+   const words = wordingOf(finding, ANONYMOUS);
+   return { message: capitalized(words.message), why: words.why };
+}
+
+const ANOTHER_KIND = "is now another kind of database.";
+
+/**
+ * That a connection is another kind of database than the version was published
+ * on. `reader` is what reads through it: `source orders`, `this query`.
+ */
+export const anotherKindWording = (
+   reader: string,
+): { message: string; why: string } => ({
+   message: `A connection that ${reader} reads through ${ANOTHER_KIND}`,
+   why: "Set the connection back to the kind of database the version was published on, or publish a new version of the package.",
+});
+
+/**
+ * By its code, except for a connection of another kind: its code is also that
+ * of inputs that could not be checked, and this one was, so its message tells.
+ */
+const wordingOf = (
+   { code, message }: { code: string; message: string },
+   s: Subject,
+): { message: string; why: string } =>
+   message.endsWith(ANOTHER_KIND)
+      ? anotherKindWording(s.it)
+      : wordingFor(code, s);
 
 function wordingFor(
    code: string,
@@ -212,6 +249,11 @@ function wordingFor(
          return {
             message: `${s.its("input")} could not be checked.`,
             why: "The binding check could not check the table the version's contract is bound to against its declared type, for a reason other than a missing column or a type mismatch, or an extract it reads was refused with no code of its own. A read the database refused (a revoked grant, a table no longer visible) is load-check-incomplete, not this. It is checked again on the next load.",
+         };
+      case "load-table-resolves-elsewhere":
+         return {
+            message: `A table name that ${s.it} uses leads to another table now.`,
+            why: "The settings of its connection send the name elsewhere than when the version was published. Set them back, and the version answers again with no reload. Or publish a new version of the package, which reads the table that the name leads to now.",
          };
       case "load-nothing-servable":
          return {

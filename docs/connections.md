@@ -159,6 +159,14 @@ The Docker image already sets `NODE_EXTRA_CA_CERTS` to its Amazon RDS bundle
 (`/etc/ssl/certs/rds-global-bundle.pem`), and the variable names one file. If you also connect to RDS,
 point it at a file holding both.
 
+## BigQuery default project
+
+`defaultProjectId` is the project of a table name that does not give one, such as
+`bigquery.table('dataset.table')`. Set it also where the credential would give the project. A
+published version is refused when a table name leads to another project than it was published with,
+and the server can tell that only from the settings
+([inputs.md](inputs.md#when-a-connection-no-longer-fits-a-version)).
+
 ## BigQuery service-account impersonation
 
 A BigQuery connection can run as a dedicated service account without holding any key

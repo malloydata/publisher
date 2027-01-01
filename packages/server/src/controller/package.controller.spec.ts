@@ -1577,7 +1577,8 @@ describe("PackageController.dryRunPackage", () => {
       };
       /** A staged copy whose findings the record's verdicts decide. */
       const staged = () => {
-         let findings: { severity: string; code: string }[] = [];
+         let findings: { severity: string; code: string; message: string }[] =
+            [];
          return {
             ...loadedPackage,
             getInputContract: () => contract,
@@ -1594,7 +1595,11 @@ describe("PackageController.dryRunPackage", () => {
                   [...verdicts.values()].some((v) => v.verdict === "refused")
                ) {
                   findings = [
-                     { severity: "error", code: "load-nothing-servable" },
+                     {
+                        severity: "error",
+                        code: "load-nothing-servable",
+                        message: "No source of the package can be served.",
+                     },
                   ];
                }
                return true;

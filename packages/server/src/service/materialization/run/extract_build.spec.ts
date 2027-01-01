@@ -335,6 +335,7 @@ describe("what an extract build reports", () => {
                   queryName,
                   {
                      code: "load-type-field-mismatch",
+                     message: "Its type changed.",
                      why: "Publish it again.",
                   } as LoadFinding,
                   undefined,

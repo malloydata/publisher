@@ -161,7 +161,9 @@ one, so the host keeps it. [Inputs](inputs.md#2-contracts) has the whole rule; i
    hash. A server that already has the file of that hash reads nothing.
 3. **Set `inputs.policy` to `host`** on each server. A break against a contract that the host named
    then refuses the sources that read the input. A break against one that the server captured itself
-   is only reported, except for a source with an access rule. `require` also refuses every query on a
+   is only reported, except for a source with an access rule. Under every value, what reads a table
+   name that an edit of a connection sent to another table is refused
+   ([inputs.md](inputs.md#when-a-connection-no-longer-fits-a-version)). `require` also refuses every query on a
    version whose contract the host has not named; use it only once the host names them all.
    While a return to 0.30.x is possible, set it with the variable `PUBLISHER_INPUTS_POLICY`, which
    0.30.x ignores; it does not start with the setting in the file or on the command line.

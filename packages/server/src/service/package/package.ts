@@ -80,6 +80,7 @@ import {
    throwIfLoadAborted,
 } from "../sessions/package_load_deadline";
 import type { ExtractReaderStoredSource } from "../materialization/domain/plan_input";
+import { isBoundIn } from "../materialization/domain/binding";
 import { namesExtractAddress } from "../materialization/domain/extract_generation";
 import {
    inheritDigestConnections,
@@ -756,14 +757,6 @@ export function buildPackageSandbox(packagePath: string): DuckDBConnection {
       ...sandboxedDuckDBOptions(packagePath),
    });
 }
-
-/** Whether `handle` is how a read of a table bound in `snapshot` names it. */
-const isBoundIn = (
-   { bindings, entries }: Pick<Snapshot, "bindings" | "entries">,
-   handle: string,
-): boolean =>
-   Object.hasOwn(entries, handle) ||
-   bindings.some((bound) => bound.virtualHandle === handle);
 
 /** The finding of the file `path`, which did not compile, as `error` says. */
 function fileRefused(
@@ -1690,8 +1683,9 @@ export class Package implements LoadGatedPackage {
                     modelPath,
                     declares: (name) =>
                        Object.hasOwn(model.getModelDef()?.contents ?? {}, name),
-                    isStored: (handle) =>
-                       pinned !== undefined && isBoundIn(pinned, handle),
+                    isStored: (connectionName, handle) =>
+                       pinned !== undefined &&
+                       isBoundIn(pinned, connectionName, handle),
                  });
          },
          // The query has failed already, and gets its own error.
@@ -3629,7 +3623,7 @@ export class Package implements LoadGatedPackage {
     */
    private isStoredRelation(connectionName: string, handle: string): boolean {
       return (
-         isBoundIn(this.mz.binding.servedSnapshot(), handle) ||
+         isBoundIn(this.mz.binding.servedSnapshot(), connectionName, handle) ||
          this.inputReads.some(
             (read) =>
                read.extractTarget &&
@@ -4142,7 +4136,8 @@ export class Package implements LoadGatedPackage {
                {
                   sourceName: name,
                   modelPath,
-                  isStored: (handle) => compiled?.tables?.has(handle) === true,
+                  isStored: (_, handle) =>
+                     compiled?.tables?.has(handle) === true,
                   readsWhole: true,
                },
             );

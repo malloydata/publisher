@@ -31,20 +31,71 @@ export interface HeldServer {
    close(): Promise<void>;
 }
 
+/** The connections that the checks see: with the settings of `told`, as the versions are made over. */
+function connectionsAsTold(
+   { environment }: ContractServer,
+   told: () => Partial<StartingEnvironment>,
+) {
+   let before: string | undefined;
+   let edits = 0;
+   return (): ReturnType<typeof environment.checkedConnections> => {
+      const own = environment.checkedConnections();
+      const configs = told().connections?.();
+      const now = configs && JSON.stringify(configs);
+      if (now !== before) edits++;
+      before = now;
+      return {
+         ...own,
+         edits: () => own.edits() + edits,
+         settings: (name) => {
+            const settings = own.settings(name);
+            const config = configs
+               ? configs.find((each) => each.name === name)
+               : settings?.config;
+            return settings && config && { ...settings, config };
+         },
+      };
+   };
+}
+
 export async function heldServer(
    /** Stands before the pool's own. */
    around: (makeSaves: MakeSaves) => MakeSaves = (makeSaves) => makeSaves,
    /** What the versions held are told of their environment, in place of its own. */
    told: () => Partial<StartingEnvironment> = () => ({}),
    connections?: Parameters<typeof contractServer>[0],
-   /** Of the saves of another server, which removes it. */
-   sharedDirectory?: string,
+   {
+      sharedDirectory,
+      isNameUnchecked = false,
+   }: {
+      /** Of the saves of another server, which removes it. */
+      sharedDirectory?: string;
+      /**
+       * The checks see the environment's own connections, not those of `told`, and judge
+       * no table name by where it leads now. For a spec whose `told` says that its DuckDB
+       * is another kind of database: each query would be refused.
+       */
+      isNameUnchecked?: boolean;
+   } = {},
 ): Promise<HeldServer> {
    const directory =
       sharedDirectory ?? fs.mkdtempSync(path.join(os.tmpdir(), "held-server-"));
    const pool = new PackageLoadPool(1);
    const server = await contractServer(connections);
-   const { held: checks } = await checksOver(server.environment)();
+   const { held: real } = await checksOver({
+      catalogId: () => server.environment.catalogId(),
+      checkedConnections: connectionsAsTold(
+         server,
+         isNameUnchecked ? () => ({}) : told,
+      ),
+   })();
+   const checks: typeof real = isNameUnchecked
+      ? {
+           ...real,
+           hold: (version, contract, { compiledFor: _, ...rest } = {}) =>
+              real.hold(version, contract, rest),
+        }
+      : real;
    const saves = { makeSaves: around((request) => pool.makeSaves(request)) };
    const maker = new VersionMaker(saves);
    const held = new HeldVersions({

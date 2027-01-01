@@ -229,6 +229,7 @@ describe("value index build over a refused source", () => {
             read: read(async (req) => {
                throw new SourceRefusedError(req.source, {
                   code,
+                  message: "",
                   why: "",
                } as LoadFinding);
             }),
