@@ -26,14 +26,15 @@
    "changes": [
       "The first saved models.",
       "A model file's key holds no list of connection names.",
-      "A note on #(freshness) is a finding, which a save holds."
+      "A note on #(freshness) is a finding, which a save holds.",
+      "A near miss of #(classification) or #(carries) fails the load, as a save's findings say."
    ],
    "sqlFacts": {
       "core/native_type_names.ts": "a66f7f0eca80ecf32affd1942ae3381c6037bc2fb6cfb740ece64e83b24d8b37",
       "model/author_sql_inventory.ts": "95bba814517ba1e2cf5514812052ee6aa41606a7b626badc162a20a2884a227d"
    },
    "storedTables": "4a7d70c1b1c7e9efddac8926b3331259148fd81503b84758b0f6445d06fda399",
-   "listings": "982c54b8e99214b5f235bc5d37d310ce0a6c7dda63994445335490cb2fee47e8",
+   "listings": "a3e629b868b0535883cdacf7435eb93499f50e66111c46a003d30d93c9f6c51a",
    "sqlRules": {
       "connections/managed_catalog_scope.ts": "d3ca117836bec0b5321480a00d43ed16b5146a6f6538be02f3f9bc34fdbc426e",
       "core/quoting.ts": "cdf22e0fd4aff470a1e2173489171c7d70ad6425f1166af482f833d7cdb00232",

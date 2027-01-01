@@ -51,12 +51,17 @@ describe("annotationNearMisses", () => {
    for (const [text, meant] of nearMisses) {
       it(`reads \`${text}\` as an attempt at \`${meant}\``, () => {
          const [finding] = scan(text);
-         // A near miss of a materialization route fails the load; any other
-         // only warns.
+         // A near miss of a materialization route, or of one that governs
+         // classification, fails the load; any other only warns.
          expect(finding).toMatchObject(
             meant.startsWith("#@ ")
                ? { code: MATERIALIZATION_NEAR_MISS_CODE, outcome: "malformed" }
-               : { code: ANNOTATION_NEAR_MISS_CODE, outcome: "unservable" },
+               : /carries|classification/.test(meant)
+                 ? {
+                      code: ANNOTATION_ACCESS_NEAR_MISS_CODE,
+                      outcome: "malformed",
+                   }
+                 : { code: ANNOTATION_NEAR_MISS_CODE, outcome: "unservable" },
          );
          expect(finding?.message).toContain(`did you mean \`${meant}\`?`);
          expect(finding?.rewrite).toStartWith(`write \`${meant}`);
@@ -83,7 +88,6 @@ describe("annotationNearMisses", () => {
          ["#(doc Net (after tax) revenue)", "#(doc)"],
          ["##(docs) the model", "##(doc) the model"],
          ["#|(docs)\nRevenue\n|#", "#|(doc)"],
-         ['#(clasification) "phi.x"', "#(classification)"],
          ["#(dbtt) x", "#(pipeline)"],
       ];
       for (const [text, line] of cases) {
@@ -497,7 +501,7 @@ describe("annotationNearMisses", () => {
       }
    });
 
-   it("reports a governance route spelled near, which is read as the route, refusing one about access", () => {
+   it("reports a governance route spelled near, which is read as the route, and refuses it", () => {
       for (const [text, route] of [
          ['#( classification ) "phi.x"', "classification"],
          ['# (classification) "phi.x"', "classification"],
@@ -513,12 +517,8 @@ describe("annotationNearMisses", () => {
          });
          expect(findings[0]).toMatchObject({
             route,
-            ...(route === "secure"
-               ? {
-                    code: ANNOTATION_ACCESS_NEAR_MISS_CODE,
-                    outcome: "malformed",
-                 }
-               : { code: ANNOTATION_NEAR_MISS_CODE, outcome: "unservable" }),
+            code: ANNOTATION_ACCESS_NEAR_MISS_CODE,
+            outcome: "malformed",
             rewrite: `write \`#(${route})\``,
          });
          expect(findings[0]?.message).toContain("fails closed");
@@ -616,12 +616,17 @@ query: q is orders -> by_b
       ]);
       const findings = annotationNearMisses(notes);
       expect(findings.map((f) => f.code)).toEqual(
-         Array(5).fill(ANNOTATION_NEAR_MISS_CODE),
+         notes.map((n) =>
+            n.subject === "orders"
+               ? ANNOTATION_ACCESS_NEAR_MISS_CODE
+               : ANNOTATION_NEAR_MISS_CODE,
+         ),
       );
-      // The editor's warnings carry each finding's location.
+      // The editor's findings carry each one's location.
       const messages = nearMissLogMessages(modelDef);
-      expect(messages).toHaveLength(5);
-      expect(messages.every((m) => m.severity === "warn" && m.at)).toBe(true);
+      expect(messages.map((m) => [m.severity, m.at !== undefined])).toEqual(
+         notes.map((n) => [n.subject === "orders" ? "error" : "warn", true]),
+      );
    });
 
    // An imported file's notes are that file's to report, but a note this file

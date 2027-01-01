@@ -705,9 +705,8 @@ export interface RouteSpec {
     * (`#(authorize)`, `#(access_filter)`, `#(secure)`). `classification`: what
     * a field is and what a source may expose (`#(classification)`,
     * `#(carries)`). Both are read wide, so they fail closed
-    * ({@link governanceRouteOf}). A near miss of `access` fails the load and
-    * one of `classification` warns (`annotation-access-near-miss`). Required, so a new route says
-    * which it is.
+    * ({@link governanceRouteOf}), and a near miss of either fails the load
+    * (`annotation-access-near-miss`). Required, so a new route says which it is.
     */
    governs: "access" | "classification" | "none";
    /**
@@ -1762,11 +1761,6 @@ export function newPublishRefused(release: string): string {
    );
 }
 
-/** What `release` does with a note an author may take for protection. */
-export function everyLoadRefused(release: string): string {
-   return `${release} fails the load on it, versions already published included`;
-}
-
 /** What to use in place of a word that is no annotation, and what that does. */
 interface AccessWordPointer {
    use: string;
@@ -1849,15 +1843,11 @@ const MASKING_WORDS: ReadonlySet<string> = new Set([
 
 /**
  * The advice for a note whose bracketed name is one of {@link ACCESS_WORDS},
- * in any case or spacing, or `undefined`, and whether the word asks for
- * protection (`refused`) rather than only says what class a field is
- * (`#(pii)`, whose one advice is `#(classification)`). A name with a `/`, `.` or `:`
+ * in any case or spacing, or `undefined`. A name with a `/`, `.` or `:`
  * (`#(acme/private)`) is another tool's and never matches; nor does a bare tag
  * (`# private`), which is the renderer's.
  */
-export function accessWordAdvice(
-   text: string,
-): { advice: string; refused: boolean } | undefined {
+export function accessWordAdvice(text: string): string | undefined {
    const note = text.trimStart();
    if (!BRACKETED_NOTE.test(note.replace(/^##/, "#"))) return undefined;
    const opened = INDEX_ROUTE_WORD.exec(note);
@@ -1870,19 +1860,16 @@ export function accessWordAdvice(
    if (routeOfNote(note) === "" && !/^\s*[)\]>]/.test(after)) return undefined;
    const folded = foldRouteName(word);
    if (!Object.hasOwn(ACCESS_WORDS, folded)) return undefined;
-   const pointers = ACCESS_WORDS[folded];
-   const uses = pointers
+   const uses = ACCESS_WORDS[folded]
       .map(({ use, does }) => `${use}, which ${does}`)
       .join(", or ");
-   return {
-      advice:
-         (MASKING_WORDS.has(folded)
-            ? "nothing in Publisher masks a value: "
-            : "") +
-         `use ${uses}; for another tool's annotation, put the tool's name in ` +
-         `it, as in \`#(acme/${word})\``,
-      refused: pointers.some((pointer) => pointer !== USE_CLASSIFICATION),
-   };
+   return (
+      (MASKING_WORDS.has(folded)
+         ? "nothing in Publisher masks a value: "
+         : "") +
+      `use ${uses}; for another tool's annotation, put the tool's name in ` +
+      `it, as in \`#(acme/${word})\``
+   );
 }
 
 /**

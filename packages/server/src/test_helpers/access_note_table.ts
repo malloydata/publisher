@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What 0.31.0 does with a note that may be taken for an access rule. One
- * table for two releases: 0.30.x warns that 0.31.0 fails the load on exactly
- * the notes under `refused`, and 0.31.0 fails the load on exactly those.
+ * What a load does with a note that may be taken for an access rule: it fails
+ * on exactly the notes under `refused`.
  */
 export const ACCESS_NOTE_TABLE = {
    refused: [
@@ -47,9 +46,7 @@ export const ACCESS_NOTE_TABLE = {
       "##(private)",
       "#(Private)",
       "# (mask) ssn",
-   ],
-   /** About classification: a warning in both releases. */
-   classification: [
+      // About classification: a warning until 0.33.0.
       '#(clasification) "x"',
       '#(Classification) "x"',
       '#(carry) ["x"]',
@@ -60,7 +57,7 @@ export const ACCESS_NOTE_TABLE = {
       "#(pii)",
       "#(sensitive)",
    ],
-   /** Not taken for an access rule in either release, whatever else is said of it. */
+   /** Not taken for an access rule whatever else is said of it. */
    other: [
       "#(score) x",
       "#(secret) x",

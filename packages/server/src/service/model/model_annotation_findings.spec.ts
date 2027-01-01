@@ -210,9 +210,10 @@ describe("the worker's annotation findings", () => {
          // The fixture exercises every family it was written for.
          expect([...new Set(codes)].sort()).toEqual(
             [
-               "book.malloynb:annotation-near-miss",
+               "book.malloynb:annotation-access-near-miss",
                "book.malloynb:secure-invalid",
-               "lib.malloy:annotation-near-miss",
+               "lib.malloy:annotation-access-near-miss",
+               "model.malloy:annotation-access-near-miss",
                "model.malloy:annotation-near-miss",
                "model.malloy:dbmeta-unparseable",
                "model.malloy:doc-invalid",
