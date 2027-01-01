@@ -126,7 +126,9 @@ export function refuseThroughFilesWarnings(
             `In \`${model}\`, ${listed(names)} written over a source that ` +
             `declares freshness.fallback="refuse" in a file that this one does ` +
             `not import. A query that has no stored table to read answers 409 ` +
-            `SOURCE_REFUSED, never live. Build the table, or remove the declaration.`,
+            `SOURCE_REFUSED, never live. Build the table, or remove \`refuse\` from ` +
+            `that source. If a query still answers 409 with the table built, ` +
+            `import the stored source into this file too.`,
       };
    });
 }
