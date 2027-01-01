@@ -319,6 +319,12 @@ export interface VersionHost<P> {
     */
    recheckUnarchived?(packageName: string, versionId: string): Promise<void>;
    /**
+    * The version served from `folder` is deleted: one published there again shares
+    * nothing with its in-memory DuckDB. Called holding the version's lock, before
+    * that publish can start.
+    */
+   endVersionSandbox?(folder: string): void;
+   /**
     * A version was deleted (its row is gone): stop any build of it, then
     * reclaim what it alone owns (its `scope: version` tables), as an archive
     * does. Runs in the background; must not throw.
@@ -1873,6 +1879,7 @@ export class VersionService<P = unknown> {
             `${packageName}@${versionId}@${current.contentHash}`,
          );
          this.publishedManifests.delete(`${packageName}@${current.dirName}`);
+         host.endVersionSandbox?.(this.folderPath(current));
          if (this.latestSeen.get(packageName) === versionId) {
             this.latestSeen.delete(packageName);
          }

@@ -207,6 +207,7 @@ import { operatorLlmConfigured } from "../../config";
 import { findingWording } from "../../finding_wording";
 import {
    queryBoundaryActive,
+   manifestProblemError,
    readPackageManifest,
 } from "../core/package_manifest";
 import {
@@ -266,6 +267,7 @@ import {
    invalidatedInstanceOf,
    isDuckDBConnectionClosed,
    ownDuckDBConnection,
+   ownsOpenDuckDBConnection,
 } from "../duckdb/duckdb_hard_close";
 import { fatalErrorType, watchDuckDBKillers } from "../../duckdb_fatal";
 import {
@@ -1779,7 +1781,7 @@ export class Package implements LoadGatedPackage {
    public static async refuseUnreadableManifest(folder: string): Promise<void> {
       await Package.validatePackageManifestExistsOrThrowError(folder);
       const read = await readPackageManifest(folder);
-      if (!("manifest" in read)) throw new PackageManifestError(read.message);
+      if (!("manifest" in read)) throw manifestProblemError(read);
    }
 
    /** `files`: what the folder held before the models that it answers from were compiled. */
@@ -6145,6 +6147,20 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
+    * Join the DuckDB sandbox of `replaced`, the copy that this one replaced, before
+    * that copy lets go of it: the sandbox is in memory and closes with its last
+    * holder, and the tables stored in it exist nowhere else. This copy opens its own
+    * hold only when something reads it, which may be later. With no stored table that
+    * it serves in it, it closes once idle.
+    */
+   public async keepSandboxOf(replaced: Package): Promise<void> {
+      if (this.released || !ownsOpenDuckDBConnection(replaced.malloyConfig)) {
+         return;
+      }
+      await this.getMalloyConnection(PACKAGE_SANDBOX_CONNECTION);
+   }
+
+   /**
     * Whether stored tables that it serves are in its own in-memory sandbox, so that
     * they are lost with it. A connection that is not known is taken to be that.
     */
@@ -7443,6 +7459,8 @@ export class Package implements LoadGatedPackage {
            )
          : undefined;
       const malloyConfig = new MalloyConfig({ connections: {} });
+      // Read now, not at the lookup: a copy that is unloaded keeps to its own.
+      const era = extracts?.environment.sandboxEra?.(packagePath);
       // One sandbox per package config, built on its first lookup.
       let sandbox: DuckDBConnection | undefined;
       const idle =
@@ -7524,6 +7542,7 @@ export class Package implements LoadGatedPackage {
                            owner: "package",
                            root: packagePath,
                            kind: "sandbox",
+                           era,
                         },
                         () => buildPackageSandbox(packagePath),
                      );

@@ -10,7 +10,10 @@
  */
 
 import type { InfoConnection } from "@malloydata/malloy";
-import { ExtractDeclarationsRefusedError } from "../../errors";
+import {
+   ExtractDeclarationsRefusedError,
+   PackageManifestError,
+} from "../../errors";
 import { logger } from "../../logger";
 import { callerVisibleText } from "../../package_relative_text";
 import { redactSecrets } from "../../redaction";
@@ -651,10 +654,14 @@ export const filesGone = (cause: unknown): never => {
 const cannotOpen = (what: string) =>
    `${what} cannot be opened now. It is tried again when the package is queried or reloaded.`;
 
-/** Throws what a version's extracts were refused for, as why it is not loaded. */
+/** Throws what a version's extracts, or its publisher.json, were refused for, as why it is not loaded. */
 export const asNotMade =
    (folder: string) =>
    (error: unknown): never => {
+      if (error instanceof PackageManifestError && error.about === "text") {
+         const reason = callerVisibleText(error.message, folder);
+         throw new NotMadeError(reason, { cause: error, isRefused: true });
+      }
       if (!(error instanceof ExtractDeclarationsRefusedError)) {
          throw connectionAway(error);
       }

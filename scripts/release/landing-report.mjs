@@ -81,7 +81,12 @@
 // conflict is a gap, resolved by a sync merge. With `--dry-run`
 // (landing-dry-run.yml, on each push to the branch) the gaps are reported but
 // only a conflict with main exits 1; any other gap, or anything flagged,
-// exits 3, and nothing at all exits 0.
+// exits 3, and nothing at all exits 0. A dry run of a branch that is no release
+// line (`release/0.30-old`, say) says so and exits 0.
+//
+// A commit whose subject ends with a number that is no pull request (`(#n)` may
+// name an issue) is a gap like any commit that no PR's squash accounts for; any
+// other error reading a pull request stops the report.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -209,6 +214,12 @@ function parseArgs(argv) {
     // The release branch's line, as markers.mjs RELEASE_BRANCH reads it: a
     // minor `x.y`, or a patch line `x.y.z` (docs/release-process.md).
     opts.minor = rest.length === 1 ? releaseMinor(`release/${rest[0]}`) : null;
+    // The dry run starts for every branch that a push names `release/<digit>…`
+    // (landing-dry-run.yml): one that is no release line has nothing to report.
+    if (!opts.minor && opts.dryRun && rest.length === 1) {
+      opts.noLine = `release/${rest[0]}`;
+      return opts;
+    }
     if (!opts.minor) {
       throw new Error(
         "name one release branch, such as 0.30 or 0.28.6, or use --patch",
@@ -217,6 +228,9 @@ function parseArgs(argv) {
   }
   return opts;
 }
+
+/** What `gh pr view` says of a number that an issue has, or nothing has. */
+const NO_PULL_REQUEST = /Could not resolve to a PullRequest with the number of/;
 
 const SEP = "\u0001";
 const END = "\u0002";
@@ -772,15 +786,29 @@ export function collect(opts, io) {
   const viewed = new Map();
   for (const { n, commit } of squashes) {
     if (!viewed.has(n)) {
-      viewed.set(
-        n,
-        view(
+      try {
+        viewed.set(
           n,
-          "number,title,url,baseRefName,headRefOid,files,labels,comments,mergeCommit",
-        ),
-      );
+          view(
+            n,
+            "number,title,url,baseRefName,headRefOid,files,labels,comments,mergeCommit",
+          ),
+        );
+      } catch (e) {
+        // `(#n)` at the end of a subject may name an issue: GitHub then says
+        // that no pull request has the number. Any other error stops the report.
+        if (!NO_PULL_REQUEST.test(`${e.message}\n${e.stderr ?? ""}`)) throw e;
+        viewed.set(n, null);
+      }
     }
     const p = viewed.get(n);
+    if (p === null) {
+      unattributed.push({
+        ...commit,
+        why: `names #${n}, which is no pull request`,
+      });
+      continue;
+    }
     if (p.baseRefName !== branch) {
       // Merged into another base (main, say) and pushed here by hand:
       // GitHub's merge commit may match, but the review was for that base.
@@ -1578,6 +1606,13 @@ export function run(argv, io) {
       code: 2,
       out: "",
       err: `${e.message}\nUsage: landing-report.mjs <minor or patch> [--dry-run] [--skip-run <id>] | --patch <version> <prev-tag>..<commit> [--json] [--private-out <path>] [--consumer-rows <path>] [--exception <text>] [--ledger <path>]`,
+    };
+  }
+  if (opts.noLine) {
+    return {
+      code: 0,
+      out: "",
+      err: `${opts.noLine} is no release line (release/<x.y> or release/<x.y.z>): it has no landing to report`,
     };
   }
   const report = assess(collect(opts, io));

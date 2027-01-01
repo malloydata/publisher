@@ -818,6 +818,12 @@ export interface RouteSpec {
     */
    deprecation?: "warn" | "fail";
    /**
+    * With `deprecation: "fail"`: no release read the route, so its notes are
+    * not retired. They fail the load with this code. A bare tag that opens with
+    * the word is not judged.
+    */
+   neverReadCode?: string;
+   /**
     * With `deprecation: "warn"`: nothing reads the route, so its warning says
     * the note has no effect and is ignored.
     */
@@ -1030,11 +1036,13 @@ export const GIVEN_CONTROL_UNKNOWN_KEY_CODE = "given-control-unknown-key";
 /**
  * A deprecated route's code, spelled with the route itself (an alias's own
  * name): `deprecated-<route>` while its `deprecation` is `"warn"`,
- * `<route>-retired` once it is `"fail"`.
+ * `<route>-retired` once it is `"fail"`, or its own where no release read it.
  */
 export function deprecatedRouteCode(route: string): string {
    const word = route.replaceAll("_", "-");
-   return PUBLISHER_ROUTES[route]?.deprecation === "warn"
+   const spec = PUBLISHER_ROUTES[route];
+   if (spec?.neverReadCode !== undefined) return spec.neverReadCode;
+   return spec?.deprecation === "warn"
       ? `deprecated-${word}`
       : `${word}-retired`;
 }
@@ -1207,6 +1215,21 @@ function retiredForPipeline(tool: string): RouteSpec {
       retiredFor: "pipeline",
    };
 }
+
+/**
+ * `#(freshness)`, which no release reads. Ignored, it would read as a limit on
+ * the age of the data, and nothing would hold it.
+ */
+const FRESHNESS_NOT_READ: RouteSpec = {
+   payload: "tag",
+   governs: "none",
+   attachesTo: [],
+   grammar: "Not read.",
+   replacedBy:
+      "write `freshness.window=`, `freshness.max=` or `freshness.fallback=` on the `#(materialize)` or `#(rollup)` of the table it is for (`#(extract)` takes `freshness.window=` and `freshness.max=`, `#(index)` takes `freshness.window=`), or set the package's default, `materialization.freshness`, in publisher.json; or remove it",
+   deprecation: "fail",
+   neverReadCode: "freshness-key-unknown",
+};
 
 /** A gate's payload. */
 const GATE_GRAMMAR =
@@ -1691,6 +1714,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    // wherever it is written, with the `#(pipeline)` line to write.
    dbt: retiredForPipeline("dbt"),
    ingest: retiredForPipeline("dlt"),
+   freshness: FRESHNESS_NOT_READ,
    "!": {
       payload: "tag",
       governs: "none",

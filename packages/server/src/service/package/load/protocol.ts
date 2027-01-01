@@ -744,6 +744,8 @@ export interface SerializedError {
    isManifestError?: boolean;
    /** A `PackageManifestError`'s status when it is not the default 424. */
    manifestStatus?: 400;
+   /** Set when a `PackageManifestError` is about a file, not the manifest's text. */
+   manifestFile?: true;
    /**
     * Set when the error originated as a plain `BadRequestError` (a load
     * refusal of the package's text, such as a gate with no condition), so it

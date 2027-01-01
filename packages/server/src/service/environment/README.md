@@ -67,6 +67,10 @@ not `module_public.mjs`.
   package's materialization `scope` (its `latest` version's), the slots of
   its versions in use, and the slot of its unversioned copy. Its life is
   `creating` → `live` → `deleting` → `dead`.
+- **`PackageSandboxEras`** ([`package_sandbox_eras.ts`](./package_sandbox_eras.ts)).
+  Which packages, one after another, hold each folder's in-memory DuckDB: copies
+  that replace one another share it, what is added after an unload or a delete
+  does not.
 - **`VersionSlot`** ([`version_slot.ts`](./version_slot.ts)). One version's
   runtime state: the `versionSlot` and `versionSlotFiles` locks, its phase
   (`registered` / `loading` / `serving`, with the `NotLoadedCause` `/status`

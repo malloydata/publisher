@@ -8,6 +8,7 @@ import {
    materializationWithQueryMetadata,
    parsePackageMaterialization,
    parsePackageScope,
+   refuseUnknownMaterializationKeys,
    resolveExplores,
    resolvePackageQueryMetadata,
    resolvePackageScope,
@@ -462,6 +463,32 @@ describe("service/core/package_manifest", () => {
          expect(
             parsePackageMaterialization({ queryMetadata: "team=finance" }),
          ).toEqual({ schedule: null, freshness: null, queryMetadata: null });
+      });
+   });
+
+   describe("refuseUnknownMaterializationKeys", () => {
+      it.each([[{ window: "24h" }], [null], ["24h"]])(
+         "refuses a freshness at the root, whatever it holds: %p",
+         (freshness) => {
+            expect(() =>
+               refuseUnknownMaterializationKeys({
+                  freshness,
+                  materialization: { cadence: "daily" },
+               }),
+            ).toThrow(
+               /^"freshness" at the root of publisher\.json is not read\. .*"materialization": \{ "freshness": .*\[freshness-key-unknown\]\n.*\[materialization-key-unknown\]$/,
+            );
+         },
+      );
+
+      it("reads materialization.freshness, and ignores another unknown root key", () => {
+         refuseUnknownMaterializationKeys({
+            name: "pkg",
+            owner: "me",
+            materialization: {
+               freshness: { window: "24h", fallback: "refuse" },
+            },
+         });
       });
    });
 

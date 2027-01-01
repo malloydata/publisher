@@ -8,6 +8,11 @@ export const REFUSED_FILES = {
 source: misspelled is warehouse.table('orders')`,
       "materialise",
    ],
+   freshness: [
+      `#(freshness) max="1d"
+source: promised is warehouse.table('orders')`,
+      "Publisher has no `#(freshness)` annotation",
+   ],
    carries: [
       `#(carries) ["none"]
 source: leaks is warehouse.table('orders') extend {

@@ -87,8 +87,8 @@ export const VERSION_OUTPUT = outputs.versionOutput;
 /**
  * The `listings` of earlier releases, where nothing else in the file has changed since.
  * A listing is in no model's key, so the models of those releases are still good. None
- * now: the key of a model file changed after 0.32.2 (`changes`), so every earlier
- * release's models are made again.
+ * now: the key of a model file changed after 0.32.2 and after 0.32.6 (`changes`), so every
+ * earlier release's models are made again.
  */
 const EARLIER_LISTINGS: readonly string[] = [];
 

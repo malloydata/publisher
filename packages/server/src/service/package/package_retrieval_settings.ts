@@ -194,6 +194,11 @@ function fail(message: string): never {
    throw new PackageManifestError(message);
 }
 
+/** As {@link fail}, for what the disk holds now and not what publisher.json says. */
+function failOnFile(message: string): never {
+   throw new PackageManifestError(message, 424, "file");
+}
+
 function describe(value: unknown): string {
    return JSON.stringify(value) ?? "nothing";
 }
@@ -474,7 +479,7 @@ async function readPromptFile(
          realFile = await confinedPackagePath(packageRoot, pathToFileURL(file));
       } catch (error) {
          if (!(error instanceof ImportOutsidePackageError)) throw error;
-         return fail(
+         return failOnFile(
             `Invalid publisher.json ${at}: ${describe(rel)} resolves outside the package directory through a link. ` +
                `Fix: copy the file into the package.`,
          );
@@ -482,13 +487,13 @@ async function readPromptFile(
       text = await fs.promises.readFile(realFile, "utf8");
    } catch (error) {
       if (error instanceof PackageManifestError) throw error;
-      return fail(
+      return failOnFile(
          `Invalid publisher.json ${at}: cannot read ${describe(rel)} (${callerVisibleText((error as Error).message, packageRoot)}). ` +
             `Fix: create the file inside the package or remove the key.`,
       );
    }
    if (text.trim() === "") {
-      fail(
+      failOnFile(
          `Invalid publisher.json ${at}: ${describe(rel)} is empty. ` +
             `Fix: write the prompt, or remove the key to use the built-in one.`,
       );
