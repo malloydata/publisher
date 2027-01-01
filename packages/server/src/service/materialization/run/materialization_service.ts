@@ -423,7 +423,12 @@ async function storedReadFor(
    if (answered.isLive) {
       logger.warn(
          "Extract is built from its origin: a stored table it reads does not hold a field as its query gives it live",
-         { target: p.target, queryName: p.queryName, modelPath: p.modelPath },
+         {
+            target: p.target,
+            queryName: p.queryName,
+            modelPath: p.modelPath,
+            skipped: answered.skipped,
+         },
       );
       const { sql, compiled } = answered;
       return { sql, compiled, upstreams: [], isFromOrigin: true };

@@ -74,6 +74,7 @@ import {
 } from "../../materialization_metrics";
 import { trace } from "@opentelemetry/api";
 import {
+   type ConsideredVariant,
    recordRouteDenied,
    recordVariantRouting,
    routeQuery,
@@ -823,6 +824,21 @@ function countedQueryTarget(
       );
       throw error;
    }
+}
+
+/**
+ * Each leg that could apply and did not answer, with each code that it, or a table it
+ * tried, was skipped by: `served: served_copy_stale`. It names no table.
+ */
+function legsSkipped(considered: readonly ConsideredVariant[]): string[] {
+   return considered
+      .filter((c) => c.reason !== "not_applicable")
+      .map((c) => {
+         const codes = [c, ...Object.values(c.members ?? {})].map(
+            ({ code }) => code ?? c.reason ?? "skipped",
+         );
+         return `${c.kind}: ${[...new Set(codes)].join(", ")}`;
+      });
 }
 
 export class ModelServing {
@@ -2080,6 +2096,8 @@ export class ModelServing {
            compiled: Awaited<ReturnType<typeof compiledQueryOf>>;
            /** The SQL is live's: a stored table holds a field that the query reads as live does not give it. */
            isLive?: true;
+           /** With `isLive`: {@link legsSkipped}, for the log. */
+           skipped?: string[];
         }
       | {
            notAnswered: string;
@@ -2117,7 +2135,10 @@ export class ModelServing {
          answer.leg === "live" &&
          answer.considered.some((c) => c.differsFromLive)
       ) {
-         return this.liveBuildRead(authorRunnable);
+         const read = await this.liveBuildRead(authorRunnable);
+         return "isLive" in read
+            ? { ...read, skipped: legsSkipped(answer.considered) }
+            : read;
       }
       if (answer.leg === "live") {
          const skipped = answer.considered

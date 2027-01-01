@@ -396,7 +396,8 @@ and the login of the connection must be able to read them. This is so where the 
 
 - **How to recognise it:** the extract's manifest entry has no `extract.upstreams`, its `dataAsOf` is
   the start of its own build, and the server's log has the warning "Extract is built from its
-  origin", with the extract's target.
+  origin", with the extract's target. Its `skipped` names each kind of stored table that could apply
+  and did not answer, with the code of why.
 - **Column types.** Each column has the type that it has in an extract over no stored table: on
   Postgres a `numeric(10,2)` is a `DECIMAL(10,2)`, an `integer` an `INTEGER` and a `bigint` a
   `BIGINT`. A copy built over the stored table can hold the same column as a `DOUBLE`, so the type of

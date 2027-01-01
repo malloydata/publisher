@@ -224,6 +224,8 @@ export interface MaterializationPackage extends BuildPlanPackage {
            compiled: { query: unknown; modelDef: unknown };
            /** The SQL is the live query's: those tables do not give what it gives. */
            isLive?: true;
+           /** With `isLive`, for the log: each leg that did not answer, with its codes. */
+           skipped?: string[];
         }
       | {
            notAnswered: string;

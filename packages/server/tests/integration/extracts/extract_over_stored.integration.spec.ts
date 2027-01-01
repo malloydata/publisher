@@ -1500,6 +1500,10 @@ describe.skipIf(!url)("an extract over a stored source", () => {
             "MANIFEST_FILE_READY",
             {},
          ]);
+         // The log has the code that the stored table was skipped by.
+         expect(server.output()).toMatch(
+            /Extract is built from its origin[^\n]*"skipped":\["[^\n]*served: served_copy_/,
+         );
          expect(
             (await rowsOf("joined_refuse", "run: e_jr -> { select: * }"))[0],
          ).toBe('[["amount",1.1],["id",1]]');
