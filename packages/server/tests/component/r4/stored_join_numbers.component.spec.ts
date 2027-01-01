@@ -72,9 +72,9 @@ const TABLES = [
    "INSERT INTO grants SELECT big, lower(name) FROM accounts",
    "CREATE TABLE items (item int8 primary key, id int, qty int)",
    "INSERT INTO items VALUES (9007199254740992, 1, 2), (9007199254740993, 1, 3), (5, 2, 7)",
-   "CREATE TABLE tags (tag int8 primary key, item int8, label text)",
-   `INSERT INTO tags VALUES (9007199254740992, 9007199254740992, 'x'),
-      (9007199254740993, 9007199254740992, 'y'), (7, 9007199254740993, 'x')`,
+   "CREATE TABLE tags (tag int8 primary key, item int8, label text, amt numeric(10,2), cost float8)",
+   `INSERT INTO tags VALUES (9007199254740992, 9007199254740992, 'x', 0.10, 0.10),
+      (9007199254740993, 9007199254740992, 'y', 0.20, 0.20), (7, 9007199254740993, 'x', 19.99, 19.99)`,
 ];
 
 const ACCOUNTS = `source: acc is pg.table('public.accounts') extend {
@@ -326,6 +326,93 @@ source: counted is pg.sql("""SELECT count(*) AS n FROM (%{ s -> { group_by: acc.
          small: "run: s -> { where: acc.small = 3; aggregate: n }",
       },
    },
+   {
+      name: "a source that refuses, and a number that the caller reads",
+      model: (tag) => refusing(stored(tag)),
+      live: {
+         rows: "run: s -> { where: acc.name = 'B'; group_by: id, acc.big } -> { select: id; order_by: id }",
+      },
+      ids: [2, 7],
+   },
+   {
+      name: "a number that the caller reads",
+      model: (tag) => stored(tag, { own: "dimension: own is acc.big" }),
+      live: {
+         "a bigint":
+            "run: s -> { select: id, v is acc.big::string; order_by: id }",
+         "a numeric":
+            "run: s -> { select: id, v is acc.wide::string; order_by: id }",
+         "a decimal":
+            "run: s -> { select: id, v is acc.dec::string; order_by: id }",
+         "a real": "run: s -> { select: id, v is acc.r; order_by: id }",
+         "a group":
+            "run: s -> { group_by: v is acc.big::string; aggregate: n is count(); order_by: v }",
+         "a distinct count": "run: s -> { aggregate: n is count(acc.big) }",
+      },
+      fromTable: {
+         "an int": "run: s -> { select: id, acc.small; order_by: id }",
+         "a short numeric": "run: s -> { select: id, acc.short; order_by: id }",
+         "a float8": "run: s -> { select: id, acc.f; order_by: id }",
+         "a string": "run: s -> { select: id, acc.name; order_by: id }",
+         "a dimension of the source itself":
+            "run: s -> { select: id, v is own::string; order_by: id }",
+      },
+   },
+   {
+      name: "a pair table of two hops",
+      model: (
+         tag,
+      ) => `source: tag is pg.table('public.tags') extend { primary_key: tag }
+source: item is pg.table('public.items') extend {
+  primary_key: item
+  join_many: tag on tag.item = item
+}
+#(materialize) name="${tag}" inline=["item.tag"] freshness.window="1h" freshness.fallback="live"
+source: s is pg.table('public.facts') extend {
+  primary_key: id
+  join_many: item on item.id = id
+}
+`,
+      live: {
+         "the first hop's key":
+            "run: s -> { group_by: id, v is item.item::string; order_by: id, v }",
+         "the second hop's key":
+            "run: s -> { group_by: id, v is item.tag.tag::string; order_by: id, v }",
+         "a sum of a decimal":
+            "run: s -> { group_by: id; aggregate: v is item.tag.amt.sum(); order_by: id }",
+         "a filter on it": `run: s -> { where: item.item = ${KEY}; group_by: id; order_by: id }`,
+      },
+      fromTable: {
+         "a sum of a float8":
+            "run: s -> { group_by: id; aggregate: v is item.tag.cost.sum(); order_by: id }",
+         "an int of the first hop":
+            "run: s -> { group_by: id, item.qty; order_by: id, qty }",
+      },
+   },
+   {
+      name: "a rollup whose grain is joined",
+      model: (tag) => `${ACCOUNTS}source: s is pg.table('public.facts') extend {
+  primary_key: id
+  join_one: acc with k
+  dimension: own is acc.wide
+  #(rollup) name="${tag}" grain=["acc.big", "acc.name", "own"]
+  measure: n is count()
+}
+`,
+      live: {
+         "by the path":
+            "run: s -> { group_by: v is acc.big::string; aggregate: n; order_by: v }",
+         "by the path of its dimension":
+            "run: s -> { group_by: v is acc.wide::string; aggregate: n; order_by: v }",
+      },
+      fromTable: {
+         "by its dimension":
+            "run: s -> { group_by: v is own::string; aggregate: n; order_by: v }",
+         "by a string":
+            "run: s -> { group_by: acc.name; aggregate: n; order_by: name }",
+         "by nothing": "run: s -> { aggregate: n }",
+      },
+   },
 ];
 
 interface Answer {
@@ -459,6 +546,21 @@ describe.skipIf(!POSTGRES_URL)("the numbers of an inlined join", () => {
          "MANIFEST_FILE_READY",
          null,
       ]);
+   });
+
+   it("answersInexactLive: a joined bigint is read live, a smaller number from the table", () => {
+      const i = SHAPES.findIndex(
+         ({ name }) => name === "a number that the caller reads",
+      );
+      const from = (q: string) => built.get(`${i}|${q}`)?.from;
+      expect([from("a bigint"), from("an int")]).toEqual(["live", "database"]);
+   });
+
+   it("says that a sum of a joined decimal is live for the number it reads", () => {
+      const i = SHAPES.findIndex(({ name }) => name.startsWith("a pair table"));
+      expect(built.get(`${i}|a sum of a decimal`)?.why).toContain(
+         "MISSING_FIELD",
+      );
    });
 
    for (const [i, shape] of SHAPES.entries()) {

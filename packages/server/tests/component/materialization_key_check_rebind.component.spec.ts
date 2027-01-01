@@ -303,7 +303,7 @@ const FLIGHTS = `CREATE TABLE flights AS SELECT * FROM (VALUES
    (1, 'AA'), (2, 'UA'), (3, 'AA'), (4, 'UA')) AS t(id, carrier)`;
 // Flight 3 has no segment; segment 99 has no flight.
 const SEGS = `CREATE TABLE segs AS SELECT * FROM (VALUES
-   (10, 1, 100.0), (11, 1, 50.0), (20, 2, 200.0), (40, 4, 300.0),
+   (10, 1, 100.0::float8), (11, 1, 50.0), (20, 2, 200.0), (40, 4, 300.0),
    (99, 99, 7.0)) AS t(seg_id, flight_id, miles)`;
 
 const pairMeasures = `  measure:

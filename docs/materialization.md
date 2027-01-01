@@ -965,7 +965,13 @@ column's type is one of these: an integer of 32 bits or fewer, an 8-byte float, 
 declared with a precision of 15 or less (`NUMBER(15,0)`). On any other, such as a `bigint`, a
 `numeric` with decimals, a `real` or a domain, the query is answered live. The path report says
 `ROW_LEVEL_GATE` for a rule or a source's `where:`, and `COMPARISON_SEMANTICS` for the query's own.
-Such a query takes as long as it would without the table.
+On Postgres the same holds for a query that reads such a number in any other way, as an output, a
+group or in an aggregate, and for a rollup's joined grain and a pair table: it is answered live, and
+the path report says `MISSING_FIELD`. Such a query takes as long as it would without the table. A
+`double precision` column is read from the table, but it is not exact above 15 digits. On Snowflake
+and MySQL, such a number that is only shown, grouped or summed is still read from the table, and may
+not be exact above 15 digits. This changes no other query. A source with
+`freshness.fallback="refuse"` answers such a query live too.
 
 **Integers past 2^53.** A stored table's columns are declared to Malloy as plain numbers, which it
 reads through a JavaScript number, so 9007199254740993 would come back as 9007199254740992. A
@@ -2555,6 +2561,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 
 | Capability                      | `duckdb`             | `postgres`         | `standardsql` | `snowflake`      | `databricks` | `trino` | `presto` | `mysql` | `sqlserver` |
 | ------------------------------- | -------------------- | ------------------ | ------------- | ---------------- | ------------ | ------- | -------- | ------- | ----------- |
+| `answersInexactLive`            | no                   | **yes**            | no            | no               | no           | no      | no       | no      | no          |
 | `binary64Types`                 | **2 types**          | **1 type**         | none          | 6 types?         | none         | none    | none     | none    | none        |
 | `bytewiseStringCompare`         | yes?                 | yes?               | yes?          | yes?             | no           | no      | no       | no      | no          |
 | `caseBlindColumnNames`          | **yes**              | no                 | yes?          | no               | yes?         | yes?    | yes?     | yes?    | yes?        |

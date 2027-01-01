@@ -55,21 +55,32 @@ export interface InexactReads {
    readonly scope: boolean;
    /** A condition of the query itself. */
    readonly query: boolean;
+   /** Anything that the query reads, where that is asked. */
+   readonly output: boolean;
 }
 
-/** {@link InexactReads} of `view`. */
+/**
+ * {@link InexactReads} of `view`. `asksOutput`: whether it matters what the query reads
+ * outside a condition.
+ */
 export function inexactMemberReads(
    { query, structRef, modelDef }: PreparedQueryView,
    stored: StoredMembers,
+   asksOutput: boolean,
 ): InexactReads {
-   if (!query || !modelDef) return { gate: true, scope: true, query: true };
+   if (!query || !modelDef) {
+      return { gate: true, scope: true, query: true, output: asksOutput };
+   }
    const exprs = entryPointGateExprs(
       resolveStructRefSource(structRef as never, modelDef),
       modelDef,
    );
    const gates = exprs && gatePaths(exprs);
-   const reads = (take: (walk: MemberWalk, entry: Scope) => void): boolean => {
-      const walk = new MemberWalk(modelDef, stored, false);
+   const reads = (
+      take: (walk: MemberWalk, entry: Scope) => void,
+      takesOutput = false,
+   ): boolean => {
+      const walk = new MemberWalk(modelDef, stored, takesOutput);
       try {
          take(walk, walk.sourceOf(query));
       } catch (error) {
@@ -89,6 +100,7 @@ export function inexactMemberReads(
          }),
       scope: reads((walk, entry) => walk.source(entry)),
       query: reads((walk) => walk.query(query)),
+      output: asksOutput && reads((walk) => walk.query(query), true),
    };
 }
 
