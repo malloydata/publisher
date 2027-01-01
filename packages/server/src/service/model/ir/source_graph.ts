@@ -28,6 +28,7 @@ import {
    type KeyType,
 } from "./key_type";
 import { routeOfNote } from "../../core/annotations/annotation_reader";
+import { fileKey } from "../../core/overlay_key";
 import { declaredNotes } from "./declared_notes";
 
 /**
@@ -339,8 +340,11 @@ export function nextSourceInChain(def: unknown, modelDef: unknown): unknown {
    );
 }
 
-/** Per compiled model, each table-backed source's inferred base (memo). */
-const inferredMemo = new WeakMap<object, Map<unknown, BaseEdgeDef | null>>();
+/** Per compiled model, each table-backed source's inferred base, and its files (memo). */
+const inferredMemo = new WeakMap<
+   object,
+   { bases: Map<unknown, BaseEdgeDef | null>; files: ModelFiles }
+>();
 
 /** Per field object, the signature it is compared by. */
 const fieldSignatures = new WeakMap<object, string>();
@@ -604,23 +608,51 @@ function startOf(
 function orderOf(
    other: BaseEdgeDef,
    ext: BaseEdgeDef,
-   model: BaseEdgeModel | undefined,
+   files: ModelFiles,
 ): "before" | "after" | "unknown" {
    const o = startOf(other);
    const e = startOf(ext);
    if (!o || !e) return "unknown";
-   if (o.url === e.url) {
+   if (o.url === e.url || files.keyOf(o.url) === files.keyOf(e.url)) {
       return o.line < e.line || (o.line === e.line && o.character < e.character)
          ? "before"
          : "after";
    }
-   const imports = (from: string, to: string) =>
-      (model?.imports ?? []).some(
-         (i) => i.location?.url === from && i.importURL === to,
-      );
-   if (imports(e.url, o.url)) return "before";
-   if (imports(o.url, e.url)) return "after";
+   if (files.imports(e.url, o.url)) return "before";
+   if (files.imports(o.url, e.url)) return "after";
    return "unknown";
+}
+
+/**
+ * Which file of a model imports which, however its URLs are spelled. Each URL's key is
+ * worked out once: a model can compare every pair of its sources.
+ */
+class ModelFiles {
+   private readonly keys = new Map<string, string>();
+   /** By importing file, the files it imports. */
+   private imported?: Map<string, Set<string>>;
+
+   constructor(private readonly model: BaseEdgeModel | undefined) {}
+
+   keyOf(url: string): string {
+      let key = this.keys.get(url);
+      if (key === undefined) this.keys.set(url, (key = fileKey(url)));
+      return key;
+   }
+
+   imports(from: string, to: string): boolean {
+      if (!this.imported) {
+         this.imported = new Map();
+         for (const { location, importURL } of this.model?.imports ?? []) {
+            if (typeof location?.url !== "string") continue;
+            if (typeof importURL !== "string") continue;
+            const key = this.keyOf(location.url);
+            const files = this.imported.get(key) ?? new Set();
+            this.imported.set(key, files.add(this.keyOf(importURL)));
+         }
+      }
+      return this.imported.get(this.keyOf(from))?.has(this.keyOf(to)) === true;
+   }
 }
 
 /**
@@ -702,22 +734,24 @@ export function inferredExtendedSource(
    const memoKey =
       modelDef && typeof modelDef === "object" ? modelDef : undefined;
    let memo = memoKey ? inferredMemo.get(memoKey) : undefined;
-   if (memoKey && !memo) {
-      memo = new Map();
-      inferredMemo.set(memoKey, memo);
+   if (!memo) {
+      memo = { bases: new Map(), files: new ModelFiles(model) };
+      if (memoKey) inferredMemo.set(memoKey, memo);
    }
-   if (memo?.has(def)) return memo.get(def) ?? undefined;
+   const { bases, files } = memo;
+   if (bases.has(def)) return bases.get(def) ?? undefined;
    // Bases are declared strictly earlier, so the walk ends; a cycle reads as
    // no edge all the same.
-   memo?.set(def, null);
-   const found = inferBase(ext, model);
-   memo?.set(def, found ?? null);
+   bases.set(def, null);
+   const found = inferBase(ext, model, files);
+   bases.set(def, found ?? null);
    return found;
 }
 
 function inferBase(
    ext: BaseEdgeDef,
    model: BaseEdgeModel | undefined,
+   files: ModelFiles,
 ): BaseEdgeDef | undefined {
    const sameTable = modelSources(model)
       .filter(
@@ -728,7 +762,7 @@ function inferBase(
             b.connection === ext.connection &&
             b.tablePath === ext.tablePath,
       )
-      .map((b) => ({ def: b, order: orderOf(b, ext, model) }))
+      .map((b) => ({ def: b, order: orderOf(b, ext, files) }))
       .filter((b) => b.order !== "after");
    // An extension sharing its annotations object with an earlier source
    // declared none, and its base is among those sharers. Otherwise it holds a

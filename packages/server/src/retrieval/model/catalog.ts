@@ -20,7 +20,10 @@
  * themselves; here it is one source with three model paths.
  */
 
-import { packageFolderNamer } from "../../service/core/compile_root";
+import {
+   packageFolderNamer,
+   spelledAsImported,
+} from "../../service/core/compile_root";
 import { mkSourceID, parseSourceID } from "../../service/core/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import {
@@ -1619,12 +1622,17 @@ export async function readDefinitionOf(
       }
       return digests;
    };
-   const plain = await written((text) => text);
+   const spelled = (text: string) =>
+      at ? spelledAsImported(text, at.modelPath) : text;
+   const plain = await written(spelled);
    const readsOwnFiles = at !== undefined && readsOwnConnection;
    const dataFiles = readsUnlisted ? undefined : at?.dataFiles;
+   const inFolder = at
+      ? packageFolderNamer(at.packagePath, at.modelPath)
+      : spelled;
    const parts =
       readsOwnFiles && !dataFiles
-         ? await written(packageFolderNamer(at.packagePath, at.modelPath))
+         ? await written((text) => inFolder(spelled(text)))
          : plain;
    return digest([
       "read-definition/1",

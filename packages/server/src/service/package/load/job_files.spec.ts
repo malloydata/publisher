@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { ModelDef } from "@malloydata/malloy";
+import { FixedConnectionMap, type ModelDef } from "@malloydata/malloy";
 import type { DataStyles } from "@malloydata/render";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { FileImports } from "../../model/file_imports";
 import { compileURL, diskFile } from "../../core/compile_root";
+import { fileKey } from "../../core/overlay_key";
 import { importReadOrder } from "../../model/import_order";
 import {
    compileOrder,
@@ -16,7 +18,6 @@ import {
    jobFiles,
    ModelCacheView,
    modelFileTexts,
-   urlKey,
 } from "./job_files";
 
 describe("importReadOrder", () => {
@@ -141,6 +142,9 @@ describe("ModelCacheView", () => {
          dependencies: {},
       }) as unknown as ModelDef;
    const reader = { readURL: async () => "" };
+   const over = {
+      connections: new FixedConnectionMap(new Map(), "duckdb"),
+   };
    const cached = (name: string, url: string) => ({
       modelDef: modelDef(name),
       invalidationKeys: { [url]: "k" },
@@ -148,7 +152,7 @@ describe("ModelCacheView", () => {
    /** A load's files whose import scan found `imported`. */
    const filesImporting = (...imported: string[]) => {
       const files = jobFiles({ readURL: async () => "" });
-      for (const url of imported) files.imported.add(urlKey(url));
+      for (const url of imported) files.imported.add(fileKey(url));
       return files;
    };
 
@@ -156,10 +160,14 @@ describe("ModelCacheView", () => {
       const own = "file:///pkg/own.malloy";
       const dep = "file:///pkg/dep.malloy";
       const files = filesImporting(own, dep);
-      const writer = new ModelCacheView(files, "file:///pkg/other.malloy");
+      const writer = new ModelCacheView(
+         files,
+         "file:///pkg/other.malloy",
+         over,
+      );
       await writer.setCachedModelDef(own, cached("own", own));
       await writer.setCachedModelDef(dep, cached("dep", dep));
-      const view = new ModelCacheView(files, own);
+      const view = new ModelCacheView(files, own, over);
       expect(await view.getCachedModelDef(reader, own)).toBeUndefined();
       expect((await view.getCachedModelDef(reader, dep))?.modelDef.name).toBe(
          "dep",
@@ -170,7 +178,7 @@ describe("ModelCacheView", () => {
    it("keeps only package models another package file imports", async () => {
       const dep = "file:///pkg/dep.malloy";
       const files = filesImporting(dep);
-      const view = new ModelCacheView(files, "file:///pkg/index.malloy");
+      const view = new ModelCacheView(files, "file:///pkg/index.malloy", over);
       // A root nothing imports, and a file that is not a package model, are
       // not kept: the first is never read back, and each importer translates
       // the second itself, so each reports its problems.
@@ -194,42 +202,39 @@ describe("ModelCacheView", () => {
       // A plain path is spelled the same encoded and decoded.
       const dep = "file:///pkg/dep.malloy";
       const files = filesImporting(dep);
-      const owner = new ModelCacheView(files, dep);
+      const owner = new ModelCacheView(files, dep, over);
       expect(await owner.setCachedModelDef(dep, cached("dep", dep))).toBe(true);
       expect([...files.models.keys()]).toEqual([dep]);
    });
 
-   it("keeps each translation under the spelling Malloy gave it", async () => {
-      // A model compiled as itself is translated under its encoded URL; an
-      // importer translates and asks for it decoded. The two translations
-      // carry different source IDs and locations, so the first must not be
-      // served for the second, and since no importer asks for the encoded
-      // spelling it is not stored at all.
+   it("serves a model's own translation to an importer that asks for it decoded", async () => {
       const encoded = "file:///pkg/my%20models/b%C3%A4se.malloy";
       const decoded = "file:///pkg/my models/bäse.malloy";
       const files = filesImporting(decoded);
-      const owner = new ModelCacheView(files, encoded);
+      const owner = new ModelCacheView(files, encoded, over);
       expect(
          await owner.setCachedModelDef(encoded, cached("as itself", encoded)),
-      ).toBe(false);
+      ).toBe(true);
       // Its own file stays its own in either spelling.
       expect(await owner.getCachedModelDef(reader, decoded)).toBeUndefined();
-      const first = new ModelCacheView(files, "file:///pkg/a.malloy");
-      expect(await first.getCachedModelDef(reader, decoded)).toBeUndefined();
-      // The first importer's translation of the import is stored decoded, and
-      // that is what a later importer gets.
-      await first.setCachedModelDef(decoded, cached("as an import", decoded));
-      const later = new ModelCacheView(files, "file:///pkg/b.malloy");
+      const importer = new ModelCacheView(files, "file:///pkg/a.malloy", over);
       expect(
-         (await later.getCachedModelDef(reader, decoded))?.modelDef.name,
-      ).toBe("as an import");
+         (await importer.getCachedModelDef(reader, decoded))?.modelDef.name,
+      ).toBe("as itself");
+      // One translated as an import, where the file's own failed, is not kept.
+      expect(
+         await importer.setCachedModelDef(
+            decoded,
+            cached("as an import", decoded),
+         ),
+      ).toBe(false);
       expect(files.stats).toEqual({ stored: 1, reused: 1 });
    });
 
    it("shares no object between compiles: it keeps a copy and hands out copies", async () => {
       const dep = "file:///pkg/dep.malloy";
       const files = filesImporting(dep);
-      const writer = new ModelCacheView(files, dep);
+      const writer = new ModelCacheView(files, dep, over);
       const own = modelDef("dep");
       await writer.setCachedModelDef(dep, {
          modelDef: own,
@@ -238,8 +243,8 @@ describe("ModelCacheView", () => {
       // The model's own result is worked on after its compile.
       own.name = "changed after the compile";
 
-      const first = new ModelCacheView(files, "file:///pkg/a.malloy");
-      const second = new ModelCacheView(files, "file:///pkg/b.malloy");
+      const first = new ModelCacheView(files, "file:///pkg/a.malloy", over);
+      const second = new ModelCacheView(files, "file:///pkg/b.malloy", over);
       const seen = await first.getCachedModelDef(reader, dep);
       expect(seen?.modelDef.name).toBe("dep");
       // An importer writes into what it imports.
@@ -281,9 +286,7 @@ describe("a load's translations, through a real compile", () => {
 
    it("reuses a translation whose path has a space and a non-ASCII letter, and compiles each model as without the cache", async () => {
       const { DuckDBConnection } = await import("@malloydata/db-duckdb");
-      const { FixedConnectionMap, MalloyConfig, Runtime } = await import(
-         "@malloydata/malloy"
-      );
+      const { MalloyConfig, Runtime } = await import("@malloydata/malloy");
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "publisher-reuse-"));
       const duckdb = new DuckDBConnection("duckdb", ":memory:", dir);
       try {
@@ -316,8 +319,8 @@ describe("a load's translations, through a real compile", () => {
                urlReader: cached ? files.reader : disk,
                config: malloyConfig,
                cacheManager: cached
-                  ? new ModelCacheView(files, url.toString())
-                  : undefined,
+                  ? new ModelCacheView(files, url.toString(), malloyConfig)
+                  : new FileImports(malloyConfig),
             });
             const model = await runtime.loadModel(url).getModel();
             return JSON.stringify(model._modelDef).replace(UUID, "<uuid>");
@@ -326,9 +329,7 @@ describe("a load's translations, through a real compile", () => {
          await compile("my models/bäse.malloy", true);
          const a = await compile("a.malloy", true);
          const b = await compile("b.malloy", true);
-         // Only a's translation of base as an import (decoded), which b
-         // reuses; base's own translation (encoded) is not stored.
-         expect(files.stats).toEqual({ stored: 1, reused: 1 });
+         expect(files.stats).toEqual({ stored: 1, reused: 2 });
          expect(a).toBe(await compile("a.malloy", false));
          expect(b).toBe(await compile("b.malloy", false));
       } finally {

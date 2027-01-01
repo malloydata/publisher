@@ -5,6 +5,7 @@ import "../core/native_type_names";
 import "../core/annotations/tag_copies";
 import { notePositionKey } from "../core/annotations/annotations";
 import { compileFacts } from "../model/compile_facts";
+import { FileImports } from "../model/file_imports";
 import { compiledSQL } from "../query/query_execution";
 import type { CheckedRunnable } from "../governance/governed_runnable";
 import {
@@ -772,14 +773,14 @@ async function openCompileContext(
       .binding.getFreshCompilerManifest();
    const versionModel =
       scope === "append" ? versioned && served?.getModelDef() : undefined;
+   const connections = versionModel
+      ? schemasOfNoDatabase(pkg.getMalloyConfig())
+      : connectionsWaitedFor(pkg.getMalloyConfig());
    const runtime = new Runtime({
       urlReader: interceptingReader,
-      ...(versionModel
-         ? { connections: schemasOfNoDatabase(pkg.getMalloyConfig()) }
-         : {
-              config: pkg.getMalloyConfig(),
-              connections: connectionsWaitedFor(pkg.getMalloyConfig()),
-           }),
+      connections,
+      ...(versionModel ? {} : { config: pkg.getMalloyConfig() }),
+      cacheManager: new FileImports({ connections }),
       buildManifest: freshManifestEntries
          ? { entries: freshManifestEntries, strict: false }
          : undefined,

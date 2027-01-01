@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { compileURL } from "../../core/compile_root";
+import { fileKey } from "../../core/overlay_key";
 import {
    computeSourceContentSha,
    UNREADABLE_SHA,
@@ -14,7 +15,6 @@ import * as path from "path";
 import { pathToFileURL } from "url";
 import { readPackageURL } from "../../../utils";
 import { sha256Hex } from "../../address/digest";
-import { urlKey } from "./job_files";
 
 /** A walk, and the sha of the declaration it read, which the source content sha covers. */
 export interface Walked {
@@ -70,7 +70,7 @@ function modelContentShas(
 ): Map<string, string> {
    return new Map(
       models.map(({ modelPath }) => {
-         const key = urlKey(compileURL(modelPath).href);
+         const key = fileKey(compileURL(modelPath).href);
          return [
             modelPath,
             fileDigests[key] ?? notebookShas.get(key) ?? UNREADABLE_SHA,

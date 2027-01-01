@@ -27,7 +27,8 @@
       "The first saved models.",
       "A model file's key holds no list of connection names.",
       "A note on #(freshness) is a finding, which a save holds.",
-      "A near miss of #(classification) or #(carries) fails the load, as a save's findings say."
+      "A near miss of #(classification) or #(carries) fails the load, as a save's findings say.",
+      "An imported file's URL is spelled as that file's own compile spells it."
    ],
    "sqlFacts": {
       "core/native_type_names.ts": "a66f7f0eca80ecf32affd1942ae3381c6037bc2fb6cfb740ece64e83b24d8b37",

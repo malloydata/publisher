@@ -54,6 +54,6 @@ it("keeps LIVE_CHECK with the code that decides a verdict: raise it if one can c
    expect({ LIVE_CHECK, decides: sha256Hex(sources.join("\n")) }).toEqual({
       LIVE_CHECK: 1,
       decides:
-         "d09b071d456e14a6a652d46600f1e57a151a315f057c5cc9dc7e6c438e194cee",
+         "632fbedd8881065a343e956e1965b342bed2f4f2d90ef0cdc31d5cacbf37b1c1",
    });
 });
