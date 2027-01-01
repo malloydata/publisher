@@ -281,7 +281,6 @@ import { errorCodeOf } from "../../error_code";
 import {
    decidedAgainst,
    withheldFrom,
-   withholdsCopy,
    withUntypedReads,
 } from "../extracts/extract_stored_upstreams";
 import { ExtractStatusCache } from "../extracts/extract_status_cache";
@@ -3981,29 +3980,30 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * Why the plan refuses the extract into `target` whatever generation is
+    * Why the plan refuses the extract into a target whatever generation is
     * bound (`withheldFrom`): for a stored upstream, or because its text does
     * not match what a live query reads. The last plan answers while a later
     * one is made; before the first, the text alone does, and what it cannot
-    * clear is undecided.
+    * clear is undecided. That plan is of the whole package and is made here,
+    * so one answer serves each target of a list.
     */
-   public storedUpstreamRefusal(
+   public storedUpstreamRefusals(): (
       target: string,
-   ): PlannedExtract["refusal"] | undefined {
+   ) => PlannedExtract["refusal"] | undefined {
       this.replanUndecided();
       const last = this.mz.plan.lastExtractPlan;
-      if (last) return withheldFrom(last, target);
+      if (last) return (target) => withheldFrom(last, target);
       const byText = extractBinderOf(this.malloyConfig)?.planByText();
-      if (!byText) return undefined;
-      const refusal = this.mz.plan
-         .joinedExtracts(byText)
-         .find((p) => p.target === target)?.refusal;
-      if (!withholdsCopy(refusal)) return undefined;
-      if (decidedAgainst(refusal)) return refusal;
-      return {
-         code: "extract-origin-unreachable",
-         message: "its package's extracts are not planned yet",
-         undecided: "read",
+      if (!byText) return () => undefined;
+      const plan = this.mz.plan.joinedExtracts(byText);
+      return (target) => {
+         const refusal = withheldFrom(plan, target);
+         if (!refusal || decidedAgainst(refusal)) return refusal;
+         return {
+            code: "extract-origin-unreachable",
+            message: "its package's extracts are not planned yet",
+            undecided: "read",
+         };
       };
    }
 
@@ -4283,9 +4283,7 @@ export class Package implements LoadGatedPackage {
       if (!dryRun) binder.keepPlacesFor(() => this.getVersionId());
       // An extract whose stored upstream the build plan refused is refused
       // alone: its readers answer 409 naming that upstream.
-      binder.setUpstreamRefusals((address) =>
-         this.storedUpstreamRefusal(address),
-      );
+      binder.setUpstreamRefusals(() => this.storedUpstreamRefusals());
       binder.setCopyChecks((declared) => this.copyCheckOf(declared));
       await this.refreshExtracts();
    }
