@@ -169,6 +169,7 @@ import {
 } from "./refusal";
 import { tryCompilePersistedViewCompanion } from "./persisted_view_compile";
 import { overStoredProven } from "./over_stored_proof";
+import { storedSumByJoin } from "../reads/join_grain";
 import { redeclaredInBuild } from "../reads/redeclared_builds";
 import {
    reachedSourceIDsOf,
@@ -3322,9 +3323,9 @@ function misreadUpstreams(
 
 /** Why the build of `table` would save another value from the table of `upstream`, if so. */
 function misreadOf(table: TablePlan, upstream: TablePlan): string | undefined {
-   const field = redeclaredInBuild(table.definition, upstream.definition);
-   if (!field) return undefined;
    const name = `'${upstream.source.name}'`;
+   const field = redeclaredInBuild(table.definition, upstream.definition);
+   if (!field) return summedByJoin(table, upstream, name);
    // malloy-text: a message naming the author's own field, never compiled
    const read = field === true ? "a field" : `\`${field}\``;
    return (
@@ -3332,6 +3333,36 @@ function misreadOf(table: TablePlan, upstream: TablePlan): string | undefined {
       `where it is read, and the table of ${name} holds it as it was before; ` +
       `declare ${field === true ? "that field" : read} again there too, or give ` +
       `the new definition another name`
+   );
+}
+
+/**
+ * {@link misreadOf} where the build sums a column of `upstream` once per row of a join:
+ * its table holds the column once per row of the source, and so gives another sum. Only
+ * a source whose `#(materialize)` names `inline=` stores what it reads from a join.
+ */
+function summedByJoin(
+   { definition }: TablePlan,
+   upstream: TablePlan,
+   name: string,
+): string | undefined {
+   if (!upstream.materialize?.inline?.length) return undefined;
+   const stored = upstream.definition?.def;
+   const field =
+      !definition?.def ||
+      !stored ||
+      storedSumByJoin(
+         definition.def as SourceDef,
+         definition.modelDef,
+         stored as SourceDef,
+      );
+   if (!field) return undefined;
+   // malloy-text: a message naming the author's own field, never compiled
+   return (
+      `it sums or averages ${field === true ? "a field" : `\`${field}\``}, which ` +
+      `${name} reads from a join, once per row of that join, and the table of ` +
+      `${name} holds it once per row of ${name}; take the \`inline=\` off ` +
+      `${name}, or write the aggregate through the join`
    );
 }
 

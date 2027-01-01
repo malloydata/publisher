@@ -987,6 +987,16 @@ stored table that reads that one. Each is answered live, with `freshness.fallbac
 have it built, declare the field that the message names again as well, in the same extension, or give
 the new definition a name of its own.
 
+**A sum or an average of a field that reads a join.** Where a dimension of a source with `inline=`
+reads a field of a join (`dimension: rate is carriers.rate`), Malloy takes `rate.sum()` and
+`rate.avg()` once per row of that join, and the source's table holds `rate` once per row of the
+source. So a query that has one, in a measure too, is answered live, on every database, and the path
+report names `sum(rate)` and `avg(rate)`, which count each row of the source and are answered from
+the table. A stored table, view or query whose own build would take such a sum over the source's
+table is not built (`upstream_table_unusable`) and is answered live. To have it built, take the
+`inline=` off the source, or write the aggregate through the join (`carriers.rate.sum()`). A source
+with `freshness.fallback="refuse"` answers such a query live too.
+
 **Integers past 2^53.** A stored table's columns are declared to Malloy as plain numbers, which it
 reads through a JavaScript number, so 9007199254740993 would come back as 9007199254740992. A
 column whose field Malloy types as a big integer (a DuckDB `BIGINT`, `HUGEINT` or `UBIGINT`, a
