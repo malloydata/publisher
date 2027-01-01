@@ -410,12 +410,13 @@ describe("a bound table's column contract on an entry a run carries", () => {
       references: Parameters<typeof referenceManifestToEntries>[0] = [],
       local: Record<string, ManifestEntry> = {},
       bound: Record<string, ManifestEntry> = { up },
+      plan: object[] = [],
    ): Promise<Record<string, ManifestEntry>> {
       const committer = new ManifestCommitter({} as never);
       committer.mostRecentEntries = async () => local;
       return committer.seedFromReferences(
          references,
-         signedHttps,
+         { ...signedHttps, getExtractPlan: () => plan as never },
          {
             ...manifestLoader.splitManifestEntries(bound, "bound"),
             credentialed: true,
@@ -424,6 +425,57 @@ describe("a bound table's column contract on an entry a run carries", () => {
          { environmentId: "e", packageName: "p", excludeId: "r" },
       );
    }
+
+   describe("with an extract's entry whose target the plan has", () => {
+      const OLD = `t__x${"a".repeat(16)}`;
+      const NEW = `t__x${"b".repeat(16)}`;
+      const old: ManifestEntry = {
+         sourceEntityId: OLD,
+         physicalTableName: `${OLD}__g1`,
+         connectionName: "credible",
+         storageDestinationName: "credible",
+         extract: { address: OLD, generation: 1, snapshot: 1 } as never,
+      };
+      const { extract: _, storageDestinationName: __, ...reference } = old;
+      const planned = (address: string, more = {}) => ({
+         table: "T",
+         address,
+         ...more,
+      });
+      for (const [what, plan, kept] of [
+         ["at another address", [planned(NEW)], false],
+         ["at its own", [planned(OLD)], true],
+         [
+            "undecided",
+            [planned(NEW, { refusal: { code: "x", message: "" } })],
+            true,
+         ],
+         [
+            "under no such name",
+            [{ table: "u", address: `u__x${"c".repeat(16)}` }],
+            true,
+         ],
+         [
+            "at its own, beside one of its name on another connection",
+            [planned(NEW), planned(OLD)],
+            true,
+         ],
+      ] as [string, object[], boolean][]) {
+         const ids = kept ? [OLD, "up"] : ["up"];
+         it(`${what}: ${kept ? "carries it" : "leaves it out"}, bound or referenced`, async () => {
+            const bound = await seeded([], {}, { up, [OLD]: old }, plan);
+            expect(Object.keys(bound).sort()).toEqual(ids);
+            // This worker's own last manifest knows it for an extract's.
+            const named = await seeded(
+               [reference],
+               { [OLD]: old },
+               { up },
+               plan,
+            );
+            expect(Object.keys(named).sort()).toEqual(ids);
+         });
+      }
+   });
 
    /** What a later bind makes of `carried`, `up` holding `id` as `nativeType`. */
    const boundAgain = (
