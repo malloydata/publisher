@@ -770,7 +770,7 @@ One sequence, numbered 1 to 8, with three tracks beside it, one per surface that
 
 ### Which release each piece ships in
 
-Every step below keeps its own scope and acceptance; this table says when each ships. Entries marked *proposed* are not decided. The rest was decided from 2026-12-20 to 2026-12-23, here, in the [0.30.0 plan](plans/0.30.0-plan.md) or in the [0.31.0 brief](plans/0.31.0-brief.md). The maintainer rebalanced the releases after 0.30.0 on 2026-12-23: one large, risky change per minor, with small independent work around it. Where the table names a release for v1's routes, or for a step that needs them, that is the earliest one: they wait for [the API review](#before-any-code-the-api-review), which has no start date.
+Every step below keeps its own scope and acceptance; this table says when each ships. Entries marked *proposed* are not decided. The rest was decided from 2026-12-20 to 2026-12-23, here, in the [0.30.0 plan](plans/0.30.0-plan.md) or in the [0.31.0 brief](plans/0.31.0-brief.md). The maintainer rebalanced the releases after 0.30.0 on 2026-12-23: one large, risky change per minor, with small independent work around it. The table names no release for v1's routes, or for a step that needs them: they wait for [the API review](#before-any-code-the-api-review), which is 0.37.0.
 
 | Release | What ships |
 |---|---|
@@ -779,13 +779,14 @@ Every step below keeps its own scope and acceptance; this table says when each s
 | 0.31.0 | The storage work: saved compiled models (B3's first change, #2744), binds that recompile no model (B3's second, #2745), the loaded-version LRU with its byte budget (B2, #1396), and build plans made on request. Five rows moved from 0.30.0 (F1, A1, N1, R3 and R5), each only if what it waits for is in. |
 | 0.31.x patches | 0.31.1 removes the old job that loads a whole package. Refusing a version that keeps crashing the server. Incremental recompile (B3's third change, #2747), when ready. |
 | 0.32.0 | The store cleanup, in the order listed below, and the build plans of #3315 that compile nothing on the main thread ([plan](plans/0.32.0-plan.md)). [Another look at the memory cache](plans/0.31.0-brief.md#out), with figures from 0.31.0 in use. |
-| 0.32.x patches, at the earliest | v1's routes (step 4) but for the host routes, once the API review is done and [one rule has changed](#before-the-first-032x-patch-that-carries-this). |
 | 0.33.0 | No new build records: the runs and their manifests stay the record (decided 2026-12-31). A model's key follows from the files, the contract and the compiler alone. Optional: what is served is read with one query on the runs' columns and one manifest, and B3's retrieval tables are replaced and `get_context` stops starting index builds (decided 2026-12-31). A run's fields and a version's contract are each read from one place. A new publish with an old description form is refused, and a version already published keeps loading with a warning. |
-| 0.33.x patches, at the earliest | *Proposed:* steps 5 and 6, since they need v1. Restart in place (#2749) ships in a patch only if it is additive, and otherwise waits for the next minor (D22). |
-| 0.34.0 | Ingest (`#(pipeline) dlt=`), for a standalone Publisher (decided 2026-12-31). The copies that 0.33.0 stops using are dropped. The keyphrase index (#2646, by jswir), and each optional row that 0.33.0 did not merge. Malloy tests (#2447, by oliver-credible, planned in #3201), after the API review, since they need server routes (decided 2026-12-29). |
-| 0.35.0 (*proposed*) | Security hardening, first half ([the brief](plans/0.35.0-brief.md)): SQL reaches a database through one connection type, and SQL on DuckDB is admitted by a list of what is allowed. |
-| 0.36.0 (*proposed*) | Security hardening, second half ([the design](design/security-hardening.md)): one governed query, facts recorded with a stored table, and one field schema for connections. |
-| The last 0.x minor (release R), probably 0.36.0 | Step 7, which announces the 1.0.0 date once Credible has a dated plan. *Proposed:* SD-H4 ([design/server-domain.md](design/server-domain.md#53-placement)) ships here at the latest. |
+| 0.33.x patches, at the earliest | Restart in place (#2749) ships in a patch only if it is additive, and otherwise waits for the next minor (D22). |
+| 0.34.0 | Security hardening, first half ([the brief](plans/0.34.0-brief.md); the order was decided 2026-12-31, and the rows are *proposed*): SQL reaches a database through one connection type. The new admission of SQL in a model on DuckDB, by a list of what is allowed, is built beside the old one and only warns (`sql-not-allowed`). The copies that 0.33.0 stops using are dropped. The keyphrase index (#2646, by jswir), and each optional row that 0.33.0 did not merge; *proposed:* they are optional here. |
+| 0.35.0 | Security hardening, second half ([the design](design/security-hardening.md); the rows are *proposed*): SQL in a model that the list does not allow is refused. One governed query, facts recorded with a stored table, and one field schema for connections. |
+| 0.36.0 | Ingest (`#(pipeline) dlt=`), for a standalone Publisher, whole (decided 2026-12-31). |
+| 0.37.0 | The v1 API review (decided 2026-12-31). Malloy tests (#2447, by oliver-credible, planned in #3201) follow it, since they need server routes (decided 2026-12-29). |
+| After the API review (0.37.0), no release named | v1's routes (step 4) but for the host routes, once [one rule has changed](#before-the-first-032x-patch-that-carries-this). *Proposed:* steps 5 and 6, since they need v1. |
+| The last 0.x minor (release R), after 0.37.0; its number is open | Step 7, which announces the 1.0.0 date once Credible has a dated plan. *Proposed:* SD-H4 ([design/server-domain.md](design/server-domain.md#53-placement)) ships here at the latest. |
 | 1.0.0, at least 90 days after R | Step 8, with D3 (#1871), #1330 and the rest of #2142. |
 | May follow 1.0.0 (*proposed*) | B4. What is decided is that it ships in a patch when ready (D22). |
 | Open: no release named | v1's host routes, with the saved record of what a host bound. They were to ship in 0.33.x patches (decided 2026-12-28), and no patch may add the store migration that the record is expected to need ([B1](#b1-the-materialization-commit-protocol)). The rest of B1. |
@@ -858,11 +859,11 @@ Acceptance: a connection write never reads or writes another resource (repositor
 
 ### Step 4: ship `/api/v1`
 
-**Status, 2026-12-22: not started, on the critical path.** Kyle owns all of step 4, the host slice and the routes after it. No v1 code is written until the API review below is approved. The routes ship as 0.32.x patches at the earliest, and the release of the host slice is open, in the order proposed [with the release table](#which-release-each-piece-ships-in), marked preview until all of v1 is served, once [the release rules allow it](#before-the-first-032x-patch-that-carries-this). This replaces the minor of its own that #2717 proposed for the host slice. Step 3, which step 4 needs, has mostly landed. Of step 4's checklist, #1563 has merged and the report findings carry their own codes; the model read's `?include=` and `imports` reached v0 in #2588, ahead of the v1 route.
+**Status, 2026-12-22: not started, on the critical path.** Kyle owns all of step 4, the host slice and the routes after it. No v1 code is written until the API review below is approved. The routes ship after the API review, which is 0.37.0, and the release of the host slice is open, in the order proposed [with the release table](#which-release-each-piece-ships-in), marked preview until all of v1 is served, once [the release rules allow it](#before-the-first-032x-patch-that-carries-this). This replaces the minor of its own that #2717 proposed for the host slice. Step 3, which step 4 needs, has mostly landed. Of step 4's checklist, #1563 has merged and the report findings carry their own codes; the model read's `?include=` and `imports` reached v0 in #2588, ahead of the v1 route.
 
 #### Before any code: the API review
 
-Decided 2026-12-22. The spec has grown from 43 paths, 59 operations and 161 schemas when #1563 merged to 48, 65 and 205. 1.0 keeps whatever v1 ships, so the whole API is reviewed and simplified before any of it is built. Kyle has deferred the review until they start it, so it has no start date, and the routes have no release beyond "0.32.x at the earliest", and the host slice none at all:
+Decided 2026-12-22. The spec has grown from 43 paths, 59 operations and 161 schemas when #1563 merged to 48, 65 and 205. 1.0 keeps whatever v1 ships, so the whole API is reviewed and simplified before any of it is built. The review is 0.37.0 (decided 2026-12-31), so the routes have no release named, and neither has the host slice:
 
 - **Every route, field, setting and error reason names who uses it, or goes.** Decisions A1 to A82 may be reopened.
 - **Separate, fresh reviewers** each take one question: the domain model, consistency, each client's real calls, Credible's host flow, security, and what 1.0 would lock in. The main tasks are tried on a mock server with generated clients.
@@ -1071,7 +1072,7 @@ _Moved here from the materialization v2 plan (`docs/materialization-v2-plan.md`)
 
 ### Step 5: resources through the API, and restart in place
 
-Proposed for 0.33.x patches at the earliest, since it needs v1, but for `:unload`, which ships with the host slice. Restart in place (#2749) ships in a patch only if it is additive (the 0.30.0 plan's D22).
+Proposed for after the API review (0.37.0), with no release named, since it needs v1, but for `:unload`, which ships with the host slice. Restart in place (#2749) ships in a patch only if it is additive (the 0.30.0 plan's D22).
 
 - The config split: `malloy-pub apply`, `--apply`, `resources.readOnly`, the deprecated `environments` block applied once through the API path until the 1.0.0 release; hammer and Playwright pools switched to `apply`.
 - The unload verb, per-version telemetry and `hostname` on `/status` (v0 additively, v1 in its shape), warm start (the startup recompile): what the control plane needs for a worker to restart in place.
@@ -1080,7 +1081,7 @@ Acceptance: hammer scenarios: `apply` of a resources file creates, re-applies as
 
 ### Step 6: move everything we own, and warn on everything users own
 
-Proposed for 0.33.x patches at the earliest, since it needs v1.
+Proposed for after the API review (0.37.0), with no release named, since it needs v1.
 
 The deprecated `publisher.json` keys and annotations that get a warning, a label and a migration-guide row in this step are listed in [section 5](#5-what-10-removes); the work here is the clients and the warnings.
 
@@ -1685,11 +1686,12 @@ Decided for 0.15.0. Every item has merged and shipped in 0.15.0, and 0.15.1 and 
 - **v1 is built over today's storage** (2026-11-08), so its routes wait only on step 3. Track B changes no route shape. (Amended 2026-12-22: they also wait on the API review, the host slice on a saved record of what a host bound, and release R on B1. Amended 2026-12-31: no release writes new build records, so what the last two wait for is [open](#b1-the-materialization-commit-protocol).)
 - **The catalog work is split** into step 3 (records, migrations, `revision`, the version columns, v0 mappers), which v1 needs, and step 5 (the config split and `apply`, unload and warm start), which needs v1. That breaks the loop between them.
 - **The clock waits for Credible's dated plan.** Release R is the first release in which steps 4, 5 and 6 are complete and Credible has a dated plan to switch its control plane and router inside the window, because its router's passthrough makes the switch customer-facing for Credible.
-- **The whole v1 API is reviewed and simplified before any of it is built** (2026-12-22). No v1 code starts until Kyle approves the result ([the API review](#before-any-code-the-api-review)). The review is deferred until Kyle starts it.
-- **v1 routes ship as 0.32.x patches at the earliest, and the host routes as 0.33.x patches** (2026-12-22; 0.31.x until 2026-12-23, when B1 moved; the host routes 2026-12-28), after the review is approved, marked preview until v1 is complete. Since 2026-12-31 the release of the host routes is [open](#b1-the-materialization-commit-protocol). This replaces the minor of its own that #2717 proposed. It needs a change to the release rules first ([before the first patch](#before-the-first-032x-patch-that-carries-this)).
+- **The whole v1 API is reviewed and simplified before any of it is built** (2026-12-22). No v1 code starts until Kyle approves the result ([the API review](#before-any-code-the-api-review)). The review is 0.37.0 (decided 2026-12-31).
+- **v1 routes ship as 0.32.x patches at the earliest, and the host routes as 0.33.x patches** (2026-12-22; 0.31.x until 2026-12-23, when B1 moved; the host routes 2026-12-28), after the review is approved, marked preview until v1 is complete. Since 2026-12-31 the release of the host routes is [open](#b1-the-materialization-commit-protocol), and the other routes come after the API review, which is 0.37.0, with no release named. This replaces the minor of its own that #2717 proposed. It needs a change to the release rules first ([before the first patch](#before-the-first-032x-patch-that-carries-this)).
 - **Kyle owns every v1 route** (2026-12-22), the host slice and those after it.
 - **The releases after 0.30.0 were rebalanced** (2026-12-23): the storage work is 0.31.0, and the store cleanup 0.32.0. The index move is an optional row of 0.33.0, since 2026-12-31. The code renames (#2899) are skipped. [The table](#which-release-each-piece-ships-in) has it in full.
 - **B1 lands before 1.0.0** (2026-12-22). What of it that still asks for is open since the next decision.
+- **Security hardening comes before ingest and the v1 API review** (2026-12-31): 0.34.0 and 0.35.0 are its two halves, 0.36.0 is ingest and 0.37.0 the v1 API review. 0.34.0 only warns for SQL in a model that the new admission would refuse, and 0.35.0 starts to refuse it. This replaces the order of the same day that had ingest in 0.34.0, and the proposal that had hardening in 0.35.0 and 0.36.0. [The table](#which-release-each-piece-ships-in) has it in full.
 - **No new build records** (2026-12-31): 0.33.0 writes none, and the read of what is served is made faster without them, in 0.33.0 as an optional row. This replaces the decision of 2026-12-28 that they are written from 0.33.0 and read from 0.34.0. [B1](#b1-the-materialization-commit-protocol) has what would bring a table back.
 
 ## 7. Open questions
