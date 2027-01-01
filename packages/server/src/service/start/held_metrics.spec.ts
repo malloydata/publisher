@@ -69,7 +69,11 @@ it("counts what the plan of the stored tables could not say, once, and names the
       ...(saves.storedTables && {
          storedTables: {
             ...saves.storedTables,
-            facts: { failed: "m.malloy: it broke", refusing: [] },
+            facts: {
+               failed: "m.malloy: it broke",
+               refusing: [],
+               sourceBases: {},
+            },
          },
       }),
       diagnostics: [

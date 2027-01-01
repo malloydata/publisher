@@ -1270,42 +1270,61 @@ export class ServedCopyServe {
       },
    ): Promise<WholeQueryChoice> {
       const form = await this.formAt(pinned);
-      const reached = storedTablesReached(pinned, sourceIDs, form.leftOut);
+      const reached = storedTablesReached(pinned, sourceIDs, form);
       return chooseForQuery(reached, form.exists, form.unread, live);
    }
 
    /**
-    * The form that queries at the pin read: whether there is one, and the tables it
-    * was made without, by address, each with why.
+    * The form that queries at the pin read: whether there is one, the tables it was
+    * made without, by address, each with why, and those that no source of the file was
+    * found to read, of which it says nothing.
     */
    private async formAt(pinned: Pinned): Promise<{
       exists: boolean;
       /** Reading it failed. */
       unread: boolean;
       leftOut: ReadonlyMap<string, ServedCopyProblemReason>;
+      notFound: ReadonlySet<string>;
    }> {
       const form = await this.ensureCompiled(pinned);
       const leftOut = new Map<string, ServedCopyProblemReason>();
       const read = new Set(form.rerooted.map((b) => b.virtualHandle));
+      const idsOf = (b: Binding) =>
+         (b.sourceIDs ?? []).map(
+            (id) => this.materializePlans[id]?.sourceID ?? id,
+         );
+      // An extension that its base's table answers has a table that is not read.
+      const throughBase = new Set(
+         (form.throughBase ?? []).map(({ sourceID }) => sourceID),
+      );
+      const notFound = new Set(
+         this.copyBindings(pinned)
+            .filter((b) => !idsOf(b).some((id) => throughBase.has(id)))
+            .map((b) => b.virtualHandle)
+            .filter((handle) => !read.has(handle)),
+      );
       // One that could not be read says nothing of its sources: the next query tries again.
       const problems = form.escaped ? [] : form.problems;
       for (const { sourceID, sourceName, reason } of problems) {
-         if (servesInPart(reason)) continue;
          for (const b of this.copyBindings(pinned)) {
-            const ids = (b.sourceIDs ?? []).map(
-               (id) => this.materializePlans[id]?.sourceID ?? id,
-            );
             const isIts = sourceID
-               ? ids.includes(sourceID)
+               ? idsOf(b).includes(sourceID)
                : !sourceName || sourceName === b.sourceName;
             if (!isIts || read.has(b.virtualHandle)) continue;
+            notFound.delete(b.virtualHandle);
+            if (servesInPart(reason)) continue;
             // The first says why; what follows from it comes after.
             if (!leftOut.has(b.virtualHandle)) {
                leftOut.set(b.virtualHandle, reason);
             }
          }
       }
-      return { exists: read.size > 0, unread: form.escaped === true, leftOut };
+      return {
+         exists: read.size > 0,
+         unread: form.escaped === true,
+         leftOut,
+         notFound,
+      };
    }
 
    /**

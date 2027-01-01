@@ -43,6 +43,7 @@ import type {
    PackagePlan,
    RefusingDeclaration,
 } from "./domain/package_plan";
+import { savedBasesOf } from "./domain/saved_bases";
 import { pairLeavesOf, type StoredColumn } from "./domain/table_plans";
 import type {
    BuildPlan,
@@ -298,7 +299,7 @@ export function snapshotOfPlan(
             withDeclaredFreshness(e, declared.factsAt(id)),
          ]),
    );
-   const snapshot = makeSnapshot(
+   const made = makeSnapshot(
       previous && previous.signature === signature
          ? previous.bindings
          : Object.freeze(bindings),
@@ -323,6 +324,15 @@ export function snapshotOfPlan(
          ]),
       ),
    );
+   const snapshot = Object.freeze({
+      ...made,
+      saved: savedBasesOf(
+         plan.sourceBases,
+         [...made.handles.values()].flatMap((h) =>
+            h.kind === "stored" ? (h.refusing?.sourceIDs ?? []) : [],
+         ),
+      ),
+   });
    return { snapshot, signature, outcome };
 }
 

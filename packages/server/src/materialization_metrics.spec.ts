@@ -85,6 +85,7 @@ import {
    INCREMENTAL_SHARED_ADDRESS_CODE,
 } from "./service/materialization/plan/incremental_policy";
 import { GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE } from "./service/materialization/plan/gate_join_freshness";
+import { REFUSE_THROUGH_FILES_CODE } from "./service/materialization/plan/refuse_through_files";
 import {
    SOURCE_DECLINE_REASONS,
    servedCopyOutcomes,
@@ -760,15 +761,18 @@ describe("labels filled from runtime values", () => {
       expect(ANNOTATION_FINDING_CODES as readonly string[]).toContain(
          INCREMENTAL_NO_MERGE_KEY_CODE,
       );
-      // One other code a counted producer writes is not a finding at all:
-      // the planner's gate-join freshness warning, which the package lists
-      // beside its findings, never through annotationFindingWarnings. Every
+      // Two other codes a counted producer writes are not findings at all:
+      // the planner's gate-join freshness and refuse-through-files warnings,
+      // which the package lists beside its findings, never through annotationFindingWarnings. Every
       // other code set aside is written outside the counted producers (the
       // annotation readers and the planners).
       const planWarnings = Object.entries(OTHER_WARNING_CODES)
          .filter(([, why]) => why === PLAN_WARNING)
          .map(([c]) => c);
-      expect(planWarnings).toEqual([GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE]);
+      expect(planWarnings).toEqual([
+         GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE,
+         REFUSE_THROUGH_FILES_CODE,
+      ]);
       // The freshness checks are planner package warnings too, written in
       // plan/freshness_checks.ts and listed through the package's
       // warnings, never annotationFindingWarnings.
@@ -1086,6 +1090,7 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "materialize-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
+   "freshness-refuse-through-files": PLAN_WARNING,
    // The freshness checks (plan/freshness_checks.ts): package warnings
    // about how a package's freshness settings fit together.
    "freshness-schedule-with-window": FRESHNESS_CHECK,

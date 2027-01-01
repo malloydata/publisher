@@ -15,6 +15,7 @@ import {
    BESIDE_EVERY_KIND,
    EVERY_KIND,
    type StoredDialect,
+   THROUGH_FILES,
    WAREHOUSES,
 } from "../../../test_helpers/dialect_connection";
 import {
@@ -543,7 +544,11 @@ it("the release's own part in a version's key says what is planned", async () =>
          .sort()
          .map(async (dialect) => {
             const opened = await open(
-               { "m.malloy": EVERY_KIND, "beside.malloy": BESIDE_EVERY_KIND },
+               {
+                  "m.malloy": EVERY_KIND,
+                  "beside.malloy": BESIDE_EVERY_KIND,
+                  ...THROUGH_FILES,
+               },
                { dialect },
             );
             const { tables, failed } = await versionFileOf(opened, {

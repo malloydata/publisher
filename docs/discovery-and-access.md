@@ -320,6 +320,7 @@ is […]. The package was not loaded. Fix: delete "explores" and add an index.ma
 **A warning is not limited to the surface.** The package's `warnings` are for whoever maintains it, so one
 can name a table that only a hidden source reads: `upstream-types-unread` names each table whose column
 types could not be read, with its connection, `load-input-type-changed` names a table and the columns
-whose types changed, on the answer to a publish, and a `*-not-built` warning can name the table that keeps a
-source from being built. A storage URL or a credential in a table's name is masked. If your callers must
+whose types changed, on the answer to a publish, a `*-not-built` warning can name the table that keeps a
+source from being built, and `freshness-refuse-through-files` can name a source that your callers
+cannot query, and its file. A storage URL or a credential in a table's name is masked. If your callers must
 not learn those names, have your gateway withhold `warnings` from them.

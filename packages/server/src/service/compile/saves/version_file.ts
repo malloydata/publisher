@@ -24,6 +24,7 @@ import { settings } from "../../../settings";
 import type { MissingInput } from "./model_keys";
 import type { SavedFailure, SavedModel, SavedReport } from "./saved_model";
 import { SaveStore, type SaveRead } from "./save_store";
+import type { UnplannedTables } from "../../materialization/domain/package_plan";
 import type { PlannedTables } from "./stored_tables_job";
 
 export interface VersionFile {
@@ -181,8 +182,10 @@ export class VersionFiles {
       // Read as "no source has a base", it would let a `refuse` source answer live.
       if (
          storedTables &&
-         !("failed" in storedTables) &&
-         !(storedTables.plan as Partial<typeof storedTables.plan>).sourceBases
+         !("failed" in storedTables
+            ? (storedTables as Partial<UnplannedTables>).sourceBases
+            : (storedTables.plan as Partial<typeof storedTables.plan>)
+                 .sourceBases)
       ) {
          return {
             found: false,

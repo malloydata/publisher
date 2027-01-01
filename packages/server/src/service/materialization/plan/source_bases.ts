@@ -11,9 +11,11 @@
  * version keeps when its models are not in memory.
  */
 
+import type { ModelDef } from "@malloydata/malloy";
+import { compileURL } from "../../core/compile_root";
 import { parseSourceID } from "../../core/source_identity";
 import { compiledTextReader } from "../../../utils";
-import type { SourceBase } from "../domain/package_plan";
+import type { RefusingDeclaration, SourceBase } from "../domain/package_plan";
 import { authorFileText } from "../text/author_model";
 import { basesOf } from "../text/refined_sources";
 import { SourceMap } from "../text/source_map";
@@ -43,6 +45,31 @@ export function declaredBases(
       if (steps.length > 0) out[sourceID] = steps;
    }
    return out;
+}
+
+/**
+ * Of a version whose tables could not be planned, by the path of each model file: the
+ * steps that reach what is held by its declaration alone.
+ */
+export function basesOfUnplanned(
+   models: ReadonlyMap<string, { model: ModelDef }>,
+   folder: string,
+   refusing: readonly RefusingDeclaration[],
+): SourceBases {
+   const all: SourceBases = {};
+   for (const [path, { model }] of models) {
+      const { href } = compileURL(path);
+      Object.assign(
+         all,
+         declaredBases(model, { folder, isOwnFile: (url) => url === href }),
+      );
+   }
+   return basesReaching(
+      all,
+      new Set(
+         refusing.flatMap((one) => ("sourceID" in one ? one.sourceID : [])),
+      ),
+   );
 }
 
 /** Those of `bases` whose chain reaches one of `targets`. */

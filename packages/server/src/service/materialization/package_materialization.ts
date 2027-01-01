@@ -118,6 +118,7 @@ import {
 } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
+import { REFUSE_THROUGH_FILES_CODE } from "./plan/refuse_through_files";
 import { servedFreshnessIndex } from "./run/freshness_stamp";
 import { scheduledVersions, scopeOf } from "./run/schedule_eligibility";
 import type { KeptTable } from "./domain/types";
@@ -1599,14 +1600,16 @@ export class PackageMaterialization {
     * `gate-field-through-join-no-freshness`: a database table over a gated
     * source, read past its gate, whose gate field reads through a join the
     * table bakes in, with no freshness window falling back to live
-    * (`plan/gate_join_freshness.ts`). Memoized per plan: the status poll
-    * reads it.
+    * (`plan/gate_join_freshness.ts`). Of a version, with what its file says of
+    * `freshness-refuse-through-files` (`plan/refuse_through_files.ts`). Memoized per
+    * plan: the status poll reads it.
     */
    private gateJoinFreshnessWarnings(): ApiPackageWarning[] {
       if (this.version) {
          const refused = this.refusedNow();
          return (this.version.stored?.warnings ?? []).filter(
-            ({ model = "", subject = "" }) =>
+            ({ code, model = "", subject = "" }) =>
+               code === REFUSE_THROUGH_FILES_CODE ||
                !refused.has(mkSourceID(subject, model)),
          );
       }

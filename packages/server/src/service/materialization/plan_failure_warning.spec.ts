@@ -105,7 +105,7 @@ function failPlans(error: string): void {
             ...(answer.storedTables && {
                storedTables: {
                   ...answer.storedTables,
-                  facts: { failed: error, refusing: [] },
+                  facts: { failed: error, refusing: [], sourceBases: {} },
                },
             }),
          };
