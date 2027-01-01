@@ -1424,12 +1424,8 @@ export class ExtractBoundConnection implements Connection, ReadsOwnSession {
          notices: (d: ExtractDeclaration, notices: ExtractNotice[]) => void;
          /** Report an origin-state finding a declaration's bound generation outlasts, or none. */
          outlasted: (d: ExtractDeclaration, finding?: ExtractRefusal) => void;
-         /**
-          * Why the plan refuses the extract into a target, whatever
-          * generation is bound. By target: a changed connection moves its
-          * address before the extracts are planned again.
-          */
-         upstreamRefusal: (declared: string) => ExtractRefusal | undefined;
+         /** See {@link ExtractBinder.setUpstreamRefusals}. */
+         upstreamRefusals: () => UpstreamRefusals;
          /** See {@link ExtractBinder.setCopyChecks}. */
          copyCheck?: (declared: string) => CopyCheck | undefined;
          /** What the last check found of the origin of the extract at an address; undefined before one. */
@@ -1670,6 +1666,7 @@ export class ExtractBoundConnection implements Connection, ReadsOwnSession {
            })
          : undefined;
       const entries = d ? this.args.manifestEntries() : [];
+      const upstreamRefusalOf = this.args.upstreamRefusals();
       return targets.map(({ target, refusal }) => {
          const declaration = target.declaration;
          const originState = this.originStateOf(target);
@@ -1721,7 +1718,7 @@ export class ExtractBoundConnection implements Connection, ReadsOwnSession {
             };
          };
          const state = states?.get(target.address);
-         const upstream = this.args.upstreamRefusal(target.declared);
+         const upstream = upstreamRefusalOf(target.declared);
          if (upstream) {
             return {
                ...base,
@@ -2854,9 +2851,10 @@ export class ExtractBoundConnection implements Connection, ReadsOwnSession {
    ): Promise<Map<string, TargetState>> {
       const d = this.args.destination;
       const byAddress = new Map(targets.map((t) => [t.address, t]));
+      const upstreamRefusalOf = this.args.upstreamRefusals();
       return resolveExtracts<ExtractRefusal>(
          targets.map((target) => {
-            const upstream = this.args.upstreamRefusal(target.declared);
+            const upstream = upstreamRefusalOf(target.declared);
             const originState = this.originStateOf(target);
             const finding = originState ?? this.refusals.get(target.address);
             return {
@@ -5226,17 +5224,13 @@ export class ExtractBinder {
          : settingsIn(this.env, this.env.destinationConfig(), name);
    }
 
-   /**
-    * Why the plan refuses an extract whatever generation is bound
-    * (`withheldFrom`, extract_stored_upstreams.ts): set by the package once
-    * its build plan is made, read per statement and by `/status`.
-    */
-   private upstreamRefusals: (declared: string) => ExtractRefusal | undefined =
-      () => undefined;
+   private upstreamRefusals: () => UpstreamRefusals = () => () => undefined;
 
-   setUpstreamRefusals(
-      read: (declared: string) => ExtractRefusal | undefined,
-   ): void {
+   /**
+    * `read` is asked once for each list of extracts, at a statement and by
+    * `/status`: before a first plan lands it plans the whole package by text.
+    */
+   setUpstreamRefusals(read: () => UpstreamRefusals): void {
       this.upstreamRefusals = read;
    }
 
@@ -6750,7 +6744,7 @@ export class ExtractBinder {
          places: () => this.places(),
          notices: (d, notices) => this.notice(d, notices),
          outlasted: (d, finding) => this.outlast(d, finding),
-         upstreamRefusal: (declared) => this.upstreamRefusals(declared),
+         upstreamRefusals: () => this.upstreamRefusals(),
          copyCheck: (declared) => this.copyChecks(declared),
          originFindings: (address) => this.originFindings.get(address),
       });
@@ -7673,6 +7667,13 @@ function copyStage(
 
 /** Why each extract that is refused alone is. */
 type RefusedAlone = Map<ExtractDeclaration, ExtractRefusal>;
+
+/**
+ * Why the plan refuses the extract into a target, whatever generation is
+ * bound (`withheldFrom`, extract_stored_upstreams.ts). By target: a changed
+ * connection moves its address before the extracts are planned again.
+ */
+type UpstreamRefusals = (declared: string) => ExtractRefusal | undefined;
 
 /** The definitions `d` reads, as a plan carries them. */
 function readsOf(d: ExtractDeclaration): NonNullable<PlannedExtract["reads"]> {

@@ -61,7 +61,7 @@ describe("why a package withholds an extract's copy", () => {
             last: [refused(undecided)],
             byText: [],
          });
-         expect(pkg.storedUpstreamRefusal("credible.t")).toEqual(
+         expect(pkg.storedUpstreamRefusals()("credible.t")).toEqual(
             refused(undecided).refusal,
          );
       }
@@ -70,21 +70,21 @@ describe("why a package withholds an extract's copy", () => {
          byText: [refused("read")],
       });
       // Not built, and its copy still read.
-      expect(pkg.storedUpstreamRefusal("credible.t")).toBeUndefined();
+      expect(pkg.storedUpstreamRefusals()("credible.t")).toBeUndefined();
    });
 
    it("is read from the text before a first plan lands, or when it failed: undecided, unless found before", () => {
       const waits = packageOver({ byText: [refused("read")], failed: true });
-      expect(waits.pkg.storedUpstreamRefusal("credible.t")?.undecided).toBe(
+      expect(waits.pkg.storedUpstreamRefusals()("credible.t")?.undecided).toBe(
          "read",
       );
       expect(waits.replanned()).toBe(1);
       const found = packageOver({ byText: [refused()] });
-      expect(found.pkg.storedUpstreamRefusal("credible.t")).toEqual(
+      expect(found.pkg.storedUpstreamRefusals()("credible.t")).toEqual(
          refused().refusal,
       );
       const other = packageOver({ byText: [refused("read")] });
-      expect(other.pkg.storedUpstreamRefusal("credible.u")).toBeUndefined();
+      expect(other.pkg.storedUpstreamRefusals()("credible.u")).toBeUndefined();
    });
 
    it("is no empty plan where none could be made: a run would drop each copy", () => {
