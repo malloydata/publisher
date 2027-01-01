@@ -182,10 +182,22 @@ describe("a lost save that gets another key", () => {
       expect(await stand.restart()).toBe(1);
       const after = held(stand);
       expect(after.key).not.toBe(before.key);
-      expect(await rows(stand)).toMatchObject({ rows: ['{"n":1}'] });
 
       expect([await stand.restart(), await stand.restart()]).toEqual([0, 0]);
       expect(held(stand)).toEqual(after);
+
+      // Its first query has all that it reads captured again, for the text is refused
+      // still. The next start makes the version from that: here the table has the one name
+      // that the stand's database gives it, so another key, and the same at each start.
+      const part = () => stand.server.store.getCaptureRequests!(...STORED);
+      const heldPart = await part();
+      expect(await rows(stand)).toMatchObject({ rows: ['{"n":1}'] });
+      await pollUntil(async () => (await part()) !== heldPart, 20_000);
+      await stand.restart();
+      const captured = held(stand);
+      expect(captured.key).not.toBe(after.key);
+      expect([await stand.restart(), await stand.restart()]).toEqual([0, 0]);
+      expect(held(stand)).toEqual(captured);
    }, 60_000);
 
    it("is not made under the old key by a query, which is told to try again until the version is loaded anew", async () => {
