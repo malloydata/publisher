@@ -209,7 +209,8 @@ export class LiveChecks {
       contract: HeldContract,
       { reached, inputs }: Pick<LiveReads, "reached" | "inputs">,
       isStored: ToPermit["isStored"],
-      writesTo: BuildToPermit["writesTo"],
+      writesTo?: BuildToPermit["writesTo"],
+      isCompiledAgain = false,
    ): { input: VersionInput; finding: Finding } | "waiting" | undefined {
       const found = this.fit.misfit(environmentId, compiledFor, {
          reached,
@@ -218,6 +219,7 @@ export class LiveChecks {
          ),
          isStored,
          writesTo,
+         isCompiledAgain,
       });
       if (typeof found !== "object") return found;
       const { connectionName, handle, finding } = found;
@@ -246,6 +248,30 @@ export class LiveChecks {
       const broken = this.wereBroken.get(key) ?? new Set();
       broken.add(inputKey(input.connectionName, input.handle));
       this.wereBroken.set(key, broken);
+   }
+
+   /**
+    * Why nothing may be built that reads `relations` (by `inputKey`), which a plan names
+    * and the contract does not hold: a name of the version leads there since an edit.
+    */
+   misfitOfPlan(
+      version: VersionKey,
+      relations: readonly string[],
+   ): { kind: "input"; input: VersionInput; finding: Finding } | undefined {
+      const contract = this.held.of(version);
+      if (!contract || relations.length === 0) return undefined;
+      const found = this.misfit(
+         version,
+         this.compiledFor.get(versionKeyOf(version)),
+         contract,
+         { reached: new Set(relations), inputs: [] },
+         () => false,
+         undefined,
+         true,
+      );
+      return typeof found === "object"
+         ? { kind: "input", ...found }
+         : undefined;
    }
 
    /**

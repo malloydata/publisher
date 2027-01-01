@@ -55,6 +55,7 @@ export interface VersionPermitsParts
       LiveChecks,
       | "permit"
       | "permitToBuild"
+      | "misfitOfPlan"
       | "noteRejected"
       | "check"
       | "standing"
@@ -259,6 +260,24 @@ export class VersionPermits {
          undefined,
          false,
          "input" in refused ? refused.input.contract : undefined,
+      );
+   }
+
+   /** As {@link refusalToBuild}, by what a plan reads that the contract does not hold (`LiveChecks.misfitOfPlan`). */
+   refusalOfPlan(
+      relations: readonly string[],
+      sourceName: string,
+   ): SourceRefusedError | undefined {
+      const { checks, version } = this.parts;
+      const refused = checks.misfitOfPlan(version, relations);
+      // No source of a model is asked for: the finding names none of its fields.
+      const unread = { query: undefined, contents: {}, givens: undefined };
+      return (
+         refused &&
+         new SourceRefusedError(
+            sourceName,
+            this.finding(refused, unread, sourceName),
+         )
       );
    }
 
