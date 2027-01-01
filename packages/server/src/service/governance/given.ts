@@ -84,8 +84,8 @@ interface GivenControlSpec {
    /**
     * Helper text: the given's `#(doc)`, the one description. With no
     * `#(doc)`, the deprecated `# description=`, `#(description="…")` or
-    * `#(description) …`, which warn (`description-deprecated`) until 0.33.0
-    * refuses a new publish with them.
+    * `#(description) …`, which only a version published before can still
+    * have (`description-deprecated` refuses a new publish with them).
     */
    description?: string;
    control?: GivenControlKind;

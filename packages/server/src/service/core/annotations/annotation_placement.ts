@@ -35,6 +35,7 @@ import {
    GIVEN_CONTROL_UNKNOWN_KEY_CODE,
    marksAgentHidden,
    nearestKey,
+   NEW_PUBLISH_REFUSED,
    newPublishRefused,
    ownedTagsAt,
    ownedTagUnknownKeyCode,
@@ -490,7 +491,7 @@ export function misplacedRouteFindings(
             `${PLACEMENT_WORDS[note.placement]}, where nothing reads it, and ` +
             `it attaches to ${listed(attaches.placements)}` +
             (warns
-               ? `; ${newPublishRefused("0.33.0")}`
+               ? `; ${NEW_PUBLISH_REFUSED}`
                : laterRelease(PUBLISHER_ROUTES[route])),
          rewrite:
             respelled !== undefined

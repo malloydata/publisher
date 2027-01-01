@@ -249,7 +249,7 @@ describe("compile scopes (compileSource)", () => {
    it("file: warns on an annotation reaching for a Publisher route, at its line", async () => {
       const edited = TRACKS_MODEL.replace(
          "  measure: total is n.sum()",
-         '  #(clasification) "none"\n  measure: total is n.sum()',
+         "  #(docs) The total\n  measure: total is n.sum()",
       );
       const { problems } = await compile("tracks.malloy", edited, "file");
       const nearMiss = problems.filter(
@@ -257,6 +257,30 @@ describe("compile scopes (compileSource)", () => {
       );
       expect(nearMiss).toHaveLength(1);
       expect(nearMiss[0]).toMatchObject({ severity: "warn" });
+      expect(nearMiss[0]?.message).toContain("`#(doc)`");
+      expect(nearMiss[0]?.at?.range.start.line).toBe(2);
+      // Append text is not scanned: its positions are in the joined file.
+      const appended = await compile(
+         "tracks.malloy",
+         `#(docs) The total\nsource: t2 is tracks`,
+         "append",
+      );
+      expect(
+         appended.problems.filter((p) => p.code === "annotation-near-miss"),
+      ).toEqual([]);
+   });
+
+   it("file: reports a near miss of a classification route as an error, since the load refuses it", async () => {
+      const edited = TRACKS_MODEL.replace(
+         "  measure: total is n.sum()",
+         '  #(clasification) "none"\n  measure: total is n.sum()',
+      );
+      const { problems } = await compile("tracks.malloy", edited, "file");
+      const nearMiss = problems.filter(
+         (p) => p.code === "annotation-access-near-miss",
+      );
+      expect(nearMiss).toHaveLength(1);
+      expect(nearMiss[0]).toMatchObject({ severity: "error" });
       expect(nearMiss[0]?.message).toContain("`#(classification)`");
       expect(nearMiss[0]?.at?.range.start.line).toBe(2);
       // Append text is not scanned: its positions are in the joined file.
@@ -266,7 +290,9 @@ describe("compile scopes (compileSource)", () => {
          "append",
       );
       expect(
-         appended.problems.filter((p) => p.code === "annotation-near-miss"),
+         appended.problems.filter(
+            (p) => p.code === "annotation-access-near-miss",
+         ),
       ).toEqual([]);
    });
 

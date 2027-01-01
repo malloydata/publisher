@@ -705,9 +705,8 @@ export interface RouteSpec {
     * (`#(authorize)`, `#(access_filter)`, `#(secure)`). `classification`: what
     * a field is and what a source may expose (`#(classification)`,
     * `#(carries)`). Both are read wide, so they fail closed
-    * ({@link governanceRouteOf}). A near miss of `access` fails the load and
-    * one of `classification` warns (`annotation-access-near-miss`). Required, so a new route says
-    * which it is.
+    * ({@link governanceRouteOf}), and a near miss of either fails the load
+    * (`annotation-access-near-miss`). Required, so a new route says which it is.
     */
    governs: "access" | "classification" | "none";
    /**
@@ -1518,7 +1517,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "prose",
       governs: "none",
       attachesTo: EVERY_PLACEMENT,
-      grammar: `${PROSE_GRAMMAR} The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated \`#(description=…)\` and \`# description=\` warn as \`description-deprecated\`, with the rewrite to \`#(doc)\`, and are read when there is no \`#(doc)\` until 0.33.0 refuses a new publish with them (a version already published keeps loading). A near miss (\`#(docs)\`, \`#(doc "…")\`, \`# (doc)\`) is not read, and warns with the whole line to write.`,
+      grammar: `${PROSE_GRAMMAR} The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated \`#(description=…)\` and \`# description=\` refuse a new publish as \`description-deprecated\`, with the rewrite to \`#(doc)\`; a version already published keeps loading with that warning, and reads them where there is no \`#(doc)\`. A near miss (\`#(docs)\`, \`#(doc "…")\`, \`# (doc)\`) is not read: it refuses a new publish, and a version already published warns, each with the whole line to write.`,
    },
    // Report prose only, at the model level (a `##|(markdown) name` block).
    // On a source, a query or a given it is no description: `#(doc)` is.
@@ -1526,10 +1525,10 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "prose",
       governs: "none",
       attachesTo: ["model"],
-      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it is read by nothing and warns as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description, until 0.33.0 refuses a new publish with it (a version already published keeps loading).`,
+      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it is read by nothing and refuses a new publish as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description; a version already published keeps loading, with that warning.`,
       misplacedAs: "doc",
       detachedFrom: ["source", "query", "given"],
-      // 0.33.0 refuses a new publish with it.
+      // A new publish with it is refused (`newPublishRefusals`).
       detachedEnforcement: "warn",
    },
    // The report prose spelling `(markdown)` replaced, read only as a
@@ -1751,20 +1750,15 @@ export function isAccessRoute(route: string): boolean {
    return PUBLISHER_ROUTES[route]?.governs === "access";
 }
 
-/** The release that acts on a near miss that only warns until then. */
-export const NEAR_MISS_ENFORCED_IN = "0.33.0";
+const KEEPS_LOADING =
+   "and a version already published keeps loading, with this warning";
+
+/** What is done with a harmless note that refuses only a new publish (`newPublishRefusals`). */
+export const NEW_PUBLISH_REFUSED = `a new publish with it is refused, ${KEEPS_LOADING}`;
 
 /** What `release` does with a harmless note: only a new publish is refused. */
 export function newPublishRefused(release: string): string {
-   return (
-      `${release} refuses a new publish with it, and a version already ` +
-      `published keeps loading, with this warning`
-   );
-}
-
-/** What `release` does with a note an author may take for protection. */
-export function everyLoadRefused(release: string): string {
-   return `${release} fails the load on it, versions already published included`;
+   return `${release} refuses a new publish with it, ${KEEPS_LOADING}`;
 }
 
 /** What to use in place of a word that is no annotation, and what that does. */
@@ -1849,15 +1843,11 @@ const MASKING_WORDS: ReadonlySet<string> = new Set([
 
 /**
  * The advice for a note whose bracketed name is one of {@link ACCESS_WORDS},
- * in any case or spacing, or `undefined`, and whether the word asks for
- * protection (`refused`) rather than only says what class a field is
- * (`#(pii)`, whose one advice is `#(classification)`). A name with a `/`, `.` or `:`
+ * in any case or spacing, or `undefined`. A name with a `/`, `.` or `:`
  * (`#(acme/private)`) is another tool's and never matches; nor does a bare tag
  * (`# private`), which is the renderer's.
  */
-export function accessWordAdvice(
-   text: string,
-): { advice: string; refused: boolean } | undefined {
+export function accessWordAdvice(text: string): string | undefined {
    const note = text.trimStart();
    if (!BRACKETED_NOTE.test(note.replace(/^##/, "#"))) return undefined;
    const opened = INDEX_ROUTE_WORD.exec(note);
@@ -1870,19 +1860,16 @@ export function accessWordAdvice(
    if (routeOfNote(note) === "" && !/^\s*[)\]>]/.test(after)) return undefined;
    const folded = foldRouteName(word);
    if (!Object.hasOwn(ACCESS_WORDS, folded)) return undefined;
-   const pointers = ACCESS_WORDS[folded];
-   const uses = pointers
+   const uses = ACCESS_WORDS[folded]
       .map(({ use, does }) => `${use}, which ${does}`)
       .join(", or ");
-   return {
-      advice:
-         (MASKING_WORDS.has(folded)
-            ? "nothing in Publisher masks a value: "
-            : "") +
-         `use ${uses}; for another tool's annotation, put the tool's name in ` +
-         `it, as in \`#(acme/${word})\``,
-      refused: pointers.some((pointer) => pointer !== USE_CLASSIFICATION),
-   };
+   return (
+      (MASKING_WORDS.has(folded)
+         ? "nothing in Publisher masks a value: "
+         : "") +
+      `use ${uses}; for another tool's annotation, put the tool's name in ` +
+      `it, as in \`#(acme/${word})\``
+   );
 }
 
 /**

@@ -4,10 +4,10 @@
 /**
  * `#(doc)` is the one description (0.30.0, D2). Each older description form
  * names the exact `#(doc)` line to write. A given's `#(description="…")`,
- * `#(description) …` and `# description=` are in use, so they warn
- * (`description-deprecated`) and are still read when there is no `#(doc)`,
- * until 0.33.0 refuses a new publish with them. `#(markdown)` on a source, a query or a
- * given, which nothing reads, warns until then too.
+ * `#(description) …` and `# description=` warn (`description-deprecated`) and
+ * are still read when there is no `#(doc)`, for the versions published with
+ * them: a new publish is refused. So it is with `#(markdown)` on a source, a
+ * query or a given, which nothing reads (`markdown-misplaced`).
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -29,6 +29,11 @@ import {
    findingSeverity,
    PUBLISHER_ROUTES,
 } from "../core/annotations/annotation_reader";
+import {
+   deprecatedDescriptionFinding,
+   givenHelperText,
+   givenNoteReader,
+} from "../core/annotations/description_note";
 import * as motly from "../core/annotations/motly";
 import {
    malloyGivensToApi,
@@ -329,6 +334,31 @@ describe("a rewrite is a line that loads", () => {
             (f) => f.rewrite,
          ),
       ).toEqual([`${rewrite}: the given's \`#(doc)\` already describes it`]);
+   });
+
+   it("shows the text inside the brackets of #(description), and reads none", () => {
+      const adviceFor = (text: string) => {
+         expect(givenHelperText([text], givenNoteReader())).toBeUndefined();
+         return deprecatedDescriptionFinding({ text })?.rewrite;
+      };
+      for (const inside of [
+         '"Region to show"',
+         "'Region to show' ",
+         "Region to show ",
+      ]) {
+         expect(adviceFor(`#(description ${inside})`)).toBe(
+            "write `#(doc) Region to show` in its place",
+         );
+      }
+      // A long run of spaces is read in one pass.
+      const spaces = " ".repeat(50_000);
+      const started = performance.now();
+      for (const inside of [`${spaces}x"`, `"${spaces}`, `x${spaces}"`]) {
+         expect(adviceFor(`#(description ${inside}`)).toBe(
+            "write `#(doc) <the helper text>` in its place",
+         );
+      }
+      expect(performance.now() - started).toBeLessThan(5_000);
    });
 
    it("names the text of the other #(description…) shapes", async () => {

@@ -2387,8 +2387,7 @@ export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
            ];
    });
    // A finding that fails the load (a near miss of a materialization route or
-   // of one that governs access,
-   // an invalid `#(column)`, a misplaced or unparseable note on an owned
+   // of one that governs access or classification, an invalid `#(column)`, a misplaced or unparseable note on an owned
    // route) is the error it is; any other near miss is a warning. A prefix
    // Malloy cannot route is Malloy's own compile warning already.
    const refused = new Set(

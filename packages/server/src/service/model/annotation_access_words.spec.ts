@@ -4,9 +4,8 @@
 /**
  * Notes an author may take for protection and Publisher does not read: words
  * that sound like an access rule, and near misses of the routes that govern
- * access or classification. One about access fails the load, a published
- * version's too, with the code `annotation-access-near-miss`; one about
- * classification warns, with that code second in its `codes`.
+ * access or classification. Each fails the load, a published version's too, with
+ * the code `annotation-access-near-miss`.
  */
 
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
@@ -41,27 +40,10 @@ import { modelAnnotationFindings } from "./model_annotation_findings";
 
 const scan = (text: string) => annotationNearMisses([{ text }]);
 
-const ACCESS_CODES = [
-   ANNOTATION_NEAR_MISS_CODE,
-   ANNOTATION_ACCESS_NEAR_MISS_CODE,
-];
 /** What a finding is: its code, its codes when it has several, its outcome. */
 const kind = (f: AnnotationFinding) => [f.code, f.codes, f.outcome];
-/** The kind of a note about access: it fails the load. */
+/** The kind of each: it fails the load. */
 const REFUSED = [ANNOTATION_ACCESS_NEAR_MISS_CODE, undefined, "malformed"];
-/** The kind of a note about classification: it warns, with both codes. */
-const WARNS = [ANNOTATION_NEAR_MISS_CODE, ACCESS_CODES, "unservable"];
-const kindOf = (note: string) =>
-   /#\s?[([]?(clas|carr|sensitive|confidential|pii|phi)/i.test(note)
-      ? WARNS
-      : REFUSED;
-/** That a warning says what comes of it, and a refusal promises nothing. */
-const expectMessage = (found: AnnotationFinding, note: string) =>
-   kindOf(note) === WARNS
-      ? expect(found.message).toContain(EVERY_LOAD)
-      : expect(found.message).not.toMatch(/0\.3[123]\.0/);
-const EVERY_LOAD =
-   "0.33.0 fails the load on it, versions already published included";
 const newPublish = (release: string) =>
    `${release} refuses a new publish with it, and a version already published keeps loading, with this warning`;
 
@@ -100,11 +82,11 @@ const WORDS: [string, string[]][] = [
 describe("a word that sounds like an access rule", () => {
    for (const [word, names] of WORDS) {
       for (const text of [`#(${word})`, `##(${word})`]) {
-         it(`${text} ${kindOf(text) === WARNS ? "warns" : "is refused"}, naming ${names.join(" and ")}`, () => {
+         it(`${text} is refused, naming ${names.join(" and ")}`, () => {
             const findings = scan(text);
             expect(findings).toHaveLength(1);
-            expect(kind(findings[0])).toEqual(kindOf(text));
-            expectMessage(findings[0], text);
+            expect(kind(findings[0])).toEqual(REFUSED);
+            expect(findings[0].message).not.toMatch(/0\.3[123]\.0/);
             for (const name of names) {
                expect(findings[0].rewrite).toContain(`${name}\``);
             }
@@ -140,7 +122,7 @@ describe("a word that sounds like an access rule", () => {
       ]) {
          expect({ text, found: scan(text).map(kind) }).toEqual({
             text,
-            found: [kindOf(text)],
+            found: [REFUSED],
          });
       }
    });
@@ -189,8 +171,8 @@ describe("a near miss", () => {
          const findings = scan(text);
          expect(findings).toHaveLength(1);
          expect(findings[0].route).toBe(route);
-         expect(kind(findings[0])).toEqual(kindOf(text));
-         expectMessage(findings[0], text);
+         expect(kind(findings[0])).toEqual(REFUSED);
+         expect(findings[0].message).not.toMatch(/0\.3[123]\.0/);
       }
    });
 
@@ -237,7 +219,7 @@ describe("a near miss", () => {
       }
    });
 
-   it("fails the load on exactly what 0.30.x warned of", () => {
+   it("fails the load on exactly the notes of the table", () => {
       const does = (text: string) => {
          const access = scan(text).filter((f) =>
             [f.code, ...(f.codes ?? [])].includes(
@@ -245,9 +227,9 @@ describe("a near miss", () => {
             ),
          );
          if (access.length === 0) return "other";
-         return access.some((f) => f.outcome === "malformed")
+         return access.every((f) => f.outcome === "malformed")
             ? "refused"
-            : "classification";
+            : "warned";
       };
       for (const [kind, notes] of Object.entries(ACCESS_NOTE_TABLE)) {
          for (const text of notes) {
@@ -262,7 +244,9 @@ describe("a near miss", () => {
          expect(rest).toEqual([]);
          expect(finding.code).toBe(ANNOTATION_NEAR_MISS_CODE);
          expect(finding.codes).toBeUndefined();
-         expect(finding.message).toContain(newPublish("0.33.0"));
+         expect(finding.message).toContain(
+            "a new publish with it is refused, and a version already published keeps loading, with this warning",
+         );
       }
    });
 
@@ -376,10 +360,10 @@ describe("on a query's output", () => {
          "#(access_filters) x",
          "#(private)",
       ]) {
-         it(`${note} on ${where} ${kindOf(note) === WARNS ? "warns" : "is refused"}`, async () => {
+         it(`${note} on ${where} is refused`, async () => {
             const found = await findings(model(note));
-            expect(found.map(kind)).toEqual([kindOf(note)]);
-            expectMessage(found[0], note);
+            expect(found.map(kind)).toEqual([REFUSED]);
+            expect(found[0].message).not.toMatch(/0\.3[123]\.0/);
          });
       }
    }
@@ -389,7 +373,7 @@ describe("on a query's output", () => {
          const found = await findings(shapes[3][1](`#(${word})`));
          expect({ word, found: found.map(kind) }).toEqual({
             word,
-            found: [kindOf(`#(${word})`)],
+            found: [REFUSED],
          });
          expect(await findings(shapes[3][1](`#(acme/${word})`))).toEqual([]);
       }
@@ -433,7 +417,7 @@ describe("on a query's output", () => {
          ]) {
             const found = await findings(shapes[shape][1](note));
             expect(found.map(kind)).toEqual([REFUSED]);
-            expectMessage(found[0], note);
+            expect(found[0].message).not.toMatch(/0\.3[123]\.0/);
             expect(found[0].rewrite).toBe(
                `write \`#(${route})\` on a source, or remove it`,
             );
@@ -500,8 +484,8 @@ describe("on a query's output", () => {
             expect({
                note,
                found: found.map(kind),
-            }).toEqual({ note, found: [kindOf(note)] });
-            expectMessage(found[0], note);
+            }).toEqual({ note, found: [REFUSED] });
+            expect(found[0].message).not.toMatch(/0\.3[123]\.0/);
             if (rewrite) expect(found[0].rewrite).toBe(rewrite);
          }
          expect(await findings(S + model("#(docs) x"))).toEqual([]);
@@ -579,7 +563,7 @@ describe("on a query's output", () => {
             expect({
                note,
                found: found.map(kind),
-            }).toEqual({ note, found: [kindOf(note)] });
+            }).toEqual({ note, found: [REFUSED] });
          }
          expect(await findings(model("#(docs) x"))).toEqual([]);
       });
@@ -601,12 +585,12 @@ describe("on a query's output", () => {
          ] as const) {
             const found = await findings(S + model(note));
             expect(found.map((f) => [...kind(f), f.rewrite])).toEqual([
-               [...kindOf(note), `write it on ${HOMES[route]}, or remove it`],
+               [...REFUSED, `write it on ${HOMES[route]}, or remove it`],
             ]);
             expect(found[0].message).toContain(
                "where it is not read, so it does nothing",
             );
-            expectMessage(found[0], note);
+            expect(found[0].message).not.toMatch(/0\.3[123]\.0/);
          }
       });
    }
@@ -615,7 +599,7 @@ describe("on a query's output", () => {
       for (const shape of [2, 3]) {
          for (const note of ["#(secure)", '#(carries) ["none"]']) {
             const found = await findings(shapes[shape][1](note));
-            expect(found.map(kind)).toEqual([kindOf(note)]);
+            expect(found.map(kind)).toEqual([REFUSED]);
          }
       }
    });
@@ -679,7 +663,7 @@ describe("on a query's output", () => {
       ).toEqual([]);
    });
 
-   it("on a join declared inside a query, #(classification) warns in either spelling", async () => {
+   it("on a join declared inside a query, #(classification) is refused in either spelling", async () => {
       const join = (note: string) =>
          `extend {\n  ${note}\n  join_one: j is s with a\n}`;
       for (const model of [
@@ -690,12 +674,10 @@ describe("on a query's output", () => {
             `${S}source: t is s extend {\n  join_one: k is s ${join(note)} -> { group_by: a } with a\n}\n`,
       ]) {
          const exact = await findings(model('#(classification) "phi.x"'));
-         expect(exact.map((f) => [f.codes, f.outcome])).toEqual([
-            [ACCESS_CODES, "unservable"],
-         ]);
+         expect(exact.map(kind)).toEqual([REFUSED]);
          expect(exact[0].rewrite).toContain("the field it classifies");
          const loose = await findings(model('#(Classification) "phi.x"'));
-         expect(loose.map((f) => f.codes)).toEqual([ACCESS_CODES]);
+         expect(loose.map(kind)).toEqual([REFUSED]);
          expect(loose[0].message).not.toContain("fails closed");
          expect(loose[0].rewrite).toContain("the field it classifies");
       }
@@ -722,20 +704,17 @@ describe("on a query's output", () => {
             ] as const) {
                const found = await findings(model(note));
                expect(found.map((f) => [...kind(f), f.rewrite])).toEqual([
-                  [
-                     ...kindOf(note),
-                     `write it on ${HOMES[route]}, or remove it`,
-                  ],
+                  [...REFUSED, `write it on ${HOMES[route]}, or remove it`],
                ]);
                expect(found[0].message).toContain(`is written ${where}`);
             }
             for (const note of ["#(private)", '#(clasification) "x"']) {
                const found = await findings(model(note));
-               expect(found.map(kind)).toEqual([kindOf(note)]);
+               expect(found.map(kind)).toEqual([REFUSED]);
             }
          }
          const found = await findings(type('#(classification) "phi.x"'));
-         expect(found.map((f) => f.codes)).toEqual([ACCESS_CODES]);
+         expect(found.map(kind)).toEqual([REFUSED]);
       });
 
       it("a field's #(classification) is read on a source over the type, and does not warn", async () => {
@@ -770,7 +749,7 @@ describe("on a query's output", () => {
             [code, undefined, "malformed"],
          ]);
          const unran = await findings(query(note));
-         expect(unran.map(kind)).toEqual([kindOf(note)]);
+         expect(unran.map(kind)).toEqual([REFUSED]);
       }
    });
 
@@ -871,18 +850,15 @@ describe("a loaded package", () => {
       expect(lines[1]).toContain("use the package's `index.malloy`");
    });
 
-   it("still loads with a word or a near miss about classification", async () => {
-      const warnings = await load(
+   it("is refused for a word or a near miss about classification", async () => {
+      const lines = await refusals(
          `##(pii)\n${RAW}#(carry) ["none"]\nsource: s is raw\n`,
       );
-      expect(
-         warnings
-            .filter((w) => w.code === ANNOTATION_NEAR_MISS_CODE)
-            .map((w) => [w.subject, w.codes, w.severity]),
-      ).toEqual([
-         [undefined, ACCESS_CODES, "warn"],
-         ["s", ACCESS_CODES, "warn"],
-      ]);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toContain("model.malloy line 1: `##(pii)`");
+      expect(lines[0]).toContain("use `#(classification)` on a field");
+      expect(lines[1]).toContain("model.malloy line 3: `#(carry)");
+      expect(lines[1]).toContain("write `#(carries)`");
    });
 
    it("gives #(agent-hidden) both its codes, and says what 1.0.0 does", async () => {
