@@ -6,12 +6,12 @@ A published version goes on with its own tables when its BigQuery connection nam
 
 **[fix] A version that names a BigQuery table with `.table()` and without its project (`bq.table('dataset.orders')`) goes on reading the table in the project it was published over, also after an upgrade, when the connection's project was edited since.** Before, after an upgrade, some such versions did not load, and others loaded and read the other project, so a value or a total could come from there. This holds for a version whose tables Publisher recorded itself, on 0.31.0 or later.
 
-While the connection names another project:
+While the connection names another project than the one that such a version reads:
 
 - **Nothing is built for the version, its extracts included.** A run fails and says "Set the connection's project back, or publish a new version." (for a version published while the connection named no project: "Publish a new version."). A stored table that was built before the edit is not used, so its queries run on the database and are slower.
 - **A model file that reads a table which the version's record lacks is refused, and so is a file that imports it.** Before, the first query of such a file moved the version to the other project. The version's other files answer.
 
-**A version that still read the project it was published over stays there after this upgrade. A version that an earlier release had already moved to the other project stays on the other project.** Setting the connection's project back does not reliably move it back. Publish a new version, with the connection on the project that you want.
+**A version that still read the project it was published over stays there after this upgrade. A version that an earlier release had already moved to the other project stays on the other project.** It reads the tables there, and its runs build from them. Setting the connection's project back does not reliably move it back. Publish a new version, with the connection on the project that you want.
 
 As before are a table that is named inside `.sql()`, a version whose tables an older release recorded, and a version whose contract its host names by `contractLocation`.
 
