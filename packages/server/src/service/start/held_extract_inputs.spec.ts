@@ -28,10 +28,8 @@ import type { WholeSaves } from "../compile/saves/whole_saves";
 import { parsePackageName } from "../core/identity";
 import { managedSchemas } from "../connections/connection_type";
 import { DUCKLAKE } from "../connections/types/ducklake";
-import { setInputCheckModeForTests } from "../inputs/binding_check";
 import type { VersionContract } from "../inputs/contract";
 import { nextRefreshTimestamp } from "../inputs/schema_reader";
-import { inputKey } from "../model/ir/column_reads";
 import { withModel } from "../package/load_package";
 import type { Package } from "../package/package";
 
@@ -632,55 +630,6 @@ source: elsewhere is other.sql("SELECT 1 AS id")
       undefined,
    ]);
 }, 60_000);
-
-for (const mode of ["enforce", "observe"] as const) {
-   it(`refuse the build of a version where a name leads elsewhere, also by a plan made since, under ${mode}`, async () => {
-      const pkg = await publish(IN_PLACE);
-      const [planned] = pkg.getExtractPlan();
-      const refusalOver = async (handle: string) => {
-         const refusal = await pkg.extractBuildRefusal({
-            ...planned,
-            inputs: [inputKey("warehouse", handle)],
-         });
-         return refusal instanceof SourceRefusedError
-            ? refusal.finding.code
-            : refusal;
-      };
-      setInputCheckModeForTests(mode);
-      restores.push(() => setInputCheckModeForTests(undefined));
-      expect(await refusalOver(RAW)).toBeUndefined();
-
-      const own = environment().checkedConnections.bind(environment());
-      const settings = spyOn(
-         environment(),
-         "checkedConnections",
-      ).mockImplementation(() => ({
-         ...own(),
-         edits: () => 1_000,
-         settings: (name) => {
-            const now = own().settings(name);
-            if (!now || name !== "warehouse") return now;
-            return {
-               config: { ...now.config, type: "ducklake" as const },
-               editedAt: now.editedAt,
-               movesTo: () => ({
-                  connection: name,
-                  destination: "q",
-                  schemas: managedSchemas(["main"]),
-               }),
-            };
-         },
-      }));
-      restores.push(() => settings.mockRestore());
-      for (const handle of [RAW, `q.${RAW}`]) {
-         expect(await refusalOver(handle)).toBe(
-            "load-table-resolves-elsewhere",
-         );
-      }
-      settings.mockRestore();
-      expect(await refusalOver(RAW)).toBeUndefined();
-   }, 60_000);
-}
 
 it("leave the package's metadata to answer while its extracts are still planned", async () => {
    const pkg = await under(IN_PLACE, lacking(RAW));

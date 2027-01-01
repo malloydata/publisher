@@ -121,6 +121,8 @@ interface QueryToPermit extends ToPermit {
 interface BuildToPermit extends ToPermit {
    /** Where an extract writes: a connection that the step reads nothing of, maybe. */
    writesTo?: Written;
+   /** What is built was compiled since the version was: {@link ConnectionFit.misfit}. */
+   isCompiledAgain?: boolean;
    forms: Parameters<typeof readsOfBuild>[0];
 }
 
@@ -443,7 +445,8 @@ export class LiveChecks {
          reportsBreaks,
          asRead,
          writesTo,
-      }: ToPermit & Pick<BuildToPermit, "writesTo">,
+         isCompiledAgain,
+      }: ToPermit & Pick<BuildToPermit, "writesTo" | "isCompiledAgain">,
       runs: boolean,
       readsBy: (
          contract: Parameters<typeof liveReads>[1],
@@ -510,6 +513,7 @@ export class LiveChecks {
                reads,
                isStored,
                writesTo,
+               isCompiledAgain,
             );
             return typeof found === "object"
                ? { kind: "input", ...found }

@@ -4155,6 +4155,7 @@ export class Package implements LoadGatedPackage {
                   isStored: (_, handle) =>
                      compiled?.tables?.has(handle) === true,
                   readsWhole: true,
+                  isCompiledAgain: compiled !== undefined,
                   writesTo: {
                      connectionName: planned.connection,
                      table: planned.target,

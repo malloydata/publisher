@@ -95,6 +95,8 @@ interface Asker {
    readsWhole?: boolean;
    /** Where an extract writes. */
    writesTo?: Parameters<LiveChecks["permitToBuild"]>[0]["writesTo"];
+   /** What is built is a run's own compile, by the settings of now. */
+   isCompiledAgain?: boolean;
 }
 
 export class VersionPermits {
@@ -239,7 +241,14 @@ export class VersionPermits {
     */
    async refusalToBuild(
       forms: Parameters<LiveChecks["permitToBuild"]>[0]["forms"],
-      { sourceName, modelPath, isStored, readsWhole, writesTo }: Asker,
+      {
+         sourceName,
+         modelPath,
+         isStored,
+         readsWhole,
+         writesTo,
+         isCompiledAgain,
+      }: Asker,
    ): Promise<SourceRefusedError | InputCheckPendingError | undefined> {
       const answer = await this.parts.checks.permitToBuild({
          ...this.asked(modelPath, forms.written, isStored),
@@ -248,6 +257,7 @@ export class VersionPermits {
             : this.asReadBy(forms.written, modelPath),
          forms,
          writesTo,
+         isCompiledAgain,
       });
       if ("permit" in answer) return undefined;
       if ("waiting" in answer) {
