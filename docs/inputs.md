@@ -203,7 +203,8 @@ field, and a contract without it is not written again to add it: its inputs say 
 contract that gives one connection two kinds, in two inputs or in an input and the list, is refused
 with 424 `CONTRACT_UNREADABLE`, which names the connection, since nothing says which of the two the
 version was compiled for. So a contract that lacks an input is not completed on a connection that is
-another kind of database now: the input stays missing until the connection is set back.
+another kind of database now: the input stays missing until the connection is set back. A
+`connections` value that is no list of names and dialects is refused with the same code.
 
 **A publish says which types changed** (0.33.0). Its answer has the package warning
 `load-input-type-changed` for each table and `.sql()` text with a column of another type than in the
