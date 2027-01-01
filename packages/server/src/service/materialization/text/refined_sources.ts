@@ -72,6 +72,11 @@ export interface QueryReads {
    ofCopy?: boolean;
    /** Whether a stored table answers for `sourceID`: what it is built on is not read. */
    answered?(sourceID: string): boolean;
+   /**
+    * Whether the rows of `sourceID`, as the answer compiled it, come from stored tables
+    * alone. Undefined for a source that the answer does not hold.
+    */
+   fromTables?(sourceID: string): boolean | undefined;
    /** What the version's plan saved, for a source that the model does not hold. */
    saved?: SavedBases;
 }
@@ -101,12 +106,25 @@ export function sourcesBuiltOn(
       ...writtenInPlace(reads, texts),
       ...namedByCaller(reads, texts),
    ];
-   for (let id = next.pop(); id !== undefined; id = next.pop()) {
+   // What a source whose rows come from stored tables is written over. Read last: a
+   // source that is reached in another way too is walked in full.
+   const behind: string[] = [];
+   for (;;) {
+      const inFull = next.length > 0;
+      const id = (inFull ? next : behind).pop();
+      if (id === undefined) break;
       if (out.has(id)) continue;
       out.add(id);
       if (reads.answered?.(id)) continue;
       if (saved && Object.hasOwn(saved.bases, id)) {
-         next.push(...saved.bases[id]!.map(({ base }) => base));
+         const steps = saved.bases[id]!.map(({ base }) => base);
+         // The author's model can show what the table is made from, and not the stored
+         // source between: a file that imports an extension of it by name.
+         if (reads.fromTables?.(id) ?? !inFull) {
+            behind.push(...steps);
+            continue;
+         }
+         next.push(...steps);
       }
       const def = nodeOf(id, texts)?.def;
       const url = (def as CompiledSource | undefined)?.location?.url;

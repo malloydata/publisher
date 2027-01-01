@@ -107,8 +107,8 @@ Three rules hold from 0.33.0:
   written in place (`join_one: j is s extend { … }`) or through a query in another file
   (`source: rows is s -> { … }`, extended in the file that is imported).
 
-  Two limits. A query that a good table cannot answer still runs live, as before and in any file: one
-  on a source that the query's own text declares (`source: mine is s extend { … }`, then `run: mine`),
+  Two limits. A query that a good table cannot answer still runs live, as before and in any file: for
+  example, one on a source that the query's own text declares (`source: mine is s extend { … }`, then `run: mine`),
   or one that compares text which the table may compare otherwise. And Publisher finds what a source
   is written over from the compiled model and from the source's own text: were a source to show it in
   neither, a query on it would run live, with no warning.

@@ -35,6 +35,18 @@ source: s is ${table} extend { primary_key: id; measure: n is count() }
 ${stored}
 source: sq is ${table} -> { group_by: amount; aggregate: c is count() }
 `,
+      // Stored over a stored source: its own table answers, and `sq` is not read.
+      "e.malloy": `import "a.malloy"
+${stored}
+source: eq is sq -> { group_by: amount; aggregate: m is c.sum() }
+source: oeq is eq extend { dimension: k is 1 }
+source: ooeq is oeq extend { dimension: k2 is 2 }
+source: req is eq -> { group_by: m }
+`,
+      "eq.malloy": `import { eq } from "e.malloy"\n`,
+      "oeq.malloy": `import { oeq } from "e.malloy"\n`,
+      "ooeq.malloy": `import { ooeq } from "e.malloy"\n`,
+      "req.malloy": `import { req } from "e.malloy"\n`,
       "b.malloy": `import "a.malloy"
 source: x is s extend { where: id > 0 }
 source: xd is s extend { dimension: half is id / 2 }
@@ -95,6 +107,9 @@ const QUERIES = {
    q_and_s: "run: q",
    over_rows_and_sq: "run: over_rows -> { select: twice }",
    whole_and_sq: "run: over_rows -> { select: twice }",
+   eq: "run: eq -> { group_by: amount, m }",
+   oeq: "run: oeq -> { group_by: amount, m, k }",
+   ooeq: "run: ooeq -> { group_by: amount, m, k2 }",
    count_halves_and_s: "run: count_halves -> { select: halves }",
 };
 /** In their files nothing leads to the table: each needs the stored source beside it. */
@@ -105,11 +120,13 @@ const ALONE = {
    over_rows: "run: over_rows -> { select: twice }",
    whole: "run: over_rows -> { select: twice }",
    count_halves: "run: count_halves -> { select: halves }",
+   req: "run: req -> { select: m }",
 };
 
 const TABLES = {
    s: "SELECT * FROM raw WHERE id < 3",
    sq: "SELECT amount, count(*) AS c FROM raw WHERE id < 3 GROUP BY 1",
+   eq: "SELECT amount, count(*) AS m FROM raw WHERE id < 3 GROUP BY 1",
 };
 
 function readsThroughNamedImports(

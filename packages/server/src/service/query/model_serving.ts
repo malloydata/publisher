@@ -42,7 +42,7 @@ import {
 import { unlessAborted } from "../core/unless_aborted";
 import type { ModelFacts } from "../model/version_facts";
 import { errorCodeOf } from "../../error_code";
-import { queryTableReads } from "../model/ir/source_reads";
+import { queryTableReads, sourceReads } from "../model/ir/source_reads";
 import {
    restoreTargetOutputMetadata,
    type LiveCall,
@@ -1238,15 +1238,17 @@ export class ModelServing {
       // A rollup's, a view's or a named query's table stands for all of it.
       if (answer.leg !== "live" && answer.leg !== "served") return ids;
       // And what those are built on that the compiled query does not show.
+      const reached = sourcesReached(query, contents);
       return (
          this.host.sourcesBuiltOn?.({
             ids,
-            sources: sourcesReached(query, contents),
+            sources: reached,
             text: ctx.request.query,
             saved: pinned.snapshot.saved,
             ...(answer.leg === "served" && {
                ofCopy: true,
                answered: answeredBy(pinned),
+               fromTables: fromTablesIn(reached, pinned),
             }),
          }) ?? ids
       );
@@ -3309,6 +3311,32 @@ function answeredBy(pinned: Pinned): (sourceID: string) => boolean {
       );
 }
 
+/** The stored tables of `snapshot`, by connection and handle. */
+function storedHandles({ bindings }: Pinned["snapshot"]) {
+   const stored = new Map<string, Map<string, string>>();
+   for (const { connectionName, virtualHandle, tablePath } of bindings) {
+      const there = stored.get(connectionName) ?? new Map<string, string>();
+      stored.set(connectionName, there.set(virtualHandle, tablePath));
+   }
+   return stored;
+}
+
+/** See `QueryReads.fromTables`: of the compiled sources that an answer `reached`. */
+function fromTablesIn(reached: readonly unknown[], { snapshot }: Pinned) {
+   const stored = storedHandles(snapshot);
+   return (sourceID: string): boolean | undefined => {
+      const held = reached.filter(
+         (source) => (source as { sourceID?: unknown }).sourceID === sourceID,
+      );
+      if (held.length === 0) return undefined;
+      return held.every((_sourceDef) =>
+         sourceReads({ _sourceDef }, stored)?.every(
+            ({ handle }) => handle !== undefined,
+         ),
+      );
+   };
+}
+
 /**
  * Whether `runnable`, over the served copy, reads a table beside the stored ones; also
  * when that cannot be told (author SQL).
@@ -3319,15 +3347,7 @@ async function scansWarehouse(
 ): Promise<boolean> {
    const { structRef, compositeResolvedSourceDef, pipeline, modelDef } =
       await readPreparedQuery(runnable);
-   const stored = new Map<string, Map<string, string>>();
-   for (const {
-      connectionName,
-      virtualHandle,
-      tablePath,
-   } of snapshot.bindings) {
-      const there = stored.get(connectionName) ?? new Map<string, string>();
-      stored.set(connectionName, there.set(virtualHandle, tablePath));
-   }
+   const stored = storedHandles(snapshot);
    const reads = queryTableReads(
       compositeResolvedSourceDef ?? resolveStructRefSource(structRef, modelDef),
       pipeline,
