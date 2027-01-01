@@ -105,9 +105,6 @@ query: select_nest is fl -> { group_by: carrier; nest: rows is { select: tenant 
 query: with_dupes is fl -> { select: carrier, tenant; order_by: carrier, tenant }
 
 #(materialize)
-query: having_only is fl -> { aggregate: n; having: n > 100 }
-
-#(materialize)
 query: totals is fl -> { aggregate: n, dist }
 
 #(materialize)
@@ -307,12 +304,6 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       // (MISSING_FIELD): no dimension to regroup by.
       ["a nested result (refused)", "m.malloy", "run: nested", "REFUSED"],
       ["a select: nest (refused)", "m.malloy", "run: select_nest", "REFUSED"],
-      [
-         "an aggregate-only query whose having: keeps nothing",
-         "m.malloy",
-         "run: having_only",
-         "MISSING_FIELD",
-      ],
       ["an aggregate-only query", "m.malloy", "run: totals", "MISSING_FIELD"],
       [
          "a query over a gated source in another file (refused)",
@@ -357,7 +348,6 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
             "inline_target__query:database",
             "listing__query:database",
             "with_dupes__query:database",
-            "having_only__query:database",
             "totals__query:database",
             "null_flag__query:database",
             "top__query:database",

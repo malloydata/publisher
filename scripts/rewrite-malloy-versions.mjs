@@ -52,11 +52,19 @@ function patchedSpan(text) {
   return m ? { start: m.index, end: m.index + m[0].length } : null;
 }
 
+/**
+ * Packages in the @malloydata scope that are not released with Malloy and
+ * have their own version line. Their spec is left as it is: Malloy's own
+ * packages say which version of them they need.
+ */
+const OWN_VERSION_LINE = new Set(["@malloydata/motly-ts-parser"]);
+
 /** Every `"@malloydata/<name>": "<spec>"` in `text`, at the new version. */
 function rewriteSpecs(text) {
   return text.replace(
     /"(@malloydata\/[^"@]+)"(\s*:\s*)"[^"]*"/g,
-    (_all, pkg, sep) => `"${pkg}"${sep}"${specFor(pkg)}"`,
+    (all, pkg, sep) =>
+      OWN_VERSION_LINE.has(pkg) ? all : `"${pkg}"${sep}"${specFor(pkg)}"`,
   );
 }
 

@@ -366,7 +366,7 @@ const LIVE: Record<string, Shape> = {
    },
    "a condition of the caller on an aggregate": {
       model: `#(access_filter) org in $T\n${STORED}source: @s is inv -> { group_by: org, num; ${SUM} } extend { ${TOTAL} }`,
-      query: "run: @s -> { aggregate: total; having: total > 0 }",
+      query: "run: @s -> { group_by: org; aggregate: total; having: total > 0 }",
       as: "org",
    },
    // On Postgres a composite source with a condition is answered live in any case.
