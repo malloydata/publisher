@@ -1174,7 +1174,9 @@ measures are answered from the source's own table, when it has one, or live.
 An extract follows the same rule: one whose query reads a stored table is built over that table,
 through the serve router, and waits for it in the build graph. It has no live answer, so where a
 stored downstream answers live, an extract over a refused upstream is refused, and one no stored
-table answers fails its build ([docs/extracts.md](extracts.md#targets-and-running-them)).
+table answers fails its build ([docs/extracts.md](extracts.md#targets-and-running-them)). There is
+one exception: where the table is there and current and does not hold a field as the extract's query
+reads it live, the whole extract is built from its origin.
 
 The other direction is refused: no stored table is built over an extract's copy, so an extract's
 new generation rebuilds nothing stored. A stored source over an extract's reader is refused

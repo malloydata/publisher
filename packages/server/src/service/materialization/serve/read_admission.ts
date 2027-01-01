@@ -152,6 +152,7 @@ export class ReadAdmission {
             verdict.detail,
             tableIdsOf(declined),
             verdict.comparison,
+            verdict.differsFromLive,
          ),
       };
    }
@@ -669,10 +670,14 @@ function legDecline(
    message: string,
    tableIds: string[],
    comparison: ComparisonDecline | undefined,
+   differsFromLive: true | undefined,
 ): LegDecline {
    const code = ADMISSION_DECLINE_CODES[leg][reason];
    const detail = admissionCallerDetail(reason, comparison);
-   const named = comparison ? { comparison } : {};
+   const named = {
+      ...(differsFromLive ? { differsFromLive } : {}),
+      ...(comparison ? { comparison } : {}),
+   };
    switch (leg) {
       case "served":
          return new LegDecline(code, detail, { message, tableIds, ...named });

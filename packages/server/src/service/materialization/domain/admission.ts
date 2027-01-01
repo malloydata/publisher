@@ -213,6 +213,8 @@ export type AdmissionVerdict =
         readonly detail: string;
         /** A comparison decline's structured account, from its probe. */
         readonly comparison?: ComparisonDecline;
+        /** A table holds a field that the query reads as live does not give it. */
+        readonly differsFromLive?: true;
      }
    | { readonly admit: "needs_probe"; readonly probe: ProbeRequest };
 
@@ -281,6 +283,17 @@ const decline = (
    reason,
    detail,
    ...(comparison ? { comparison } : {}),
+});
+
+/** A decline over a field that a table holds as live does not give it. */
+const differs = (
+   reason: AdmissionDecline,
+   detail: string,
+): AdmissionVerdict => ({
+   admit: false,
+   reason,
+   detail,
+   differsFromLive: true,
 });
 
 const needs = (probe: ProbeRequest): AdmissionVerdict => ({
@@ -413,7 +426,7 @@ export function admitRead(
    }
    const { inexactMembers } = facts;
    if (inexactMembers?.redeclared) {
-      return decline(
+      return differs(
          "field_redeclared",
          "the query reads a stored field over a name that is declared again",
       );
@@ -422,19 +435,19 @@ export function admitRead(
       return decline("row_level_gate", "the answer does not keep the gates");
    }
    if (inexactMembers?.scope) {
-      return decline(
+      return differs(
          "row_scope_inexact",
          "the query's source scopes its rows by a number that its stored table's record does not give exactly",
       );
    }
    if (inexactMembers?.query) {
-      return decline(
+      return differs(
          "query_filter_comparison",
          "the query compares a number that its stored table's record does not give exactly",
       );
    }
    if (inexactMembers?.output) {
-      return decline(
+      return differs(
          "joined_number_inexact",
          "the query reads a number that its stored table's record does not give exactly",
       );

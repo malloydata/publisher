@@ -866,6 +866,9 @@ describe("the extracts contract", () => {
       expect(flat(docs)).toContain(
          "is built over that stored table, never from the origin's raw rows",
       );
+      expect(flat(docs)).toContain(
+         "There is one exception. Where the stored table is there and current, and holds a field that the extract's query reads as that query does not give it live, the whole extract is built from its origin",
+      );
    });
 
    it("the host's questions: empty bind, activation gate, one address, dataAsOf, reclaim", () => {

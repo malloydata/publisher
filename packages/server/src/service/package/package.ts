@@ -3941,7 +3941,8 @@ export class Package implements LoadGatedPackage {
     * extract over a stored source"): its query routed over the stored
     * tables `entries` name (the run's own, and those it carries or was
     * handed), the SQL of the leg that answers and the tables it reads; or
-    * why none answers. Never the origin's raw rows.
+    * why none answers. The query's own SQL, over its origin, only where a
+    * stored table does not hold a field as that gives it (`isLive`).
     */
    public async storedReadOf(
       planned: PlannedExtract,

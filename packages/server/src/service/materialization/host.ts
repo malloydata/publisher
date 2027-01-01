@@ -222,6 +222,8 @@ export interface MaterializationPackage extends BuildPlanPackage {
            reads: ReadonlySet<string>;
            /** The query as compiled over those tables. */
            compiled: { query: unknown; modelDef: unknown };
+           /** The SQL is the live query's: those tables do not give what it gives. */
+           isLive?: true;
         }
       | {
            notAnswered: string;
