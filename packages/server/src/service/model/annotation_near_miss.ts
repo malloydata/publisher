@@ -275,11 +275,15 @@ const RENDERER_TAG_WORDS: ReadonlySet<string> = new Set(["column"]);
 /**
  * The words a bare `#` or `##` tag may not open with: each route Publisher
  * owns (reserved routes and aliases included), the renderer's own tag words
- * excepted. `# doc …` is a render tag nothing reads; `#(doc) …` is meant.
+ * excepted, and a route that no release read (`## freshness.window=` has its own
+ * warning). `# doc …` is a render tag nothing reads; `#(doc) …` is meant.
  */
 const BARE_ROUTE_WORDS: ReadonlySet<string> = new Set(
    Object.keys(PUBLISHER_ROUTES).filter(
-      (route) => /^[A-Za-z_]\w*$/.test(route) && !RENDERER_TAG_WORDS.has(route),
+      (route) =>
+         /^[A-Za-z_]\w*$/.test(route) &&
+         !RENDERER_TAG_WORDS.has(route) &&
+         PUBLISHER_ROUTES[route]?.neverReadCode === undefined,
    ),
 );
 

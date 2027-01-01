@@ -321,7 +321,9 @@ export function deprecatedRouteFinding(
          ? { codes: [deprecatedRouteCode(route), AGENT_HIDDEN_DEPRECATED_CODE] }
          : {}),
       message: !warns
-         ? `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`
+         ? spec?.neverReadCode !== undefined
+            ? `\`${shownLine}\` is not read: Publisher has no \`${spellingOf(note, route)}\` annotation`
+            : `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`
          : spec?.failsIn !== undefined
            ? `\`${shownLine}\` is deprecated and has no effect: \`${spellingOf(note, route)}\` is ignored${laterRelease(spec)}`
            : spec?.ignored

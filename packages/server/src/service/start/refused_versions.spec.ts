@@ -46,10 +46,13 @@ const thrownBy = async (run: Promise<unknown>) =>
    );
 
 /** The version has these files from now on, and nothing is saved of them. */
-function hasFiles(files: Record<string, string>): void {
+function hasFiles(
+   files: Record<string, string>,
+   root: Record<string, unknown> = {},
+): void {
    const folder = path.join(stand.directory, "refused");
    writePackageFiles(folder, files, {
-      manifest: { name: KEY[0], version: KEY[1] },
+      manifest: { name: KEY[0], version: KEY[1], ...root },
    });
    told = { ...told, folderOf: async () => folder };
    for (const each of fs.readdirSync(stand.directory)) {
@@ -122,3 +125,25 @@ describe.each(Object.entries(REFUSED_FILES))("%s", (_, [text, why]) => {
       expect(await thrownBy(now())).toContain(why);
    }, 60_000);
 });
+
+it("refuses a freshness at the root of publisher.json, at a publish and at a later load", async () => {
+   const why = '"freshness" at the root of publisher.json is not read';
+   const root = { freshness: { window: "24h" } };
+   const source = path.join(stand.directory, "source");
+   writePackageFiles(source, FILES, {
+      manifest: { name: KEY[0], version: KEY[1], ...root },
+   });
+   const publish = versions().publish(
+      KEY[0],
+      (staging) => fs.promises.cp(source, staging, { recursive: true }),
+      { sourceLocation: source, promotion: "on-publish" },
+   );
+   expect(await thrownBy(publish)).toContain(why);
+   expect(await versions().listAllVersions()).toEqual([]);
+
+   await stand.server.publish(FILES);
+   hasFiles(FILES, root);
+   stand.held.release(NAME);
+   unloadVersion(stand.server.environment, ...KEY);
+   expect(await thrownBy(now())).toContain(why);
+}, 60_000);

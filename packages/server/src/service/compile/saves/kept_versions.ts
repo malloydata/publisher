@@ -11,6 +11,7 @@ import {
    type ExtractDeclarationFinding,
    isOutOfSpace,
    PackageLoadTimeoutError,
+   PackageManifestError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import { runBounded } from "../../materialization/domain/bounded_pool";
@@ -266,6 +267,10 @@ async function makeOne(
          ...(isRefused && { isRefused }),
          ...(extracts && { extracts }),
       };
+   }
+   // What publisher.json says cannot be served, and only a new version cures it.
+   if (why instanceof PackageManifestError) {
+      return { key: undefined, reason: why.message, isRefused: true };
    }
    return {
       key: undefined,

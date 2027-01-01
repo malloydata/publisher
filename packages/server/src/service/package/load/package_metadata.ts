@@ -215,9 +215,9 @@ export async function readPackageMetadata(
    // Scope has two homes (canonical `materialization.scope`, deprecated root);
    // an invalid value or a conflict throws.
    const scope = resolvePackageScope(parsed.scope, parsed.materialization);
-   // A key under `materialization` nothing reads fails the load (freshness
-   // v1, checks 7 and 8).
-   refuseUnknownMaterializationKeys(parsed.materialization);
+   // A key under `materialization` nothing reads, or a `freshness` at the
+   // root, fails the load (freshness v1, checks 7 and 8).
+   refuseUnknownMaterializationKeys(parsed);
    // Query metadata migrates the other way (canonical root, deprecated
    // `materialization.queryMetadata`); a conflict only warns.
    const queryMetadata = resolvePackageQueryMetadata(

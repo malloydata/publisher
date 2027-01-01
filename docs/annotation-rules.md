@@ -130,6 +130,7 @@ annotation of your own that uses one of these words keeps it by naming its tool.
 | `#(index_values)`, the retired spelling of `#(index)` | `index-values-retired`, with the rewrite to `#(index)` | fails the load |
 | A note on `#(dbt)` or `#(ingest)`, wherever it is written and in any case (`#(DBT)`): reserved routes retired for `#(pipeline)`, which dbt and dlt share, each by its own key | `dbt-retired`, `ingest-retired`, with the rewrite to `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | fails the load |
 | A near miss of `#(dbt)` or `#(ingest)` (`#(dbtt)`) | `annotation-near-miss`, pointing at `#(pipeline)` | warns |
+| A note on `#(freshness)` or `##(freshness)`, wherever it is written. Publisher has no such annotation: freshness is set by the `freshness.*` keys of `#(materialize)`, `#(rollup)`, `#(extract)` and `#(index)`, and by `materialization.freshness` in publisher.json. A bare `# freshness` tag is not judged | `freshness-key-unknown`, with what to write | fails the load (from 0.33.0), versions already published included |
 | The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `freshness.window=` (`refresh=` and `freshness.fallback=` pass this check, and the load then fails on them as `freshness-key-unknown` and `freshness-fallback-not-allowed`); a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
 | `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
 | `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
@@ -174,8 +175,9 @@ Where it is enforced (`packages/server/src/service/model/annotation_near_miss.ts
   a route Publisher owns or reserves is a render tag nothing reads, so it fails with the route's
   `-invalid` code and the bracketed rewrite: `# doc Revenue` becomes `#(doc) Revenue`, and
   `# materialize { name="t" }` becomes `#(materialize) name="t"`. A reserved word (`# test`) says the
-  route is reserved and not read yet. The one exemption is `column`, because the renderer reads
-  `# column { … }` as its own tag. A longer word (`# documentation`), a capitalized one (`# Doc`)
+  route is reserved and not read yet. Two words are exempt: `column`, because the renderer reads
+  `# column { … }` as its own tag, and `freshness`, which is no route (a model file's
+  `## freshness.*` has its own warning). A longer word (`# documentation`), a capitalized one (`# Doc`)
   and the renderer's tags (`# bar_chart`) are untouched.
 - **A note that reaches for an owned route but misses it is reported.** A near miss of a
   materialization route fails the load (`materialization-near-miss`), and so does one of a route that
@@ -291,7 +293,7 @@ in [materialization.md](materialization.md#fails-the-load-or-refused-alone) list
 
 The rule runs one way. A code with one of these suffixes always has its outcome, but a code without
 one is not therefore a warning: `annotation-old-key-form`, `annotation-walk-incomplete`,
-`materialization-near-miss`, `materialization-table-collision`,
+`freshness-key-unknown` on `#(freshness)`, `materialization-near-miss`, `materialization-table-collision`,
 `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable` and `extract-and-stored` fail
 the load too. A `-near-miss` code has both outcomes: `materialization-near-miss` fails the load,
 `annotation-near-miss` warns, and `annotation-access-near-miss` fails it as a finding's `code` and
