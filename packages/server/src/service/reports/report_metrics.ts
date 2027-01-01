@@ -50,7 +50,7 @@ export type ReportDiscoveryDuring = "load" | "reload" | "compile";
 export type ReportFileStatus = "served" | "tileless" | "invalid" | "dropped";
 
 /** What one discovery found: the info log line and the counters both read it. */
-interface ReportDiscoverySummary {
+export interface ReportDiscoverySummary {
    /** Served reports, by layout. */
    reports: Record<ReportLayout, number>;
    /** Tagged files, by what discovery made of them. */

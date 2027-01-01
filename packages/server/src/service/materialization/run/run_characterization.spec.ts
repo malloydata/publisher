@@ -665,6 +665,85 @@ describe("over a real environment", () => {
          }
       });
    });
+
+   describe("a retired run that reached its commit", () => {
+      /**
+       * Retire the package during the run's final status write; `recorded`
+       * says whether that write is on the record.
+       */
+      async function retireAtFinalWrite(options: {
+         recorded: boolean;
+         settleFails?: boolean;
+      }): Promise<Materialization | null> {
+         await publish("1.0.0", 1);
+         const write = repo.updateMaterializationFrom.bind(repo);
+         let final: Parameters<typeof write> | undefined;
+         let answered = false;
+         const spy = spyOn(
+            repo,
+            "updateMaterializationFrom",
+         ).mockImplementation(async (...args: Parameters<typeof write>) => {
+            if (!answered && args[1].status === "MANIFEST_FILE_READY") {
+               answered = true;
+               final = args;
+               // No loaded copy is bound to the run's table.
+               env.getVersionService()!.cache.evict(PKG, "1.0.0");
+               void service.abortPackageRuns(ENV, PKG, 0);
+               throw new Error("no answer");
+            }
+            if (final) {
+               const first = final;
+               final = undefined;
+               if (options.recorded) await write(...first);
+               if (options.settleFails) throw new Error("no answer");
+            }
+            return write(...args);
+         });
+         try {
+            const run = await service.createMaterialization(ENV, PKG, {
+               versionId: VersionRef.parse("1.0.0"),
+            });
+            await ended();
+            expect(answered).toBe(true);
+            return await repo.getMaterializationById(run.id);
+         } finally {
+            spy.mockRestore();
+         }
+      }
+
+      /** Resolves once no run is in flight, whatever its record says. */
+      async function ended(): Promise<void> {
+         const deadline = Date.now() + 60_000;
+         while (service.runsInFlight > 0) {
+            if (Date.now() > deadline) throw new Error("a run never ended");
+            await new Promise((r) => setTimeout(r, 10));
+         }
+      }
+
+      it("keeps its table", async () => {
+         const run = await retireAtFinalWrite({ recorded: true });
+         expect(run?.status).toBe("MANIFEST_FILE_READY");
+         expect(await warehouseTables()).toEqual([TABLE_V1]);
+      });
+
+      it("keeps its table with no final status on its record", async () => {
+         const run = await retireAtFinalWrite({
+            recorded: false,
+            settleFails: true,
+         });
+         expect(run?.status).toBe("MANIFEST_ROWS_READY");
+         expect(await warehouseTables()).toEqual([TABLE_V1]);
+      });
+
+      it("leaves its table to the package's delete", async () => {
+         const run = await retireAtFinalWrite({ recorded: false });
+         expect(run?.status).toBe("CANCELLED");
+         expect(await warehouseTables()).toEqual([TABLE_V1]);
+
+         await service.reclaimer.reclaimDeletingPackage(env, PKG);
+         expect(await warehouseTables()).toEqual([]);
+      });
+   });
 });
 
 describe("the identity of a table's bound data", () => {

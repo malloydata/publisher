@@ -129,7 +129,11 @@ export type ResultOrderFacts =
    | { readonly applies: false }
    | {
         readonly applies: true;
-        readonly reads: "unread" | "read";
+        /**
+         * `recollated`: a build may have compared text in another way than its
+         * source does now, and the query's answer depends on such a comparison.
+         */
+        readonly reads: "unread" | "recollated" | "read";
         /** The stored tables the result is read from. */
         readonly tables: readonly TableRead[];
      };
@@ -342,6 +346,12 @@ function resultOrderVerdict(facts: ReadFacts): AdmissionVerdict | undefined {
    if (result === undefined || !result.applies) return undefined;
    if (result.reads === "unread") {
       return decline("result_order_comparison", "the query's result unread");
+   }
+   if (result.reads === "recollated") {
+      return decline(
+         "result_order_comparison",
+         "the query compares text, and its source may compare it in another way than when a table was built",
+      );
    }
    for (const [comparison, what] of [
       ["result_ordered", "orders"],

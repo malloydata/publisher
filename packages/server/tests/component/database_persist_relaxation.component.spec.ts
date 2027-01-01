@@ -58,6 +58,8 @@ afterEach(async () => {
 
 async function loadPackageFiles(
    files: Record<string, string>,
+   /** The rows of a data file `base.parquet`: a rule over SQL is not answered from a table. */
+   base?: string,
 ): Promise<Package> {
    const dir = path.join(envPath, "pkg");
    writePackageFiles(
@@ -67,6 +69,13 @@ async function loadPackageFiles(
       },
       { manifest: { name: "pkg", description: "fixture" } },
    );
+   if (base) {
+      const writer = new DuckDBConnection("writer", ":memory:", dir);
+      await writer.runSQL(
+         `COPY (${base}) TO '${path.join(dir, "base.parquet")}'`,
+      );
+      await writer.close();
+   }
    const env = await Environment.create("testEnv", envPath, []);
    await env.addPackage("pkg");
    return env.getPackage(parsePackageName("pkg"), false);
@@ -163,22 +172,23 @@ describe("database persist + row-level #(access_filter): compose end to end", ()
    it(
       "a direct entry-point gate: two principals see DIFFERENT rows from the SAME bound artifact",
       async () => {
-         const pkg = await loadPackageFiles({
-            "model.malloy": `##! experimental.persistence
+         const pkg = await loadPackageFiles(
+            {
+               "model.malloy": `##! experimental.persistence
 ##! experimental.givens
 
 #(secure)
 given: ORG :: number
 
-source: base is duckdb.sql("""
-  SELECT * FROM (VALUES (1, 10), (1, 20), (2, 30), (2, 40)) AS t(org_id, amount)
-""")
+source: base is duckdb.table('base.parquet')
 
 #(access_filter) org_id = $ORG
 #(materialize) name="orders"
 source: orders is base -> { select: org_id, amount } extend {}
 `,
-         });
+            },
+            "SELECT * FROM (VALUES (1, 10), (1, 20), (2, 30), (2, 40)) AS t(org_id, amount)",
+         );
          // Materialized data is DISTINCT from the live SQL above, so a
          // correct answer proves the FROM substitution took effect.
          await buildAndBindDatabase(
@@ -270,22 +280,23 @@ source: derived is locked extend {} -> { select: org_id, amount }
          // org_id 1 and 2, so a result of `[]` can only come from the gate's
          // filter actually applying to that bound table, never from a
          // coincidentally-empty seed.
-         const pkg = await loadPackageFiles({
-            "model.malloy": `##! experimental.persistence
+         const pkg = await loadPackageFiles(
+            {
+               "model.malloy": `##! experimental.persistence
 ##! experimental.givens
 
 #(secure)
 given: GROUPS :: number[]
 
-source: base is duckdb.sql("""
-  SELECT * FROM (VALUES (1, 10), (2, 20)) AS t(org_id, amount)
-""")
+source: base is duckdb.table('base.parquet')
 
 #(access_filter) org_id in $GROUPS
 #(materialize) name="locked_out"
 source: locked_out is base -> { select: org_id, amount } extend {}
 `,
-         });
+            },
+            "SELECT * FROM (VALUES (1, 10), (2, 20)) AS t(org_id, amount)",
+         );
          await buildAndBindDatabase(
             pkg,
             "locked_out",
@@ -306,22 +317,23 @@ source: locked_out is base -> { select: org_id, amount } extend {}
    it(
       "a gate referencing a given: filters when the caller supplies a value, and fails closed (never leaks unfiltered) when the caller supplies none",
       async () => {
-         const pkg = await loadPackageFiles({
-            "model.malloy": `##! experimental.persistence
+         const pkg = await loadPackageFiles(
+            {
+               "model.malloy": `##! experimental.persistence
 ##! experimental.givens
 
 #(secure)
 given: ORG :: number
 
-source: base is duckdb.sql("""
-  SELECT * FROM (VALUES (1, 10), (2, 20)) AS t(org_id, amount)
-""")
+source: base is duckdb.table('base.parquet')
 
 #(access_filter) org_id = $ORG
 #(materialize) name="orders"
 source: orders is base -> { select: org_id, amount } extend {}
 `,
-         });
+            },
+            "SELECT * FROM (VALUES (1, 10), (2, 20)) AS t(org_id, amount)",
+         );
          await buildAndBindDatabase(
             pkg,
             "orders",
@@ -473,22 +485,23 @@ source: comp is combo -> { select: org_id, amount }
          // CREATE-TABLE-AS, which would bake one caller's view into the
          // shared artifact. The row set below proves it filtered the
          // artifact's rows (amount 1000, not the defining query's 10).
-         const pkg = await loadPackageFiles({
-            "model.malloy": `##! experimental { persistence givens }
+         const pkg = await loadPackageFiles(
+            {
+               "model.malloy": `##! experimental { persistence givens }
 
 #(secure)
 given: ORG :: string
 
-source: base is duckdb.sql("""
-  SELECT * FROM (VALUES (1, 'org1', 10), (2, 'org2', 20)) AS t(id, org_id, amount)
-""")
+source: base is duckdb.table('base.parquet')
 
 #(materialize) name="orders"
 #(access_filter) org_id = $ORG
 source: orders is base -> { select: id, org_id, amount } extend {
 }
 `,
-         });
+            },
+            "SELECT * FROM (VALUES (1, 'org1', 10), (2, 'org2', 20)) AS t(id, org_id, amount)",
+         );
          await buildAndBindDatabase(
             pkg,
             "orders",
@@ -519,21 +532,22 @@ source: orders is base -> { select: id, org_id, amount } extend {
          // each — proving `materialization_eligibility.ts`'s design
          // principle (persistence changes only WHERE rows come from, never
          // WHETHER the filter is appended) rather than merely asserting it.
-         const pkg = await loadPackageFiles({
-            "model.malloy": `##! experimental { persistence givens }
+         const pkg = await loadPackageFiles(
+            {
+               "model.malloy": `##! experimental { persistence givens }
 
 #(secure)
 given: GROUPS :: string[]
 
-source: base is duckdb.sql("""
-  SELECT * FROM (VALUES (1, 'org1', 10), (2, 'org2', 20)) AS t(id, org_id, amount)
-""")
+source: base is duckdb.table('base.parquet')
 
 #(access_filter) org_id in $GROUPS
 #(materialize) name="orders"
 source: orders is base -> { select: id, org_id, amount }
 `,
-         });
+            },
+            "SELECT * FROM (VALUES (1, 'org1', 10), (2, 'org2', 20)) AS t(id, org_id, amount)",
+         );
          // Materialized data is DISTINCT from the live SQL above, so a
          // correct answer proves the FROM substitution took effect AND that
          // the gate still ran on top of it.
@@ -571,22 +585,23 @@ source: orders is base -> { select: id, org_id, amount }
          // The database relaxation never even gets a chance to consider this
          // source: it is unqueryable, gated or not.
          await expect(
-            loadPackageFiles({
-               "model.malloy": `##! experimental.persistence
+            loadPackageFiles(
+               {
+                  "model.malloy": `##! experimental.persistence
 ##! experimental.givens
 
 #(secure)
 given: ORG :: number
 
-source: base is duckdb.sql("""
-  SELECT * FROM (VALUES (1, 10), (2, 20)) AS t(org_id, amount)
-""")
+source: base is duckdb.table('base.parquet')
 
 #(access_filter) org_id = $ORG
 #(materialize) name="orders"
 source: orders is base -> { select: amount }
 `,
-            }),
+               },
+               "SELECT * FROM (VALUES (1, 10), (2, 20)) AS t(org_id, amount)",
+            ),
          ).rejects.toThrow(/org_id/);
       },
       { timeout: 60000 },

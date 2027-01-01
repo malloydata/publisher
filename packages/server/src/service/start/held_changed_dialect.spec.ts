@@ -1,0 +1,310 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A package that is served with no version, whose connection becomes another kind of
+ * database: what reads it is refused until the connection is set back or a reload
+ * succeeds (docs/inputs.md, §2). `far` can lead to another Publisher, whose dialect only
+ * an open connection tells.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as net from "net";
+import * as path from "path";
+import type { components } from "../../api";
+import { answerTo } from "../../test_helpers/every_query";
+import { type HeldServer, heldServer } from "../../test_helpers/held_server";
+import { installSettings } from "../../test_helpers/settings_env";
+import { writePackageFiles } from "../../test_helpers/temp_package";
+import { buildEnvironmentMalloyConfig } from "../connections/connection";
+import { parsePackageName } from "../core/identity";
+import { withModel } from "../package/load_package";
+
+type Connection = components["schemas"]["Connection"];
+
+const PKG = "dev";
+const MODEL = `source: orders is far.table('orders') extend { measure: n is count() }
+#(authorize) true
+source: ruled is far.table('orders') extend { measure: n is count() }
+source: over_ruled is ruled -> { group_by: id } extend { measure: n is count() }
+source: by_sql is far.sql("SELECT id FROM orders") extend { measure: n is count() }
+source: joins is far.table('orders') extend { join_one: r is orders on r.id = id; measure: n is count() }
+source: here is warehouse.sql("SELECT 1 AS id") extend { measure: n is count() }
+#(materialize) name="stored"
+source: stored is orders -> { group_by: id; aggregate: total is n } extend { measure: n is count() }
+`;
+const FILES = {
+   "shop.malloy": MODEL,
+   "report.malloy": `## artifact { layout=grid tiles=["tile"] }
+import "shop.malloy"
+query: tile is orders -> { aggregate: n }
+`,
+};
+const READ_FAR = ["orders", "ruled", "over_ruled", "by_sql", "joins", "stored"];
+const ANSWERS = { rows: ['{"n":1}'] };
+const REFUSED = {
+   refused: {
+      name: "SourceRefusedError",
+      message: expect.stringContaining(
+         "Set the connection back to the kind of database that the package was loaded on, or reload the package.",
+      ),
+   },
+};
+
+const SETTINGS = {
+   PUBLISHER_ALLOW_PROXY_CONNECTIONS: "true",
+   PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
+   PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES: "0",
+};
+
+let stand: HeldServer;
+let folder: string;
+let restore: () => void;
+/** Where a changed `far` leads: it counts who connects, and answers nobody. */
+let nobody: net.Server;
+let connected: number;
+/** Another Publisher, over a connection of `remoteDialect`. */
+let remote: ReturnType<typeof Bun.serve>;
+let remoteDialect: string;
+/** How often it was asked to run SQL. */
+let ranRemotely: number;
+
+beforeEach(async () => {
+   connected = 0;
+   ranRemotely = 0;
+   remoteDialect = "postgres";
+   nobody = net.createServer((socket) => {
+      connected++;
+      socket.destroy();
+   });
+   await new Promise<void>((done) => nobody.listen(0, "127.0.0.1", done));
+   remote = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: answer });
+   stand = await heldServer();
+   ({ restore } = installSettings({ env: SETTINGS }));
+   folder = path.join(fs.realpathSync(stand.directory), "source");
+}, 60_000);
+afterEach(async () => {
+   restore();
+   await stand.close();
+   await remote.stop(true);
+   await new Promise((done) => nobody.close(done));
+}, 60_000);
+
+async function answer(request: Request): Promise<Response> {
+   const { pathname } = new URL(request.url);
+   const table = {
+      connection: "far",
+      dialect: remoteDialect,
+      fields: [{ name: "id", type: "number", numberType: "integer" }],
+   };
+   if (pathname.endsWith("/connections/far")) {
+      const attributes = {
+         dialectName: remoteDialect,
+         isPool: false,
+         canPersist: false,
+         canStream: false,
+      };
+      return Response.json({ name: "far", type: remoteDialect, attributes });
+   }
+   if (pathname.endsWith("/sqlSource")) {
+      const { sqlStatement } = (await request.json()) as {
+         sqlStatement: string;
+      };
+      const source = {
+         ...table,
+         type: "sql_select",
+         name: "x",
+         selectStr: sqlStatement,
+      };
+      return Response.json({ source: JSON.stringify(source) });
+   }
+   if (pathname.includes("/tables/")) {
+      const source = {
+         ...table,
+         type: "table",
+         name: "orders",
+         tablePath: "orders",
+      };
+      return Response.json({
+         resource: "orders",
+         source: JSON.stringify(source),
+      });
+   }
+   if (pathname.endsWith("/connections/test")) return Response.json({});
+   ranRemotely++;
+   const data = JSON.stringify({ rows: [{ n: 1 }], totalRows: 1 });
+   return Response.json({ data });
+}
+
+const duckdb = (): Partial<Connection> => ({
+   type: "duckdb",
+   duckdbConnection: {
+      setupSQL: "CREATE TABLE IF NOT EXISTS orders AS SELECT 1 AS id",
+   },
+});
+const mysql = (): Partial<Connection> => ({
+   type: "mysql",
+   mysqlConnection: {
+      host: "127.0.0.1",
+      port: (nobody.address() as net.AddressInfo).port,
+      database: "d",
+      user: "u",
+      password: "p",
+   },
+});
+const proxy = (): Partial<Connection> => ({
+   type: "publisher",
+   publisherConnection: {
+      connectionUri: `http://127.0.0.1:${remote.port}/api/v0/environments/o/connections/far`,
+      accessToken: "t",
+   },
+});
+
+const environment = () => stand.server.environment;
+/** Edits `far`, as a PATCH of it does. */
+const connect = (far: Partial<Connection>) =>
+   environment().updateConnections(
+      buildEnvironmentMalloyConfig(
+         [
+            { name: "warehouse", ...duckdb() },
+            { name: "far", ...far },
+         ] as Connection[],
+         stand.directory,
+      ),
+   );
+/** Served where it is, as a watched environment's is, or from the environment's own folder. */
+async function open(isWatched = true) {
+   if (!isWatched) folder = path.join(environment().getEnvironmentPath(), PKG);
+   writePackageFiles(folder, FILES, { manifest: { name: PKG } });
+   if (isWatched) await environment().setLiveRoot(PKG, folder);
+   await environment().addPackage(PKG);
+}
+const reload = () =>
+   environment()
+      .getPackage(parsePackageName(PKG), true, { refreshSchemas: true })
+      .then(
+         () => "loaded",
+         () => "failed",
+      );
+const ask = async (query: string, file = "shop.malloy") =>
+   withModel(
+      await environment().getPackage(parsePackageName(PKG)),
+      file,
+      (model) => answerTo(model!, query),
+   );
+const count = (source: string) => ask(`run: ${source} -> { aggregate: n }`);
+const tile = () => ask("run: tile", "report.malloy");
+/** Undefined too where the file does not compile over the connection as it is. */
+const shownSql = () =>
+   environment()
+      .compileSource(PKG, "shop.malloy", "run: orders -> { select: id }", true)
+      .then(
+         ({ sql }) => sql,
+         () => undefined,
+      );
+
+async function expectAnswers() {
+   for (const source of [...READ_FAR, "here"]) {
+      expect([source, await count(source)]).toMatchObject([source, ANSWERS]);
+   }
+   expect(await tile()).toMatchObject(ANSWERS);
+   expect(await shownSql()).toContain("SELECT");
+}
+async function expectRefused() {
+   for (const source of READ_FAR) {
+      expect([source, await count(source)]).toMatchObject([source, REFUSED]);
+   }
+   expect(await tile()).toMatchObject(REFUSED);
+   expect(await count("here")).toMatchObject(ANSWERS);
+}
+
+describe.each([
+   ["watched", true],
+   ["in the environment's folder", false],
+])("a package that is %s", (_, isWatched) => {
+   it("is refused on a connection of another kind, also after a reload that fails, until it is set back", async () => {
+      connect(duckdb());
+      await open(isWatched);
+      await expectAnswers();
+      connect(mysql());
+      await expectRefused();
+      expect(connected).toBe(0);
+      expect(await shownSql()).toBeUndefined();
+      expect(await reload()).toBe("failed");
+      connected = 0;
+      await expectRefused();
+      expect(connected).toBe(0);
+      connect(duckdb());
+      await expectAnswers();
+   }, 90_000);
+});
+
+/** Why a run that began before may not build `stored` now, asked before each table. */
+const midRun = async () => {
+   const pkg = await environment().getPackage(parsePackageName(PKG));
+   return withModel(pkg, "shop.malloy", async (model) => {
+      const modelDef = model!.getModelDef()!;
+      const { stored } = modelDef.contents;
+      return pkg.buildRefusal("stored", stored, modelDef);
+   });
+};
+
+it("answers from no table that was stored on it before, and builds none", async () => {
+   connect(duckdb());
+   await open();
+   expect(await stand.server.build(PKG)).toMatchObject({ failures: [] });
+   expect(await count("stored")).toMatchObject({
+      ...ANSWERS,
+      servedFrom: "database",
+   });
+   expect(await midRun()).toBeUndefined();
+   connect(mysql());
+   expect(await midRun()).toMatchObject(REFUSED.refused);
+   expect(await count("stored")).toMatchObject(REFUSED);
+   expect(await stand.server.build(PKG)).toMatchObject({ built: [] });
+}, 90_000);
+
+it("answers on the new kind once a reload of it succeeds", async () => {
+   connect(proxy());
+   await open();
+   expect(await count("orders")).toMatchObject(ANSWERS);
+   connect(duckdb());
+   await expectRefused();
+   expect(await reload()).toBe("loaded");
+   await expectAnswers();
+}, 90_000);
+
+it("refuses for a proxy by the kind of its remote", async () => {
+   connect(duckdb());
+   await open();
+   connect(proxy());
+   expect(await count("orders")).not.toMatchObject(REFUSED);
+   expect(ranRemotely).toBe(1);
+   await expectRefused();
+   expect(ranRemotely).toBe(1);
+
+   // Its remote is the same kind.
+   remoteDialect = "duckdb";
+   connect(proxy());
+   await count("orders");
+   expect(await count("orders")).toMatchObject(ANSWERS);
+}, 90_000);
+
+it("builds no table of a version on a connection of another kind, where breaks are only reported", async () => {
+   const { restore } = installSettings({
+      env: { ...SETTINGS, PUBLISHER_REFUSE_ON_DRIFT: "false" },
+   });
+   try {
+      connect(duckdb());
+      await stand.server.publish({ "shop.malloy": MODEL });
+      expect(await stand.server.build()).toMatchObject({ failures: [] });
+      connect(mysql());
+      expect(await stand.server.build()).toMatchObject({
+         built: [],
+         failures: [expect.stringContaining("Set the connection back")],
+      });
+   } finally {
+      restore();
+   }
+}, 90_000);

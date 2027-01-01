@@ -23,7 +23,7 @@ export function startedStore<T extends { start(): Promise<void> }>(
          // The specs of a process share the one pool, so no server's start may limit it.
          pool: {
             makeSaves: (request) => getPackageLoadPool().makeSaves(request),
-            oneJobAtATime: () => {},
+            jobsAfterReady: () => {},
          },
          workers: getPackageLoadWorkerCount(),
          timeoutMs: settings.get("packageLoad.timeoutMs"),

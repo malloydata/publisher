@@ -280,7 +280,18 @@ export function recordEntitiesFindings(reasons: readonly string[]): void {
  * `#(index)` dimension whose fingerprint query did not compile (it reports no
  * fingerprint).
  */
-type EntitiesDegradation = "file_extract_failed" | "fingerprint_failed";
+export type EntitiesDegradation = "file_extract_failed" | "fingerprint_failed";
+
+/** Where {@link recordEntitiesDegraded} puts what it is told, on a thread that has no metrics. */
+const degradedOfListing = new AsyncLocalStorage<EntitiesDegradation[]>();
+
+/** Runs `run` with each degradation it would count put in `into`, for the main thread to record. */
+export function collectEntitiesDegraded<T>(
+   into: EntitiesDegradation[],
+   run: () => T,
+): T {
+   return degradedOfListing.run(into, run);
+}
 
 const entitiesDegraded = lazyCounter(
    "publisher_package_entities_degraded_total",
@@ -288,6 +299,11 @@ const entitiesDegraded = lazyCounter(
 );
 
 export function recordEntitiesDegraded(kind: EntitiesDegradation): void {
+   const listed = degradedOfListing.getStore();
+   if (listed) {
+      listed.push(kind);
+      return;
+   }
    entitiesDegraded().add(1, { kind });
 }
 

@@ -273,9 +273,18 @@ servers:
 | `require` | refuses them | refuses them | answers 424 `CONTRACT_REQUIRED` |
 
 Under `host`, a contract that a server captured itself is a candidate: two servers may have captured
-different ones, so a break against one of them is no reason to refuse. Two things hold under every
-value. A break refuses a source with an access rule. And with `refuseOnDrift` off, a break is only
+different ones, so a break against one of them is no reason to refuse. Three things hold under every
+value. A break refuses a source with an access rule. A version whose connection became another kind of
+database is refused until it is published again, or the connection is set back: every source that reads
+that connection, also with `refuseOnDrift` off. And with `refuseOnDrift` off, any other break is only
 reported for every other source.
+
+A package served with no version has no contract, but it is held to the kind of each connection too:
+a query or a report tile over a source compiled for another kind of database than its connection is
+now answers 409 `SOURCE_REFUSED`, under every setting, until the connection is set back or a reload
+succeeds. A build compiles the models again, for the database as it is now. The kind is read from
+the connection's settings, and nothing is asked of a database. A `publisher` connection is held to
+this while it is open, by the kind of its remote. `/status` does not list these refusals.
 
 A source that is answered from a stored table reads that table, and not what the table was built from.
 Where a break is only reported, the table can be built again over the changed input, and what reads the
@@ -674,6 +683,10 @@ behind the gateway.
 in the background. Its first load and a `?reload=true` read every table; a save in watch mode reads
 only the tables that no load has read since a connection was last edited, and always the package's
 own data files. A save of a data file that the package reads is such a save, with no model edited.
+When a save or a reload cannot read a table or an SQL text, or cannot open a connection (from 0.32.5),
+it changes nothing, unless the package that answers lacked the same already. That holds for one that
+only a new or edited file reads too. The package answers on as before, `/status` says why with
+`stale: true`, and no other edit of the package is served until a load succeeds.
 
 **The residual, plainly.** Checks read the catalog now and then. Between them, a column whose type
 changed may serve wrong values, and a dropped column fails at the warehouse rather than as a
@@ -815,8 +828,8 @@ input that this check cannot read, as when its warehouse does not answer, fails 
 `retryable: true` (before 0.31.0 it kept the answer it had, and stopped none). Three things stop none: an
 input that only gained columns or widened, a refusal only a host's binding record set, and a break that is
 only reported: with `refuseOnDrift` off, or under [`inputs.policy`](#2-contracts) `host` while the host has
-not named the contract. A source with an access rule is the exception to the last: a break stops its build
-all the same. In 0.30.0 this held for one mismatch: a column whose new type is one DuckDB 2.0 itself makes of
+not named the contract. The last has two exceptions, where a break stops the build all the same: a source
+with an access rule, and a connection that became another kind of database. In 0.30.0 this held for one mismatch: a column whose new type is one DuckDB 2.0 itself makes of
 the type the version was published with (`TIMESTAMP` to `TIMESTAMP WITH TIME ZONE`, `DOUBLE` to
 `HUGEINT`), named in the finding's `detail.retypedByRelease`, and an input still waiting for its
 first check after such an upgrade ([§4](#4-the-binding-check), after each load). From 0.31.0 a build is

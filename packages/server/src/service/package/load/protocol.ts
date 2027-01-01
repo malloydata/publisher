@@ -158,8 +158,10 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * 27: no job compiles a served copy: each is read from what a version saved.
  *
  * 28: a {@link ForgetSchemasMessage} with no `keys`.
+ *
+ * 29: a {@link MakeSavesRequest} whose `job` has a `listing` lists a version.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 28;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 29;
 
 /**
  * What a load does about a published version's input contracts
@@ -239,6 +241,13 @@ export interface ConnectionMetadata {
     * read under enforce.
     */
    movesTo?: { destination: string; schemas: string[] };
+   /**
+    * Of a BigQuery connection: the project its configuration names for a table
+    * written as a dataset and a table (`bigQueryDefaultProject`), so that the
+    * version's contract answers the read of one. Absent where only the
+    * credential says it.
+    */
+   bigQueryProject?: string;
    digest: string;
    /**
     * The connection's `storedIdentity/1`, read on the main thread from the
@@ -932,7 +941,10 @@ export interface MakeSavesRequest {
    type: "make-saves";
    requestId: string;
    packagePath: string;
-   /** With `workflows`, a walk of the package's skills and workflows in its place (package_metadata.ts). */
+   /**
+    * With `workflows`, a walk of the package's skills and workflows in its place
+    * (package_metadata.ts); with `listing`, a version's listing (version_listing.ts).
+    */
    job: unknown;
 }
 

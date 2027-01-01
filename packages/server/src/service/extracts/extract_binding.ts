@@ -164,6 +164,7 @@ import {
    publisherSchemasOf,
    recordExtractBoundConnection,
    type BoundCatalogScope,
+   type ReadsOwnSession,
 } from "../connections/connection_type";
 import { duckDBKillerOf, withheldFatalMessage } from "../../duckdb_fatal";
 import { runInternalSQL } from "../duckdb/duckdb_lockdown";
@@ -395,6 +396,12 @@ export interface ExtractEnvironment {
     * does.
     */
    entriesAtLoad?: Promise<readonly ExtractManifestEntry[]>;
+   /**
+    * The columns that a query carries unchanged (`materialization/reads/access_terms.ts`).
+    * Given, as {@link snapshotsChangingTables} is. Absent, no warning tells what an access
+    * rule over an extract compares.
+    */
+   columnsCarried?(view: PreparedQueryView): PlannedExtract["carries"];
    /**
     * The schema a published version's input contract holds for a reader's
     * read of an extract's target (docs/inputs.md, §5, F-58), by connection
@@ -1313,7 +1320,7 @@ interface Admission {
  * connection, carrying the managed connection's identity. Its statements run
  * on the destination's session after {@link ExtractBoundConnection.admit}.
  */
-export class ExtractBoundConnection implements Connection {
+export class ExtractBoundConnection implements Connection, ReadsOwnSession {
    /** Extracts refused at load, by address: the refusing finding. */
    private readonly refusals = new Map<string, ExtractRefusal>();
    /**
@@ -1390,6 +1397,23 @@ export class ExtractBoundConnection implements Connection {
       },
    ) {
       recordExtractBoundConnection(this, args.managed, () => this.scope());
+   }
+
+   /**
+    * See {@link ReadsOwnSession.sessionCollation}: of the destination's
+    * session, or of the managed connection's with no destination, for the
+    * collation facts that a bind records.
+    */
+   async sessionCollation(): Promise<string> {
+      const session = this.args.destination
+         ? await this.destinationConnection()
+         : this.args.managed;
+      const { rows } = await runInternalSQL(
+         session,
+         "SELECT current_setting('default_collation') AS c",
+      );
+      if (rows.length !== 1) throw new Error("default collation not read");
+      return String((rows[0] as { c?: unknown }).c ?? "");
    }
 
    get name(): string {
@@ -6991,6 +7015,9 @@ export class ExtractBinder {
             originDialect: origin?.dialectName ?? "",
             sql: sql ?? "",
             columns: fieldColumns(compiled?.fields ?? []),
+            ...(compiled?.view && this.env.columnsCarried
+               ? { carries: this.env.columnsCarried(compiled.view) }
+               : {}),
             upstreams: upstreams.map((u) => u.target.declared.toLowerCase()),
             upstreamAddresses: Object.fromEntries(
                upstreams.map((u) => [

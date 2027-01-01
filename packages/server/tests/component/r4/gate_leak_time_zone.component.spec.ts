@@ -100,15 +100,15 @@ const ZONES: [string, string][] = [
    ["Pacific/Kiritimati", "timezone: 'Pacific/Kiritimati'; "],
 ];
 
-/** Each stored source, and whether a query with no zone is served from it. */
-const STORED: [string, boolean][] = [
-   ["v1_db", true],
-   ["mz_db", true],
-   ["derived", true],
-   ["srctz_v1", false],
-   ["srctz_mz", false],
-   ["scope_dim", true],
-   ["scope_qs", true],
+/** Each stored source. Its gate compares a day, which is computed: answered live. */
+const STORED = [
+   "v1_db",
+   "mz_db",
+   "derived",
+   "srctz_v1",
+   "srctz_mz",
+   "scope_dim",
+   "scope_qs",
 ];
 
 interface Case {
@@ -120,25 +120,19 @@ interface Case {
 }
 
 const CASES: Case[] = [
-   ...STORED.flatMap(([source, servedWithNoZone]) =>
+   ...STORED.flatMap((source) =>
       ZONES.map(([zone, tz]) => ({
          source,
          zone,
          malloy: `run: ${source} -> { ${tz}select: id, tenant, amount; order_by: id }`,
-         ...(tz === ""
-            ? {
-                 served: servedWithNoZone
-                    ? ("served_copy" as const)
-                    : ("live" as const),
-              }
-            : {}),
+         ...(tz === "" ? { served: "live" as const } : {}),
       })),
    ),
    ...ZONES.map(([zone, tz]) => ({
       source: "rolled",
       zone,
       malloy: `run: rolled -> { ${tz}group_by: tenant; aggregate: total; order_by: tenant }`,
-      ...(tz === "" ? { served: "rollup" as const } : {}),
+      ...(tz === "" ? { served: "live" as const } : {}),
    })),
 ];
 
@@ -180,7 +174,10 @@ describe("L1: a caller's time zone never widens a gate over a stored truncation"
          env: {},
       }).restore;
       await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": MODEL });
+      loader = await loadFixture(
+         { "m.malloy": MODEL },
+         { rowsInFiles: ["ev"] },
+      );
       for (const c of CASES) {
          for (const caller of Object.keys(CALLERS)) {
             live.set(
@@ -213,7 +210,7 @@ describe("L1: a caller's time zone never widens a gate over a stored truncation"
       const built = fixture.built.map((b) => `${b.name}:${b.tier}`);
       // The scoped sources are entry points over `open_db`'s table.
       for (const name of [
-         ...STORED.map(([n]) => n).filter((n) => !n.startsWith("scope_")),
+         ...STORED.filter((n) => !n.startsWith("scope_")),
          "open_db",
       ]) {
          expect(built.some((b) => b.startsWith(`${name}:`))).toBe(true);

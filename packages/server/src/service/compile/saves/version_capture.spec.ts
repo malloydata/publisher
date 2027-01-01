@@ -46,6 +46,7 @@ import {
 } from "../../inputs/capture_requests";
 import {
    captureVersion,
+   connectionsNotOpened,
    savesOver,
    type VersionCapture,
 } from "./version_capture";
@@ -627,4 +628,23 @@ source: j is wh.sql("SELECT 1 AS id") extend {
          expect(keepsUntyped("1.0.0", asPublished(load, requests))).toBe(true);
       }
    });
+});
+
+it("takes no connection that opened for one that did not, though a refused file waits for it", () => {
+   const waitsFor = (path: string, connection: string) => ({
+      path,
+      key: "k",
+      state: "refused" as const,
+      inputs: [{ kind: "connection" as const, connection }],
+   });
+   expect(
+      connectionsNotOpened({
+         made: [waitsFor("a.malloy", "open"), waitsFor("b.malloy", "shut")],
+         connections: [
+            { name: "open", dialect: "duckdb" },
+            { name: "shut", refused: "no login" },
+            { name: "unread", refused: "no login" },
+         ],
+      } as unknown as Parameters<typeof connectionsNotOpened>[0]),
+   ).toEqual([{ connectionName: "shut", detail: "no login" }]);
 });

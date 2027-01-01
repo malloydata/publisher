@@ -241,7 +241,7 @@ export function writtenAnswerOf(message: unknown): WrittenSave[] {
 /** What the save of each file of `made` holds, one in memory at a time. Undefined: it has none. */
 export async function* savedFiles(
    directory: string,
-   made: readonly MadeSave[],
+   made: readonly { path: string; key: string | null; state: string }[],
 ): AsyncGenerator<{ path: string; save?: SavedModel | SavedFailure }> {
    const store = new SaveStore(directory);
    for (const { path, key, state } of made) {
@@ -261,7 +261,10 @@ export async function* savedFiles(
 
 function holdsPlanned(facts: PlannedTables | undefined): boolean {
    if (facts === undefined || "failed" in facts) return true;
-   return each(facts.strings, ["sourceID", "connection", "dialect"]);
+   return (
+      each(facts.strings, ["sourceID", "connection", "dialect"]) &&
+      each(facts.access, ["modelPath", "source", "sourceID"])
+   );
 }
 
 function holdsBuilds(builds: BuildModels | undefined): boolean {

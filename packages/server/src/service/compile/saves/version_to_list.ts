@@ -6,7 +6,8 @@
 import type { Connection, LookupConnection } from "@malloydata/malloy";
 import { NOTEBOOK_FILE_SUFFIX } from "../../../constants";
 import type { LoadPackageOutcome } from "../../package/load/package_load_pool";
-import type { VersionToList } from "../../package/version_listing";
+import type { ListingJob, VersionToList } from "../../package/version_listing";
+import { savedTargetPath } from "../../core/saved_target";
 import { GivenSchemas } from "./given_schemas";
 import type { SavedFailure, SavedModel } from "./saved_model";
 import { savedFiles, type WholeSaves } from "./whole_saves";
@@ -17,23 +18,71 @@ type Saves = Pick<
    "made" | "inputs" | "connections" | "storedTables"
 >;
 
-/** `saves`, which are in `directory`, as the version that they make is listed from. */
-export function toList(
-   directory: string,
-   saves: Saves,
-): Pick<VersionToList, "paths" | "files" | "dialects" | "stored" | "inputs"> {
+/** The job that lists the version that `saves`, which are in `directory`, make. */
+export function listingJob({
+   directory,
+   saves: { made, inputs, connections, storedTables },
+   targets = [],
+   ...version
+}: Pick<
+   ListingJob,
+   "environmentName" | "packageName" | "folder" | "directory" | "dryRun"
+> & { saves: Saves; targets?: ListingJob["targets"] }): ListingJob {
+   const extracted = new Set(
+      targets.map(({ table }) => savedTargetPath(table)),
+   );
    return {
-      paths: saves.made.map(({ path }) => path),
-      files: filesToList(directory, saves),
-      dialects: connectionsByDialect(saves),
-      stored: saves.storedTables?.facts,
-      inputs: saves.inputs,
+      ...version,
+      directory,
+      targets,
+      made: made.map(({ path, key, state, reads }) => ({
+         path,
+         key,
+         state,
+         ...(reads && {
+            reads: {
+               reaches: reads.reaches,
+               ruled: reads.ruled,
+            },
+         }),
+      })),
+      // One whose dialect was refused has none, as one that is not known.
+      dialects: [...new GivenSchemas(inputs, connections).dialects].flatMap(
+         ([name, dialect]) =>
+            dialect ? [[name, dialect] as [string, string]] : [],
+      ),
+      stored: storedTables?.facts,
+      // The listing holds the schemas of the extracts' copies alone.
+      inputs: inputs.filter(
+         ({ kind, schema }) =>
+            kind === "table" &&
+            extracted.has(
+               (schema as { tablePath?: string } | null)?.tablePath ?? "",
+            ),
+      ),
+   };
+}
+
+/** `job`, as the version is listed from it. */
+export function toList({
+   made,
+   directory,
+   dialects,
+   targets,
+   ...version
+}: ListingJob): VersionToList {
+   return {
+      ...version,
+      paths: made.map(({ path }) => path),
+      files: filesToList(directory, made),
+      dialects: connectionsByDialect(new Map(dialects)),
+      extractTargets: () => targets,
    };
 }
 
 async function* filesToList(
    directory: string,
-   { made }: Saves,
+   made: ListingJob["made"],
 ): VersionToList["files"] {
    const reads = new Map(made.map((file) => [file.path, file.reads]));
    for await (const { path, save } of savedFiles(directory, made)) {
@@ -46,12 +95,10 @@ async function* filesToList(
    }
 }
 
-/** The connections that `saves` were compiled over: their names and dialects, and no more. */
-function connectionsByDialect({
-   inputs,
-   connections,
-}: Saves): LookupConnection<Connection> {
-   const { dialects } = new GivenSchemas(inputs, connections);
+/** The connections that the saves were compiled over: their names and dialects, and no more. */
+function connectionsByDialect(
+   dialects: ReadonlyMap<string, string>,
+): LookupConnection<Connection> {
    return {
       lookupConnection: async (name = "duckdb") => {
          const dialectName = dialects.get(name);

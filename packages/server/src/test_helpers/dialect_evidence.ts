@@ -60,6 +60,7 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
    stringCollation: undefined,
+   realColumns: undefined,
    describesWithoutRunning: false,
    ungroupableTypes: undefined,
    mixedBigintKeys: false,
@@ -142,6 +143,10 @@ export const EVIDENCE: Readonly<
       leafBudget: duck(
          "leafBudget: an identifier of the budget plus the build's suffix is kept whole",
       ),
+      realColumns: {
+         unverified:
+            "connections/real_columns.spec.ts asks a real one; no conformance probe",
+      },
       stringCollation: duck(
          "stringCollation: comparisons are byte-exact unless default_collation is set",
       ),
@@ -167,6 +172,10 @@ export const EVIDENCE: Readonly<
       bytewiseStringCompare: {
          unverified:
             'COLLATE "C"; the extract integration spec runs it against PG16, not a conformance probe',
+      },
+      realColumns: {
+         unverified:
+            "connections/real_columns.spec.ts asks a real one; no conformance probe",
       },
       stringCollation: pg(
          "stringCollation: pg_collation_for reads each column's collation",
@@ -239,6 +248,7 @@ export const EVIDENCE: Readonly<
       onlyBigIntegerType: NO_BIGQUERY,
       leafBudget: NO_BIGQUERY,
       stringCollation: NO_BIGQUERY,
+      realColumns: NO_BIGQUERY,
       describesWithoutRunning: NO_BIGQUERY,
       ungroupableTypes: NO_BIGQUERY,
       containerCatalog: NO_BIGQUERY,
@@ -246,6 +256,7 @@ export const EVIDENCE: Readonly<
    snowflake: {
       naiveWatermarkExact: NO_SNOWFLAKE,
       bytewiseStringCompare: NO_SNOWFLAKE,
+      realColumns: NO_SNOWFLAKE,
       catalogHidesTables: NO_SNOWFLAKE,
       decodedTablePath: NO_SNOWFLAKE,
       incrementalSourceRange: NO_SNOWFLAKE,

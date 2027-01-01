@@ -38,6 +38,7 @@ import {
    type CapabilityUnread,
    type DryRunFallbackTold,
    refreshStringCapabilities,
+   type UnplannedTables,
 } from "./serve/source_capability";
 import {
    askStrings,
@@ -2242,6 +2243,14 @@ function logDryRunFallback(fallback: DryRunFallbackTold): void {
    }
 }
 
+/** The one line a bind logs for the tables of a DuckDB connection that it could not plan. */
+function logUnplannedTables(unplanned: UnplannedTables): void {
+   logger.warn(
+      "DuckDB could not plan a read of these tables, so they count as using COLLATE; a query over their database that compares text answers live",
+      { ...unplanned },
+   );
+}
+
 /** {@link refreshStringCapabilities}, logging each unproved BigQuery read. */
 const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
    runtime,
@@ -2251,6 +2260,7 @@ const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
       ...args,
       onUnread: logStringCapabilityUnread,
       onDryRunFallback: logDryRunFallback,
+      onUnplanned: logUnplannedTables,
       host: HOST_COLLATIONS,
    });
 
@@ -2264,6 +2274,7 @@ export const askStringsLogged = (
       signal,
       onUnread: logStringCapabilityUnread,
       onDryRunFallback: logDryRunFallback,
+      onUnplanned: logUnplannedTables,
       host: HOST_COLLATIONS,
    });
 

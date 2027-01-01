@@ -62,6 +62,8 @@ import type { PersistedQueryServe } from "./query_variants";
 /** The query leg's serve, for the model that makes one (beside the legs it makes). */
 export { PersistedQueryServe } from "./query_variants";
 export { observeCompiles } from "./compile_timing";
+/** Whether any leg may answer, asked before them. */
+export { storedMayAnswer } from "./access_terms_stored";
 
 /** The legs, in their usual order. */
 export type LegKind = LegName;

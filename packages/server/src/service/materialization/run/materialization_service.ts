@@ -595,6 +595,11 @@ interface RunState {
     * rebound from the store too.
     */
    latestMovedAtCommit?: boolean;
+   /**
+    * Set just before the run's commit is sent. From then on its record alone
+    * says whether it committed, so the run drops nothing itself.
+    */
+   commitSent?: boolean;
 }
 
 /** The package a run builds, loaded and compiled. */
@@ -2107,8 +2112,9 @@ export class MaterializationService {
    /**
     * A run its package's delete or unload aborted gives back, before it
     * settles, the tables its builds may have written: once the package goes
-    * nothing serves them and nothing else would reclaim them. An auto-run
-    * only: a host's tables are its own. Never throws.
+    * nothing serves them. A run that has sent its commit leaves them to its
+    * record and a later reclaim. An auto-run only: a host's tables are its
+    * own. Never throws.
     */
    private async reclaimIfRetired(
       run: RunScope,
@@ -2118,6 +2124,7 @@ export class MaterializationService {
       const target = state.target;
       if (
          orchestrated ||
+         state.commitSent ||
          !signal.aborted ||
          !this.lifecycle.isRetiring(id) ||
          target === undefined ||
@@ -3165,6 +3172,7 @@ export class MaterializationService {
       if (orchestrated && versionId !== undefined) {
          await environment.markVersionHostOwned(packageName, versionId);
       }
+      state.commitSent = true;
       const served = await this.collaborators.commitManifest(
          id,
          committedEntries,

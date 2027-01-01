@@ -19,6 +19,7 @@ import {
    forbiddenSqlRefusal,
 } from "./forbidden_schemas";
 import type { Permit, Unread } from "./permit_proof";
+import { refusesAlways } from "./policy";
 import type { LiveReads } from "./query_reads";
 
 /** Why SQL may not run. Its facts are the operator's; what a caller hears is made from them. */
@@ -58,7 +59,7 @@ export interface PermitRequest {
    scopes: () => ConnectionScopes | Promise<ConnectionScopes>;
    /** Whether the query will run; a compile that only shows its SQL does not. */
    runs: boolean;
-   /** Whether a broken input is reported only, and refuses nothing. */
+   /** Whether a broken input is reported only, but for one that {@link refusesAlways}. */
    reportsBreaks?: boolean;
    /**
     * What the query reads of an input, asked once one is broken by its columns:
@@ -119,7 +120,10 @@ export async function askPermit(
    let oldest: Date | undefined;
    for (const [index, state] of states.entries()) {
       const { verdict, unfinished, overdue, checkedAt } = state;
-      if (verdict.state === "broken" && !reportsBreaks) {
+      if (
+         verdict.state === "broken" &&
+         (!reportsBreaks || refusesAlways(verdict.finding))
+      ) {
          const { finding } = verdict;
          return { refused: { kind: "input", input: inputs[index], finding } };
       }

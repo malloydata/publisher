@@ -132,6 +132,11 @@ export interface Shape {
    issue?: string;
    /** Model files; `@PERSIST(name)` is rendered per variant. The first is the entry. */
    files: Record<string, string>;
+   /**
+    * The sources of `raw.malloy` whose rows a data file holds, not SQL
+    * (rows_as_files.ts). On a warehouse each reads its table by name.
+    */
+   rowsInFiles?: readonly string[];
    queries: (ConformanceQuery & { gaps?: GapMap })[];
    variants?: Variant[];
    gaps?: GapMap;
@@ -1226,6 +1231,7 @@ source: orders_b is orders_raw extend {
    {
       name: "givens and access filters",
       about: "A per-caller where: on a persisted source's extend block, and #(access_filter) gates on an extension of it and on a persisted source itself",
+      rowsInFiles: ["orders_raw"],
       files: {
          "m.malloy": `${GIVENS_HEADER}
 import "raw.malloy"
@@ -1274,12 +1280,15 @@ source: gated is orders_raw -> {
             name: "an access-filtered extension",
             malloy: "run: gated_ext -> { group_by: status; aggregate: total }",
             givens: { REGION: "south", REGIONS: ["south", "west"] },
+            // Text on Snowflake is not known to be stored unchanged, so its rule is applied live.
+            expectOn: { snowflake: "live" },
          },
          {
             // Its own gate: read past it from the table on every tier (G3).
             name: "an access-filtered persisted source",
             malloy: "run: gated -> { group_by: region; aggregate: total }",
             givens: { REGIONS: ["north", "east"] },
+            expectOn: { snowflake: "live" },
          },
          {
             // The same table, another caller: a table is read past its own
@@ -1287,11 +1296,13 @@ source: gated is orders_raw -> {
             name: "an access-filtered persisted source, another caller",
             malloy: "run: gated -> { group_by: region; aggregate: total }",
             givens: { REGIONS: ["west"] },
+            expectOn: { snowflake: "live" },
          },
          {
             name: "an access-filtered extension, another caller",
             malloy: "run: gated_ext -> { group_by: status; aggregate: total }",
             givens: { REGION: "west", REGIONS: ["west"] },
+            expectOn: { snowflake: "live" },
          },
       ],
    },

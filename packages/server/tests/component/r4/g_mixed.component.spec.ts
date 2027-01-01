@@ -175,11 +175,13 @@ function both(
    name: string,
    query: (p: "v1" | "mz") => string,
    regionColumn?: string,
+   live?: true,
 ): Case[] {
    return (["v1", "mz"] as const).map((p) => ({
       name: `${p === "v1" ? "#(materialize)" : "#(materialize)"}: ${name}`,
       malloy: query(p),
       ...(regionColumn ? { regionColumn } : {}),
+      ...(live ? { live } : {}),
    }));
 }
 
@@ -224,6 +226,8 @@ const CASES: Case[] = [
       (p) =>
          `run: ${p}_regional -> { group_by: region; aggregate: n; having: n >= 0 }`,
       "region",
+      // Under a gate every condition compares stored columns, not an aggregate.
+      true,
    ),
    ...both(
       "a pipeline",
@@ -259,6 +263,7 @@ const CASES: Case[] = [
       (p) =>
          `run: ${p}_computed -> { group_by: lower_region; aggregate: n, total }`,
       "lower_region",
+      true,
    ),
    ...both(
       "a gate over a joined field",
@@ -287,19 +292,19 @@ const CASES: Case[] = [
    ),
 ];
 
-// A gate over a day (question 14, F1). Over an `extend` dimension the served
-// copy truncates the stored time at read, in the caller's zone as live does,
-// so every query is served. Over a day a query stage stored at build, a
-// query in another zone would compare another day: answered live (#1855).
+// A gate over a day, truncated at read or by a query stage: the day is
+// computed, so every query is answered live, in every zone.
 CASES.push(
    {
       name: "a gate over a day dimension, unzoned",
       malloy: "run: mz_ev_day -> { group_by: region; aggregate: n }",
+      live: true,
    },
    ...["Pacific/Kiritimati", "Etc/GMT+12"].flatMap((zone): Case[] => [
       {
          name: `a gate over a day dimension, read in ${zone}`,
          malloy: `run: mz_ev_day -> { timezone: '${zone}'; group_by: region; aggregate: n }`,
+         live: true,
       },
       {
          name: `a gate over a stored day, read in ${zone}`,
@@ -310,10 +315,12 @@ CASES.push(
    {
       name: "a gate over a day dimension, on a source in its own time zone",
       malloy: "run: mz_ev_day_la -> { group_by: region; aggregate: n }",
+      live: true,
    },
    {
       name: "a gate over a stored day, unzoned",
       malloy: "run: mz_stage_day -> { group_by: region; aggregate: n }",
+      live: true,
    },
 );
 
@@ -488,7 +495,9 @@ describe("g-mixed: a gated entry point over an ungated stored source", () => {
       // The plan (and its eligibility) is computed in a load worker, which
       // reads its settings at spawn.
       await freshLoadPool();
-      loader = await loadFixture(FILES);
+      loader = await loadFixture(FILES, {
+         rowsInFiles: ["orders_raw", "customers_raw"],
+      });
       for (const { malloy } of CASES) {
          for (const givens of CALLERS) {
             live.set(

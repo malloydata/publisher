@@ -60,7 +60,7 @@ const filesOf = (dir: string) =>
 /** Opens the store as a boot does, says what it held, and closes it. */
 async function boot() {
    const store = new EnvironmentStore(path.join(root, "server"));
-   const alone = spyOn(pool, "oneJobAtATime");
+   const alone = spyOn(pool, "jobsAfterReady");
    const versions = holdVersions(store, {
       pool,
       workers: 1,
@@ -205,7 +205,7 @@ it("names a version that the start stopped waiting for, until it is captured", a
    const opened = async (makes: typeof pool.makeSaves, timeoutMs: number) => {
       const store = new EnvironmentStore(path.join(root, "server"));
       const versions = holdVersions(store, {
-         pool: { makeSaves: makes, oneJobAtATime: () => {} },
+         pool: { makeSaves: makes, jobsAfterReady: () => {} },
          workers: 1,
          timeoutMs,
       });

@@ -65,7 +65,8 @@ const USAGE = `usage:
       digest} rows accepted by hand (digest as a row prints it): an exactly
       matching row is marked accepted and does not fail the diff. --flip
       compares across the address flip: the candidate's address is its text
-      address, its move is F1, and every other fact must be byte-identical.
+      address, its move is F1, F2 to F4 are the other changes of that release
+      (scripts/README.md), and every other fact must be byte-identical.
   bun scripts/v1-cutover-conformance.ts --plan-snapshot --package <dir> --stage <dir> [--profile <p>]
       Print this checkout's build plan of the package as JSON (one side of a
       plan-diff).

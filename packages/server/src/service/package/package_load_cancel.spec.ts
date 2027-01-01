@@ -34,6 +34,14 @@ import {
 } from "../sessions/package_load_deadline";
 import { PackageStatus } from "./package_lifecycle";
 import { PackageSources } from "../package_sources";
+import {
+   clearListingFaults,
+   listingPoolBusy,
+   restoreListingPool,
+   setListingFaults,
+   useFaultedListingPool,
+} from "../../test_helpers/listing_faults";
+import type { PackageLoadPool } from "./load/package_load_pool";
 
 const GOOD_MODEL = `source: ones is duckdb.sql("SELECT 1 as x")\n`;
 const NEW_MODEL = `source: twos is duckdb.sql("SELECT 2 as y")\n`;
@@ -68,6 +76,7 @@ describe("a package load past its deadline", () => {
    let rootDir: string;
    let envPath: string;
    let restoreSettings: (() => void) | undefined;
+   let pool: PackageLoadPool;
    const spies: Mock<(...args: never[]) => unknown>[] = [];
 
    /** Every load from here on has `ms` to finish. */
@@ -78,11 +87,11 @@ describe("a package load past its deadline", () => {
       }));
    }
 
-   /** Holds the next load's report discovery, a main-thread phase. */
    /**
-    * Waits until `spy` is called (the load reached the phase the test
-    * cancels in), failing at once with the load's own outcome if `operation`
-    * settles first, rather than polling until the test times out.
+    * Waits until `spy` is called and a worker has the job (the load reached
+    * the phase the test cancels in), failing at once with the load's own
+    * outcome if `operation` settles first, rather than polling until the
+    * test times out.
     */
    async function reached(
       spy: { mock: { calls: unknown[] } },
@@ -93,7 +102,7 @@ describe("a package load past its deadline", () => {
          (value) => (settled = { outcome: value }),
          (error: unknown) => (settled = { outcome: error }),
       );
-      while (spy.mock.calls.length === 0) {
+      while (spy.mock.calls.length === 0 || !listingPoolBusy(pool)) {
          if (settled) {
             throw new Error(
                `The load settled before the phase this test cancels in: ${String(settled.outcome)}`,
@@ -103,30 +112,32 @@ describe("a package load past its deadline", () => {
       }
    }
 
-   function holdDiscovery(): void {
-      const proto = Package.prototype as unknown as {
-         discoverReports: (...args: unknown[]) => Promise<unknown>;
-      };
-      const original = proto.discoverReports;
-      const spy = spyOn(proto, "discoverReports").mockImplementation(
-         async function (this: unknown, ...args: unknown[]) {
-            await untilCancelled();
-            return original.apply(this, args);
-         },
-      );
-      spies.push(spy as unknown as Mock<(...args: never[]) => unknown>);
+   /**
+    * Holds the next load where a load worker lists the package: the worker
+    * takes the job and never answers, until the load is cancelled and the
+    * pool stops it. `spies[0]` is called when this thread asks for the listing.
+    */
+   function holdListing(): void {
+      setListingFaults({ hold: true });
+      const asked = spyOn(Package, "listOnWorker");
+      spies.push(asked as unknown as Mock<(...args: never[]) => unknown>);
+      spies.push({ mockRestore: clearListingFaults } as unknown as Mock<
+         (...args: never[]) => unknown
+      >);
    }
 
    beforeEach(async () => {
       rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "publisher-deadline-"));
       envPath = path.join(rootDir, "env");
       await fs.mkdir(envPath, { recursive: true });
+      pool = await useFaultedListingPool();
    });
 
    afterEach(async () => {
       for (const spy of spies.splice(0)) spy.mockRestore();
       restoreSettings?.();
       restoreSettings = undefined;
+      await restoreListingPool();
       await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
    });
 
@@ -283,7 +294,7 @@ describe("a package load past its deadline", () => {
       expect(left).toEqual([]);
    });
 
-   it("stops a reload in a main-thread phase, keeps serving the last model and reports it in loadErrors with its code", async () => {
+   it("stops a reload while a load worker lists it, keeps serving the last model and reports it in loadErrors with its code", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       const pkgDir = path.join(envPath, "pkg");
       writePackage(pkgDir, GOOD_MODEL);
@@ -293,7 +304,7 @@ describe("a package load past its deadline", () => {
       // A watch-mode save, reloaded as the watcher reloads it.
       await fs.writeFile(path.join(pkgDir, "model.malloy"), NEW_MODEL);
       deadline(4000);
-      holdDiscovery();
+      holdListing();
       const failure = await env
          .getPackage(parsePackageName("pkg"), true)
          .catch((error: unknown) => error);
@@ -323,7 +334,7 @@ describe("a package load past its deadline", () => {
       await env.addPackage("pkg");
 
       deadline(4000);
-      holdDiscovery();
+      holdListing();
       const timedOut = await env
          .getPackage(parsePackageName("pkg"), true)
          .catch((error: unknown) => error);
@@ -351,7 +362,7 @@ describe("a package load past its deadline", () => {
          .catch(() => undefined);
       expect(env.getRefusedReloads().has("pkg")).toBe(true);
       await fs.writeFile(path.join(pkgDir, "model.malloy"), NEW_MODEL);
-      holdDiscovery();
+      holdListing();
       const again = await env
          .getPackage(parsePackageName("pkg"), true)
          .catch((error: unknown) => error);
@@ -370,7 +381,7 @@ describe("a package load past its deadline", () => {
       // than the files, so a replan or a run must not plan from them.
       await fs.writeFile(path.join(pkgDir, "model.malloy"), NEW_MODEL);
       deadline(4000);
-      holdDiscovery();
+      holdListing();
       const failure = await env
          .getPackage(parsePackageName("pkg"), true)
          .catch((error: unknown) => error);
@@ -389,7 +400,7 @@ describe("a package load past its deadline", () => {
       const pkgDir = path.join(envPath, "pkg");
       writePackage(pkgDir, GOOD_MODEL);
       await env.addPackage("pkg");
-      holdDiscovery();
+      holdListing();
       const reloadLeft = async () => {
          const disconnect = new AbortController();
          const reloading = withPackageLoadDeadline(
@@ -438,7 +449,7 @@ describe("a package load past its deadline", () => {
          path.join(pkgDir, "dangling"),
       );
       await env.addPackage("pkg");
-      holdDiscovery();
+      holdListing();
       const reloadLeft = async () => {
          const disconnect = new AbortController();
          const reloading = withPackageLoadDeadline(
@@ -480,7 +491,7 @@ describe("a package load past its deadline", () => {
       );
       const serving = await env.getPackage(parsePackageName("pkg"), false);
 
-      holdDiscovery();
+      holdListing();
       const disconnect = new AbortController();
       const gone = new Error("client disconnected");
       const publishing = withPackageLoadDeadline(
@@ -491,7 +502,7 @@ describe("a package load past its deadline", () => {
             ),
          { disconnect: disconnect.signal },
       );
-      // Once the load is held in its main-thread phase, the client goes.
+      // Once a load worker is held in the listing, the client goes.
       await reached(spies[0], publishing);
       disconnect.abort(gone);
       await expect(publishing).rejects.toBe(gone);

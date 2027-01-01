@@ -499,6 +499,8 @@ class ProxyConnection {
    public readonly connectionType: string | undefined;
    /** See {@link ConnectionMetadata.movesTo}. */
    public readonly movesTo: DestinationMove | undefined;
+   /** See {@link ConnectionMetadata.bigQueryProject}. */
+   public readonly bigQueryProject: string | undefined;
    /** See {@link ConnectionMetadata.storedIdentity}. */
    public readonly storedIdentity: string | undefined;
 
@@ -515,6 +517,7 @@ class ProxyConnection {
       this.extractAddresses = new Map(metadata.extractAddresses ?? []);
       this.targetAddresses = new Set(this.extractAddresses.values());
       this.connectionType = metadata.connectionType;
+      this.bigQueryProject = metadata.bigQueryProject;
       this.storedIdentity = metadata.storedIdentity;
       this.movesTo = metadata.movesTo
          ? {
@@ -2508,9 +2511,13 @@ const inFlightJobs = new Set<string>();
 
 /**
  * Starts the worker, once its entry (boot/package_load_worker.ts) has put it
- * together. `runSavesJob` runs the job of a {@link MakeSavesRequest}.
+ * together. `runSavesJob` runs the job of a {@link MakeSavesRequest}, and
+ * `listVersion` one that asks for a version's listing in its place.
  */
-export function startPackageLoadWorker(runSavesJob: RunSavesJob): void {
+export function startPackageLoadWorker(
+   runSavesJob: RunSavesJob,
+   listVersion: ListVersion,
+): void {
    port.on("message", (message: MainToWorkerMessage) => {
       if (message.type === "shutdown") {
          shuttingDown = true;
@@ -2536,7 +2543,7 @@ export function startPackageLoadWorker(runSavesJob: RunSavesJob): void {
       }
       if (message.type === "make-saves") {
          jobStarted(message.requestId);
-         void runMakeSaves(message, runSavesJob);
+         void runMakeSaves(message, runSavesJob, listVersion);
          return;
       }
       if (message.type === "forget-schemas") {
@@ -2555,9 +2562,13 @@ type RunSavesJob = (
    read: (missing: unknown) => Promise<unknown>,
 ) => Promise<MakeSavesResult["answer"]>;
 
+/** Of a `ListingJob`, its `ListedVersion` (package/version_listing.ts). */
+type ListVersion = (job: object) => Promise<unknown>;
+
 async function runMakeSaves(
    { requestId, packagePath, job }: MakeSavesRequest,
    runSavesJob: RunSavesJob,
+   listVersion: ListVersion,
 ): Promise<void> {
    const context: JobContext = { jobId: requestId, packagePath };
    const read = async (missing: unknown) => {
@@ -2572,7 +2583,10 @@ async function runMakeSaves(
       });
       return response.found;
    };
-   const { workflows } = job as { workflows?: WorkflowsJob };
+   const { workflows, listing } = job as {
+      workflows?: WorkflowsJob;
+      listing?: object;
+   };
    try {
       const result: MakeSavesResult = {
          type: "make-saves-result",
@@ -2580,7 +2594,9 @@ async function runMakeSaves(
          protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
          answer: workflows
             ? walkWorkflows(workflows)
-            : await jobContext.run(context, () => runSavesJob(job, read)),
+            : await jobContext.run(context, () =>
+                 listing ? listVersion(listing) : runSavesJob(job, read),
+              ),
       };
       port.postMessage(result);
    } catch (error) {

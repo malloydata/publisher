@@ -353,19 +353,25 @@ export async function createFixtureTables(
 
 /**
  * The raw sources every shape starts from (the DuckDB fixture's `raw.malloy`),
- * over the warehouse's tables, plus the warehouse-typed ones.
+ * over the warehouse's tables, plus the warehouse-typed ones. Those named in
+ * `asTables` read their table by its name, not through SQL.
  */
-export function warehouseRawModel(scratch: Scratch): string {
+export function warehouseRawModel(
+   scratch: Scratch,
+   asTables: readonly string[] = [],
+): string {
    const t = (name: string) => `wh.table('${scratch.tablePath(name)}')`;
    // The store's tables through SQL, as the DuckDB fixture reads its CSVs
    // (duckdb.sql(...)).
    const q = (name: string) =>
       `wh.sql("""\n  SELECT * FROM ${sqlTable(scratch.dialect, scratch, name)}\n""")`;
-   return `source: orders_raw is ${q("orders")} extend { primary_key: id }
+   const raw = (name: string) =>
+      asTables.includes(`${name}_raw`) ? t(name) : q(name);
+   return `source: orders_raw is ${raw("orders")} extend { primary_key: id }
 
-source: customers_raw is ${q("customers")} extend { primary_key: id }
+source: customers_raw is ${raw("customers")} extend { primary_key: id }
 
-source: lines_raw is ${q("lines")} extend { primary_key: line_id }
+source: lines_raw is ${raw("lines")} extend { primary_key: line_id }
 
 source: typed_raw is ${t("typed")} extend { primary_key: id }
 

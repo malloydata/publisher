@@ -95,7 +95,11 @@ interface Fixture {
    cleanup: () => Promise<void>;
 }
 
-async function fixture(warehouse: unknown, text: string): Promise<Fixture> {
+async function fixture(
+   warehouse: unknown,
+   text: string,
+   setUp?: string,
+): Promise<Fixture> {
    const root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "shared-name-collation-")),
    );
@@ -115,6 +119,9 @@ async function fixture(warehouse: unknown, text: string): Promise<Fixture> {
    );
    const repo = createDuckDBRepository(db);
    const env = await Environment.create(ENV, envPath, [warehouse as never], []);
+   if (setUp) {
+      await (await env.getMalloyConnection("warehouse")).runSQL(setUp);
+   }
    await env.addPackage(PKG);
    const pkg = await env.getPackage(parsePackageName(PKG), false);
    const service = serviceOverEnvironment(
@@ -281,7 +288,7 @@ for (const tier of tiers) {
 }
 
 /** {@link model}, with a gated source over a stored table beside it. */
-const gatedModel = (collateA: string, collateB: string) =>
+const gatedModel = (collateA: string, collateB: string, schema: string) =>
    model(collateA, collateB).replace(
       "##! experimental { persistence }",
       "##! experimental { givens persistence access_modifiers }\ngiven: NAME :: string",
@@ -289,12 +296,14 @@ const gatedModel = (collateA: string, collateB: string) =>
    `
 #(access_filter) name = $NAME
 #(materialize) name="sn_g"
-source: g_tab is warehouse.sql("""
+source: g_tab is warehouse.table('${schema}.g_rows') extend { primary_key: id }
+`;
+
+/** What the gated source reads: a table, since a rule over SQL is not answered from a stored one. */
+const gatedRows = (collateA: string) => `CREATE TABLE g_rows AS
   SELECT id, CAST(name AS VARCHAR) ${collateA} AS name FROM (VALUES
     (1, 'b'), (2, 'B'), (3, 'a'), (4, 'b')
-  ) AS t(id, name)
-""") extend { primary_key: id }
-`;
+  ) AS t(id, name)`;
 
 const GATED: [string, Record<string, unknown> | undefined][] = [
    ...Object.values(QUERIES).map((q) => [q, undefined] as [string, undefined]),
@@ -323,7 +332,13 @@ for (const tier of tiers) {
          await freshLoadPool();
          const w = await tier.warehouse();
          drop = w.drop;
-         f = await fixture(w.config, gatedModel(tier.collateA, tier.collateB));
+         const { type } = w.config as { type: string };
+         const schema = type === "postgres" ? "public" : "main";
+         f = await fixture(
+            w.config,
+            gatedModel(tier.collateA, tier.collateB, schema),
+            gatedRows(tier.collateA),
+         );
          for (const [q, g] of GATED) live.push((await ask(f, q, g)).rows);
          const run = await build(f);
          expect(run.status).toBe("MANIFEST_FILE_READY");

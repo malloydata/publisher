@@ -15,7 +15,11 @@ import {
    type Connection,
    type InfoConnection,
 } from "@malloydata/malloy";
-import { connectionTypeOf } from "../connections/connection_type";
+import {
+   bigQueryDefaultProject,
+   connectionConfigOf,
+   connectionTypeOf,
+} from "../connections/connection_type";
 import {
    carryExtractBinder,
    destinationMoveOf,
@@ -61,15 +65,24 @@ interface HeldByContract extends HeldSchemas {
    text(selectStr: string): ReturnType<ContractSchemas["answerSql"]>;
 }
 
-/** The schemas `contract` holds for a connection, as a `SchemaSource` takes them. */
+/**
+ * The schemas `contract` holds for a connection, as a `SchemaSource` takes them.
+ * `bigQueryProject`: what the connection's configuration says
+ * (`bigQueryDefaultProject`), for a connection that is not looked up and so
+ * has none recorded.
+ */
 export function heldByContract(
    contract: VersionContract,
-): (connection: InfoConnection) => HeldByContract {
+): (connection: InfoConnection, bigQueryProject?: string) => HeldByContract {
    const schemas = new ContractSchemas(contract);
-   return (connection) => {
+   return (connection, bigQueryProject) => {
+      const project =
+         bigQueryProject ??
+         bigQueryDefaultProject(connectionConfigOf(connection));
       const on: ConnectionReads = {
          name: connection.name,
          connectionType: connectionTypeOf(connection),
+         ...(project !== undefined && { bigQueryProject: project }),
          movesTo: destinationMoveOf(connection),
          extractAddresses: extractAddressesOf(connection) ?? new Map(),
       };

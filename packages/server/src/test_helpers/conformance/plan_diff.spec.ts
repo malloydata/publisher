@@ -113,6 +113,7 @@ describe("diffPlans", () => {
          "F1_address_scheme_changed",
          "F2_parent_edge_added",
          "F3_shared_address_split",
+         "F4_build_reads_parent",
          "unexpected",
       ]);
    });
@@ -1835,6 +1836,35 @@ describe("F1: across the address flip", () => {
       expect(rows).toEqual([]);
    });
 
+   it("compares no table name with a base whose release could not look it up", () => {
+      const named = (over: Partial<SnapshotSource>) => ({
+         persistLeg: "v2" as const,
+         sources: {
+            [ID]: source({
+               name: "base",
+               addressScheme: "publisher-stored/1",
+               textAddress: ADDR,
+               ...over,
+            }),
+         },
+      });
+      const to = (base: Partial<SnapshotSource>, now = {}) =>
+         diffAny(snapshot(named(base)), snapshot(named(now)));
+      // Its plan compiled again gave another address than the wire's.
+      expect(to({ tableName: undefined, textAddress: TEXT })).toEqual([]);
+      // Any other base records names, so an absent one is a fact.
+      for (const [base, now] of [
+         [{ tableName: undefined }, {}],
+         [{ tableName: undefined, textAddress: undefined }, {}],
+         [{}, { tableName: undefined }],
+         [{ tableName: "t2", textAddress: TEXT }, {}],
+      ]) {
+         const rows = to(base, now);
+         expect(classes(rows)).toEqual(["unexpected"]);
+         expect(rows[0].detail).toContain("tableName moved");
+      }
+   });
+
    it("requires every other fact byte-identical", () => {
       for (const moved of [
          { compilerKey: "c".repeat(64) },
@@ -1907,6 +1937,198 @@ describe("F1: across the address flip", () => {
          expect(classes(rows)).toContain("unexpected");
          expect(classes(rows)).not.toContain("F2_parent_edge_added");
       }
+   });
+
+   const columns = (names: string[], indent: string) =>
+      `${indent}SELECT \n${names.map((n) => `${indent}   base."${n}" as "${n}"`).join(",\n")}`;
+   /** DuckDB SQL as Malloy writes it: `stages`, and a last select of `names` from the last one. */
+   const sqlOf = (names: string[], ...stages: string[]) =>
+      stages
+         .map((body, i) => `${i ? "," : "WITH"} __stage${i} AS (\n${body}\n)\n`)
+         .join("") +
+      `${columns(names, "")}\nFROM __stage${stages.length - 1} as base\n`;
+   const PARENT = `${columns(["id", "c"], "  ")}\n  FROM (SELECT 1 AS id, 'A' AS c) as base\n  GROUP BY 1,2`;
+   const copyOf = (stage: number, names = ["id", "c"]) =>
+      `${columns(names, "  ")}\n  FROM __stage${stage} as base`;
+   const countOf = (stage: number, where = "") =>
+      `  SELECT \n     base."c" as "c",\n     COUNT(1) as "n"\n  FROM __stage${stage} as base${where}\n  GROUP BY 1`;
+   const childOf = (...stages: string[]) => sqlOf(["c", "n"], ...stages);
+   const PARENT_SQL = sqlOf(["id", "c"], PARENT);
+   const FROM_WAREHOUSE = childOf(PARENT, countOf(0));
+   const READS_PARENT = childOf(PARENT, copyOf(0), countOf(1));
+   /**
+    * The rows of a source whose SQL was `was` and is `sql`, with a new edge to
+    * its parent, whose SQL is `parent` on each side, and what `extra` says.
+    */
+   const overParent = (
+      sql: string,
+      extra: Partial<SnapshotSource> = {},
+      was = FROM_WAREHOUSE,
+      parent = { base: PARENT_SQL, candidate: PARENT_SQL },
+   ) => {
+      const other = "other@<pkg>/m.malloy";
+      return diffAny(
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({ name: "base", sql: was }),
+               [other]: source({ name: "other", sql: parent.base }),
+            },
+         }),
+         snapshot({
+            persistLeg: "v2",
+            sources: {
+               [ID]: source({
+                  name: "base",
+                  textAddress: TEXT,
+                  sql,
+                  compilerKey: "c".repeat(64),
+                  dependsOn: [other],
+                  inputName: "other",
+                  ...extra,
+               }),
+               [other]: source({
+                  name: "other",
+                  textAddress: TEXT,
+                  sql: parent.candidate,
+               }),
+            },
+         }),
+         { flip: true },
+      ).filter((r) => r.sourceID === ID);
+   };
+
+   it("expects the SQL and key of a source that now reads its parent's table", () => {
+      const rows = overParent(READS_PARENT);
+      expect(classes(rows).sort()).toEqual([
+         "F1_address_scheme_changed",
+         "F2_parent_edge_added",
+         "F4_build_reads_parent",
+         "F4_build_reads_parent",
+      ]);
+      expect(rows.map((r) => r.detail.split(" ")[0])).toEqual(
+         expect.arrayContaining(["sql", "compilerKey"]),
+      );
+   });
+
+   it("refuses that SQL without the new edge to the parent it reads", () => {
+      for (const extra of [
+         { dependsOn: [] },
+         { inputName: undefined },
+         { inputName: "elsewhere" },
+      ]) {
+         const rows = overParent(READS_PARENT, extra);
+         expect(classes(rows)).toContain("unexpected");
+         expect(classes(rows)).not.toContain("F4_build_reads_parent");
+      }
+   });
+
+   it("expects it of a source whose parent reads its own parent's table too", () => {
+      const last = `  SELECT \n     base."n" as "n"\n  FROM __stage`;
+      const rows = overParent(
+         sqlOf(
+            ["n"],
+            PARENT,
+            copyOf(0),
+            countOf(1),
+            copyOf(2, ["c", "n"]),
+            `${last}3 as base`,
+         ),
+         {},
+         sqlOf(["n"], PARENT, countOf(0), `${last}1 as base`),
+         { base: FROM_WAREHOUSE, candidate: READS_PARENT },
+      );
+      expect(classes(rows)).not.toContain("unexpected");
+      expect(classes(rows)).toContain("F4_build_reads_parent");
+   });
+
+   it.each<{
+      what: string;
+      sql: string;
+      was?: string;
+      parent?: { base: string; candidate: string };
+   }>([
+      {
+         what: "a filter",
+         sql: childOf(PARENT, copyOf(0), countOf(1, ' WHERE base."id">1')),
+      },
+      {
+         what: "a renamed column",
+         sql: childOf(
+            PARENT,
+            copyOf(0).replace('as "c"', 'as "d"'),
+            countOf(1),
+         ),
+      },
+      {
+         what: "a filter in the copy",
+         sql: childOf(PARENT, `${copyOf(0)}\n  WHERE base."id">1`, countOf(1)),
+      },
+      {
+         what: "another parent",
+         sql: childOf(PARENT.replace("'A'", "'B'"), copyOf(0), countOf(1)),
+      },
+      {
+         what: "a copy without a column that the next stage reads",
+         sql: childOf(PARENT, copyOf(0, ["id"]), countOf(1)),
+      },
+      {
+         what: "a copy without a column that nothing reads",
+         sql: childOf(PARENT, copyOf(0, ["c"]), countOf(1)),
+      },
+      { what: "a copy lost", sql: FROM_WAREHOUSE, was: READS_PARENT },
+      {
+         what: "a copy of the source's own last stage",
+         sql: childOf(PARENT, countOf(0), copyOf(1, ["c", "n"])),
+      },
+      {
+         what: "a copy that nothing reads",
+         sql: childOf(PARENT, copyOf(0), countOf(0)),
+      },
+      {
+         what: "a second copy",
+         sql: childOf(PARENT, copyOf(0), copyOf(1), countOf(2)),
+      },
+      {
+         what: "a read of a stage inside the parent",
+         sql: childOf(PARENT, countOf(0), copyOf(1, ["c", "n"]), countOf(0)),
+         was: childOf(PARENT, countOf(0), countOf(0)),
+         parent: { base: FROM_WAREHOUSE, candidate: FROM_WAREHOUSE },
+      },
+      // The parent stores its column "c" as "d".
+      ...[
+         { what: "a renamed column of the parent's", reads: "d" },
+         { what: "its old name read past the rename", reads: "c" },
+      ].map(({ what, reads }) => {
+         const renamed = PARENT_SQL.replace(
+            'base."c" as "c"\nFROM __',
+            'base."c" as "d"\nFROM __',
+         );
+         return {
+            what,
+            sql: childOf(
+               PARENT,
+               copyOf(0).replace('as "c"', 'as "d"'),
+               countOf(1).replace('base."c"', `base."${reads}"`),
+            ),
+            parent: { base: renamed, candidate: renamed },
+         };
+      }),
+   ])("refuses $what beside the new edge", ({ sql, was, parent }) => {
+      const rows = overParent(sql, {}, was, parent);
+      expect(classes(rows)).toContain("F2_parent_edge_added");
+      expect(rows.filter((r) => r.class === "unexpected")).toHaveLength(2);
+      expect(classes(rows)).not.toContain("F4_build_reads_parent");
+   });
+
+   it("refuses a key that moves with the SQL unchanged, and any other fact", () => {
+      const rows = overParent(FROM_WAREHOUSE);
+      expect(classes(rows)).toContain("unexpected");
+      expect(classes(rows)).not.toContain("F4_build_reads_parent");
+      const named = overParent(READS_PARENT, { tableName: "t2" });
+      expect(
+         named.filter((r) => r.class === "unexpected").map((r) => r.detail),
+      ).toEqual([expect.stringContaining("tableName moved")]);
    });
 
    it("still refuses an edge the candidate loses", () => {

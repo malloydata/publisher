@@ -73,7 +73,10 @@ describe("a number given compared with a stored exact column", () => {
    beforeAll(async () => {
       restore = installSettings({ env: {} }).restore;
       await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": MODEL });
+      loader = await loadFixture(
+         { "m.malloy": MODEL },
+         { rowsInFiles: ["accounts"] },
+      );
       for (const source of SOURCES) {
          for (const caller of Object.keys(CALLERS)) {
             live.set(

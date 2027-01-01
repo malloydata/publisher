@@ -1355,7 +1355,10 @@ runs of each workflow are read.
   is not behaviour-preserving.
 - A fix that fails its rollout check is reverted in the next release. A second failed fix for the same
   issue goes to a person.
-- A patch never carries a breaking changeset; the release check refuses one.
+- A patch carries a breaking change only as the exception that
+  [RELEASING.md](../RELEASING.md#landing-a-breaking-change) allows: approved by the maintainer by name,
+  its title without `!`, its changeset at `patch` and marked `[breaking]`, with its `(x.y.z)` row. The
+  landing is refused when a title has a `!` or a changeset is above `patch`.
 - A Publisher patch never moves a downstream deployment by itself. Consumer bumps stay
   human-reviewed, at most one a day.
 
