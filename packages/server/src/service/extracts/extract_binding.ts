@@ -383,6 +383,8 @@ export function extractFreshnessFacts(
 /** What a package's binding reads of its environment, each call live. */
 export interface ExtractEnvironment {
    environmentName: string;
+   /** The era of a package folder's own sandbox (`environment/package_sandbox_eras.ts`). Absent, it has one. */
+   sandboxEra?(packageFolder: string): string | undefined;
    /** The storage destinations, with their configs. */
    destinations(): readonly ApiConnection[];
    /**
