@@ -10,7 +10,7 @@ import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { VersionRefusedError } from "../../errors";
+import { ServiceUnavailableError, VersionRefusedError } from "../../errors";
 import { parsePackageName, VersionRef } from "../core/identity";
 import type { StartingEnvironment } from "../environment/environment";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
@@ -46,10 +46,13 @@ const thrownBy = async (run: Promise<unknown>) =>
    );
 
 /** The version has these files from now on, and nothing is saved of them. */
-function hasFiles(files: Record<string, string>): void {
+function hasFiles(
+   files: Record<string, string>,
+   root: Record<string, unknown> = {},
+): void {
    const folder = path.join(stand.directory, "refused");
    writePackageFiles(folder, files, {
-      manifest: { name: KEY[0], version: KEY[1] },
+      manifest: { name: KEY[0], version: KEY[1], ...root },
    });
    told = { ...told, folderOf: async () => folder };
    for (const each of fs.readdirSync(stand.directory)) {
@@ -122,3 +125,69 @@ describe.each(Object.entries(REFUSED_FILES))("%s", (_, [text, why]) => {
       expect(await thrownBy(now())).toContain(why);
    }, 60_000);
 });
+
+it("refuses a freshness at the root of publisher.json, at a publish and at a later load", async () => {
+   const why = '"freshness" at the root of publisher.json is not read';
+   const root = { freshness: { window: "24h" } };
+   const source = path.join(stand.directory, "source");
+   writePackageFiles(source, FILES, {
+      manifest: { name: KEY[0], version: KEY[1], ...root },
+   });
+   const publish = versions().publish(
+      KEY[0],
+      (staging) => fs.promises.cp(source, staging, { recursive: true }),
+      { sourceLocation: source, promotion: "on-publish" },
+   );
+   expect(await thrownBy(publish)).toContain(why);
+   expect(await versions().listAllVersions()).toEqual([]);
+
+   await stand.server.publish(FILES);
+   hasFiles(FILES, root);
+   stand.held.release(NAME);
+   unloadVersion(stand.server.environment, ...KEY);
+   expect(await thrownBy(now())).toContain(why);
+}, 60_000);
+
+/** Each try reads the version anew, which has no contract. */
+async function triedWithNoContract(
+   root: Record<string, unknown>,
+): Promise<unknown> {
+   await stand.server.publish(FILES);
+   const before = stand.held.get(NAME)!;
+   if (before.state !== "loaded") throw new Error(before.state);
+   hasFiles(FILES, root);
+   told = { ...told, contractOf: async () => ({ state: "none" }) };
+   stand.held.hold({ ...before, uncaptured: true });
+   await stand.held.tryNow(NAME).catch(() => undefined);
+   return now().catch((error: unknown) => error);
+}
+
+it("refuses what publisher.json says of a version with no contract, as of any other", async () => {
+   const refusal = await triedWithNoContract({ freshness: { window: "24h" } });
+   expect(refusal).toBeInstanceOf(VersionRefusedError);
+   expect(String(refusal)).toContain("[freshness-key-unknown]");
+}, 60_000);
+
+const PROMPT = { retrieval: { prompts: { judge: "judge.md" } } };
+
+it("leaves a version that answers as it is when a file that publisher.json names cannot be read", async () => {
+   expect(await triedWithNoContract(PROMPT)).not.toBeInstanceOf(Error);
+}, 60_000);
+
+it("does not refuse a version for good when a file that publisher.json names cannot be read", async () => {
+   await stand.server.publish(FILES);
+   hasFiles(FILES, PROMPT);
+   stand.held.release(NAME);
+   unloadVersion(stand.server.environment, ...KEY);
+   const away = await now().catch((error: unknown) => error);
+   expect(away).toBeInstanceOf(ServiceUnavailableError);
+   expect(String(away)).toContain("To try now, reload the package.");
+
+   fs.writeFileSync(
+      path.join(stand.directory, "refused", "judge.md"),
+      "Judge it.",
+   );
+   // As a reload does.
+   await stand.held.tryNow(NAME);
+   expect(await thrownBy(now())).toBe("It was served.");
+}, 60_000);

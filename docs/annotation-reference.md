@@ -88,6 +88,7 @@ Each key's value type, and which keys a later check refuses, are listed under it
 | `#(extract)` | source, query, view | tag | closed |
 | `#(filter)` | deprecated | tag | closed |
 | `#(filters)` | deprecated | list | none |
+| `#(freshness)` | not read | tag | none |
 | `#(index)` | dimension | tag | closed |
 | `#(index_values)` | retired | tag | none |
 | `#(ingest)` | retired | tag | none |
@@ -225,6 +226,10 @@ Deprecated: any note on it where it attaches is `deprecated-filters`, which warn
 
 - **Attaches to:** The model file (`##`). Anywhere else: `filters-invalid`, which warns (the route's enforcement is `warn`).
 - **Payload:** Deprecated: a list of `"source.dimension"` names that configured a notebook's filter panel. Publisher reads nothing on it.
+
+### `#(freshness)`
+
+Not an annotation that Publisher reads. A note on it, in any case, on a model file, a source, a field, a join, a given, a view or a named query is `freshness-key-unknown`, which fails the load, with the rewrite: write `freshness.window=`, `freshness.max=` or `freshness.fallback=` on the `#(materialize)` or `#(rollup)` of the table it is for (`#(extract)` takes `freshness.window=` and `freshness.max=`, `#(index)` takes `freshness.window=`), or set the package's default, `materialization.freshness`, in publisher.json; or remove it.
 
 ### `#(index)`
 

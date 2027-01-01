@@ -202,6 +202,7 @@ import { operatorLlmConfigured } from "../../config";
 import { findingWording } from "../../finding_wording";
 import {
    queryBoundaryActive,
+   manifestProblemError,
    readPackageManifest,
 } from "../core/package_manifest";
 import {
@@ -1775,7 +1776,7 @@ export class Package implements LoadGatedPackage {
    public static async refuseUnreadableManifest(folder: string): Promise<void> {
       await Package.validatePackageManifestExistsOrThrowError(folder);
       const read = await readPackageManifest(folder);
-      if (!("manifest" in read)) throw new PackageManifestError(read.message);
+      if (!("manifest" in read)) throw manifestProblemError(read);
    }
 
    /** `files`: what the folder held before the models that it answers from were compiled. */

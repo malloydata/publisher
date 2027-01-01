@@ -354,6 +354,12 @@ function routeSection(route: string, spec: RouteSpec): string {
       );
       return lines.join("\n");
    }
+   if (spec.neverReadCode !== undefined) {
+      lines.push(
+         `Not an annotation that Publisher reads. A note on it, in any case, on a model file, a source, a field, a join, a given, a view or a named query is ${code(deprecatedRouteCode(route))}, which fails the load, with the rewrite: ${spec.replacedBy}.`,
+      );
+      return lines.join("\n");
+   }
    if (spec.replacedBy) {
       const deprecated =
          spec.deprecation === "warn"
@@ -417,13 +423,15 @@ export function annotationReference(): string {
       ...routes.map(([route, spec]) => {
          const where = spec.reserved
             ? "reserved"
-            : spec.retired || spec.deprecation === "fail"
-              ? "retired"
-              : spec.replacedBy
-                ? "deprecated"
-                : EVERY_PLACEMENT.every((p) => spec.attachesTo.includes(p))
-                  ? "anywhere"
-                  : spec.attachesTo.join(", ");
+            : spec.neverReadCode !== undefined
+              ? "not read"
+              : spec.retired || spec.deprecation === "fail"
+                ? "retired"
+                : spec.replacedBy
+                  ? "deprecated"
+                  : EVERY_PLACEMENT.every((p) => spec.attachesTo.includes(p))
+                    ? "anywhere"
+                    : spec.attachesTo.join(", ");
          const keys =
             spec.payload !== "tag" ||
             spec.reserved ||

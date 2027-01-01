@@ -66,7 +66,9 @@ The fields the server reads:
 | `workflows`        | Named workflows the package declares, keyed by workflow name: `{ description?, instructions, skillSets? }`, where `skillSets` lists set names. See [Skill sets and workflows](#skill-sets-and-workflows). |
 | `retrieval`        | How `get_context` searches and indexes this package: `fcj` (the engine's settings, such as `judge` and `values`), `sourceSummary` (`{ "enabled": "auto" \| true \| false }`), and `prompts` (a file path inside the package for each of `judge`, `docParts`, `questions`, `sourceSummary`). Any other key under `retrieval`, or an invalid value, fails the package load (`engine` among them), except `representation`, `keyphrases`, `refine`, `rerank`, `sourceMatch` and the prompts `keyphrase`, `refine`, `rerank` and `sourceMatch`: those no longer do anything, are ignored, and are named in the package's `warnings`. See [configuration.md](configuration.md#package-settings-retrieval-in-publisherjson). |
 
-Unknown top-level keys are ignored and preserved. Inside `retrieval` they are not: an unknown key fails the
+Unknown top-level keys are ignored and preserved, except `freshness`, which fails the package load
+(`freshness-key-unknown`, from 0.33.0): the package's default is `materialization.freshness`
+([freshness.md](freshness.md)). Inside `retrieval` they are not ignored: an unknown key fails the
 package load with a message naming the valid ones. `version` is read when the package is published
 from a location (`POST …/packages` with a `location`): it numbers the immutable version that publish
 creates, and a publish without one is refused. A package in `publisher.config.json` is published

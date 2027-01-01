@@ -153,7 +153,7 @@ export const ANNOTATION_FINDING_CODES = [
    "given-control-unknown-key",
    "dashboard-unknown-key",
    "drill-unknown-key",
-   // A model file's `## freshness`, no longer read (freshness v1).
+   // A model file's `## freshness`, no longer read (freshness v1), and `#(freshness)`.
    "freshness-key-unknown",
    // A valid annotation not built here.
    "persist-not-built",

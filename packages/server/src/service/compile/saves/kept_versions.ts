@@ -11,6 +11,7 @@ import {
    type ExtractDeclarationFinding,
    isOutOfSpace,
    PackageLoadTimeoutError,
+   PackageManifestError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import { runBounded } from "../../materialization/domain/bounded_pool";
@@ -266,6 +267,10 @@ async function makeOne(
          ...(isRefused && { isRefused }),
          ...(extracts && { extracts }),
       };
+   }
+   // Trying again does not cure what publisher.json says; a file's error may pass.
+   if (why instanceof PackageManifestError && why.about === "text") {
+      return { key: undefined, reason: why.message, isRefused: true };
    }
    return {
       key: undefined,

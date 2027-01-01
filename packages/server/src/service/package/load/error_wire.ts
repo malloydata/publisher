@@ -53,6 +53,7 @@ function serializeErrorShape(error: unknown): SerializedError {
          stack: error.stack,
          isManifestError: true,
          ...(error.status !== 424 ? { manifestStatus: error.status } : {}),
+         ...(error.about === "file" ? { manifestFile: true } : {}),
       };
    }
    // Only the class itself: a subclass carries a kind of its own the wire
@@ -111,6 +112,7 @@ export function deserializeError(serialized: SerializedError): Error {
       const manifestError = new PackageManifestError(
          serialized.message,
          serialized.manifestStatus,
+         serialized.manifestFile ? "file" : "text",
       );
       if (serialized.stack) manifestError.stack = serialized.stack;
       return manifestError;
