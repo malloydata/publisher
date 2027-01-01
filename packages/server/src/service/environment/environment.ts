@@ -8660,6 +8660,15 @@ export class Environment {
                "Its files were changed since it was loaded. Reload the package.",
             );
          }
+         const expectConnectionsFit = async () => {
+            // One that does not open fails the load, which says why.
+            const changed = await before.changedConnectionsOnceOpen();
+            if (changed.length === 0) return;
+            throw new Error(
+               "A connection changed since it was loaded. Set the connection back, or reload the package.",
+            );
+         };
+         await expectConnectionsFit();
          const folder = this.packageRoot(packageName);
          const { location } = before.getPackageMetadata();
          const loaded = await this.trackPackageLoad(packageName, () =>
@@ -8668,6 +8677,8 @@ export class Environment {
                const copy = await this.unversionedCopy(packageName, folder, {
                   refreshSchemas: true,
                });
+               // An edit can have come while it loaded.
+               await expectConnectionsFit();
                copy.updateStoredMetadata({ location });
                await this.commitLoadedPackage(packageName, copy, {
                   replaces: before,

@@ -197,9 +197,9 @@ it.each(PATHS)(
       expect(await ask("here")).toMatchObject({ rows: ['{"id":1}'] });
       // The edit is not served either.
       expect(await ask("more", "here")).toHaveProperty("refused");
-      // Its connection refuses the query, and not the load its file.
+      // What its connection is now is not known until it opens.
       expect(await ask("there")).toMatchObject({
-         refused: { message: expect.stringContaining("HTTP 401") },
+         refused: { name: "InputCheckPendingError" },
       });
 
       connect("good");

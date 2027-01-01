@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { answerTo } from "../../test_helpers/every_query";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import { writePackageFiles } from "../../test_helpers/temp_package";
+import { managedSchemas } from "../connections/connection_type";
 import { parsePackageName } from "../core/identity";
 import type { StartingEnvironment } from "../environment/environment";
 import { withModel } from "../package/load_package";
@@ -124,7 +125,14 @@ it("refuses what reads the table until the project is set back", async () => {
    expect(await ask()).toMatchObject({ rows: ['{"n":2}'] });
 }, 60_000);
 
-it("refuses it in a package with no version, until the project is set back or the package is reloaded", async () => {
+/**
+ * Serves `files` as a package with no version, over `d.users` of 2 rows in `p`, and of 5
+ * in `q`. As a managed database, `project` is its storage destination, and a run can build.
+ */
+async function servedWithNoVersion(
+   files: Record<string, string>,
+   type: "bigquery" | "ducklake" = "bigquery",
+) {
    const { environment, warehouse } = stand.server;
    for (const [at, rows] of [
       ["p", 2],
@@ -149,7 +157,9 @@ it("refuses it in a package with no version, until the project is set back or th
             schemas: Object.fromEntries(
                Object.entries(schemas).map(([key, schema]) => [
                   key,
-                  { ...schema, dialect: "standardsql" },
+                  type === "bigquery"
+                     ? { ...schema, dialect: "standardsql" }
+                     : schema,
                ]),
             ),
          };
@@ -162,25 +172,33 @@ it("refuses it in a package with no version, until the project is set back or th
          edits: () => project.charCodeAt(0),
          settings: (name) => {
             const config = connections().find((each) => each.name === name);
-            return config && { config, editedAt: new Date(0) };
+            if (!config) return undefined;
+            const editedAt = new Date(0);
+            if (type === "bigquery") return { config, editedAt };
+            return {
+               config: { ...config, type },
+               editedAt,
+               movesTo: () => ({
+                  connection: name,
+                  destination: project,
+                  schemas: managedSchemas(["d"]),
+               }),
+            };
          },
       }),
    );
-   try {
-      const folder = path.join(fs.realpathSync(stand.directory), "source");
-      writePackageFiles(
-         folder,
-         {
-            "users.malloy":
-               "source: users is warehouse.table('d.users')\nsource: one is warehouse.sql('SELECT 1 AS id')",
-         },
-         { manifest: { name: "dev" } },
-      );
-      await environment.setLiveRoot("dev", folder);
-      await environment.addPackage("dev");
-      const ask = async (source: string) =>
+   const folder = path.join(fs.realpathSync(stand.directory), "source");
+   writePackageFiles(folder, files, { manifest: { name: "dev" } });
+   await environment.setLiveRoot("dev", folder);
+   await environment.addPackage("dev");
+   const name = parsePackageName("dev");
+   return {
+      pkg: () => environment.getPackage(name),
+      reload: () =>
+         environment.getPackage(name, true, { refreshSchemas: true }),
+      ask: async (source: string) =>
          withModel(
-            await environment.getPackage(parsePackageName("dev")),
+            await environment.getPackage(name),
             "users.malloy",
             (model) =>
                answerTo(
@@ -188,9 +206,29 @@ it("refuses it in a package with no version, until the project is set back or th
                   `run: ${source} -> { aggregate: n is count() }`,
                   {},
                ),
-         );
-      const told = () =>
-         packageLoadProblems("e", environment).map(({ message }) => message);
+         ),
+      told: () =>
+         packageLoadProblems("e", environment).map(({ message }) => message),
+      restore() {
+         asked.mockRestore();
+         settings.mockRestore();
+      },
+   };
+}
+
+const REFUSED = {
+   refused: {
+      name: "SourceRefusedError",
+      message: expect.stringContaining("leads to another table now"),
+   },
+};
+
+it("refuses it in a package with no version, until the project is set back or the package is reloaded", async () => {
+   const { ask, told, reload, restore } = await servedWithNoVersion({
+      "users.malloy":
+         "source: users is warehouse.table('d.users')\nsource: one is warehouse.sql('SELECT 1 AS id')",
+   });
+   try {
       expect(await ask("users")).toMatchObject({ rows: ['{"n":2}'] });
       expect(told()).toEqual([]);
 
@@ -212,13 +250,83 @@ it("refuses it in a package with no version, until the project is set back or th
       expect(told()).toEqual([]);
 
       project = "q";
-      await environment.getPackage(parsePackageName("dev"), true, {
-         refreshSchemas: true,
-      });
+      await reload();
       expect(await ask("users")).toMatchObject({ rows: ['{"n":5}'] });
       expect(told()).toEqual([]);
    } finally {
-      asked.mockRestore();
-      settings.mockRestore();
+      restore();
    }
 }, 60_000);
+
+it("builds nothing of it in a package with no version, and shows no SQL over it, until either is done", async () => {
+   const { environment, build } = stand.server;
+   const { pkg, ask, reload, restore } = await servedWithNoVersion(
+      {
+         "users.malloy": `##! experimental.persistence
+source: users is warehouse.table('d.users')
+#(materialize) name="stored"
+source: stored is users -> { group_by: id }
+source: text is warehouse.sql("""SELECT * FROM (%{ stored -> { select: id } }) AS x""")
+source: live_text is warehouse.sql("""SELECT * FROM (%{ users -> { select: id } }) AS x""")
+source: one is warehouse.sql('SELECT 1 AS id')`,
+      },
+      "ducklake",
+   );
+   const shown = async (source: string) =>
+      (
+         await environment.compileSource(
+            "dev",
+            "users.malloy",
+            `run: ${source} -> { select: id }`,
+            true,
+         )
+      ).sql;
+   const addresses = async () =>
+      Object.values((await pkg()).getBuildPlan()?.sources ?? {}).map(
+         ({ sourceEntityId }) => sourceEntityId,
+      );
+   const TWO = { rows: ['{"n":2}'] };
+   try {
+      expect(await build("dev")).toMatchObject({
+         built: [expect.stringMatching(/^stored /)],
+         failures: [],
+      });
+      expect(await ask("stored")).toMatchObject(TWO);
+      expect(await ask("text")).toMatchObject(TWO);
+      expect(await shown("users")).toContain("users");
+      const loaded = await pkg();
+      const planned = await addresses();
+      expect(planned).toHaveLength(1);
+
+      project = "q";
+      expect(await build("dev")).toMatchObject({
+         built: [],
+         failures: [expect.stringContaining("leads to another table now")],
+      });
+      expect(await ask("stored")).toMatchObject(TWO);
+      // Its text reads the stored table, which is the one built before.
+      expect(await ask("text")).toMatchObject(TWO);
+      expect(await ask("live_text")).toMatchObject(REFUSED);
+      expect(await shown("users")).toBeUndefined();
+      expect(await shown("one")).toContain("SELECT 1");
+      // A run that finds other addresses than the plan's loads nothing again.
+      expect(
+         await loaded
+            .replanWhereDefinitionChanged(planned as string[])
+            .catch(() => false),
+      ).toBe(false);
+      expect(await pkg()).toBe(loaded);
+      expect(await ask("users")).toMatchObject(REFUSED);
+
+      project = "p";
+      expect(await ask("stored")).toMatchObject(TWO);
+      expect(await addresses()).toEqual(planned);
+
+      project = "q";
+      await reload();
+      expect(await build("dev")).toMatchObject({ failures: [] });
+      expect(await ask("stored")).toMatchObject({ rows: ['{"n":5}'] });
+   } finally {
+      restore();
+   }
+}, 90_000);

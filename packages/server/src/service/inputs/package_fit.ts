@@ -10,7 +10,7 @@
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
-import { inputOfKey } from "../model/ir/column_reads";
+import { inputKey, inputOfKey } from "../model/ir/column_reads";
 import type { AskedNames, CompiledFor } from "./asked_names";
 import { finishFinding } from "./binding_check";
 import type {
@@ -58,6 +58,16 @@ export class PackageFit {
       );
    }
 
+   /** As {@link changed}, once each connection whose dialect only that tells was opened, or did not open. */
+   async changedOnceOpen(): Promise<string[]> {
+      const { fit, environment, compiledFor } = this.parts;
+      const reached = new Set(
+         compiledFor.dialects.map(({ name }) => inputKey(name, "")),
+      );
+      await fit.learnDialects(environment, this.held, { reached });
+      return this.changed();
+   }
+
    /** The connections of which something is refused, as far as it is known. */
    changed(): string[] {
       const names = this.names();
@@ -73,21 +83,24 @@ export class PackageFit {
     * tells, unless the SQL is only shown: that is sent nowhere.
     */
    async ask(
-      { query, contents, build, asWritten }: CompiledQuery,
+      { query, contents, build }: CompiledQuery,
       {
          sourceName,
          runs,
+         isCompiledAgain = !runs,
          writesTo,
       }: {
          /** Undefined where the caller may not see the source. */
          sourceName: string | undefined;
          runs: boolean;
+         /** As a build and a compile that is asked for are, and a query is not. */
+         isCompiledAgain?: boolean;
          writesTo?: Written;
       },
    ): Promise<FitAnswer<LoadFinding>> {
       const { fit, environment } = this.parts;
-      const reached = relationsReached(query, contents, { build, asWritten });
-      const reads = { reached, writesTo };
+      const reached = relationsReached(query, contents, { build });
+      const reads = { reached, writesTo, isCompiledAgain };
       const judge = () => fit.misfit(environment, this.held, reads);
       let found = judge();
       if (found === "waiting" && runs) {

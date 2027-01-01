@@ -147,6 +147,14 @@ describe("whether a name leads where it led", () => {
          "dest.d.t",
          { now: null },
       ],
+      // It was read for a package that nothing moves, and its destination is not asked.
+      [
+         "the connection's own catalog, where it has a storage destination",
+         managed("dest", ["d"]),
+         "d.t",
+         "lake.d.t",
+         "there",
+      ],
       [
          "another server's, by a longer path",
          { name: "up", connectionType: "publisher" },

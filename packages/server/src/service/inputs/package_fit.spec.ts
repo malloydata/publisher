@@ -72,6 +72,31 @@ describe("a package with no version", () => {
       expect(await ask()).toEqual(PERMIT);
    });
 
+   it("refuses the table that the name leads to now only to what compiles again", async () => {
+      onProject("q");
+      const now = table("wh", "q.d.users");
+      const compiled = (isCompiledAgain: boolean) =>
+         fit.ask(
+            { query: { structRef: now }, contents: {} },
+            { sourceName: "users", runs: true, isCompiledAgain },
+         );
+      expect(await compiled(true)).toHaveProperty("refused");
+      expect(await ask(false, now)).toHaveProperty("refused");
+      // A source of the package that names it in full was loaded for it.
+      expect(await compiled(false)).toEqual(PERMIT);
+      onProject("p");
+      expect(await compiled(true)).toEqual(PERMIT);
+   });
+
+   it("says what changed once the open connection told its kind", async () => {
+      edit({ type: "publisher" });
+      expect(await fit.changedOnceOpen()).toEqual([]);
+      open = async () => "postgres";
+      edit({ type: "publisher" });
+      expect(fit.changed()).toEqual([]);
+      expect(await fit.changedOnceOpen()).toEqual(["wh"]);
+   });
+
    it("tells the caller of no table, project or connection, and the log once for each edit", async () => {
       const warned = spyOn(logger, "warn");
       try {

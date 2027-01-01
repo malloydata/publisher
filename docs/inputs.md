@@ -321,8 +321,8 @@ reported for every other source.
 A package served with no version has no contract, but its connections have to fit it in the same way:
 what reads a connection that became another kind of database, or a table name that now leads to another
 table, answers 409 `SOURCE_REFUSED`, under every setting, until the connection is set back or a reload
-succeeds ([§6](#when-a-connection-no-longer-fits-a-version)). A build compiles the models again, for the
-database as it is now.
+succeeds ([§6](#when-a-connection-no-longer-fits-a-version)). Until then a build of it fails in the same
+way, and a table that is stored already stays as it is.
 
 A source that is answered from a stored table reads that table, and not what the table was built from.
 Where a break is only reported, the table can be built again over the changed input, and what reads the
@@ -1077,8 +1077,9 @@ There are two ways out.
 Stored tables and extracts of the new version are built again where the new connection leads.
 
 **A package with no version** has nothing to publish. Set the connection back, and it answers again
-with no reload. Or change its files as above, and reload it (`?reload=true`, or `reload_package`). It
-is not loaded again by itself. `/status` lists it under `loadErrors` with `stale: true` until then.
+with no reload. Or change its files as above, and reload it (`?reload=true`, or `reload_package`). Until
+then it is not loaded again by itself, a build of what is refused fails, and `/status` lists it under
+`loadErrors` with `stale: true`.
 
 The kind of a `publisher` connection is its remote's, and only the open connection tells it. After an
 edit of any connection of the environment, the next query that reads through one opens it
@@ -1087,8 +1088,10 @@ then the query answers 503 `INPUT_CHECK_PENDING`.
 
 **What is not noticed.** Another default schema, database or search path on Postgres, MySQL,
 Snowflake, Databricks, Trino or SQL Server; another database behind the same kind of connection; and
-another credential on a BigQuery connection that names no project. Only the columns are compared
-there, and a table with the same columns answers. For a package with no version, nothing is.
+another credential on a BigQuery connection that names no project, or a BigQuery connection that
+names one since, or no longer does; and a table name inside the text of a `connection.sql()`, which
+the database resolves. Only the columns are compared there, and a table with the same columns
+answers. For a package with no version, nothing is.
 
 ### A contract captured by another release
 

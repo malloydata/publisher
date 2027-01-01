@@ -90,6 +90,8 @@ interface FitReads {
    isStored?(connectionName: string, handle: string): boolean;
    /** A connection that it reads nothing of, maybe. */
    writesTo?: Written;
+   /** It was compiled by the settings of now, so a name that leads elsewhere is read where it leads. */
+   isCompiledAgain?: boolean;
 }
 
 /** What no longer fits, and the relation that shows it. */
@@ -215,7 +217,13 @@ export class ConnectionFit {
    misfit(
       environmentId: string,
       held: HeldNames | undefined,
-      { reached, tables = [], isStored = () => false, writesTo }: FitReads,
+      {
+         reached,
+         tables = [],
+         isStored = () => false,
+         writesTo,
+         isCompiledAgain = false,
+      }: FitReads,
    ): Misfit | "waiting" | undefined {
       const names = this.namesOf(environmentId, held);
       if (!names) return undefined;
@@ -241,7 +249,10 @@ export class ConnectionFit {
          }
       }
       for (const key of reached) {
-         const led = judged.has(key) ? undefined : names.refused.get(key);
+         if (judged.has(key)) continue;
+         const led =
+            names.refused.get(key) ??
+            (isCompiledAgain ? names.ledTo.get(key) : undefined);
          if (led) return { ...inputOfKey(key), finding: led };
       }
       return connectionsOf({ reached, writesTo }).some((name) =>

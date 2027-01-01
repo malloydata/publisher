@@ -3424,6 +3424,11 @@ export class Package implements LoadGatedPackage {
       return this.permits?.connectionNames() ?? [];
    }
 
+   /** As {@link changedConnections}, once what has to be opened to tell it was. */
+   public async changedConnectionsOnceOpen(): Promise<string[]> {
+      return (await this.fit?.changedOnceOpen()) ?? [];
+   }
+
    /** With no permits: the connections that no longer fit what it was loaded for. */
    public changedConnections(): string[] {
       return this.fit?.changed() ?? [];
@@ -4036,7 +4041,7 @@ export class Package implements LoadGatedPackage {
       const { contents } = (modelDef ?? {}) as Partial<ModelDef>;
       const fits = await this.fit?.ask(
          { query: root, contents, ...how },
-         { sourceName: name, runs: true, writesTo },
+         { sourceName: name, runs: true, isCompiledAgain: true, writesTo },
       );
       if (fits && "refused" in fits) {
          return new SourceRefusedError(name, fits.refused);
