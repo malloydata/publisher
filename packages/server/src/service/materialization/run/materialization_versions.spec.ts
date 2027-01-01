@@ -312,6 +312,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
    try {
+      // A reclaim deletes runs, so none is compared while one goes on.
+      await Promise.allSettled(reclaims);
       await expectRunsAnsweredAs0320();
    } finally {
       for (const environment of environments.splice(0)) {

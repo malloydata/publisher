@@ -5247,25 +5247,64 @@ describe("what an extract keeps when compared with its live query", () => {
       let waited = 0;
       let declared = 0;
       let timers: { mockRestore(): void };
+      const TICK_MS = 10;
+      /** The statements and schema reads in flight that end: a stuck one reaches no database. */
+      let answering = 0;
+      let counted: { mockRestore(): void }[] = [];
       beforeEach(() => {
          // Each limit passes twenty times as fast, and counts in full: to the
-         // second, since a limit is the time left at a clock that runs. A
-         // timer of more than a minute is another's in this process, such as
-         // the idle close of a package that an earlier spec left open.
+         // second, since a limit is the time left at a clock that runs. The
+         // clock stands still while a connection that answers does so, however
+         // long a busy machine takes: only a read that never ends runs into a
+         // limit. A timer of more than a minute is another's in this process,
+         // such as the idle close of a package that an earlier spec left open.
+         counted = [origin, second, managed].flatMap((connection) =>
+            (
+               [
+                  "fetchSchemaForTables",
+                  "fetchSchemaForSQLStruct",
+                  "runSQL",
+               ] as const
+            ).map((call) => {
+               const real = connection[call].bind(connection) as (
+                  ...args: unknown[]
+               ) => Promise<unknown>;
+               return spyOn(connection, call).mockImplementation((async (
+                  ...args: unknown[]
+               ) => {
+                  answering++;
+                  try {
+                     return await real(...args);
+                  } finally {
+                     answering--;
+                  }
+               }) as never);
+            }),
+         );
          const setReal = globalThis.setTimeout;
          waited = 0;
+         const setLimit = (fn: () => void, ms: number) => {
+            let left = ms;
+            const timer = setInterval(() => {
+               if (answering > 0) return;
+               left -= TICK_MS * 20;
+               if (left > 0) return;
+               clearInterval(timer);
+               waited += Math.round(ms / 1_000) * 1_000;
+               fn();
+            }, TICK_MS);
+            return timer;
+         };
          timers = spyOn(globalThis, "setTimeout").mockImplementation(((
             fn: () => void,
             ms = 0,
          ) =>
             ms < 1_000 || ms > 60_000
                ? setReal(fn, ms)
-               : setReal(() => {
-                    waited += Math.round(ms / 1_000) * 1_000;
-                    fn();
-                 }, ms / 20)) as never);
+               : setLimit(fn, ms)) as never);
       });
       afterEach(() => {
+         for (const one of counted) one.mockRestore();
          timers.mockRestore();
       });
 

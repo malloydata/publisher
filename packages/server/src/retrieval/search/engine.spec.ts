@@ -876,9 +876,19 @@ describe("fcj paging", () => {
    });
 });
 
+/**
+ * Reads an earlier spec stored would be reused, not read. Its build may still
+ * run, and would store them after the delete, so that ends first.
+ */
+async function deleteStoredRows(): Promise<void> {
+   while (harness.registry.embeddingSyncQueue.size > 0) {
+      await harness.registry.embeddingSyncQueue.idle();
+   }
+   await deletePackageRows(harness.catalog, "env", "fixture");
+}
+
 describe("a package removed while its index builds", () => {
-   // Reads an earlier spec stored would be reused, not read.
-   beforeEach(() => deletePackageRows(harness.catalog, "env", "fixture"));
+   beforeEach(deleteStoredRows);
    afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
 
    it("stops the build, keeps no state, and leaves no stored value behind", async () => {
@@ -924,8 +934,7 @@ describe("a package removed while its index builds", () => {
 });
 
 describe("a package replaced while its index builds", () => {
-   // Reads an earlier spec stored would be reused, not read.
-   beforeEach(() => deletePackageRows(harness.catalog, "env", "fixture"));
+   beforeEach(deleteStoredRows);
    afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
 
    /** Stored rows per kind for the fixture package. */
@@ -1316,8 +1325,7 @@ describe("a cached index-time step that stops", () => {
 });
 
 describe("a bind that serves new data", () => {
-   // Reads an earlier spec stored would be reused, not read.
-   beforeEach(() => deletePackageRows(harness.catalog, "env", "fixture"));
+   beforeEach(deleteStoredRows);
    // A spec that fails partway can leave a rebuild queued, which would read
    // with the next spec's fetcher and store reads it then reuses. Drain the
    // queue, including any rebuild a landing one queues behind itself.
@@ -1545,8 +1553,7 @@ describe("a bind that serves new data", () => {
 });
 
 describe("a value read the server refused", () => {
-   // Reads an earlier spec stored would be reused, not read.
-   beforeEach(() => deletePackageRows(harness.catalog, "env", "fixture"));
+   beforeEach(deleteStoredRows);
    const CITY = "dimension:cities@travel.malloy:city";
    /** The fixture's Package is typed unknown; the state is keyed by it. */
    const stateOf = (pkg: unknown) =>

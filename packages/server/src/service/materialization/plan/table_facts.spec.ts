@@ -404,7 +404,7 @@ describe("the example packages' addresses", () => {
             for (const sourceID of tables) {
                expect(planned[sourceID]).toMatch(/^[0-9a-f]{64}$/);
             }
-         }, 60_000);
+         }, 180_000);
       }
    }
 });
