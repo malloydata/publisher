@@ -614,7 +614,7 @@ describe("a connection that is another kind of database", () => {
       expect(await write("other")).toHaveProperty("permit");
    });
 
-   it("is opened before the first query where only that tells its kind, once for all that ask", async () => {
+   it("is opened once for all that ask, where only that tells its kind", async () => {
       connect("publisher");
       openLake = async () => {
          await Bun.sleep(20);
@@ -627,10 +627,12 @@ describe("a connection that is another kind of database", () => {
       expect(opens).toBe(1);
    });
 
-   it("lets SQL be shown that is sent nowhere, and opens nothing for it", async () => {
+   it("lets SQL be shown that is sent nowhere, and waits for no connection to open", async () => {
       connect("publisher");
+      openLake = () => new Promise(() => {});
+      const started = Date.now();
       expect(await ask({ runs: false })).toHaveProperty("permit");
-      expect(opens).toBe(0);
+      expect(Date.now() - started).toBeLessThan(1_000);
    });
 
    it("holds up no query again for a while after it failed to open", async () => {

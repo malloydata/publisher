@@ -328,7 +328,7 @@ describe("a version", () => {
       refused: {
          name: "SourceRefusedError",
          message: expect.stringContaining(
-            "is now another kind of database. Set the connection back",
+            "Set the connection back to the kind of database that the version was published on",
          ),
       },
    };
@@ -339,7 +339,7 @@ describe("a version", () => {
       expect(await ask()).toMatchObject(ANSWERS);
    }, 60_000);
 
-   it("sends a proxy of another kind no query, not the first either, and answers once it is set back", async () => {
+   it("is refused on a proxy of another kind, and answers once it is set back", async () => {
       connect(proxy());
       for (const answer of await Promise.all([ask(), ask(), ask()])) {
          expect(answer).toMatchObject(REFUSED);
