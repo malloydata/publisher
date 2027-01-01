@@ -201,6 +201,7 @@ beforeEach(async () => {
               name,
               {
                  code: "load-type-field-mismatch",
+                 message: "Its type changed.",
                  why: "Publish the package again.",
               } as LoadFinding,
               undefined,
