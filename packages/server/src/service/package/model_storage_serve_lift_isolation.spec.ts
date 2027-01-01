@@ -24,6 +24,7 @@ import * as path from "path";
 import type { Binding } from "../materialization/domain/binding";
 import { compileURL } from "../core/compile_root";
 import { Model } from "./model";
+import { contractsOf } from "../../test_helpers/contract_fixture";
 import { installSettings } from "../../test_helpers/settings_env";
 import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import { QueryPrivileges } from "../query/model_query_request";
@@ -115,7 +116,7 @@ async function buildModel(): Promise<Model> {
    });
    model.setServedCopyContext(dir, connMap);
    await recordModelCapabilities(model);
-   model.setServeBindings([BINDING]);
+   model.setServeBindings([BINDING], contractsOf([BINDING]));
    return model;
 }
 

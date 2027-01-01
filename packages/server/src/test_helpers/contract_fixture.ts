@@ -12,6 +12,11 @@
 
 import { afterEach, beforeEach } from "bun:test";
 import { fakeContractReadsForTests } from "../service/materialization/run/column_contract_capture";
+import {
+   type ColumnContract,
+   parseContract,
+} from "../service/materialization/domain/column_contract";
+import type { Binding } from "../service/materialization/domain/binding";
 import { gateColumnTypeExact } from "../service/materialization/domain/gate_policy";
 
 /** Fake every build's contract reads for each test of the calling file. */
@@ -60,6 +65,28 @@ export function contractFor(
             : [],
       ),
    };
+}
+
+/**
+ * The contract of each of `bindings`' tables, as a build on DuckDB records it
+ * over its columns, by content address: what a bind hands a model with them,
+ * for a spec that binds by hand. No bind serves a table that has none.
+ */
+export function contractsOf(
+   bindings: readonly Binding[],
+): ReadonlyMap<string, ColumnContract> {
+   const recorded = (schema: Binding["schema"]) => {
+      const contract = contractFor(schema) as {
+         columns: { nativeType: string; collation: string | null }[];
+      };
+      const columns = contract.columns.map((c) =>
+         c.nativeType === "VARCHAR"
+            ? { ...c, collation: "binary", compareFrom: "read" }
+            : c,
+      );
+      return parseContract({ ...contract, dialect: "duckdb", columns })!;
+   };
+   return new Map(bindings.map((b) => [b.virtualHandle, recorded(b.schema)]));
 }
 
 /**
