@@ -13,6 +13,9 @@
 //
 // --hold is how many versions the server holds, of which some have been queried and the rest are
 // idle: small (10, 2 queried), main (50, 5 queried) or large (200, 5 queried).
+//
+// What the server uses with nothing asked is measured for --idle-s seconds after those queries. Keep
+// it at minutes: its bursts come seconds or minutes apart, so a short window measures whether one fell in it.
 import { existsSync, readFileSync, readdirSync } from "fs";
 import path from "path";
 import {
@@ -85,7 +88,7 @@ if (process.argv.includes("--table")) {
          .filter((r) => r[2]);
       if (rows.length)
          console.log(
-            `\n${hold} (${HOLDS[hold]!.versions} versions held, ${HOLDS[hold]!.queried} queried), ${size} models, runs side by side\n| Server | Compiles a load | CPU, ms | Main thread CPU, ms | First answer, ms | Longest time the main thread answered nothing, ms | Peak memory, MiB | Of it, the load's, MiB | CPU with nothing asked, ms a second |\n|${" --- |".repeat(9)}\n` +
+            `\n${hold} (${HOLDS[hold]!.versions} versions held, ${HOLDS[hold]!.queried} queried), ${size} models, runs side by side\n| Server | Compiles a load | CPU, ms | Main thread CPU, ms | First answer, ms | Longest time the main thread answered nothing, ms | Peak memory, MiB | Of it, the load's, MiB | CPU with nothing asked, ms a second over --idle-s |\n|${" --- |".repeat(9)}\n` +
                rows.map((r) => `| ${r.join(" | ")} |`).join("\n"),
          );
    }
@@ -99,6 +102,7 @@ if (!held) throw new Error(`--hold is one of ${Object.keys(HOLDS).join(", ")}`);
 const { queried: warm, count, probed } = held;
 const run = num("run", 1);
 const workers = num("workers", 4);
+const idleS = num("idle-s", 240);
 // Four versions of the size measured and a tiny latest, so that a start loads only the tiny ones.
 const per = 4;
 const out = new Results(path.join(o.out, labelOf(o.kind), "whole"));
@@ -154,24 +158,45 @@ for (const size of arg("sizes", "small,medium,large").split(",")) {
       const stretchMs: number[] = [];
       const server = await start("cpu");
       let compiles: number;
-      let idleCpuMs: number;
+      let idle: { cpuMs: ReturnType<typeof spread>; averageMs: number };
       try {
          await server.cold(cold);
          for (const v of cold.slice(0, warm)) right(await askTag(server, v));
-         await sleep(10_000);
-         // What the server uses with nothing asked is taken off each load.
-         const [c0, m0] = [server.cpu(), main(server)];
-         await sleep(10_000);
-         const idle = (server.cpu() - c0) / 10;
-         idleCpuMs = round(idle * 1000, 1);
-         const idleMain = (main(server) - m0) / 10;
+         const steps: { cpu: number; main: number }[] = [];
+         const from = { cpu: server.cpu(), at: Date.now() };
+         let last = { ...from, main: main(server) };
+         while (last.at - from.at < idleS * 1000) {
+            await sleep(Math.min(5000, from.at + idleS * 1000 - last.at));
+            const now = {
+               cpu: server.cpu(),
+               main: main(server),
+               at: Date.now(),
+            };
+            const s = (now.at - last.at) / 1000;
+            steps.push({
+               cpu: (now.cpu - last.cpu) / s,
+               main: (now.main - last.main) / s,
+            });
+            last = now;
+         }
+         idle = {
+            averageMs: round(
+               ((last.cpu - from.cpu) / (last.at - from.at)) * 1e6,
+               1,
+            ),
+            cpuMs: spread(steps.map((s) => s.cpu * 1000)),
+         };
+         // Taken off each load: the median step, for a burst is no part of most loads.
+         const idleCpu = (idle.cpuMs.median ?? 0) / 1000;
+         const idleMain =
+            (spread(steps.map((s) => s.main * 1000)).median ?? 0) / 1000;
          const before = await server.compiles();
          const one = async (v: Version): Promise<void> => {
             const [c, m, t] = [server.cpu(), main(server), Date.now()];
             const took = right(await askTag(server, v));
             await sleep(500); // What follows the answer, such as a collection, is the load's too.
             const s = (Date.now() - t) / 1000;
-            cpuS.push(server.cpu() - c - idle * s);
+            cpuS.push(server.cpu() - c - idleCpu * s);
             mainCpuS.push(main(server) - m - idleMain * s);
             ms.push(took);
          };
@@ -226,7 +251,9 @@ for (const size of arg("sizes", "small,medium,large").split(",")) {
          workers,
          versions: held.versions,
          queried: warm,
-         idleCpuMs,
+         idleS,
+         idleCpuMs: idle.averageMs,
+         idleStepCpuMs: idle.cpuMs,
          compilesEach: round(compiles / count, 2),
          cpuMs: spread(cpuS.map((s) => s * 1000)),
          mainCpuMs: spread(mainCpuS.map((s) => s * 1000)),
