@@ -224,12 +224,13 @@ export async function madeAgain<Made extends { key?: string; why?: unknown }>(
    const made = await make(file);
    const isOfRecords = file?.version.refusedSql || file?.version.hasExtracts;
    if (!isOfRecords || made.key === file.key) return made;
-   return made.key === undefined && isOfServer(made.why) ? made : make();
+   return made.key === undefined && isOfNoRecord(made.why) ? made : make();
 }
 
-/** Whether `why` a version was not made lies in the server or a database, not in its inputs. */
-const isOfServer = (why: unknown): boolean =>
+/** Whether `why` a version was not made lies elsewhere than in what its file records. */
+const isOfNoRecord = (why: unknown): boolean =>
    why instanceof NotMadeError ||
+   why instanceof PackageManifestError ||
    why instanceof PackageLoadWorkerExitedError ||
    why instanceof PackageLoadTimeoutError ||
    isOutOfSpace(why);

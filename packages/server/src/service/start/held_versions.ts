@@ -1011,7 +1011,11 @@ export class HeldVersions implements VersionHolder {
       if (version.state !== "loaded" || isUnversioned(version.row))
          return false;
       const anew = this.#anew.get(version.record);
-      return anew !== undefined && !(anew instanceof LoadedAnewError);
+      // A version that is refused stays so.
+      const isRefused = anew instanceof NotMadeError && anew.isRefused;
+      return (
+         anew !== undefined && !isRefused && !(anew instanceof LoadedAnewError)
+      );
    }
 
    /** Never rejects. */

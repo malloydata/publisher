@@ -186,6 +186,24 @@ async function loseTheVersionFiles(): Promise<void> {
    for (const key of (await store.list()).keys()) await store.delete(key);
 }
 
+/** The contract of version 1.0.0 lacks what its extract reads from now on. */
+async function loseTheContractOfTheOrigin(): Promise<void> {
+   const { store } = stand.server;
+   const key = ["env-1", "pkg", "1.0.0"] as const;
+   const { contentHash, contract } = (await store.getVersionContract(...key))!;
+   const said = JSON.parse(contract!) as VersionContract;
+   await store.deleteVersionContract(...key);
+   await store.putCapturedVersionContract(...key, {
+      contentHash,
+      contract: JSON.stringify({
+         ...said,
+         inputs: said.inputs.filter(
+            ({ connectionName }) => connectionName !== "origin",
+         ),
+      }),
+   });
+}
+
 it("works the extracts out again only for a file that reads another table on their connection", async () => {
    const scan = spyOn(Package, "extractsToMakeWith");
    const list = spyOn(Package, "listOnWorker");
@@ -427,20 +445,7 @@ it.each([
 it("serves no version whose contract lacks what its extract reads, until the origin opens", async () => {
    await publish("1.0.0");
    const before = compiled("1.0.0");
-   const { store } = stand.server;
-   const key = ["env-1", "pkg", "1.0.0"] as const;
-   const { contentHash, contract } = (await store.getVersionContract(...key))!;
-   const said = JSON.parse(contract!) as VersionContract;
-   await store.deleteVersionContract(...key);
-   await store.putCapturedVersionContract(...key, {
-      contentHash,
-      contract: JSON.stringify({
-         ...said,
-         inputs: said.inputs.filter(
-            ({ connectionName }) => connectionName !== "origin",
-         ),
-      }),
-   });
+   await loseTheContractOfTheOrigin();
    await loseTheVersionFiles();
    away = new Set(["origin"]);
    await stand.restart();
@@ -453,6 +458,74 @@ it("serves no version whose contract lacks what its extract reads, until the ori
    await stand.restart();
    expect(compiled("1.0.0")).toEqual(before);
    expect(await answered("orders")).toMatchObject({ rows: { length: 3 } });
+}, 60_000);
+
+it.each([
+   // Its file is another release's, which has no key that this one reads.
+   [
+      "has a freshness at its root",
+      '{"freshness":{},',
+      "freshness-key-unknown",
+      true,
+   ],
+   ["is no JSON, beside a file with the record", "{", "publisher.json", false],
+] as const)(
+   "refuses a version whose publisher.json %s, and tries it no more",
+   async (_, start, why, losesFiles) => {
+      await publish("1.0.0");
+      const { files: made } = compiled("1.0.0") as Pick<VersionFile, "files">;
+      const name = { ...NAME, versionId: "1.0.0" };
+      const environment = stand.server.environment.atStart();
+      const folder = await environment.folderOf(stand.held.get(name)!.row);
+      const manifest = path.join(folder, "publisher.json");
+      const text = fs.readFileSync(manifest, "utf8");
+      fs.writeFileSync(
+         manifest,
+         text
+            .trim()
+            .replace("{", start)
+            .concat(losesFiles ? "" : "{"),
+      );
+      const over = made.find(({ path }) => path === "over.malloy")!;
+      await new SaveStore(stand.directory).delete(over.key!);
+      if (losesFiles) await loseTheVersionFiles();
+      const make = spyOn(VersionMaker.prototype, "make");
+      const stop = stand.held.bindEvery(5);
+      try {
+         await stand.restart();
+         const refused = stand.held.get(name)!;
+         expect(refused).toMatchObject({
+            state: "failed",
+            isRefused: true,
+         });
+         const makes = make.mock.calls.length;
+         await expect(answered("orders")).rejects.toThrow(why);
+         await Bun.sleep(200);
+         expect(stand.held.get(name)).toBe(refused);
+         expect(make).toHaveBeenCalledTimes(makes);
+      } finally {
+         stop();
+         make.mockRestore();
+      }
+   },
+   60_000,
+);
+
+it("makes a version again in the same process once its origin opens", async () => {
+   await publish("1.0.0");
+   const before = compiled("1.0.0");
+   const name = { ...NAME, versionId: "1.0.0" };
+   await loseTheContractOfTheOrigin();
+   await loseTheVersionFiles();
+   away = new Set(["origin"]);
+   await stand.restart();
+   expect(stand.held.get(name)).toMatchObject({
+      state: "failed",
+      triesAgain: true,
+   });
+   away = new Set();
+   await stand.held.tryNow(name);
+   expect(compiled("1.0.0")).toEqual(before);
 }, 60_000);
 
 it.each([

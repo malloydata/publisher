@@ -7,7 +7,7 @@
  * The version is made again once, and from then on it is found under its new key.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { ServiceUnavailableError } from "../../errors";
 import * as fs from "fs";
 import * as path from "path";
@@ -16,6 +16,7 @@ import { pollUntil } from "../../test_helpers/poll";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import type { StartingEnvironment } from "../environment/environment";
+import { NotMadeError } from "../compile/saves/kept_versions";
 import { SaveStore } from "../compile/saves/save_store";
 import type { VersionContract } from "../inputs/contract";
 import { withModel } from "../package/load_package";
@@ -256,4 +257,34 @@ describe("a lost save that gets another key", () => {
       expect(await rows(stand)).toMatchObject({ rows: ['{"n":1}'] });
       expect(await stand.restart()).toBe(0);
    }, 60_000);
+
+   it.each([
+      ["is loaded again in rounds while a database is away", "triesAgain", 3],
+      ["is not loaded again once it is refused", "isRefused", 1],
+   ] as const)(
+      "%s",
+      async (_, why, loads) => {
+         await publishUnderTwoProjects(stand);
+         await stand.restart();
+         project = "q";
+         await lose(stand, held(stand).save);
+         const prepare = spyOn(stand.held, "prepare").mockRejectedValue(
+            new NotMadeError("It cannot be.", {
+               cause: undefined,
+               [why]: true,
+            }),
+         );
+         const stop = stand.held.bindEvery(5);
+         try {
+            await rows(stand).catch(() => undefined);
+            await pollUntil(() => prepare.mock.calls.length >= loads, 20_000);
+            await Bun.sleep(200);
+            if (why === "isRefused") expect(prepare).toHaveBeenCalledTimes(1);
+         } finally {
+            stop();
+            prepare.mockRestore();
+         }
+      },
+      60_000,
+   );
 });

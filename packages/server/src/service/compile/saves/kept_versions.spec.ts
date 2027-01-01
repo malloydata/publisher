@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { PackageLoadTimeoutError } from "../../../errors";
+import { PackageLoadTimeoutError, PackageManifestError } from "../../../errors";
 import { sha256Hex } from "../../address/digest";
 import {
    deleteUnlisted,
@@ -196,6 +196,38 @@ describe("the versions a start finds", () => {
          });
          expect({ gives, was }).toEqual({ gives, was: [...given] });
       }
+   });
+
+   it("does not lay a publisher.json that is refused to what the version's file records", async () => {
+      const directory = folder();
+      const key = await save(directory, "lost", ["a"]);
+      await new VersionFiles(directory).put(key, {
+         ...fileOf("lost", ["a"]),
+         refusedSql: [
+            { connection: "wh", dialect: "postgres", sql: "SELECT 1" },
+         ],
+      });
+      await new SaveStore(directory).delete(sha256Hex("a"));
+      let makes = 0;
+      const version = kept("p", "lost", {
+         key,
+         toMake: async () => {
+            makes++;
+            throw new PackageManifestError("It is no JSON.");
+         },
+      });
+      const { outcomes } = await makeKeptVersions([version], {
+         directory,
+         maker: makerOf(made).maker,
+         workers: 1,
+         listed: NOTHING,
+      });
+      expect(outcomes.get(version)).toEqual({
+         key: undefined,
+         reason: "It is no JSON.",
+         isRefused: true,
+      });
+      expect(makes).toBe(1);
    });
 
    it("makes as many packages at once as there are workers, a package's versions in turn", async () => {
