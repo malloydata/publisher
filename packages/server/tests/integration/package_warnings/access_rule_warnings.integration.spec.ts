@@ -193,7 +193,7 @@ describe("where the warnings of a package's access rules are shown", () => {
       expect(await server.waitForExit(120_000)).toBe(0);
       const lines = server
          .stdout()
-         .split("\n")
+         .split(/\r?\n/)
          .filter((line) => line.includes(": warning: "));
       expect(lines.map((line) => /: warning: (\w+): /.exec(line)?.[1])).toEqual(
          ["as_text", "computed"],

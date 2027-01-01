@@ -90,7 +90,7 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
    const plansOf = (c: Case) =>
       fs
          .readFileSync(plansFile, "utf8")
-         .split("\n")
+         .split(/\r?\n/)
          .filter((line) => line === c).length;
    /** How many `act` made. */
    async function plansMade(c: Case, act: () => Promise<unknown>) {
