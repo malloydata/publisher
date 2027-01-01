@@ -33,6 +33,8 @@ async function planOver(
    const config = {};
    registerExtractRerooter(config, {
       planExtracts: async () => planned,
+      // What a planning is made over (`Package.refreshExtracts`).
+      configuredConnections: () => [],
    } as never);
    let plan: readonly PlannedExtract[] = [];
    const pkg = Object.create(Package.prototype) as Package;
