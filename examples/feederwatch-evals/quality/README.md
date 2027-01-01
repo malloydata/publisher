@@ -6,82 +6,21 @@ SPDX-License-Identifier: MIT
 # feederwatch-quality
 
 88 questions over the `feederwatch` reference model, each with a verified golden,
-for the eval loop (`skill:eval-loop`): counts, ranks, ratios, maxima and distinct counts by season, month, state
+for an evaluation: counts, ranks, ratios, maxima and distinct counts by season, month, state
 and species, plus joins to the site descriptions, subspecies and the dates the data covers. They
 are in two groups: 63 working and 25 holdout.
 
 This directory is the **questions and their goldens, and nothing else**. What a run produces
 stays out of the repository (`../.gitignore`).
 
-## Before a run
+**It was written for an earlier evaluation loop**, which made the runs in `../recorded-run/` and is no longer in this
+repository. The loop there is now (`skill:eval-loop`) does not read goldens in this form, and refuses the set. The
+set is kept as the record of what those runs asked and were scored against. For a set you can run, see
+`examples/storefront-evals/storefront-tour`.
 
-The data is downloaded, never committed. Run the fetch script once; it writes the Parquet files
-into both the model package and the truth package:
-
-```bash
-examples/feederwatch/scripts/fetch.sh
-```
-
-The goldens hold only for the default fetch: the May 2024 release, seasons 2020-21 to 2023-24.
-
-## Run it
-
-You need a clone of this repository with Publisher built (Node 24 or newer, and Bun for the build)
-and Python 3.11 or newer. Every command reads `eval.toml`, so none takes a server flag. From the
-repository root:
-
-```bash
-bun install && bun run build          # once
-EVAL=skills/eval-loop/scripts/eval.py
-SET=examples/feederwatch-evals/quality
-python3 $EVAL check --set $SET        # names every gap first, a port in use included
-```
-
-**1. Start the two servers.** One serves the model the answerer queries (4811 and 4812). The other
-serves the truth package, which only the scoring scripts query (4881 and 4882).
-
-For keyword matching (lexical search), the server must find no embedding key. It reads two names,
-so blank both, and leave the provider unset: an `ollama` or `vertex` provider searches by embedding
-with no key.
-
-```bash
-unset PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY EMBEDDING_API_KEY PUBLISHER_RETRIEVAL_EMBEDDING_PROVIDER
-python3 $EVAL serve model --set $SET
-python3 $EVAL serve truth --set $SET
-```
-
-To search by embedding, set `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` before `serve model`. It then
-waits for the index to finish building. `serve model` says which of the two a run will measure.
-`--stop` stops a server.
-
-**2. Check the goldens still match the data.** Free.
-
-```bash
-python3 $EVAL verify --set $SET
-```
-
-**3. Measure.** One run answers and scores all 88 questions. A paid run on 2026-12-14 cost $12.69 and $12.79
-for its two runs, about $0.145 a question, with sonnet answering and judging.
-
-```bash
-python3 $EVAL run --set $SET --label baseline-01 --max-turns 40 --parallel 4
-```
-
-**4. Improve the model.** An improve run edits the model's files and reloads them, so both
-servers must watch their packages. Stop the two servers and start them watching:
-
-```bash
-python3 $EVAL serve model --set $SET --watch-env examples --reinit
-python3 $EVAL serve truth --set $SET --watch-env truth --reinit
-```
-
-Then follow `skill:eval-loop`'s improve-quality workflow, or run it unattended with `python3 $EVAL
-optimize --set $SET`. Its baseline check is two runs. Add `[storage]
-kind = "local"` to `eval.toml` first, or `R` asks where its rows go.
-
-The conducting agent never opens `held-out/`. From `R begin` on, a free script reads the agent's
-own tool calls, and a shell command that names that folder voids the run. Write notes with a file
-tool, not a shell command (`skills/eval-loop/workflows/concepts.md`, "The golden audit").
+The data is downloaded, never committed. `examples/feederwatch/scripts/fetch.sh` writes the Parquet files into both the
+model package and the truth package. The goldens hold only for its default: the May 2024 release, seasons 2020-21 to
+2023-24.
 
 ## What is here
 
@@ -91,12 +30,11 @@ tool, not a shell command (`skills/eval-loop/workflows/concepts.md`, "The golden
 | `cases.jsonl` | one case per question: the sealed question text, its group, tags, and the model fields an answer depends on; the golden, for a working question |
 | `gold/` | for each working golden with a value, the raw-data queries it was first derived with and their rows, and under `confirmation` what the agent that checked it ran and found |
 | `routes.jsonl` | for each working question, the queries that answer it on the model, and what each gave |
-| `held-out/` | the holdout questions' goldens, derivations and routes. A conducting agent never opens it; the scoring scripts read it |
+| `held-out/` | the holdout questions' goldens, derivations and routes. A conducting agent never opens it |
 | (`examples/feederwatch-truth/`) | the raw tables the goldens are checked against, with the model's one scope filter (valid rows only) and no modelling. It lives outside the model package because Publisher serves every `.malloy` under a package directory |
-| `eval.toml` | where each step finds its servers |
+| `eval.toml` | where each step of the earlier loop found its servers |
 
-74 goldens hold a value. On 2026-12-23 every golden was written again (`skill:eval-import`,
-`reference/deriving-a-golden.md`). One agent wrote each query from the model and the conventions below, and
+74 goldens hold a value. On 2026-12-23 every golden was written again. One agent wrote each query from the model and the conventions below, and
 never saw the old golden. A script ran it and compared it with the old value, and a second agent checked each
 value with queries of its own. The raw-data query from the first version stays as each golden's
 `canonicalQuery`, and the new one is its `modelQuery`. All 88 are verified. One working golden's value
@@ -106,8 +44,7 @@ carries queries that show the gap.
 ### Three questions settled last
 
 The new golden and the old one differed on three questions, so none was verified at first. The set's owner
-asked for one logical, defined answer to each. Each was settled on 2026-12-23 and verified by
-`verify_goldens.py --promote`.
+asked for one logical, defined answer to each. Each was settled and verified on 2026-12-23.
 
 | Question | The golden |
 |---|---|
@@ -125,9 +62,7 @@ through the site join), `subspecies` (a subspecies counts as its species) and `d
 dates the data covers). No question quotes or depends on the model's doc text.
 
 The last 13 were written on 2026-12-10 to fill the pairs of patterns that appeared together in a
-holdout question and in no working question. The set audit now checks pairs too (`pairs`), and
-`R check` names, after each run, the working questions that share a failing holdout question's
-patterns. The two pairs behind failing holdout questions were `place-count` + `threshold`
+holdout question and in no working question. The two pairs behind failing holdout questions were `place-count` + `threshold`
 (holdout `places-1000-2021`) and `rank` + `out-of-range` (holdout `top-seasons-checklists`). Four
 new working questions in new families fill those two holdout questions' four missing pairs: two
 count states and provinces over a threshold, one ranks seasons over a range the data does not
@@ -156,12 +91,7 @@ fix learned on a working question can be seen to carry over:
 | `subspecies`: a subspecies or domestic type counts as its species, so filtering on the species' own name undercounts | 4 | 2 |
 
 88 questions is a regression check, not a reliability claim: 88 of 88 right shows only at least
-96.6% at 95% confidence, and 25 of 25 on the holdout at least 88.7%
-(`skills/eval-loop/reference/sizing-a-set.md`).
-
-`python3 skills/eval-loop/scripts/set_audit.py --set examples/feederwatch-evals/quality` checks the
-set, and `R begin` runs it before every quality run. It passes with no gap. Parity, which compares
-the groups' pass rates, runs once a baseline is measured.
+96.6% at 95% confidence, and 25 of 25 on the holdout at least 88.7%.
 
 **Earlier runs used the earlier set.** Runs before the one in `../recorded-run/` answered the
 first 40 questions, split 26 dev, 7 holdout and 7 test, and their keep decisions were made on that

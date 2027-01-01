@@ -4,11 +4,12 @@
   python3 workload_from_logs.py --package storefront --publisher http://localhost:4000 > workload.jsonl
   python3 workload_from_logs.py --package storefront --publisher-log server.log > workload.jsonl
   python3 workload_from_logs.py --package storefront --rows executions.jsonl > workload.jsonl
-  python3 eval.py query-replay --set <set-dir> --queries workload.jsonl --label perf-01
 
-The queries people actually ran, each with how often it ran, in the format
-`query-replay --queries` reads (one JSON object per line: `query`, `count`,
-`modelPath`, `givens`, and `surface` when the rows name one).
+The queries people actually ran, each with how often it ran, in the format the
+evaluation loop's speed run reads (`queries` under [speed] in loop.toml; one JSON
+object per line: `query`, `count`, `modelPath`, `givens`, `loggedMs`, and
+`surface` when the rows name one). `loggedMs` is the middle of the times the log
+holds for the query. It is left out when the log holds none.
 
 Three inputs:
 
@@ -58,7 +59,9 @@ seconds would have avoided, a line (`reuse`) and in total (`reuse()` has the
 rule).
 
 A query that names givens without their values cannot be replayed as it ran:
-it is left out and counted, never guessed. A refused query (access denied, a
+it is counted apart, never guessed. Its line has `givenKeys`, the names it still
+needs, and the evaluation loop times it only with values a person set.
+`--given NAME=VALUE` gives one here. A refused query (access denied, a
 source not queryable: 403 or 404, or an `outcome` of `denied_*` or
 `refused_*`) and a failed one (any other status not 2xx) are left out and
 counted apart. Identical queries (same text, model and givens) are one line.
@@ -90,7 +93,11 @@ import pathlib
 import re
 import sys
 import urllib.parse
+import statistics
 from typing import Any, Iterable
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import publisher_client  # noqa: E402
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 QUERY_LINE = re.compile(
@@ -126,6 +133,11 @@ SUITE_LEAST = 12
 BATCH_GAP_S = 60
 SUITE_STRETCH = 10
 SUITE_STRETCHES = 8
+
+
+# What the evaluation loop writes into queries of its own: the always-true filter of a timed query (measure_replay.cold_query and
+# cold_source), and the name of its row counts (simulate, reconcile_jobs). Its other queries carry nothing.
+LOOPS_OWN = re.compile(r"'cold-[\w-]+' = 'cold-|\brows__ is count\(\)")
 
 
 def refusal(status: int | None, outcome: str | None) -> str | None:
@@ -233,27 +245,92 @@ def from_publisher_log(lines: Iterable[str], package: str,
                "version": payload.get("versionId") or (rec.get("query") or {}).get("versionId")}
 
 
-def logs_client():
-    """publisher_rest, which reads the logs store. Imported only for
-    --publisher, so the other two inputs need nothing beside this file."""
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
-                           / "eval-answer" / "scripts"))
-    import publisher_rest
-    return publisher_rest
+# A Publisher with the logs store writes each query, tool call and table
+# build it handles to publisher_data/logs/logs.duckdb and serves them as the
+# `logs` package in the `logs` environment. These read it through the
+# ordinary query route. Every row carries the store's own `event_id` and
+# `recorded_at`, so a reader keys its rows on `event_id`, and pulling the
+# same window twice adds nothing twice.
+LOGS_ENVIRONMENT = "logs"
+LOGS_PACKAGE = "logs"
+LOGS_MODEL = "logs.malloy"
+LOGS_PAGE = 1000
+
+
+class LogsStoreMissing(RuntimeError):
+    """The server answered 404 for the logs environment or package."""
+
+
+def logs_missing_said(base: str, fallback: str) -> str:
+    """The one-line fix for a server with no logs package to read."""
+    return (f"{base} has no logs package to read (404 for environment `{LOGS_ENVIRONMENT}`, "
+            f"package `{LOGS_PACKAGE}`): the logs store is off there (PUBLISHER_LOGS_ENABLED or "
+            f"PUBLISHER_LOGS_PACKAGE_ENABLED is false), or the release is older than the store. Fix: read its log "
+            f"instead, with {fallback}")
+
+
+def malloy_literal(text: str) -> str:
+    """A Malloy string literal, quotes included.
+
+    Single quotes and backslashes are escaped rather than stripped: an id is an
+    opaque token from a host, and silently rewriting one produces a query for a
+    DIFFERENT row that returns data and looks like a success.
+    """
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def logs_page_query(source: str, fields: list[str], where: str | None,
+                    after: str | None, page: int) -> str:
+    """One page of a logs `source`: rows after `after` in `event_id` order."""
+    conds = ([f"({where})"] if where else []) + (
+        [f"event_id > {malloy_literal(after)}"] if after is not None else [])
+    return ("run: " + source + " -> {\n"
+            + (f"  where: {' and '.join(conds)}\n" if conds else "")
+            + f"  select: {', '.join(fields)}\n"
+            + "  order_by: event_id\n"
+            + f"  limit: {page}\n}}")
+
+
+def logs_rows(base: str, source: str, fields: list[str], where: str | None = None,
+              fallback: str = "--log", page: int | None = None) -> list[dict[str, Any]]:
+    """Every row of `source` in the server's logs package, in `event_id` order.
+
+    Pages on `event_id` with an explicit `limit:` a page, so a long history is
+    never cut at the server's default row limit. `fields` must include
+    `event_id`. Raises LogsStoreMissing, whose message is the fix and names
+    `fallback`, when the server answers 404."""
+    if "event_id" not in fields:
+        raise ValueError("fields must include event_id: the pages are keyed on it")
+    page = page or LOGS_PAGE
+    url = f"{base.rstrip('/')}/api/v0/environments/{LOGS_ENVIRONMENT}/packages/{LOGS_PACKAGE}/models/{LOGS_MODEL}/query"
+    out: list[dict[str, Any]] = []
+    after = None
+    while True:
+        try:
+            got = json.loads(publisher_client.send(url, {"query": logs_page_query(source, fields, where, after, page), "compactJson": True},
+                                                   180, publisher_client.token_headers(url)))
+        except publisher_client.CannotAsk as exc:
+            if exc.status == 404:
+                raise LogsStoreMissing(logs_missing_said(base, fallback)) from None
+            raise
+        batch = json.loads(got["result"])
+        out.extend(batch)
+        if len(batch) < page:
+            return out
+        after = batch[-1]["event_id"]
 
 
 def from_store(base: str, package: str,
                environment: str | None = None) -> Iterable[dict[str, Any]]:
     """The package's queries from the server's logs store, as
     `from_publisher_log` reads the same requests."""
-    publisher_rest = logs_client()
-    where = f"`package` = {publisher_rest.malloy_literal(package)}"
+    where = f"`package` = {malloy_literal(package)}"
     if environment is not None:
-        where += f" and environment = {publisher_rest.malloy_literal(environment)}"
+        where += f" and environment = {malloy_literal(environment)}"
     fields = ["event_id", "recorded_at", "environment", "model_path", "query_name",
               "requested_source", "ad_hoc", "outcome", "status", "given_names", "version", "duration_ms", "decision",
               "scanned_bytes"]
-    for r in publisher_rest.logs_rows(base, "queries", fields, where=where,
+    for r in logs_rows(base, "queries", fields, where=where,
                                       fallback="--publisher-log <its log at debug level>"):
         at = stamp(r.get("recorded_at"))
         # A left-out row keeps its environment: two environments are two
@@ -265,7 +342,10 @@ def from_store(base: str, package: str,
             continue
         ran = {"scanned": number(r.get("scanned_bytes")), "ran": 1}
         if r.get("given_names"):
-            yield {"skip": "names givens without their values", "at": at, "environment": env, **ran}
+            text = {} if r.get("ad_hoc") or not r.get("query_name") else {
+                "query": query_text({"queryName": r["query_name"], "sourceName": r.get("requested_source")}),
+                "modelPath": r.get("model_path"), "count": 1, "givenKeys": sorted(r["given_names"]), "ms": number(r.get("duration_ms"))}
+            yield {"skip": "names givens without their values", "at": at, "environment": env, **ran, **text}
             continue
         if r.get("ad_hoc") or not r.get("query_name"):
             yield {"skip": "ad-hoc query text is not in the logs store", "at": at,
@@ -307,7 +387,10 @@ def from_records(records: Iterable[dict[str, Any]], package: str, environment: s
         filled = {k: fill[k] for k in missing if k in fill} if fill else {}
         if len(filled) < len(set(missing)):
             yield {"skip": "names givens without their values", "at": at, "environment": env,
-                   "scanned": number(r.get("scannedBytes")), "ran": int(r.get("count") or 1)}
+                   "scanned": number(r.get("scannedBytes")), "ran": int(r.get("count") or 1),
+                   "query": query_text(r), "modelPath": r.get("modelPath"), "count": int(r.get("count") or 1), "surface": r.get("surface") or None,
+                   "givens": {**{k: v for k, v in (r.get("givens") or {}).items() if v is not None}, **filled} or None,
+                   "givenKeys": sorted(set(missing) - set(filled)), "ms": number(r.get("durationMs"))}
             continue
         yield {"query": query_text(r), "modelPath": r.get("modelPath"),
                "givens": {**(r.get("givens") or {}), **filled} or None, "count": int(r.get("count") or 1),
@@ -616,7 +699,8 @@ def with_logged(lines: list[dict[str, Any]], runs: list[list[dict[str, Any]]], i
     out = []
     for line, its in zip(lines, runs):
         known = times and all(it.get("at") is not None and it["count"] == 1 for it in its)
-        out.append({**line, "logged": {**counted(its, days), "log": log,
+        took = [it["ms"] for it in its if it.get("ms") is not None]
+        out.append({**line, **({"loggedMs": round(statistics.median(took), 1)} if took else {}), "logged": {**counted(its, days), "log": log,
                                        **({"at": sorted(round(it["at"] - first, 1) for it in its)} if known else {})}})
     return out
 
@@ -637,7 +721,7 @@ def workload(items: Iterable[dict[str, Any]], runs: list[list[dict[str, Any]]] |
         if not it.get("query") or not it.get("modelPath"):
             skipped["no query text or model path"] = skipped.get("no query text or model path", 0) + 1
             continue
-        key = (it["query"], it["modelPath"], json.dumps(it.get("givens"), sort_keys=True),
+        key = (it["query"], it["modelPath"], json.dumps([it.get("givens"), it.get("givenKeys")], sort_keys=True),
                it.get("surface") or "", it.get("environment") or "", it.get("group") or "", it.get("why_test") or "")
         if it.get("session"):
             sessions.setdefault(key, set()).add(str(it["session"]))
@@ -726,7 +810,7 @@ def main(argv: list[str] | None = None) -> int:
                          "as 600,3600,86400")
     ap.add_argument("--run-times", action="store_true",
                     help="also write when each run started, in seconds from the log's first. Only a warehouse billed "
-                         "while it runs needs it (reference/cost-model.md)")
+                         "while it runs needs it")
     ap.add_argument("--repeated-sessions", type=int, default=REPEATED_SESSIONS, metavar="N",
                     help="in how many sessions a question must come before its caller or its timing can mark it a "
                          f"likely test. Default {REPEATED_SESSIONS}")
@@ -752,13 +836,15 @@ def main(argv: list[str] | None = None) -> int:
     if a.publisher:
         try:
             items = list(from_store(a.publisher, a.package, a.environment))
-        except logs_client().LogsStoreMissing as exc:
+        except LogsStoreMissing as exc:
             print(exc, file=sys.stderr)
             return 2
     else:
         with open(a.publisher_log or a.rows, encoding="utf-8", errors="replace") as f:
             items = list(from_publisher_log(f, a.package, a.environment) if a.publisher_log
                          else from_rows(f, a.package, a.environment, givens))
+    items = [{"skip": "sent by the evaluation loop", "at": it.get("at"), "environment": it.get("environment")}
+             if LOOPS_OWN.search(it.get("query") or "") else it for it in items]
     # Two packages of one name in two environments are two packages: their
     # queries are not one workload.
     envs = sorted({it["environment"] for it in items if it.get("environment")})
@@ -774,12 +860,15 @@ def main(argv: list[str] | None = None) -> int:
     windows = sorted({int(w) for w in windows})
     runs: list[list[dict[str, Any]]] = []
     lines, skipped = workload(with_reuse(items, windows) if windows else items, runs)
+    # What names givens without their values: the same lines, each with the names it still needs.
+    wait_runs: list[list[dict[str, Any]]] = []
+    waits, _ = workload([{k: v for k, v in it.items() if k not in ("skip", "ran")} for it in items if it.get("skip") and it.get("query")], wait_runs)
     given_to = sum(1 for w in lines if w.pop("given_here", False))
     # Every row's time, a left-out one's included: the window is how long the
     # logs cover, and a run of named views among mostly ad-hoc traffic is still
     # that many runs over the whole window.
     days = a.days or window_days(items)
-    if lines and days is None:
+    if (lines or waits) and days is None:
         print("Invalid input: no query carries a timestamp, so the window it covers is unknown and "
               "its counts cannot be made runs a day. Fix: pass --days <the window in days>",
               file=sys.stderr)
@@ -787,7 +876,7 @@ def main(argv: list[str] | None = None) -> int:
     lines = with_logged(lines, runs, items, days or 1.0, a.run_times)
     total = sum(w["count"] for w in lines)
     out = sorted((weighed(w, a.likely_tests) for w in lines), key=lambda w: -w["count"])
-    for w in per_day(out, days or 1.0):
+    for w in per_day(out + with_logged(waits, wait_runs, items, days or 1.0, a.run_times), days or 1.0):
         print(json.dumps(w))
     refused = sum(n for why, n in skipped.items() if why.startswith("refused"))
     # One query is on a line of its own for each surface and group its runs fall in: it is one query.
@@ -811,13 +900,17 @@ def main(argv: list[str] | None = None) -> int:
     if givens:
         print(f"--given {', '.join(givens)} was given to {given_to} of {len(lines)} lines, which had no givens or named "
               f"them without a value; their times are for that caller", file=sys.stderr)
+    if waits:
+        names = ", ".join(sorted({k for w in waits for k in w["givenKeys"]}))
+        print(f"{len(waits)} queries ({sum(w['count'] for w in waits)} runs) name givens whose values the log does not hold: {names}. Their lines "
+              f"say so in `givenKeys`. The evaluation loop times them once `givens` under [speed] holds a value for each", file=sys.stderr)
     if not lines and skipped.get("no request body (the log is not at debug level)"):
         print("Fix: restart Publisher with PUBLISHER_LOGGING_LEVEL=debug for the capture window",
               file=sys.stderr)
     if skipped.get("ad-hoc query text is not in the logs store"):
         print("To replay the ad-hoc queries too: run Publisher with PUBLISHER_LOGGING_LEVEL=debug "
               "for the capture window and read its log with --publisher-log", file=sys.stderr)
-    return 0 if lines else 1
+    return 0 if lines or waits else 1
 
 
 if __name__ == "__main__":

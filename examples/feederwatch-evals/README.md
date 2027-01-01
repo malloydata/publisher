@@ -5,8 +5,8 @@ SPDX-License-Identifier: MIT
 
 # FeederWatch evals
 
-Evaluation material for the FeederWatch models, and two recorded runs of the eval loop
-(`skills/eval-loop`) you can read without running anything. Publisher never loads this folder by
+Evaluation material for the FeederWatch models, and two recorded runs you can read without running anything.
+An earlier evaluation loop made them. The one there is now is `skills/eval-loop`, and it does not read this set. Publisher never loads this folder by
 default.
 
 | Folder | What it is |

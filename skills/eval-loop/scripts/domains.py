@@ -17,7 +17,7 @@ Each domain has two targets, and nothing is set per query:
   its slowest repeat (`max_ms`), as must each report's load time
   (report_load_ms).
 
-They live in the set's eval.toml:
+They are the [performance] settings:
 
     [performance]
     serving = "lake"            # or "warehouse", or "either": where stored tables may live
@@ -48,10 +48,8 @@ from __future__ import annotations
 import math
 import pathlib
 import re
-import sys
 from typing import Any
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "eval-answer" / "scripts"))
 import config  # noqa: E402
 import rules  # noqa: E402
 
@@ -64,7 +62,6 @@ LAKE_SLOTS = 4
 # placeholder until a replay of a report's tiles in parallel times it. Set
 # `warehouse_slots` to your warehouse's concurrency.
 WAREHOUSE_SLOTS = 8
-DOMAIN_KEYS = ("freshness_hours", "tail_ms")
 LOAD_BASIS = "estimate"
 ARTIFACT = re.compile(r"^\s*##\|?\s*artifact\b", re.M)
 
@@ -75,7 +72,7 @@ def settings(get: Any) -> dict[str, Any]:
     and is read when the new one is unset."""
     serving = get("serving") or "lake"
     if serving not in SERVINGS:
-        raise SystemExit(f"Invalid eval.toml on 'performance.serving': expected one of "
+        raise SystemExit(f"Invalid setting 'performance.serving': expected one of "
                          f"{', '.join(SERVINGS)}, got {serving!r}. Fix: serving = \"lake\"")
     fresh = get("freshness_hours") or get("max_staleness_hours") or DEFAULT_FRESHNESS_HOURS
     return {"serving": serving, "freshness_hours": float(fresh),
@@ -148,12 +145,6 @@ def surfaces_of(row: dict[str, Any]) -> dict[str, float | int]:
     if row.get("surface"):
         return {str(row["surface"]): runs_a_day(row.get("count") or 1)}
     return {}
-
-
-def runs_text(n: float | int, width: int) -> str:
-    """A runs-a-day count for a report column: whole numbers as they are, a
-    fraction to two places."""
-    return f"{n:{width},.0f}" if float(n).is_integer() else f"{n:{width}.2f}"
 
 
 def reports_of(row: dict[str, Any], reports: set[str]) -> list[str]:
@@ -272,9 +263,7 @@ def check(rows: list[dict[str, Any]], preds: list[dict[str, Any]], builds: list[
 
 
 def _p95(pairs: list[tuple[float, int]]) -> float | None:
-    """The weighted p95: Measure's rule (boxes/measure_rules.weighted_percentile)."""
-    from boxes.measure_rules import weighted_percentile
-    return weighted_percentile(pairs, 0.95)
+    return rules.weighted_percentile(pairs, 0.95)
 
 
 def misses(results: list[dict[str, Any]]) -> list[str]:

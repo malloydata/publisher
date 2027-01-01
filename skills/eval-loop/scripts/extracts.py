@@ -40,15 +40,11 @@ from __future__ import annotations
 
 import pathlib
 import re
-import sys
 from typing import Any
 
-HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import config  # noqa: E402
 import rules  # noqa: E402
-from boxes import measure_rules  # noqa: E402
 
 KIND = "extract"
 
@@ -258,9 +254,9 @@ def base_columns(name: str, defs: dict[str, str], seen: frozenset[str] = frozens
 
 
 def query_fields(row: dict[str, Any]) -> set[str]:
-    """Every field a query reads (measure_rules.query_fields, the one reader),
+    """Every field a query reads (rules.query_fields),
     from a measured row's shape."""
-    return set(measure_rules.query_fields(row.get("shape")))
+    return set(rules.query_fields(row.get("shape")))
 
 
 def needs(row: dict[str, Any], model: dict[str, Any]) -> dict[str, set[str]]:

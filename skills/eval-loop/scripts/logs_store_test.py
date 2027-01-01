@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reading a Publisher's logs store (publisher_rest.logs_rows), against a
+"""Reading a Publisher's logs store (workload_from_logs.logs_rows), against a
 replay of a real server's.
 
 `testdata/logs_store_live.json` was recorded from one Publisher: the
@@ -17,8 +17,8 @@ import urllib.error
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
-import publisher_rest  # noqa: E402
+sys.path.insert(0, str(HERE))
+import workload_from_logs  # noqa: E402
 
 LIVE = json.loads((HERE / "testdata" / "logs_store_live.json").read_text())
 BASE = "http://publisher.test"
@@ -65,7 +65,7 @@ def replay(test: unittest.TestCase):
         sent.append(body["query"])
         return Response(json.dumps(answers[key]).encode())
 
-    with mock.patch.object(publisher_rest, "LOGS_PAGE", 4), \
+    with mock.patch.object(workload_from_logs, "LOGS_PAGE", 4), \
             mock.patch("urllib.request.urlopen", urlopen):
         yield sent
 
@@ -78,15 +78,15 @@ def not_found(req, timeout=None):
 
 class Pages(unittest.TestCase):
     def test_every_page_has_an_explicit_limit_and_starts_after_the_last_id(self):
-        first = publisher_rest.logs_page_query("queries", ["event_id"], "x = 1", None, 4)
-        later = publisher_rest.logs_page_query("queries", ["event_id"], None, "ab'c", 4)
+        first = workload_from_logs.logs_page_query("queries", ["event_id"], "x = 1", None, 4)
+        later = workload_from_logs.logs_page_query("queries", ["event_id"], None, "ab'c", 4)
         self.assertEqual(first, "run: queries -> {\n  where: (x = 1)\n  select: event_id\n"
                                 "  order_by: event_id\n  limit: 4\n}")
         self.assertIn("where: event_id > 'ab\\'c'\n", later)
 
     def test_rows_reads_until_a_short_page(self):
         with replay(self) as sent:
-            rows = publisher_rest.logs_rows(BASE, "queries", ["event_id", "recorded_at", "record"],
+            rows = workload_from_logs.logs_rows(BASE, "queries", ["event_id", "recorded_at", "record"],
                                    where="environment != 'logs'")
         # 16 rows: four full pages, then an empty one.
         self.assertEqual((len(rows), len(sent)), (16, 5))
@@ -94,9 +94,9 @@ class Pages(unittest.TestCase):
 
     def test_a_404_says_to_read_the_log_instead(self):
         with mock.patch("urllib.request.urlopen", not_found):
-            with self.assertRaises(publisher_rest.LogsStoreMissing) as cm:
-                publisher_rest.logs_rows(BASE, "queries", ["event_id"], fallback="--publisher-log")
-        self.assertEqual(str(cm.exception), publisher_rest.logs_missing_said(BASE, "--publisher-log"))
+            with self.assertRaises(workload_from_logs.LogsStoreMissing) as cm:
+                workload_from_logs.logs_rows(BASE, "queries", ["event_id"], fallback="--publisher-log")
+        self.assertEqual(str(cm.exception), workload_from_logs.logs_missing_said(BASE, "--publisher-log"))
         self.assertIn("older than the store. Fix: read its log instead, with --publisher-log",
                       str(cm.exception))
 

@@ -28,50 +28,17 @@ while it answers from or writes a table it stores (`lake_usd_per_compute_hour`,
 per second), and storage by the GB-month. A query the warehouse answers costs
 nothing in the lake.
 
-The read forecast (`read_forecast`) is measured, not modeled, wherever it
-can be: see reference/query-performance.md, "4b. Simulate, before building".
+The read forecast (`read_forecast`) is measured, not modeled, wherever it can be.
 """
 from __future__ import annotations
 
 import bisect
 import functools
 import math
-import re
 from typing import Any, Iterable
-
-import rules
 
 BILLINGS = ("bytes", "time", "uptime", "fixed")
 DAY_S = 86_400
-
-# The price card: every `[performance]` input that prices a query, a build or
-# a stored byte, or bounds an option, as (column, type, allowed values). It is
-# the price card columns of record.py's `workflow` row; reference/latency-data.md gives each
-# its unit and what null means.
-PRICE_CARD: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (
-    ("warehouse_billing", "varchar", (*BILLINGS, "")),
-    ("usd_per_tib_scanned", "double", None), ("usd_per_tb_scanned", "double", None),
-    ("min_bytes_per_query", "double", None), ("free_tib_per_month", "double", None),
-    ("usd_per_compute_hour", "double", None),
-    ("auto_suspend_seconds", "double", None), ("min_resume_seconds", "double", None),
-    ("active_hours_per_day", "double", None), ("usd_per_gb_month", "double", None),
-    ("lake_usd_per_compute_hour", "double", None), ("lake_usd_per_gb_month", "double", None),
-    ("lake_free_compute_hours_per_month", "double", None), ("lake_free_storage_gb", "double", None),
-    ("table_read_ms", "double", None), ("stored_scan_rows_per_second", "double", None),
-    ("stored_distinct_rows_per_second", "double", None), ("build_factor", "double", None),
-    ("max_query_ms", "double", None), ("max_staleness_hours", "double", None),
-    # Whether any warehouse price came from LIST_PRICES (`list_price`) or
-    # all from the set (`price_card`), and which ones did (with_list_prices).
-    ("price_basis", "varchar", ("price_card", "list_price", "")), ("list_priced", "varchar", None))
-PRICE_COLUMNS = tuple(c for c, _, _ in PRICE_CARD)
-
-
-def price_card(get: Any) -> dict[str, Any]:
-    """The card from a `[performance]` reader (`get(key)`), with the billing
-    mode billing() resolves, so no reader infers it a second way."""
-    card = {c: get(c) for c in PRICE_COLUMNS}
-    card["warehouse_billing"] = billing(card)
-    return card
 
 
 TIB = 2 ** 40
@@ -86,7 +53,6 @@ MIN_BYTES = 10 * MIB    # BigQuery bills at least 10 MiB a query
 # that card leaves unset stays unknown.
 LIST_PRICES: dict[str, Any] = {"warehouse_billing": "bytes", "usd_per_tib_scanned": 6.25,
                                "min_bytes_per_query": MIN_BYTES, "usd_per_gb_month": 0.02 / 1.073741824}
-PRICE_BASES = ("price_card", "list_price")
 # The connection dialects LIST_PRICES is the list price of. A source on any
 # other (DuckDB on local files, Postgres) has no public price per byte: priced
 # at BigQuery's, a DuckDB forecast showed dollars nobody pays.
@@ -154,13 +120,13 @@ def with_list_prices(obj: dict[str, Any], dialects: set[str | None] | None = Non
 def per_byte(obj: dict[str, Any]) -> float | None:
     """Dollars per byte scanned: `usd_per_tib_scanned` (BigQuery's unit) or
     `usd_per_tb_scanned` (per 10^12 bytes). None when neither is set."""
-    if obj.get("usd_per_tib_scanned") and obj.get("usd_per_tb_scanned"):
-        raise SystemExit("Invalid eval.toml on 'performance': both usd_per_tib_scanned and "
+    if obj.get("usd_per_tib_scanned") is not None and obj.get("usd_per_tb_scanned") is not None:
+        raise SystemExit("Invalid setting 'performance': both usd_per_tib_scanned and "
                          "usd_per_tb_scanned are set; expected one. Fix: keep usd_per_tib_scanned "
                          "(BigQuery's unit) and delete usd_per_tb_scanned")
-    if obj.get("usd_per_tib_scanned"):
+    if obj.get("usd_per_tib_scanned") is not None:
         return obj["usd_per_tib_scanned"] / TIB
-    if obj.get("usd_per_tb_scanned"):
+    if obj.get("usd_per_tb_scanned") is not None:
         return obj["usd_per_tb_scanned"] / 1e12
     return None
 
@@ -172,12 +138,12 @@ def billing(obj: dict[str, Any]) -> str | None:
     b = obj.get("warehouse_billing")
     if b:
         if b not in BILLINGS:
-            raise SystemExit(f"Invalid eval.toml on 'performance.warehouse_billing': expected one "
+            raise SystemExit(f"Invalid setting 'performance.warehouse_billing': expected one "
                              f"of {', '.join(BILLINGS)}, got {b!r}. Fix: warehouse_billing = \"bytes\"")
         return b
     if per_byte(obj) is not None:
         return "bytes"
-    if obj.get("usd_per_compute_hour"):
+    if obj.get("usd_per_compute_hour") is not None:
         return "uptime"
     return None
 
@@ -209,41 +175,6 @@ def scan_usd(scanned: float | None, obj: dict[str, Any], tables: int = 1) -> flo
         return 0.0
     price = per_byte(obj)
     return None if billed is None or price is None else billed * price
-
-
-def query_usd_sql(ran_on: str, ms: str, scanned: str, p: str = "p") -> str:
-    """query_usd as a DuckDB SQL expression over a price card row aliased
-    `p`, for the history model: the same rule and constants, so a metric the
-    model shows and one the simulator forecasts are priced alike."""
-    per = (f"coalesce({p}.usd_per_tib_scanned / {TIB}.0, {p}.usd_per_tb_scanned / 1e12)")
-    # install() writes the billing mode billing() resolves into the price
-    # card, so the SQL never infers it a second way.
-    billing = f"{p}.warehouse_billing"
-    scan = (f"(case when {scanned} is null then null when {scanned} = 0 then 0.0 "
-            f"else greatest({scanned}, coalesce({p}.min_bytes_per_query, {MIN_BYTES})) * {per} end)")
-    return (f"(case when {ran_on} = '{rules.LAKE}' "
-            f"then {ms} / 3600000.0 * {p}.lake_usd_per_compute_hour "
-            f"when {billing} = 'bytes' then {scan} "
-            f"when {billing} = 'fixed' then 0.0 end)")
-
-
-def query_usd(ran_on: str, ms: float | None, scanned: float | None,
-              obj: dict[str, Any]) -> float | None:
-    """What one query cost where it ran: in the lake, compute time at the
-    lake's rate; on the warehouse, its scan, or nothing on a fixed-cost
-    database. None on a warehouse billed by uptime, where one query has no
-    cost of its own (see warehouse_usd), on one billed by the compute a query
-    uses (NOT_BY_SECONDS), and when its time or the rate it needs is unknown:
-    never $0."""
-    if ran_on == rules.LAKE:
-        rate = obj.get("lake_usd_per_compute_hour")
-        return None if rate is None or ms is None else ms / 3.6e6 * rate
-    b = billing(obj)
-    if b == "bytes":
-        return scan_usd(scanned, obj)
-    if b == "fixed":
-        return 0.0
-    return None
 
 
 def cache_rate(row: dict[str, Any], obj: dict[str, Any]) -> float:
@@ -278,7 +209,7 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
     if b == "bytes" and per_byte(obj) is None:
         return None, "warehouse_billing is bytes but no per-byte price (usd_per_tib_scanned) is set"
     if b == "bytes":
-        unit = (f"${obj['usd_per_tib_scanned']:g}/TiB" if obj.get("usd_per_tib_scanned")
+        unit = (f"${obj['usd_per_tib_scanned']:g}/TiB" if obj.get("usd_per_tib_scanned") is not None
                 else f"${obj['usd_per_tb_scanned']:g}/TB")
         unpriced = (sum(1 for q in live if q["bytes"] is None),
                     sum(1 for t in builds if t["bytes"] is None))
@@ -451,16 +382,16 @@ def speed_key(row: dict[str, Any]) -> str:
 
 def read_speed_known(row: dict[str, Any], obj: dict[str, Any]) -> bool:
     """Whether the speed that forecasts `row` on a stored copy is this
-    target's: calibrated (simulate --calibrate) or set in eval.toml."""
+    target's: calibrated or set."""
     return bool(obj.get(speed_key(row)))
 
 
 def read_speed_source(obj: dict[str, Any], key: str) -> str:
     """Where a stored copy's read speed `key` comes from, in words: a
     calibration (simulate --calibrate, which says the replay it measured) or
-    eval.toml's [performance]. The one place the simulator's label for a read
+    the settings. The one place the simulator's label for a read
     speed is built."""
-    return (obj.get("read_speed_sources") or {}).get(key) or f"{key} in eval.toml"
+    return (obj.get("read_speed_sources") or {}).get(key) or f"{key} as set"
 
 
 def stored_read_ms(table: dict[str, Any], row: dict[str, Any],
@@ -718,43 +649,80 @@ def pays(reads: float | None, need: tuple[float | None, float | None]) -> str | 
     return "about even" if reads < need[1] else "yes"
 
 
+def day_cost(prices: dict[str, Any], queries: dict[str, dict[str, Any]], tables: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
+    """What a day of `queries` costs with `tables` stored, and with none what it costs now.
+
+    `prices` is a run's row, with `managed`: whether the tables are copies in managed storage, which then answers and stores
+    them. `queries`: {id: runs a day, and the ms and bytes of one live run}. A table: `reads` ({id: ms and bytes of one run
+    it answers}), `build_ms`, `build_bytes`, `stored_bytes`, `refreshes_per_day`. A query that several tables answer counts at the
+    cheapest of them. It is counted first in what the warehouse bills (`unit`: bytes read, or ms it works), and dollars are that
+    times the price. `parts` holds the dollars of each part as (low, high), None when a price or a number is missing; `usd` adds
+    the known ones up, and `unknown` names the others. `amount` is the one number two sets of tables are compared by. A query
+    whose bytes (or time) nobody knows is left out on every side, and named in `left_out`. `reads_in`: what a read of a table is counted in."""
+    tables, managed = list(tables), bool(prices.get("managed"))
+    store, hourly = prices.get("store_usd_per_gb_month"), prices.get("store_usd_per_compute_hour")
+    obj = {"usd_per_tib_scanned": prices.get("usd_per_tib"), "usd_per_compute_hour": prices.get("usd_per_compute_hour"),
+           "usd_per_gb_month": store, "lake_usd_per_gb_month": store, "lake_usd_per_compute_hour": hourly}
+    timed = [q for q in queries.values() if q["ms"] is not None]
+    unit = measured_in(obj, timed)
+    known = {i: q for i, q in queries.items() if q[unit] is not None}
+    live, reads, by = [], [], "ms" if managed else unit
+    for i, q in known.items():
+        its = [t["reads"][i] for t in tables if i in t["reads"] and t["reads"][i][by] is not None]
+        (reads if its else live).append({**(min(its, key=lambda r: r[by]) if its else q), "count": q["runs"], "cache": 0.0})
+    builds = [{"ms": t["build_ms"], "bytes": t["build_bytes"], "per_day": t["refreshes_per_day"]} for t in tables]
+    built = [b for b in builds if b[unit] is not None]
+    here = live + ([] if managed else reads)        # what the warehouse answers
+
+    def usd(qs: list[dict[str, Any]], bs: list[dict[str, Any]]) -> tuple[float, float] | None:
+        low, high = warehouse_bounds(obj, qs, bs, 0)
+        return None if low is None or high is None else (low, high)
+
+    def lake(ms: float | None) -> float | None:
+        return lake_usd(obj, 0.0, ms, 0)[0]
+    read_ms = sum(r["ms"] * r["count"] for r in reads) if managed else 0.0
+    write_ms = (None if any(b["ms"] is None for b in builds) else sum(b["ms"] * b["per_day"] for b in builds)) if managed else 0.0
+    stored = None if any(t["stored_bytes"] is None for t in tables) else sum(t["stored_bytes"] for t in tables)
+    kept = storage_usd(obj, stored, "usd_per_gb_month")
+    building = usd([], builds)
+    parts = {"still live": usd(live, []), "from the table": ((lake(read_ms),) * 2 if lake(read_ms) is not None else None) if managed else usd(reads, []),
+             "builds": None if building is None or lake(write_ms) is None else tuple(x + lake(write_ms) for x in building),
+             "storage": None if kept is None else (kept, kept)}
+    whole = usd(here, built)        # one sum, so that a warehouse billed while it runs is never up for more than a day
+    rest = [parts["storage"], *([parts["from the table"], (lake(write_ms),) * 2 if lake(write_ms) is not None else None] if managed else [])]
+    total = None if whole is None else tuple(x + sum(r[n] for r in rest if r) for n, x in enumerate(whole))
+    used = {"bytes": day_bytes(obj, here, built, 0) if unit == "bytes" else None, "ms": day_ms(here, built, 0)}
+    return {"unit": unit, "billing": billing(obj), "parts": parts, "usd": total, "unknown": [k for k, v in parts.items() if v is None],
+            "builds_known": len(built) == len(builds),
+            "bytes": used["bytes"], "work_ms": used["ms"], "left_out": sorted(set(queries) - set(known)), "reads_in": by,
+            "query_ms": sum(q["ms"] * q["count"] for q in live + reads if q["ms"] is not None),
+            "amount": total[0] if total is not None else used[unit]}
+
+
+def build_pays(prices: dict[str, Any], queries: dict[str, dict[str, Any]], table: dict[str, Any]) -> tuple[str | None, float, float | None]:
+    """Whether a table's reads pay for its builds (pays), the reads between two builds, and how many it needs. In what the
+    warehouse bills, over the queries it answers and whose cost is known both ways."""
+    managed, unit = bool(prices.get("managed")), day_cost(prices, queries)["unit"]
+    obj = {"usd_per_tib_scanned": prices.get("usd_per_tib"), "usd_per_compute_hour": prices.get("usd_per_compute_hour")}
+    both = [(queries[i], r) for i, r in table["reads"].items() if None not in (queries[i][unit], r[unit])]
+    runs = sum(q["runs"] for q, _ in both)
+    one = (lambda n: billed_bytes(n, obj)) if unit == "bytes" else (lambda n: n)
+    build = table["build_bytes" if unit == "bytes" else "build_ms"]
+    if not runs or build is None or not table["refreshes_per_day"]:
+        return None, 0.0, None
+    was = sum(one(q[unit]) * q["runs"] for q, _ in both) / runs
+    read = 0.0 if managed else sum(one(r[unit]) * q["runs"] for q, r in both) / runs
+    need = break_even((one(build),) * 2, was, (read, read))
+    return pays(runs / table["refreshes_per_day"], need), runs / table["refreshes_per_day"], need[0]
+
+
 # Publisher names a source it refused `<name>@file://<its file>`: a path on the machine that ran the dry run.
 FILE_MARK = "@file://"
-# The keys of a table, and of what is told of one, that hold its name and nothing else.
-NAME_KEYS = ("name", "plan_name", "source", "table")
 
 
 def short_name(name: str) -> str:
     """A table's name without its file. The whole text is the name, so a folder of any spelling is left out."""
     return name.partition(FILE_MARK)[0]
-
-
-def path_names(value: Any) -> set[str]:
-    """Every full name with a file in it that a simulation, an option or a table holds as a name."""
-    if isinstance(value, dict):
-        own = [value.get(k) for k in NAME_KEYS] + list(value.get("never_picked") or {})
-        return {x for x in own if isinstance(x, str) and FILE_MARK in x}.union(*map(path_names, value.values()))
-    return set().union(*map(path_names, value)) if isinstance(value, (list, tuple)) else set()
-
-
-def without_paths(text: str, names: Iterable[str] = ()) -> str:
-    """Text with each table's short name. `names` are the full names it may hold (path_names), each left out whole.
-    Any other is found by its pattern, which ends at a space or a bracket: a name known should be given."""
-    for full in sorted(names, key=len, reverse=True):
-        text = text.replace(full, short_name(full))
-    return re.sub(FILE_MARK + r"[^\s,;:)\]\"']*", "", text)
-
-
-def short_tables(tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """An option's tables with no file path in any text of them."""
-    names = path_names(tables)
-
-    def short(v: Any) -> Any:
-        if isinstance(v, dict):
-            return {k: short(x) for k, x in v.items()}
-        return [short(x) for x in v] if isinstance(v, (list, tuple)) else \
-            without_paths(v, names) if isinstance(v, str) else v
-    return short(list(tables))
 
 
 def candidate_name(t: dict[str, Any]) -> str:
@@ -781,15 +749,6 @@ def least_usd(o: dict[str, Any]) -> float:
     """The fewest dollars an option's day can cost: its price, or with none what its known parts cost (`usd_known_per_day`),
     since the rest adds to that and never takes from it."""
     return o["usd_per_day"] if o.get("usd_per_day") is not None else o.get("usd_known_per_day") or 0.0
-
-
-def compared_in(a: dict[str, Any], b: dict[str, Any]) -> str | None:
-    """The unit two options' costs are compared in: the first of dollars, bytes read and database time that both
-    have. Dollars too when one has no price and its known part alone costs as much as the other."""
-    x, y = costs_known(a), costs_known(b)
-    if "usd" in x and least_usd(b) >= x["usd"] or "usd" in y and least_usd(a) >= y["usd"]:
-        return "usd"
-    return next((u for u, _ in COMPARED_IN if u in x and u in y), None)
 
 
 def cost_order(options: list[dict[str, Any]]) -> list[int]:

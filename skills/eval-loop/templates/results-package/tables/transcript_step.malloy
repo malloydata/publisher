@@ -1,0 +1,32 @@
+##! experimental.access_modifiers
+
+#(doc) One step of one try: something the agent said, a tool call, or its result. Its key: run_id, model_version, question_id, try_n, step_n.
+source: transcript_step is duckdb.table('data/transcript_step.parquet') include {
+  public:
+    #(doc) The id of the run the try belongs to.
+    run_id
+
+    #(doc) The model version that was served for the try.
+    model_version
+
+    #(doc) The id of the question asked.
+    question_id
+
+    #(doc) Which try the step belongs to: 1, 2 or 3, or an extra try, 4 to 9.
+    try_n
+
+    #(doc) The step's place in the try, from 1.
+    step_n
+
+    #(doc) What the step is: said (what the agent wrote), tool_call (a tool it called), tool_result (what the tool returned) or asked (the loop asked it once for its final answer).
+    kind
+
+    #(doc) The tool called. Empty for what the agent wrote.
+    tool
+
+    #(doc) Whether the tool returned an error.
+    is_error
+
+    #(doc) The step in full: what the agent wrote, the arguments of the call, or the result.
+    text
+}

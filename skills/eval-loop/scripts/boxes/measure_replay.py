@@ -1,42 +1,128 @@
-"""Measure, replay instrument: run each query of a query set and time it. Stdlib only.
+"""Run one query and time it, and read what the server says of how it ran. Stdlib only.
 
-In: the workload's items (a query, its model path, givens and how often it
-runs; no rows), and a Subject. Out: a Measurement holding, per query, the
-row the replay records for it: its times, the typical (median) time, a hash
+`time_one` gives a query's row: its times, the typical (median) time, a hash
 of its rows and the rows themselves (the first ROWS_KEPT), what answered it
-(`served_by`), how many rows its source held, and any error. It never reads
-a golden and never scores.
-
-The timing of one query (`time_one`) and what it reads off each response
-are the query replay's own (`query_replay.py`): they were moved here, and
-that script now imports them from this module, so the two cannot drift.
+(`served_by`), and any error. It never reads a golden.
 """
 from __future__ import annotations
 
 import argparse
 import datetime
 import hashlib
+import itertools
 import json
 import os
 import re
 import statistics
+import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from typing import Any, Callable
 
-from boxes import measure_rules, values
-
-import ledger  # noqa: E402
-import publisher_rest  # noqa: E402
-import record_text  # noqa: E402
-
-INSTRUMENT = "replay"
-from boxes.measure_rules import ROWS_KEPT, QUERY_TIMEOUT_S, repeats as configured_repeats  # noqa: E402
+import publisher_client
+import rules
 
 # Significant digits a float keeps in `rows_sha`: Score's rule
-# (score_rules.ROWS_SHA_DIGITS). Recorded on each replay row
+# (speed_rules.ROWS_SHA_DIGITS). Recorded on each replay row
 # (`rows_sha_digits`): a hash made at another precision is not compared with
 # this one.
-from boxes.score_rules import ROWS_SHA_DIGITS  # noqa: E402
+from boxes.speed_rules import ROWS_SHA_DIGITS  # noqa: E402
+
+
+# Rows of a query kept to compare answers with: the hash covers all of them.
+ROWS_KEPT = 500
+
+
+# ------------------------------------------------------------------ one query sent, and its SQL
+
+class SignedIn(publisher_client.Package):
+    """A package on a server that wants an Authorization header. `sign_in` names the environment variable that holds it,
+    "" for none. Its value is never printed, sent in the clear to another machine, or passed on when the server redirects."""
+
+    def __init__(self, base: str, environment: str, package: str, sign_in: str = ""):
+        super().__init__(base, environment, package)
+        self.sign_in = sign_in
+
+    def send(self, url: str, body: Any = None, timeout: int = 60) -> str:
+        if not self.sign_in:
+            return publisher_client.send(url, body, timeout)
+        at = urllib.parse.urlsplit(url)
+        if not os.environ.get(self.sign_in):
+            raise publisher_client.CannotAsk(f"{self.sign_in} is not set. It holds the Authorization header for {at.hostname}")
+        if at.scheme != "https" and at.hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise publisher_client.CannotAsk(f"{self.sign_in} is not sent to {at.hostname} over plain http. Fix: name the server with https://")
+        req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
+                                     headers={} if body is None else {"Content-Type": "application/json"})
+        req.add_unredirected_header("Authorization", os.environ[self.sign_in])
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read().decode()
+        except urllib.error.HTTPError as e:
+            said = e.read().decode(errors="replace")
+            raise publisher_client.CannotAsk(f"HTTP {e.code} from {url}: {said[:400]}", publisher_client.payload_of(said), e.code) from e
+        except OSError as e:
+            raise publisher_client.CannotAsk(f"{url} did not answer: {getattr(e, 'reason', None) or e}") from e
+
+
+def _body(malloy: str, givens: dict[str, Any] | None, version: str | None) -> dict[str, Any]:
+    return {"query": malloy, "compactJson": True, **({"givens": givens} if givens else {}), **({"versionId": version} if version else {})}
+
+
+def timed_query(base: str, environment: str, package: str, model: str, malloy: str, timeout: int = 180,
+                givens: dict[str, Any] | None = None, version: str | None = None, sign_in: str = "") -> dict[str, Any]:
+    """Run a Malloy query and keep what the server says about how it ran. Never raises.
+
+    `executionTimeMs` is the server's own figure, and `roundTripMs` what this caller waited. `path` is the server's
+    path report: which table answered, each it passed over and why, and the query's shape. It is the only proof that a
+    table answered: `servedFrom` names a tier. `rowsCapped` is the server's default row limit when it cut the result
+    off: the time is real, and the rows are not the whole answer. A refusal also carries `httpStatus` and, when the
+    server names them, `errorReason`, `errorFindingCode`, and `errorExtract` when an extract refused."""
+    out: dict[str, Any] = {"rows": [], "error": None, "roundTripMs": None, "rowsCapped": None,
+                           **dict.fromkeys(("executionTimeMs", "servedFrom", "queryCostBytes", "path", "queryCorrelationId"))}
+    server = SignedIn(base, environment, package, sign_in)
+    try:
+        got = server.post(
+            f"/models/{urllib.parse.quote(model, safe='')}/query", _body(malloy, givens, version), timeout)
+    except publisher_client.CannotAsk as e:
+        # A refusal reads `HTTP 403: ...`: the address is the same on every query.
+        return {**out, "error": re.sub(r"^(HTTP \d+) from \S+: ", r"\1: ", str(e))[:400], **refusal_of(e)}
+    out["roundTripMs"] = round((time.perf_counter() - server.sent_at) * 1000, 1)
+    got = got if isinstance(got, dict) else {}
+    try:
+        rows = json.loads(got["result"]) if isinstance(got.get("result"), str) else got.get("result")
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list):
+        return {**out, "error": f"unreadable result: the answer holds no rows and no error: {json.dumps(got)[:200]}"}
+    out |= {k: got.get(k) for k in ("executionTimeMs", "servedFrom", "queryCostBytes", "path", "queryCorrelationId")}
+    limit = got.get("queryRowLimit") if got.get("queryRowLimitSource") == "server_default" else None
+    return {**out, "rows": rows, "rowsCapped": limit if limit and len(rows) >= limit else None}
+
+
+def refusal_of(e: publisher_client.CannotAsk) -> dict[str, Any]:
+    """What a refusal says beside its message. Empty when nothing answered."""
+    said = e.payload if isinstance(e.payload, dict) else {}
+    finding = said.get("finding")
+    found = {"httpStatus": e.status, "errorReason": said.get("reason"), "errorFindingCode": finding.get("code") if isinstance(finding, dict) else None,
+             "errorExtract": isinstance(said.get("extract"), dict)}
+    return {k: v for k, v in found.items() if v}
+
+
+def compiled_sql(base: str, environment: str, package: str, model: str, malloy: str, timeout: int = 60,
+                 givens: dict[str, Any] | None = None, version: str | None = None, sign_in: str = "") -> tuple[str | None, str | None]:
+    """The SQL Publisher compiles a query to, and None or why not. Never raises. The query route returns no SQL. The
+    compile route uses the same connections and the same built tables, so it gives the SQL a live answer ran."""
+    try:
+        got = SignedIn(base, environment, package, sign_in).post(
+            f"/models/{urllib.parse.quote(model, safe='')}/compile" + (f"?versionId={urllib.parse.quote(version)}" if version else ""),
+            {"source": malloy, "scope": "append", "includeSql": True, **({"givens": givens} if givens else {})}, timeout)
+    except publisher_client.CannotAsk as e:
+        return None, str(e)[:300]
+    if got.get("sql"):
+        return got["sql"], None
+    errors = [str(p.get("message")) for p in got.get("problems") or [] if p.get("severity") == "error"]
+    return None, f"compile error: {'; '.join(errors)[:200]}" if errors else "the compile route returned no sql"
 
 
 def canon(v: Any) -> Any:
@@ -69,7 +155,7 @@ def rows_sha(rows: list[Any]) -> str:
 def served_by(path: Any) -> dict[str, Any]:
     """What answered a query, from its path report: `kind` (`live` when no
     table did; `rollup`, `materialized`, `view`, `query`, `extract`
-    otherwise), and for a table its `tableId`, `origin`, `tier` and (a rollup) `grain`, the
+    otherwise), and for a table its `tableId`, `sourceName`, `origin`, `tier` and (a rollup) `grain`, the
     table's `mode` (`simulated` when the server simulates materialization)
     and `measuredOn`: `table` when the table answered, `live` when the rows,
     time and bytes came from the warehouse instead (a simulated table, which
@@ -80,8 +166,12 @@ def served_by(path: Any) -> dict[str, Any]:
     sb = (path or {}).get("servedBy") if isinstance(path, dict) else None
     if not isinstance(sb, dict):
         return {"kind": None}
-    out = {k: sb.get(k) for k in ("kind", "tableId", "origin", "tier", "mode", "measuredOn", "grain")
-           if sb.get(k) is not None}
+    # The report says a table's source and grain beside the tables it considered, not in `servedBy`.
+    used = next((c for c in path.get("considered") or [] if isinstance(c, dict) and c.get("outcome") == "used"
+                 and c.get("tableId") == sb.get("tableId")), {}) if sb.get("tableId") else {}
+    out = {k: v for k, v in {**{k: used.get(k) for k in ("sourceName", "grain")},
+                             **{k: sb[k] for k in ("kind", "tableId", "origin", "tier", "mode", "measuredOn", "grain") if k in sb}}.items()
+           if v is not None}
     read = [{k: e.get(k) for k in ("target", "generation", "dataAsOf") if e.get(k) is not None}
             for e in sb.get("extracts") or [] if isinstance(e, dict)]
     if read:
@@ -182,9 +272,9 @@ def skipped(path: Any) -> list[dict[str, Any]]:
 
 
 def shape(path: Any) -> dict[str, Any] | None:
-    """The query's shape from its path report (measure_rules.query_shape):
+    """The query's shape from its path report (rules.query_shape):
     what a table must hold to answer it."""
-    return measure_rules.query_shape(path)
+    return rules.query_shape(path)
 
 
 # --------------------------------------------------------------------------- timing
@@ -195,14 +285,12 @@ def utc_now() -> str:
 
 
 def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
-             timed_query: Callable[..., dict[str, Any]] = publisher_rest.timed_query,
-             compiled_sql: Callable[..., tuple[str | None, str | None]] = publisher_rest.compiled_sql
+             timed_query: Callable[..., dict[str, Any]] = timed_query,
+             compiled_sql: Callable[..., tuple[str | None, str | None]] = compiled_sql
              ) -> dict[str, Any]:
     """One query: a warm-up, then `a.repeats` timed calls, then its SQL's hash
-    (`sql_identity`). None is made after one that timed out. `timed_query` sends one call (publisher_rest.timed_query)
-    and `compiled_sql` asks for the SQL (publisher_rest.compiled_sql);
-    query_replay passes its own names for them, so a test that replaces those
-    names still reaches every call."""
+    (`sql_identity`). None is made after one that timed out. `timed_query` sends one call (timed_query above)
+    and `compiled_sql` asks for the SQL (compiled_sql above)."""
     cold = getattr(a, "cold", False) is True
 
     form: list[Callable[[str, str], str] | None] = [None]   # the cache-buster in use
@@ -230,7 +318,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None,
     def call(i: int, bust: bool) -> dict[str, Any]:
         buster = form[0] if bust else None
         sent = q.get("sent") or q["query"]
-        text = buster(sent, f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}") if buster else sent
+        text = buster(sent, f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}-{next(COLD_CALLS)}") if buster else sent
         got = send(text)
         if retry_once(got):
             # One retry, never more: the first attempt stays in the log as
@@ -429,6 +517,9 @@ def sql_identity(got: tuple[str | None, str | None]) -> dict[str, Any]:
 
 
 COLD_NONCE = format(int(__import__("time").time()), "x")
+# And a number no other call of this process has: two versions of a package timed in turns send the same query, and the
+# second would be answered from the result the first one left.
+COLD_CALLS = itertools.count(1)
 
 
 def cold_query(text: str, nonce: str) -> str:
@@ -489,8 +580,9 @@ def result_cache(first: dict[str, Any], timed: list[dict[str, Any]],
     """
     fb = first.get("queryCostBytes")
     tb = [c.get("queryCostBytes") for c in timed]
-    if not all(b == 0 for b in tb) or (row.get("served_by") or {}).get("kind") != "live":
-        return {}
+    by = row.get("served_by") or {}
+    if not all(b == 0 for b in tb) or by.get("kind") != "live" and by.get("tier") != "database":
+        return {}       # a table in the source's own warehouse is cached like any other. A lake's copy is not
     if isinstance(fb, (int, float)) and fb > 0:
         ft = first.get("executionTimeMs")
         ft = ft if isinstance(ft, (int, float)) else first.get("roundTripMs")
@@ -505,13 +597,12 @@ def result_cache(first: dict[str, Any], timed: list[dict[str, Any]],
 
 def unauthorized(publisher: str) -> str:
     """What a 401 means here: the token, which is read only from
-    EVAL_PUBLISHER_TOKEN (publisher_rest.auth_headers), is missing or is not
+    EVAL_PUBLISHER_TOKEN (token_sign_in), is missing or is not
     one that host takes."""
     host = urllib.parse.urlsplit(publisher).netloc or publisher
     held = (" (one is set, and that host refused it)"
             if os.environ.get("EVAL_PUBLISHER_TOKEN") else "")
     return f"401 from {host}: set EVAL_PUBLISHER_TOKEN to a token for that host{held}"
-
 
 
 # --------------------------------------------------------------------------- the box
@@ -528,225 +619,3 @@ def simulated(settings: dict[str, Any] | None, rows: list[dict[str, Any]]) -> bo
     `simulated` total is this, and the keep rule reads that total."""
     return (settings or {}).get(MATERIALIZATION_MODE) == SIMULATED or any(
         isinstance(r.get("served_by"), dict) and r["served_by"].get("mode") == SIMULATED for r in rows)
-
-
-def measurement_of(items: list[dict[str, Any]], rows: list[dict[str, Any]], source_rows: dict[str, int | None],
-                   subject_id: str, workload_id: str, started: str, ended: str,
-                   settings: dict[str, Any] | None = None) -> values.Measurement:
-    """A Measurement from replay rows, one per workload item in the same
-    order. Each item keeps what was sent (`request`, the workload item) and
-    the replay row whole (`event`), with `source_rows`: how many rows the
-    query's source held when this replay read it (query_replay.source_rows).
-    `finished` is False when any query errored."""
-    out = []
-    for it, row in zip(items, rows):
-        row = {**row, "source_rows": source_rows.get(row.get("source")) if row.get("source") else None}
-        ms = row.get("median_ms")
-        out.append({"qid": it["qid"], "request": it, "event": row,
-                    "latency_s": None if ms is None else round(ms / 1000, 4), "error": row.get("error")})
-    return values.Measurement(instrument=INSTRUMENT, workload_id=workload_id, subject_id=subject_id,
-                              search_mode="", started_at=started, ended_at=ended,
-                              finished=all(i["error"] is None for i in out), items=out,
-                              settings=dict(settings or {}))
-
-
-def calls_of(row: dict[str, Any]) -> list[dict[str, Any]]:
-    """The calls a replay row sent, in order, each with its id and round trip.
-    A replay from before each call kept its own numbers gets its id from the
-    row's ids in call order (the warm-up's, then each timed call's) and its
-    round trip from its start and end; its server time stays null, never
-    guessed. A call that is not an object is left out."""
-    timed_ids = iter(row.get("correlation_ids") or [])
-    out = []
-    for c in row.get("call_log") or []:
-        if not isinstance(c, dict):
-            continue
-        c = dict(c)
-        if "correlation_id" not in c:
-            c["correlation_id"] = (row.get("warmup_correlation_id") if c.get("role") == "warmup" else
-                                   next(timed_ids, None) if c.get("role") == "timed" else None)
-        if c.get("round_trip_ms") is None:
-            try:
-                ms = (datetime.datetime.fromisoformat(str(c["end"]).replace("Z", "+00:00"))
-                      - datetime.datetime.fromisoformat(str(c["start"]).replace("Z", "+00:00")))
-                c["round_trip_ms"] = round(ms.total_seconds() * 1000, 1)
-            except (KeyError, TypeError, ValueError):
-                c["round_trip_ms"] = None
-        out.append(c)
-    return out
-
-
-
-def _text(x: Any) -> str | None:
-    """A value as the history reads it: text, JSON for a list or an object, None for nothing or ''."""
-    if x is None:
-        return None
-    if isinstance(x, bool):
-        return "true" if x else "false"
-    if isinstance(x, (dict, list)):
-        return json.dumps(x, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
-    return str(x) if str(x) != "" else None
-
-
-def _float(x: Any) -> float | None:
-    try:
-        return None if x is None or x == "" or isinstance(x, bool) else float(x)
-    except (TypeError, ValueError):
-        return None
-
-
-def _flag(x: Any) -> bool | None:
-    if isinstance(x, bool):
-        return x
-    t = str(x).strip().lower() if x is not None else ""
-    return True if t in ("true", "t", "1") else False if t in ("false", "f", "0") else None
-
-
-def item_summary(event: dict[str, Any] | None) -> dict[str, Any]:
-    """One replayed query as the history app shows it, stored beside its item
-    so no reader parses the replay row: its source, its typical, slowest and
-    fastest time, what answered it (`served_from`, the table, its tier and
-    mode), where it ran, the bytes the warehouse read for it, the hash of its
-    rows and whether they were stable, its text, how often the workload runs
-    it, its tags, how many rows its source held, and its error on one line.
-    None for what the replay did not record. A retired lake name in
-    `served_from` reads as the one in use (rules.EXTRACT)."""
-    import rules  # noqa: E402
-    e = event or {}
-    sb = e.get("served_by") if isinstance(e.get("served_by"), dict) else {}
-    sf = e.get("served_from")
-    served = ",".join(rules.EXTRACT if str(x) == rules.RETIRED_EXTRACT else str(x)
-                      for x in sf if str(x) != "") if isinstance(sf, list) else None
-    tags = e.get("tags")
-    surfaces = e.get("surfaces")
-    tag_text = (",".join(str(t) for t in tags) if isinstance(tags, list) and tags else None) \
-        or (",".join(sorted(surfaces)) if isinstance(surfaces, dict) and surfaces else None) or _text(e.get("surface"))
-    err = e.get("error")
-    err = None if err is None else re.sub(r"\s+", " ", err if isinstance(err, str) else _text(err)).strip() or None
-    text = e.get("query")
-    bytes_ = _float(e.get("query_cost_bytes"))
-    rows_held = _float(e.get("source_rows"))
-    skip = e.get("skipped")
-    return {"source_name": _text(e.get("source")), "median_ms": _float(e.get("median_ms")),
-            "max_ms": _float(e.get("max_ms")), "min_ms": _float(e.get("min_ms")), "served_from": served or None,
-            "query_bytes": None if bytes_ is None else int(bytes_), "rows_sha": _text(e.get("rows_sha")),
-            "rows_stable": not bool(_flag(e.get("unstable_rows"))), "error_line": err,
-            "query_text": record_text.clip("measurement_item", "query_text",
-                                      (text.strip() or None) if isinstance(text, str) else None),
-            "times_run": _float(e.get("count")), "table_id": _text(sb.get("tableId")), "ran_on": _text(e.get("ran_on")),
-            "tags": tag_text, "served_tier": _text(sb.get("tier")), "served_mode": _text(sb.get("mode")),
-            "measured_on": _text(sb.get("measuredOn")), "served_by_stable": _flag(e.get("served_by_stable")),
-            "as_of_form": _text(e.get("as_of_form")),
-            "skipped": _text(skip) if isinstance(skip, list) and skip else None,
-            "data_as_of": _text(sb.get("dataAsOf")), "error_reason": _text(e.get("error_reason")),
-            "source_rows": None if rows_held is None else int(rows_held)}
-
-
-def call_rows(event: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Each call a replayed query sent, in order (`seq` from 0), as the
-    `replay_call` rows the history reads: its role, start and end, the
-    server's time and the round trip, its id, the bytes it read, its error
-    (the text, else "the call failed"), and the table and tier that answered it."""
-    out = []
-    calls = (event or {}).get("call_log")
-    for n, c in enumerate(calls if isinstance(calls, list) else []):
-        if not isinstance(c, dict):
-            continue
-        b = _float(c.get("bytes"))
-        text = c.get("error_text")
-        err = (text.strip() if isinstance(text, str) and text.strip() else None) or (
-            "the call failed" if _flag(c.get("error")) else None)
-        out.append({"seq": n, "role": _text(c.get("role")), "started_at": _text(c.get("start")),
-                    "ended_at": _text(c.get("end")), "ms": _float(c.get("ms")),
-                    "round_trip_ms": _float(c.get("round_trip_ms")), "correlation_id": _text(c.get("correlation_id")),
-                    "bytes": None if b is None else int(b), "error": err, "table_id": _text(c.get("table_id")),
-                    "tier": _text(c.get("tier"))})
-    return out
-
-# The setting a Measurement of a narrowed replay carries (measure_run).
-NARROWED = "narrowed"
-
-
-def measure_run(run_dir: Any, w: values.Workload, subject: values.Subject) -> values.Measurement:
-    """A finished replay folder (query_replay.py's results.jsonl, rows/ and
-    run.json) as a Measurement of `w`: each row whole, with the rows it kept
-    put back from rows/<qid>.json, its calls read by `calls_of`, and where it
-    ran (`ran_on`, rules.ran_on). Asks no server: the replay is over. A row
-    whose query is not in the workload keeps its own fields as its request."""
-    import pathlib
-    import rules  # noqa: E402
-    run_dir = pathlib.Path(run_dir)
-    meta = json.loads((run_dir / "run.json").read_text())
-    summary = {}
-    if (run_dir / "summary.json").is_file():
-        try:
-            summary = json.loads((run_dir / "summary.json").read_text())
-        except ValueError:
-            summary = {}
-    asked = {it["qid"]: it for it in w.items}
-    items, rows = [], []
-    got = run_dir / "results.jsonl"
-    for r in ledger.read_jsonl(got) if got.is_file() else []:
-        f = run_dir / "rows" / f"{r.get('qid')}.json"
-        if "rows" not in r and f.is_file():
-            try:
-                r["rows"] = json.loads(f.read_text())
-            except ValueError:
-                pass
-        r["call_log"] = calls_of(r)
-        sb = r.get("served_by") if isinstance(r.get("served_by"), dict) else {}
-        r["ran_on"] = rules.ran_on(sb.get("kind"), sb.get("tier"), r.get("served_from"))
-        rows.append(r)
-        items.append(asked.get(r.get("qid")) or {k: r.get(k) for k in ("qid", "query", "givens", "modelPath",
-                                                                         "count", "tags", "source") if k in r})
-    return measurement_of(items, rows, summary.get("source_rows") or {}, subject.id, w.id,
-                          meta.get("started") or "", meta.get("ended") or meta.get("started") or "",
-                          {"repeats": meta.get("repeats"), "cold": meta.get("cold"), "rows_kept": ROWS_KEPT,
-                           "rows_sha_digits": ROWS_SHA_DIGITS,
-                           # How the server was materializing, when the run says (query_replay's
-                           # `materializationMode`): `simulated` builds no table, and Score says so.
-                           **({MATERIALIZATION_MODE: meta["materializationMode"]}
-                              if meta.get("materializationMode") else {}),
-                           # A replay narrowed to part of its workload (--only, --slice, --tag: run.json's
-                           # `slice`): Score then reads a keyed query it did not run as left out, not missing
-                           # (score_replay.expected_of), whoever scores it.
-                           **({NARROWED: True} if meta.get("slice") else {}),
-                           # What of the draft it timed was not the published version's, or was not compared; and the
-                           # tables built again while it ran.
-                           **({"only_described": meta["onlyDescribed"]} if meta.get("onlyDescribed") else {}),
-                           **({"rebuilt": meta["rebuilt"]} if meta.get("rebuilt") else {}),
-                           # The time its sources were cut off at (--as-of), None for no cut-off, when the run
-                           # says: two replays cut off at different times read different rows.
-                           **({"as_of": meta["asOf"]} if "asOf" in meta else {})})
-
-
-def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: str, *, repeats: int | None = None,
-            cold: bool = False, timeout: int = QUERY_TIMEOUT_S,
-            timed_query: Callable[..., dict[str, Any]] = publisher_rest.timed_query,
-            progress: Callable[[int, int], None] | None = None,
-            compiled_sql: Callable[..., tuple[str | None, str | None]] = publisher_rest.compiled_sql
-            ) -> values.Measurement:
-    """Time every item: a warm-up and `repeats` timed calls each (time_one),
-    then count each source the queries read, once (query_replay.source_rows),
-    so a later Score can tell a changed answer from data that moved. An item
-    that carries rows is refused: rows are what Measure records, never what
-    it is given."""
-    import query_replay  # noqa: E402  (imports this module; read here, at call time)
-    given = [it.get("qid") for it in items if "rows" in it or "rows_sha" in it]
-    if given:
-        raise ValueError(f"Refused: Measure was handed rows for {', '.join(map(str, given[:5]))}. Fix: build "
-                         "the items with pin_replay.workload, which keeps only the query set's own fields.")
-    a = argparse.Namespace(publisher=subject.publisher, environment=subject.environment, package=subject.package,
-                           timeout=timeout, repeats=repeats or configured_repeats(), cold=cold)
-    started = ledger.now()
-    rows = []
-    for n, it in enumerate(items, 1):
-        # time_one writes on the query it is given (a cut-off form it fell
-        # back to); the workload's item is left as it was.
-        rows.append(time_one(json.loads(json.dumps(it)), a, None, timed_query, compiled_sql))
-        if progress:
-            progress(n, len(items))
-    counts = query_replay.source_rows(a, rows, None)
-    return measurement_of(items, rows, counts, subject.id, workload_id, started, ledger.now(),
-                          {"repeats": a.repeats, "cold": cold, "timeout": timeout, "rows_kept": ROWS_KEPT,
-                           "rows_sha_digits": ROWS_SHA_DIGITS})

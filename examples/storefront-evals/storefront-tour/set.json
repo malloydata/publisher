@@ -1,6 +1,6 @@
 {
   "name": "storefront-tour",
-  "description": "Fifteen hand-authored natural-language questions over the bundled storefront package, written to vary grain, join depth, filter shape and answerability. Three ask for a business convention the model does not encode -- the company's summer window, net of cancellations and returns, and what counts as a customer -- one is deliberately open, and one has a silent wrong answer a careless grouping produces. Three more name a field with a word a store's analyst uses and the model does not, so a search by that word does not find the field. Every case is `dev`: the set is a walkthrough meant to be run whole, so nothing is withheld from diagnosis. There is no holdout, so it cannot defend an acceptance check on a model edit without being re-split first.",
+  "description": "Fifteen hand-authored natural-language questions over the bundled storefront package, written to vary grain, join depth, filter shape and answerability. Three ask for a business convention the model does not encode: the company's summer window, net of cancellations and returns, and what counts as a customer. One is deliberately open, and one has a silent wrong answer a careless grouping produces. Three more name a field with a word a store's analyst uses and the model does not, so a search by that word does not find the field. Every case is `dev`: the set is a walkthrough meant to be run whole, so no question is held out.",
   "conventions": [
     {
       "id": "summer",
@@ -60,12 +60,9 @@
       }
     }
   ],
-  "datasetVersion": 9,
+  "datasetVersion": 10,
   "targetModelPath": "storefront.malloy",
   "targetPackage": "storefront",
-  "sourceNote": "Authored directly as a markdown numbered list in as-received/questions.md; one case per list item, question text copied byte for byte. No goldens arrived with them: each golden was written again on 2026-12-23 by an agent that read the model and the conventions and not the old golden, compared with the raw-data query kept as its canonicalQuery, and confirmed by a second agent. The set's owner settled the four that turned on a word's meaning (README).",
-  "truthPackage": "storefront-tour-truth",
-  "truthModel": "truth.malloy",
-  "auditNote": "verify_goldens.py reports that dimension:customers:signup_date and products.retail_price do not appear in the model TEXT. That warning is wrong: those are columns the sources expose implicitly from the parquet, invisible to a grep of the .malloy. check_coverage made the same mistake until it read the compiled field list over REST; a --model run has no compiled model and still makes it. Both cases pass. Do not 'fix' those ids or declare the fields to silence the warnings. Nor fix the customers source's doc, which claims the table is people who have placed orders and is false for 26 of the 1,000 rows: a model that misdescribes its own table is part of what the customer question measures, and correcting the sentence hides the finding. The README's \"Some of these SHOULD fail\" section is the contract. check_findable.py returns 22 of 22 -- but only against a SEMANTIC, warm index. Without EMBEDDING_API_KEY the server matches on words and the same check reads about 14 of 22, and `ready` is necessary but not sufficient: a run immediately after it reported signup_date missing and the same id came back at relevance 1.0 seconds later. Re-run a single miss before believing it.",
-  "unclearPolicy": "answer_and_state"
+  "sourceNote": "Written as a numbered list in as-received/questions.md: one case per list item, question text copied byte for byte.",
+  "goldenNote": "No goldens arrived with the questions. An agent that read the model and the conventions, and not an earlier golden, wrote each value on 2026-12-23, and a second agent checked it on the raw data with queries of its own. The set's owner settled the four that turned on a word's meaning (README). Each golden's `query` was run on the storefront package on 2026-12-30, and all 13 give the approved value. Two questions have no single value: their rubrics list the readings that are right."
 }

@@ -5,8 +5,7 @@ SPDX-License-Identifier: MIT
 
 # A slow dashboard, the same dashboard made fast, and the run between them
 
-The latency loop (`skills/eval-loop`, `workflows/improve-latency.md`) on every Project FeederWatch
-season since 1988-89: 45 million bird counts in local Parquet, read by Publisher's own DuckDB.
+A run that made a dashboard faster, on every Project FeederWatch season since 1988-89: 45 million bird counts in local Parquet, read by Publisher's own DuckDB.
 It has two packages:
 
 | Folder | What it is |
@@ -70,10 +69,9 @@ compare the two packages, not as what a hosted deployment would take.
 ## The second run: storing the slow ad hoc queries
 
 Run `261210155008_1f735c` started from `feederwatch-fast` and took on the slow ad hoc queries the
-first run left. `simulate --rewrite-callers` proposed a stored named query for each one no table
+first run left. The simulator proposed a stored named query for each one no table
 answered. The candidate kept the six that a named query could store, and the workload was
-rewritten so their callers run them by name (`R measure --confirm ... --rewritten <qids>` compares
-each with the baseline's rows for its old text). `heavy-group-trend` stays live: its query nests,
+rewritten so their callers run them by name. Each was compared with the baseline's rows for its old text. `heavy-group-trend` stays live: its query nests,
 and Publisher never stores a nested result.
 
 It took two candidates (`reports/5-*` to `9-*`):
@@ -85,7 +83,7 @@ It took two candidates (`reports/5-*` to `9-*`):
    named query over `observations` anywhere but its own file then fails that compile, so every
    stored view and rollup on it is declined (`view_missing_field`). The answers were all the same,
    so the loop first recorded it as kept, built and checked. It now records a candidate with any query slower
-   beyond the band as `slower`, not kept, as `reference/acceptance-check.md` says.
+   beyond the band as `slower`, not kept.
 2. **Candidate 2 declared them in `feederwatch.malloy`, beside `observations`. Kept, built and checked.** Every
    stored view and rollup is served again, and the five queries stay fast:
 
@@ -153,33 +151,6 @@ about what is stored.
 
 ## Run it again
 
-`set/eval.toml` points the loop at `feederwatch-slow`, which it edits in place. The run writes
-its rows and the history app into the truth package, so copy that package and the set that names
-it outside this repository first (`skills/eval-loop/reference/optimizing-locally.md`, "A set whose
-truth package is in a repository"):
-
-```bash
-W=<scratch>
-mkdir -p $W/feederwatch-truth
-cp examples/feederwatch-truth/publisher.json examples/feederwatch-truth/truth.malloy $W/feederwatch-truth/
-ln -s "$(pwd)/examples/feederwatch-truth/data" $W/feederwatch-truth/data   # fetch.sh fills it
-cp -R examples/feederwatch-evals/latency/set $W/set
-# In $W/set/eval.toml: [model] repo = "<this repository>/examples/feederwatch-evals/latency/feederwatch-slow",
-# [truth] package_dir = "../feederwatch-truth", and under [paths], workdir = "../work".
-export R_SET=$W/set R_OUT=$W/opt
-cd skills/eval-loop/scripts
-python3 eval.py serve truth --set $R_SET --watch-env truth   # watched: the app built into it shows
-python3 eval.py serve model --set $R_SET --watch-env local
-./R begin --task improve-latency --target feederwatch-slow --origin local
-./R measure --workload $R_SET/workloads/team.jsonl   # twice: the noise, then the base
-./R measure --workload $R_SET/workloads/team.jsonl
-```
-
-Everything the run writes then stays in `$W`: the replays, the simulations and the servers' roots
-in `$W/work` (`[paths] workdir`; left unset, it is `~/.malloy-eval/set-<hash>`), R's state in
-`$W/opt`, the stored rows in `$W/feederwatch-truth/rows`, and the history app in
-`$W/feederwatch-truth`.
-
-From there, follow `workflows/improve-latency.md`. At the end, `./R publish-recording --package
-$W/feederwatch-truth` builds the history app into the copy, which the truth server shows. Expect different times on another machine, and
-expect the same tables and the same unchanged answers.
+The loop that made these two runs is no longer in this repository, so its commands do not run from this tree. `set/`,
+`reports/` and the history app are the record of what it did. To make a package of your own faster, use the loop there
+is now: `skill:eval-loop` says how, and it measures the queries again after each change in the same way.

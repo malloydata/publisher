@@ -261,10 +261,6 @@ class InTheSimulation(Model):
         self.assertEqual(sim.extracts.propose([{**live, "shape": {"sourceName": "orders"}}],
                                               self.obj()["extract_model"], why=why), [])
         self.assertEqual(why, ["orders: no column of it could be read off the queries' fields"])
-        text = sim.report({"options": [], "predictions": [], "objective": self.obj(), "assumptions": [],
-                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
-                           "packageErrors": [], "extract_skips": obj["extract_skips"]})
-        self.assertIn("extract not proposed: 1 query left out (c): a table (rollup) already answers it", text)
 
 
 if __name__ == "__main__":

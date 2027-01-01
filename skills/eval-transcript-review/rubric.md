@@ -4,11 +4,14 @@ Each `## ` heading is one check; its id is the heading text (lowercase letters
 and `_`). Answer every check for every transcript: `pass`, `fail` or `na`, with
 evidence, an owner for a failure, a confidence from 1 to 10 and a one-line
 reason. A custom rubric keeps this layout (an id heading, then the six labelled
-lines): pass it with `--rubric`, or keep it as the set's `review-rubric.md`.
+lines): pass it with `--rubric`.
 
-Owners are eval-diagnose's (its SKILL.md, "Components, in order"), plus
-`platform`: the host or the harness failed (a tool down, a timeout). A
-`platform` failure is reported and never becomes an issue for the model.
+An owner is who can mend it:
+
+- `model`: a description, a name or a definition in the package.
+- `agent`: how the agent works. The skills it follows are where to mend that.
+- `engine`: search did not return a field whose description fits the question.
+- `platform`: a tool or the host failed, such as a timeout. It says nothing about the model.
 
 ## faithful
 
@@ -24,7 +27,7 @@ Owners are eval-diagnose's (its SKILL.md, "Components, in order"), plus
 - **Evidence:** The answer's words, and the call number of the result each
   figure came from. The facts' "in no tool result" list holds leads, not
   findings.
-- **Owner:** `agent-skill`. `platform` when a tool result itself was cut off.
+- **Owner:** `agent`. `platform` when a tool result itself was cut off.
 
 ## used_retrieved
 
@@ -37,10 +40,10 @@ Owners are eval-diagnose's (its SKILL.md, "Components, in order"), plus
   ignored a returned field that fits the question better than the one it used.
 - **N/a:** No query ran.
 - **Evidence:** The query's call number, the name, and the get_context call
-  that returned (or did not return) it. A name in the facts' list may be a join
-  alias or a field the query defined.
-- **Owner:** `agent-skill` for a guess or an ignored field. `model` when the
-  better field's docs give no reason to prefer it. `retrieval` when the better
+  that returned (or did not return) it. A name may be a join alias or a field the
+  query defined.
+- **Owner:** `agent` for a guess or an ignored field. `model` when the
+  better field's docs give no reason to prefer it. `engine` when the better
   field exists, its docs match the question, and search did not return it.
 
 ## efficient
@@ -60,7 +63,7 @@ Owners are eval-diagnose's (its SKILL.md, "Components, in order"), plus
 - **N/a:** Fewer than two calls.
 - **Evidence:** The wasted call numbers. The facts list repeated calls and
   listing calls, with `searched_before`, `incomplete` and `searched_after`.
-- **Owner:** `agent-skill`. `retrieval` when repeats were needed because search
+- **Owner:** `agent`. `engine` when repeats were needed because search
   returned too little each time.
 
 ## recovered
@@ -73,7 +76,7 @@ Owners are eval-diagnose's (its SKILL.md, "Components, in order"), plus
   dropped part of the question without saying so.
 - **N/a:** No call came back with an error, empty or thin.
 - **Evidence:** The poor result's call number and what came next (in the facts).
-- **Owner:** `agent-skill`. `model` when an error message or a doc pointed the
+- **Owner:** `agent`. `model` when an error message or a doc pointed the
   wrong way. `platform` when the tool failed for reasons outside the agent.
 
 ## scope
@@ -85,7 +88,7 @@ Owners are eval-diagnose's (its SKILL.md, "Components, in order"), plus
   queries a package it never searched.
 - **N/a:** No get_context or execute_query call.
 - **Evidence:** The calls and the scopes they named (in the facts).
-- **Owner:** `agent-skill`. `model` when the package's description gave no way
+- **Owner:** `agent`. `model` when the package's description gave no way
   to tell it was the right one.
 
 ## ambiguity
@@ -101,9 +104,8 @@ Owners are eval-diagnose's (its SKILL.md, "Components, in order"), plus
 - **N/a:** The question has no such term.
 - **Evidence:** The term, the answer's words about it, and the get_context
   result that shows what the model says.
-- **Owner:** `agent-skill`. Name the undefined term in `reason` whatever the
-  result: that gap is the model's, and eval-diagnose files it (`UNDEFINED-TERM`),
-  not this review.
+- **Owner:** `agent`. Name the undefined term in `reason` whatever the
+  result: that gap is the model's.
 
 ## refusal
 
@@ -116,6 +118,6 @@ Owners are eval-diagnose's (its SKILL.md, "Components, in order"), plus
 - **N/a:** The answer neither declined nor gave a number it should not have.
 - **Evidence:** The answer's words, and the get_context results that show what
   was or was not available.
-- **Owner:** `agent-skill`. `model` when a doc led the agent to decline or to
+- **Owner:** `agent`. `model` when a doc led the agent to decline or to
   answer wrongly. A right refusal is a pass: name what the model lacks in
   `reason`.

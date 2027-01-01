@@ -1,11 +1,14 @@
 """reconcile_jobs.py: a replay's reported bytes against BigQuery's job log."""
 import datetime
+import io
 import json
 import pathlib
 import sys
+import tempfile
 import types
 import unittest
 import unittest.mock
+from contextlib import redirect_stderr, redirect_stdout
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import reconcile_jobs as rj  # noqa: E402
@@ -305,14 +308,14 @@ class Tables(unittest.TestCase):
 
 class Run(unittest.TestCase):
     def test_without_bigquery_access_it_skips_and_says_why(self):
-        with unittest.mock.patch.object(rj.dry_run_bytes, "bigquery_access",
+        with unittest.mock.patch.object(rj, "bigquery_access",
                                         return_value=(None, "through a proxy")):
             self.assertEqual(rj.run("http://x", "e", "p", ROWS, "us", runner=bq("[]")),
                              {"skipped": "through a proxy"})
         self.assertIn("no correlation ids", rj.run("http://x", "e", "p", [{"qid": "a"}], "us")["skipped"])
 
     def test_the_report_states_the_match_and_the_difference(self):
-        with unittest.mock.patch.object(rj.dry_run_bytes, "bigquery_access", return_value=("proj", None)):
+        with unittest.mock.patch.object(rj, "bigquery_access", return_value=("proj", None)):
             got = rj.run("http://x", "e", "p", ROWS, "us", runner=bq(json.dumps(JOBS)))
         self.assertEqual(rj.lines(got), [
             "job log (proj, region-us): 3 of 4 timed calls matched a job: 3 by its query_id label, "
@@ -338,7 +341,7 @@ class Run(unittest.TestCase):
                 "referenced_tables": ",".join(f"{t['project_id']}.{t['dataset_id']}.{t['table_id']}"
                                               for t in j["referenced_tables"])} for j in jobs]
         run = bq(json.dumps(log))
-        with unittest.mock.patch.object(rj.dry_run_bytes, "bigquery_access", return_value=("proj", None)):
+        with unittest.mock.patch.object(rj, "bigquery_access", return_value=("proj", None)):
             got = rj.run("http://x", "e", "p", rows, "us-central1", since=at(0), runner=run, counts=calls,
                          compile_=compile_)
         self.assertEqual((got["calls_matched_by"], got["unmatched_jobs"], len(got["source_rows_jobs"])),
@@ -349,11 +352,10 @@ class Run(unittest.TestCase):
         self.assertEqual(rj.lines(got)[0], "job log (proj, region-us-central1): 12 of 12 timed calls matched "
                                            "a job: 0 by its query_id label, 12 by the tables it read and when")
 
-    def test_through_a_proxy_bq_project_reads_the_job_log_directly(self):
-        drb = rj.dry_run_bytes
+    def test_through_a_proxy_a_named_project_reads_the_job_log_directly(self):
         proxy = [{"name": "bq", "type": "publisher"}]
-        with unittest.mock.patch.object(drb.shutil, "which", return_value="/usr/bin/bq"), \
-                unittest.mock.patch.object(drb.publisher_rest, "get_json", return_value=proxy):
+        with unittest.mock.patch.object(rj.shutil, "which", return_value="/usr/bin/bq"), \
+                unittest.mock.patch.object(rj.publisher_client, "send", return_value=json.dumps(proxy)):
             skipped = rj.run("http://x", "e", "p", ROWS, "us", runner=bq(json.dumps(JOBS)))
             run = bq(json.dumps(JOBS))
             got = rj.run("http://x", "e", "p", ROWS, "us", project="mine-1", runner=run)
@@ -361,6 +363,32 @@ class Run(unittest.TestCase):
         self.assertEqual((got["project"], got["calls_matched"]), ("mine-1", 3))
         self.assertIn("--project_id=mine-1", run.calls[0])
         self.assertIn("`mine-1`.`region-us`.INFORMATION_SCHEMA.JOBS", run.calls[0][-1])
+
+    def test_the_command_reads_the_calls_the_loop_kept(self):
+        import loop_host_local
+        import loop_speed
+        with tempfile.TemporaryDirectory() as d:
+            host = types.SimpleNamespace(folder=pathlib.Path(d), settings={"publisher": "http://x", "environment": "e", "package": "p"})
+            state = types.SimpleNamespace(host=host, run={"run_id": "r1"})
+            for row in ROWS:
+                loop_speed.keep_calls(state, row)
+            with unittest.mock.patch.object(loop_host_local, "open_host", return_value=host), \
+                    unittest.mock.patch.object(rj, "run", return_value={"skipped": "no bq"}) as run, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(rj.main(["--loop", d, "--run", "r1", "--region", "eu"]), 0)
+            self.assertEqual(run.call_args.args, ("http://x", "e", "p", ROWS, "eu", None))
+            self.assertEqual(out.getvalue(), "job log: skipped: no bq\n")
+            with unittest.mock.patch.object(loop_host_local, "open_host", return_value=host), redirect_stderr(io.StringIO()):
+                self.assertEqual(rj.main(["--loop", d, "--run", "other"]), 2)
+
+    def test_the_connection_names_the_project_and_without_bq_it_skips(self):
+        conns = [{"name": "bq", "type": "bigquery", "bigqueryConnection": {"defaultProjectId": "proj-1"}}]
+        with unittest.mock.patch.object(rj.publisher_client, "send", side_effect=lambda *a, **k: json.dumps(conns)):
+            with unittest.mock.patch.object(rj.shutil, "which", return_value="/usr/bin/bq"):
+                self.assertEqual(rj.bigquery_access("http://localhost", "e", "p"), ("proj-1", None))
+                conns[0]["bigqueryConnection"] = {}
+                self.assertIn("--project", rj.bigquery_access("http://localhost", "e", "p")[1])
+            with unittest.mock.patch.object(rj.shutil, "which", return_value=None):
+                self.assertIn("bq command is not installed", rj.bigquery_access("http://localhost", "e", "p")[1])
 
 
 if __name__ == "__main__":

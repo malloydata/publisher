@@ -1,18 +1,13 @@
 """One definition of each rule the loop's steps would otherwise each restate.
 
 - kind: what answered a query (live, a table, or unknown).
-- percentile / weighted_percentile: one method for every latency summary
-  (weighted_percentile lives in boxes/measure_rules.py).
-- table_annotations / check_annotations: the table annotations in model text,
-  what each sits on, and which ones an edit may not add.
-
-Whether an answer passed is flip_table.outcome; it stays there, because the
-run package and the acceptance check already read it from that file.
+- weighted_percentile: one method for every latency summary.
+- query_shape / query_fields: what a query reads, from the server's own report of it.
+- table_annotations: the table annotations in model text, and what each sits on.
 """
 from __future__ import annotations
 
 import re
-from collections import Counter
 from typing import Any
 
 LIVE = "live"
@@ -50,55 +45,45 @@ def ran_on(served_kind: str | None, tier: str | None = None,
     return WAREHOUSE
 
 
-def percentile(xs: list[float | None], p: float) -> float | None:
-    """The p-th percentile (0..1) by linear interpolation between the two
-    nearest values; None values are ignored; None for no values."""
-    xs = sorted(x for x in xs if x is not None)
-    if not xs:
+def weighted_percentile(pairs: list[tuple[float, int]], p: float) -> float | None:
+    """The p-th percentile (0..1) of values each counted as often as its
+    weight (a query's time and how often it ran): the smallest value whose
+    running weight reaches p of the total. None for no weight."""
+    xs = sorted(pairs)
+    total = sum(c for _, c in xs)
+    if not total:
         return None
-    k = (len(xs) - 1) * p
-    lo, hi = int(k), min(int(k) + 1, len(xs) - 1)
-    return xs[lo] + (xs[hi] - xs[lo]) * (k - lo)
+    seen = 0
+    for v, c in xs:
+        seen += c
+        if seen >= p * total:
+            return v
+    return xs[-1][0]
 
 
-# Measure's typical-time rule (boxes/measure_rules.py); the name stays here.
-from boxes.measure_rules import weighted_percentile  # noqa: E402,F401
+# The served model reports, with each query's result, what the query reads:
+# its `path.query`, which the compiler fills in (`sourceName`, `viewName`,
+# `groupedBy`, `filteredBy`, `measures`). A field defined inside the query is
+# reported as the model fields it reads, and a field read through a join by
+# its dotted path. This is the one reader of it.
 
 
-# The surface of a workload run that named none (`surface` on a workload line).
-UNNAMED_SURFACE = "(not named)"
+def query_shape(path: Any) -> dict[str, Any] | None:
+    """A query's shape from its path report (`path.query`), or None when the
+    server sent none."""
+    q = (path or {}).get("query") if isinstance(path, dict) else None
+    return q if isinstance(q, dict) else None
 
 
-def by_surface(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
-    """Per surface a workload names (`surface` on its lines): the queries it
-    ran, how many runs, and their time weighted by those runs. None when no
-    line named one."""
-    if not any(r.get("surfaces") for r in rows):
-        return None
-    out: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        if r.get("median_ms") is None:
-            continue  # not timed: no time to split
-        counts = r.get("surfaces") or {UNNAMED_SURFACE: r.get("count") or 1}
-        for name, n in counts.items():
-            s = out.setdefault(name, {"queries": 0, "runs": 0, "weighted_ms": 0.0})
-            s["queries"] += 1
-            s["runs"] += n
-            s["weighted_ms"] = round(s["weighted_ms"] + r["median_ms"] * n, 1)
-    return dict(sorted(out.items(), key=lambda kv: -kv[1]["weighted_ms"]))
-
-
-# A table the router passed over because a string comparison its source's
-# `where:` (or the query's filter) makes cannot be proven to compare the same
-# on the stored table as on the warehouse (a collation). Not a grain problem:
-# no table on that source serves under that filter, whatever its grain.
-# The reason is COMPARISON_SEMANTICS for the query's filter, and
-# ROW_LEVEL_GATE for the source's `where:` (and for both in 0.18.8), which
-# also covers skips that compare no string: is_string_gate tells them apart.
-STRING_GATE_SAYS = "blocked: a string comparison the stored table can't prove (collation)"
-STRING_GATE_FIX = ("the fix is in Publisher, not the model: the router has to be able to prove the stored "
-                   "table compares this string as the warehouse does. Until it can, no table on this "
-                   "source serves under this filter, so propose no other table for it")
+def query_fields(shape: dict[str, Any] | None) -> list[str]:
+    """Every field a query reads, as its shape names them: grouped, filtered
+    and aggregated, dotted when read through a join. In that order, each once."""
+    s = shape or {}
+    out: list[str] = []
+    for f in [*(s.get("groupedBy") or []), *(s.get("filteredBy") or []), *(s.get("measures") or [])]:
+        if f not in out:
+            out.append(f)
+    return out
 
 
 def is_string_gate(skip: dict[str, Any]) -> bool:
@@ -184,79 +169,15 @@ _NOT_CODE = re.compile(r'''(?P<code>""".*?"""|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\
 
 def code_only(text: str) -> str:
     """Malloy text with its comments (`//`, `--`, `/* */`) and annotations
-    (`#(doc) ...`, `# bar_chart`, `##! ...`, each to the end of its line)
+    (`#(doc) ...`, `# bar_chart`, `##! ...`, each to the end of its line, and a block, `#|(doc)` to `|#`)
     removed, so a reading of the code never takes a word of doc text or a
     comment for a join, a source or a field. Each removed span keeps its
     newlines, so line structure is unchanged."""
-    return _NOT_CODE.sub(lambda m: m["code"] or "\n" * m.group(0).count("\n"), text)
+    return _BLOCK_OR_NOT_CODE.sub(lambda m: m["code"] or "\n" * m.group(0).count("\n"), text)
 
 
 # A block annotation (`#|(doc) ... |#`) is kept whole, whatever it says.
 _BLOCK_OR_NOT_CODE = re.compile(r"(?P<block>(?:(?<=^)|(?<=\s))#+\|.*?(?:\|#+|\Z))|" + _NOT_CODE.pattern, re.S | re.M)
-# The annotations that say who reads what: a changed one is no table annotation.
-_ACCESS_TAG = re.compile(r"#+\|?\s*[(\[{<]\s*(?:access_filter|authorize|filter|secure|carries|classification)\b", re.I)
-
-
-def code_words(text: str) -> list[str]:
-    """Malloy text as its words, in order, with no comment and no annotation but a block one or one that says who
-    reads what. Only the space between words is dropped: a quoted text is one word, as written, and so is a kept
-    annotation."""
-    text, words, at = text.replace("\r\n", "\n").replace("\r", "\n"), [], 0
-    for m in _BLOCK_OR_NOT_CODE.finditer(text):
-        words += text[at:m.start()].split()
-        said, at = m.group(0), m.end()
-        if m["code"] or m["block"] or _ACCESS_TAG.match(said):
-            words.append(said.rstrip())
-    return words + text[at:].split()
-
-
-def bare_imports(words: list[str]) -> tuple[list[str], set[str]]:
-    """`words` (code_words) without each `import "file"`, and the files those named. An import that picks or renames
-    sources (`import { b is a } from "file"`) stays in the words."""
-    rest, files, i = [], set(), 0
-    while i < len(words):
-        if words[i] == "import" and words[i + 1:] and words[i + 1][0] in "\"'":
-            files.add(words[i + 1].strip("\"'"))
-            i += 2
-        else:
-            rest.append(words[i])
-            i += 1
-    return rest, files
-
-
-def code_changed(before: dict[str, str], after: dict[str, str]) -> list[str]:
-    """The files whose code differs between two sets of model files (file -> text), over every file of either. An
-    added `import "file"` is no change; one taken out is."""
-    out = []
-    for f in sorted({*before, *after}):
-        (was, had), (now, has) = (bare_imports(code_words(x.get(f, ""))) for x in (before, after))
-        if was != now or had - has:
-            out.append(f)
-    return out
-
-
-def code_in_edit(row: dict[str, Any] | None) -> list[str] | None:
-    """The model files a stored edit (a model_edit row) changes more than annotations of; None when its diff is not
-    there whole or shows no model file. Read a line at a time, with nothing around it: a changed line that is not by
-    itself blank, a comment, an annotation or an added bare import is code, and so is a file renamed or copied."""
-    diff = str((row or {}).get("diff") or "")
-    if not diff or str(len(diff.encode("utf-8", "surrogateescape"))) != str((row or {}).get("diff_bytes")):
-        return None
-    out, file, seen, hunk = set(), "", False, False
-    for line in diff.split("\n"):
-        if line.startswith("diff --git "):
-            file, hunk = re.split(r'[ "]b/', line)[-1].rstrip('"'), False
-        elif line.startswith("@@"):
-            hunk = True
-        elif file.endswith(".malloy") and not hunk and line.startswith(("rename ", "copy ", "Binary files ")):
-            seen = True
-            out.add(file)
-        elif file.endswith(".malloy") and hunk and line[:1] in ("+", "-"):
-            seen, body = True, line[1:]
-            words, files = bare_imports(code_words(body))
-            if words or files and line[0] == "-" or re.search(r'/\*|\*/|"""|\|#', body):
-                out.add(file)
-    return sorted(out) if seen else None
 
 
 # ------------------------------------------------------- annotation routes
@@ -457,51 +378,3 @@ def table_annotations(text: str) -> list[dict[str, Any]]:
         settle(None, None)
     settle(None, None)
     return out
-
-
-def annotation_refusal(a: dict[str, Any]) -> str | None:
-    """Why an edit may not add this table annotation, or None. Refused in
-    every `[performance] serving` mode: `#@ persist` anywhere (retired:
-    `#(materialize)` in its place), `#@ preaggregate`, and `storage=` on any table annotation (retired:
-    Publisher rewrites it into an extract, and a host refuses a version that
-    adds it)."""
-    on = f"{a['on']} `{a['name']}`" if a.get("name") else "a definition"
-    if re.search(r"(?:^|[\s{,])storage\s*=", _blank_strings(a.get("tags") or a["payload"])):
-        return (f"`storage=` on {on}: it is retired, so a host refuses a version that adds it. "
-                f"Fix: drop `storage=` to build the table in the source's own warehouse, or write "
-                f"`#(extract) into=\"<managed connection>.<name>\"` on a source written as a query "
-                f"(the malloy-materialization skill's reference/serving.md).")
-    if a["tag"] == "#@ persist":
-        return (f"`#@ persist` on {on}: it is retired, and fails the load (`persist-retired`). "
-                f"Fix: `#(materialize)` in its place.")
-    if a["tag"] in ("#@ preaggregate", "#(preaggregate)"):
-        return (f"`{a['tag']}` on {on}: it is retired, and fails the load. "
-                f"Fix: `#(rollup) grain=[...]`.")
-    return None
-
-
-def check_annotations(before: str, after: str) -> dict[str, list[Any]]:
-    """The table annotations `after` adds to `before`, and the problems.
-
-    `added`: each annotation in `after` that `before` does not hold, matched
-    by its line (spaces aside) and the definition it sits on, so an edit to
-    an annotation's own line, such as a `storage=` added to it, counts as
-    added. `refused`: why an added one may
-    not be added. `legacy`: the same problems on annotations `before` already
-    held, to report and never to refuse.
-    """
-    def key(a: dict[str, Any]) -> tuple[Any, ...]:
-        # The whole payload, so a key added on a block note's body line counts.
-        return (" ".join(a["text"].split()), " ".join(a["payload"].split()),
-                a.get("on"), a.get("name"))
-    old = Counter(key(a) for a in table_annotations(before))
-    added, kept = [], []
-    for a in table_annotations(after):
-        if old[key(a)] > 0:
-            old[key(a)] -= 1
-            kept.append(a)
-        else:
-            added.append(a)
-    return {"added": added,
-            "refused": [w for w in map(annotation_refusal, added) if w],
-            "legacy": [w for w in map(annotation_refusal, kept) if w]}

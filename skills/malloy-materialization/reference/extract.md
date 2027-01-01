@@ -22,7 +22,7 @@ The query part (`-> { ... }`) is what is copied; the `extend` block runs over th
 
 ## Choose it on purpose
 
-Prefer `#(materialize)` or `#(rollup)` when the goal is only speed: they keep a live answer as the fallback. Choose an extract when one of these holds, and tell the user it has no live fallback:
+A table in the warehouse (`#(materialize)`, `#(rollup)`) and an extract both make a slow query fast, and which one to use is the user's decision. The difference to put before them: a table in the warehouse keeps a live answer as the fallback, and an extract has none. Reasons to choose an extract:
 
 - the source's warehouse cannot or must not be written (a read-only role);
 - sources on two connections must join: both extracts live in one database, so the join compiles there, where their origins would be refused across connections;

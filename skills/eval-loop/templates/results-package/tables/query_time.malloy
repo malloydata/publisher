@@ -1,0 +1,62 @@
+##! experimental.access_modifiers
+
+#(doc) One timed run of one query, on one model, in one run. Its key: run_id, model_version, query_id, repeat_n.
+source: query_time is duckdb.table('data/query_time.parquet') include {
+  public:
+    #(doc) The id of the run that timed the query.
+    run_id
+
+    #(doc) The model version the query ran against. A latency run after a publish times each query on the old model and on the new one: never average over both.
+    model_version
+
+    #(doc) The id of the query.
+    query_id
+
+    #(doc) Which repeat this is: 1, 2 or 3.
+    repeat_n
+
+    #(doc) How long the query took, in milliseconds.
+    ms
+
+    #(doc) The bytes the database read to answer the query.
+    bytes
+
+    #(doc) What answered the query: database (the live tables) or stored_table (a table built for speed).
+    served_from
+
+    #(doc) Which stored table answered the query, as JSON: its id, kind, source and grain. Read it only where served_from is stored_table.
+    answered_by
+
+    #(doc) Why the timed run has no time: the error when the query failed, or a note that the warehouse's cache answered it. Such a run is not compared. Use is_failed for whether it failed.
+    error
+
+  internal:
+    rows_hash
+}
+extend {
+  dimension:
+    #(doc) Whether the timed run failed. One the warehouse's cache answered was not timed, and did not fail.
+    is_failed is error is not null and not starts_with(error, "the warehouse's cached result")
+
+  measure:
+    #(doc) Number of timed runs.
+    timing_count is count()
+
+    #(doc) Number of timed runs that failed.
+    failed_count is count() { where: is_failed }
+
+    #(doc) The error of one of the timed runs that failed. Empty when none did.
+    an_error is max(error) { where: is_failed }
+
+    #(doc) The fastest timed run, in milliseconds. Failed ones are left out.
+    fastest_ms is min(ms) { where: error is null }
+
+    #(doc) The slowest timed run, in milliseconds. Failed ones are left out.
+    slowest_ms is max(ms) { where: error is null }
+
+    #(doc) Number of timed runs a stored table answered.
+    stored_table_count is count() { where: served_from = 'stored_table' and error is null }
+
+    #(doc) The stored table that answered, as JSON: its id, kind, source and grain. Empty when the database answered every time.
+    answering_table is max(answered_by) { where: served_from = 'stored_table' and error is null }
+}

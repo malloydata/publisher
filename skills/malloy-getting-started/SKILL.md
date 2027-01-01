@@ -143,7 +143,7 @@ This is a catalogue of what exists, not of what is loaded. A host that installs 
 - **Learning Publisher end to end:** `intro-to-publisher` (a guided, hands-on tour of Publisher on FeederWatch bird counts, from a clone of the Publisher repo: build a data app, see how it's built, ask questions, decide who sees what, then evaluate and speed up the pre-built example).
 - **Loading data in:** `dlt-sync` (build a dlt sync and check its output against a hosted sync runner's load rules, into a local DuckLake).
 - **Checking a package against an access policy** (the `governance` group): `malloy-classify` (propose each field's data class from the policy and the values, for approval), `malloy-compliance-review` (turn the policy into a register of checks, run it against the served package, report and attest).
-- **Evaluating a model** (the `eval` group, which neither `analysis` nor `modeling` includes): `eval-loop` (the loop), `eval-answer`, `eval-judge`, `eval-diagnose`, `eval-improve`, `eval-import`, `eval-report`, and `eval-transcript-review` (reviews how an agent behaved in chat transcripts, with no answer key).
+- **Evaluating a model** (the `eval` group, which neither `analysis` nor `modeling` includes): `eval-loop` (score, improve or speed up a model over a set of questions) and `eval-transcript-review` (reviews how an agent behaved in chat transcripts, with no golden).
 
 ## Contract
 

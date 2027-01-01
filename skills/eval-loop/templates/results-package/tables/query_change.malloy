@@ -1,0 +1,60 @@
+##! experimental.access_modifiers
+
+#(doc) One query before a stored table, as predicted with it, and as measured with it. Its key: run_id, candidate_n, query_id.
+source: query_change is duckdb.table('data/query_change.parquet') include {
+  public:
+    #(doc) The id of the run that proposed the stored table.
+    run_id
+
+    #(doc) The change's number within its run.
+    candidate_n
+
+    #(doc) The id of the query.
+    query_id
+
+    #(doc) The query's time before the change, in milliseconds. Empty when it failed, or ran over the time limit: then base_at_least_ms says how long it ran.
+    base_ms
+
+    #(doc) The time the change was predicted to give, in milliseconds. Empty when the table was not expected to serve this query.
+    predicted_ms
+
+    #(doc) The query's measured time with the change, in milliseconds. Empty until the table is published and measured.
+    candidate_ms
+
+    #(doc) The bytes the database read for the query before the change.
+    base_bytes
+
+    #(doc) The bytes the database was predicted to read with the change. Empty when the table was not expected to serve this query.
+    predicted_bytes
+
+    #(doc) The bytes the database read with the change, as measured. Empty until the table is published and measured.
+    candidate_bytes
+
+    #(doc) Whether the query returned the same rows with the change as before.
+    same_rows
+
+  internal:
+    // How the times moved, whatever answered the query. What the change did is `move`, in index.malloy.
+    timed_move is move
+}
+extend {
+  dimension:
+    #(doc) The time the change saved on this query, in milliseconds: before minus measured.
+    saved_ms is base_ms - candidate_ms
+
+    #(doc) How far the prediction was off, in milliseconds: measured minus predicted. Above zero means slower than predicted.
+    prediction_error_ms is candidate_ms - predicted_ms
+
+  measure:
+    #(doc) Number of queries compared.
+    compared_count is count()
+
+    #(doc) Total time before the change across the queries, in milliseconds (one run of each).
+    total_base_ms is pick null when count() { where: base_ms is not null } = 0 else sum(base_ms)
+
+    #(doc) Total predicted time across the queries that have a prediction, in milliseconds (one run of each).
+    total_predicted_ms is pick null when count() { where: predicted_ms is not null } = 0 else sum(predicted_ms)
+
+    #(doc) Total measured time with the change across the queries measured so far, in milliseconds (one run of each).
+    total_candidate_ms is pick null when count() { where: candidate_ms is not null } = 0 else sum(candidate_ms)
+}

@@ -1,0 +1,38 @@
+##! experimental.access_modifiers
+
+#(doc) The judge's verdict on one try. Its key: run_id, model_version, question_id, try_n.
+source: verdict is duckdb.table('data/verdict.parquet') include {
+  public:
+    #(doc) The id of the run the try belongs to.
+    run_id
+
+    #(doc) The model version that was served for the try.
+    model_version
+
+    #(doc) The id of the question asked.
+    question_id
+
+    #(doc) Which try was judged: 1, 2 or 3, or an extra try, 4 to 9.
+    try_n
+
+    #(doc) The version of the golden the try was judged against.
+    golden_version
+
+    #(doc) The judge's verdict: right, wrong or not_sure.
+    outcome
+
+    #(doc) The judge's reason for the verdict.
+    reason
+
+    #(doc) Whether the judge doubts the golden. The verdict still stands.
+    doubt
+
+    #(doc) Why the judge doubts the golden.
+    doubt_reason
+
+    #(doc) Each needed field no search of the try returned, and why: NEVER-ASKED when no search asked for what it means, NOT-RETURNED when one did, such as "orders.region: NEVER-ASKED". Empty when none is missing, or it is not known.
+    missed
+
+    #(doc) What judging the try cost, in US dollars.
+    usd
+}

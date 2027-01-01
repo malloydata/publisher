@@ -1,40 +1,38 @@
+import argparse
 import io
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stdout, redirect_stderr
 
 import review_transcripts as rt
-from agent_harness import AgentResult
+import loop_agents
 import transcript_facts_test as fixtures
 
 IDS = rt.check_ids(rt.DEFAULT_RUBRIC.read_text())
 
 
-def write_run(root: pathlib.Path, qids: list[str]) -> pathlib.Path:
-    run = root / "run-1"
+def write_run(root: pathlib.Path, qids: list[str]) -> str:
+    """A transcript a question, and the glob that finds them."""
     for q in qids:
-        d = run / "artifacts" / q
-        d.mkdir(parents=True)
         events = fixtures.transcript("West sold $48,213.50 across 812 orders.")
-        (d / "answerer.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
-    return run
+        (root / f"{q}.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+    return f"{root}/q*.jsonl"
 
 
 def fake_reviewer(verdicts: dict[str, str]):
     calls = []
 
-    def review(prompt: str, workdir: pathlib.Path) -> AgentResult:
+    def review(prompt: str, workdir: pathlib.Path) -> tuple[str, float]:
         calls.append(prompt)
         assert (workdir / "transcript.jsonl").is_file()
-        checks = [{"id": i, "result": verdicts.get(i, "pass"), "owner": "agent-skill",
+        checks = [{"id": i, "result": verdicts.get(i, "pass"), "owner": "agent",
                    "confidence": 8, "reason": f"{i} reason",
                    "evidence": [{"call": "#2", "quote": "aggregate"}]} for i in IDS]
         checks.append({"id": "made_up", "result": "fail"})
-        return AgentResult(text="Thinking...\n" + json.dumps({"checks": checks, "summary": "fine"}),
-                           cost_usd=0.25)
+        return "Thinking {hard}...\n" + json.dumps({"checks": checks, "summary": "fine"}), 0.25
     review.calls = calls
     return review
 
@@ -77,14 +75,14 @@ class RunnerTest(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             return rt.main(args, reviewer=reviewer)
 
-    def test_review_writes_reviews_summary_and_issues(self):
+    def test_review_writes_reviews_and_a_summary(self):
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             run = write_run(root, ["q1", "q2", "q3"])
             out = root / "out"
             rev = fake_reviewer({"faithful": "fail", "refusal": "na"})
             self.assertEqual(self.run_main(
-                ["--out", str(out), "--run", str(run), "--sample", "2", "--findings", str(run)], rev), 0)
+                ["--out", str(out), "--transcripts", run, "--sample", "2"], rev), 0)
             self.assertEqual(len(rev.calls), 2)
             self.assertIn("no data tools", rev.calls[0])
             self.assertIn("THE FACTS", rev.calls[0])
@@ -101,35 +99,23 @@ class RunnerTest(unittest.TestCase):
             # Two reviewers at $0.25 each, recorded per review and in total.
             self.assertEqual([r["cost_usd"] for r in reviews], [0.25, 0.25])
             self.assertEqual(s["costUsd"], 0.5)
-            self.assertIn("faithful, owner agent-skill: 2", (out / "summary.md").read_text())
-            issues = [json.loads(x) for x in (run / "findings.jsonl").read_text().splitlines()]
-            self.assertEqual([e["kind"] for e in issues], ["issue", "issue_status"])
-            self.assertEqual(issues[1]["status"], "open")
-            self.assertEqual(issues[0]["subject"], "faithful")
-            self.assertEqual(issues[0]["owner"], "agent-skill")
-            self.assertEqual(issues[0]["diagnosedBy"], "eval-transcript-review")
-            # Judged from transcripts, never probed: eval-improve
-            # says to probe an `unknown` claim before editing.
-            self.assertEqual(issues[0]["sufficiency"], "unknown")
-            self.assertIn("You have no golden\nand must not look for one", rev.calls[0])
+            self.assertIn("faithful, owner agent: 2", (out / "summary.md").read_text())
+            self.assertIn("You have no golden and must not look for one", rev.calls[0])
             self.assertNotIn("answer key", rev.calls[0])
 
-    def test_the_reviewer_holds_its_files_and_not_the_default_rubric(self):
-        # The rubric goes in the prompt; installing rubric.md beside it sent a
-        # set's own rubric and the default one together.
-        import argparse
-        from unittest import mock
-        import agent_harness
+    def test_the_reviewer_is_told_how_and_can_only_read(self):
+        self.assertIn("Read the question and the final answer first", rt.how_to_review())
         seen = {}
 
-        def spawn(prompt, **kw):
-            seen.update(kw)
-            return agent_harness.AgentResult(text="{}")
+        def run(cmd, **kw):
+            seen.update(cmd=cmd, **kw)
+            return mock.Mock(stdout=json.dumps({"result": "said", "total_cost_usd": 0.5}))
         a = argparse.Namespace(mcp_url=None, mcp_server="publisher", model="m", turns=3, timeout=5)
-        with mock.patch.object(agent_harness, "spawn_agent", spawn):
-            rt.spawn_reviewer(a)("p", pathlib.Path("/tmp"))
-        self.assertEqual((list(seen["skills"]), seen["files"]), ([], agent_harness.role_files("reviewer")))
-        self.assertNotIn("eval-transcript-review/rubric.md", seen["files"])
+        with mock.patch.object(rt.subprocess, "run", run):
+            self.assertEqual(rt.spawn_reviewer(a)("p", pathlib.Path("/tmp")), ("said", 0.5))
+        cmd = seen["cmd"]
+        self.assertEqual((cmd[cmd.index("--tools") + 1], cmd[cmd.index("--allowedTools") + 1:]), ("Read", ["Read"]))
+        self.assertIn("--strict-mcp-config", cmd)
 
     def test_facts_only_spawns_nothing(self):
         with tempfile.TemporaryDirectory() as d:
@@ -139,24 +125,29 @@ class RunnerTest(unittest.TestCase):
 
             def boom(prompt, workdir):
                 raise AssertionError("no reviewer in facts-only")
-            self.assertEqual(self.run_main(["--out", str(out), "--run", str(run), "--facts-only"], boom), 0)
+            self.assertEqual(self.run_main(["--out", str(out), "--transcripts", run, "--facts-only"], boom), 0)
             self.assertFalse((out / "reviews.jsonl").exists())
             self.assertEqual(json.loads((out / "summary.json").read_text())["facts"]["transcripts"], 1)
 
-    def test_set_rubric_and_question(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = pathlib.Path(d)
-            run = write_run(root, ["q1"])
-            s = root / "set"
-            s.mkdir()
-            (s / "cases.jsonl").write_text(json.dumps({"qid": "q1", "question": "Revenue by region?"}) + "\n")
-            (s / "review-rubric.md").write_text("# Mine\n\n## only_check\n\n- **Asks:** x\n")
+    def test_a_run_of_the_loop_is_read_from_its_rows_and_held_out_questions_are_left_out(self):
+        steps = loop_agents.steps_of(fixtures.transcript("ignored")[:-1] + [
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Total 48,213.5"}]}}])
+        rows = {"question": [{"question_id": "p:q1", "question_text": "Revenue by region?"}],
+                "transcript_step": [{"run_id": "r", "model_version": "abcdef123", "question_id": q, "try_n": 1, **s}
+                                    for q in ("p:q1", "p:hidden") for s in steps]}
+        host = mock.Mock(rows=lambda table, **where: rows[table])
+        with tempfile.TemporaryDirectory() as d, mock.patch("loop_host_local.open_host", return_value=host):
+            mine = pathlib.Path(d) / "mine.md"
+            mine.write_text("# Mine\n\n## only_check\n\n- **Asks:** x\n")
             rev = fake_reviewer({})
-            self.assertEqual(self.run_main(["--out", str(root / "o"), "--run", str(run), "--set", str(s)], rev), 0)
-            self.assertIn("Revenue by region?", rev.calls[0])
-            self.assertIn("only_check", rev.calls[0])
-            r = json.loads((root / "o" / "reviews.jsonl").read_text())
-            self.assertEqual([c["id"] for c in r["checks"]], ["only_check"])
+            self.assertEqual(self.run_main(["--out", d, "--loop", d, "--run", "r", "--rubric", str(mine)], rev), 0)
+            [facts] = [json.loads(x) for x in (pathlib.Path(d) / "facts.jsonl").read_text().splitlines()]
+            [review] = [json.loads(x) for x in (pathlib.Path(d) / "reviews.jsonl").read_text().splitlines()]
+        self.assertEqual((facts["id"], facts["question"]), ("p-q1-1-abcdef12", "Revenue by region?"))
+        self.assertEqual([c["status"] for c in facts["facts"]["calls"]], ["ok", "ok"])
+        self.assertEqual(facts["facts"]["answer_figures"], 1)
+        self.assertIn("Revenue by region?", rev.calls[0])
+        self.assertEqual([c["id"] for c in review["checks"]], ["only_check"])
 
     def test_no_transcripts_is_an_actionable_error(self):
         with tempfile.TemporaryDirectory() as d:

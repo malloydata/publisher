@@ -22,27 +22,16 @@ the reviewer spends its turns on the judgement:
   pinned more than one).
 - **after_poor**: each error, empty or thin result, and the call that came
   next (or "answered" when the agent stopped there).
-- **names_not_returned**: the source and fields an execute_query read, as the
-  served model reports them (eval-loop's one query reader,
-  boxes/measure_rules.query_record, from the records Measure kept beside the
-  transcript in queries.json), that appear in no get_context result in the
-  transcript, nor in any other tool result. A field the query defines itself
-  is recorded as the fields it reads. Each one is a lead for the reviewer,
-  never a finding. **names_from_files** are the ones the agent could only have
-  learned from a file it read, grepped or compiled, not from search. Both are
-  None when no record says what the queries read.
 - **unmatched_figures**: figures the final answer states that no tool result
-  holds, at the precision written. Uses eval-answer's `quoted_figures`, so
-  years, small counts and short rates are not figures. A sum, difference or
+  holds, at the precision written. Years, small counts and short rates are not figures. A sum, difference or
   share the agent worked out is legitimately absent from every result, so this
   too is a lead, not a finding.
 
-Reads the three transcript shapes the eval skills meet, which share one event
-form (`type` user/assistant with `message.content` blocks): a spawned
-answerer's stream-json (`artifacts/<qid>/answerer.jsonl`), one rebuilt from
-hosted logs (`fetch_transcripts.py`, `log_transcript.py`), and a Claude Code
-session file. The final answer is the `result` event's text, else the last
-assistant text.
+Reads every transcript that has the events of Claude Code (`type`
+user/assistant with `message.content` blocks): what `claude -p --output-format
+stream-json` prints, a Claude Code session file, and a try of an evaluation run,
+which review_transcripts.py writes out in that form from the run's rows. The
+final answer is the `result` event's text, else the last assistant text.
 """
 from __future__ import annotations
 
@@ -51,13 +40,8 @@ import json
 import pathlib
 import re
 import sys
-from typing import Any, Iterable
+from typing import Any, Iterable, NamedTuple
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
-                       / "eval-answer" / "scripts"))
-from verify_goldens import figure_matches, quoted_figures  # noqa: E402
-
-IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 DATE_LIKE = re.compile(r"(19|20)\d\d(0[1-9]|1[0-2])([0-2]\d|3[01])?")
 
 
@@ -66,6 +50,61 @@ DATE_LIKE = re.compile(r"(19|20)\d\d(0[1-9]|1[0-2])([0-2]\d|3[01])?")
 ALIASES = {"malloy_getContext": "get_context", "malloy_executeQuery": "execute_query",
            "malloy_compile": "compile_model", "malloy_getStatus": "get_status",
            "malloy_reloadPackage": "reload_package", "malloy_searchDocs": "search_malloy_docs"}
+
+
+_NUM = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{1,}|\d{4,})(?![\w])")
+# A figure written with a magnitude suffix: 489K, $0.49M, 1.2B.
+_SUFFIXED = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s?([KkMmBb])(?![\w])")
+_SCALE = {"k": 1e3, "m": 1e6, "b": 1e9}
+
+
+class Figure(NamedTuple):
+    text: str     # as written
+    value: float
+    tol: float    # half a unit of the last digit written
+    start: int
+    end: int
+
+
+def quoted_figures(text: str) -> list[Figure]:
+    """Every figure in `text` specific enough to be a quoted result.
+
+    Years, small counts and short rates are left out, so "12 regions since
+    2025" holds no figure. A suffixed figure needs two significant digits:
+    "$0.49M" is a stated value, "$1M" is a round number.
+    """
+    out: list[Figure] = []
+    taken: list[tuple[int, int]] = []
+    for m in _SUFFIXED.finditer(text):
+        mant, scale = m.group(1), _SCALE[m.group(2).lower()]
+        if len(re.sub(r"\D", "", mant).lstrip("0")) < 2:
+            continue
+        decimals = len(mant.split(".")[1]) if "." in mant else 0
+        out.append(Figure(m.group(), float(mant) * scale,
+                          0.5 * 10 ** -decimals * scale, m.start(), m.end()))
+        taken.append(m.span())
+    for m in _NUM.finditer(text):
+        if any(a <= m.start() < b for a, b in taken):
+            continue
+        tok = m.group(1)
+        digits = tok.replace(",", "").replace(".", "").lstrip("0")
+        decimals = len(tok.split(".")[1]) if "." in tok else 0
+        n = float(tok.replace(",", ""))
+        # Three digits and at least 100: an ordinary result can be 615.
+        if decimals == 0 and (len(digits) < 3 or n < 100
+                              or 1900 <= n <= 2100):
+            continue
+        if decimals and n < 100 and len(digits) < 5:
+            continue
+        out.append(Figure(tok, n, 0.5 * 10 ** -decimals, m.start(), m.end()))
+    return sorted(out, key=lambda f: f.start)
+
+
+def figure_matches(f: Figure, have: list[float]) -> bool:
+    """Does the written figure state one of `have`, at the precision written
+    or to within 5e-4 of it (a rounded 489,000 for 488,970.54)?"""
+    return any(abs(f.value - h) <= f.tol
+               or (h and abs(f.value - h) / abs(h) < 5e-4) for h in have)
 
 
 def short_name(tool: str) -> str:
@@ -219,11 +258,8 @@ def _scopes(tool: str, inp: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
-def facts(events: list[dict[str, Any]], question: str = "",
-          records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """The transcript's facts. `records` are its queries' records in the order
-    the transcript ran them (boxes/measure_rules.query_record); None when no
-    record says what the queries read, which leaves the name leads unknown."""
+def facts(events: list[dict[str, Any]], question: str = "") -> dict[str, Any]:
+    """The transcript's facts."""
     uses: dict[str, dict[str, Any]] = {}
     order: list[str] = []
     for e in events:
@@ -237,21 +273,12 @@ def facts(events: list[dict[str, Any]], question: str = "",
                 u["text"] = result_text(b.get("content"))
                 u["is_error"] = bool(b.get("is_error"))
 
-    calls, returned, elsewhere, result_numbers = [], set(), set(), []
+    calls, result_numbers = [], []
     seen: dict[str, list[int]] = {}
     for i, cid in enumerate(order, 1):
         u = uses[cid]
         tool, inp, text = u["tool"], u["input"], u.get("text", "")
         status = classify_result(tool, text, u.get("is_error", False)) if "text" in u else "no_result"
-        if tool == "get_context":
-            # Every identifier in the result, whatever its shape: today's
-            # cards name fields under `name`, an earlier release returned
-            # text, and a name in a doc string was handed over all the same.
-            returned.update(p for tok in IDENT.findall(text) for p in tok.split("."))
-        elif tool not in ("execute_query", "Skill"):
-            # A model file read, grepped or compiled: a name learned there did
-            # not come from search.
-            elsewhere.update(p for tok in IDENT.findall(text) for p in tok.split("."))
         if tool not in ("Skill",):
             result_numbers += numbers_in(text)
         key = tool + " " + json.dumps(inp, sort_keys=True)
@@ -293,16 +320,6 @@ def facts(events: list[dict[str, Any]], question: str = "",
                                "next": "answered" if nxt is None else
                                f"#{nxt['n']} {nxt['tool']}" + (" (same input)" if same else "")})
 
-    not_returned: dict[str, list[int]] | None = None if records is None else {}
-    from_files: dict[str, list[int]] | None = None if records is None else {}
-    runs = [c for c in calls if c["tool"] == "execute_query"]
-    for c, rec in zip(runs, records or []):
-        used = {p for f in rec.get("fields") or [] for p in str(f).split(".")}
-        used |= {x for x in (rec.get("source"), rec.get("view")) if x}
-        for name in sorted(used - returned):
-            target = from_files if name in elsewhere else not_returned
-            target.setdefault(name, []).append(c["n"])
-
     answer = final_answer(events)
     q = question or first_question(events)
     q_numbers = numbers_in(q)
@@ -342,10 +359,6 @@ def facts(events: list[dict[str, Any]], question: str = "",
         "listing": listing,
         "scopes": scopes,
         "after_poor": after_poor,
-        "names_not_returned": None if not_returned is None else
-        [{"name": k, "calls": v} for k, v in sorted(not_returned.items())],
-        "names_from_files": None if from_files is None else
-        [{"name": k, "calls": v} for k, v in sorted(from_files.items())],
         "answer_figures": len(quoted_figures(answer)),
         "unmatched_figures": unmatched,
         "answer_chars": len(answer),
@@ -354,16 +367,7 @@ def facts(events: list[dict[str, Any]], question: str = "",
 
 
 def facts_for(path: pathlib.Path, question: str = "") -> dict[str, Any]:
-    return facts(read_events(path), question, records_beside(path))
-
-
-def records_beside(path: pathlib.Path) -> list[dict[str, Any]] | None:
-    """The query records eval-loop's Measure kept beside a transcript (queries.json's `records`), or None."""
-    try:
-        recs = json.loads((pathlib.Path(path).parent / "queries.json").read_text()).get("records")
-    except (OSError, ValueError, AttributeError):
-        return None
-    return recs if isinstance(recs, list) else None
+    return facts(read_events(path), question)
 
 
 def render(f: dict[str, Any]) -> str:
@@ -375,11 +379,6 @@ def render(f: dict[str, Any]) -> str:
     lines.append(f"listing-mode get_context calls: {f['listing'] or 'none'}")
     lines.append(f"scopes named: {f['scopes'] or 'none'}")
     lines.append(f"after an error, empty or thin result: {f['after_poor'] or 'none'}")
-    unknown = "not known: no record of what the queries read"
-    lines.append(f"names a query used that no get_context result named (leads): "
-                 f"{unknown if f['names_not_returned'] is None else f['names_not_returned'] or 'none'}")
-    lines.append(f"names a query used that only a file read or other tool showed: "
-                 f"{unknown if f['names_from_files'] is None else f['names_from_files'] or 'none'}")
     lines.append(f"answer figures: {f['answer_figures']}; in no tool result (leads): "
                  f"{f['unmatched_figures'] or 'none'}")
     if not f["has_answer"]:

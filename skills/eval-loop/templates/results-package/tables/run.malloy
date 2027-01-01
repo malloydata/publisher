@@ -1,0 +1,91 @@
+##! experimental.access_modifiers
+
+#(doc) One run of a loop, with everything it pinned.
+source: `run` is duckdb.table('data/run.parquet') include {
+  public:
+    #(doc) The run's id.
+    run_id
+
+    #(doc) What the run did: measure_quality, improve_quality, measure_latency or improve_latency.
+    kind
+
+    #(doc) The package the run measured or improved.
+    target
+
+    #(doc) How the run stands: running, ended, waiting_for_person or failed.
+    status
+
+    #(doc) Why the run ended, or what it is waiting for.
+    stop_reason
+
+    #(doc) When the run started (UTC).
+    started_at
+
+    #(doc) When the run ended (UTC). Empty while it runs.
+    ended_at
+
+    #(doc) The version of the package's model the run started from: its "before".
+    base_model_version
+
+    #(doc) The version of the model the run ended on: the last kept change's, or the starting one when nothing was kept.
+    final_model_version
+
+    #(doc) The published version of the package the run's queries were sent to. A latency run only. Empty when the server has no versions.
+    served_version
+
+    #(doc) The version of the question set the run pinned. A quality run only.
+    set_version
+
+    #(doc) The ids of the queries the run set out to time, as a JSON list. A latency run only.
+    query_ids
+
+    #(doc) The model that answered the questions. A quality run only.
+    answerer
+
+    #(doc) The model that judged the answers. A quality run only.
+    judge
+
+    #(doc) How the server searched during the run: semantic or lexical.
+    search_mode
+
+    #(doc) The release of the server that answered.
+    server_version
+
+    #(doc) The version of the loop's scripts and guides.
+    loop_version
+
+    #(doc) What a person wants from stored tables: faster (faster queries) or cost (a day of queries that costs less, builds counted). A latency run only.
+    goal
+
+    #(doc) The warehouse's price for data read, in US dollars per TiB, as a person set it, or BigQuery's list price when nobody set one and the queries ran there. Empty when the warehouse does not bill by bytes read, or its price is not known.
+    usd_per_tib
+
+    #(doc) The warehouse's price for running time, in US dollars per hour, as set when the run started. Empty when the warehouse does not bill by running time.
+    usd_per_compute_hour
+
+    #(doc) The price of keeping stored tables, in US dollars per GB a month, in the place they are kept. Empty when it is not known.
+    store_usd_per_gb_month
+
+    #(doc) For copies in managed storage: the price of reading and building them there, in US dollars per hour. Empty when it is not known, or the tables are in the warehouse.
+    store_usd_per_compute_hour
+}
+extend {
+  primary_key: run_id
+
+  dimension:
+    #(doc) The loop the run belongs to: quality or latency.
+    loop is pick 'quality' when kind ~ '%quality' else 'latency'
+
+    #(doc) Whether the run is waiting for a person, for example for a publish.
+    is_waiting is status = 'waiting_for_person'
+
+    #(doc) How long the run took, in minutes. Empty while it runs.
+    run_minutes is seconds(started_at to ended_at) / 60
+
+  measure:
+    #(doc) Number of runs.
+    run_count is count()
+
+    #(doc) Number of runs waiting for a person.
+    waiting_count is count() { where: is_waiting }
+}

@@ -1,0 +1,47 @@
+##! experimental.access_modifiers
+
+#(doc) One search request sent for one question, and what came back. Its key: run_id, model_version, question_id, try_n, search_n, sent_by.
+source: search_result is duckdb.table('data/search_result.parquet') include {
+  public:
+    #(doc) The id of the run the search belongs to.
+    run_id
+
+    #(doc) The model version that answered the search.
+    model_version
+
+    #(doc) The id of the question the search was for.
+    question_id
+
+    #(doc) The try whose agent first sent the search: 1, 2 or 3, or an extra try, 4 to 9.
+    try_n
+
+    #(doc) The search's place in its try, from 1.
+    search_n
+
+    #(doc) Who sent it: agent (while answering) or loop (the same request sent again to test an edit, with no agent).
+    sent_by
+
+    #(doc) What was asked for: the whole request, as JSON.
+    targets
+
+    #(doc) What came back: the names of the entities, best first, as JSON. Empty when the search failed.
+    returned
+
+    #(doc) The needed fields this search returned.
+    found
+
+    #(doc) The needed fields the try still lacked after this search. Empty when it had them all.
+    missing
+
+    #(doc) On the last search of a try sent again for an edit: each needed field that came back only before the edit or only with it, and whether a search of the try asked for it, such as "orders.region: NEVER-ASKED" or "orders.total: NOT-RETURNED". A field that no search asked for does not count for or against the edit. Empty when there is none, or it is not known.
+    causes
+}
+extend {
+  dimension:
+    #(doc) Whether the try had every needed field after this search.
+    has_every_field is (missing ?? '') = ''
+
+  measure:
+    #(doc) Number of search requests.
+    search_count is count()
+}

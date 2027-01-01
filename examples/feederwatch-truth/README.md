@@ -5,10 +5,9 @@ SPDX-License-Identifier: MIT
 
 # feederwatch-truth
 
-Truth package for the eval set beside it. `truth.malloy` was scaffolded from
-`feederwatch/` -- one source per raw table the model reads -- and must now be
-finished by hand: add the package's scope filters as raw predicates and any
-raw-column dimensions the goldens will group by. Add nothing else.
+The raw tables that the goldens of `../feederwatch-evals/quality` were checked against.
+`truth.malloy` has one source per raw table that `../feederwatch` reads, and the model's one scope filter as a
+raw predicate. It has no measure and no join.
 
 Two rules:
 
@@ -18,8 +17,7 @@ Two rules:
 2. **Never import the model under test.** A truth query that reuses a model
    measure lets a bug in the model certify its own golden.
 
-Every golden's `canonicalQuery` runs here. `verify_goldens.py --set <set>`
-re-derives them before each run.
+Every golden's `canonicalQuery` runs here.
 
 The data is not committed. `examples/feederwatch/scripts/fetch.sh` downloads it and copies the
 Parquet files into `data/` here as well as into the model package.
