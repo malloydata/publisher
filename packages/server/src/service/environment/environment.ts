@@ -239,6 +239,7 @@ import {
 import { applyLoadGates } from "../package/package_load_gates";
 import { readPackageManifest } from "../core/package_manifest";
 import type { ExtractEnvironment } from "../extracts/extract_binding";
+import { PackageSandboxEras } from "./package_sandbox_eras";
 import { unlessAborted } from "../core/unless_aborted";
 import type { BoundTables } from "../extracts/extract_places";
 import { describeExtractColumns } from "../extracts/describe_extract";
@@ -2738,6 +2739,7 @@ export class Environment {
    public extractEnvironment(): ExtractEnvironment {
       return {
          environmentName: this.environmentName,
+         sandboxEra: (packageFolder) => this.sandboxEras.of(packageFolder),
          destinations: () => this.namedDestinations(),
          connections: () => this.apiConnections,
          describe: describeExtractColumns,
@@ -2840,6 +2842,9 @@ export class Environment {
       return this.connectionMutex.run(fn);
    }
 
+   /** Which packages, one after another, hold each folder's in-memory DuckDB. */
+   private readonly sandboxEras = new PackageSandboxEras();
+
    private retireConnectionGeneration(
       label: string,
       releaseConnections: () => Promise<void>,
@@ -2859,6 +2864,36 @@ export class Environment {
          }
       ).unref?.();
       this.retiredConnectionGenerations.add(generation);
+   }
+
+   /**
+    * {@link retireConnectionGeneration} for a copy of a package that another may
+    * serve in place of: that one, read when the drain ends, first joins the sandbox
+    * (Package.keepSandboxOf), or the tables stored in it would go with this copy.
+    * Not once the package was unloaded or deleted: what serves then is another.
+    */
+   private retireReplacedCopy(
+      label: string,
+      copy: Package,
+      serving: () => Package | undefined,
+   ): void {
+      const folder = copy.getPackagePath();
+      const era = this.sandboxEras.of(folder);
+      this.retireConnectionGeneration(label, async () => {
+         try {
+            const ended = this.closed || this.sandboxEras.of(folder) !== era;
+            const next = ended ? undefined : serving();
+            if (next !== undefined && next !== copy) {
+               await next.keepSandboxOf(copy);
+            }
+         } catch (error) {
+            logger.warn(
+               "A replaced copy's DuckDB sandbox could not be kept; tables stored in it are gone until they are built again",
+               { retired: label, error: errMessage(error) },
+            );
+         }
+         await copy.releaseConnections();
+      });
    }
 
    private async releaseRetiredConnectionGeneration(
@@ -4635,8 +4670,8 @@ export class Environment {
          const held = this.pendingUnversionedReleases.get(packageName) ?? [];
          this.pendingUnversionedReleases.delete(packageName);
          for (const copy of held) {
-            this.retireConnectionGeneration(`package ${packageName}`, () =>
-               copy.releaseConnections(),
+            this.retireReplacedCopy(`package ${packageName}`, copy, () =>
+               this.resident(packageName),
             );
          }
       };
@@ -4657,8 +4692,8 @@ export class Environment {
       copy: Package,
    ): void {
       if (!this.unversionedBuilds.has(packageName)) {
-         this.retireConnectionGeneration(`package ${packageName}`, () =>
-            copy.releaseConnections(),
+         this.retireReplacedCopy(`package ${packageName}`, copy, () =>
+            this.resident(packageName),
          );
          return;
       }
@@ -4689,9 +4724,10 @@ export class Environment {
          // takeOutOfService): the build is done with them now.
          const retired = slot.copies.retired.splice(0);
          for (const copy of retired) {
-            this.retireConnectionGeneration(
+            this.retireReplacedCopy(
                `package ${packageName} version ${versionId}`,
-               () => copy.releaseConnections(),
+               copy,
+               () => this.peekVersion(packageName, versionId),
             );
          }
          // A reclaim of a deleted version waits for its builds to settle.
@@ -5598,6 +5634,7 @@ export class Environment {
             publishRolledBack: (packageName, versionId) => {
                this.forgetHostMark(packageName, versionId);
             },
+            endVersionSandbox: (folder) => this.sandboxEras.end(folder),
             onVersionDeleted: (packageName, versionId) => {
                this.releaseHeld(packageName, versionId);
                this.forgetVersionTransientFailures(
@@ -7942,9 +7979,10 @@ export class Environment {
          if (!held.includes(loaded)) held.push(loaded);
          return;
       }
-      this.retireConnectionGeneration(
+      this.retireReplacedCopy(
          `package ${packageName} version ${versionId}`,
-         () => loaded.releaseConnections(),
+         loaded,
+         () => this.peekVersion(packageName, versionId),
       );
    }
 
@@ -11083,8 +11121,10 @@ export class Environment {
 
    /** Stop serving the unversioned copy under exactly `name`, if any. */
    private dropResident(name: string): void {
-      if (!this.hasResident(name)) return;
+      const dropped = this.resident(name);
+      if (!dropped) return;
       this.packages.delete(packageKeyOf(name));
+      this.sandboxEras.end(dropped.getPackagePath());
       if (this.unversionedHeld.delete(packageKeyOf(name))) {
          this.releaseHeld(name, UNVERSIONED);
       }
@@ -11439,6 +11479,9 @@ export class Environment {
                   // version published again under one of these ids binds this
                   // server's run store and starts its backoff afresh.
                   this.applyToVersionSlots(packageName, { type: "delete" });
+                  this.sandboxEras.endVersions(
+                     path.join(this.environmentPath, packageName),
+                  );
                   this.forgetPackageHostMarks(packageName);
                   // Its rows went with removeRecords (or before this was called).
                   // Until this read lands, /status still lists the versions, as

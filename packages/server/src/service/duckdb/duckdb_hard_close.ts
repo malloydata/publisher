@@ -383,6 +383,15 @@ export function ownsUnopenedDuckDBConnection(owner: object): boolean {
    return false;
 }
 
+/** Whether `owner` owns a DuckDB connection, not closed, whose native instance is open ({@link ownDuckDBConnection}). */
+export function ownsOpenDuckDBConnection(owner: object): boolean {
+   for (const connection of ownedBy.get(owner) ?? []) {
+      if ((connection as unknown as Internals).closed) continue;
+      if (instanceNow(connection) !== undefined) return true;
+   }
+   return false;
+}
+
 /** The instance a wrapper is on now, by its share key; undefined before it opens. */
 function instanceNow(connection: object): object | undefined {
    if (!hasActiveDBs()) return undefined;

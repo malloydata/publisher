@@ -363,6 +363,12 @@ export interface DuckDBIsolationScope {
     * opens clear nothing. Only a death still lists, whoever's it is.
     */
    current?: () => boolean;
+   /**
+    * Which of the packages that held this root, one after another, builds the
+    * connection (environment/package_sandbox_eras.ts). Two eras never share an
+    * instance; the scope is one all the same, so what is listed of it is listed once.
+    */
+   era?: string;
 }
 
 /** The scope a construction inside {@link withDuckDBIsolationScope} takes. */
@@ -1410,8 +1416,8 @@ function scopeKeyOf(connection: DuckDBConnectionInternals): string {
    connectionScopes.set(connection, key);
    if (scope?.current) connectionCurrent.set(connection, scope.current);
    if (scope !== undefined) {
-      const digest = sha256Hex(key);
-      connection.shareKey = `${connection.shareKey}:scope:${digest}`;
+      connection.shareKey = `${connection.shareKey}:scope:${sha256Hex(key)}`;
+      if (scope.era) connection.shareKey += `:era:${scope.era}`;
    }
    return key;
 }
