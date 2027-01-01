@@ -1246,7 +1246,12 @@ replaces the previous manifest, every target reports `awaiting_build`, and reade
 **One address per target.** A version declares one extract query per target
 (`extract-target-duplicate`), so it plans one `address` per target; a changed query has a new
 address only in a new version. Two entries for one target, two generations or two addresses
-alike, bind neither: Publisher never picks one.
+alike, bind neither: Publisher never picks one. The address changes too when the connection the
+extract reads is edited to lead to another database, so bind only entries whose `address` the
+version's current build plan has. A run leaves an entry whose target has moved to another address
+out of its manifest, whether it was bound or named in `referenceManifest`; a manifest from an
+earlier release can still hold both. So after an edit to another database, a run and an edit back,
+the target waits for a build.
 
 **`dataAsOf` is an instant.** It is read as RFC 3339 and compared by time, to the millisecond,
 never byte for byte, so the same instant echoed at another precision or offset is the same.
