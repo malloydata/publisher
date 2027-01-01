@@ -389,4 +389,59 @@ describe("filter_binding_guard — a row filter's writer in another file's compi
          ),
       ).toThrow(/declaring source could not be resolved/);
    });
+
+   describe("for a plain rename, which keeps the location of what it renames", () => {
+      const renamer = "file:///pkg/renamer.malloy";
+      const note = { text: "#(access_filter) org_id in $GROUPS\n", at: at(4) };
+      /** `here is writer`, declared in `renamer` and located where `line` says. */
+      const here = (line: number, notes: (typeof note)[]) =>
+         ({
+            ...source("here", line, notes),
+            sourceID: `here@${renamer}`,
+         }) as SourceDef;
+      const compileOf = (modelID: string, ...sources: SourceDef[]) =>
+         ({
+            modelID,
+            contents: Object.fromEntries(
+               sources.map((s) => [(s as { as?: string }).as, s]),
+            ),
+            sourceRegistry: {},
+         }) as unknown as ModelDef;
+      // A rewritten text of the writer's file: every position in it is later.
+      const rewritten = here(20, [{ ...note, at: at(19) }]);
+      const served = compileOf("file:///pkg/rewritten.malloy", rewritten);
+      const prove = (...files: ModelDef[]) =>
+         assertGraftedGateBindsToDeclaringSource(
+            rewritten,
+            rewritten,
+            condition,
+            served,
+            (url) =>
+               files.find((f) => (f as { modelID?: string }).modelID === url),
+         );
+      const writerFile = compileOf(file, source("writer", 5, [note]));
+
+      it("finds the writer through the compile of the file that declares the rename", () => {
+         expect(() =>
+            prove(writerFile, compileOf(renamer, here(5, [note]))),
+         ).not.toThrow();
+      });
+
+      it("still refuses where that file's compile is not held, or has no such source or note", () => {
+         const other = { ...note, text: "#(access_filter) org_id = $ORG\n" };
+         for (const files of [
+            [writerFile],
+            [writerFile, compileOf(renamer)],
+            [writerFile, compileOf(renamer, here(5, []))],
+            [writerFile, compileOf(renamer, here(5, [other]))],
+            [writerFile, compileOf(renamer, here(5, [note, note]))],
+            // The file the note was written in declares no source that holds it.
+            [compileOf(file), compileOf(renamer, here(5, [note]))],
+         ]) {
+            expect(() => prove(...files)).toThrow(
+               /declaring source could not be resolved/,
+            );
+         }
+      });
+   });
 });
