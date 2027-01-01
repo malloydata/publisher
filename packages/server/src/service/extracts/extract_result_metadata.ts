@@ -31,6 +31,7 @@
 
 import type { ModelMaterializer, Result } from "@malloydata/malloy";
 import { compileFacts, type CompileFacts } from "../model/compile_facts";
+import { markerText } from "../governance/copied_classes";
 import {
    markedTarget,
    type ExtractQueryTarget,
@@ -152,7 +153,7 @@ export function restoreTargetOutputMetadata(
       ),
    ];
    if (!inner || !root || !meta || marked.length === 0) return;
-   const refinement = filters.filter((f) => markedTarget(f) === undefined);
+   const refinement = filters.filter((f) => markerText(f) === undefined);
    const target =
       marked.length === 1
          ? targets.find((t) => t.declaredBy.target.toLowerCase() === marked[0])

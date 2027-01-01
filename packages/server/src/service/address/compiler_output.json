@@ -45,6 +45,7 @@
       "duckdb/single_select.ts": "3d352fa2e6ea4570d6f0877f2422e1d6d215049ea8c7a9a1f3e91b895cb56bb0"
    },
    "planChanges": [
+      "The re-root of an extract holds the classes of its outputs.",
       "A table whose build would read a stored field over a name that is declared again is refused.",
       "A table whose build would sum a stored column once per row of a join is refused."
    ],

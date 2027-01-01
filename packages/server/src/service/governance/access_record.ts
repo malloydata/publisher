@@ -50,6 +50,7 @@ import type {
 } from "../duckdb/storage_read";
 import { redactSecrets } from "../../redaction";
 import { settings } from "../../settings";
+import { tokenSet } from "../core/annotations/annotation_reader";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { readQueryFieldReads } from "./classification";
 import { readPreparedQuery } from "../model/ir/prepared_query";
@@ -263,6 +264,13 @@ export async function summarizeQueryAccess(args: {
             // A derived field reads the classified fields it is built from.
             for (const input of known.inputs) {
                add(input.field, input.classifications);
+               if (!input.filterOfCopy) continue;
+               // One entry for each path: an output of a copy, with what filters it.
+               const entry = found.get(input.field)!;
+               entry.classifications = tokenSet([
+                  ...entry.classifications,
+                  ...input.classifications,
+               ]);
             }
          }
          fieldsRead = Array.from(found.values()).sort((a, b) =>
