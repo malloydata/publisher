@@ -28,6 +28,7 @@ import {
    marksSecure,
 } from "../../service/core/annotations/annotation_reader";
 import { indexPolicyOf } from "../../service/core/annotations/index_note";
+import { createEventLoopYielder } from "../../service/core/event_loop_yield";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import { compareText as comparePaths } from "../../compare_text";
 import { forEachFieldPath } from "../../service/model/ir/array_query";
@@ -185,7 +186,9 @@ export interface CatalogSource {
     * named by its file in the version's own folder, and shares none. Any other
     * source reads a database that no version owns, so its versions share.
     * Undefined when the model has no compiled
-    * definition for the source.
+    * definition for the source, and for a source that holds no `#(index)`
+    * dimension: nothing reads its values, and hashing is most of a build's
+    * work.
     */
    readDefinition?: string;
    /**
@@ -193,7 +196,7 @@ export interface CatalogSource {
     * compiled definition (joins inlined, gates included) names, and the
     * givens their defaults name. The value index reads the source once per
     * combination of these, not of every given the config lists. Undefined
-    * when the model has no compiled definition for the source.
+    * as {@link readDefinition} is.
     */
    readGivens?: string[];
    /**
@@ -989,18 +992,6 @@ export function buildCatalog(input: CatalogInput): Catalog {
          indexed: false,
          entities: [e],
       };
-      const readDefinition = readDefinitionOf(
-         model?.modelDef,
-         e.name,
-         input.packagePath === undefined
-            ? undefined
-            : {
-                 packagePath: input.packagePath,
-                 modelPath: e.modelPath,
-                 dataFiles: input.dataFiles,
-              },
-      );
-      const readGivens = readGivensOf(model?.modelDef, e.name);
       const hasAuthorize =
          input.authorizedByContext?.has(
             sourceContextKey(e.modelPath, e.name),
@@ -1013,8 +1004,6 @@ export function buildCatalog(input: CatalogInput): Catalog {
          node,
          gated,
          ...(partitionKey ? { partitionKey } : {}),
-         ...(readDefinition ? { readDefinition } : {}),
-         ...(readGivens ? { readGivens } : {}),
          ...(hasAuthorize ? { hasAuthorize } : {}),
          fields: [],
       });
@@ -1243,7 +1232,7 @@ export function buildCatalog(input: CatalogInput): Catalog {
       }
    }
 
-   // 4b. Every path of the join graph, at any depth.
+   // 4. Every path of the join graph, at any depth.
    const walked = walkJoins(joins);
    joins = walked.joins;
 
@@ -1288,6 +1277,50 @@ export function buildCatalog(input: CatalogInput): Catalog {
    };
 }
 
+/**
+ * {@link buildCatalog}, and what a read of each indexed source's values
+ * depends on. Only of those: a compiled source holds a copy of every source
+ * it joins, so looking through one takes milliseconds, and hundreds of them
+ * in a chain of joins. The event loop gets a turn between two.
+ */
+export async function buildReadableCatalog(
+   input: CatalogInput,
+): Promise<Catalog> {
+   const catalog = buildCatalog(input);
+   const modelDefs = new Map(
+      input.models.map((m) => [m.modelPath, m.modelDef]),
+   );
+   const indexed = new Set(
+      [...catalog.nodes.values()].flatMap((n) =>
+         n.indexed ? [n.sourceKey] : [],
+      ),
+   );
+   const yielder = createEventLoopYielder();
+   for (const key of indexed) {
+      const source = catalog.sources.get(key);
+      if (!source) continue;
+      await yielder.maybeYield();
+      // The first file that lists it, whose compiled model describes it.
+      const modelPath = source.modelPaths[0];
+      const modelDef = modelDefs.get(modelPath);
+      const readDefinition = readDefinitionOf(
+         modelDef,
+         source.name,
+         input.packagePath === undefined
+            ? undefined
+            : {
+                 packagePath: input.packagePath,
+                 modelPath,
+                 dataFiles: input.dataFiles,
+              },
+      );
+      const readGivens = readGivensOf(modelDef, source.name);
+      if (readDefinition) source.readDefinition = readDefinition;
+      if (readGivens) source.readGivens = readGivens;
+   }
+   return catalog;
+}
+
 /** What the catalog reads of a model: a spec's stand-in has only what it needs. */
 interface ReadModel {
    getModelDef?: () => ModelDef | undefined;
@@ -1309,7 +1342,7 @@ interface ReadModel {
  */
 export async function withCatalogInput<R>(
    pkgIndex: PackageIndex,
-   run: (input: CatalogInput) => R,
+   run: (input: CatalogInput) => R | Promise<R>,
 ): Promise<R> {
    const { pkg } = pkgIndex;
    const paths = (await pkg.listModels())
@@ -1415,6 +1448,22 @@ function isOtherNote(x: unknown): boolean {
    );
 }
 
+/** The keys of the notes a definition carries, its own and those it inherits. */
+const NOTE_KEYS = ["notes", "blockNotes", "inherits"];
+
+/**
+ * The notes of a source or a field when no gate is among them. The compiler
+ * adds the object with the first note, so to hash it empty would read a
+ * source's values again for its first `#(doc)`.
+ */
+function holdsNoGate(x: unknown): boolean {
+   if (Array.isArray(x)) return x.every(isOtherNote);
+   if (!x || typeof x !== "object") return false;
+   return Object.entries(x).every(
+      ([key, value]) => NOTE_KEYS.includes(key) && holdsNoGate(value),
+   );
+}
+
 /**
  * A field the table supplies, not the model: it has no expression and is no
  * joined source. Only its name is hashed, because its type is inferred from
@@ -1495,6 +1544,12 @@ export function readDefinitionOf(
          (key, value: unknown) => {
             // Left out before anything is named: they are most of a definition.
             if (key === "location" || key === "at") return undefined;
+            if (
+               (key === "annotations" || NOTE_KEYS.includes(key)) &&
+               holdsNoGate(value)
+            ) {
+               return undefined;
+            }
             if (typeof value === "string") {
                const read = value.replace(COMPILED_URL, "");
                const quoted = key === "tablePath" ? `'${read}'` : read;

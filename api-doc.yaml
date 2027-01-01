@@ -10947,8 +10947,8 @@ components:
         starts every package's index again, but vectors already stored for
         unchanged content are reused, so a restart over an unchanged package
         embeds nothing new.
-        The counts are the search index's own: the vectors it holds in
-        `catalog_embeddings` under the embedding model currently configured,
+        The counts are the search index's own: the vectors it holds
+        under the embedding model currently configured,
         so rows left behind by an earlier model are never counted. Every count
         is 0 until the index build reaches its vectors step, and 0 again while
         `status` is `error`. Read `status` for readiness and the counts for

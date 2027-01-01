@@ -28,6 +28,7 @@ import path from "path";
 import { DUCKDB_STORAGE_COMPATIBILITY_VERSION } from "../config";
 import { PUBLISHER_DATA_DIR } from "../constants";
 import { logger } from "../logger";
+import { deleteDerivedFiles, derivedFileOf } from "./derived_file_names";
 import { lazyCounter } from "../telemetry";
 import { STORE_IN_DATA, type StorePlaces } from "./store_directory";
 
@@ -74,6 +75,11 @@ const REASON_BY_CODE: Record<string, UnusableStoreReason> = {
  */
 const UNREADABLE =
    /not a valid DuckDB database file|Could not read enough bytes|Corrupt database file|Corrupt WAL file/;
+
+/** Whether DuckDB's `message` says the file itself is damaged. */
+export function saysFileIsDamaged(message: string): boolean {
+   return UNREADABLE.test(message);
+}
 
 /**
  * Another process holds the store: never moved from under it. DuckDB says so
@@ -293,6 +299,9 @@ async function moveStoreInto(
 ): Promise<string[]> {
    const moved: string[] = [];
    const dir = path.join(places.directory, UNUSABLE_DIR, name);
+   // The search index's file is deleted, not kept: it holds values read from
+   // databases, and every row of it can be made again.
+   await deleteDerivedFiles(derivedFileOf(path.join(places.directory, DB)));
    for (const file of [DB, WAL]) {
       const from = path.join(places.directory, file);
       if (!fs.existsSync(from)) continue;

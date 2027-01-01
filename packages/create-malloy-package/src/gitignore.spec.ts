@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -50,6 +51,23 @@ function rules(): string[] {
 const PUBLISHER_RULES = ["publisher_data", "publisher.db*", ".env", "*.env"];
 
 describe(".gitignore: no file yet", () => {
+   test("git ignores the store and the search index's file beside it, which holds database values", () => {
+      run();
+      execFileSync("git", ["init", "-q"], { cwd: tmp });
+      const files = [
+         "publisher.db",
+         "publisher.db.wal",
+         "publisher.db.derived",
+         "publisher.db.derived.wal",
+         "publisher.db.derived.damaged",
+      ];
+      const ignored = execFileSync("git", ["check-ignore", ...files], {
+         cwd: tmp,
+         encoding: "utf8",
+      });
+      expect(ignored.trim().split(/\r?\n/)).toEqual(files);
+   });
+
    test("is written with everything the server generates", () => {
       const result = run();
       for (const rule of PUBLISHER_RULES) {

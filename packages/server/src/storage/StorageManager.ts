@@ -12,6 +12,7 @@ import {
    Materialization,
    ResourceRepository,
 } from "./DatabaseInterface";
+import { DerivedStore } from "./derived_store";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "./duckdb/DuckDBRepository";
 import { MaterializationRepository } from "./duckdb/MaterializationRepository";
@@ -182,6 +183,8 @@ export function isRemoteCatalogFailure(error: unknown): boolean {
  */
 export class StorageManager {
    private connection: DuckDBConnection | null = null;
+   /** What retrieval made and keeps; its own file beside `connection`'s. */
+   private derived: DerivedStore | null = null;
    /** Where the catalog's records live: `connection`, or a Postgres catalog. */
    private catalog: CatalogDriver | null = null;
    private stopCatalogPing: (() => void) | null = null;
@@ -352,6 +355,8 @@ export class StorageManager {
       try {
          await connection.initialize();
          await initializeSchema(connection, reinit);
+         // After the records' file, whose lock keeps a second server out.
+         this.derived = await DerivedStore.open(connection);
       } catch (error) {
          await remote?.close().catch(() => undefined);
          // Never assigned, so close() would not reach it: release it here.
@@ -505,6 +510,14 @@ export class StorageManager {
       return this.connection;
    }
 
+   /** What retrieval made and keeps (derived_store.ts). */
+   getDerivedStore(): DerivedStore {
+      if (!this.derived) {
+         throw new Error("Storage not initialized");
+      }
+      return this.derived;
+   }
+
    /** The catalog's database: the DuckDB file, or the Postgres catalog. */
    getCatalogDriver(): CatalogDriver {
       if (!this.catalog) {
@@ -607,6 +620,14 @@ export class StorageManager {
             await (remote as PostgresCatalogDriver).close();
          }
       } finally {
+         // Its log is replayed at the next open, so a close that failed loses
+         // nothing, and never keeps publisher.db from closing.
+         await this.derived?.close().catch((error: unknown) =>
+            logger.warn("Could not close the search index's database", {
+               code: errorCodeOf(error),
+            }),
+         );
+         this.derived = null;
          // publisher.db closes even when the Postgres pool's close fails, so
          // its file lock and log are released for the next boot.
          if (this.connection) {

@@ -91,6 +91,7 @@ import {
 } from "../../storage/StorageManager";
 import {
    configuredStorePlaces,
+   deleteIndexLeftInRoot,
    prepareStoreDirectory,
    refuseStoreNotMoved,
    sameFolder,
@@ -124,7 +125,7 @@ import {
    type HeldDownConnection,
    heldDownConnections,
 } from "../duckdb/duckdb_instance_sharing";
-import { deleteUnconfiguredRetrievalRows } from "../../storage/duckdb/schema";
+import { deleteUnnamedRetrievalRows } from "../../storage/duckdb/schema";
 import {
    extractErrorDataFromError,
    validateAzureUrl,
@@ -1971,6 +1972,7 @@ export class EnvironmentStore
       }
       if (recovered) recordRecreation(recovered);
       this.refuseStoreElsewhere();
+      await deleteIndexLeftInRoot(this.storePlaces);
       try {
          await this.storageManager.initialize(reInit);
          if (!recovered) countRecreation();
@@ -2094,15 +2096,6 @@ export class EnvironmentStore
          }
 
          await this.cleanupAndCreatePublisherPath();
-         if (reInit) {
-            await deleteUnconfiguredRetrievalRows(
-               this.storageManager.getDuckDbConnection(),
-               environmentManifest.environments.map((e) => ({
-                  environment: e.name,
-                  packages: e.packages.map((p) => p.name),
-               })),
-            );
-         }
 
          const repository = this.storageManager.getRepository();
          const loadVersions = await this.startWork?.(this.environments);
@@ -2154,6 +2147,11 @@ export class EnvironmentStore
             // settled safely.
             await this.settleInterruptedWrites(existingEnvironments);
          }
+         // Before anything loads and builds an index of its own.
+         await this.deleteUnnamedIndexRows(
+            existingEnvironments,
+            environmentManifest,
+         );
 
          if (operatorRows.length > 0) {
             await Promise.all(
@@ -2272,6 +2270,43 @@ export class EnvironmentStore
          } catch {
             // A failed stderr write must not mask the logged error above.
          }
+      }
+   }
+
+   /**
+    * Delete what the search index kept for packages that neither the catalog
+    * nor the config names: one removed from the config before `--init`, or
+    * whose delete stopped before it was done. A package that does not load
+    * keeps its rows, since both still name it. A clean-up that fails is
+    * logged, and the next start tries again.
+    */
+   private async deleteUnnamedIndexRows(
+      existingEnvironments: DbEnvironment[],
+      environmentManifest: ProcessedPublisherConfig,
+   ): Promise<void> {
+      try {
+         const repository = this.storageManager.getRepository();
+         const named = environmentManifest.environments.map((e) => ({
+            environment: e.name,
+            packages: e.packages.map((p) => p.name),
+         }));
+         for (const row of existingEnvironments) {
+            const packages = await repository.listPackages(row.id);
+            named.push({
+               environment: row.name,
+               packages: packages.map((p) => p.name),
+            });
+         }
+         await this.storageManager.getDerivedStore().deleteUnnamed(named);
+         await deleteUnnamedRetrievalRows(
+            this.storageManager.getDuckDbConnection(),
+            named,
+         );
+      } catch (error) {
+         logger.warn(
+            "Could not remove the search index's rows of packages nothing names; the next start tries again",
+            { code: errorCodeOf(error) },
+         );
       }
    }
 

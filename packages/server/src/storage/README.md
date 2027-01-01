@@ -16,7 +16,7 @@ serves a source: [`docs/design/bindings.md`](../../../../docs/design/bindings.md
 
 ## Interface
 
-**Public files:** `DatabaseInterface.ts`, `StorageManager.ts`, `catalog_driver.ts`,
+**Public files:** `DatabaseInterface.ts`, `StorageManager.ts`, `catalog_driver.ts`, `derived_store.ts`,
 `root_disk_metrics.ts`, `sealed_values.ts`, `store_directory.ts` and `mappers/`.
 
 - [`DatabaseInterface.ts`](./DatabaseInterface.ts): the port. `ResourceRepository` and the
@@ -25,6 +25,9 @@ serves a source: [`docs/design/bindings.md`](../../../../docs/design/bindings.md
   migrations, and sweeps interrupted materialization runs.
 - [`catalog_driver.ts`](./catalog_driver.ts): `CatalogDriver` and `CatalogQueries`, the statements
   a driver runs.
+- [`derived_store.ts`](./derived_store.ts): `DerivedStore`, what retrieval made and can make again, in
+  `publisher.db.derived`. [`derived_file.ts`](./derived_file.ts) decides where its table is, and what a
+  damaged file means.
 - [`root_disk_metrics.ts`](./root_disk_metrics.ts): `RootDiskSampler`, the gauges of the server
   root's free space and of the stores set aside under `.unusable/`. Constructed in
   `boot/main_server.ts`.

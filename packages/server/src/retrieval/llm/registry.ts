@@ -40,6 +40,13 @@ import {
    vertexEmbedChunk,
 } from "./vertex";
 
+/**
+ * Vertex's address in a stored vector's key. Its models are the vendor's own,
+ * so the region and the project, which only say who is billed and where it
+ * runs, are left out.
+ */
+const VERTEX_ADDRESS = "https://aiplatform.googleapis.com";
+
 function trimSlash(url: string): string {
    return url.replace(/\/+$/, "");
 }
@@ -327,6 +334,11 @@ class CredentialFileEmbeddingModel implements EmbeddingModel {
       this.documentPrefix = shape.documentPrefix;
    }
 
+   /** Throws {@link NoCredentialError} while the file holds no key, as a call does. */
+   get address(): string {
+      return this.client().address;
+   }
+
    private client(): EmbeddingModel {
       return this.clients.for(
          withFileCredential(this.settings, this.file, "embedding"),
@@ -396,6 +408,7 @@ export function createEmbeddingModel(
          return new BatchEmbeddingModel(
             "google",
             settings,
+            trimSlash(settings.baseUrl ?? GEMINI_BASE_URL),
             GEMINI_EMBED_MAX_BATCH,
             geminiEmbedChunk({
                model: settings.model,
@@ -418,6 +431,7 @@ export function createEmbeddingModel(
          return new BatchEmbeddingModel(
             "vertex",
             settings,
+            VERTEX_ADDRESS,
             vertexEmbedMaxBatch(settings.model),
             vertexEmbedChunk({
                model: settings.model,

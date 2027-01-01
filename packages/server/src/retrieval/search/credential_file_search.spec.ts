@@ -212,7 +212,7 @@ function indexStatus(pkg: Package, packageName: string, served: unknown = pkg) {
       "cred",
       packageName,
       pkg,
-      { getDuckDbConnection: () => harness.db } as never,
+      harness.catalog,
    );
 }
 
@@ -224,11 +224,9 @@ function readyWithVectors(pkg: Package) {
       : undefined;
 }
 
-async function vectorRows(): Promise<number> {
-   const rows = await harness.db.all<{ n: number | bigint }>(
-      "SELECT count(*) AS n FROM catalog_embeddings WHERE environment_name = 'cred'",
-   );
-   return Number(rows[0].n);
+async function vectorRows(packageName: string): Promise<number> {
+   const owner = { environmentName: "cred", packageName };
+   return (await harness.derived.rows(owner, "vector")).length;
 }
 
 beforeEach(async () => {
@@ -874,7 +872,7 @@ describe("get_context with the embedding key in a credential file", () => {
       expect((await untilBuilt(handler, "rotate")).payload.retrieval).toBe(
          "semantic",
       );
-      const rows = await vectorRows();
+      const rows = await vectorRows("rotate");
       expect(rows).toBeGreaterThan(0);
 
       writeCredential(live("key-two"));
@@ -899,7 +897,7 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(
          seen.every((s) => s.inputs.length === 1 && s.inputs[0] === QUESTION),
       ).toBe(true);
-      expect(await vectorRows()).toBe(rows);
+      expect(await vectorRows("rotate")).toBe(rows);
    });
 
    it("a key the provider refuses during the build fails the build, as any provider error does", async () => {
