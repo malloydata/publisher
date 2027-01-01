@@ -45,7 +45,8 @@
       "duckdb/single_select.ts": "3d352fa2e6ea4570d6f0877f2422e1d6d215049ea8c7a9a1f3e91b895cb56bb0"
    },
    "planChanges": [
-      "A table whose build would read a stored field over a name that is declared again is refused."
+      "A table whose build would read a stored field over a name that is declared again is refused.",
+      "A table whose build would sum a stored column once per row of a join is refused."
    ],
    "written": "aa9533a26da62176a4bb258f2e702b02a56f1de68e5a6e8688448dda6b952d66",
    "writtenChanges": ["A stored sum of BIGINTs is read as a big integer."]

@@ -479,3 +479,72 @@ source: same is s extend { except: a } extend { dimension: a is amt } -> { group
       expect(names).toEqual(["again", "both", "s", "same", "unread"]);
    });
 });
+
+describe("a table whose build would sum a stored column once per row of a join", () => {
+   const model = (inline: string) => `##! experimental { persistence }
+source: d is duckdb.sql("SELECT 1 AS k, 10 AS v") extend { primary_key: k }
+#(materialize) ${inline}
+source: s is duckdb.sql("SELECT 1 AS id, 1 AS k, 0 AS o") extend {
+  primary_key: id
+  join_one: d with k
+  dimension: own is d.v
+  measure: n is count()
+  #(materialize)
+  view: by_o is { group_by: o; aggregate: z is own.avg() }
+}
+#(materialize)
+source: w is s -> { group_by: o; aggregate: z is own.sum() }
+#(materialize)
+source: over_w is w -> { aggregate: y is sum(z) }
+#(materialize)
+query: q is s -> { group_by: o; aggregate: z is own.sum() }
+#(materialize)
+source: by_join is s -> { group_by: o; aggregate: z is d.v.sum() }
+#(materialize)
+source: by_row is s -> { group_by: o; aggregate: z is sum(own), n }
+`;
+
+   it("is refused, and named for the extracts that read it", async () => {
+      const { c } = await packages.plan({ "m.malloy": model('inline=["d"]') });
+      const outcome = derivePackagePlan(c, null);
+      const refused = Object.entries(outcome.plan!.refusedSources ?? {});
+      expect(refused.map(([, r]) => r.reason)).toEqual(
+         refused.map(() => UPSTREAM_TABLE_UNUSABLE_REASON),
+      );
+      expect(
+         Object.values(outcome.plan!.sources).map((s) => s.name),
+      ).toHaveLength(3);
+      expect(refused).toHaveLength(4);
+      expect(
+         refused.filter(([, r]) =>
+            r.message.includes("sums or averages `own`"),
+         ),
+      ).toHaveLength(3);
+      expect(outcome.misreading).toEqual(refused.map(([id]) => id).sort());
+   });
+
+   it("is refused as a view of an extension of that source", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${model('inline=["d"]')}
+source: x is s extend {
+  #(materialize)
+  view: of_x is { group_by: o; aggregate: z is own.sum() }
+}
+`,
+      });
+      const refused = Object.values(
+         derivePackagePlan(c, null).plan!.refusedSources ?? {},
+      ).filter((r) => r.message.includes("of_x"));
+      expect(refused.map((r) => r.reason)).toEqual([
+         UPSTREAM_TABLE_UNUSABLE_REASON,
+      ]);
+      expect(refused[0].message).toContain("sums or averages `own`");
+   });
+
+   it("is built where the source stores no join", async () => {
+      const { c } = await packages.plan({ "m.malloy": model("") });
+      const outcome = derivePackagePlan(c, null);
+      expect(outcome.plan!.refusedSources ?? {}).toEqual({});
+      expect(outcome.misreading).toBeUndefined();
+   });
+});

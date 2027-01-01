@@ -63,6 +63,8 @@ export interface InexactReads {
    readonly output: boolean;
    /** Anything that the query or a gate reads is a stored field over a name that is declared again. */
    readonly redeclared: boolean;
+   /** A stored column is summed once per row of a join (`join_grain.ts`). */
+   readonly byJoin?: boolean;
 }
 
 /** The stored fields that read a name which is declared again. */

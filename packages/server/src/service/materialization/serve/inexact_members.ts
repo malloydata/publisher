@@ -23,6 +23,8 @@ import {
    inexactMemberReads,
    type StoredMembers,
 } from "../reads/record_reads";
+import { nodesIn } from "../reads/access_terms";
+import { sumsStoredByJoin } from "../reads/join_grain";
 import { bareFieldPath } from "../reads/read_walk";
 import {
    type AnsweredSource,
@@ -148,16 +150,34 @@ export async function inexactMembersRead(
          fields.inQuery(view.query, view.modelDef)
             ? fields
             : undefined;
-      if (!redeclared && !stored.some(hasInexact)) return undefined;
-      return inexactMemberReads(
-         view,
-         storedMembers(stored),
-         asksOutput,
-         redeclared,
-      );
+      const members = storedMembers(stored);
+      const byJoin =
+         stored.some(hasColumnOverJoin) && sumsStoredByJoin(view, members);
+      if (!redeclared && !stored.some(hasInexact)) {
+         return byJoin ? { ...NOTHING, byJoin } : undefined;
+      }
+      const reads = inexactMemberReads(view, members, asksOutput, redeclared);
+      return byJoin ? { ...reads, byJoin } : reads;
    } catch {
       return all(asksOutput);
    }
+}
+
+/** Whether the table has a column that the source computes from a join. */
+function hasColumnOverJoin({ def, columns }: StoredSource): boolean {
+   const fields = fieldsByName<Def>(def);
+   const readsJoin = (e: unknown, seen: ReadonlySet<string>): boolean =>
+      nodesIn(e).some(({ node, path }) => {
+         if (node !== "field") return false;
+         const [name, ...rest] = path as string[];
+         if (rest.length > 0) return true;
+         const next = fields.get(name)?.e;
+         return !seen.has(name) && readsJoin(next, new Set([...seen, name]));
+      });
+   return [...fields].some(
+      ([name, { e }]) =>
+         columns.has(name.toLowerCase()) && readsJoin(e, new Set([name])),
+   );
 }
 
 function columnsOf({ columns, dialect }: ColumnContract): Map<string, boolean> {

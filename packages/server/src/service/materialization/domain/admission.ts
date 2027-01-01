@@ -167,6 +167,8 @@ export interface ReadFacts {
       readonly output: boolean;
       /** A stored field that it reads is over a name that is declared again. */
       readonly redeclared: boolean;
+      /** It sums a stored column once per row of a join. */
+      readonly byJoin?: boolean;
    };
    /** The stored-side probes' answers, by comparison, as far as they were asked. */
    readonly probes?: Partial<Record<Comparison, ProbeAnswer>>;
@@ -202,7 +204,9 @@ export type AdmissionDecline =
    /** The query reads a joined number that a stored table does not read back exactly. */
    | "joined_number_inexact"
    /** A field that a stored table answers reads a name that is declared again where the query reads it. */
-   | "field_redeclared";
+   | "field_redeclared"
+   /** The query sums a stored column once per row of a join, which the table does not tell apart. */
+   | "summed_by_join";
 
 export type AdmissionVerdict =
    | { readonly admit: true; readonly pastEntryPointGate: boolean }
@@ -429,6 +433,12 @@ export function admitRead(
       return differs(
          "field_redeclared",
          "the query reads a stored field over a name that is declared again",
+      );
+   }
+   if (inexactMembers?.byJoin) {
+      return differs(
+         "summed_by_join",
+         "the query sums a stored column once per row of the join it comes from",
       );
    }
    if (facts.pastEntryPointGate && inexactMembers?.gate) {

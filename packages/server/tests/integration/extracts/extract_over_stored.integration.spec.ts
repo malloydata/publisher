@@ -102,6 +102,10 @@ const JOINED_AMOUNTS = {
    // The plan refuses the table of `refused`, and with it that of `over_refused`.
    e_ja_over_again: "refused -> { group_by: id, next }",
    e_ja_over_over: "over_refused -> { group_by: next, n }",
+   e_ja_total:
+      "s -> { aggregate: is_over_one is pick 1 when own.sum() > 1 else 0 }",
+   // The plan refuses the table of `summed`.
+   e_ja_over_total: "summed -> { group_by: id }",
 };
 
 const joinedAmounts = (keys = "") => `${H}
@@ -111,10 +115,13 @@ source: s is pg.table('public.orders') extend {
   primary_key: id
   join_one: d on id = d.id
   dimension:
+    own is d.id
     shown is length(amount::string)
 }
 #(materialize)
 source: t is pg.table('public.orders') extend { primary_key: id }
+#(materialize)
+source: summed is s -> { group_by: id; aggregate: z is own.sum() }
 source: scoped is s extend { where: d.amount > 1.5 }
 source: both is s extend { join_one: t on id = t.id }
 source: again is s extend { except: amount } extend {
@@ -1440,7 +1447,7 @@ describe.skipIf(!url)("an extract over a stored source", () => {
 
          // None names a stored table, and each is as of its own build.
          const extracts = entriesOf(built).filter((e) => e.extract);
-         expect(extracts).toHaveLength(10);
+         expect(extracts).toHaveLength(12);
          const chained = extracts.filter((e) => e.extract?.upstreams);
          expect(chained).toHaveLength(1);
          for (const e of extracts) {
