@@ -223,7 +223,7 @@ export class VersionFiles {
          ? { found: true as const, value: written }
          : await this.store.get(key);
       if (!read.found) return read;
-      const version = asHeld(read.value as VersionFile);
+      const version = written ?? asHeld(read.value as VersionFile);
       const { storedTables } = version;
       // Read as "no source has a base", it would let a `refuse` source answer live.
       if (

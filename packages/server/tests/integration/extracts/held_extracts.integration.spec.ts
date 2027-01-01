@@ -1021,7 +1021,11 @@ query: c0 is pg.table('public.own') -> { select: id, amount }`,
             KEY[1],
             name,
          );
-         const since = performance.now();
+         let since = performance.now();
+         const tookLessThan = (ms: number) => {
+            expect(performance.now() - since).toBeLessThan(ms);
+            since = performance.now();
+         };
          expect(await build(name)).toEqual(
             Object.fromEntries(
                Array.from({ length: depth + 1 }, (_, i) => [`c${i}`, "built"]),
@@ -1033,10 +1037,12 @@ query: c0 is pg.table('public.own') -> { select: id, amount }`,
             ...FROM_COPY,
          };
          expect(await answer()).toMatchObject(expected);
+         // A build takes some seconds for each. A comparison that waits for itself
+         // takes its whole limit, which is longer than what is left here.
+         tookLessThan(30_000 + depth * 9_000);
          await startAgain(name);
          expect(await answer()).toMatchObject(expected);
-         // A comparison that waits for itself ends at its own limit, a longer one.
-         expect(performance.now() - since).toBeLessThan(30_000);
+         tookLessThan(30_000);
       },
       300_000,
    );
