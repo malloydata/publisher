@@ -75,12 +75,18 @@ export function contractFor(
 export function contractsOf(
    bindings: readonly Binding[],
 ): ReadonlyMap<string, ColumnContract> {
-   return new Map(
-      bindings.map((b) => [
-         b.virtualHandle,
-         parseContract({ ...contractFor(b.schema), dialect: "duckdb" })!,
-      ]),
-   );
+   const recorded = (schema: Binding["schema"]) => {
+      const contract = contractFor(schema) as {
+         columns: { nativeType: string; collation: string | null }[];
+      };
+      const columns = contract.columns.map((c) =>
+         c.nativeType === "VARCHAR"
+            ? { ...c, collation: "binary", compareFrom: "read" }
+            : c,
+      );
+      return parseContract({ ...contract, dialect: "duckdb", columns })!;
+   };
+   return new Map(bindings.map((b) => [b.virtualHandle, recorded(b.schema)]));
 }
 
 /**
