@@ -7,7 +7,6 @@
  */
 
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import { parsePackageName } from "../service/core/identity";
 import { Environment } from "../service/environment/environment";
@@ -22,6 +21,7 @@ import {
 import type { components } from "../api";
 import type { Package } from "../service/package/package";
 import type { Version } from "../storage/DatabaseInterface";
+import { folderForRun } from "./folders_for_run";
 import { checkInputs, holderForSpecs } from "./holder_for_specs";
 import { heldModel } from "./spec_environment";
 import { listPackageTree } from "../utils";
@@ -62,10 +62,7 @@ export async function servedFromFolder({
    pkg: Package;
    reload: () => Promise<Package>;
 }> {
-   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "package-from-"));
-   process.once("exit", () =>
-      fs.rmSync(folder, { recursive: true, force: true }),
-   );
+   const folder = folderForRun("package-from-");
    // The load says it, when the folder is not there.
    const files = await modelFilesIn(packagePath).catch(() => []);
    const malloyConfig = toMalloyConfig(connections);

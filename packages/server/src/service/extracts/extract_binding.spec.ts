@@ -221,6 +221,18 @@ function binderFor(name: string, dir: string): ExtractBinder {
    );
 }
 
+/** `origin` with every table away, as Postgres words it, and no address asked; restore it. */
+const originWithoutTables = () =>
+   spyOn(origin, "fetchSchemaForTables").mockImplementation(async (tables) => ({
+      schemas: {},
+      errors: Object.fromEntries(
+         Object.entries(tables).map(([key, path]) => [
+            key,
+            `Error fetching schema for ${path}: it is not there`,
+         ]),
+      ),
+   }));
+
 /** A binder whose predictor maps every column (a nested one as JSON): the addresses its package's extracts have. */
 function mappingBinderFor(name: string, dir: string): ExtractBinder {
    return new ExtractBinder(
@@ -3310,17 +3322,24 @@ query: q_extract is pg.table('${url}') -> { select: * }
                .addresses,
          ][0];
       };
-      const bare = await addressFor("bare", "https://h.test/o.parquet");
-      expect(bare).toMatch(/^q__x[0-9a-f]{16}$/);
-      expect(await addressFor("one", "https://u:one@h.test/o.parquet")).toBe(
-         bare,
-      );
-      expect(await addressFor("two", "https://u:two@H.TEST/o.parquet")).toBe(
-         bare,
-      );
-      expect(await addressFor("other", "https://h.test/p.parquet")).not.toBe(
-         bare,
-      );
+      // DuckDB would look up h.test on the network.
+      const away = originWithoutTables();
+      try {
+         const bare = await addressFor("bare", "https://h.test/o.parquet");
+         expect(bare).toMatch(/^q__x[0-9a-f]{16}$/);
+         expect(await addressFor("one", "https://u:one@h.test/o.parquet")).toBe(
+            bare,
+         );
+         expect(await addressFor("two", "https://u:two@H.TEST/o.parquet")).toBe(
+            bare,
+         );
+         expect(await addressFor("other", "https://h.test/p.parquet")).not.toBe(
+            bare,
+         );
+         expect(away).toHaveBeenCalled();
+      } finally {
+         away.mockRestore();
+      }
    });
 
    it("refuses a package path that matches no file as an origin that cannot describe it", async () => {
@@ -5212,18 +5231,7 @@ describe("what an extract keeps when compared with its live query", () => {
    });
 
    it("names the table that could not be read, but no storage address", async () => {
-      // As Postgres words it.
-      const away = spyOn(origin, "fetchSchemaForTables").mockImplementation(
-         async (tables) => ({
-            schemas: {},
-            errors: Object.fromEntries(
-               Object.entries(tables).map(([key, path]) => [
-                  key,
-                  `Error fetching schema for ${path}: it is not there`,
-               ]),
-            ),
-         }),
-      );
+      const away = originWithoutTables();
       try {
          const detailOf = async (table: string) => {
             const { refusals } = await loadOf({
@@ -5247,25 +5255,64 @@ describe("what an extract keeps when compared with its live query", () => {
       let waited = 0;
       let declared = 0;
       let timers: { mockRestore(): void };
+      const TICK_MS = 10;
+      /** The statements and schema reads in flight that end: a stuck one reaches no database. */
+      let answering = 0;
+      let counted: { mockRestore(): void }[] = [];
       beforeEach(() => {
          // Each limit passes twenty times as fast, and counts in full: to the
-         // second, since a limit is the time left at a clock that runs. A
-         // timer of more than a minute is another's in this process, such as
-         // the idle close of a package that an earlier spec left open.
+         // second, since a limit is the time left at a clock that runs. The
+         // clock stands still while a connection that answers does so, however
+         // long a busy machine takes: only a read that never ends runs into a
+         // limit. A timer of more than a minute is another's in this process,
+         // such as the idle close of a package that an earlier spec left open.
+         counted = [origin, second, managed].flatMap((connection) =>
+            (
+               [
+                  "fetchSchemaForTables",
+                  "fetchSchemaForSQLStruct",
+                  "runSQL",
+               ] as const
+            ).map((call) => {
+               const real = connection[call].bind(connection) as (
+                  ...args: unknown[]
+               ) => Promise<unknown>;
+               return spyOn(connection, call).mockImplementation((async (
+                  ...args: unknown[]
+               ) => {
+                  answering++;
+                  try {
+                     return await real(...args);
+                  } finally {
+                     answering--;
+                  }
+               }) as never);
+            }),
+         );
          const setReal = globalThis.setTimeout;
          waited = 0;
+         const setLimit = (fn: () => void, ms: number) => {
+            let left = ms;
+            const timer = setInterval(() => {
+               if (answering > 0) return;
+               left -= TICK_MS * 20;
+               if (left > 0) return;
+               clearInterval(timer);
+               waited += Math.round(ms / 1_000) * 1_000;
+               fn();
+            }, TICK_MS);
+            return timer;
+         };
          timers = spyOn(globalThis, "setTimeout").mockImplementation(((
             fn: () => void,
             ms = 0,
          ) =>
             ms < 1_000 || ms > 60_000
                ? setReal(fn, ms)
-               : setReal(() => {
-                    waited += Math.round(ms / 1_000) * 1_000;
-                    fn();
-                 }, ms / 20)) as never);
+               : setLimit(fn, ms)) as never);
       });
       afterEach(() => {
+         for (const one of counted) one.mockRestore();
          timers.mockRestore();
       });
 
