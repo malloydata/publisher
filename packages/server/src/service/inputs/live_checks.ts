@@ -137,7 +137,6 @@ interface Opening {
    startedAt: number;
    /** It never rejects. */
    ended: Promise<void>;
-   failed: boolean;
 }
 
 /** A `virtual()` handle is the table of its name. */
@@ -309,15 +308,13 @@ export class LiveChecks {
          [...names.dialectUnknown]
             .filter((name) => on.has(name))
             .map(async (name) => {
-               const { ended, failed, startedAt } = this.openingOf(
+               const { ended, startedAt } = this.openingOf(
                   version.environmentId,
                   name,
                   connections,
                );
                const left = WAIT_MS - (this.clock.now().getTime() - startedAt);
-               if (!failed && left > 0) {
-                  await endedInTime(ended, this.clock, left);
-               }
+               await endedInTime(ended, this.clock, left);
             }),
       );
    }
@@ -335,14 +332,12 @@ export class LiveChecks {
       const opening: Opening = {
          at,
          startedAt: now,
-         failed: false,
          ended: outsideCallers(() => connections.open(connectionName)).then(
             () => {
                if (this.openings.get(key) === opening)
                   this.openings.delete(key);
             },
             (error) => {
-               opening.failed = true;
                logger.warn(
                   "A connection did not open, so its kind of database is not known; what reads it is answered once it does",
                   {

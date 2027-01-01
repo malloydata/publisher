@@ -463,7 +463,9 @@ describe("a name that leads to another table", () => {
             forms: { built: over("p.d.t"), written: over("p.d.t") },
          }),
       ).toMatchObject(LED);
-      expect(checks.standing(VERSION)).toMatchObject([{ state: "broken" }]);
+      expect(checks.standing(VERSION)).toMatchObject([
+         { state: "broken", refusesAlways: true },
+      ]);
       expect(
          checks.findings(VERSION, () => ["s"]).map(({ finding }) => finding),
       ).toMatchObject([{ code: "load-table-resolves-elsewhere" }]);
@@ -565,6 +567,12 @@ describe("a connection that is another kind of database", () => {
       opens = 0;
    });
 
+   /** A contract that was captured again since. */
+   const replaced = {
+      ...tableT,
+      schema: { ...(tableT.schema as object), dialect: "postgres" },
+   };
+
    it("refuses a query, a stored table and a step of a build, also where a broken input is only reported, until it is set back", async () => {
       connect("postgres");
       expect(await ask()).toMatchObject(OTHER);
@@ -589,10 +597,6 @@ describe("a connection that is another kind of database", () => {
    });
 
    it("goes by what the version was compiled for, whatever its contract says now", async () => {
-      const replaced = {
-         ...tableT,
-         schema: { ...(tableT.schema as object), dialect: "postgres" },
-      };
       checks.hold(VERSION, contract(replaced), { compiledFor });
       connect("postgres");
       expect(await ask()).toMatchObject(OTHER);
@@ -648,6 +652,17 @@ describe("a connection that is another kind of database", () => {
       expect(await ask()).toHaveProperty("permit");
    });
 
+   it("is opened at once after an edit, where it failed to open before", async () => {
+      connect("publisher");
+      openLake = async () => {
+         throw new Error("It is down.");
+      };
+      expect(await ask()).toEqual(WAITING);
+      openLake = async () => "duckdb";
+      connect("publisher");
+      expect(await ask()).toHaveProperty("permit");
+   });
+
    it("holds up the queries once where it never opens, and tries again later", async () => {
       connect("publisher");
       openLake = () => new Promise(() => {});
@@ -682,6 +697,7 @@ describe("a connection that is another kind of database", () => {
    });
 
    it("is compared also for a copy that is released while the query waits", async () => {
+      checks.hold(VERSION, contract(replaced), { compiledFor });
       connect("publisher");
       openLake = async () => {
          checks.release(VERSION);
