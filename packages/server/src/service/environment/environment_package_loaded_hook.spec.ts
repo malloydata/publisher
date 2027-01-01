@@ -8,6 +8,7 @@ import path from "path";
 import { Environment } from "./environment";
 import type { Package } from "../package/package";
 import { parsePackageName } from "../core/identity";
+import { withPackageLoadDeadline } from "../sessions/package_load_deadline";
 
 // The package-loaded hook fires at the three places a package enters the
 // environment's map: a lazy load from disk (what boot does for each package),
@@ -59,6 +60,59 @@ describe("Environment package-loaded hook", () => {
       const second = await env.getPackage(parsePackageName("again"), true);
       expect(second).not.toBe(first);
       expect(loaded).toEqual([first, second]);
+   });
+
+   it("comes after the serving hook, which the load waits for and whose failure it survives", async () => {
+      await writePackage(path.join(envPath, "served"), "served");
+      const order: string[] = [];
+      env.setPackageServingHook(async (pkg) => {
+         await Promise.resolve();
+         order.push(
+            `${pkg.getPackageName()} prepared, ${loaded.length} loaded`,
+         );
+         throw new Error("no index");
+      });
+      await env.getPackage(parsePackageName("served"), false);
+      await env.getPackage(parsePackageName("served"), true);
+      expect(order).toEqual([
+         "served prepared, 0 loaded",
+         "served prepared, 1 loaded",
+      ]);
+      expect(loaded.length).toBe(2);
+   });
+
+   it("what the serving hook listens for goes with a copy that is cancelled before it serves, and with one that is replaced", async () => {
+      await writePackage(path.join(envPath, "heard"), "heard");
+      const prepared: Package[] = [];
+      const disconnect = new AbortController();
+      env.setPackageServingHook(async (pkg) => {
+         prepared.push(pkg);
+         pkg.materialization().onBoundDataChanged(() => {});
+         if (prepared.length === 2) disconnect.abort(new Error("gone"));
+      });
+      const listening = () =>
+         prepared.map(
+            (pkg) =>
+               (
+                  pkg.materialization() as unknown as {
+                     boundDataListeners: Set<unknown>;
+                  }
+               ).boundDataListeners.size,
+         );
+      const name = parsePackageName("heard");
+      const first = await env.getPackage(name, false);
+      await expect(
+         withPackageLoadDeadline("heard", () => env.getPackage(name, true), {
+            disconnect: disconnect.signal,
+         }),
+      ).rejects.toThrow("gone");
+      expect(listening()).toEqual([1, 0]);
+      expect(await env.getPackage(name, false)).toBe(first);
+
+      await env.getPackage(name, true);
+      // The replaced copy is released once its last queries had their time.
+      await env.closeAllConnections();
+      expect(listening()).toEqual([0, 0, 0]);
    });
 
    it("fires once for addPackage", async () => {

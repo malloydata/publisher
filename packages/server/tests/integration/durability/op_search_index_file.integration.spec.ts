@@ -117,7 +117,7 @@ const packagesStored = async () =>
 
 const packageApi = `/api/v0/environments/${ENV}/packages`;
 
-it("a restart, after a kill as well, embeds nothing and reads no value again", async () => {
+it("a restart, after a kill as well, has the index when it serves, and embeds nothing", async () => {
    const source = writeFiles(path.join(scratch.dir, "src"), {
       "publisher.json": JSON.stringify({ name: PKG, version: "1.0.0" }),
       "data/shops.csv": `id,city\n1,${CITY}\n`,
@@ -151,8 +151,17 @@ source: shops is duckdb.table('data/shops.csv') extend {
 
    embedded = [];
    await served(async (server) => {
-      await indexed(server);
-      await indexed(server, "logs", "logs");
+      // Once, not until: the load made the index before the package served.
+      for (const [environment, pkg] of [
+         [ENV, PKG],
+         ["logs", "logs"],
+      ]) {
+         const index = await get(
+            server,
+            `/api/v0/environments/${environment}/packages/${pkg}/embedding-index`,
+         );
+         expect(index.body.status).toBe("ready");
+      }
    });
    expect(embedded).toEqual([]);
 });

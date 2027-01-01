@@ -155,6 +155,9 @@ import { initFailedLine } from "../redaction";
 import { acceptBundledExperimentalDialects } from "../service/model/experimental_dialects";
 import { countModelCompiles, exportCompileCounts } from "../model_compiles";
 
+/** How often the search indexes are looked at for a build that is due. */
+const INDEX_CHECK_INTERVAL_MS = 60_000;
+
 /** What each `role` runs, in the words the startup log uses. */
 const PROCESS_ROLE_SUMMARY: Record<"serve" | "build" | "admin", string> = {
    serve: "serve (the main API, MCP and the Console; the admin API too, on its own port, once PUBLISHER_ADMIN_PORT is set)",
@@ -606,6 +609,17 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          retrievalJobs: () => retrievalRegistry.embeddingSyncQueue.running,
       }),
    );
+   if (!buildHost) {
+      environmentStore.setPackageServingHook((environment, pkg) =>
+         retrieval.beforePackageServes(environment, pkg),
+      );
+      const indexCheck = setInterval(
+         () => retrieval.checkIndexes(),
+         INDEX_CHECK_INTERVAL_MS,
+      );
+      indexCheck.unref();
+      onShutdownBegin(() => clearInterval(indexCheck));
+   }
    environmentStore.setPackageLoadedHook((environmentName, pkg) => {
       // A build host serves no query, so nothing would read the index.
       if (!buildHost) retrieval.onPackageLoaded(environmentName, pkg);

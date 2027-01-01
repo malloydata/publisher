@@ -724,13 +724,19 @@ export class PackageMaterialization {
     * Call `listener` after each bind that commits new data, with the content
     * addresses whose bound table, generation or `dataAsOf` it changed: what
     * an `#(index)` dimension's values may have changed with. Returns the
-    * unsubscribe.
+    * unsubscribe; the package's release ({@link dispose}) does it too.
     */
    onBoundDataChanged(
       listener: (changed: ReadonlySet<string>) => void,
    ): () => void {
       this.boundDataListeners.add(listener);
       return () => this.boundDataListeners.delete(listener);
+   }
+
+   /** The package is released: nothing of its bindings runs or is told after it. */
+   dispose(): void {
+      this.binding.dispose();
+      this.boundDataListeners.clear();
    }
 
    /**

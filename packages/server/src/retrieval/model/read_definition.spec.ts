@@ -55,7 +55,7 @@ function model(
 }
 
 describe("the read definition of a source", () => {
-   it("is made only for a source with an indexed dimension, with a turn of the event loop between two", async () => {
+   it("is made only for a source with an indexed dimension, with a turn of the event loop at each entity and each source", async () => {
       const source = (name: string, note: string) =>
          `source: ${name} is duckdb.sql("select 'x' as c") extend {
   ${note}
@@ -86,7 +86,8 @@ describe("the read definition of a source", () => {
             .filter((s) => s.readDefinition !== undefined)
             .map((s) => s.name);
          expect(read).toEqual(["a", "e"]);
-         expect(turns).toBeGreaterThanOrEqual(1);
+         // The definitions alone take 11.
+         expect(turns).toBeGreaterThanOrEqual(4 * catalog.nodes.size);
       } finally {
          building = false;
          setEventLoopYieldBudgetMsForTesting(budget);
@@ -127,26 +128,28 @@ source: s is base extend {
       expect(await definition("#(doc) A doc.", gate, "")).toBe(gated!);
    });
 
-   it("names each file in the package's own folder, in keys and texts", () => {
+   it("names each file in the package's own folder, in keys and texts", async () => {
       const compiled = compileURL("m.malloy").href;
       const own = pathToFileURL(path.join(PACKAGE, "m.malloy")).href;
       const at = (url: string) => () => ({ url });
-      const digest = readDefinitionOf(
+      const digest = await readDefinitionOf(
          model(compiled, at(compiled)),
          "orders",
          AT,
       );
       expect(digest).toBeDefined();
-      expect(digest).toBe(readDefinitionOf(model(own, at(own)), "orders"));
+      expect(digest).toBe(
+         await readDefinitionOf(model(own, at(own)), "orders"),
+      );
       expect(digest).not.toBe(
-         readDefinitionOf(model(compiled, at(compiled)), "orders"),
+         await readDefinitionOf(model(compiled, at(compiled)), "orders"),
       );
    });
 
    // A new version is a new folder. A read of a database is no version's, so it
    // is kept; a data file in the package is the version's own, so a read of it
    // is kept only while the version's data files are known and equal.
-   it("is one for all versions that read the same rows", () => {
+   it("is one for all versions that read the same rows", async () => {
       const url = compileURL("m.malloy").href;
       const at = () => ({ url });
       const definitionIn = (
@@ -160,32 +163,32 @@ source: s is base extend {
             packagePath: path.resolve("publisher_data", "env", "shop", version),
             modelPath: "m.malloy",
          });
-      expect(definitionIn("1.0.0", "warehouse")).toBeDefined();
-      expect(definitionIn("1.0.1", "warehouse")).toBe(
-         definitionIn("1.0.0", "warehouse")!,
+      expect(await definitionIn("1.0.0", "warehouse")).toBeDefined();
+      expect(await definitionIn("1.0.1", "warehouse")).toBe(
+         await definitionIn("1.0.0", "warehouse")!,
       );
-      expect(definitionIn("1.0.1", "warehouse", "files b")).toBe(
-         definitionIn("1.0.0", "warehouse", "files a")!,
+      expect(await definitionIn("1.0.1", "warehouse", "files b")).toBe(
+         await definitionIn("1.0.0", "warehouse", "files a")!,
       );
-      expect(definitionIn("1.0.1", "duckdb", "files a")).toBe(
-         definitionIn("1.0.0", "duckdb", "files a")!,
+      expect(await definitionIn("1.0.1", "duckdb", "files a")).toBe(
+         await definitionIn("1.0.0", "duckdb", "files a")!,
       );
-      expect(definitionIn("1.0.1", "duckdb", "files b")).not.toBe(
-         definitionIn("1.0.0", "duckdb", "files a"),
+      expect(await definitionIn("1.0.1", "duckdb", "files b")).not.toBe(
+         await definitionIn("1.0.0", "duckdb", "files a"),
       );
-      expect(definitionIn("1.0.1", "duckdb")).not.toBe(
-         definitionIn("1.0.0", "duckdb"),
+      expect(await definitionIn("1.0.1", "duckdb")).not.toBe(
+         await definitionIn("1.0.0", "duckdb"),
       );
       // The version's file list has no file under a dot name.
       const hidden = ".data/orders.csv";
-      expect(definitionIn("1.0.1", "duckdb", "files a", hidden)).not.toBe(
-         definitionIn("1.0.0", "duckdb", "files a", hidden),
+      expect(await definitionIn("1.0.1", "duckdb", "files a", hidden)).not.toBe(
+         await definitionIn("1.0.0", "duckdb", "files a", hidden),
       );
    });
 
    // Each field and expression has a location, and no location is part of the
    // definition. Naming them blocked the main thread at each catalog build.
-   it("reads no location", () => {
+   it("reads no location", async () => {
       const url = compileURL("m.malloy").href;
       let read = 0;
       const def = model(url, () =>
@@ -197,8 +200,53 @@ source: s is base extend {
             },
          }),
       );
-      expect(readDefinitionOf(def, "orders", AT)).toBeDefined();
+      expect(await readDefinitionOf(def, "orders", AT)).toBeDefined();
       expect(read).toBe(0);
+   });
+
+   // A chain of joins holds a copy of each source in it.
+   describe("of a source that joins others", () => {
+      const joining = (deepest: object, name = "c") =>
+         ({
+            contents: {
+               a: {
+                  type: "table",
+                  name: "a",
+                  fields: [
+                     { name: "id", type: "number" },
+                     {
+                        type: "table",
+                        name: "b",
+                        fields: [{ type: "table", name, fields: [deepest] }],
+                     },
+                     { type: "table", name: "d", fields: [] },
+                  ],
+               },
+            },
+         }) as unknown as ModelDef;
+      const one = { name: "x", type: "string", e: { node: "one" } };
+
+      it("changes with what the deepest one says, and with its name", async () => {
+         const digest = await readDefinitionOf(joining(one), "a");
+         expect(digest).toBeDefined();
+         expect(await readDefinitionOf(joining({ ...one }), "a")).toBe(digest!);
+         for (const other of [
+            joining({ ...one, e: { node: "two" } }),
+            joining(one, "c2"),
+         ]) {
+            expect(await readDefinitionOf(other, "a")).not.toBe(digest);
+         }
+      });
+
+      it("gives the event loop a turn between two of the copies", async () => {
+         let turns = 0;
+         const maybeYield = async () => {
+            turns++;
+         };
+         await readDefinitionOf(joining(one), "a", undefined, { maybeYield });
+         // The givens, a, b, c and d.
+         expect(turns).toBe(5);
+      });
    });
 
    describe("compiled by Malloy", () => {
@@ -283,12 +331,14 @@ source: deep is duckdb.sql("select 'x' as r") extend { where: r = $other }`,
                })
                   .loadModel(compileURL("m.malloy"))
                   .getModel();
-               const [one, two] = ["1.0.0", "1.0.1"].map((version) =>
-                  readDefinitionOf(compiledModel._modelDef, "o", {
-                     packagePath: path.resolve("publisher_data", version),
-                     modelPath: "m.malloy",
-                     dataFiles: "equal",
-                  }),
+               const [one, two] = await Promise.all(
+                  ["1.0.0", "1.0.1"].map((version) =>
+                     readDefinitionOf(compiledModel._modelDef, "o", {
+                        packagePath: path.resolve("publisher_data", version),
+                        modelPath: "m.malloy",
+                        dataFiles: "equal",
+                     }),
+                  ),
                );
                expect(one).toBeDefined();
                expect(one === two).toBe(shared);
@@ -310,11 +360,15 @@ source: deep is duckdb.sql("select 'x' as r") extend { where: r = $other }`,
                   imported,
                );
                expect(
-                  readDefinitionOf(await compiled(compileFile, imported), "o", {
-                     packagePath,
-                     modelPath: "m a.malloy",
-                  }),
-               ).toBe(readDefinitionOf(own, "o")!);
+                  await readDefinitionOf(
+                     await compiled(compileFile, imported),
+                     "o",
+                     {
+                        packagePath,
+                        modelPath: "m a.malloy",
+                     },
+                  ),
+               ).toBe(await readDefinitionOf(own, "o")!);
             });
          }
       }

@@ -1574,6 +1574,7 @@ export class Environment {
    // Called with each package the moment it enters `this.packages`. Set by
    // EnvironmentStore (see setPackageLoadedHook); null means nobody listens.
    private packageLoadedHook: ((pkg: Package) => void) | null = null;
+   private packageServingHook: ((pkg: Package) => Promise<void>) | null = null;
    /** Writes a package's row after a request added or changed it (EnvironmentStore). */
    private packageRowHook: ((packageName: string) => Promise<void>) | null =
       null;
@@ -4385,6 +4386,29 @@ export class Environment {
    }
 
    /**
+    * Attach (or detach with `null`) a callback awaited before a copy that
+    * requests with no version reach starts to serve, once it is bound.
+    */
+   public setPackageServingHook(
+      hook: ((pkg: Package) => Promise<void>) | null,
+   ): void {
+      this.packageServingHook = hook;
+   }
+
+   /** A failure is logged and swallowed: it must never fail the load. */
+   private async beforeServing(pkg: Package): Promise<void> {
+      try {
+         await this.packageServingHook?.(pkg);
+      } catch (error) {
+         logger.warn("Package-serving hook failed", {
+            environmentName: this.environmentName,
+            packageName: pkg.getPackageName(),
+            error: errMessage(error),
+         });
+      }
+   }
+
+   /**
     * Called straight after each `this.packages.set`. A throwing hook is
     * logged and swallowed: an observer must never fail the load.
     */
@@ -5686,6 +5710,7 @@ export class Environment {
             },
             recordsChanged: (packageName) =>
                this.refreshStatusVersions(packageName),
+            beforeServing: (loaded) => this.beforeServing(loaded),
             versionFindable: (loaded) => this.applyHostRecord(loaded),
             onVersionCached: (_packageName, _versionId, loaded) => {
                const earlier = this.failuresBeforeLoad.get(loaded);
@@ -8583,6 +8608,7 @@ export class Environment {
          await pkg.releaseConnections().catch(() => {});
          throw this.wrongSpelling(packageName, holder.getPackageName());
       }
+      await this.beforeServing(pkg);
       // The load commits here, just before the copy serves: a cancelled
       // one (its deadline passed during the binds, say) changes nothing and
       // its copy is released. An install binds and commits at the end of its

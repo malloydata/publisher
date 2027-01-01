@@ -1,5 +1,5 @@
 {
-  "about": "Each package's index build under the stand-in providers, with the warm-up call that started it, which answers while the build runs. Timings are removed. The texts and prompts themselves are in _index_inputs.<package>.json.",
+  "about": "Each package's index build under the stand-in providers, with a warm-up call made before it, which starts nothing. Timings are removed. The texts and prompts themselves are in _index_inputs.<package>.json.",
   "replay-values": {
     "warm_up": {
       "request": {

@@ -3,7 +3,6 @@
 
 import type { EmbeddingModel } from "../llm/types";
 import type {
-   CatalogDatabase,
    EnvironmentPeek,
    PackageLookup,
 } from "../../service/server_root/environment_ports";
@@ -19,10 +18,9 @@ import {
    fcjStateOf,
    fcjStatusOf,
    fcjVectorProgressOf,
-   keyArrived,
-   kickFcjBuild,
+   type IndexArgs,
    refreshValuesAfterBind,
-   stillServed,
+   startIndex,
 } from "./engine_state";
 import type { EmbeddingIndexStatus } from "./embedding_index";
 import { getPackageIndex, packageIndexOf } from "../model/package_entities";
@@ -43,9 +41,6 @@ import type { RetrievalRegistry } from "../registry";
  *   key is built again with one (it answers lexically meanwhile);
  * - `lexical` with `reason: "cooldown"` and `lastError.retryAt` while such an
  *   index waits to retry a rebuild that failed (it answers lexically then too).
- *
- * With `catalog`, a read also starts the rebuild of an index built without a
- * key that the file holds now, as a search would ({@link kickFcjBuild}).
  */
 export async function getPackageEmbeddingStatus(
    registry: RetrievalRegistry,
@@ -53,7 +48,6 @@ export async function getPackageEmbeddingStatus(
    environmentName: string,
    packageName: string,
    loaded?: Package,
-   catalog?: CatalogDatabase,
 ): Promise<EmbeddingIndexStatus> {
    const empty = {
       embeddedRows: 0,
@@ -83,35 +77,6 @@ export async function getPackageEmbeddingStatus(
            environmentName,
            packageName,
         );
-   // Before the credential answers below, so a key that arrived starts its
-   // rebuild whatever the embedding file says. Only the served package's
-   // ready index is kicked: a pinned version nobody serves would have its
-   // state dropped by the build, and a package with no state has a build
-   // its load already queued.
-   // Only for a key that arrived: a rebuild for unread values is left to a
-   // search, as it was before credential files, so polling the status never
-   // starts warehouse reads.
-   const before = fcjStateOf(registry, pkgIndex.pkg);
-   if (
-      catalog &&
-      before?.status === "ready" &&
-      keyArrived(registry, before) &&
-      stillServed({
-         environmentStore,
-         environmentName,
-         packageName,
-         pkg: pkgIndex.pkg,
-      })
-   ) {
-      kickFcjBuild({
-         registry,
-         environmentStore,
-         catalog,
-         environmentName,
-         packageName,
-         pkg: pkgIndex.pkg,
-      });
-   }
    const credential = embeddingCredential();
    if (credential?.state === "none") {
       return {
@@ -163,7 +128,7 @@ export async function getPackageEmbeddingStatus(
             fcj,
          };
       }
-      // Not started yet: a read without `catalog` does not start it.
+      // Not started yet: the next check starts it.
       return { status: "indexing", ...empty, fcj };
    }
    return {
@@ -175,31 +140,15 @@ export async function getPackageEmbeddingStatus(
 }
 
 /**
- * Start the search index build for a package that has just loaded, so the
- * index is ready before the first question, and build its values again
- * whenever a run binds new data an `#(index)` dimension reads (a new
- * extract generation, a rebuilt stored table), which is not a load. Only
- * starts the build; see {@link kickFcjBuild} and
- * {@link refreshValuesAfterBind}. Wired to the environment store's
- * package-loaded hook at server start.
+ * A package serves: put its search index in force or start its build
+ * ({@link startIndex}), and build its values again whenever a run binds new
+ * data an `#(index)` dimension reads (a new extract generation, a rebuilt
+ * stored table), which is not a load. Only schedules work.
  */
-export function startPackageEmbeddingSync(
-   registry: RetrievalRegistry,
-   environmentStore: PackageLookup & Partial<EnvironmentPeek>,
-   catalog: CatalogDatabase,
-   environmentName: string,
-   pkg: Package,
-): void {
-   const args = {
-      registry,
-      environmentStore,
-      catalog,
-      environmentName,
-      packageName: pkg.getPackageName(),
-      pkg,
-   };
-   kickFcjBuild(args);
+export function startPackageEmbeddingSync(args: IndexArgs): void {
+   startIndex(args);
    // Once per Package: a reload is a new one, and its old one is dropped.
+   const { registry, pkg } = args;
    const mz = pkg.materialization?.();
    if (mz && !registry.bindWatched.has(pkg)) {
       registry.bindWatched.add(pkg);

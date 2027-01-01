@@ -7,7 +7,7 @@
  * resolution, the real provider client and a real HTTP embedding endpoint on
  * loopback, the background index build, and the tool's payload. Pins what the
  * answer says for each state of the file, that a key appearing builds each
- * package again at its next search or status read while it keeps answering
+ * package again at the next check while it keeps answering
  * (also when the key arrives while a build runs), that a key the provider
  * refuses is a provider error, that a rebuild that fails after a key arrives
  * is tried again, and that a rotated key embeds nothing again.
@@ -28,7 +28,7 @@ import type { AddressInfo } from "net";
 import os from "os";
 import path from "path";
 import { setRetrievalConfig } from "../../settings/retrieval_config";
-import { credentialsNow } from "../index/engine_state";
+import { credentialsNow, kickFcjBuild } from "../index/engine_state";
 import { getPackageEmbeddingStatus } from "../index/package_embedding";
 import { _clearCredentialFileCacheForTests } from "../llm/credential_file";
 import { _clearEmbeddingProviderForTests } from "../llm/embedding_provider";
@@ -191,7 +191,7 @@ function untilBuilt(
 }
 
 /**
- * What GET …/embedding-index answers, starting a rebuild as the route does.
+ * What GET …/embedding-index answers after the check for due builds of a package nobody searched.
  * `served` is the package the environment serves under the name; `pkg` by
  * default, another for a pinned version read.
  */
@@ -202,17 +202,27 @@ function indexStatus(pkg: Package, packageName: string, served: unknown = pkg) {
       getStaleCompileErrors: () => new Map(),
       listApiConnections: () => [],
    };
+   const store = {
+      getEnvironment: async () => environment,
+      peekEnvironment: () => environment,
+      listEnvironments: async () => [],
+   } as never;
+   if (served === pkg) {
+      kickFcjBuild({
+         registry: harness.registry,
+         environmentStore: store,
+         catalog: harness.catalog,
+         environmentName: "cred",
+         packageName,
+         pkg,
+      });
+   }
    return getPackageEmbeddingStatus(
       harness.registry,
-      {
-         getEnvironment: async () => environment,
-         peekEnvironment: () => environment,
-         listEnvironments: async () => [],
-      } as never,
+      store,
       "cred",
       packageName,
       pkg,
-      harness.catalog,
    );
 }
 
@@ -305,7 +315,7 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(seen).toHaveLength(0);
    });
 
-   it("a key appearing builds each package again at its next search or status read, while it keeps answering", async () => {
+   it("a key appearing builds each package again at the next check, while it keeps answering", async () => {
       writeCredential({ apiKey: null, reason: "rotating" });
       const a = (await compileFcjFixture()).pkg as Package;
       const b = (await compileFcjFixture()).pkg as Package;
@@ -549,7 +559,7 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(state?.status === "ready" && state.rebuildError).toBeUndefined();
       expect(state?.status === "ready" && state.rebuildAt).toBeUndefined();
       expect(state?.status === "ready" && state.lacked?.embedding).toBe(true);
-      // The key is back: the next search starts the rebuild at once.
+      // The key is back: the next check starts the rebuild at once.
       writeCredential(live("key-one"));
       expect(
          (await callPayload(handler, params("rebuild-lost"))).payload
@@ -721,13 +731,14 @@ describe("get_context with the embedding key in a credential file", () => {
       ).toBe(true);
    });
 
-   it("a status read starts no rebuild for unread values, only for a key that arrived", async () => {
+   it("the check starts no rebuild for unread values of a package nobody searched, only for a key that arrived", async () => {
       writeCredential(live("key-one"));
       const pkg = (await compileFcjFixture()).pkg as Package;
       await untilBuilt(harness.handlerFor(pkg), "status-values");
       const state = harness.registry.engineStates.get(pkg);
       if (state?.status !== "ready") throw new Error("not ready");
       state.rebuildAt = 0;
+      harness.registry.searched.delete(pkg);
       await indexStatus(pkg, "status-values");
       expect(harness.registry.engineStates.get(pkg)).toBe(state);
       expect(state.rebuilding).toBeUndefined();
@@ -910,7 +921,7 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(built.payload.retrieval_reason).toBe("unavailable");
    });
 
-   it("after a build the provider refused, a replaced file is built with at the next search, inside the cool-down", async () => {
+   it("after a build the provider refused, a replaced file is built with at the next check, inside the cool-down", async () => {
       refused.add("bad-key");
       writeCredential(live("bad-key"));
       const pkg = (await compileFcjFixture()).pkg as Package;
@@ -940,7 +951,7 @@ describe("get_context with the embedding key in a credential file", () => {
       );
    });
 
-   it("after a rebuild the provider refused, a replaced file is built with at the next search, inside the cool-down", async () => {
+   it("after a rebuild the provider refused, a replaced file is built with at the next check, inside the cool-down", async () => {
       writeCredential({ apiKey: null, reason: "rotating" });
       const pkg = (await compileFcjFixture()).pkg as Package;
       const handler = harness.handlerFor(pkg);

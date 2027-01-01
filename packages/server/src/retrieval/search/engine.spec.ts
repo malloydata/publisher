@@ -1394,7 +1394,7 @@ describe("a bind that serves new data", () => {
       expect(reads).toEqual({ cities: 2, flights: 1 });
    });
 
-   it("re-reads a live-source dimension once its package window passes, on the next request (freshness v1)", async () => {
+   it("re-reads a live-source dimension once its package window passes, at the next check (freshness v1)", async () => {
       const { pkg, reads, args, landed } = await bound();
       // `flights` reads no stored table: it refreshes on the package
       // default window. `cities` follows its bound data, unchanged.
@@ -1412,12 +1412,12 @@ describe("a bind that serves new data", () => {
             state?.status === "ready" ? state.valuesDueAt : undefined;
          expect(dueAt).toBe(start + 3_600_000);
 
-         // Not due yet: a request rebuilds nothing.
+         // Not due yet: a check rebuilds nothing.
          kickFcjBuild(args);
          expect(await landed()).toBe(true);
          expect(reads).toEqual({ cities: 1, flights: 1 });
 
-         // Past the window: the next request reads the live dimension again.
+         // Past the window: the next check reads the live dimension again.
          setSystemTime(new Date(start + 3_600_000 + 1));
          kickFcjBuild(args);
          expect(await landed()).toBe(true);

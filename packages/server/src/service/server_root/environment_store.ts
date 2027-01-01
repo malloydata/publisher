@@ -750,6 +750,9 @@ export function formatReadinessLine(counts: {
  */
 interface EnvironmentHooks {
    packageLoaded: ((environmentName: string, pkg: Package) => void) | null;
+   packageServing:
+      | ((environment: Environment, pkg: Package) => Promise<void>)
+      | null;
    /**
     * A package is about to be deleted or unloaded: its running builds are
     * aborted before this returns, and it resolves once they have settled.
@@ -857,6 +860,8 @@ const ATTACH_HOOK: {
       env.setPackageLoadedHook(
          hook && ((pkg) => hook(env.getEnvironmentName(), pkg)),
       ),
+   packageServing: (env, hook) =>
+      env.setPackageServingHook(hook && ((pkg) => hook(env, pkg))),
    packageRetiring: (env, hook) =>
       env.setPackageRetiringHook(
          hook && ((pkg) => hook(env.getEnvironmentName(), pkg)),
@@ -896,6 +901,7 @@ const ATTACH_HOOK: {
 /** Handed to every Environment when it is created. */
 const PACKAGE_HOOKS = [
    "packageLoaded",
+   "packageServing",
    "packageRetiring",
    "packageReclaim",
 ] as const;
@@ -1056,6 +1062,7 @@ export class EnvironmentStore
    private scheduleReader: MaterializationScheduleReader | undefined;
    private hooks: EnvironmentHooks = {
       packageLoaded: null,
+      packageServing: null,
       packageRetiring: null,
       packageReclaim: null,
       versionArchived: null,
@@ -1180,6 +1187,19 @@ export class EnvironmentStore
     */
    public setPackageLoadedHook(hook: EnvironmentHooks["packageLoaded"]): void {
       this.setHook("packageLoaded", hook);
+   }
+
+   /**
+    * Attach (or detach with `null`) a callback awaited before a package, or
+    * its `latest` version, starts to serve. The load waits for it, so it
+    * must ask no provider and no database. It is handed the environment,
+    * which at boot is not served yet: getEnvironment would wait for the boot
+    * that waits for this.
+    */
+   public setPackageServingHook(
+      hook: EnvironmentHooks["packageServing"],
+   ): void {
+      this.setHook("packageServing", hook);
    }
 
    /**

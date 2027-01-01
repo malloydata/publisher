@@ -555,7 +555,7 @@ source: t is s extend {
       )
          .getModel("m.malloy")
          .getModelDef();
-      const plain = readDefinitionOf(def as never, "s");
+      const plain = await readDefinitionOf(def as never, "s");
       const source = (
          def as unknown as { contents: Record<string, { fields: unknown[] }> }
       ).contents.s;
@@ -566,9 +566,9 @@ source: t is s extend {
       try {
          // A Snowflake VARIANT column can come back typed differently.
          column.type = "sql native";
-         expect(readDefinitionOf(def as never, "s")).toBe(plain);
+         expect(await readDefinitionOf(def as never, "s")).toBe(plain);
          town.e = { node: "stringLiteral", literal: "y" };
-         expect(readDefinitionOf(def as never, "s")).not.toBe(plain);
+         expect(await readDefinitionOf(def as never, "s")).not.toBe(plain);
       } finally {
          column.type = type;
          town.e = e;
@@ -588,14 +588,14 @@ source: t is s extend {
       )
          .getModel("m.malloy")
          .getModelDef();
-      const plain = readDefinitionOf(def as never, "s");
+      const plain = await readDefinitionOf(def as never, "s");
       const source = (
          def as unknown as { contents: Record<string, { fields: unknown[] }> }
       ).contents.s;
       expect(source.fields.length).toBeGreaterThan(1);
       source.fields.reverse();
       try {
-         expect(readDefinitionOf(def as never, "s")).toBe(plain);
+         expect(await readDefinitionOf(def as never, "s")).toBe(plain);
       } finally {
          source.fields.reverse();
       }
