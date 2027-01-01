@@ -453,6 +453,8 @@ export class ServedCopyServe {
    private packageConfig?: ModelConnectionInput;
    /** The log says it once for the file of a version. */
    private saidEmbedsAlike = false;
+   /** Why a saved copy was not read, as last logged: each query tries it again. */
+   private saidUnread?: string;
    private materializePlans: Readonly<Record<string, MaterializePlan>> = {};
    /** A declaration's definition from the package model that holds it. */
    private declarationOf?: (sourceID: string) => unknown;
@@ -1395,6 +1397,7 @@ export class ServedCopyServe {
             }
             return copy;
          } catch (error) {
+            this.logCopyUnread(errMessage(error));
             // The next query reads again what could not be read.
             return {
                ...lanes,
@@ -2619,6 +2622,24 @@ export class ServedCopyServe {
          return "failed";
       }
       return { materializer, servedDef, servedRuntime };
+   }
+
+   /** The saved copy is not used, so none of the model's stored tables answers. */
+   private logCopyUnread(reason: string): void {
+      if (this.saidUnread === reason) return;
+      this.saidUnread = reason;
+      const versionId = this.host.versionId?.();
+      logger.warn(
+         "The saved model over the stored tables could not be used; no stored table answers its sources",
+         {
+            modelPath: this.host.modelPath(),
+            ...(this.host.packageName && {
+               packageName: this.host.packageName,
+            }),
+            ...(versionId && { versionId }),
+            reason,
+         },
+      );
    }
 
    /**

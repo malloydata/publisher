@@ -9,7 +9,7 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -18,6 +18,7 @@ import {
    type ServedVersion,
    servedVersion,
 } from "../../../test_helpers/saved_version";
+import { logger } from "../../../logger";
 import { unrecordedAudit } from "../../governance/access_record";
 
 const FIELDS = `extend { primary_key: id dimension: a is k, b is a + 1 }`;
@@ -104,8 +105,12 @@ describe("sources that share one table", () => {
       fs.rmSync(folder, { recursive: true, force: true });
    });
 
-   async function ask(file: string, source: string) {
-      const model = await served.model(file);
+   async function ask(
+      file: string,
+      source: string,
+      model?: Awaited<ReturnType<ServedVersion["model"]>>,
+   ) {
+      model ??= await served.model(file);
       const from = (answer: { path?: { servedBy?: { kind: string } } }) =>
          answer.path?.servedBy?.kind ?? "live";
       try {
@@ -178,4 +183,38 @@ describe("sources that share one table", () => {
          });
       });
    }
+
+   it("is logged once, with its model, where the save is not of what is bound", async () => {
+      const warn = spyOn(logger, "warn");
+      const saved = (await served.models.form("other.malloy", 0))!;
+      const { copy } = saved.value as { copy: object };
+      const form = spyOn(served.models, "form").mockResolvedValue({
+         ...saved,
+         value: { ...saved.value, copy: { ...copy, builtZones: { map: [] } } },
+      });
+      try {
+         const model = await served.model("other.malloy");
+         for (let query = 0; query < 2; query++) {
+            expect(await ask("other.malloy", "gamma", model)).toEqual({
+               b: [2, 3],
+               from: "live",
+            });
+         }
+         const calls = warn.mock.calls as unknown as [string, object][];
+         expect(
+            calls
+               .filter(([said]) => said.startsWith("The saved model over the"))
+               .map(([, about]) => about),
+         ).toMatchObject([
+            {
+               packageName: "pkg",
+               modelPath: "other.malloy",
+               reason: expect.stringContaining("do not agree on the sources"),
+            },
+         ]);
+      } finally {
+         form.mockRestore();
+         warn.mockRestore();
+      }
+   });
 });
