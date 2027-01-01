@@ -11,11 +11,9 @@
  */
 
 import {
-   everyLoadRefused,
    EVERY_PLACEMENT,
    type KeySpec,
    type KeyValue,
-   NEAR_MISS_ENFORCED_IN,
    ownedTagUnknownKeyCode,
    PUBLISHER_ROUTES,
    ROLLUP_MULTI_DECLARATION_CODE,
@@ -91,7 +89,7 @@ function attachesLine(route: string, spec: RouteSpec): string {
    const elsewhere = [
       ...(detached.length > 0
          ? [
-              `On ${listed(detached)}: ${code(`${routeCodeWord(route)}-misplaced`)}, ${spec.detachedEnforcement === "warn" ? "which warns until 0.33.0 refuses a new publish with it (a version already published keeps loading)" : outcome(spec)}`,
+              `On ${listed(detached)}: ${code(`${routeCodeWord(route)}-misplaced`)}, ${spec.detachedEnforcement === "warn" ? "which refuses a new publish (a version already published keeps loading, with a warning)" : outcome(spec)}`,
            ]
          : []),
       ...(own
@@ -104,9 +102,7 @@ function attachesLine(route: string, spec: RouteSpec): string {
               `Anywhere else: ${code(invalidCode(route))}, ${outcome(spec)}` +
                  (spec.governs === "none"
                     ? ""
-                    : spec.governs === "access"
-                      ? `; inside a query, on its output or on a \`type:\`, where annotations of its kind do not go, ${code("annotation-access-near-miss")}, which fails the load too`
-                      : `; inside a query, on its output or on a \`type:\`, where annotations of its kind do not go, if the load is not refused, the \`annotation-near-miss\` warning above, and ${everyLoadRefused(NEAR_MISS_ENFORCED_IN)}`),
+                    : `; inside a query, on its output or on a \`type:\`, where annotations of its kind do not go, ${code("annotation-access-near-miss")}, which fails the load too`),
            ]
          : []),
    ];
@@ -390,9 +386,7 @@ function routeSection(route: string, spec: RouteSpec): string {
    }
    if (spec.governs !== "none") {
       lines.push(
-         spec.governs === "access"
-            ? `- **Governs:** access. A near miss of it fails the load: ${code("annotation-access-near-miss")}, unless a check of its own names it first.`
-            : `- **Governs:** ${spec.governs}. A near miss of it that is not refused warns as ${code("annotation-near-miss")}, with ${code("annotation-access-near-miss")} after it in ${code("codes")}.`,
+         `- **Governs:** ${spec.governs}. A near miss of it fails the load: ${code("annotation-access-near-miss")}, unless a check of its own names it first.`,
       );
    }
    lines.push(

@@ -5826,7 +5826,7 @@ export class Package implements LoadGatedPackage {
     * of a route Publisher owns (`annotation-near-miss`), or a prefix Malloy
     * cannot route (`annotation-malformed-route`). Warnings only: a near miss
     * of a materialization route (`materialization-near-miss`), or of one that
-    * governs access (`annotation-access-near-miss`), fails the load instead (see {@link formatInvalidAnnotations}). Each model
+    * governs access or classification (`annotation-access-near-miss`), fails the load instead (see {@link formatInvalidAnnotations}). Each model
     * reports only the notes in its own file, so a shared import is reported
     * once.
     */

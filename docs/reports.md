@@ -599,8 +599,8 @@ for its type. A value a given's type cannot read, such as `asdf` for a `filter<b
 
 The control's helper text is the given's description, a `#(doc)` note above the declaration, as on any
 other object, returned as `Given.description`. The older `# description="…"` tag and
-`#(description="…")` are still read when there is no `#(doc)`, and warn as `description-deprecated`,
-naming the `#(doc)` line to write, until 0.33.0 refuses a new publish with them
+`#(description="…")` refuse a new publish as `description-deprecated`, naming the `#(doc)` line to
+write; a version already published keeps loading, and reads them when there is no `#(doc)`
 ([givens.md](givens.md#annotations)).
 
 **Which controls appear is decided per report**, by which givens its tiles reference. Declaring ten and

@@ -185,20 +185,28 @@ describe("D1: #(secure) takes no payload", () => {
    });
 });
 
-describe("D1: a near miss of any route warns in 0.29.0", () => {
+describe("D1: a near miss of any route", () => {
+   it("of a route that governs classification fails the load", async () => {
+      await expectRefused(
+         field(`#(clasification) "pii"`),
+         "annotation-access-near-miss",
+         4,
+      );
+      await expectRefused(
+         `${HEADER}#(carry) ["pii"]\nsource: s is raw\n`,
+         "annotation-access-near-miss",
+         3,
+      );
+   });
+
    for (const [note, rewrite] of [
-      [`#(clasification) "pii"`, "#(classification)"],
       [`#(docs) "x"`, "#(doc)"],
       [`#(markdwon) "x"`, "#(doc)"],
       [`#(db_meta) description="x"`, "#(dbmeta)"],
       [`#(Doc) "x"`, "#(doc)"],
-      [`#(carry) ["pii"]`, "#(carries)"],
    ] as const) {
-      it(note, async () => {
-         const model = note.startsWith("#(carry)")
-            ? `${HEADER}${note}\nsource: s is raw\n`
-            : field(note);
-         await expectWarned(model, "annotation-near-miss", rewrite);
+      it(`warns: ${note}`, async () => {
+         await expectWarned(field(note), "annotation-near-miss", rewrite);
       });
    }
 });

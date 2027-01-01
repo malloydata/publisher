@@ -82,6 +82,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          formatInvalidExplores: () => invalidMsg,
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const unloadPackage = sinon.stub().resolves(undefined);
       const deletePackage = sinon.stub().resolves(undefined);
@@ -128,6 +129,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          formatInvalidExplores: () => invalidMsg,
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const versions = versionsPublishing(mockPackage);
       const unloadPackage = sinon.stub().resolves(undefined);
@@ -172,6 +174,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const addPackage = sinon.stub().resolves(mockPackage);
       const getEnvironment = sinon.stub().resolves({
@@ -217,6 +220,7 @@ describe("PackageController.addPackage persistence policy validation", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => cronMsg,
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const unloadPackage = sinon.stub().resolves(undefined);
       const addPackage = addPackageChecking(mockPackage);
@@ -254,6 +258,7 @@ describe("PackageController.addPackage persistence policy validation", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => cronMsg,
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const environment = {
          assertPackageSpelling: async () => {},
@@ -300,6 +305,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => cronMsg,
          formatLoadGateText: () => incrementalMsg,
+         annotationNearMissWarnings: () => [],
       };
       const unloadPackage = sinon.stub().resolves(undefined);
       const addPackage = addPackageChecking(mockPackage);
@@ -337,6 +343,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const addPackage = sinon.stub().resolves(mockPackage);
       const getEnvironment = sinon.stub().resolves({
@@ -978,6 +985,7 @@ describe("PackageController.addPackage manifestLocation", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      annotationNearMissWarnings: () => [],
       getInputFindings: () => [],
    };
 
@@ -1171,6 +1179,7 @@ describe("PackageController.addPackage from a location", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      annotationNearMissWarnings: () => [],
       getInputFindings: () => [],
    };
 
@@ -1557,6 +1566,7 @@ describe("PackageController.dryRunPackage", () => {
             formatInvalidExplores: () => "",
             formatInvalidPersistencePolicy: () => "",
             formatLoadGateText: () => "",
+            annotationNearMissWarnings: () => [],
             getInputFindings: () => findings,
             // Refusing the one source it serves: nothing servable.
             applyRecordedVerdicts: (
@@ -1640,6 +1650,7 @@ describe("PackageController.dryRunPackage", () => {
             formatInvalidExplores: () => "",
             formatInvalidPersistencePolicy: () => "",
             formatLoadGateText: () => "",
+            annotationNearMissWarnings: () => [],
             getInputFindings: () => [],
             applyRecordedVerdicts: () => {
                applied += 1;
@@ -1810,6 +1821,7 @@ describe("PackageController.dryRunPackage", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
          getInputFindings: () => [
             {
                id: "f",
@@ -1836,6 +1848,7 @@ describe("PackageController.dryRunPackage", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
          getInputFindings: () => [
             {
                id: "f",
@@ -1890,6 +1903,7 @@ describe("PackageController.dryRunPackage", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
          getInputFindings: () => [
             {
                id: "f",

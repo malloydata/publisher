@@ -8,6 +8,13 @@ export const REFUSED_FILES = {
 source: misspelled is warehouse.table('orders')`,
       "materialise",
    ],
+   nearClass: [
+      `source: near is warehouse.table('orders') extend {
+   #(clasification) "phi.clinical"
+   dimension: place is region
+}`,
+      "did you mean `#(classification)`?",
+   ],
    freshness: [
       `#(freshness) max="1d"
 source: promised is warehouse.table('orders')`,

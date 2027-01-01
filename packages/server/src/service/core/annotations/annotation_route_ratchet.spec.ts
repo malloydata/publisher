@@ -128,8 +128,8 @@ const KEPT: Record<string, number> = {
    "service/core/annotations/retired_preaggregate.ts": 2,
    // The retired description spellings on a given: `#(description="a b")`,
    // which Malloy routes nowhere, fails the load, so it reads wider than the
-   // registry.
-   "service/core/annotations/description_note.ts": 3,
+   // registry. `#(description "a b")` is read for the line to write only.
+   "service/core/annotations/description_note.ts": 4,
    // The registry itself.
    "service/core/annotations/annotation_reader.ts": 12,
    // The annotation size bound's fallback without Malloy's lexer: any block
