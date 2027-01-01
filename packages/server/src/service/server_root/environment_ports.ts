@@ -13,6 +13,7 @@ import type { PackageFetched } from "../package_sources";
 import type { components } from "../../api";
 import type { CatalogDriver } from "../../storage/catalog_driver";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
+import type { DerivedStore } from "../../storage/derived_store";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import type {
    Environment,
@@ -172,10 +173,12 @@ export interface ConnectionAdmin extends PackageLookup, ConfigFreezeReader {
 }
 
 /**
- * The server's own DuckDB catalog (search index rows, embeddings, the theme),
+ * The server's own DuckDB databases (the search index's rows, the theme),
  * handed to the code that reads and writes it instead of that code reaching
  * through the store. Throws until storage has initialized.
  */
 export interface CatalogDatabase {
    getDuckDbConnection(): DuckDBConnection;
+   /** What retrieval made from the models and the databases (derived_store.ts). */
+   getDerivedStore(): DerivedStore;
 }

@@ -14,18 +14,23 @@ import path from "path";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { initializeSchema } from "../../storage/duckdb/schema";
 import { failNthWrite } from "../../test_helpers/write_failure";
-import { deleteEngineRows, ENGINE_TABLES } from "./catalog_store";
-import { deleteEnvironmentEmbeddings, deletePackageEmbeddings } from "./purge";
+import { catalogOf } from "../../test_helpers/derived_store_fixture";
+import { DerivedStore, jsonPayload } from "../../storage/derived_store";
+import { ENGINE_TABLES } from "./catalog_store";
+import { deleteEnvironmentRows, deletePackageRows } from "./purge";
 
 let dir: string;
 let db: DuckDBConnection;
+let derived: DerivedStore;
 beforeEach(async () => {
    dir = await fs.mkdtemp(path.join(os.tmpdir(), "retrieval-tx-"));
    db = new DuckDBConnection(path.join(dir, "test.db"));
    await db.initialize();
    await initializeSchema(db);
+   derived = await DerivedStore.open(db);
 });
 afterEach(async () => {
+   await derived.close();
    await db.close();
    await fs.rm(dir, { recursive: true, force: true });
 });
@@ -40,8 +45,6 @@ async function counts(tables: readonly string[]): Promise<number[]> {
    }
    return out;
 }
-
-const PURGED = [...ENGINE_TABLES, "source_summaries"];
 
 /** A value of `dataType` for a seeded row. */
 function sample(dataType: string): unknown {
@@ -66,7 +69,7 @@ function sample(dataType: string): unknown {
 
 /** One row in every table a delete owes, for package `pkg` of `env`. */
 async function seedEveryTable(env: string, pkg: string): Promise<void> {
-   for (const table of PURGED) {
+   for (const table of ENGINE_TABLES) {
       const cols = await db.all<{ column_name: string; data_type: string }>(
          `SELECT column_name, data_type FROM duckdb_columns()
           WHERE table_name = ? AND database_name = current_database()
@@ -88,40 +91,20 @@ async function seedEveryTable(env: string, pkg: string): Promise<void> {
    }
 }
 
-describe("deleteEngineRows", () => {
-   it("a failure at any table's delete removes none of the package's rows", async () => {
-      await seedEveryTable("env", "pkg");
-      const before = await counts(ENGINE_TABLES);
-      expect(before).toEqual(ENGINE_TABLES.map(() => 1));
-
-      for (let nth = 1; nth <= ENGINE_TABLES.length; nth++) {
-         const failing = failNthWrite(db, nth);
-         await expect(deleteEngineRows(db, "env", "pkg")).rejects.toThrow(
-            `injected failure at write ${nth}`,
-         );
-         failing.restore();
-         expect(await counts(ENGINE_TABLES)).toEqual(before);
-      }
-
-      await deleteEngineRows(db, "env", "pkg");
-      expect(await counts(ENGINE_TABLES)).toEqual(ENGINE_TABLES.map(() => 0));
-   });
-});
-
 describe("the purge a delete owes", () => {
    it("a package purge that fails part-way removes none of its rows, the warehouse values included", async () => {
       await seedEveryTable("env", "pkg");
       await seedEveryTable("env", "other");
-      const before = await counts(PURGED);
-      for (let nth = 1; nth <= PURGED.length; nth++) {
+      const before = await counts(ENGINE_TABLES);
+      for (let nth = 1; nth <= ENGINE_TABLES.length; nth++) {
          const failing = failNthWrite(db, nth);
          await expect(
-            deletePackageEmbeddings(db, "env", "pkg"),
+            deletePackageRows(catalogOf(db, derived), "env", "pkg"),
          ).rejects.toThrow(`injected failure at write ${nth}`);
          failing.restore();
-         expect(await counts(PURGED)).toEqual(before);
+         expect(await counts(ENGINE_TABLES)).toEqual(before);
       }
-      await deletePackageEmbeddings(db, "env", "pkg");
+      await deletePackageRows(catalogOf(db, derived), "env", "pkg");
       const [values] = await db.all<{ n: number }>(
          "SELECT CAST(count(*) AS INTEGER) AS n FROM dimension_value_reads WHERE package_name = 'pkg'",
       );
@@ -135,14 +118,35 @@ describe("the purge a delete owes", () => {
 
    it("an environment purge that fails part-way removes none of its rows", async () => {
       await seedEveryTable("env", "pkg");
-      const before = await counts(PURGED);
-      for (let nth = 1; nth <= PURGED.length; nth++) {
+      const before = await counts(ENGINE_TABLES);
+      for (let nth = 1; nth <= ENGINE_TABLES.length; nth++) {
          const failing = failNthWrite(db, nth);
-         await expect(deleteEnvironmentEmbeddings(db, "env")).rejects.toThrow(
-            `injected failure at write ${nth}`,
-         );
+         await expect(
+            deleteEnvironmentRows(catalogOf(db, derived), "env"),
+         ).rejects.toThrow(`injected failure at write ${nth}`);
          failing.restore();
-         expect(await counts(PURGED)).toEqual(before);
+         expect(await counts(ENGINE_TABLES)).toEqual(before);
       }
+   });
+
+   it("deletes the derived rows first, so a process that stops between the two leaves no stored value", async () => {
+      const owner = { environmentName: "env", packageName: "pkg" };
+      const other = { environmentName: "env", packageName: "other" };
+      const row = [{ key: "k", payload: jsonPayload([["a value", 1]]) }];
+      await derived.save(owner, "value_read", row);
+      await derived.save(other, "value_read", row);
+      await seedEveryTable("env", "pkg");
+      const failing = failNthWrite(db, 1);
+      await expect(
+         deletePackageRows(catalogOf(db, derived), "env", "pkg"),
+      ).rejects.toThrow("injected failure");
+      failing.restore();
+      expect(await derived.rows(owner, "value_read")).toEqual([]);
+      expect(await derived.rows(other, "value_read")).toHaveLength(1);
+      // The delete tried again finishes.
+      await deletePackageRows(catalogOf(db, derived), "env", "pkg");
+      expect(await counts(ENGINE_TABLES)).toEqual(ENGINE_TABLES.map(() => 0));
+      await deleteEnvironmentRows(catalogOf(db, derived), "env");
+      expect(await derived.rows(other, "value_read")).toEqual([]);
    });
 });

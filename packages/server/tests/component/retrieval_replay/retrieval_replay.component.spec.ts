@@ -52,10 +52,9 @@ import { RetrievalRegistry } from "../../../src/retrieval/registry";
 import { RetrievalService } from "../../../src/retrieval/service";
 import type { EnvironmentCatalog } from "../../../src/service/server_root/environment_ports";
 import { DuckDBConnection } from "../../../src/storage/duckdb/DuckDBConnection";
-import {
-   createCatalogTables,
-   createSourceSummariesTable,
-} from "../../../src/storage/duckdb/schema";
+import { createCatalogTables } from "../../../src/storage/duckdb/schema";
+import { DerivedStore } from "../../../src/storage/derived_store";
+import { catalogOf } from "../../../src/test_helpers/derived_store_fixture";
 import { pollFor } from "../../../src/test_helpers/poll";
 import {
    loadPackageCopy,
@@ -154,6 +153,7 @@ type ToolHandler = (
 const traffic = new Traffic();
 const loaded = new Map<string, LoadedTempPackage>();
 let db: DuckDBConnection | undefined;
+let derived: DerivedStore | undefined;
 let dbDir = "";
 let registry: RetrievalRegistry;
 let handler: ToolHandler;
@@ -241,7 +241,7 @@ beforeAll(async () => {
    db = new DuckDBConnection(path.join(dbDir, "catalog.db"));
    await db.initialize();
    await createCatalogTables(db);
-   await createSourceSummariesTable(db);
+   derived = await DerivedStore.open(db);
 
    registry = new RetrievalRegistry();
    // The production default: the engine's parallel calls run in parallel,
@@ -290,6 +290,11 @@ beforeAll(async () => {
       listEnvironments: async () =>
          Object.keys(environments).map((name) => ({ name })),
    } as unknown as EnvironmentCatalog;
+   const retrieval = new RetrievalService(
+      store,
+      catalogOf(db!, derived!),
+      registry,
+   );
    registerGetContextTool(
       {
          registerTool: (
@@ -303,12 +308,12 @@ beforeAll(async () => {
          },
       } as never,
       store,
-      new RetrievalService(store, { getDuckDbConnection: () => db! }, registry),
+      retrieval,
    );
 
-   // The first ranked call on a package starts its index build and answers
-   // "indexing"; wait for each build to finish before the next starts, so
-   // their calls never mix.
+   // A ranked call before the build answers "indexing" and starts nothing. A
+   // package that serves queues its build, as in the server. Wait for each
+   // build to finish before the next starts, so their calls never mix.
    _setEmbeddingProviderForTests(replayEmbeddingProvider(traffic));
    for (const name of Object.keys(PACKAGES)) {
       traffic.reset();
@@ -318,6 +323,7 @@ beforeAll(async () => {
       };
       const { result } = await call(warmUp);
       const pkg = loaded.get(name)!.pkg;
+      retrieval.onPackageLoaded(ENVIRONMENT, pkg);
       const state = await pollFor(
          async () => fcjStateOf(registry, pkg),
          (s) => s?.status === "ready" || s?.status === "error",
@@ -410,6 +416,7 @@ afterAll(async () => {
    _clearEmbeddingProviderForTests();
    for (const pkg of loaded.values()) await pkg.cleanup();
    loaded.clear();
+   await derived?.close();
    await db?.close();
    if (dbDir) fs.rmSync(dbDir, { recursive: true, force: true });
    if (!UPDATING) return;
@@ -555,7 +562,7 @@ async function replay(c: ReplayCase) {
 describe("retrieval replay", () => {
    it("index build", () => {
       expectSnapshot(BUILD_SNAPSHOT, {
-         about: "Each package's index build under the stand-in providers, with the warm-up call that started it, which answers while the build runs. Timings are removed. The texts and prompts themselves are in _index_inputs.<package>.json.",
+         about: "Each package's index build under the stand-in providers, with a warm-up call made before it, which starts nothing. Timings are removed. The texts and prompts themselves are in _index_inputs.<package>.json.",
          ...builds,
       });
       for (const [name, inputs] of Object.entries(buildInputs)) {

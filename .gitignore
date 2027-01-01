@@ -32,8 +32,7 @@ packages/server/src/app
 # packages/server/.gitignore for the canonical launch location, but
 # anyone running from the repo root (smoke tests, make publisher-start,
 # Playwright via the webServer block) gets them here too.
-publisher.db
-publisher.db.wal
+publisher.db*
 publisher_data/
 
 # Credible-platform-specific artifacts must never be committed to this open-source

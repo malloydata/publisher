@@ -15,7 +15,10 @@
 import fs from "fs";
 import path from "path";
 import { PUBLISHER_DATA_DIR } from "../constants";
+import { errorCodeOf } from "../error_code";
+import { logger } from "../logger";
 import { settings } from "../settings";
+import { deleteDerivedFiles, derivedFileOf } from "./derived_file_names";
 
 /**
  * The one place inside `publisher_data/` a store may be: a disk mounted there
@@ -295,8 +298,32 @@ export function refuseStoreNotMoved(
       "PUBLISHER_STORE_NOT_MOVED",
       `${directory} holds no publisher.db, and ${what}. Publisher moves no store by itself and does not start on an empty one beside another store's files. ${unfinished}` +
          (atRoot
-            ? `There is a publisher.db in the server root ${root}: stop the server, move publisher.db, its .wal and .unusable/ into ${directory}, and start again. `
+            ? `There is a publisher.db in the server root ${root}: stop the server, move publisher.db, its .wal and .unusable/ into ${directory} (publisher.db.derived too, or the search indexes are built anew), and start again. `
             : `Check that store.directory names the directory you meant and that its disk is mounted, or move publisher.db and its .wal there, and start again. `) +
          `If that store is gone for good, ${gone} first.`,
    );
+}
+
+/**
+ * Delete a search index's file left in the server root when the store was
+ * moved to `store.directory`. It holds values read from databases, and the
+ * index beside the store is made again without it. One beside a publisher.db
+ * is that store's, and stays. One that cannot be deleted costs a warning and
+ * never the start.
+ */
+export async function deleteIndexLeftInRoot({
+   root,
+   directory,
+}: StorePlaces): Promise<void> {
+   if (sameFolder(directory, root) || fs.existsSync(path.join(root, DB))) {
+      return;
+   }
+   try {
+      await deleteDerivedFiles(derivedFileOf(path.join(root, DB)));
+   } catch (error) {
+      logger.warn(
+         `${path.basename(derivedFileOf(DB))} in the server root is left from a store that moved and could not be deleted. It can hold values read from databases: delete it by hand`,
+         { code: "derived_store_left_in_root", errorCode: errorCodeOf(error) },
+      );
+   }
 }

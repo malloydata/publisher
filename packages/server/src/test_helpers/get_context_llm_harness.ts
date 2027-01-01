@@ -16,18 +16,25 @@ import { ChatModelImpl, type RawChat } from "../retrieval/llm/chat_model";
 import type { ChatModel } from "../retrieval/llm/types";
 import {
    EmbeddingProvider,
+   _clearEmbeddingProviderForTests,
    _setEmbeddingProviderForTests,
 } from "../retrieval/llm/embedding_provider";
 import type { Environment } from "../service/environment/environment";
-import type { EnvironmentCatalog } from "../service/server_root/environment_ports";
+import type {
+   CatalogDatabase,
+   EnvironmentCatalog,
+   EnvironmentPeek,
+   PackageLookup,
+} from "../service/server_root/environment_ports";
+import type { Package } from "../service/package/package";
+import { kickFcjBuild } from "../retrieval/index/engine_state";
 import { RetrievalRegistry } from "../retrieval/registry";
 import { RetrievalService } from "../retrieval/service";
 import type { RetryPolicy } from "../http_retry";
+import { DerivedStore } from "../storage/derived_store";
+import { catalogOf } from "./derived_store_fixture";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
-import {
-   createCatalogTables,
-   createSourceSummariesTable,
-} from "../storage/duckdb/schema";
+import { createCatalogTables } from "../storage/duckdb/schema";
 import { registerGetContextTool } from "../mcp/tools/get_context_tool";
 import { pollFor } from "./poll";
 
@@ -171,6 +178,8 @@ type Handler = (
 
 export interface SemanticHarness {
    db: DuckDBConnection;
+   derived: DerivedStore;
+   catalog: CatalogDatabase;
    /**
     * The retrieval state every handler of this harness shares: its index
     * builds, held pages and chat model. A spec sets its seams (the chat
@@ -180,7 +189,17 @@ export interface SemanticHarness {
    /** Reset the index state and install the stub embedding provider. */
    reset(): void;
    close(): Promise<void>;
-   /** A get_context handler over `pkg`; `stale` maps a package name to its failed reload. */
+   /**
+    * Queue what `pkg`'s index wants, as the server's check does for a
+    * package that was searched: no search starts a build itself.
+    */
+   check(
+      pkg: unknown,
+      environmentName: string,
+      packageName: string,
+      environmentStore: PackageLookup & Partial<EnvironmentPeek>,
+   ): void;
+   /** A get_context handler over `pkg` that runs {@link check} before each call; `stale` maps a package name to its failed reload. */
    handlerFor(
       pkg: unknown,
       stale?: Map<string, { message: string; failedAt: string }>,
@@ -192,16 +211,37 @@ export async function semanticHarness(): Promise<SemanticHarness> {
    const db = new DuckDBConnection(path.join(dir, "llm.db"));
    await db.initialize();
    await createCatalogTables(db);
-   await createSourceSummariesTable(db);
+   const derived = await DerivedStore.open(db);
    const registry = new RetrievalRegistry();
+   const check: SemanticHarness["check"] = (
+      pkg,
+      environmentName,
+      packageName,
+      environmentStore,
+   ) => {
+      const served = pkg as Package;
+      registry.searched.add(served);
+      kickFcjBuild({
+         registry,
+         environmentStore,
+         catalog: catalogOf(db, derived),
+         environmentName,
+         packageName,
+         pkg: served,
+      });
+   };
    return {
+      check,
       db,
+      derived,
+      catalog: catalogOf(db, derived),
       registry,
       reset() {
          _setEmbeddingProviderForTests(stubEmbeddingProvider());
       },
       async close() {
-         _setEmbeddingProviderForTests(null);
+         _clearEmbeddingProviderForTests();
+         await derived.close();
          await db.close();
          fs.rmSync(dir, { recursive: true, force: true });
       },
@@ -223,13 +263,18 @@ export async function semanticHarness(): Promise<SemanticHarness> {
                },
             } as never,
             store,
-            new RetrievalService(
-               store,
-               { getDuckDbConnection: () => db },
-               registry,
-            ),
+            new RetrievalService(store, catalogOf(db, derived), registry),
          );
-         return handler as Handler;
+         return async (params, extra) => {
+            const [scope] = (params.scopes ?? []) as {
+               environment: string;
+               package: string;
+            }[];
+            if (scope?.package) {
+               check(pkg, scope.environment, scope.package, store);
+            }
+            return handler!(params, extra);
+         };
       },
    };
 }

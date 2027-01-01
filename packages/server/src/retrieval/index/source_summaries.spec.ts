@@ -17,9 +17,6 @@ import {
    expect,
    it,
 } from "bun:test";
-import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
 import {
    DEFAULT_SOURCE_SUMMARY_INSTRUCTIONS,
    sourceSummaryPromptHash,
@@ -29,8 +26,8 @@ import {
    summaryReply,
    type ScriptedChat,
 } from "../../test_helpers/get_context_llm_harness";
-import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
-import { createSourceSummariesTable } from "../../storage/duckdb/schema";
+import { memoryDerivedStore } from "../../test_helpers/derived_store_fixture";
+import type { DerivedStore } from "../../storage/derived_store";
 import { KEY_SEPARATOR, type EmbeddableEntity } from "./embedding_index";
 import { SyncRequestBudget } from "../llm/llm_calls";
 import {
@@ -57,23 +54,16 @@ import {
 
 // The current-hash memo a registry holds, shared across this file's cases.
 const summaryHashes: SummaryHashesCache = new WeakMap();
-let tempDir: string;
-let db: DuckDBConnection;
+let derived: DerivedStore;
 
 beforeAll(async () => {
-   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "source-summaries-spec-"));
-   db = new DuckDBConnection(path.join(tempDir, "test.db"));
-   await db.initialize();
-   await createSourceSummariesTable(db);
+   derived = await memoryDerivedStore();
 });
 
-afterAll(async () => {
-   await db.close();
-   fs.rmSync(tempDir, { recursive: true, force: true });
-});
+afterAll(() => derived.close());
 
 beforeEach(async () => {
-   await db.run("DELETE FROM source_summaries");
+   await derived.deleteOwned("env");
 });
 
 // ---------------------------------------------------------------------------
@@ -153,20 +143,34 @@ const resolve = (
    entities: EmbeddableEntity[],
    settings: SourceSummarySettings,
    extra: { budget?: SyncRequestBudget } = {},
-) =>
-   resolveSourceSummaries({
-      db,
+) => {
+   last = { entities, settings };
+   return resolveSourceSummaries({
+      derived,
       environmentName: "env",
       packageName: "pkg",
       entities,
       settings,
       ...extra,
    });
+};
 
-/** The stored summaries by source name; for specs with one model file. */
+/** What the last {@link resolve} was asked for. */
+let last: { entities: EmbeddableEntity[]; settings: SourceSummarySettings };
+
+/** The summaries stored for the sources of the last sync, by summaryKey. */
+const storedByKey = () =>
+   loadSourceSummaries(
+      derived,
+      "env",
+      "pkg",
+      currentSummaryHashes(last.entities, last.settings, new WeakMap()),
+   );
+
+/** The same by source name; for specs with one model file. */
 const stored = async () =>
    new Map(
-      [...(await loadSourceSummaries(db, "env", "pkg"))].map(([key, value]) => [
+      [...(await storedByKey())].map(([key, value]) => [
          key.split(KEY_SEPARATOR)[1],
          value,
       ]),
@@ -620,7 +624,7 @@ describe("generating summaries", () => {
       // is only returned never reaches the status.
       const seen: Array<{ done: number; total: number; capped: boolean }> = [];
       await resolveSourceSummaries({
-         db,
+         derived,
          environmentName: "env",
          packageName: "pkg",
          entities: shop(),
@@ -638,7 +642,7 @@ describe("generating summaries", () => {
          return summaryReply(prompt);
       });
       const out = await resolveSourceSummaries({
-         db,
+         derived,
          environmentName: "env",
          packageName: "pkg",
          entities: shop(),
@@ -652,7 +656,7 @@ describe("generating summaries", () => {
    it("reports progress as sources are saved", async () => {
       const seen: number[] = [];
       await resolveSourceSummaries({
-         db,
+         derived,
          environmentName: "env",
          packageName: "pkg",
          entities: shop(),
@@ -667,7 +671,7 @@ describe("generating summaries", () => {
       await resolve(shop(), settingsFor(chat, { concurrency: 2 }));
       expect(chat.maxInFlight()).toBe(2);
       const serial = scriptedChat(summaryReply, { delayMs: 5 });
-      await db.run("DELETE FROM source_summaries");
+      await derived.deleteOwned("env");
       await resolve(shop(), settingsFor(serial, { concurrency: 1 }));
       expect(serial.maxInFlight()).toBe(1);
    });
@@ -676,7 +680,7 @@ describe("generating summaries", () => {
       await resolve(shop(), settingsFor(scriptedChat(summaryReply)));
       const chat = scriptedChat(summaryReply);
       await resolveSourceSummaries({
-         db,
+         derived,
          environmentName: "env",
          packageName: "other",
          entities: shop(),
@@ -975,7 +979,7 @@ describe("a source name defined in two model files", () => {
       const chat = scriptedChat(summaryReply);
       await resolve(twoModels(), settingsFor(chat));
       expect(chat.prompts).toHaveLength(4);
-      const rows = await loadSourceSummaries(db, "env", "pkg");
+      const rows = await storedByKey();
       expect(rows.size).toBe(4);
       const retail = rows.get(summaryKey("retail.malloy", "orders"));
       const wholesale = rows.get(summaryKey("wholesale.malloy", "orders"));
@@ -1010,7 +1014,7 @@ describe("a source name defined in two model files", () => {
       const chat = scriptedChat(summaryReply);
       await resolve(onlyRetail, settingsFor(chat));
       expect(chat.prompts).toHaveLength(0);
-      const rows = await loadSourceSummaries(db, "env", "pkg");
+      const rows = await storedByKey();
       expect([...rows.keys()].sort()).toEqual([
          summaryKey("retail.malloy", "cust"),
          summaryKey("retail.malloy", "orders"),
@@ -1046,7 +1050,7 @@ describe("reading stored summaries against the current inputs", () => {
    it("serves a row whose input hash is the current one", async () => {
       await resolve(shop(), settingsFor(scriptedChat(summaryReply)));
       const rows = await loadSourceSummaries(
-         db,
+         derived,
          "env",
          "pkg",
          currentSummaryHashes(shop(), settings, summaryHashes),
@@ -1061,7 +1065,7 @@ describe("reading stored summaries against the current inputs", () => {
          e.name === "state" ? { ...e, embedDoc: "Where it ships." } : e,
       );
       const rows = await loadSourceSummaries(
-         db,
+         derived,
          "env",
          "pkg",
          currentSummaryHashes(reloaded, settings, summaryHashes),
@@ -1078,7 +1082,7 @@ describe("reading stored summaries against the current inputs", () => {
          { ...settings, modelId: "another/model" },
       ]) {
          const rows = await loadSourceSummaries(
-            db,
+            derived,
             "env",
             "pkg",
             currentSummaryHashes(shop(), changed, summaryHashes),
@@ -1091,7 +1095,7 @@ describe("reading stored summaries against the current inputs", () => {
       await resolve(shop(), settingsFor(scriptedChat(summaryReply)));
       const without = shop().filter((e) => e.source !== "bare");
       const rows = await loadSourceSummaries(
-         db,
+         derived,
          "env",
          "pkg",
          currentSummaryHashes(without, settings, summaryHashes),

@@ -98,6 +98,7 @@ export async function resolveQuestions(args: {
    concurrency: number;
    budget: SyncRequestBudget;
    shouldStop?: () => boolean;
+   keepsAll?: boolean;
 }): Promise<CachedRun<string[]>> {
    const perNode = args.perNode ?? QUESTIONS_PER_NODE;
    const items = args.nodes.filter(wantsQuestions).map((node) => {
@@ -119,5 +120,6 @@ export async function resolveQuestions(args: {
       maxTokensPerItem: 30 * perNode,
       budget: args.budget,
       ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
+      ...(args.keepsAll ? { keepsAll: true } : {}),
    });
 }

@@ -5,6 +5,9 @@ SPDX-License-Identifier: MIT
 
 # publisher.db migrations
 
+The search index's file, [`publisher.db.derived`](local-state.md#the-search-indexs-file), has none: a file of another
+shape is deleted and made again.
+
 Publisher's own database, `publisher.db`, changes shape only through recorded, forward-only migrations in
 `packages/server/src/storage/migrations/`. Every boot applies the ones the store has not recorded, then checks
 that the store holds the schema they declare. This is step 3's migration runner from
@@ -53,7 +56,9 @@ stay applied. A deployment whose store is a projection an orchestrator rebuilds 
 plane places packages again) can set `store.onUnusable: recreate` (`PUBLISHER_STORE_ON_UNUSABLE`). A store too
 new for this release (a rollback), or one DuckDB cannot read, is then set aside, each file on its own disk: `publisher.db` and its `.wal` under `.unusable/<time>/` in the
 [store's directory](local-state.md#the-stores-directory) (the server root, unless `store.directory` is set), and
-the entries of `publisher_data/` under `publisher_data/.unusable/<time>/`. The boot starts on an empty store. It
+the entries of `publisher_data/` under `publisher_data/.unusable/<time>/`. The boot starts on an empty store.
+The search index's file, `publisher.db.derived`, is deleted and not set aside: it can be made again, and holds values
+read from databases. It
 logs why the store was unusable and where it was set aside (`store_recreated`), and counts
 `publisher_store_recreations_total{reason}`; `publisher_store_set_aside` is how many are there now. The move is
 journalled, so a boot that stops partway is finished by the next. A changed migration or a schema mismatch are refused under either setting: they mean this release

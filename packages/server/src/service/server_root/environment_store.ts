@@ -91,6 +91,7 @@ import {
 } from "../../storage/StorageManager";
 import {
    configuredStorePlaces,
+   deleteIndexLeftInRoot,
    prepareStoreDirectory,
    refuseStoreNotMoved,
    sameFolder,
@@ -124,7 +125,7 @@ import {
    type HeldDownConnection,
    heldDownConnections,
 } from "../duckdb/duckdb_instance_sharing";
-import { deleteUnconfiguredRetrievalRows } from "../../storage/duckdb/schema";
+import { deleteUnnamedRetrievalRows } from "../../storage/duckdb/schema";
 import {
    extractErrorDataFromError,
    validateAzureUrl,
@@ -749,6 +750,9 @@ export function formatReadinessLine(counts: {
  */
 interface EnvironmentHooks {
    packageLoaded: ((environmentName: string, pkg: Package) => void) | null;
+   packageServing:
+      | ((environment: Environment, pkg: Package) => Promise<void>)
+      | null;
    /**
     * A package is about to be deleted or unloaded: its running builds are
     * aborted before this returns, and it resolves once they have settled.
@@ -856,6 +860,8 @@ const ATTACH_HOOK: {
       env.setPackageLoadedHook(
          hook && ((pkg) => hook(env.getEnvironmentName(), pkg)),
       ),
+   packageServing: (env, hook) =>
+      env.setPackageServingHook(hook && ((pkg) => hook(env, pkg))),
    packageRetiring: (env, hook) =>
       env.setPackageRetiringHook(
          hook && ((pkg) => hook(env.getEnvironmentName(), pkg)),
@@ -895,6 +901,7 @@ const ATTACH_HOOK: {
 /** Handed to every Environment when it is created. */
 const PACKAGE_HOOKS = [
    "packageLoaded",
+   "packageServing",
    "packageRetiring",
    "packageReclaim",
 ] as const;
@@ -1055,6 +1062,7 @@ export class EnvironmentStore
    private scheduleReader: MaterializationScheduleReader | undefined;
    private hooks: EnvironmentHooks = {
       packageLoaded: null,
+      packageServing: null,
       packageRetiring: null,
       packageReclaim: null,
       versionArchived: null,
@@ -1179,6 +1187,19 @@ export class EnvironmentStore
     */
    public setPackageLoadedHook(hook: EnvironmentHooks["packageLoaded"]): void {
       this.setHook("packageLoaded", hook);
+   }
+
+   /**
+    * Attach (or detach with `null`) a callback awaited before a package, or
+    * its `latest` version, starts to serve. The load waits for it, so it
+    * must ask no provider and no database. It is handed the environment,
+    * which at boot is not served yet: getEnvironment would wait for the boot
+    * that waits for this.
+    */
+   public setPackageServingHook(
+      hook: EnvironmentHooks["packageServing"],
+   ): void {
+      this.setHook("packageServing", hook);
    }
 
    /**
@@ -1971,6 +1992,7 @@ export class EnvironmentStore
       }
       if (recovered) recordRecreation(recovered);
       this.refuseStoreElsewhere();
+      await deleteIndexLeftInRoot(this.storePlaces);
       try {
          await this.storageManager.initialize(reInit);
          if (!recovered) countRecreation();
@@ -2094,15 +2116,6 @@ export class EnvironmentStore
          }
 
          await this.cleanupAndCreatePublisherPath();
-         if (reInit) {
-            await deleteUnconfiguredRetrievalRows(
-               this.storageManager.getDuckDbConnection(),
-               environmentManifest.environments.map((e) => ({
-                  environment: e.name,
-                  packages: e.packages.map((p) => p.name),
-               })),
-            );
-         }
 
          const repository = this.storageManager.getRepository();
          const loadVersions = await this.startWork?.(this.environments);
@@ -2154,6 +2167,11 @@ export class EnvironmentStore
             // settled safely.
             await this.settleInterruptedWrites(existingEnvironments);
          }
+         // Before anything loads and builds an index of its own.
+         await this.deleteUnnamedIndexRows(
+            existingEnvironments,
+            environmentManifest,
+         );
 
          if (operatorRows.length > 0) {
             await Promise.all(
@@ -2272,6 +2290,43 @@ export class EnvironmentStore
          } catch {
             // A failed stderr write must not mask the logged error above.
          }
+      }
+   }
+
+   /**
+    * Delete what the search index kept for packages that neither the catalog
+    * nor the config names: one removed from the config before `--init`, or
+    * whose delete stopped before it was done. A package that does not load
+    * keeps its rows, since both still name it. A clean-up that fails is
+    * logged, and the next start tries again.
+    */
+   private async deleteUnnamedIndexRows(
+      existingEnvironments: DbEnvironment[],
+      environmentManifest: ProcessedPublisherConfig,
+   ): Promise<void> {
+      try {
+         const repository = this.storageManager.getRepository();
+         const named = environmentManifest.environments.map((e) => ({
+            environment: e.name,
+            packages: e.packages.map((p) => p.name),
+         }));
+         for (const row of existingEnvironments) {
+            const packages = await repository.listPackages(row.id);
+            named.push({
+               environment: row.name,
+               packages: packages.map((p) => p.name),
+            });
+         }
+         await this.storageManager.getDerivedStore().deleteUnnamed(named);
+         await deleteUnnamedRetrievalRows(
+            this.storageManager.getDuckDbConnection(),
+            named,
+         );
+      } catch (error) {
+         logger.warn(
+            "Could not remove the search index's rows of packages nothing names; the next start tries again",
+            { code: errorCodeOf(error) },
+         );
       }
    }
 

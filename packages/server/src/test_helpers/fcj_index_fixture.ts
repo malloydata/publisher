@@ -47,10 +47,11 @@ export async function buildFcjIndexFixture(
    const fixture = files
       ? await compileFcjFixture(files, {})
       : await compileFcjFixture();
-   const { db, close } = await openTempDb(createCatalogTables);
+   const { db, derived, close } = await openTempDb(createCatalogTables);
    const index = await buildFcjIndex({
       pkgIndex: fixture.pkgIndex,
       db,
+      derived,
       provider: stubEmbeddingProvider(),
       environmentName: "env",
       packageName: "fixture",

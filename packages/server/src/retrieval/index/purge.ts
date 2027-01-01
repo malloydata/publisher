@@ -7,48 +7,49 @@
  * embedding_index.ts need not import the stores they are keys into.
  */
 
-import type {
-   DuckDBConnection,
-   TransactionQueries,
-} from "../../storage/duckdb/DuckDBConnection";
+import type { CatalogDatabase } from "../../service/server_root/environment_ports";
+import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 import { deleteEngineRowsIn } from "./catalog_store";
-import {
-   deleteEnvironmentSourceSummaries,
-   deletePackageSourceSummaries,
-} from "./source_summaries";
 
 /**
- * Remove a deleted package's rows: the engine's tables (its catalog, LLM
- * output, vectors and stored values) and its source summaries. The stored
- * values are warehouse data, so they must not outlive the package.
+ * Remove a deleted package's rows. Stored values are the database's data, so
+ * they must not outlive the package: the derived store's rows
+ * (storage/derived_store.ts) go first, before the record of the package, and
+ * no transaction holds both. A process that stops between the two loses rows
+ * the next build makes again, and leaves no value behind.
  *
- * One transaction, so a failure leaves all of the rows or none. With `within`,
- * the caller's own transaction (the one deleting the package's row) carries
- * it instead, and the purge commits or rolls back with that delete.
+ * The tables in the records' database go in one transaction, so a failure
+ * leaves all of their rows or none. With `within`, the caller's own
+ * transaction (the one deleting the package's row) carries that delete.
  */
-export async function deletePackageEmbeddings(
-   db: DuckDBConnection,
+export async function deletePackageRows(
+   catalog: CatalogDatabase,
    environmentName: string,
    packageName: string,
    within?: TransactionQueries,
 ): Promise<void> {
-   const purge = async (tx: TransactionQueries) => {
-      // First: these hold warehouse values, the rest only model text.
-      await deleteEngineRowsIn(tx, environmentName, packageName);
-      await deletePackageSourceSummaries(tx, environmentName, packageName);
-   };
-   await (within ? purge(within) : db.transaction(purge));
+   await deleteRows(catalog, environmentName, packageName, within);
 }
 
-/** Remove a deleted environment's rows from the same tables, in one transaction. */
-export async function deleteEnvironmentEmbeddings(
-   db: DuckDBConnection,
+/** Remove a deleted environment's rows from the same places. */
+export async function deleteEnvironmentRows(
+   catalog: CatalogDatabase,
    environmentName: string,
    within?: TransactionQueries,
 ): Promise<void> {
-   const purge = async (tx: TransactionQueries) => {
-      await deleteEngineRowsIn(tx, environmentName);
-      await deleteEnvironmentSourceSummaries(tx, environmentName);
-   };
-   await (within ? purge(within) : db.transaction(purge));
+   await deleteRows(catalog, environmentName, undefined, within);
+}
+
+async function deleteRows(
+   catalog: CatalogDatabase,
+   environmentName: string,
+   packageName: string | undefined,
+   within: TransactionQueries | undefined,
+): Promise<void> {
+   await catalog.getDerivedStore().deleteOwned(environmentName, packageName);
+   const purge = (tx: TransactionQueries) =>
+      deleteEngineRowsIn(tx, environmentName, packageName);
+   await (within
+      ? purge(within)
+      : catalog.getDuckDbConnection().transaction(purge));
 }

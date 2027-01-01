@@ -2037,3 +2037,39 @@ describe("a run's own version, after its manifest commits", () => {
       expect(await answerOf("1.0.0")).toBe(303);
    });
 });
+
+describe("a bind while a version's copy is prepared to serve", () => {
+   it("is told to what listens there when the copy is next read", async () => {
+      const { versionHolder } = env as unknown as {
+         versionHolder: { rebind(...args: unknown[]): Promise<unknown> };
+      };
+      const rebind = spyOn(versionHolder, "rebind");
+      await publish("2.0.0", 1, "version");
+      await build({ versionId: VersionRef.parse("2.0.0") });
+      const [name, bound] = rebind.mock.calls.findLast(
+         ([, options]) =>
+            (options as { tables?: { from: string } }).tables?.from === "runs",
+      ) as [unknown, { tables: { tables: Record<string, object> } }];
+      unloadVersion(env, PKG, "2.0.0");
+
+      const tables = structuredClone(bound.tables);
+      for (const table of Object.values(tables.tables)) {
+         Object.assign(table, { dataAsOf: "2027-02-02T00:00:00.000Z" });
+      }
+      let told = 0;
+      env.setPackageServingHook(async (pkg) => {
+         pkg.materialization().onBoundDataChanged(() => told++);
+         await versionHolder.rebind(name, { tables, keepsServing: true });
+      });
+      const seen: number[] = [];
+      env.setPackageLoadedHook((pkg) => {
+         seen.push(told);
+         pkg.materialization();
+         seen.push(told);
+      });
+      await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("2.0.0"),
+      });
+      expect(seen).toEqual([0, 1]);
+   });
+});

@@ -270,6 +270,11 @@ export interface VersionHost<P> {
     * Its outcome is the bind's to report: this never throws.
     */
    prefetchManifest?(location: string): void;
+   /**
+    * Awaited before a copy serves as `latest`, once it is bound. Never
+    * throws. Also called for a copy that then does not serve.
+    */
+   beforeServing?(loaded: P): Promise<void>;
    /** A version became served; `isLatest` says whether it is `latest`. */
    onVersionLoaded?(packageName: string, loaded: P, isLatest: boolean): void;
    /**
@@ -619,6 +624,20 @@ export class VersionService<P = unknown> {
                error,
             }),
       );
+   }
+
+   /** {@link VersionHost.beforeServing}, when `servesAsLatest` says so of `latest` now. */
+   private async beforeServing(
+      packageName: string,
+      loaded: P,
+      servesAsLatest: (latest: string | null) => boolean,
+   ): Promise<void> {
+      if (!this.host?.beforeServing) return;
+      // One that cannot be read is reported by what needs it.
+      const latest = await this.latestOf(packageName).catch(() => undefined);
+      if (latest !== undefined && servesAsLatest(latest)) {
+         await this.host.beforeServing(loaded);
+      }
    }
 
    private noteCached(packageName: string, versionId: string, loaded: P): void {
@@ -1210,6 +1229,11 @@ export class VersionService<P = unknown> {
                failed = failedCompile(refusal);
                throw new BadRequestError(refusal);
             }
+            await this.beforeServing(
+               packageName,
+               loaded,
+               promoteOnPublish(versionId, options.promotion),
+            );
             // Inside the rollback below: a load cancelled by now removes its
             // placement, and one that passes commits.
             commitLoad();
@@ -2214,6 +2238,13 @@ export class VersionService<P = unknown> {
                bindingRecord,
             );
          }
+         await this.beforeServing(
+            packageName,
+            loaded,
+            (latest) =>
+               latest === versionId ||
+               (latest === null && ofPackage?.isLatestIfNone === true),
+         );
          commitLoad();
          bound = await this.registry
             .bindVersion(
@@ -2326,7 +2357,8 @@ export class VersionService<P = unknown> {
       }
       // Loaded before the package's lock: a compile there would hold up
       // every other change to the package.
-      await this.loadOrRefuse(packageName, versionId);
+      const loaded = await this.loadOrRefuse(packageName, versionId);
+      await this.beforeServing(packageName, loaded, () => true);
       // The move holds the package's lock, as a versioned package's PATCH
       // does, so this move never lands while the PATCH runs. (A publish that
       // promotes its version to `latest` holds only that version's lock.)
@@ -2478,11 +2510,13 @@ export class VersionService<P = unknown> {
       const placed = await this.restoreIfMissing(row);
       // A registered version was accepted when it was published; the cache
       // loads it only when no copy of it is loaded.
-      return host.loadVersion(
+      const loaded = await host.loadVersion(
          packageName,
          store.versionPath(packageName, placed.dirName),
          placed,
       );
+      await this.beforeServing(packageName, loaded, (l) => l === versionId);
+      return loaded;
    }
 
    /** Where a registered version's folder is, whether it is there or not. */

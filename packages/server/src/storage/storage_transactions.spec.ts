@@ -80,6 +80,18 @@ const ALLOWED: Array<{ delete: string; why: string }> = [
       delete: "storage/duckdb/schema.ts :: DELETE FROM ${table}",
       why: "the per-table fallback of the delete above",
    },
+   // The derived store holds rows a build makes again, each on its own: a
+   // delete is one statement, and nothing has to commit with it.
+   ...[
+      "storage/derived_store.ts :: DELETE FROM derived",
+      "storage/derived_store.ts :: DELETE FROM derived WHERE ${OWNER}",
+      "storage/derived_store.ts :: DELETE FROM derived WHERE ${OWNER} AND kind = ? AND key NOT IN (SELECT unnest(from_json(?::JSON, '[",
+      "storage/derived_store.ts :: DELETE FROM derived WHERE (environment_name, package_name) NOT IN (${pairs.map(() =>",
+      "storage/derived_store.ts :: DELETE FROM derived WHERE environment_name = ?",
+   ].map((statement) => ({
+      delete: statement,
+      why: "a single statement over rows that a build makes again",
+   })),
    // A row's secret goes on the transaction its caller hands in (`q`): the
    // one that writes or deletes the owning connection, destination or sync row.
    ...[

@@ -35,6 +35,7 @@ import { computeSqlFingerprint } from "./service/entities/dim_index_entity_id";
 import { extractTextDigest } from "./service/extracts/extract_scan";
 import { generatedTableName } from "./service/extracts/storage_rewrite";
 import { loadFindingId } from "./service/inputs/binding_check";
+import { valueReadKey, vectorKey } from "./service/address/derived_keys";
 import { contractDigest } from "./service/address/contract_digest";
 import { parseContract } from "./service/materialization/domain/column_contract";
 import { materializeTableName } from "./service/materialization/plan/materialize_plan";
@@ -98,7 +99,27 @@ const PINS: [string, () => unknown | Promise<unknown>, unknown][] = [
             { source: "s", modelPath: "m", hasDoc: true, prompt: "p" },
             { promptHash: "ph", modelId: "model" },
          ),
-      "727709520479d94895de09333e5d864e1ed9e8cd98cfae230fe8690b6161ad37",
+      "c013856d956b5a15b5a14f67b1f32cc7591c296e07ca34d84c8bb1e94cd0459e",
+   ],
+   [
+      "stored vector key",
+      () =>
+         vectorKey(
+            {
+               provider: "openai",
+               address: "https://api.example.com/v1",
+               model: "m",
+               dimensions: undefined,
+               documentPrefix: "",
+            },
+            "text",
+         ),
+      "e6ab61b351a82e67faeebd24b837737444fa20bbb778910bfedceacf7724dd4c",
+   ],
+   [
+      "stored value read key",
+      () => valueReadKey({ readKey: "r", dimension: "s@m:d", givens: "" }),
+      "b8b82d786ba7252aab0175be6dda90c049ecdc6be818ff6417a4b8b058582a54",
    ],
    [
       "get_context result key",
@@ -120,6 +141,8 @@ const PINS: [string, () => unknown | Promise<unknown>, unknown][] = [
          ] as unknown as Parameters<typeof schemaFingerprint>[0]),
       "0ed5faafc429f835e38b9c2988958bf69fdce72d440040fa55da65d399719b32",
    ],
+   // Hashed in parts since the derived file, which starts empty, so no stored
+   // row had the older value.
    [
       "value read definition",
       () =>
@@ -139,7 +162,7 @@ const PINS: [string, () => unknown | Promise<unknown>, unknown][] = [
             } as unknown as ModelDef,
             "s",
          ),
-      "8f263c9c1e2a30dc4bd7007f5fa855bb191e730bbcb25b499305ab1c4a83fafa",
+      "63ef5c380661b94dddc5062a512cf5bf151d5c989d88e91b0ccbfb6d97d29ce0",
    ],
    [
       "workload shape key",

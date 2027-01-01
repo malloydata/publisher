@@ -284,7 +284,7 @@ describe("value index build with stored reads", () => {
       "N/A",
    ];
    const build = (
-      db: Parameters<typeof buildValueIndex>[0]["db"],
+      derived: Parameters<typeof buildValueIndex>[0]["derived"],
       f = fetcher,
       extra: Partial<Parameters<typeof buildValueIndex>[0]> = {},
    ) =>
@@ -293,22 +293,22 @@ describe("value index build with stored reads", () => {
          parts: noParts,
          cap: 100,
          read: read(f),
-         db,
+         derived,
          ...extra,
       });
    const sorted = (index: ValueIndex) =>
       index.values.map((v) => v.value).sort();
 
    it("reuses a stored read, and reads again only what failed", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
+      const { derived, close } = await openTempDb(createCatalogTables);
       try {
-         await build(db, async (req) => {
+         await build(derived, async (req) => {
             if (req.source === "cities")
                throw new ServiceUnavailableError("busy");
             return fetcher(req);
          });
          asked.length = 0;
-         const second = await build(db);
+         const second = await build(derived);
          expect(asked.map((r) => r.source)).toEqual(["cities"]);
          expect(second.report).toMatchObject({
             dimensionsRead: 1,
@@ -318,7 +318,7 @@ describe("value index build with stored reads", () => {
          expect(sorted(second.index)).toEqual(ALL);
 
          asked.length = 0;
-         const third = await build(db);
+         const third = await build(derived);
          expect(asked).toEqual([]);
          expect(third.report).toMatchObject({
             dimensionsRead: 0,
@@ -331,28 +331,28 @@ describe("value index build with stored reads", () => {
    });
 
    it("reads again when the source's definition, the cap or the age no longer match", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
+      const { derived, close } = await openTempDb(createCatalogTables);
       const cities = fixture.catalog.sources.get("cities@travel.malloy")!;
       const definition = cities.readDefinition;
       try {
-         await build(db);
+         await build(derived);
          cities.readDefinition = "edited";
          asked.length = 0;
-         await build(db);
+         await build(derived);
          expect(asked.map((r) => r.source)).toEqual(["cities"]);
 
          asked.length = 0;
-         const cut = await build(db, fetcher, { cap: 2 });
+         const cut = await build(derived, fetcher, { cap: 2 });
          expect(asked.map((r) => r.source)).toEqual(["cities", "flights"]);
          expect(cut.report.cut).toEqual([{ dimension: ARRIVES, kept: 2 }]);
          // The cut is stored with the read, so a reuse still reports it.
          asked.length = 0;
-         const again = await build(db, fetcher, { cap: 2 });
+         const again = await build(derived, fetcher, { cap: 2 });
          expect(asked).toEqual([]);
          expect(again.report.cut).toEqual([{ dimension: ARRIVES, kept: 2 }]);
 
          asked.length = 0;
-         await build(db, fetcher, { cap: 2, reuseMaxAgeMs: 0 });
+         await build(derived, fetcher, { cap: 2, reuseMaxAgeMs: 0 });
          expect(asked.map((r) => r.source)).toEqual(["cities", "flights"]);
 
          // A rotated credential keeps the reads; a connection pointed
@@ -361,10 +361,10 @@ describe("value index build with stored reads", () => {
          try {
             connections = [{ name: "duckdb", type: "duckdb", password: "new" }];
             asked.length = 0;
-            await build(db, fetcher, { cap: 2 });
+            await build(derived, fetcher, { cap: 2 });
             expect(asked).toEqual([]);
             connections = [{ name: "duckdb", type: "duckdb", role: "other" }];
-            await build(db, fetcher, { cap: 2 });
+            await build(derived, fetcher, { cap: 2 });
             expect(asked.map((r) => r.source)).toEqual(["cities", "flights"]);
          } finally {
             connections = before;
@@ -376,7 +376,7 @@ describe("value index build with stored reads", () => {
    });
 
    it("reads again only the dimensions whose bound data changed, and keeps a read of one that reads none", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
+      const { derived, close } = await openTempDb(createCatalogTables);
       // The extract generation `cities` reads; `flights` reads no bound table.
       let generation = "g1";
       const bound = (f = fetcher) => ({
@@ -390,11 +390,11 @@ describe("value index build with stored reads", () => {
             parts: noParts,
             cap: 100,
             read: bound(),
-            db,
+            derived,
          });
       try {
          // Stored with no boundData: one that reads none keeps that key.
-         await build(db);
+         await build(derived);
          asked.length = 0;
          await buildBound();
          expect(asked.map((r) => r.source)).toEqual(["cities"]);
@@ -421,7 +421,7 @@ describe("value index build with stored reads", () => {
    });
 
    it("checks the read budget before every read, and stores the reads it made", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
+      const { derived, close } = await openTempDb(createCatalogTables);
       const cities = fixture.catalog.sources.get("cities@travel.malloy")!;
       cities.gated = true;
       cities.partitionKey = [
@@ -442,7 +442,7 @@ describe("value index build with stored reads", () => {
       Date.now = () => start + clock;
       try {
          asked.length = 0;
-         const first = await build(db, slow, {
+         const first = await build(derived, slow, {
             givens: { TENANT: ["a", "b", "c", "d"] },
             readBudgetMs: 150,
          });
@@ -450,7 +450,9 @@ describe("value index build with stored reads", () => {
          expect(asked.filter((r) => r.source === "cities").length).toBe(2);
          expect(first.report.failed.map((f) => f.dimension)).toContain(CITY);
          asked.length = 0;
-         await build(db, slow, { givens: { TENANT: ["a", "b", "c", "d"] } });
+         await build(derived, slow, {
+            givens: { TENANT: ["a", "b", "c", "d"] },
+         });
          expect(
             asked.filter((r) => r.source === "cities").map((r) => r.givens),
          ).toEqual([{ TENANT: "c" }, { TENANT: "d" }]);
@@ -463,7 +465,7 @@ describe("value index build with stored reads", () => {
    });
 
    it("keeps a keyed value's key, and reads only a combination it has not stored", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
+      const { derived, close } = await openTempDb(createCatalogTables);
       const cities = fixture.catalog.sources.get("cities@travel.malloy")!;
       cities.gated = true;
       cities.partitionKey = [
@@ -479,9 +481,9 @@ describe("value index build with stored reads", () => {
          };
       };
       try {
-         await build(db, keyed, { givens: { TENANT: ["acme"] } });
+         await build(derived, keyed, { givens: { TENANT: ["acme"] } });
          asked.length = 0;
-         const { index, report } = await build(db, keyed, {
+         const { index, report } = await build(derived, keyed, {
             givens: { TENANT: ["acme", "globex"] },
          });
          // flights reads no given, so its one read is reused.
@@ -553,7 +555,7 @@ source: t is s extend {
       )
          .getModel("m.malloy")
          .getModelDef();
-      const plain = readDefinitionOf(def as never, "s");
+      const plain = await readDefinitionOf(def as never, "s");
       const source = (
          def as unknown as { contents: Record<string, { fields: unknown[] }> }
       ).contents.s;
@@ -564,9 +566,9 @@ source: t is s extend {
       try {
          // A Snowflake VARIANT column can come back typed differently.
          column.type = "sql native";
-         expect(readDefinitionOf(def as never, "s")).toBe(plain);
+         expect(await readDefinitionOf(def as never, "s")).toBe(plain);
          town.e = { node: "stringLiteral", literal: "y" };
-         expect(readDefinitionOf(def as never, "s")).not.toBe(plain);
+         expect(await readDefinitionOf(def as never, "s")).not.toBe(plain);
       } finally {
          column.type = type;
          town.e = e;
@@ -586,14 +588,14 @@ source: t is s extend {
       )
          .getModel("m.malloy")
          .getModelDef();
-      const plain = readDefinitionOf(def as never, "s");
+      const plain = await readDefinitionOf(def as never, "s");
       const source = (
          def as unknown as { contents: Record<string, { fields: unknown[] }> }
       ).contents.s;
       expect(source.fields.length).toBeGreaterThan(1);
       source.fields.reverse();
       try {
-         expect(readDefinitionOf(def as never, "s")).toBe(plain);
+         expect(await readDefinitionOf(def as never, "s")).toBe(plain);
       } finally {
          source.fields.reverse();
       }

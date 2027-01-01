@@ -236,7 +236,8 @@ A value index re-reads a dimension's values when the index is built (at load, re
 and after a run binds new data for a stored table the dimension reads), and only when the stored
 read is more than 24 hours old or what it read changed
 ([configuration](configuration.md#dimension-value-search), "Reads are stored and reused"). A
-dimension over a live source is not re-read on any clock between builds.
+dimension over a live source is also re-read on a clock, for a package that is searched
+([configuration](configuration.md#dimension-value-search)).
 
 ## 3. Planned: freshness design v1
 

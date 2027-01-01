@@ -519,16 +519,26 @@ What to know before turning it on:
   results are never sent. Point `PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL` at a local OpenAI-compatible server (Ollama, vLLM)
   to keep everything on the machine; with a local server also set `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` to a model that
   server actually serves, since the default names an OpenAI model.
-- Storage: vectors are stored in the server's own `publisher.db`, keyed by a content hash, so only new
-  or changed text is embedded, across restarts too. `--init` keeps them, and deletes only those of a
-  package the config no longer lists. To embed everything again, stop the server and delete
-  `publisher.db`.
-- When indexing starts: when a package loads, at boot, on add or install, and on reload, without waiting
-  for a question. Each batch of up to 256 rows is saved as it returns, so a failure part-way keeps what
+- Storage: vectors are stored in [`publisher.db.derived`](local-state.md#the-search-indexs-file), a file beside
+  `publisher.db`, for each package. A stored vector is found by its text, the document prefix, the provider, the
+  model, `dimensions` and the address that was called, so only new or changed text is embedded, across restarts and
+  new versions too. The address is part of it because two servers can give different models one name: a move to
+  another address embeds each text once more, and going back embeds nothing. Writing out a provider's default address
+  changes nothing. Headers, the key, the region and the project are not part of it, so **one model name must mean one
+  model**: behind a gateway that chooses the model by a header, change the model name when you change the header.
+  A vector that no build has wanted for 30 days is deleted at a build of its package. `--init` keeps the vectors; each
+  start deletes those of a package that nothing names any more. To embed everything again, stop the server and
+  delete `publisher.db.derived` and its `.wal`.
+- When indexing starts: a load first makes the index from what is stored, before the package serves. That
+  calls no provider and reads no database, so after a restart, or with a new version whose texts are all
+  stored, the first search has the full answer. When something is missing, the build starts as soon as the
+  package serves, at boot, on add or install, on reload and when another version becomes `latest`. A search or
+  a status read starts nothing. Each batch of up to 256 rows is saved as it returns, so a failure part-way keeps what
   was saved. A 429, a 5xx or a timeout is retried up to five times with exponential backoff and jitter,
-  honouring `Retry-After`; a rejected key or another 4xx fails at once. A failed build is tried again by
-  the next question after a 60 second cool-down, or at once when a
-  [credential file](#credentials-from-a-file) changed since that build started.
+  honouring `Retry-After`; a rejected key or another 4xx fails at once. The server looks
+  once a minute for what is due: a failed build whose 60 second cool-down is over, or whose
+  [credential file](#credentials-from-a-file) changed since it started, and an index whose vectors were made at
+  another address than the one a call goes to now.
 - What a search returns while the index is building: a normal result (not an error) with empty
   `sources`, `retrieval: "indexing"`, `retrieval_progress` (`embedded` of `total` vector rows) and a
   warning that says to ask again in a few seconds. A listing
@@ -542,8 +552,8 @@ What to know before turning it on:
   failure), `indexing`, `ready` or `error`, and its `fcj` object holds the engine's own state, including
   the build report once built and `lastError.message` after a failed build. The row and entity counts
   are `0`: the engine keeps no per-entity index to count. Poll until `ready` before measuring retrieval
-  quality. After a restart every package reads `indexing` until its turn in the queue has checked its
-  stored vectors, which is quick when nothing changed.
+  quality. A package reads `indexing` when something it needs was not stored: after a first load, a changed
+  model, or an upgrade that builds the index again. After a restart that changes nothing it reads `ready` at once.
 - What was removed with the earlier search: `retrieval.indexing.maxEntities` was removed (the server
   logs a warning if it is still set, and starts), `PUBLISHER_RETRIEVAL_EMBEDDING_MIN_SIMILARITY` now applies to `search_database_schema`
   only, and a response no longer carries `below_cutoff_count` or `total_entities`. The engine has no
@@ -644,13 +654,13 @@ full text stays in the log. JSON replies are read out of code fences, checked, a
 with the validation error if wrong. Calls, failures, retries, tokens and latency are exported as
 `publisher_llm_*` metrics.
 
-| Provider                      | Chat                                                                     | Embeddings                                                          | Auth                                                         |
-| ----------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `openai`, `openai-compatible` | `POST <baseUrl>/chat/completions`                                        | `POST <baseUrl>/embeddings`, up to 512 texts per request            | `Authorization: Bearer`                                      |
-| `ollama`                      | same, against the local compatibility API                                | same                                                                | none                                                         |
-| `anthropic`                   | `POST /v1/messages`, `anthropic-version: 2023-06-01`                     | none                                                                | `x-api-key`                                                  |
-| `google`                      | `models/<model>:generateContent`                                         | `models/<model>:batchEmbedContents`, up to 100 per request\*        | `x-goog-api-key`                                             |
-| `vertex`                      | the same model path under `projects/<p>/locations/<l>/publishers/google` | `:predict`, 250 instances per request, 1 for `gemini-embedding-*`\* | `Authorization: Bearer` from Application Default Credentials |
+| Provider                      | Chat                                                                     | Embeddings                                                                                          | Auth                                                         |
+| ----------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `openai`, `openai-compatible` | `POST <baseUrl>/chat/completions`                                        | `POST <baseUrl>/embeddings`, up to 512 texts per request                                            | `Authorization: Bearer`                                      |
+| `ollama`                      | same, against the local compatibility API                                | same                                                                                                | none                                                         |
+| `anthropic`                   | `POST /v1/messages`, `anthropic-version: 2023-06-01`                     | none                                                                                                | `x-api-key`                                                  |
+| `google`                      | `models/<model>:generateContent`                                         | `models/<model>:batchEmbedContents`, up to 100 per request\*                                        | `x-goog-api-key`                                             |
+| `vertex`                      | the same model path under `projects/<p>/locations/<l>/publishers/google` | `:predict`, 250 texts per request; for `gemini-embedding-*`, 1 per request and 8 requests at once\* | `Authorization: Bearer` from Application Default Credentials |
 
 \* Batch limits are constants in the adapters, to be verified against the vendor's current
 documentation; a vendor that lowers its limit fails the request with a 400 that names it.
@@ -696,28 +706,26 @@ by its position). The key is masked in errors, as a key from a variable is.
 
 A key the provider refuses (401 or 403) is a provider error, not a missing key: the build fails, or
 the search answers `error`, as with a bad key in a variable. Once the file's key, base URL or headers
-change, the next search builds again without waiting out the cool-down; the same content written again
+change, the package is built again within a minute, without waiting out the cool-down; the same content written again
 does not count as a change. To take a key away, write
 `"apiKey": null` with a `reason` to the file before the key stops working, not after. A `null`
 with no `reason` counts as no key at all, so every search answers `error`.
 
 A package whose index was built while the embedding file held no key has no vectors. Once the file
-holds a key, the package's next `get_context` search, or the next read of its
-`GET …/packages/{pkg}/embedding-index`, starts the build again. Each package is built again at its
-own next search or read, not all at once. The same happens for a package built while the LLM file
+holds a key, the build starts again within a minute, one package after another. The same happens for a package built while the LLM file
 held no key, at the start of the build or at any index-time LLM call during it, whose index then
 lacks some questions, doc parts or summaries; the check reads the LLM file even when the package's
 judge is off. A key that arrives while a build is running is used too: that build lands without
-it, and the next search starts the build again. A key that leaves the file while a build runs,
+it, and the build starts again within a minute. A key that leaves the file while a build runs,
 including while it embeds stored values, is recorded the same way, with no cool-down, so its
-return starts the build again. A status read starts a rebuild only for a key that arrived, and
-only for the package version being served, never for an older one read by `versionId`. An index
+return starts the build again. Only the version that is
+served as `latest` has an index. An index
 that has vectors is not rebuilt while the embedding file holds no key, for any reason: it waits
 for the key, so its vectors answer as soon as the key is back. A rebuild that runs while the LLM
 file holds no key reuses the questions and doc parts already stored, and asks the LLM for nothing. Either way the package keeps answering from the
 index it has while the new one builds. If that build fails, the old index keeps answering and the
 build is tried again after a cool-down: a minute, doubling with each failure in a row, up to an
-hour, or at the next search once either file's content changed.
+hour, or within a minute once either file's content changed.
 
 What `get_context` answers with an embedding credential file configured:
 
@@ -899,7 +907,7 @@ failed, and the top search hits were served).
 ### Source summaries
 
 A source summary is a paragraph about one source plus a one-line label, written by the LLM at index
-time, once, and stored in the `source_summaries` table of `publisher.db`. It is a step of the index
+time, once, and stored in [`publisher.db.derived`](local-state.md#the-search-indexs-file). It is a step of the index
 build, so it runs only when the server has an LLM. With `sourceSummary.enabled: "auto"` (the default)
 it is on whenever an LLM is configured; `true` with no LLM configured stops the package from loading;
 `false` turns it off.
@@ -1021,9 +1029,9 @@ again when its read comes due: after its `#(index)` note's `freshness.window=`, 
 default window (`materialization.freshness.window` in `publisher.json`), else once the package
 `materialization.schedule` has fired since the read, else after 24 hours. The 24-hour default is the
 value index's alone; a stored table with no window and no schedule is built once and never refreshed
-on a clock. The first request that reaches the index after a read is due is answered from the index it has, and the
-index is built again behind it, reading only the dimensions that are due. An index nobody uses is not
-read again until it is. A dimension that reads a stored table is read again when that table is rebuilt
+on a clock. Within a minute of a read coming due, the index is built again behind the one that answers,
+reading only the dimensions that are due, if anybody searched the package since its values were last read. An index
+nobody uses is not read again until it is, or until a restart, which reads what came due while the server was down. A dimension that reads a stored table is read again when that table is rebuilt
 (above), and otherwise reuses its read for 24 hours. See [freshness](freshness.md).
 
 **Access.** A value is data, and a gate applies to it as it does to `execute_query`.
@@ -1148,8 +1156,8 @@ The [Access](#dimension-value-search) list above has the full rules for gated so
   nothing warns you. If the column holds `Colorado`, the value `CO` indexes no values for that source.
 - **Changing the setting takes a restart.** `--init` is not needed. A restart reads only what
   changed: one more listed value reads only that value.
-- **The first search after a restart can come back empty** while the index builds. Search again after
-  a few seconds.
+- **The first search after such a restart comes back empty** while the added values are read. Search again
+  after a few seconds. A restart that changes nothing answers in full at once.
 - **Every read counts against the build's 5-minute budget.** List only the values you are working on.
   On one large production model, two values of one given took 160 seconds to read.
 
@@ -1292,6 +1300,7 @@ Under the same `publisher` meter, with bounded labels.
 | `publisher_store_reachable{backend}`                                                                          | Gauge              | `1` while the store answers, `0` while its Postgres database (`store.postgresUrl`) cannot be reached and readiness fails; always `1` on `publisher.db`. Labelled `backend`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `publisher_store_unreachable_total{backend}`                                                                  | Counter            | Times the store's Postgres database became unreachable: one per outage, logged as `store_unreachable` at `warn`, with `store_reachable` at `info` when it answers again. Labelled `backend` and seeded at `0` for the store in use, so it stays `0` on `publisher.db`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `publisher_store_recreations_total{reason}`                                                                   | Counter            | Boots that set `publisher.db` aside to recreate it (`store.onUnusable=recreate`), by `reason`: `too_new` or `unreadable` (the reasons `recreate` acts on; `migration_changed` and `schema_mismatch` are seeded and stay 0). Every reason is seeded at 0 on each boot. A process counts at most one, at boot and before its first scrape, so a recreation on a new pod (a rollback replaces it) starts its series at 1, which `increase()` reads as 0: alert on `publisher_store_recreations_total > 0`. Any recreation means a server lost what was created through its API.                                                                                                                                                                                                                                                                                                                      |
+| `publisher_derived_store_faults_total{fault}`                                                                 | Counter            | Faults of the search index's file, [`publisher.db.derived`](local-state.md#the-search-indexs-file), by `fault`: `remade` (it did not open, or had another shape, and was deleted and made again), `damaged` (a statement found it damaged; the index is kept in memory until the next start makes the file again), `unavailable` (it could be neither opened nor made; the index is kept in memory), `not_saved` (rows could not be written, by a full disk say, and are made again by the next build). None of them stops a start or changes liveness or readiness.                                                                                                                                                                                                                                                                                                                              |
 | `publisher_store_set_aside`                                                                                   | Gauge              | Stores set aside under `.unusable/` in the store's directory, which is the server root unless `store.directory` is set (`store.onUnusable=recreate`), each a whole copy of a store that takes disk space until it is deleted. Normally 0 or 1. It can read 2 while a boot replaces an older one; more than 1 for long means a removal failed. Read every 15s, not at the scrape. `NaN` while it is unknown: the root is missing, the folder cannot be read, or there is no reading from the last 60s.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `publisher_root_free_bytes{directory}`                                                                        | Gauge              | Bytes the server can still write in `directory`, as its filesystem reports them: `root` is the server root (`publisher.db`), `publisher_data` is `publisher_data/` in it (packages), often a volume of its own. On one filesystem both read the same, so do not add them up; until `publisher_data/` exists its series reads the root's. 0 means full. Read every 15s, not at the scrape. `NaN` while it is unknown: the root is missing, the filesystem reports no size, or there is no reading from the last 60s.                                                                                                                                                                                                                                                                                                                                                                               |
 

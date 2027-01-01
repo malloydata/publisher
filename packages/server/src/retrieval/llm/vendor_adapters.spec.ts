@@ -408,10 +408,24 @@ describe("vertex adapter", () => {
       });
    });
 
-   it("sends one input per request for the gemini-embedding models", async () => {
-      const one = () =>
-         jsonResponse({ predictions: [{ embeddings: { values: [1, 2] } }] });
-      const { fetchFn, requests } = stubFetch([one, one, one]);
+   /** gemini-embedding on Vertex, answering each request when `reply` does. */
+   const gemini = (reply: (content: string) => Promise<Response>) => {
+      const sent: string[] = [];
+      let inFlight = 0;
+      let peak = 0;
+      const fetchFn = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+         const { instances } = JSON.parse(String(init?.body)) as {
+            instances: { content: string }[];
+         };
+         expect(instances).toHaveLength(1);
+         sent.push(instances[0].content);
+         peak = Math.max(peak, ++inFlight);
+         try {
+            return await reply(instances[0].content);
+         } finally {
+            inFlight--;
+         }
+      }) as typeof fetch;
       const model = createEmbeddingModel(
          emb({
             provider: "vertex",
@@ -422,11 +436,47 @@ describe("vertex adapter", () => {
          }),
          { fetchFn, getAccessToken: token },
       );
-      expect(model.maxBatch).toBe(1);
-      const vectors = await model.embed(["a", "b", "c"]);
-      expect(vectors).toHaveLength(3);
-      expect(requests).toHaveLength(3);
-      for (const r of requests) expect(r.body.instances).toHaveLength(1);
+      return { model, sent, peak: () => peak };
+   };
+   const vectorOf = (text: string) =>
+      jsonResponse({
+         predictions: [{ embeddings: { values: [Number(text), 1] } }],
+      });
+
+   it("sends the gemini-embedding models one input per request, 8 requests at once, and keeps the order", async () => {
+      const { model, sent, peak } = gemini(async (text) => {
+         // The earlier a text, the later its answer.
+         await new Promise((r) => setTimeout(r, 20 - Number(text)));
+         return vectorOf(text);
+      });
+      expect(model.maxBatch).toBe(64);
+      const texts = Array.from({ length: 20 }, (_, i) => String(i));
+      const vectors = await model.embedBatch(texts, 1_000);
+      expect(vectors).toEqual(texts.map((t) => [Number(t), 1]));
+      expect(sent).toHaveLength(20);
+      expect(peak()).toBe(8);
+   });
+
+   it("retries only the request that was turned away, and sends no more once one fails for good", async () => {
+      let turnedAway = 0;
+      const busy = gemini(async (text) =>
+         text === "3" && turnedAway++ === 0
+            ? jsonResponse({ error: { message: "quota" } }, { status: 429 })
+            : vectorOf(text),
+      );
+      const texts = Array.from({ length: 30 }, (_, i) => String(i));
+      await busy.model.embedBatch(texts, 1_000, instantRetry());
+      expect(busy.sent).toHaveLength(31);
+
+      const refused = gemini(async (text) =>
+         text === "0"
+            ? jsonResponse({ error: { message: "no" } }, { status: 403 })
+            : vectorOf(text),
+      );
+      await expect(
+         refused.model.embedBatch(texts, 1_000, instantRetry()),
+      ).rejects.toThrow("403");
+      expect(refused.sent.length).toBeLessThan(30);
    });
 
    it("keeps the text-embedding models at 250 inputs per request", () => {

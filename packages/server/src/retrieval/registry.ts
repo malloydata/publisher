@@ -19,7 +19,7 @@
 import { QuerySlots } from "../service/query/query_concurrency";
 import type { Package } from "../service/package/package";
 import { SerialQueue } from "./index/embedding_sync_queue";
-import type { FcjState } from "./index/fcj_state";
+import type { FcjState, LoadedIndex, ServedPackage } from "./index/fcj_state";
 import { SchemaIndexCaches } from "./index/schema_index";
 import type { SummaryHashesCache } from "./index/source_summaries";
 import type { IndexValueFetcher } from "./index/values_index";
@@ -44,6 +44,12 @@ interface RetrievalRegistryOptions {
 export class RetrievalRegistry implements ValueQueryDeps {
    /** Each package's search index build: building, ready or failed (engine_state.ts). */
    readonly engineStates = new WeakMap<Package, FcjState>();
+   /** The index a load made from stored rows, until its package serves (engine_state.ts). */
+   readonly loadedIndexes = new WeakMap<Package, LoadedIndex>();
+   /** The packages that served, by environment and name, whose indexes checkIndexes looks at. */
+   readonly servedPackages = new Map<string, ServedPackage>();
+   /** The packages searched since their index was last built. */
+   readonly searched = new WeakSet<Package>();
    /** The packages whose binds rebuild their index's values (package_embedding.ts). */
    readonly bindWatched = new WeakSet<Package>();
    /** Test seam: stands in for the warehouse when the value index reads data. */

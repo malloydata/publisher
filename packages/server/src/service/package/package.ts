@@ -6135,7 +6135,7 @@ export class Package implements LoadGatedPackage {
     */
    public releaseConnections(): Promise<void> {
       this.released = true;
-      this.mz.binding.dispose();
+      this.mz.dispose();
       return closeMalloyConfig(this.malloyConfig);
    }
 

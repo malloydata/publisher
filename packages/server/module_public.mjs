@@ -157,6 +157,7 @@ export const MODULE_PUBLIC = {
       "DatabaseInterface",
       "StorageManager",
       "catalog_driver",
+      "derived_store",
       "root_disk_metrics",
       "sealed_values",
       "store_directory",
@@ -278,18 +279,12 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "retrieval/index/index_build.ts -> storage/duckdb/DuckDBConnection": "reorg",
    "retrieval/index/purge.ts -> storage/duckdb/DuckDBConnection": "reorg",
    "retrieval/index/questions.ts -> storage/duckdb/DuckDBConnection": "reorg",
-   "retrieval/index/row_diff.ts -> storage/duckdb/DuckDBConnection": "reorg",
    "retrieval/index/schema_index.ts -> service/connections/record_column_type":
       "reorg",
    "retrieval/index/source_summaries.ts -> service/package/package_retrieval_settings":
       "reorg",
-   "retrieval/index/source_summaries.ts -> storage/duckdb/DuckDBConnection":
-      "reorg",
    "retrieval/index/values_index.ts -> service/duckdb/package_sandbox_use":
       "reorg",
-   "retrieval/index/values_index.ts -> storage/duckdb/DuckDBConnection":
-      "reorg",
-   "retrieval/index/vectors.ts -> storage/duckdb/DuckDBConnection": "reorg",
    "retrieval/llm/embedding_http.ts -> settings/registry/retrieval_defaults":
       "reorg",
    "retrieval/llm/llm_cache.ts -> storage/duckdb/DuckDBConnection": "reorg",

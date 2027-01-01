@@ -191,8 +191,6 @@ const INVENTORY: Record<string, string> = {
       "unbrokered: BigQuery",
    "service/core/reserved_catalog_names.ts":
       "stay: a list of reserved catalog names; runs no SQL",
-   "retrieval/index/row_diff.ts":
-      "unbrokered: the retrieval index's own DuckDB store",
 };
 
 /** The source with its comments removed, so a word in a comment is not SQL. */

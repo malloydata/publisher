@@ -103,7 +103,7 @@ export interface FcjSettings {
    valueCap: number;
    /**
     * On by default. With `values` on, the stored values are also embedded at
-    * index time (`value_embeddings`), and search ranks dimensions by the
+    * index time, and search ranks dimensions by the
     * meaning of a value target's text as a fourth list, beside the spelling
     * match. A gated source's values are embedded only when it is keyed by
     * the givens `retrieval.dimensionValues.givens` lists
