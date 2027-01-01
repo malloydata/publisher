@@ -4,6 +4,7 @@
 import type { Connection } from "@malloydata/malloy";
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../../logger";
+import { inputKey } from "../model/ir/column_reads";
 import { type CheckedConnections, ConnectionFit } from "./connection_fit";
 import { PackageFit } from "./package_fit";
 
@@ -24,10 +25,7 @@ const edit = (of: Partial<Config>) => {
 const onProject = (defaultProjectId: string) =>
    edit({ type: "bigquery", bigqueryConnection: { defaultProjectId } });
 
-beforeEach(() => {
-   edits = 0;
-   open = async () => "standardsql";
-   onProject("p");
+const fitOver = (clock?: ConstructorParameters<typeof ConnectionFit>[1]) => {
    const connections: CheckedConnections = {
       edits: () => edits,
       settings: (name) =>
@@ -38,8 +36,8 @@ beforeEach(() => {
          return {} as Connection;
       },
    };
-   fit = new PackageFit({
-      fit: new ConnectionFit(() => connections),
+   return new PackageFit({
+      fit: new ConnectionFit(() => connections, clock),
       compiledFor: {
          readAt: [{ connection: "wh", asked: "d.users", held: "p.d.users" }],
          dialects: [{ name: "wh", dialect: "standardsql" }],
@@ -47,6 +45,12 @@ beforeEach(() => {
       environment: "e",
       package: "dev",
    });
+};
+beforeEach(() => {
+   edits = 0;
+   open = async () => "standardsql";
+   onProject("p");
+   fit = fitOver();
 });
 
 const table = (connection: string, tablePath: string) => ({
@@ -95,6 +99,45 @@ describe("a package with no version", () => {
       edit({ type: "publisher" });
       expect(fit.changed()).toEqual([]);
       expect(await fit.changedOnceOpen()).toEqual(["wh"]);
+   });
+
+   it("has no reason to give for a connection that is still opening", async () => {
+      let now = 0;
+      const ends: (() => void)[] = [];
+      const clock = {
+         now: () => new Date(now),
+         after: (ms: number, run: () => void) => {
+            ends.push(() => {
+               now += ms;
+               run();
+            });
+            return () => {};
+         },
+      };
+      edit({ type: "publisher" });
+      open = () => new Promise(() => {});
+      fit = fitOver(clock);
+      const answer = ask();
+      while (ends.length === 0) await Bun.sleep(1);
+      ends.forEach((end) => end());
+      expect(await answer).toEqual({
+         waiting: true,
+         unread: "input",
+         failed: undefined,
+      });
+   });
+
+   it("is judged by what an extract reads beside what its query shows", async () => {
+      onProject("q");
+      const build = (...inputs: string[]) =>
+         fit.ask(
+            { query: undefined, contents: {}, inputs },
+            { sourceName: "copy", runs: true, isCompiledAgain: true },
+         );
+      expect(await build(inputKey("wh", "p.d.users"))).toHaveProperty(
+         "refused",
+      );
+      expect(await build(inputKey("other", "t"))).toEqual(PERMIT);
    });
 
    it("tells the caller of no table, project or connection, and the log once for each edit", async () => {
@@ -160,10 +203,15 @@ describe("a package with no version", () => {
       expect(fit.isWhole()).toBe(false);
       expect(await ask(false)).toEqual(PERMIT);
       expect(opened).toBeUndefined();
+      const down = new Error("It is down.");
       open = async () => {
-         throw new Error("It is down.");
+         throw down;
       };
-      expect(await ask()).toEqual({ waiting: true, unread: "input" });
+      const unopened = { waiting: true, unread: "input", failed: down };
+      expect(await ask()).toEqual(unopened as never);
+      // Until it is opened again.
+      open = async () => "standardsql";
+      expect(await ask()).toEqual(unopened as never);
 
       edit({ type: "publisher" });
       open = async () => "postgres";

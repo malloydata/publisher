@@ -23,6 +23,7 @@ import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { testRetrieval } from "../../test_helpers/test_retrieval";
 import { QueryUseCase } from "../../usecases/query";
 import { parsePackageName } from "../core/identity";
+import { unrecordedAudit } from "../governance/access_record";
 import { withModel } from "../package/load_package";
 import { QuerySlots } from "../query/query_concurrency";
 import {
@@ -197,9 +198,9 @@ it.each(PATHS)(
       expect(await ask("here")).toMatchObject({ rows: ['{"id":1}'] });
       // The edit is not served either.
       expect(await ask("more", "here")).toHaveProperty("refused");
-      // What its connection is now is not known until it opens.
+      // Its connection refuses the query, and not the load its file.
       expect(await ask("there")).toMatchObject({
-         refused: { name: "InputCheckPendingError" },
+         refused: { message: expect.stringContaining("HTTP 401") },
       });
 
       connect("good");
@@ -341,6 +342,40 @@ it("says of a connection that is not configured any more what the compiler says"
    expect(JSON.stringify(refusal)).toContain("No connection named");
    expect(JSON.stringify(refusal)).not.toContain("could not be opened");
    expect(await now()).toBe(before);
+}, 60_000);
+
+it("tells a query why its connection did not open, and quotes no address and no token", async () => {
+   await open();
+   const answered = async () =>
+      refusalOf(
+         withModel(await now(), "there.malloy", (model) =>
+            model!.runQuery(unrecordedAudit(), {
+               query: "run: there -> { select: id }",
+               givens: {},
+            }),
+         ),
+      );
+   connect("not-this-one");
+   // The second is told by what the first found.
+   for (const answer of [await answered(), await answered()]) {
+      expect(answer).toMatchObject({
+         status: 400,
+         json: {
+            message: expect.stringMatching(
+               /^Query execution failed: Connection "far": .*\(HTTP 401\).*Fix: run `cred login`/,
+            ),
+         },
+      });
+      expect(JSON.stringify(answer)).not.toMatch(/127\.0\.0\.1|not-this-one/);
+   }
+   // Nobody listens there.
+   connect("good", 9);
+   const unreachable = await answered();
+   expect(unreachable).toMatchObject({
+      status: 502,
+      json: { reason: "CONNECTION_FAILED" },
+   });
+   expect(JSON.stringify(unreachable)).not.toContain("127.0.0.1");
 }, 60_000);
 
 /** What a load can find refused: the first is as it was before the second was told of. */

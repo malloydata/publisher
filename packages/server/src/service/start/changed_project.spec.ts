@@ -28,8 +28,11 @@ let stand: HeldServer;
 /** The project that the connection is configured for. */
 let project: string;
 let quoted: { mockRestore(): void };
+/** Runs once, as a load reads the table. */
+let onRead: (() => void) | undefined;
 beforeEach(async () => {
    project = "p";
+   onRead = undefined;
    // The class that defines it.
    const common = Object.getPrototypeOf(
       DuckDBConnection.prototype,
@@ -152,6 +155,8 @@ async function servedWithNoVersion(
             Object.keys(tables).map((key) => [key, `${project}.d.users`]),
          );
          const { schemas, errors } = await read(at, ...rest);
+         onRead?.();
+         onRead = undefined;
          return {
             errors,
             schemas: Object.fromEntries(
@@ -321,6 +326,17 @@ source: one is warehouse.sql('SELECT 1 AS id')`,
       project = "p";
       expect(await ask("stored")).toMatchObject(TWO);
       expect(await addresses()).toEqual(planned);
+
+      // An edit comes while a run loads it again.
+      onRead = () => (project = "q");
+      await expect(loaded.loadAgainForRun!()).rejects.toThrow(
+         "A connection changed since it was loaded",
+      );
+      expect(onRead).toBeUndefined();
+      expect(await pkg()).toBe(loaded);
+      expect(await ask("users")).toMatchObject(REFUSED);
+      project = "p";
+      expect(await ask("users")).toMatchObject(TWO);
 
       project = "q";
       await reload();

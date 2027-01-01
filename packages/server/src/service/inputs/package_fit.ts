@@ -83,7 +83,7 @@ export class PackageFit {
     * tells, unless the SQL is only shown: that is sent nowhere.
     */
    async ask(
-      { query, contents, build }: CompiledQuery,
+      { query, contents, build, inputs = [] }: CompiledQuery,
       {
          sourceName,
          runs,
@@ -100,6 +100,7 @@ export class PackageFit {
    ): Promise<FitAnswer<LoadFinding>> {
       const { fit, environment } = this.parts;
       const reached = relationsReached(query, contents, { build });
+      for (const key of inputs) reached.add(key);
       const reads = { reached, writesTo, isCompiledAgain };
       const judge = () => fit.misfit(environment, this.held, reads);
       let found = judge();
@@ -110,7 +111,9 @@ export class PackageFit {
       }
       if (found === undefined) return { permit: true };
       if (found === "waiting") {
-         return runs ? { waiting: true, unread: "input" } : { permit: true };
+         if (!runs) return { permit: true };
+         const failed = fit.whyUnopened(environment, reads);
+         return { waiting: true, unread: "input", failed };
       }
       this.log(found);
       const where = { environment, package: this.parts.package };

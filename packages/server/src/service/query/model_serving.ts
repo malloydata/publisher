@@ -1791,6 +1791,18 @@ export class ModelServing {
       }
       if ("contractRequired" in answer) return new ContractRequiredError();
       if ("waiting" in answer) {
+         if ("failed" in answer && answer.failed !== undefined) {
+            // As its run answers where a connection does not open; the log has it already.
+            mapRunError(answer.failed, {
+               packageName: this.host.packageName,
+               modelPath: this.host.modelPath,
+               failurePrefix: "Query execution failed",
+               subject: named,
+               readsStoredData: false,
+               passThrough: [],
+               logFailure: () => {},
+            });
+         }
          return new InputCheckPendingError(named, answer.unread);
       }
       return refusedBy(answer.refused);

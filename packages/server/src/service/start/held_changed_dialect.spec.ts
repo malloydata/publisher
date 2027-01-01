@@ -79,6 +79,8 @@ let remote: ReturnType<typeof Bun.serve>;
 let remoteDialect: string;
 /** How often it was asked to run SQL. */
 let ranRemotely: number;
+/** How often a load read a table of it. */
+let readRemotely: number;
 /** What it waits for before it says of its connection what it is. */
 let mayAnswer: Promise<void>;
 /** How often it was asked that: one opening can reach it as two requests. */
@@ -87,6 +89,7 @@ let askedKind: number;
 beforeEach(async () => {
    connected = 0;
    ranRemotely = 0;
+   readRemotely = 0;
    remoteDialect = "postgres";
    mayAnswer = Promise.resolve();
    askedKind = 0;
@@ -139,6 +142,7 @@ async function answer(request: Request): Promise<Response> {
       return Response.json({ source: JSON.stringify(source) });
    }
    if (pathname.includes("/tables/")) {
+      readRemotely++;
       const source = {
          ...table,
          type: "table",
@@ -319,6 +323,18 @@ it("refuses for a proxy by the kind of its remote", async () => {
    connect(proxy());
    expect(await count("orders")).toMatchObject(ANSWERS);
    expect(told()).toEqual([]);
+}, 90_000);
+
+it("is not loaded again for a run over a proxy of another kind, which opens to tell", async () => {
+   connect(duckdb());
+   await open();
+   const loaded = await environment().getPackage(parsePackageName(PKG));
+   connect(proxy());
+   await expect(loaded.loadAgainForRun!()).rejects.toThrow(
+      "A connection changed since it was loaded",
+   );
+   expect(readRemotely).toBe(0);
+   expect(await environment().getPackage(parsePackageName(PKG))).toBe(loaded);
 }, 90_000);
 
 it("is judged by the settings of now, where an edit comes while a proxy opens", async () => {

@@ -71,6 +71,8 @@ interface Opening {
    /** `CheckedConnections.edits`, as it began. */
    at: number;
    startedAt: number;
+   /** Why it did not open, as the log has it. */
+   failed?: unknown;
    /** It never rejects. */
    ended: Promise<void>;
 }
@@ -176,12 +178,23 @@ export class ConnectionFit {
       );
    }
 
+   /** Why a connection of `reads` did not open, by the settings of now; undefined while it may. */
+   whyUnopened(
+      environmentId: string,
+      reads: Pick<FitReads, "reached" | "writesTo">,
+   ): unknown {
+      const at = this.connections(environmentId)?.edits();
+      return connectionsOf(reads)
+         .map((name) => this.openings.get(openingKey(environmentId, name)))
+         .find((last) => last?.at === at && last?.failed !== undefined)?.failed;
+   }
+
    private openingOf(
       environmentId: string,
       connectionName: string,
       connections: CheckedConnections,
    ): Opening {
-      const key = JSON.stringify([environmentId, connectionName]);
+      const key = openingKey(environmentId, connectionName);
       const at = connections.edits();
       const now = this.clock.now().getTime();
       const last = this.openings.get(key);
@@ -195,6 +208,7 @@ export class ConnectionFit {
                   this.openings.delete(key);
             },
             (error) => {
+               opening.failed = error;
                logger.warn(
                   "A connection did not open, so its kind of database is not known; what reads it is answered once it does",
                   {
@@ -262,6 +276,9 @@ export class ConnectionFit {
          : undefined;
    }
 }
+
+const openingKey = (environmentId: string, connectionName: string) =>
+   JSON.stringify([environmentId, connectionName]);
 
 const connectionsOf = ({
    reached,

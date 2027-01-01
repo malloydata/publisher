@@ -4036,11 +4036,19 @@ export class Package implements LoadGatedPackage {
       name: string,
       root: unknown,
       modelDef: unknown,
-      { writesTo, ...how }: { build?: boolean; writesTo?: Written } = {},
+      {
+         writesTo,
+         inputs,
+         ...how
+      }: {
+         build?: boolean;
+         writesTo?: Written;
+         inputs?: readonly string[];
+      } = {},
    ): Promise<SourceRefusedError | InputCheckPendingError | undefined> {
       const { contents } = (modelDef ?? {}) as Partial<ModelDef>;
       const fits = await this.fit?.ask(
-         { query: root, contents, ...how },
+         { query: root, contents, inputs, ...how },
          { sourceName: name, runs: true, isCompiledAgain: true, writesTo },
       );
       if (fits && "refused" in fits) {
@@ -4158,6 +4166,10 @@ export class Package implements LoadGatedPackage {
             writesTo,
          });
       }
+      const { inputs } = planned;
+      if (planned.sql && !inputs && this.fit?.isWhole() === false) {
+         return new InputCheckPendingError(name);
+      }
       return this.withModels([planned.modelPath], ([model]) => {
          const modelDef = model?.getModelDef();
          const contents = modelDef?.contents;
@@ -4165,7 +4177,8 @@ export class Package implements LoadGatedPackage {
             name,
             [contents?.[planned.queryName], contents?.[name]],
             modelDef,
-            { writesTo },
+            // The package's own copy of it is bound to its target, and says nothing of its origin.
+            { writesTo, inputs },
          );
       });
    }

@@ -16,8 +16,8 @@ export type Unread = "file" | "input";
 export type FitAnswer<Finding> =
    | { permit: true }
    | { refused: Finding }
-   /** The dialect of a connection is not known, since it did not open. */
-   | { waiting: true; unread: Unread };
+   /** The dialect of a connection is not known, since it did not open. `failed`: why, if that is over. */
+   | { waiting: true; unread: Unread; failed?: unknown };
 
 declare const permitted: unique symbol;
 
