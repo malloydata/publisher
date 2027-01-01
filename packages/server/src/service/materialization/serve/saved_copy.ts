@@ -145,10 +145,13 @@ export function servedCopyOf(
    {
       authorModelDef,
       over,
+      authorIDOf,
       ...lanes
    }: Pick<Compiled, "key" | "generation"> & {
       authorModelDef: unknown;
       over: OpenedOver;
+      /** The author's sourceID of the source that a plan names by `id`. */
+      authorIDOf: (id: string) => string;
    },
 ): Compiled {
    const byHandle = new Map(bindings.map((b) => [b.virtualHandle, b]));
@@ -170,7 +173,7 @@ export function servedCopyOf(
       ...kept,
       ...lanes,
       over: bindings,
-      rerooted: rerooted.map(bound),
+      rerooted: readAs(rerooted.map(bound), bindings, kept, authorIDOf),
       ...(computedTables && { computedTables: renamedSet(computedTables) }),
       ...(leftOutTables && { leftOutTables: renamedSet(leftOutTables) }),
       ...(parameterized && { parameterized: renamed(parameterized) }),
@@ -187,6 +190,48 @@ export function servedCopyOf(
          ...openedModel(saved.model, over),
       }),
    };
+}
+
+/**
+ * The bindings of the tables of `tables`, which has one for each source that the copy
+ * reads from its table. Sources whose builds are the same SQL share a table: each is
+ * bound under its own name, and `tables`, found by the handle alone, does not tell them
+ * apart. The copy names the ones that it reads. Throws where they are not as many.
+ */
+function readAs(
+   tables: readonly Binding[],
+   bindings: readonly Binding[],
+   {
+      rerootedSourceIDs = new Set(),
+      throughBase = [],
+   }: Pick<Compiled, "rerootedSourceIDs" | "throughBase">,
+   authorIDOf: (id: string) => string,
+): Binding[] {
+   const through = new Set(throughBase.map(({ sourceID }) => sourceID));
+   const isOneOf =
+      (holds: (id: string) => boolean) =>
+      ({ sourceIDs }: Binding) =>
+         // One that names no source is its name's alone.
+         !sourceIDs || sourceIDs.map(authorIDOf).some(holds);
+   return [...new Set(tables.map((table) => table.virtualHandle))].flatMap(
+      (handle) => {
+         const isIts = (b: Binding) => b.virtualHandle === handle;
+         const count = tables.filter(isIts).length;
+         let read = bindings.filter(
+            (b) => isIts(b) && isOneOf((id) => rerootedSourceIDs.has(id))(b),
+         );
+         if (read.length > count) {
+            // An extension can be named for its base's table, and not read its own.
+            read = read.filter(isOneOf((id) => !through.has(id)));
+         }
+         if (read.length !== count) {
+            throw new Error(
+               "A saved model reads a table as a source that is not bound.",
+            );
+         }
+         return read;
+      },
+   );
 }
 
 /** `variant` as it is saved. */

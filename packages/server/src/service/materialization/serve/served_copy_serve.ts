@@ -1383,6 +1383,7 @@ export class ServedCopyServe {
             const copy = servedCopyOf(save.value as SavedServedCopy, over, {
                ...lanes,
                authorModelDef: this.host.modelDef(),
+               authorIDOf: (id) => this.materializePlans[id]?.sourceID ?? id,
                over: {
                   packagePath: this.packagePath!,
                   config: servedCopyConfig(this.packageConfig!),
