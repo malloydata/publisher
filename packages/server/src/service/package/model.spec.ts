@@ -28,6 +28,7 @@ import {
    type MetricsHarness,
 } from "../../test_helpers/metrics_harness";
 import { Model, ModelType, NO_MODEL_READ_PARTS } from "./model";
+import { contractsOf } from "../../test_helpers/contract_fixture";
 import { modelFromFile } from "../../test_helpers/model_from_file";
 import { ModelServing } from "../query/model_serving";
 import { logger } from "../../logger";
@@ -906,7 +907,7 @@ describe("service/package/model", () => {
             connectionName: "lake",
             virtualHandle: `eid-${sourceName}`,
             tablePath: `lake.t_${sourceName}`,
-            schema: [{ name: "region", type: "string" }],
+            schema: [{ name: "region", type: "VARCHAR" }],
             freshnessFallback,
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
          }) as any;
@@ -979,18 +980,19 @@ describe("service/package/model", () => {
          queries?: { name: string; sourceName: string }[];
       }) {
          const storageErr = opts.failWith ?? new Error("store table missing");
-         // Both runnables stub `getPreparedQuery` even though nothing in these
-         // tests reads the compiled query: the authorize entry-point walk and
-         // the storage-routing row-level pre-check both call it, and a mock
-         // that omits it is not "a runnable with an irrelevant method
-         // missing" — it is a runnable whose compile THROWS, which the
-         // pre-check (correctly) treats as "cannot tell whether this entry
-         // point is row-level gated" and refuses to route. `{_query: {}}` is
-         // the no-run-target shape (a query with no filter): `structRef` is undefined, so the walk
-         // resolves no struct, finds no gate, and routing proceeds — which is
-         // what these tests are actually about.
+         // Both runnables stub `getPreparedQuery`: the access walk, the
+         // storage routing's row-level check and its checks of what the query
+         // reads all call it, and one that throws, or that says nothing of its
+         // source, is refused as not known. So the author's compile names a
+         // source with no field and no gate, which is what routing proceeds on.
          const preparedQueryStub = () =>
-            sinon.stub().resolves({ _query: { pipeline: [] } });
+            sinon.stub().resolves({
+               _query: {
+                  structRef: { type: "table", name: "daily", fields: [] },
+                  pipeline: [],
+               },
+               _modelDef: { contents: {}, exports: [], queryList: [] },
+            });
          const storageRunnable = {
             // The served copy's compile carries its own model, which the
             // access checks read in place of the author's.
@@ -1154,6 +1156,8 @@ describe("service/package/model", () => {
          model.setServeBindings(
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             (opts.packageBindings ?? opts.shapeBindings) as any,
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            contractsOf(opts.shapeBindings as any),
          );
          sinon.stub(ServedCopyServe.prototype, "hasBindings").returns(true);
          sinon.stub(ServedCopyServe.prototype, "loadQuery").resolves({
