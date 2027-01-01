@@ -225,7 +225,9 @@ function versionedPublishValidator(
    placement: boolean,
 ): (pkg: Package) => string | undefined {
    return (pkg) => {
-      const rejected = formatPublishRejections(pkg);
+      const rejected = formatPublishRejections(pkg, {
+         accepted: loadsAccepted(strict, placement),
+      });
       if (rejected) return rejected;
       const findings = pkg.getInputFindings();
       if (

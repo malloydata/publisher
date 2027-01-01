@@ -489,8 +489,8 @@ space, `# persist` or `#(persist)` for `#@ persist`, or `#@ persits`. Each loade
 with the line and the spelling it meant:
 
 - `annotation-near-miss` (a `warn` in the package's `warnings`): an annotation that reads as an
-  attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(dbmeta)`) but does not reach it. 0.33.0 refuses a new publish with it, and a version
-  already published keeps loading.
+  attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(dbmeta)`) but does not reach it. A new
+  publish with it is refused with a 400, and a version already published keeps loading.
 - `annotation-access-near-miss` (a load failure, for versions already published too): a near miss of a
   route that governs access (`#(authorize)`, `#(access_filter)`, `#(secure)`) or classification
   (`#(classification)`, `#(carries)`), or a word that sounds like one: `private`, `restricted`,
@@ -546,9 +546,10 @@ with the line and the spelling it meant:
   | `entities-required-filter-non-public-dimension` | A required `#(filter)` names a dimension that is not public. |
   | `entities-unknown` | An index finding of a kind this server does not classify. |
 
-Near misses of other routes are warnings, not refusals: a route that only looks like one of these
-may belong to another application, and a publish still succeeds. Materialization routes and the routes
-that govern access or classification are the exceptions, because a declaration loaded inert builds nothing, and an access
+A near miss of another route refuses a new publish, unless it is sent with `strict=false`, and a
+version already published keeps loading, with the warning. A route that only looks like one of these
+may belong to another application: put that application's name in it, as in `#(acme/docs)`. Materialization routes and the routes
+that govern access or classification go further and fail every load, because a declaration loaded inert builds nothing, and an access
 rule loaded inert leaves the source open, or a field unclassified. The spellings Publisher already refused (`#(AUTHORIZE)`, `# (authorize)`,
 `#(access-filter)` and the like, see [authorize.md](authorize.md)) still fail the load, and so now
 does a misspelled gate: `#(authorise)`, `#(autorize)`, `#(acess_filter)`, any route word within two

@@ -1517,7 +1517,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "prose",
       governs: "none",
       attachesTo: EVERY_PLACEMENT,
-      grammar: `${PROSE_GRAMMAR} The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated \`#(description=…)\` and \`# description=\` warn as \`description-deprecated\`, with the rewrite to \`#(doc)\`, and are read when there is no \`#(doc)\` until 0.33.0 refuses a new publish with them (a version already published keeps loading). A near miss (\`#(docs)\`, \`#(doc "…")\`, \`# (doc)\`) is not read, and warns with the whole line to write.`,
+      grammar: `${PROSE_GRAMMAR} The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated \`#(description=…)\` and \`# description=\` refuse a new publish as \`description-deprecated\`, with the rewrite to \`#(doc)\`; a version already published keeps loading with that warning, and reads them where there is no \`#(doc)\`. A near miss (\`#(docs)\`, \`#(doc "…")\`, \`# (doc)\`) is not read: it refuses a new publish, and a version already published warns, each with the whole line to write.`,
    },
    // Report prose only, at the model level (a `##|(markdown) name` block).
    // On a source, a query or a given it is no description: `#(doc)` is.
@@ -1525,10 +1525,10 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "prose",
       governs: "none",
       attachesTo: ["model"],
-      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it is read by nothing and warns as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description, until 0.33.0 refuses a new publish with it (a version already published keeps loading).`,
+      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose: a model-level \`##|(markdown) name\` block. On a source, a query or a given it is read by nothing and refuses a new publish as \`markdown-misplaced\`, with the rewrite to \`#(doc)\`, the one description; a version already published keeps loading, with that warning.`,
       misplacedAs: "doc",
       detachedFrom: ["source", "query", "given"],
-      // 0.33.0 refuses a new publish with it.
+      // A new publish with it is refused (`newPublishRefusals`).
       detachedEnforcement: "warn",
    },
    // The report prose spelling `(markdown)` replaced, read only as a
@@ -1750,15 +1750,15 @@ export function isAccessRoute(route: string): boolean {
    return PUBLISHER_ROUTES[route]?.governs === "access";
 }
 
-/** The release that acts on a near miss that only warns until then. */
-export const NEAR_MISS_ENFORCED_IN = "0.33.0";
+const KEEPS_LOADING =
+   "and a version already published keeps loading, with this warning";
+
+/** What is done with a harmless note that refuses only a new publish (`newPublishRefusals`). */
+export const NEW_PUBLISH_REFUSED = `a new publish with it is refused, ${KEEPS_LOADING}`;
 
 /** What `release` does with a harmless note: only a new publish is refused. */
 export function newPublishRefused(release: string): string {
-   return (
-      `${release} refuses a new publish with it, and a version already ` +
-      `published keeps loading, with this warning`
-   );
+   return `${release} refuses a new publish with it, ${KEEPS_LOADING}`;
 }
 
 /** What to use in place of a word that is no annotation, and what that does. */

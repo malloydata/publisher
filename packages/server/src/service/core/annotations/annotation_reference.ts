@@ -89,7 +89,7 @@ function attachesLine(route: string, spec: RouteSpec): string {
    const elsewhere = [
       ...(detached.length > 0
          ? [
-              `On ${listed(detached)}: ${code(`${routeCodeWord(route)}-misplaced`)}, ${spec.detachedEnforcement === "warn" ? "which warns until 0.33.0 refuses a new publish with it (a version already published keeps loading)" : outcome(spec)}`,
+              `On ${listed(detached)}: ${code(`${routeCodeWord(route)}-misplaced`)}, ${spec.detachedEnforcement === "warn" ? "which refuses a new publish (a version already published keeps loading, with a warning)" : outcome(spec)}`,
            ]
          : []),
       ...(own

@@ -71,8 +71,8 @@ describe("readGivenControlSpec", () => {
    });
 
    it("reads a deprecated helper-text spelling only when there is no #(doc)", () => {
-      // `description-deprecated` (description_note.ts): each warns until
-      // 0.33.0 refuses a new publish with it.
+      // `description-deprecated` (description_note.ts): only a version
+      // published before can still have one.
       expect(
          readGivenControlSpec([`# description="Earliest report date"`]),
       ).toEqual({ description: "Earliest report date" });

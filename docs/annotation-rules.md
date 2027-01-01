@@ -57,11 +57,15 @@ what to write.
 
 **What becomes of the others** depends on what the note was for, and each warning says which:
 
-- **A near miss of any other route** (`#(docs)`). 0.33.0 refuses a new publish with it, and a version
-  already published keeps loading, with the warning.
-- **Any other.** An old description form and a misplaced `#(markdown)`, which 0.33.0 refuses on a new
-  publish, and `#(agent-hidden)`, which 1.0.0 does. A version already published keeps loading, with
-  the warning.
+- **A near miss of any other route** (`#(docs)`), **an old description form and a misplaced
+  `#(markdown)`.** A new publish with one is refused (400, since 0.33.0), and lists each with its code
+  and the line to write. A version already published keeps loading, with the warning, and so does one
+  that its host accepted: published with `strict=false`, or placed with no `strict`. A package served
+  with no version loads with the warning too, at its start and at a reload. A compile at scope `file`
+  warns; one at scope `package` does not report them, so check with a dry run of the publish or with
+  `--check`.
+- **`#(agent-hidden)`**, which 1.0.0 refuses on a new publish. A version already published keeps
+  loading, with the warning.
 
 **Words that sound like an access rule.** None of these is a Publisher annotation. Each
 fails the load, naming the one to use, in the `#(word)` and `##(word)` forms and in any case or spacing (`#(Row-Filter)`,
@@ -103,8 +107,8 @@ annotation of your own that uses one of these words keeps it by naming its tool.
 | Any key on a `#@` note the route does not read, persisting or not (`#@ -persist bogus=1`, `#@ whatever`); a materialization route word after `#@` (`#@ materialize`, `#@ rollup`, `#@ extract`) | `persist-unknown-key`; `materialization-near-miss` | fails the load |
 | On a given, a `control=` other than `"select"` or `"multiselect"`, or a `range_min=` or `range_max=` that is not a number | `given-control-bad-value` | fails the load |
 | An owned `#` tag only Publisher reads (`drill`, `artifact`, `givens`, a given's control tags) where it does not attach (`# drill { to="r" }` on a source). A tag Malloy's renderer reads by the same name (`label`, `description`, `dashboard`) is never checked | `drill-misplaced`, `artifact-misplaced`, `givens-misplaced`, `given-control-misplaced` | fails the load |
-| A given's helper text written `#(description="…")`, `#(description) …` or `# description="…"` | `description-deprecated`, with the `#(doc)` line to write; still read when there is no `#(doc)` | warns; 0.33.0 refuses a new publish, and a version already published keeps loading (D2) |
-| `#(markdown)` on a source, a query or a given, where it is no report prose | `markdown-misplaced`, with the `#(doc)` line to write | warns; 0.33.0 refuses a new publish, and a version already published keeps loading (D2) |
+| A given's helper text written `#(description="…")`, `#(description) …` or `# description="…"` | `description-deprecated`, with the `#(doc)` line to write; still read when there is no `#(doc)` | refuses a new publish; a version already published keeps loading, and warns (D2) |
+| `#(markdown)` on a source, a query or a given, where it is no report prose | `markdown-misplaced`, with the `#(doc)` line to write | refuses a new publish; a version already published keeps loading, and warns (D2) |
 | A key a tag Publisher owns on the `#` route does not read: on a given, any key that is not a control's; on `# drill`, any but `to` and `given`; on the model's `## dashboard`, any but `columns` | `given-control-unknown-key`, `drill-unknown-key`, `dashboard-unknown-key` | warns |
 | A key a route has retired (`partition=`, `sharing=`, `schedule=`, `realization=`) | `<route>-retired-key` | fails the load |
 | `namespace=` on `#(rollup)`, in any case | `rollup-retired-key`, with the `name=` to write | fails the load |
@@ -120,13 +124,13 @@ annotation of your own that uses one of these words keeps it by naming its tool.
 | A route that governs access, spelled right, on a query's output, on a `run:` statement, on a field declared inside a query, or on a `type:` or its fields, where annotations of its kind do not go and the load is not refused already: `#(secure)` in a view's stage, `#(authorize)` on a field in a query's `extend` or on a `type:` | `annotation-access-near-miss`, and the message names the place to put it | fails the load |
 | `#(classification)` or `#(carries)`, spelled right, in one of those places, where it is not read and the load is not refused already | `annotation-access-near-miss`, and the message names the place to put it | fails the load, versions already published included; warned through 0.32.x |
 | An access rule written inside another annotation, where it is part of the text: `#(doc) Orders. #(authorize) false`, or on a line of its own inside a `#\|(doc)` block. Only one that would work on a line of its own, so a mention (`see the #(authorize) tag`, or any rule in backticks, quotes or a code block) never warns | `annotation-rule-in-text` | warns |
-| A near miss of another owned route (`#(docs)`, `# (doc)`, `#(Doc)`) | `annotation-near-miss` | warns through 0.32.x; 0.33.0 refuses a new publish, and a version already published keeps loading (D1) |
+| A near miss of another owned route (`#(docs)`, `# (doc)`, `#(Doc)`) | `annotation-near-miss` | refuses a new publish; a version already published keeps loading, and warns (D1) |
 | A prefix Malloy cannot route (`#percent`) | `annotation-malformed-route` | warns |
 | An old key form: a comma-string `merge_key=`, `queryMetadata.*` (and `## materialization.queryMetadata.*`), keys inside `#@ persist { }`, a quoted number, a word-unit duration | `annotation-old-key-form`, with the rewrite | fails the load |
 | A `query_metadata` property that is not a plain name with a string value (a number, a boolean or a date), on `#(materialize)`, `#(extract)`, `##`, `#@` or in publisher.json | `query-metadata-invalid`, with the value quoted exactly as written on a `##` or `#@` line | fails the load |
 | `#(index_values)`, the retired spelling of `#(index)` | `index-values-retired`, with the rewrite to `#(index)` | fails the load |
 | A note on `#(dbt)` or `#(ingest)`, wherever it is written and in any case (`#(DBT)`): reserved routes retired for `#(pipeline)`, which dbt and dlt share, each by its own key | `dbt-retired`, `ingest-retired`, with the rewrite to `#(pipeline) dbt=…` or `#(pipeline) dlt=…` | fails the load |
-| A near miss of `#(dbt)` or `#(ingest)` (`#(dbtt)`) | `annotation-near-miss`, pointing at `#(pipeline)` | warns |
+| A near miss of `#(dbt)` or `#(ingest)` (`#(dbtt)`) | `annotation-near-miss`, pointing at `#(pipeline)` | refuses a new publish; a version already published keeps loading, and warns |
 | A note on `#(freshness)` or `##(freshness)`, in any case (`#(Freshness)`, `# (freshness)`), on a model file, a source, a field, a join, a given, a view or a named query. Publisher has no such annotation: freshness is set by the `freshness.*` keys of `#(materialize)`, `#(rollup)`, `#(extract)` and `#(index)`, and by `materialization.freshness` in publisher.json. A bare `# freshness` tag is not judged | `freshness-key-unknown`, with what to write | fails the load (from 0.33.0), versions already published included |
 | The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `freshness.window=` (`refresh=` and `freshness.fallback=` pass this check, and the load then fails on them as `freshness-key-unknown` and `freshness-fallback-not-allowed`); a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
 | `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
@@ -179,8 +183,9 @@ Where it is enforced (`packages/server/src/service/model/annotation_near_miss.ts
 - **A note that reaches for an owned route but misses it is reported.** A near miss of a
   materialization route fails the load (`materialization-near-miss`), and so does one of a route that
   governs access or classification (`annotation-access-near-miss`); any other is an
-  `annotation-near-miss` warning, because a route that merely looks like one of Publisher's may be
-  another app's. A misspelled gate (`#(authorise)`) is refused by the gate check itself.
+  `annotation-near-miss`, which refuses a new publish and only warns for a version already published,
+  because a route that merely looks like one of Publisher's may be another app's. That app's name in
+  the route (`#(acme/docs)`) makes it that app's own. A misspelled gate (`#(authorise)`) is refused by the gate check itself.
 
 **`#(doc)` is the one description.** Every object Publisher reads, a given included, is described by
 its `#(doc)` note: retrieval, the Console and a report's controls read it, and the server returns a
@@ -188,10 +193,10 @@ given's as `Given.description`. A given's control tags (`label`, `control`, `ran
 `suggest`) stay bare `#` tags. `#"` stays Malloy's fallback, and `#(dbmeta) description=` is the
 connection's, never written by hand. Since 0.30.0 every other spelling names the exact `#(doc)` line
 to write. On a given, `#(description="…")`, `#(description) …` and the control tag key
-`# description="…"` warn as `description-deprecated` and are still read when there is no `#(doc)`,
-until 0.33.0 refuses a new publish with them. `#(markdown)`, which is report prose read only on the model file
-(a `##|(markdown) name` block), warns as `markdown-misplaced` on a source, a query or a given, until
-0.33.0 refuses a new publish with it. A version already published keeps loading. A near miss (`#(docs) Revenue`, `#(doc "Revenue")`, `# (doc) Revenue`) is
+`# description="…"` refuse a new publish as `description-deprecated`. `#(markdown)`, which is report
+prose read only on the model file (a `##|(markdown) name` block), refuses one as `markdown-misplaced`
+on a source, a query or a given. A version already published keeps loading with either as a warning,
+and its old description forms are still read when there is no `#(doc)`. A near miss (`#(docs) Revenue`, `#(doc "Revenue")`, `# (doc) Revenue`) is
 `annotation-near-miss`, with the whole line to write, `#(doc) Revenue`. See
 [givens](givens.md#annotations).
 
@@ -293,7 +298,8 @@ one is not therefore a warning: `annotation-old-key-form`, `annotation-walk-inco
 `freshness-key-unknown` on `#(freshness)`, `materialization-near-miss`, `materialization-table-collision`,
 `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable` and `extract-and-stored` fail
 the load too. A `-near-miss` code has both outcomes: `materialization-near-miss` fails the load,
-so does `annotation-access-near-miss`, and `annotation-near-miss` warns.
+so does `annotation-access-near-miss`, and `annotation-near-miss` warns at a load and refuses a new
+publish.
 
 **The extract family is the exception.** An `extract-*` code's outcome is set by what the finding is
 about, and for some findings by whether a generation is already bound, not by its suffix

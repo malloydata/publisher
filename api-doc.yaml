@@ -10044,7 +10044,7 @@ components:
             `#` route that it does not read: on a given, any key that is
             not a control's (`label`, `control`, `range_min`,
             `range_max`, `suggest` and its keys; `description` is
-            `description-deprecated`, which warns until 0.33.0); on
+            `description-deprecated`, which refuses a new publish); on
             `# drill`, any key but `to` and `given`; on the model's
             `## dashboard`, any key but `columns` (`warn`).
             `agent-hidden-invalid`: a `#(agent-hidden)` where it does not
@@ -10166,7 +10166,7 @@ components:
             `-invalid` code (`secure-invalid`, `index-invalid`,
             `classification-invalid`, `carries-invalid`,
             `markdown-invalid` (on a source, a query or a given it is
-            `markdown-misplaced`, which warns until 0.33.0),
+            `markdown-misplaced`, which refuses a new publish),
             `dbmeta-invalid`, `authorize-invalid`,
             `access-filter-invalid`, and `persist-invalid`,
             `materialize-invalid` and `rollup-invalid` there too), and on
@@ -10315,8 +10315,10 @@ components:
             kind do not go, or a word that sounds like one
             (`#(private)`, `#(mask)`, `#(row_filter)`, `#(pii)`); the
             message names what to write and where.
-            `annotation-near-miss` is refused on a new publish by 0.33.0,
-            and a version already published keeps loading.
+            `annotation-near-miss`, `description-deprecated` and
+            `markdown-misplaced` refuse a new publish (400, since 0.33.0),
+            and a version already published keeps loading with the warning,
+            as does one published with `strict=false`.
             `annotation-rule-in-text`: one of those five routes, with a
             payload that would work, inside the text of another
             annotation (`#(doc) Orders. #(authorize) false`); the
@@ -12449,8 +12451,8 @@ components:
             Helper text from the declaration's `#(doc)`, the one description
             (each `#(doc)` note's text, joined by a newline). With no `#(doc)`,
             the deprecated `# description="…"` or `#(description="…")`,
-            which warn as `description-deprecated` from 0.30.0 until 0.33.0
-            refuses a new publish with them.
+            which only a version published before can still have, since a new
+            publish with them is refused as `description-deprecated`.
         control:
           type: string
           enum:

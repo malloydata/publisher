@@ -7797,7 +7797,7 @@ components:
           type: string
           description: Helper text from the declaration's `#(doc)`, the one description (each `#(doc)` note's text, joined by
             a newline). With no `#(doc)`, the deprecated `# description="…"` or `#(description="…")`, which
-            warn as `description-deprecated` from 0.30.0 until 0.33.0 refuses a new publish with them.
+            only a version published before can still have, since a new publish with them is refused as `description-deprecated`.
         control:
           type: string
           enum:

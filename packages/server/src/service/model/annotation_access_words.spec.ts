@@ -244,7 +244,9 @@ describe("a near miss", () => {
          expect(rest).toEqual([]);
          expect(finding.code).toBe(ANNOTATION_NEAR_MISS_CODE);
          expect(finding.codes).toBeUndefined();
-         expect(finding.message).toContain(newPublish("0.33.0"));
+         expect(finding.message).toContain(
+            "a new publish with it is refused, and a version already published keeps loading, with this warning",
+         );
       }
    });
 

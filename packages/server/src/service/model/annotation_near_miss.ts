@@ -71,8 +71,7 @@ import {
    marksAgentHidden,
    MATERIALIZATION_NEAR_MISS_CODE,
    MATERIALIZE_V2_ROUTES,
-   NEAR_MISS_ENFORCED_IN,
-   newPublishRefused,
+   NEW_PUBLISH_REFUSED,
    payloadOfNote,
    PUBLISHER_ROUTES,
    publisherRouteOf,
@@ -1015,9 +1014,7 @@ export function annotationNearMisses(
       const materialization =
          MATERIALIZATION_ROUTES.has(intended.route) &&
          !MATERIALIZE_V2_ROUTES.has(routeOfNote(note.text.trimStart()) ?? "");
-      const later = materialization
-         ? ""
-         : `; ${newPublishRefused(NEAR_MISS_ENFORCED_IN)}`;
+      const later = materialization ? "" : `; ${NEW_PUBLISH_REFUSED}`;
       findings.push({
          route: intended.route,
          outcome: materialization ? "malformed" : "unservable",
