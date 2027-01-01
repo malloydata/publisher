@@ -207,52 +207,6 @@ export function relationsReached(
    return reached;
 }
 
-/** By connection, each dialect that the relations of a model's `contents` were compiled in. */
-export function dialectsOf(
-   contents: Readonly<Record<string, unknown>> | undefined,
-): Map<string, Set<string>> {
-   const dialects = new Map<string, Set<string>>();
-   walkStructs(contents, contents, (struct) => {
-      const { connection, dialect } = struct;
-      if (typeof dialect !== "string" || !relationKey(struct)) return;
-      const held = dialects.get(connection as string) ?? new Set();
-      dialects.set(connection as string, held.add(dialect));
-   });
-   return dialects;
-}
-
-/**
- * The first connection that `query` reaches a relation on and that is of another
- * dialect now than the one the relation was compiled in, by the walk of
- * {@link relationsReached}. One whose dialect `dialectNow` does not tell is passed over.
- */
-export function changedDialect(
-   { query, contents, build = false }: CompiledQuery,
-   dialectNow: (connectionName: string) => string | undefined,
-): { connectionName: string; expected: string; found: string } | undefined {
-   let changed: ReturnType<typeof changedDialect>;
-   walkStructs(
-      query,
-      contents,
-      (struct) => {
-         const { connection, dialect } = struct;
-         if (changed || typeof dialect !== "string" || !relationKey(struct)) {
-            return;
-         }
-         const found = dialectNow(connection as string);
-         if (found !== undefined && found !== dialect) {
-            changed = {
-               connectionName: connection as string,
-               expected: dialect,
-               found,
-            };
-         }
-      },
-      build ? (struct) => isStoredUpstream(struct, query) : undefined,
-   );
-   return changed;
-}
-
 /**
  * The handle keys of the SQL texts with something inside them that a query
  * reaches, by {@link wordsAroundEmbeds}. Texts with the same words share an

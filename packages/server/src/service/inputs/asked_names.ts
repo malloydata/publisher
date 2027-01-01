@@ -32,6 +32,8 @@ export interface LedElsewhere {
 export class AskedNames {
    /** The recorded tables that a name of theirs no longer leads to, by `inputKey`. */
    readonly refused: ReadonlyMap<string, LedElsewhere>;
+   /** Of `refused`, by the table that the name leads to now: what compiles again reads that one. */
+   readonly ledTo: ReadonlyMap<string, LedElsewhere>;
    /** By connection, those with no input too. */
    readonly otherDialect: ReadonlyMap<
       string,
@@ -51,6 +53,7 @@ export class AskedNames {
       ) => ConnectionNow | undefined,
    ) {
       const refused = new Map<string, LedElsewhere>();
+      const ledTo = new Map<string, LedElsewhere>();
       for (const { connection, asked, held } of readAt) {
          const key = inputKey(connection, held);
          this.recorded.add(key);
@@ -59,12 +62,14 @@ export class AskedNames {
          const leads = leadsTo(now, asked, held);
          if (leads === "undetermined") this.undetermined.add(key);
          else if (leads !== "there") {
-            refused.set(key, {
+            const led: LedElsewhere = {
                kind: "resolves_elsewhere",
                asked,
                held,
                now: leads.now,
-            });
+            };
+            refused.set(key, led);
+            if (led.now !== null) ledTo.set(inputKey(connection, led.now), led);
          }
       }
       const other = new Map<string, { expected: string; found: string }>();
@@ -77,6 +82,7 @@ export class AskedNames {
          else if (found !== expected) other.set(name, { expected, found });
       }
       this.refused = refused;
+      this.ledTo = ledTo;
       this.otherDialect = other;
       this.dialectUnknown = unknown;
    }

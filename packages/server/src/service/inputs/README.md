@@ -34,6 +34,7 @@ What it does not do:
 ## Interface
 
 **Public files:** `binding_check.ts`, `capture.ts`, `capture_requests.ts`, `capture_tries.ts`, `check_state.ts`,
+`connection_fit.ts`, `package_fit.ts`,
 `contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
 `duckdb_release_reads.ts`, `embedded_texts.ts`, `input_state.ts`, `kept_contract.ts`, `live_checks.ts`,
 `missing_inputs.ts`, `model_reads.ts`, `package_data.ts`, `permit.ts`, `permit_proof.ts`,
@@ -90,6 +91,10 @@ The other outside imports below are ratchet entries in
   environment's connections and the contracts of the versions it holds
   ([`held_inputs.ts`](./held_inputs.ts)). It answers permits, checks a version
   on request, and says how its inputs stand.
+- [`connection_fit.ts`](./connection_fit.ts): whether the connections still fit what was
+  compiled, for a version (`live_checks.ts`) and for a package with none
+  ([`package_fit.ts`](./package_fit.ts), which `package/package.ts` asks through). It opens a
+  connection where only that tells its dialect, once for all that ask.
 - [`where_read.ts`](./where_read.ts): where a connection reads a table that a model asks
   for, by its settings alone. [`asked_names.ts`](./asked_names.ts) compares that with where
   a version read it (`readAt` and `dialects` of its version file): which tables a name no
@@ -267,7 +272,11 @@ passes or a host's record says so.
   on transient failures; [`contract_schemas.ts`](./contract_schemas.ts)
   (`ContractSchemas`) answers a compile's schema fetches from the stored
   contract, only for exactly the read asked for, so a served version
-  compiles as it did at capture.
+  compiles as it did at capture. It finds a table by the name asked for, at the
+  place that the version file records, or else that the settings say
+  (`where_read.ts`), or else one that the contract has. It trusts the
+  contract there, so no lookup may go without the check of `asked_names.ts`,
+  which every query and build asks.
 - **Check:** [`binding_check.ts`](./binding_check.ts) compares an inferred
   contract column by column with the live schema, read past the schema
   cache without writing it

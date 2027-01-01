@@ -882,6 +882,12 @@ with `extract-origin-changed`, the host reads the build plan again. While it can
 does not answer, the build plan keeps the earlier address, and each run that names it answers 409
 and tries to make the plan again.
 
+Where the edit also sends a table name that the extract reads to another table (another default project on
+BigQuery, or another storage destination), no build of it runs until the connection is set back, or a new
+version is published (a package with no version is reloaded instead): each fails with `load-table-resolves-elsewhere`
+([When a connection no longer fits a version](inputs.md#when-a-connection-no-longer-fits-a-version)). The exception
+is a contract that holds the name under two projects ([One name under two projects](inputs.md#when-a-connection-no-longer-fits-a-version)).
+
 A new address starts with no generation. Whatever moved it (an edit to the query or to a
 definition it reads, its `into=`, or a connection's dataset), its readers answer 409
 `SOURCE_REFUSED` (`load-table-unbuilt`) until a generation of the new address is built and bound: a generation

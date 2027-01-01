@@ -205,6 +205,7 @@ it("checks its inputs again inside its transaction, on the origin that it just r
       }),
       connections: () => ({
          edits: () => 0,
+         openedDialect: () => undefined,
          settings: () => ({
             config: { name: "duck", type: "duckdb" } as never,
             editedAt: new Date(0),

@@ -465,7 +465,10 @@ export function atStart(
                held,
                all,
                (name) => dialectOf(environment, name),
-               { isPart: part !== undefined },
+               {
+                  isPart: part !== undefined,
+                  readAt: file?.version.readAt,
+               },
             );
          };
          // A file has a listing, or it is of no version that a start makes.

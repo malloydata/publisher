@@ -1,7 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { BigQueryConnection } from "@malloydata/db-bigquery";
+import { describe, expect, it, spyOn } from "bun:test";
 import { managedSchemas } from "../connections/connection_type";
 import { leadsTo, type ReadsThrough, whereRead } from "./where_read";
 
@@ -147,6 +148,14 @@ describe("whether a name leads where it led", () => {
          "dest.d.t",
          { now: null },
       ],
+      // It was read for a package that nothing moves, and its destination is not asked.
+      [
+         "the connection's own catalog, where it has a storage destination",
+         managed("dest", ["d"]),
+         "d.t",
+         "lake.d.t",
+         "there",
+      ],
       [
          "another server's, by a longer path",
          { name: "up", connectionType: "publisher" },
@@ -173,4 +182,45 @@ describe("whether a name leads where it led", () => {
    it.each(cases)("%s", (_, on, asked, held, leads) => {
       expect(leadsTo(on, asked, held)).toEqual(leads);
    });
+});
+
+describe("the spelling of where BigQuery reads a name", () => {
+   it.each(["p", "p-1", "1p", "example.com:p", "P_2"])(
+      "is that of its client, in the project %s",
+      async (projectId) => {
+         const connection = new BigQueryConnection("bq", undefined, {
+            projectId,
+         });
+         const described = spyOn(
+            connection as unknown as {
+               getTableFieldSchema(path: string): Promise<unknown>;
+            },
+            "getTableFieldSchema",
+         ).mockResolvedValue({ schema: { fields: [] } });
+         const names = [
+            "d.t",
+            "D.T",
+            "`d`.t",
+            "d.`t`",
+            "`d`.`t`",
+            "d.`t.u`",
+            "d.`t u`",
+            "`d.t`",
+            "q.d.t",
+            "q-1.d.t",
+            "`q`.d.t",
+            "`q.d.t`",
+            "d.`events_*`",
+         ];
+         const { schemas, errors } = await connection.fetchSchemaForTables(
+            Object.fromEntries(names.map((name) => [name, name])),
+            {},
+         );
+         expect(errors).toEqual({});
+         expect(
+            names.map((name) => whereRead(bigQuery(projectId), name)),
+         ).toEqual(names.map((name) => ({ at: schemas[name].tablePath })));
+         described.mockRestore();
+      },
+   );
 });

@@ -15,36 +15,35 @@
  * generates, and checks neither, nor the schema against the table. So an
  * answer is given only for exactly the read the compile asked for (its path
  * or SQL, connection, dialect and kind), with no field expression; anything
- * else is refused before it can reach SQL. A handle bound to another target is
- * a later change (inputs.md, §3).
+ * else is refused before it can reach SQL. A table is found by the name asked
+ * for, at the place where the contract says that it was read: whether the
+ * connection's settings still lead the name there is asked before each query and
+ * build (`asked_names.ts`), never here.
  *
  * Pure: reads only the contract it is handed.
  */
 
 import { getDialect } from "@malloydata/malloy";
-import { underBigQueryProject } from "../connections/connection_type";
-import type { SQLSourceDef, TableSourceDef } from "@malloydata/malloy";
-import { extractTargetTableOf } from "../extracts/extract_scan";
-import { inputKey } from "../model/ir/column_reads";
 import {
-   destinationTablePath,
-   type DestinationMove,
-} from "../materialization/domain/destination_table_path";
-import { otherPathsOf, type VersionContract } from "./contract";
+   isInSomeBigQueryProject,
+   PACKAGE_SANDBOX_CONNECTION,
+} from "../connections/connection_type";
+import type { SQLSourceDef, TableSourceDef } from "@malloydata/malloy";
+import {
+   extractTargetTableOf,
+   isPlaceOfExtract,
+} from "../extracts/extract_scan";
+import { inputKey, inputOfKey } from "../model/ir/column_reads";
+import {
+   type ContractRelease,
+   otherPathsOf,
+   type VersionContract,
+} from "./contract";
 import { schemaRefusal } from "./schema_shape";
+import { type ReadsThrough, whereRead } from "./where_read";
 
 /** What says where a connection reads the table a compile asks it for. */
-export interface ConnectionReads {
-   name: string;
-   connectionType?: string;
-   /**
-    * On a BigQuery connection, the project its configuration names for a table
-    * written without one (`bigQueryDefaultProject`). Absent on any other, and
-    * where only the credential says it.
-    */
-   bigQueryProject?: string;
-   /** How it moves an ordinary table to its storage destination, when it does. */
-   movesTo?: DestinationMove;
+export interface ConnectionReads extends ReadsThrough {
    /**
     * The path it answers each of its package's extract targets at, by target
     * (`extractTargetTableOf`), both lower case.
@@ -52,11 +51,29 @@ export interface ConnectionReads {
    extractAddresses: ReadonlyMap<string, string>;
 }
 
-/** Where the contract holds the table a compile asked for. */
-interface HeldTable {
-   handle: string;
-   /** It is an extract's target, whose state is the extract binder's. */
-   extractTarget?: true;
+/** Table `held`, which the name `asked` was read at. */
+export interface ReadAt {
+   connection: string;
+   asked: string;
+   held: string;
+}
+
+/** Where the contract holds the table a compile asked for, or why no one can say. */
+type HeldTable =
+   | {
+        handle: string;
+        /** It is an extract's target, whose state is the extract binder's. */
+        extractTarget?: true;
+     }
+   | { refused: string };
+
+const UNDER_SEVERAL =
+   "The version's contract holds this table under more than one project, and its connection names none. Set the connection's defaultProjectId, or publish a new version.";
+
+/** Publisher before 0.31.0 does not. A build from source is 0.0.0. */
+function saysEachPath(release: ContractRelease | undefined): boolean {
+   const [major, minor] = (release?.publisher ?? "0.1").split(".").map(Number);
+   return major !== 0 || minor === 0 || minor >= 31;
 }
 
 export class ContractSchemas {
@@ -64,8 +81,12 @@ export class ContractSchemas {
    /** The handles held for a path another than the handle, by the path asked. */
    private readonly readElsewhere = new Map<string, string[]>();
    private readonly sql = new Map<string, unknown>();
+   /** Whether it says every path that a table was asked for by (`InputContract.alsoAskedAs`). */
+   private readonly saysEachPath: boolean;
 
-   constructor(contract: VersionContract) {
+   /** `readAt`: where the version was compiled to read its names, once it was (`VersionFile`). */
+   constructor(contract: VersionContract, readAt: readonly ReadAt[] = []) {
+      this.saysEachPath = saysEachPath(contract.capturedBy);
       for (const input of contract.inputs) {
          if (input.schema === undefined) continue;
          if (input.kind === "table") {
@@ -87,6 +108,12 @@ export class ContractSchemas {
             );
          }
       }
+      for (const { connection, asked, held } of readAt) {
+         const key = inputKey(connection, asked);
+         if (this.readElsewhere.get(key)?.includes(held)) {
+            this.readElsewhere.set(key, [held]);
+         }
+      }
    }
 
    /** Whether the contract holds table `tablePath` on `connectionName`. */
@@ -95,19 +122,24 @@ export class ContractSchemas {
    }
 
    /**
-    * Where the contract holds the compile's read of `path` on connection
-    * `on`: at `path` itself, or at the path the connection reads `path` at,
-    * derived from the connection, never from the contract alone. An extract's
-    * target is held at that extract's own address and nowhere else, so a
-    * contract that names another table for it leaves the read to the extract
-    * binder. Any other table: on a connection with a storage destination,
-    * where it moves the table to (`destinationTablePath`); on any other
-    * DuckLake connection, under its own catalog (`<connection>.<path>`); on a
-    * BigQuery connection, a path of a dataset and a table under the project its
-    * configuration names ({@link underBigQueryProject}). Only when the
-    * contract holds the table there as read for `path` (named, as Malloy names
-    * every table read, `<connection>:<path>`). Undefined when it does not hold
-    * the read.
+    * Where the contract holds the compile's read of `path` on connection `on`: at
+    * `path` itself; or as read for `path` (named, as Malloy names every table read,
+    * `<connection>:<path>`), where the settings lead `path` ({@link whereRead}), or else
+    * at a place that it was read at. So a changed setting compiles nothing anew.
+    * Where they lead the name to no table, none is. Where they cannot say a place, no
+    * check of the names refuses what is answered here. So a `publisher` connection is
+    * answered no other place; and a BigQuery connection that names no project the one
+    * table that the contract has for the name, or why it is none of several.
+    *
+    * A contract from before 0.31.0 names one path of each table. Where it holds a table
+    * of that dataset and name under another project, and does not say that `path` was
+    * read there, it may have been: that table is the answer, and the check of the
+    * names refuses it.
+    *
+    * An extract's target is held at that extract's own address and nowhere else, so a
+    * contract that names another table for it leaves the read to the extract binder; and
+    * no other name is answered an extract's copy. A package's own `duckdb` reads a name
+    * as it is. Undefined when the contract does not hold the read.
     */
    heldTable(on: ConnectionReads, path: string): HeldTable | undefined {
       const held = this.readElsewhere.get(inputKey(on.name, path)) ?? [];
@@ -121,16 +153,35 @@ export class ContractSchemas {
             : { handle, extractTarget: true };
       }
       if (this.holdsTable(on.name, path)) return { handle: path };
-      const readAt = on.movesTo
-         ? destinationTablePath(path, on.movesTo)
-         : on.connectionType === "ducklake"
-           ? `${on.name}.${path}`
-           : on.bigQueryProject !== undefined
-             ? underBigQueryProject(on.bigQueryProject, path)
-             : undefined;
-      return readAt !== undefined && held.includes(readAt)
-         ? { handle: readAt }
-         : undefined;
+      if (on.name === PACKAGE_SANDBOX_CONNECTION) return undefined;
+      const place = whereRead(on, path);
+      const led = "undetermined" in place ? place.placeholder : place.at;
+      if (led === null) return undefined;
+      if (led !== undefined && held.includes(led)) return { handle: led };
+      const isUnsaid = "undetermined" in place;
+      if (isUnsaid && led === undefined) return undefined;
+      const [handle, ...others] = (
+         held.length > 0 ? held : this.mayBeReadAt(on, path)
+      ).filter((at) => at !== led && !isPlaceOfExtract(on.name, path, at));
+      if (handle === undefined) return undefined;
+      return isUnsaid && others.length > 0
+         ? { refused: UNDER_SEVERAL }
+         : { handle };
+   }
+
+   /** The tables that `path` may have been read at, where the contract does not say that it was. */
+   private mayBeReadAt(
+      { name, connectionType }: Pick<ReadsThrough, "name" | "connectionType">,
+      path: string,
+   ): string[] {
+      if (this.saysEachPath || connectionType !== "bigquery") return [];
+      return [...this.tables.keys()]
+         .map(inputOfKey)
+         .filter(
+            ({ connectionName, handle }) =>
+               connectionName === name && isInSomeBigQueryProject(handle, path),
+         )
+         .map(({ handle }) => handle);
    }
 
    /** Whether the contract holds the `.sql()` read of `selectStr` on `connectionName`. */
@@ -159,7 +210,9 @@ export class ContractSchemas {
          inputKey(connectionName, tablePath),
       );
       const schema =
-         tablePath === handle || readAs?.includes(handle)
+         tablePath === handle ||
+         readAs?.includes(handle) ||
+         (!this.saysEachPath && isInSomeBigQueryProject(handle, tablePath))
             ? { ...(held as object), name: `${connectionName}:${tablePath}` }
             : held;
       const refused = refusedAnswer(schema, {
@@ -255,9 +308,11 @@ function refusedAnswer(
       } catch {
          dialect = undefined;
       }
-      const checked = dialect?.sqlValidateTableName(asked.tablePath);
-      if (checked && (!checked.ok || checked.canonical !== asked.tablePath)) {
-         return refuse(`its table path is not canonical`);
+      for (const path of [asked.tablePath, readAt]) {
+         const checked = dialect?.sqlValidateTableName(path);
+         if (checked && (!checked.ok || checked.canonical !== path)) {
+            return refuse(`its table path is not canonical`);
+         }
       }
    }
    if (asked.selectStr !== undefined && s.selectStr !== asked.selectStr) {

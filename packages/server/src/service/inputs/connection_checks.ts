@@ -128,7 +128,7 @@ interface LastWake {
  * check is everybody's: the signal that stops the query or build that started
  * it, its deadline and its session must not reach the reads.
  */
-const outsideCallers = AsyncLocalStorage.snapshot();
+export const outsideCallers = AsyncLocalStorage.snapshot();
 
 export class ConnectionChecks {
    private running?: Check;
@@ -455,8 +455,16 @@ const logFailure = (error: unknown): void => {
    });
 };
 
-/** The one wait of a read for a check. */
-const WAIT_MS = 5_000;
+export const systemClock: CheckClock = {
+   now: () => new Date(),
+   after: (ms, then) => {
+      const timer = setTimeout(then, ms);
+      return () => clearTimeout(timer);
+   },
+};
+
+/** The one wait of a read for a check, or for a connection to open. */
+export const WAIT_MS = 5_000;
 
 /** Whether `check` ended within `waitMs`, by default the time a read waits for one. The check goes on either way. */
 export function endedInTime(

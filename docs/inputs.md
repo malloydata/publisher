@@ -318,12 +318,11 @@ a new version is published, also with `refuseOnDrift` off
 ([§6](#when-a-connection-no-longer-fits-a-version)). And with `refuseOnDrift` off, any other break is only
 reported for every other source.
 
-A package served with no version has no contract, but it is held to the kind of each connection too:
-a query or a report tile over a source compiled for another kind of database than its connection is
-now answers 409 `SOURCE_REFUSED`, under every setting, until the connection is set back or a reload
-succeeds. A build compiles the models again, for the database as it is now. The kind is read from
-the connection's settings, and nothing is asked of a database. A `publisher` connection is held to
-this while it is open, by the kind of its remote. `/status` does not list these refusals.
+A package served with no version has no contract, but its connections have to fit it in the same way:
+what reads a connection that became another kind of database, or a table name that now leads to another
+table, answers 409 `SOURCE_REFUSED`, under every setting, until the connection is set back or a reload
+succeeds ([§6](#when-a-connection-no-longer-fits-a-version)). Until then a build of it fails in the same
+way, and a table that is stored already stays as it is.
 
 A source that is answered from a stored table reads that table, and not what the table was built from.
 Where a break is only reported, the table can be built again over the changed input, and what reads the
@@ -739,9 +738,20 @@ managed connection with a storage destination reads it where it moves to on that
 compiled read names that path, so the contract holds the input under it, and the check reads the
 table again as the model wrote it, so the connection resolves it as the compile did. A column
 dropped or retyped there, or the table dropped, refuses the sources that read it (`SOURCE_REFUSED`,
-with `load-type-field-*` or `load-table-missing`), and its siblings keep serving. Under enforce, such a
-table compiles against the contract's schema, which answers only at the path the connection itself
-reads it at (derived from the connection, never from the contract). A table that is gone from the
+with `load-type-field-*` or `load-table-missing`), and its siblings keep serving. A
+compile finds such a table in the contract by the name that the model writes, at the path where it was
+read, also where a changed setting leads the name elsewhere since: then nothing compiles again and nothing
+is captured, and what reads the table [is refused](#when-a-connection-no-longer-fits-a-version). Where a
+BigQuery connection names no project, the table is the one that the contract holds for the name under a
+project.
+If it holds the name under several, the model file that reads it does not answer, its other sources
+included, until the connection names one of those projects, or a new version is published. On a `publisher` connection, whose settings cannot say where a name
+leads, the table is captured again instead. A contract from before 0.31.0 names one path of each table. Where it holds a BigQuery
+table under another project than the one the connection names, and does not say that the shorter name
+was read there too, that table is taken for the one that was read, and a source that uses the shorter name
+is refused, and with it one that names that table in full. If such a contract holds the table in full under both projects, the source is refused even when
+the project did not change. Publish a new version, whose contract names every path, or set the project back
+if it changed. A table that is gone from the
 destination is refused as missing (`load-table-missing`), not left unchecked. An extract's target, which an extract-bound connection answers at one of its
 extract addresses, is no input: the generation bound to it is read at a fixed
 snapshot, so a later change to its table is not read. What its build reads is checked before it writes
@@ -865,8 +875,8 @@ input that this check cannot read, as when its warehouse does not answer, fails 
 input that only gained columns or widened, a refusal only a host's binding record set, and a break that is
 only reported: with `refuseOnDrift` off, or under [`inputs.policy`](#2-contracts) `host` while the host has
 not named the contract. The last has three exceptions, where a break stops the build all the same: a source
-with an access rule, a connection that became another kind of database, and, for a build of a stored
-table, a table name that leads to another table ([§6](#when-a-connection-no-longer-fits-a-version)). In 0.30.0 this held for one mismatch: a column whose new type is one DuckDB 2.0 itself makes of
+with an access rule, a connection that became another kind of database, and a table name that leads to
+another table ([§6](#when-a-connection-no-longer-fits-a-version)). In 0.30.0 this held for one mismatch: a column whose new type is one DuckDB 2.0 itself makes of
 the type the version was published with (`TIMESTAMP` to `TIMESTAMP WITH TIME ZONE`, `DOUBLE` to
 `HUGEINT`), named in the finding's `detail.retypedByRelease`, and an input still waiting for its
 first check after such an upgrade ([§4](#4-the-binding-check), after each load). From 0.31.0 a build is
@@ -1055,10 +1065,13 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 
 ### When a connection no longer fits a version
 
-A change of a connection's settings can send a table name to another table: another default project
-on BigQuery, or another storage destination, say. A query that reads that name is refused, and so is a
-build of a stored table over it (`load-table-resolves-elsewhere`), under every value of `inputs.policy` and
-with `refuseOnDrift` off.
+Two changes of a connection refuse what reads through it, under every value of `inputs.policy` and
+with `refuseOnDrift` off:
+
+- **a table name leads to another table** (`load-table-resolves-elsewhere`): another default project
+  on BigQuery, or another storage destination, say;
+- **the connection is another kind of database** (`load-table-unreadable`): the SQL of the version is
+  written for the old one. An extract that writes to the connection is not built either.
 
 There are two ways out.
 
@@ -1066,17 +1079,48 @@ There are two ways out.
 2. **Publish a new version that fits.** Raise `version` in `publisher.json`, change what is listed
    here, and publish. The old version stays refused.
 
-| What you want | What to change in the files |
+| What changed | What to change in the files |
 | --- | --- |
-| The new table | nothing but `version`. A publish reads the table that the name leads to now |
-| The old table | on BigQuery, write its full path: `project.dataset.table`. Elsewhere, set the connection back |
+| A table name leads elsewhere, and you want the new table | nothing but `version`. A publish reads the table that the name leads to now |
+| A table name leads elsewhere, and you want the old table | on BigQuery, write its full path: `project.dataset.table`. Elsewhere, set the connection back |
+| Another kind of database | the names in `connection.table()`, where the new database keeps the tables under others; the text of each `connection.sql()`; functions of the old database, such as those written with `!`; and the column types that a declared type names. Compile the package against the new connection before you publish it (`compile_model` at scope `package`, or a publish with `dryRun=true`) |
 
 Stored tables and extracts of the new version are built again where the new connection leads.
 
+**One contract for two environments** (`contractLocation`) fits both only where their connections lead each
+table name to the same table. Where the default project or the storage destination differs, the second
+environment refuses what reads the table, and leaves the contract as it is. Name a contract for each, captured
+there.
+
+**A package with no version** has nothing to publish. Set the connection back, and it answers again
+with no reload. Or change its files as above, and reload it (`?reload=true`, or `reload_package`). Until
+then it is not loaded again by itself, a build of what is refused fails, and `/status` lists it under
+`loadErrors` with `stale: true`, so `/health/readiness?strict=true` answers 503. A build, and the SQL that a compile shows, are refused also for a
+source that names in full the table that another name leads to now.
+
+The kind of a `publisher` connection is its remote's, and only the open connection tells it. After an
+edit of any connection of the environment, the next query that reads through one opens it
+first, and waits up to 5 seconds. A connection that does not open is tried again after a minute; until
+then the query answers 503 `INPUT_CHECK_PENDING`. For a package with no version, it answers that only
+while the connection is still opening, and the connection's own error once that has failed: a refused
+access token, say, with what to do.
+
 **What is not noticed.** Another default schema, database or search path on Postgres, MySQL,
 Snowflake, Databricks, Trino or SQL Server; another database behind the same kind of connection; and
-another credential on a BigQuery connection that names no project. Only the columns are compared
-there, and a table with the same columns answers. After such an edit, publish a new version.
+another credential on a BigQuery connection that names no project, or a BigQuery connection that
+names one since; a BigQuery name that is written whole in one pair of backticks
+(`` `dataset.table` ``), of which the contract does not say the project; an edit on the remote server of a
+`publisher` connection that leads a name to another table; and a table name inside the text of a `connection.sql()`, which
+the database resolves. Only the columns are compared there, and a table with the same columns
+answers. For a package with no version, nothing is. After such an edit, publish a new
+version, or reload a package that has none.
+
+**One name under two projects.** A contract can hold one BigQuery name, `dataset.table`, under two projects. A server that
+starts without the version's compiled files then reads the name in the project that the connection names now,
+if it is one of the two, and refuses nothing.
+An extract that reads such a name follows an edit of the project once its build plan is made again, also
+where the compiled files are in place: the next build then reads the table there. Publish a new version,
+whose contract holds the name under one project.
 
 ### A contract captured by another release
 
@@ -1085,7 +1129,8 @@ and native type, and a record's members. Since 0.26.0 it also records that relea
 `capturedBy`: `publisher`, the Publisher version, and `malloy`, the Malloy
 version whose connections read the schema. `formatVersion` stays 1. A contract captured before
 0.26.0 has no `capturedBy` and is read, checked and honoured exactly as one that has it; the field
-is informational and never a reason to refuse a contract.
+is informational and never a reason to refuse a contract. It also says whether the contract
+names every path that a table was read by, as one from 0.31.0 on does.
 
 A later release, or a rollback to an earlier 0.26.0 or later one, can read an unchanged table
 with another spelling (a rollback to 0.25.x has none of what follows, and refuses as 0.25.x did): a catalog reader that reports `TIMESTAMP WITH TIME ZONE` where another reported
@@ -1551,7 +1596,7 @@ code upper-cased.
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist: the database's own error for that one table (DuckDB's `Table with name … does not exist`, Postgres's `relation "…" does not exist` or db-postgres's empty schema read, BigQuery's `Not found: Table`, MySQL's `doesn't exist`, SQL Server's `Invalid object name`, Databricks's `TABLE_OR_VIEW_NOT_FOUND`, Trino's `Table '…' does not exist`, a local file not found), still missing on a second read a few seconds later (0.25.1) | the sources on the handle, with dependents |
 | `load-sql-refused` | error | DuckDB says the SQL of a `.sql()` input is itself wrong: a syntax error, or, under a contract captured on DuckDB 1.x, a function it does not have or one that does not take the types it is given (0.30.0). Under a contract captured on DuckDB 2.0, or once a check has read the input on it, the last two are `load-check-incomplete`: the SQL ran there, so the data made it fail, as a CSV with no rows yet does. DuckDB's error can name values, so only the server log carries it. A later check reads it again, since the types an input is read with can come back | the same |
-| `load-table-unreadable` | error | a declared contract's type check failed other than by a missing field or a type mismatch, or an extract the binder refused with no code of its own. Since 0.25.1 a read the database refused (permission denied, or Snowflake's `does not exist or not authorized`) is no longer reported as it: it is `load-check-incomplete` | the same |
+| `load-table-unreadable` | error | a declared contract's type check failed other than by a missing field or a type mismatch, or an extract the binder refused with no code of its own. Since 0.25.1 a read the database refused (permission denied, or Snowflake's `does not exist or not authorized`) is no longer reported as it: it is `load-check-incomplete`. Also a connection that was removed, or that is another kind of database than the version was compiled for ([§6](#when-a-connection-no-longer-fits-a-version)) | the same |
 | `load-table-resolves-elsewhere` | error | since 0.33.0: the settings of a connection send a table name to another table than the one that the version was published with. Set them back, or publish a new version ([§6](#when-a-connection-no-longer-fits-a-version)) | the sources that read the table, with dependents, under every policy |
 | `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone, an unreachable connection included, is `load-check-incomplete` | the same |
 | `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, or (from 0.33.0) can never be built as its model is written, so no stored table satisfies its source's contract; `why` then gives the reason code and says that it does not clear by itself | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |

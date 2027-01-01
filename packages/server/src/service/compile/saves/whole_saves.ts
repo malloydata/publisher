@@ -395,7 +395,7 @@ export function dialectsNamed({
  * `contract` has. The query of an extract is no file's, so the job was not given all
  * that it reads.
  */
-function placesOf(
+export function placesOf(
    inputs: readonly GivenInput[],
    contract: VersionContract | undefined,
 ): VersionFile["readAt"] {

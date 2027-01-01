@@ -14,6 +14,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { canonicalJson } from "../address/digest";
+import { recordConnectionType } from "../connections/connection_type";
 import { backgroundWorkInFlight } from "../core/background_work";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import {
@@ -656,6 +657,43 @@ describe("a capture over the contract file of a 0.30.x server", () => {
          readings: file.upstreamSchemas,
          missing: [],
          withCredential: [],
+         readNow: [],
+         fileHeldAll: true,
+      });
+   });
+
+   it("reads nothing where the connection leads the name to another table than the file holds", async () => {
+      const [input] = (await fileOf(SOURCE)).inputs;
+      // As another environment captured it, whose catalog has another name.
+      const file = contractOf([
+         {
+            ...input!,
+            connectionName: "lake",
+            handle: "old.main.t",
+            schema: {
+               ...(input!.schema as object),
+               connection: "lake",
+               name: "lake:t",
+               tablePath: "old.main.t",
+            },
+         },
+      ]);
+      const on = recordConnectionType(
+         new Proxy(noReads(), {
+            get: (target, key) =>
+               key === "name" ? "lake" : Reflect.get(target, key),
+         }),
+         "ducklake",
+      );
+      const { model, finish } = await capture(
+         "source: s is lake.table('t') extend { except: secret }",
+         on,
+         file,
+      );
+      expect(model).toBeDefined();
+      expect(await finish(noTypes)).toMatchObject({
+         inputs: file.inputs,
+         missing: [],
          readNow: [],
          fileHeldAll: true,
       });

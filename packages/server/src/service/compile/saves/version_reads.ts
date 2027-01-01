@@ -41,8 +41,8 @@ export class ContractLacksInputError extends Error {
 /**
  * Why `lacking` is not found, where a BigQuery connection is the cause: its
  * configuration names no project (no `defaultProjectId`, no key, no
- * `billingProjectId`), so no one can say under which project the contract
- * holds a table written as a dataset and a table. Undefined: another cause.
+ * `billingProjectId`), and the contract does not hold the table, written as a
+ * dataset and a table, under one project alone. Undefined: another cause.
  * The names are told as JSON strings, not as Malloy.
  */
 function projectUnsaid(
@@ -61,7 +61,7 @@ function projectUnsaid(
          : [];
    });
    if (tables.length === 0) return undefined;
-   return `The version's contract holds ${tables.join(", ")} under a BigQuery project, and the connection's configuration names none (no defaultProjectId, no service account key, no billingProjectId), so the table cannot be found there. Set defaultProjectId on the connection, or write the table as project.dataset.table.`;
+   return `The version's contract does not hold ${tables.join(", ")} under one BigQuery project alone, and the connection's configuration names none (no defaultProjectId, no service account key, no billingProjectId). Set defaultProjectId on the connection, or write the table as project.dataset.table.`;
 }
 
 /** What a job is given at once, and how it reads the rest. */
@@ -95,10 +95,17 @@ export function readsOfContract(
    connections: Connections,
    dialectOf: (name: string) => Promise<string | undefined>,
    /** The contract is known to lack some: what reads those is refused, and the rest compiles. */
-   { isPart = false }: { isPart?: boolean } = {},
+   {
+      isPart = false,
+      readAt,
+   }: {
+      isPart?: boolean;
+      /** Where the version was compiled to read its names, where that is known. */
+      readAt?: Parameters<typeof heldByContract>[1];
+   } = {},
 ): VersionReads {
    const dialects = dialectsOf(contract);
-   const heldFor = heldByContract(contract);
+   const heldFor = heldByContract(contract, readAt);
    const typesOf = (connectionName: string, schema: object) => {
       const { tablePath: table } = schema as TableSourceDef;
       const types =
@@ -123,7 +130,7 @@ export function readsOfContract(
          input.kind === "table"
             ? held.table(input.name)
             : await held.sql(input.sql);
-      if (!found) return undefined;
+      if (!found || "unfinished" in found) return undefined;
       if ("refused" in found) {
          return { ...input, schema: null, refused: found.refused };
       }
