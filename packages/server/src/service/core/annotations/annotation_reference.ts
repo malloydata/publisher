@@ -356,7 +356,7 @@ function routeSection(route: string, spec: RouteSpec): string {
    }
    if (spec.neverReadCode !== undefined) {
       lines.push(
-         `Not an annotation that Publisher reads. Any note on it, wherever it is written, is ${code(deprecatedRouteCode(route))}, which fails the load, with the rewrite: ${spec.replacedBy}.`,
+         `Not an annotation that Publisher reads. A note on it, in any case, on a model file, a source, a field, a join, a given, a view or a named query is ${code(deprecatedRouteCode(route))}, which fails the load, with the rewrite: ${spec.replacedBy}.`,
       );
       return lines.join("\n");
    }

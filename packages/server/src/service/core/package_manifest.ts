@@ -40,6 +40,18 @@ export type PackageManifestRead =
         message: string;
      };
 
+/** The refusal of a {@link readPackageManifest} that answers a problem. */
+export function manifestProblemError({
+   problem,
+   message,
+}: Extract<PackageManifestRead, { problem: string }>): PackageManifestError {
+   return new PackageManifestError(
+      message,
+      424,
+      problem === "unreadable" ? "file" : "text",
+   );
+}
+
 /**
  * Read the publisher.json of the package at `packagePath`: inside the package
  * only, and a JSON object or nothing. Every reader of the file goes through

@@ -10,7 +10,7 @@ import { unloadVersion } from "../../test_helpers/unload_version";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { VersionRefusedError } from "../../errors";
+import { ServiceUnavailableError, VersionRefusedError } from "../../errors";
 import { parsePackageName, VersionRef } from "../core/identity";
 import type { StartingEnvironment } from "../environment/environment";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
@@ -146,4 +146,48 @@ it("refuses a freshness at the root of publisher.json, at a publish and at a lat
    stand.held.release(NAME);
    unloadVersion(stand.server.environment, ...KEY);
    expect(await thrownBy(now())).toContain(why);
+}, 60_000);
+
+/** Each try reads the version anew, which has no contract. */
+async function triedWithNoContract(
+   root: Record<string, unknown>,
+): Promise<unknown> {
+   await stand.server.publish(FILES);
+   const before = stand.held.get(NAME)!;
+   if (before.state !== "loaded") throw new Error(before.state);
+   hasFiles(FILES, root);
+   told = { ...told, contractOf: async () => ({ state: "none" }) };
+   stand.held.hold({ ...before, uncaptured: true });
+   await stand.held.tryNow(NAME).catch(() => undefined);
+   return now().catch((error: unknown) => error);
+}
+
+it("refuses what publisher.json says of a version with no contract, as of any other", async () => {
+   const refusal = await triedWithNoContract({ freshness: { window: "24h" } });
+   expect(refusal).toBeInstanceOf(VersionRefusedError);
+   expect(String(refusal)).toContain("[freshness-key-unknown]");
+}, 60_000);
+
+const PROMPT = { retrieval: { prompts: { judge: "judge.md" } } };
+
+it("leaves a version that answers as it is when a file that publisher.json names cannot be read", async () => {
+   expect(await triedWithNoContract(PROMPT)).not.toBeInstanceOf(Error);
+}, 60_000);
+
+it("does not refuse a version for good when a file that publisher.json names cannot be read", async () => {
+   await stand.server.publish(FILES);
+   hasFiles(FILES, PROMPT);
+   stand.held.release(NAME);
+   unloadVersion(stand.server.environment, ...KEY);
+   const away = await now().catch((error: unknown) => error);
+   expect(away).toBeInstanceOf(ServiceUnavailableError);
+   expect(String(away)).toContain("To try now, reload the package.");
+
+   fs.writeFileSync(
+      path.join(stand.directory, "refused", "judge.md"),
+      "Judge it.",
+   );
+   // As a reload does.
+   await stand.held.tryNow(NAME);
+   expect(await thrownBy(now())).toBe("It was served.");
 }, 60_000);

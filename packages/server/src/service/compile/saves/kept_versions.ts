@@ -268,8 +268,8 @@ async function makeOne(
          ...(extracts && { extracts }),
       };
    }
-   // What publisher.json says cannot be served, and only a new version cures it.
-   if (why instanceof PackageManifestError) {
+   // Only a new version cures what publisher.json says; a file's error may pass.
+   if (why instanceof PackageManifestError && why.about === "text") {
       return { key: undefined, reason: why.message, isRefused: true };
    }
    return {

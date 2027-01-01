@@ -221,6 +221,11 @@ function currentRoute(route: string): string {
       : route;
 }
 
+/** The routes no release read: another case is caught, a near miss is not. */
+const NEVER_READ_ROUTES: readonly string[] = Object.keys(
+   PUBLISHER_ROUTES,
+).filter((route) => PUBLISHER_ROUTES[route]?.neverReadCode !== undefined);
+
 /** Whether Publisher reads `route`. */
 function routeIsRead(route: string): boolean {
    return route in PUBLISHER_ROUTES;
@@ -261,9 +266,10 @@ function isSwapOf(a: string, b: string): boolean {
 /**
  * Routes whose near miss must be bracketed: `#column` is far likelier the
  * renderer's `# column { width=… }` tag with its space dropped than an
- * attempt at `#(column)`, so it stays a malformed-prefix warning.
+ * attempt at `#(column)`, so it stays a malformed-prefix warning. So does
+ * `#freshness`, since a bare `# freshness` is not judged.
  */
-const BRACKETED_ROUTES: ReadonlySet<string> = new Set(["column"]);
+const BRACKETED_ROUTES: ReadonlySet<string> = new Set(["column", "freshness"]);
 
 /**
  * The bare tag words the Malloy renderer reads as its own, which a bare `#`
@@ -357,6 +363,14 @@ function misspelledOwnedRoute(name: string): Intended | undefined {
    if (/[/.:]/.test(name)) return undefined;
    const folded = foldRouteName(name);
    if (folded === "") return undefined;
+   const neverRead = NEVER_READ_ROUTES.find((r) => foldRouteName(r) === folded);
+   if (neverRead !== undefined) {
+      return {
+         spelling: `#(${neverRead})`,
+         route: neverRead,
+         retiredSpelling: true,
+      };
+   }
    let best: { route: string; distance: number } | undefined;
    for (const route of OWNED_ROUTES) {
       const target = foldRouteName(route);
@@ -1005,7 +1019,10 @@ export function annotationNearMisses(
             route: intended.route,
             outcome: "malformed",
             code: deprecatedRouteCode(intended.route),
-            message: `\`${written}\` is \`${intended.spelling}\` in another case, which is retired`,
+            message:
+               PUBLISHER_ROUTES[intended.route]?.neverReadCode !== undefined
+                  ? `\`${written}\` is not read: Publisher has no \`${intended.spelling}\` annotation`
+                  : `\`${written}\` is \`${intended.spelling}\` in another case, which is retired`,
             rewrite:
                PUBLISHER_ROUTES[intended.route]?.replacedBy ?? "remove it",
             ...where,

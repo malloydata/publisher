@@ -448,7 +448,29 @@ ${RAW} extend {
 });
 
 describe("#(freshness), which no release reads", () => {
-   it("fails wherever it is written, and says what to write", async () => {
+   it.each(["#(Freshness)", "# (freshness)", "#( freshness )"])(
+      "fails as %s too",
+      async (spelling) => {
+         expect(await findings(`${spelling} max="1d"\n${RAW}\n`)).toEqual([
+            expect.objectContaining({
+               code: "freshness-key-unknown",
+               severity: "error",
+               message: expect.stringContaining(
+                  "Publisher has no `#(freshness)` annotation",
+               ),
+            }),
+         ]);
+      },
+   );
+
+   it("only warns on #freshness, a tag with its space left out", async () => {
+      const out = await findings(`#freshness\n${RAW}\n`);
+      expect(out.map((f) => [f.code, f.severity])).toEqual([
+         ["annotation-malformed-route", "warn"],
+      ]);
+   });
+
+   it("fails on each declaration and in a stage, and says what to write", async () => {
       const out = await findings(`##(freshness) window="1h"
 #(freshness)
 ${RAW} extend {

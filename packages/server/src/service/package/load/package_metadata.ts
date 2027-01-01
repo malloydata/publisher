@@ -7,7 +7,6 @@ import * as fs from "fs";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { installRecordPath, normalizeModelPath } from "../../../constants";
-import { PackageManifestError } from "../../../errors";
 import { readPackageURL } from "../../../utils";
 import {
    assertQueryMetadataStrings,
@@ -15,6 +14,7 @@ import {
    type PackageMaterializationConfig,
    type PackageScope,
    parsePackageMaterialization,
+   manifestProblemError,
    readPackageManifest,
    refuseUnknownMaterializationKeys,
    resolveExplores,
@@ -162,7 +162,7 @@ export async function readPackageMetadata(
    // A manifest that is not a readable JSON object is a PackageManifestError
    // (424), not a bare SyntaxError the pool would report as a worker outage.
    const read = await readPackageManifest(packagePath);
-   if (!("manifest" in read)) throw new PackageManifestError(read.message);
+   if (!("manifest" in read)) throw manifestProblemError(read);
    const parsed = read.manifest as {
       name?: string;
       description?: string;

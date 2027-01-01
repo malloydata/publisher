@@ -2590,6 +2590,11 @@ export class PackageManifestError extends Error {
    constructor(
       message: string,
       readonly status: 400 | 424 = 424,
+      /**
+       * `text`: what publisher.json says, which only a new version cures. `file`:
+       * the state of it or of a file it names on this disk, which may pass.
+       */
+      readonly about: "text" | "file" = "text",
    ) {
       super(message);
       this.name = "PackageManifestError";
