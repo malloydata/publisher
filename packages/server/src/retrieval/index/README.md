@@ -43,7 +43,7 @@ vectors -> value vectors -> keyword index
 - [`questions.ts`](questions.ts) asks the chat model for three questions per field and view; each is embedded as its own row.
 - [`vectors.ts`](vectors.ts) syncs embedding rows by what they were made from and holds them in memory as unit vectors.
 - [`values_index.ts`](values_index.ts) reads `#(index)` dimensions through the normal query path (`../search/values.ts`), so the gate of the source each value is read through applies.
-- [`keyword.ts`](keyword.ts) builds an in-memory BM25 index; nothing is stored.
+- [`keyword.ts`](keyword.ts) builds an in-memory BM25 index, one list of documents per word; nothing is stored.
 
 Beside that pipeline, [`engine_state.ts`](engine_state.ts) has [`source_summaries.ts`](source_summaries.ts) write a paragraph and a one-line label per source (when the package turns summaries on), and passes the stored ones into the build.
 
