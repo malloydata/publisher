@@ -221,6 +221,18 @@ function binderFor(name: string, dir: string): ExtractBinder {
    );
 }
 
+/** `origin` with every table away, as Postgres words it, and no address asked; restore it. */
+const originWithoutTables = () =>
+   spyOn(origin, "fetchSchemaForTables").mockImplementation(async (tables) => ({
+      schemas: {},
+      errors: Object.fromEntries(
+         Object.entries(tables).map(([key, path]) => [
+            key,
+            `Error fetching schema for ${path}: it is not there`,
+         ]),
+      ),
+   }));
+
 /** A binder whose predictor maps every column (a nested one as JSON): the addresses its package's extracts have. */
 function mappingBinderFor(name: string, dir: string): ExtractBinder {
    return new ExtractBinder(
@@ -3310,17 +3322,24 @@ query: q_extract is pg.table('${url}') -> { select: * }
                .addresses,
          ][0];
       };
-      const bare = await addressFor("bare", "https://h.test/o.parquet");
-      expect(bare).toMatch(/^q__x[0-9a-f]{16}$/);
-      expect(await addressFor("one", "https://u:one@h.test/o.parquet")).toBe(
-         bare,
-      );
-      expect(await addressFor("two", "https://u:two@H.TEST/o.parquet")).toBe(
-         bare,
-      );
-      expect(await addressFor("other", "https://h.test/p.parquet")).not.toBe(
-         bare,
-      );
+      // DuckDB would look up h.test on the network.
+      const away = originWithoutTables();
+      try {
+         const bare = await addressFor("bare", "https://h.test/o.parquet");
+         expect(bare).toMatch(/^q__x[0-9a-f]{16}$/);
+         expect(await addressFor("one", "https://u:one@h.test/o.parquet")).toBe(
+            bare,
+         );
+         expect(await addressFor("two", "https://u:two@H.TEST/o.parquet")).toBe(
+            bare,
+         );
+         expect(await addressFor("other", "https://h.test/p.parquet")).not.toBe(
+            bare,
+         );
+         expect(away).toHaveBeenCalled();
+      } finally {
+         away.mockRestore();
+      }
    });
 
    it("refuses a package path that matches no file as an origin that cannot describe it", async () => {
@@ -5212,18 +5231,7 @@ describe("what an extract keeps when compared with its live query", () => {
    });
 
    it("names the table that could not be read, but no storage address", async () => {
-      // As Postgres words it.
-      const away = spyOn(origin, "fetchSchemaForTables").mockImplementation(
-         async (tables) => ({
-            schemas: {},
-            errors: Object.fromEntries(
-               Object.entries(tables).map(([key, path]) => [
-                  key,
-                  `Error fetching schema for ${path}: it is not there`,
-               ]),
-            ),
-         }),
-      );
+      const away = originWithoutTables();
       try {
          const detailOf = async (table: string) => {
             const { refusals } = await loadOf({
