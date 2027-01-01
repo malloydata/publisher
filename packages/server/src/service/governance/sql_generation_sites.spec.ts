@@ -826,6 +826,8 @@ const ERASED_ARGUMENT_PINS: Record<string, number> = {
    "service/materialization/plan/build_plan.ts#gateEntryPointOf.def": 1,
    "service/materialization/plan/build_plan.ts#plannedFacts": 1,
    "service/materialization/plan/build_plan.ts#withOtherFileBases": 1,
+   // The definition that a plan compares; no SQL is made of it.
+   "service/materialization/plan/build_plan.ts#writtenAs": 1,
    "service/materialization/plan/incremental_declaration.ts#queryDefinitionFieldKinds": 1,
    "service/materialization/plan/materialization_eligibility.ts#assertManagedBuildRunsMalloySql": 1,
    "service/materialization/plan/materialization_eligibility.ts#assertNoUnboundParameter": 1,

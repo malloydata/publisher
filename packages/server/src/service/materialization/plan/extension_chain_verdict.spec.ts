@@ -14,6 +14,7 @@ import {
    sameComputedDefinition,
    storedParentOf,
 } from "./materialize_plan";
+import { derivePackagePlan } from "./build_plan";
 import type { MaterializePlan, StoredParent } from "../domain/table_plans";
 import { buildCopyText } from "./materialize_build_copy";
 
@@ -449,6 +450,18 @@ describe("an incremental extension on a computed watermark of its parent's name"
    } as const;
    /** Rebuilt for a watermark of the parent's name defined differently. */
    const REDEFINED = RESEED;
+   /**
+    * The sources not built, as they read a field that their parent's table holds over
+    * what they declare again: a full build over that table would save it too.
+    */
+   const notBuilt = (c: Awaited<ReturnType<typeof packages.plan>>["c"]) =>
+      Object.values(derivePackagePlan(c, null).plan!.refusedSources ?? {})
+         .filter(
+            (r) =>
+               r.reason === "upstream_table_unusable" &&
+               r.message.includes("reads `loaded_at` of 'p'"),
+         )
+         .map((r) => r.name);
    /** The sources warned that their watermark is redefined. */
    const redefinedWarnings = (
       c: Awaited<ReturnType<typeof packages.plan>>["c"],
@@ -559,7 +572,7 @@ source: other_input is p extend {
    });
 
    it(
-      "reseeds when an inlined join the watermark reads is redefined",
+      "reseeds, or is not built, when an inlined join the watermark reads is redefined",
       async () => {
          const { c } =
             await packages.plan(`source: base is duckdb.sql("select 1 as id, 1 as k, 2.0 as amount")
@@ -591,7 +604,8 @@ source: same_join is p extend { dimension: big is amount > 1 }
             modes.get("redeclared"),
             modes.get("inherited_over_other_join"),
             modes.get("same_join"),
-         ]).toEqual([REDEFINED, REDEFINED, DELTA]);
+         ]).toEqual([REDEFINED, undefined, DELTA]);
+         expect(notBuilt(c)).toEqual(["inherited_over_other_join"]);
          expect(redefinedWarnings(c).sort()).toEqual([
             "inherited_over_other_join",
             "redeclared",
@@ -601,7 +615,7 @@ source: same_join is p extend { dimension: big is amount > 1 }
    );
 
    it(
-      "reseeds when a computed key the join's condition reads is redefined",
+      "is not built when a computed key the join's condition reads is redefined",
       async () => {
          const { c } =
             await packages.plan(`source: base is duckdb.sql("select 1 as id, 'a' as code, 2.0 as amount")
@@ -623,15 +637,16 @@ source: same_key is p extend { dimension: big is amount > 1 }
 `);
          const modes = modeOf(c);
          expect([modes.get("other_key"), modes.get("same_key")]).toEqual([
-            REDEFINED,
+            undefined,
             DELTA,
          ]);
+         expect(notBuilt(c)).toEqual(["other_key"]);
       },
       { timeout: 60000 },
    );
 
    it(
-      "reseeds when a column the join's condition reads is remapped",
+      "is not built when a column the join's condition reads is remapped",
       async () => {
          const { c } =
             await packages.plan(`source: base is duckdb.sql("select 1 as id, 'a' as k, 'b' as other_k, 2.0 as amount")
@@ -652,9 +667,10 @@ source: same_column is p extend { dimension: big is amount > 1 }
 `);
          const modes = modeOf(c);
          expect([modes.get("remapped"), modes.get("same_column")]).toEqual([
-            RESEED,
+            undefined,
             DELTA,
          ]);
+         expect(notBuilt(c)).toEqual(["remapped"]);
       },
       { timeout: 60000 },
    );

@@ -128,14 +128,15 @@ export function inexactMemberReads(
    return { ...found, redeclared: isRedeclared };
 }
 
-class MemberWalk extends AccessTermWalk {
+/** Takes each field that a query reads, as far as `stored` holds it. */
+export class MemberWalk extends AccessTermWalk {
    isInexact = false;
    isRedeclared = false;
    private readonly taken = new Map<unknown, Map<unknown, Set<string>>>();
 
    constructor(
       modelDef: ConstructorParameters<typeof AccessTermWalk>[0],
-      private readonly stored: StoredMembers,
+      protected readonly stored: StoredMembers,
       /** Whether it takes what an output is made of too, and not its conditions alone. */
       private readonly takesOutput: boolean,
       private readonly redeclared?: RedeclaredNames,
@@ -149,18 +150,18 @@ class MemberWalk extends AccessTermWalk {
       const { selectSegments } = scope.struct!;
       for (const part of listOf(selectSegments)) {
          if (typeof part !== "object") continue;
-         const walk = new MemberWalk(
-            this.modelDef,
-            this.stored,
-            true,
-            this.redeclared,
-         );
+         const walk = this.embedded();
          if (part.type === "query") walk.query(part);
          else walk.source({ struct: part });
          this.isInexact ||= walk.isInexact;
          this.isRedeclared ||= walk.isRedeclared;
       }
       super.source(scope);
+   }
+
+   /** The walk of a query that a text of SQL embeds. */
+   protected embedded(): MemberWalk {
+      return new MemberWalk(this.modelDef, this.stored, true, this.redeclared);
    }
 
    protected override output(field: Obj, scope: Scope): void {

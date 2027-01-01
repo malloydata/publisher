@@ -42,7 +42,8 @@
       "duckdb/single_select.ts": "3d352fa2e6ea4570d6f0877f2422e1d6d215049ea8c7a9a1f3e91b895cb56bb0"
    },
    "planChanges": [
-      "The re-root of an extract holds the classes of its outputs."
+      "The re-root of an extract holds the classes of its outputs.",
+      "A table whose build would read a stored field over a name that is declared again is refused."
    ],
    "written": "c1f6f1f858b3d9d0adfe44dd8bab63080c102743b42872ef0e1c0cc08407c389",
    "writtenChanges": []

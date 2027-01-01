@@ -18,6 +18,7 @@
  * Pure.
  */
 
+import type { ModelDef } from "@malloydata/malloy";
 import type { BaseChainHop } from "./freshness_facts";
 import { parseSourceID } from "../../core/source_identity";
 import { contractKeyName } from "./column_contract";
@@ -988,6 +989,12 @@ export function originOfTable(
    }
 }
 
+/** A source's own definition, and the model that its names are looked up in. */
+export interface TableDefinition {
+   readonly def: unknown;
+   readonly modelDef: ModelDef;
+}
+
 /** What every planned table carries, whatever its kind. */
 interface TablePlanFacts {
    /** The planned source, as Malloy's persistence planner planned it. */
@@ -1035,6 +1042,12 @@ interface TablePlanFacts {
     * build-time leaf gate judges instead (instructed_build.ts).
     */
    unusableUnlessParentRebuilt?: true;
+   /**
+    * The source as it is written, in the model that declares it: what the plan compares
+    * the reads of its build with. Held where the package is planned: a table that is
+    * restored from its version has none, and it is never on the wire.
+    */
+   definition?: TableDefinition;
 }
 
 /**

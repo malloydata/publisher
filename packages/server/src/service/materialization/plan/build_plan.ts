@@ -117,6 +117,7 @@ import {
    type PersistedViewPlan,
    type PersistSourceGateClassification,
    type PersistSourceGateOutcome,
+   type TableDefinition,
    type TablePlan,
    viewSubject,
 } from "../domain/table_plans";
@@ -168,6 +169,7 @@ import {
 } from "./refusal";
 import { tryCompilePersistedViewCompanion } from "./persisted_view_compile";
 import { overStoredProven } from "./over_stored_proof";
+import { redeclaredInBuild } from "../reads/redeclared_builds";
 import {
    reachedSourceIDsOf,
    reachedUpstreams,
@@ -654,6 +656,12 @@ export function plannedFacts(
    };
 }
 
+/** {@link TablePlan.definition} of a source that is planned as it is written. */
+const writtenAs = (source: PersistSource): TableDefinition => ({
+   def: sourceDefOf(source),
+   modelDef: plannedModelDefOf(source) as ModelDef,
+});
+
 /** A planned source's column origins and base chain, from its definition. */
 function definitionFacts(
    def: unknown,
@@ -913,6 +921,11 @@ async function collectGeneratedMaterialize(
          kind: materializeKindOf(plan),
          ...plannedFacts(source, args.modelPath),
          materialize: plan,
+         // As its author wrote it: the generated source is on its upstream's table.
+         definition: {
+            def: authorMap.node(sourceID)?.def,
+            modelDef: authorDef,
+         },
          ...(unusableUpstream
             ? { unusableUpstream, unusableUnlessParentRebuilt: true as const }
             : {}),
@@ -1052,6 +1065,7 @@ async function collectGeneratedRollups(
          kind: "rollup",
          ...(unusableUpstream ? { unusableUpstream } : {}),
          ...plannedFacts(source, args.modelPath),
+         definition: writtenAs(source),
          rollup: plan,
          ...overStored,
          gate: await classifyPersistSourceGate(
@@ -1412,6 +1426,7 @@ async function collectGeneratedPersistedViews(
       parts.tables[source.sourceID] = {
          kind: "view",
          ...plannedFacts(source, args.modelPath),
+         definition: writtenAs(source),
          ...(spelling ? { spelling } : {}),
          ...(overStoredBase ? { overStoredBase } : {}),
          ...(unusableUpstream ? { unusableUpstream } : {}),
@@ -3117,7 +3132,8 @@ export function finishBuildPlan(
    };
    type Full = typeof full;
    const refusingTargets = ctx.warnOfTargets ? undefined : ctx.targetContainers;
-   const finished = applyRefusals<Full>(full, [
+   let misreading: ReadonlySet<string> = new Set();
+   const applied = applyRefusals<Full>(full, [
       rewrittenNames,
       collidingMaterialize,
       (p) => extractReaderStored(p, ctx.extractReaderStored ?? []),
@@ -3126,6 +3142,11 @@ export function finishBuildPlan(
       (p) => spanningLocations(p, refusingTargets),
       ...(ctx.keepIncrementalUnbuildable ? [] : [incrementalUnbuildable]),
       unusableUpstreams,
+      (p) => {
+         const refusals = misreadUpstreams(p);
+         misreading = refusals.dropped;
+         return refusals;
+      },
       // After every refusal that names what to change: a table with no
       // text address is refused whatever else holds.
       untextable,
@@ -3133,6 +3154,13 @@ export function finishBuildPlan(
       // downstream of a source refused above still names it.
       (p) => overMissingUpstreams(p, full),
    ]);
+   const finished =
+      misreading.size > 0
+         ? {
+              ...applied,
+              misreading: withDownstreams(misreading, full, applied),
+           }
+         : applied;
    if (!ctx.warnOfTargets) return finished;
    return {
       ...finished,
@@ -3259,6 +3287,78 @@ function unusableUpstreams(
       );
    }
    return { findings, dropped };
+}
+
+/**
+ * Refuse, as `upstream_table_unusable`, each table whose build would save another value
+ * from an upstream's table than live gives ({@link misreadOf}).
+ */
+function misreadUpstreams(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): Refusals {
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, read] of tablesBuildsRead(compiled)) {
+      const table = compiled.tables[sourceID];
+      for (const id of read) {
+         const upstream = compiled.tables[id];
+         // One that is refused takes this one with it ({@link overMissingUpstreams}).
+         const why = upstream && id !== sourceID && misreadOf(table, upstream);
+         if (!why) continue;
+         dropped.add(sourceID);
+         findings.push(
+            notBuiltFinding(
+               compiled,
+               sourceID,
+               UPSTREAM_TABLE_UNUSABLE_REASON,
+               why,
+            ),
+         );
+         break;
+      }
+   }
+   return { findings, dropped };
+}
+
+/** Why the build of `table` would save another value from the table of `upstream`, if so. */
+function misreadOf(table: TablePlan, upstream: TablePlan): string | undefined {
+   const field = redeclaredInBuild(table.definition, upstream.definition);
+   if (!field) return undefined;
+   const name = `'${upstream.source.name}'`;
+   // malloy-text: a message naming the author's own field, never compiled
+   const read = field === true ? "a field" : `\`${field}\``;
+   return (
+      `it reads ${read} of ${name}, which reads a name that is declared again ` +
+      `where it is read, and the table of ${name} holds it as it was before; ` +
+      `declare ${field === true ? "that field" : read} again there too, or give ` +
+      `the new definition another name`
+   );
+}
+
+/**
+ * `misreading`, which {@link misreadUpstreams} refused, and each table of `full` refused
+ * for want of one of them alone ({@link CompiledBuildPlan.misreading}).
+ */
+function withDownstreams(
+   misreading: ReadonlySet<string>,
+   full: Omit<FinishedBuildPlan, "connections">,
+   left: Omit<FinishedBuildPlan, "connections">,
+): string[] {
+   const all = new Set(misreading);
+   const isRefused = (id: string) => left.tables[id] === undefined;
+   const reads = tablesBuildsRead(full);
+   for (let before = -1; before !== all.size; ) {
+      before = all.size;
+      for (const id of Object.keys(full.tables).filter(isRefused)) {
+         const refused = (reads.get(id) ?? []).filter(
+            (read) => read !== id && isRefused(read),
+         );
+         if (refused.length > 0 && refused.every((read) => all.has(read))) {
+            all.add(id);
+         }
+      }
+   }
+   return [...all].sort();
 }
 
 /** Why a downstream refused over its upstreams' tables is not built otherwise. */
@@ -3822,6 +3922,10 @@ export function derivePackagePlan(
       persistedQueries: compiled.persistedQueries ?? {},
       refusalNotices,
       neverLiveUnknown: [...neverLiveUnknown].sort(),
+      // Not written where there is none: the plan is saved with its version.
+      ...(compiled.misreading?.length
+         ? { misreading: compiled.misreading }
+         : {}),
       refusedRollups: refusedRollupsOf(plan, compiled.tables),
       databaseSourceEligibility: collectDatabaseSourceEligibility(
          compiled,
@@ -3912,6 +4016,7 @@ export function tablePlanDataOf(
             target: _target,
             overStoredBase,
             columnOrigins: _origins,
+            definition: _definition,
             ...data
          } = table as TablePlan & { overStoredBase?: unknown };
          return [

@@ -99,6 +99,9 @@ const JOINED_AMOUNTS = {
    e_ja_both: "both -> { group_by: id, amount is d.amount, other is t.id }",
    e_ja_again: "again -> { group_by: id, shown }",
    e_ja_again_where: "again -> { where: id != 1; group_by: id, shown }",
+   // The plan refuses the table of `refused`, and with it that of `over_refused`.
+   e_ja_over_again: "refused -> { group_by: id, next }",
+   e_ja_over_over: "over_refused -> { group_by: next, n }",
 };
 
 const joinedAmounts = (keys = "") => `${H}
@@ -118,6 +121,18 @@ source: again is s extend { except: amount } extend {
   dimension: amount is 7
   where: id != 9
 }
+#(materialize)
+source: texted is pg.sql("select id, amount from public.orders") extend {
+  dimension:
+    a is id
+    next is a + 1
+}
+#(materialize)
+source: refused is texted extend { except: a } extend {
+  dimension: a is 7
+} -> { group_by: id, next }
+#(materialize)
+source: over_refused is refused -> { group_by: next; aggregate: n is count() }
 `;
 
 /**
@@ -1396,7 +1411,7 @@ describe.skipIf(!url)("an extract over a stored source", () => {
          ]);
          // Only the stored tables change, and only the origin gains a row.
          const tables = entriesOf(first).filter((e) => !e.extract);
-         expect(tables).toHaveLength(2);
+         expect(tables).toHaveLength(3);
          for (const e of tables) {
             await origin.runSQL(
                `UPDATE ${e.physicalTableName} SET id = id + 100`,
@@ -1425,7 +1440,7 @@ describe.skipIf(!url)("an extract over a stored source", () => {
 
          // None names a stored table, and each is as of its own build.
          const extracts = entriesOf(built).filter((e) => e.extract);
-         expect(extracts).toHaveLength(8);
+         expect(extracts).toHaveLength(10);
          const chained = extracts.filter((e) => e.extract?.upstreams);
          expect(chained).toHaveLength(1);
          for (const e of extracts) {
