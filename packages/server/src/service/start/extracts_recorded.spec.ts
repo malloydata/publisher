@@ -7,6 +7,7 @@
  */
 
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
+import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { MalloyConfig } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
@@ -18,6 +19,7 @@ import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
 import type { VersionRecord } from "../compile/saves/version_record";
 import type { WrittenSave } from "../compile/saves/written_saves";
 import { VersionMaker } from "../compile/saves/version_maker";
+import { openDuckDBInstances } from "../duckdb/duckdb_instance_sharing";
 import type { StartingEnvironment } from "../environment/environment";
 import {
    ExtractBinder,
@@ -669,5 +671,73 @@ it("compiles no query of an extract at a start or a bind that finds every model"
       expect(compiles).not.toHaveBeenCalled();
    } finally {
       compiles.mockRestore();
+   }
+}, 60_000);
+
+it("opens no DuckDB for texts that are still made once the scan has failed", async () => {
+   files = {
+      "m.malloy": `source: raw is duckdb.sql("SELECT 1 AS id")
+#(extract) into="lake.own"
+query: own is raw -> { select: id }`,
+   };
+   await publish("2.0.0");
+   const { loaded } = (await stand.server.environment
+      .getVersionService()!
+      .getLoaded("pkg", "2.0.0"))!;
+   const packagePath = path.join(stand.directory, "own");
+   writePackageFiles(packagePath, files);
+   const open = () =>
+      openDuckDBInstances().filter(({ owner }) => owner === "package").length;
+   const before = open();
+   const failed = new Error("one of the reads failed");
+   let goOn!: () => void;
+   const hasEnded = new Promise<void>((resolve) => (goOn = resolve));
+   let late: Promise<unknown> | undefined;
+   const { rerootedTexts } = ExtractBinder.prototype;
+   const spies = [
+      spyOn(ExtractBinder.prototype, "rerootedTexts").mockImplementation(
+         function (this: ExtractBinder) {
+            const texts = hasEnded.then(() => rerootedTexts.call(this));
+            late ??= texts.catch((error: unknown) => error);
+            return texts;
+         },
+      ),
+      spyOn(ExtractBinder.prototype, "boundFiles").mockRejectedValue(failed),
+   ];
+   try {
+      const own = stand.server.environment.atStart();
+      await expect(
+         Package.extractsToMakeWith(
+            { packageName: "pkg", packagePath },
+            own.malloyConfig,
+            own.extracts(),
+            loaded.getInputContract()!,
+         ),
+      ).rejects.toBe(failed);
+      const asked = spyOn(
+         ExtractBinder.prototype as unknown as {
+            base(name?: string): Promise<DuckDBConnection>;
+         },
+         "base",
+      );
+      spies.push(asked as never);
+      goOn();
+      await late;
+      const lookups = await Promise.allSettled(
+         asked.mock.results.map(({ value }) => value as Promise<never>),
+      );
+      // An instance opens with the first statement on it at the latest.
+      for (const lookup of lookups) {
+         if (lookup.status === "fulfilled") {
+            await (lookup.value as DuckDBConnection).runSQL("SELECT 1");
+         }
+      }
+      expect(open()).toBe(before);
+      expect(asked).toHaveBeenCalledWith("duckdb");
+      expect(new Set(lookups.map(({ status }) => status))).toEqual(
+         new Set(["rejected"]),
+      );
+   } finally {
+      spies.forEach((spy) => spy.mockRestore());
    }
 }, 60_000);

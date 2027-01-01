@@ -7909,6 +7909,8 @@ export class Package implements LoadGatedPackage {
       /** Ask once the files are compiled. */
       queryTargets(): readonly ExtractQueryTarget[];
    }> {
+      let hasFailed = false;
+      let hasEnded = false;
       const config = Package.buildPackageMalloyConfig(
          packagePath,
          connections,
@@ -7923,6 +7925,8 @@ export class Package implements LoadGatedPackage {
                standIn: originStandIns(environment, contract),
             },
          },
+         undefined,
+         () => hasEnded,
       );
       try {
          const binder = extractBinderOf(config)!;
@@ -7961,6 +7965,7 @@ export class Package implements LoadGatedPackage {
             queryTargets: () => binder.queryTargets(),
          };
       } catch (cause) {
+         hasFailed = true;
          if (cause instanceof ExtractConnectionAwayError) throw cause;
          // The scan opens it at several places, and does not say that it did.
          for (const { name, type } of environment.connections?.() ?? []) {
@@ -7978,6 +7983,9 @@ export class Package implements LoadGatedPackage {
          }
          throw cause;
       } finally {
+         // Where one of the reads fails, the others go on, and nobody has what
+         // they find. The connections answered by one that did not are used yet.
+         hasEnded = hasFailed;
          await closeMalloyConfig(config);
       }
    }
