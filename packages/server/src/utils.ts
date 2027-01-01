@@ -7,6 +7,7 @@ import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { stepsOutside } from "./path_safety";
 import { diskFile, isCompileFile } from "./service/core/compile_root";
+import { overlayKey } from "./service/core/overlay_key";
 
 /**
  * What a package's model is told when it reads a file outside the package.
@@ -367,7 +368,7 @@ export function packageTextReader(
 /** A URL in one spelling, for comparing a modelDef's URLs with a reader's. */
 function hrefOf(url: string): string | undefined {
    try {
-      return new URL(url).href;
+      return overlayKey(url);
    } catch {
       return undefined;
    }

@@ -11,6 +11,7 @@ import {
    type ModelMaterializer,
    type QueryMaterializer,
    Runtime,
+   type VirtualMap,
 } from "@malloydata/malloy";
 import { fileURLToPath } from "url";
 import * as Malloy from "@malloydata/malloy-interfaces";
@@ -32,6 +33,7 @@ import {
 } from "../../utils";
 import { parseMalloynb } from "../deprecated/malloynb";
 import { compileURL } from "../core/compile_root";
+import { FileImports } from "./file_imports";
 import { overlayKey } from "../core/overlay_key";
 import { extractRerooterOf } from "../extracts/extract_rerooter";
 import { copiedFileOf } from "../core/variant_copy";
@@ -67,6 +69,8 @@ export async function createModelRuntime(
        * read from disk and re-rooted as any other file is.
        */
       written?: ReadonlySet<string>;
+      /** What the model is loaded with, for its imports. */
+      virtualMap?: VirtualMap;
    },
 ): Promise<{
    runtime: Runtime;
@@ -179,9 +183,14 @@ export async function createModelRuntime(
 
    // Request runtimes borrow the cached package MalloyConfig. The package
    // owns release; callers must not release this runtime per request.
+   const config = toMalloyConfig(malloyConfig);
    const runtime = new Runtime({
       urlReader,
-      config: toMalloyConfig(malloyConfig),
+      config,
+      cacheManager: new FileImports({
+         connections: config.connections,
+         virtualMap: options?.virtualMap,
+      }),
       buildManifest: options?.buildManifest
          ? { entries: options.buildManifest, strict: false }
          : undefined,

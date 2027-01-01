@@ -10,8 +10,8 @@
  *
  * Malloy issue: none filed yet.
  * When this fails (Malloy names every document by one spelling), delete
- * Publisher's URL normalizers that reconcile the two: `urlKey`, `hrefOf`,
- * `canonicalUrl`, `decodedUrl` and both `sameFile`s.
+ * Publisher's URL normalizers that reconcile the two: `FileImports`, `fileKey`,
+ * `sameFileURL`, `hrefOf`, `canonicalUrl` and `sameFile` (build_plan.ts).
  */
 
 import {

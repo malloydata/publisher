@@ -39,6 +39,7 @@ import {
    type Token,
 } from "../../core/malloy_lexer_core";
 import { doubleQuotedString, identifier } from "../../core/malloy_text";
+import { overlayKey, sameFileURL } from "../../core/overlay_key";
 import { textAt } from "../../core/text_span";
 import { detachedNode, type SourceMap, type SourceNode } from "./source_map";
 import {
@@ -407,7 +408,7 @@ export function confirmedAncestors(
             !!b &&
             !!declared &&
             b.name === declared.name &&
-            sameFile(b.file, declared.url)
+            sameFileURL(b.file, declared.url)
          );
       };
       if (!namesAncestor(childText, child, ancestor, bindsAncestor)) break;
@@ -506,7 +507,7 @@ function keptRunImports(
          continue;
       }
       if (have) {
-         if (!sameFile(have.file, want.file) || have.name !== want.name) {
+         if (!sameFileURL(have.file, want.file) || have.name !== want.name) {
             return undefined;
          }
          continue;
@@ -514,7 +515,7 @@ function keptRunImports(
       // The declaring file must offer it, or the import binds nothing.
       const offered = scopeOf(fileText(want.file), want.file)?.exports;
       const at = offered?.get(want.name);
-      if (!at || !sameFile(at.file, want.file) || at.name !== want.name) {
+      if (!at || !sameFileURL(at.file, want.file) || at.name !== want.name) {
          return undefined;
       }
       const list = needed.get(want.file) ?? [];
@@ -595,7 +596,7 @@ function readFileScope(
    const bindings = new Map<string, Binding>();
    const bind = (local: string, b: Binding): boolean => {
       const had = bindings.get(local);
-      if (had && (!sameFile(had.file, b.file) || had.name !== b.name)) {
+      if (had && (!sameFileURL(had.file, b.file) || had.name !== b.name)) {
          return false;
       }
       bindings.set(local, b);
@@ -737,7 +738,7 @@ function topLevelImports(text: string, url: string): FileImport[] | undefined {
       if (path.includes("\\")) return undefined;
       let resolved: string;
       try {
-         resolved = new URL(path, url).href;
+         resolved = overlayKey(new URL(path, url));
       } catch {
          return undefined;
       }
@@ -794,14 +795,6 @@ function isName(t: { kind: string; text: string }): boolean {
 
 function unquote(word: string): string {
    return word.startsWith("`") && word.endsWith("`") ? word.slice(1, -1) : word;
-}
-
-function sameFile(a: string, b: string): boolean {
-   try {
-      return new URL(a).href === new URL(b).href;
-   } catch {
-      return a === b;
-   }
 }
 
 /** The file a compiled declaration was declared in. */

@@ -483,6 +483,7 @@ import {
    failedCompile,
    findingLines,
 } from "../core/last_compile";
+import { fileKey } from "../core/overlay_key";
 import { plansProxiesAsHost } from "../core/simulation";
 import {
    inheritSessionCapConnections,
@@ -1738,7 +1739,9 @@ export class Package implements LoadGatedPackage {
       this.modelPolicy.setSiblingModelDefResolver(
          // An import may spell the package's own absolute path.
          (url: string): ModelDef | undefined =>
-            byUrl.get(inCompileFolder(url, this.packagePath))?.getModelDef(),
+            byUrl
+               .get(fileKey(inCompileFolder(url, this.packagePath)))
+               ?.getModelDef(),
       );
    }
 
@@ -6662,7 +6665,8 @@ export class Package implements LoadGatedPackage {
          byUrl.set(compileURL(modelPath).href, modelPath);
       }
       // An import may spell the package's own absolute path.
-      return (url) => byUrl.get(inCompileFolder(url, this.packagePath));
+      return (url) =>
+         byUrl.get(fileKey(inCompileFolder(url, this.packagePath)));
    }
 
    /**

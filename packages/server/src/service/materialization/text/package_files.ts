@@ -28,14 +28,16 @@ export function packageFiles(
    modelPath: string,
    config: ModelConnectionInput,
 ): GeneratedFiles {
-   return GeneratedFiles.over(async (overlay, written) => {
+   return GeneratedFiles.over(async (overlay, written, virtualMap) => {
       const { runtime, importBaseURL, modelURL } = await createModelRuntime(
          packagePath,
          modelPath,
          config,
-         overlay.size > 0
-            ? { overlay, ...(written ? { written } : {}) }
-            : undefined,
+         {
+            ...(overlay.size > 0 ? { overlay } : {}),
+            ...(written ? { written } : {}),
+            virtualMap,
+         },
       );
       return { runtime, importBaseURL, modelURL };
    });
@@ -61,7 +63,7 @@ export function servedPackageFiles(
       return packageFiles(packagePath, modelPath, config);
    }
    const base = keyedOverlay(recorded ?? new Map());
-   return GeneratedFiles.over(async (overlay, alsoWritten) => {
+   return GeneratedFiles.over(async (overlay, alsoWritten, virtualMap) => {
       const read = new Set([...(written ?? []), ...(alsoWritten ?? [])]);
       const { runtime, importBaseURL, modelURL } = await createModelRuntime(
          packagePath,
@@ -70,6 +72,7 @@ export function servedPackageFiles(
          {
             overlay: new Map([...base, ...overlay]),
             ...(read.size > 0 ? { written: read } : {}),
+            virtualMap,
          },
       );
       return { runtime, importBaseURL, modelURL };

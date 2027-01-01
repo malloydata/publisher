@@ -42,6 +42,7 @@ import type {
    Runtime,
    Model as MalloyModel,
    ModelMaterializer,
+   VirtualMap,
 } from "@malloydata/malloy";
 import {
    omittedByID,
@@ -62,6 +63,13 @@ export type SynthesizedRuntimeFactory = (
    overlay: ReadonlyMap<string, string>,
    written?: ReadonlySet<string>,
 ) => Promise<{ runtime: Runtime; importBaseURL: URL }>;
+
+/** A factory as {@link GeneratedFiles} calls it: with the map a model is loaded with, for its imports. */
+type PackageRuntimeFactory = (
+   overlay: ReadonlyMap<string, string>,
+   written?: ReadonlySet<string>,
+   virtualMap?: VirtualMap,
+) => Promise<PackageRuntime>;
 
 /** A factory's runtime, with the package model's own URL when it knows it. */
 interface PackageRuntime {
@@ -91,24 +99,14 @@ function textOf(read: string | { contents: string }): string {
 export class GeneratedFiles {
    private reader?: Promise<PackageRuntime>;
 
-   private constructor(
-      private readonly runtimeFor: (
-         overlay: ReadonlyMap<string, string>,
-         written?: ReadonlySet<string>,
-      ) => Promise<PackageRuntime>,
-   ) {}
+   private constructor(private readonly runtimeFor: PackageRuntimeFactory) {}
 
    /**
     * Over a runtime factory: a host's (the load worker's),
     * or a package's files on disk (`package_files.ts`), which also names
     * the package's own model.
     */
-   static over(
-      factory: (
-         overlay: ReadonlyMap<string, string>,
-         written?: ReadonlySet<string>,
-      ) => Promise<PackageRuntime>,
-   ): GeneratedFiles {
+   static over(factory: PackageRuntimeFactory): GeneratedFiles {
       return new GeneratedFiles(factory);
    }
 
@@ -120,10 +118,12 @@ export class GeneratedFiles {
     */
    async loadModel(
       overlay: ReadonlyMap<string, string> = new Map(),
-      options: { virtualMap?: Map<string, Map<string, string>> } = {},
+      options: { virtualMap?: VirtualMap } = {},
    ): Promise<LoadedFiles> {
       const { runtime, importBaseURL, modelURL } = await this.runtimeFor(
          keyedOverlay(overlay),
+         undefined,
+         options.virtualMap,
       );
       if (!modelURL) throw new Error("no package model to load");
       const materializer = runtime.loadModel(modelURL, {
