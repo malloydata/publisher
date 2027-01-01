@@ -299,6 +299,45 @@ describe("a BigQuery table written as a dataset and a table", () => {
       ]);
    });
 
+   it("is recorded apart where a connection is given another dialect than its refused input has", async () => {
+      const usable = { type: "bigquery", bigQueryProject: "p" };
+      const { saves } = await madeFrom("refused", usable);
+      const files = new VersionFiles(path.join(root, "refused"));
+      const keys: string[] = [];
+      const dialects = ["mysql", "postgres"];
+      for (const dialect of dialects) {
+         const written = await writeVersionFile(files, {
+            ...saves,
+            contentHash: "content",
+            inputs: [
+               ...saves.inputs,
+               {
+                  kind: "table",
+                  connection: "wh",
+                  name: "gone",
+                  dialect: "duckdb",
+                  schema: null,
+                  refused: "It is gone.",
+               },
+            ],
+            connections: [...saves.connections, { name: "wh", dialect }],
+         });
+         keys.push(written!.key);
+      }
+      expect(new Set(keys).size).toBe(dialects.length);
+      for (const [i, dialect] of dialects.entries()) {
+         expect(await files.get(keys[i]!)).toMatchObject({
+            found: true,
+            version: {
+               dialects: [
+                  { name: "bq", dialect: "standardsql" },
+                  { name: "wh", dialect },
+               ],
+            },
+         });
+      }
+   });
+
    it("is not read from a contract that holds it under another project", async () => {
       const failed = madeFrom("another", {
          type: "bigquery",

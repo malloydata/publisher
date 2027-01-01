@@ -434,14 +434,13 @@ const nameOf = ({
    JSON.stringify([connection, asked]);
 
 /**
- * What `said` holds that neither the job's `inputs` nor `named`, the dialects that its
- * files name, do. Environments share a version file, and each is told what it says, so
- * its key holds this too. Undefined: there is none.
+ * What `said` holds that the job's `inputs` and `dialects`, which the key of its file
+ * holds, do not say. Environments share a version file, and each is told what it says,
+ * so its key holds this too. Undefined: there is none.
  */
 function onlyInContract(
-   { readAt, dialects }: Pick<VersionFile, "readAt" | "dialects">,
-   inputs: readonly GivenInput[],
-   named: ReadonlyMap<string, string>,
+   said: Pick<VersionFile, "readAt" | "dialects">,
+   { inputs, dialects }: Pick<WholeSaves, "inputs" | "dialects">,
 ): Pick<VersionFile, "readAt" | "dialects"> | undefined {
    const given = new Set(
       inputs.flatMap((input) =>
@@ -450,9 +449,18 @@ function onlyInContract(
             : [],
       ),
    );
+   const inKey = [
+      ...inputs.map(({ connection: name, dialect }) => ({ name, dialect })),
+      ...dialects,
+   ];
    const only = {
-      readAt: readAt.filter((place) => !given.has(nameOf(place))),
-      dialects: dialects.filter((d) => named.get(d.name) !== d.dialect),
+      readAt: said.readAt.filter((place) => !given.has(nameOf(place))),
+      dialects: said.dialects.filter(({ name, dialect }) => {
+         const held = inKey.filter((one) => one.name === name);
+         return (
+            held.length === 0 || held.some((one) => one.dialect !== dialect)
+         );
+      }),
    };
    return only.readAt.length + only.dialects.length > 0 ? only : undefined;
 }
@@ -518,7 +526,7 @@ export async function writeVersionFile(
       // What the contract says stands.
       dialects: listedDialects(new Map([...named, ...dialectsOf(contract)])),
    };
-   const contractOnly = onlyInContract(said, inputs, named);
+   const contractOnly = onlyInContract(said, { inputs, dialects });
    const inputsHash = compileInputsHash(
       new GivenSchemas(inputs, connections).inputs,
       rewritten,
