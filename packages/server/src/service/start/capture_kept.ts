@@ -29,6 +29,7 @@ import {
    unreadError,
    filesGone,
    keepInputsHash,
+   isOwnContract,
    knownContract,
    madeVersion,
    refusalsBefore,
@@ -82,6 +83,7 @@ export async function captureKept(
    const folder = await environment.folderOf(row).catch(filesGone);
    const refusedBefore = await refusalsBefore(contracts, row);
    const of = { ...given, folder, namedFile: hostsHash, background: true };
+   const isOwn = held && (await isOwnContract(environment, row, held));
    const made =
       since031 && !file
          ? await captureByManifest(environment, row, of).catch(
@@ -92,6 +94,7 @@ export async function captureKept(
               ...(await captureSaves(environment, row, {
                  ...of,
                  file,
+                 isOwn,
                  published: since031 ? "since" : "before",
               }).catch(asNotMade(folder))),
            };

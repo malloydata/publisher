@@ -91,15 +91,18 @@ export function readsOfContract(
    contract: VersionContract,
    connections: Connections,
    dialectOf: (name: string) => Promise<string | undefined>,
-   /** The contract is known to lack some: what reads those is refused, and the rest compiles. */
-   { isPart = false }: { isPart?: boolean } = {},
+   /**
+    * `isPart`: the contract is known to lack some: what reads those is refused, and the
+    * rest compiles. `isOwn`: this server captured it itself.
+    */
+   { isPart = false, isOwn }: { isPart?: boolean; isOwn?: boolean } = {},
 ): VersionReads {
    const dialects = new Map<string, string>();
    for (const { connectionName, schema } of contract.inputs) {
       const { dialect } = (schema ?? {}) as { dialect?: unknown };
       if (typeof dialect === "string") dialects.set(connectionName, dialect);
    }
-   const heldFor = heldByContract(contract);
+   const heldFor = heldByContract(contract, { isOwn });
    const typesOf = (connectionName: string, schema: object) => {
       const { tablePath: table } = schema as TableSourceDef;
       const types =

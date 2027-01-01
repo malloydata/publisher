@@ -38,8 +38,13 @@ import type {
    UnusableContract,
 } from "../environment/environment";
 import { areOfConnections } from "../extracts/extract_binding";
-import type { MissingInput } from "../inputs/capture";
+import {
+   type MissingInput,
+   projectAdvice,
+   readInAnotherProject,
+} from "../inputs/capture";
 import { decodeCheckState, verdictMap } from "../inputs/check_state";
+import { RunNotPlannedError } from "../materialization/domain/run_not_planned";
 import {
    type UpstreamTable,
    upstreamTableKey,
@@ -432,6 +437,7 @@ export function atStart(
          });
          const held = contractToMakeWith(contract);
          const usable = usableConnections(environment);
+         const isOwn = await isOwnContract(environment, row, { isNamed });
          const scanned = declaresExtract
             ? await Package.extractsToMakeWith(
                  { packageName, packagePath: folder },
@@ -447,7 +453,7 @@ export function atStart(
             held,
             usable,
             (name) => dialectOf(environment, name),
-            { isPart: part !== undefined },
+            { isPart: part !== undefined, isOwn },
          );
          return {
             environmentName,
@@ -636,6 +642,52 @@ function usableConnections({
    }
    // The package's own shadows one of the environment by that name.
    return usable.set(PACKAGE_SANDBOX_CONNECTION, { type: "duckdb" });
+}
+
+/**
+ * Whether this server captured the whole of the contract that `row` goes by. One that
+ * it added to is still from the file that the version's host named.
+ */
+export async function isOwnContract(
+   { contracts }: StartingEnvironment,
+   { environmentId, packageName, versionId }: Version,
+   { isNamed }: Pick<KnownContract, "isNamed">,
+): Promise<boolean> {
+   if (isNamed) return false;
+   const key = [environmentId, packageName, versionId] as const;
+   const stored = await contracts?.getVersionContract(...key);
+   return !stored?.contractLocation;
+}
+
+/**
+ * Fails a run of a version that reads a table in another BigQuery project than its
+ * connection names now. Its queries go on there, but a table it built would take the
+ * place of the one that a version published since then reads.
+ */
+export async function refuseChangedProject({
+   environment,
+   row,
+   contract,
+   isNamed,
+}: VersionAtStart): Promise<void> {
+   if (!(await isOwnContract(environment, row, { isNamed }))) return;
+   const held = contractToMakeWith(contract);
+   const moved = [...usableConnections(environment)].flatMap(
+      ([name, { bigQueryProject }]) =>
+         bigQueryProject === undefined
+            ? []
+            : readInAnotherProject(held, { name, bigQueryProject }).map(
+                 (table) => ({ ...table, name }),
+              ),
+   );
+   if (moved.length === 0) return;
+   const tables = moved.map(
+      ({ path, name }) =>
+         `${JSON.stringify(path)} on connection ${JSON.stringify(name)}`,
+   );
+   throw new RunNotPlannedError(
+      `The BigQuery project of a connection was changed after this version was published, and the version reads ${tables.join(", ")} in the project from before. ${projectAdvice(moved)}`,
+   );
 }
 
 /** Each connection that a version may use, those of its earlier contract `file` too. */

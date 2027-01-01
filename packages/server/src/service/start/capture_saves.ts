@@ -69,6 +69,7 @@ export async function captureSaves(
       folder,
       file,
       namedFile,
+      isOwn,
       published,
       background,
       isJudged,
@@ -86,6 +87,8 @@ export async function captureSaves(
       file: VersionContract | undefined;
       /** The hash of `file`, where the version's host named it. */
       namedFile: string | undefined;
+      /** This server captured `file` itself. */
+      isOwn?: boolean;
       published: Parameters<typeof captureVersion>[0]["published"];
       /** Nobody waits for it. */
       background: boolean;
@@ -152,6 +155,7 @@ export async function captureSaves(
                   ),
             },
             copies !== undefined,
+            { isOwn },
          );
          const extracts = declaresExtract ? extractBinderOf(config) : undefined;
          const readerStored = (await extracts?.readerStored()) ?? [];

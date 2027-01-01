@@ -42,6 +42,7 @@ import {
 import { captureNew, captureUnversioned, refuseRun } from "./capture_new";
 import {
    heldContractOf,
+   refuseChangedProject,
    unreadError,
    type VersionAtStart,
    atStart,
@@ -635,6 +636,7 @@ export class HeldVersions implements VersionHolder {
       const { version: file } = (record as VersionRecord).current.compiled!;
       // One without a version comes here for a simulated build, of what it answers from.
       if (isUnversioned(row)) return { version, file };
+      await refuseChangedProject(version);
       const leftOut = failedIn(file);
       if (leftOut.length > 0) {
          logger.warn("Not built: files of a version that do not compile", {
