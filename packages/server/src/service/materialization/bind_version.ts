@@ -20,7 +20,7 @@ import type { PackageAnnotationFinding } from "../core/annotations/annotation_re
 import { COMPILE_ROOT } from "../core/compile_root";
 import type { BoundTables } from "../extracts/extract_places";
 import type { Snapshot } from "./domain/binding";
-import type { PackagePlan, RefusingDeclaration } from "./domain/package_plan";
+import type { PackagePlan, UnplannedTables } from "./domain/package_plan";
 import { contractWithoutPassedKeys } from "./domain/column_contract";
 import type { BindDeclineReason } from "./domain/source_decline";
 import {
@@ -73,10 +73,7 @@ const NONE: NamedTables = { tables: {}, extracts: {} };
 export interface BindVersion extends Settings {
    versionId: string | undefined;
    /** Of the version's file. `failed`: why they could not be planned. Absent: it plans none. */
-   storedTables:
-      | StoredTables
-      | { failed: string; refusing: RefusingDeclaration[] }
-      | undefined;
+   storedTables: StoredTables | UnplannedTables | undefined;
    /** Null: a manifest is named that cannot be read, and no row holds what it held. */
    tables: BindFrom | null;
    /** The connections that may share a digest with another. */
@@ -154,7 +151,7 @@ export async function boundVersion(given: BindVersion): Promise<BoundVersion> {
    const stored =
       storedTables && !("failed" in storedTables) ? storedTables : undefined;
    const plan = stored ? planAtSettings(stored, given) : null;
-   const inForce = planInForce(plan, failure?.refusing, given);
+   const inForce = planInForce(plan, failure, given);
    const { tables, extracts: destinations } = given.tables ?? NONE;
    const keyed = Object.entries(stored?.primaryKeys ?? {}).map(
       ([sourceID, primaryKey]) => ({
@@ -428,7 +425,7 @@ async function columnsOf(
 function planInForce(
    plan: PackagePlan | null,
    /** Where the stored tables could not be planned. */
-   refusing: readonly RefusingDeclaration[] | undefined,
+   failure: UnplannedTables | undefined,
    { digestShared }: BindVersion,
 ): PlanInForce {
    return {
@@ -436,15 +433,15 @@ function planInForce(
       serving: plan?.plan ?? null,
       eligibility: plan
          ? plan.databaseSourceEligibility
-         : refusing
+         : failure
            ? undefined
            : { eligibleEntityIds: new Set(), refused: {} },
       materializePlans: plan?.materializePlans ?? {},
       asOfBuild: plan?.asOfBuild ?? {},
-      sourceBases: plan?.sourceBases ?? {},
+      sourceBases: (plan ?? failure)?.sourceBases ?? {},
       heldRollups: plan?.heldRollups ?? {},
       compilerKeys: {},
-      refusing: refusing ?? plan?.unplanned?.refusing,
+      refusing: failure?.refusing ?? plan?.unplanned?.refusing,
       unbound: new Set(),
       guard: { withheld: withheldKeysOf(plan?.addresses), digestShared },
       viewBuilds: () =>

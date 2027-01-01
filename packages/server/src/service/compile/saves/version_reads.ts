@@ -15,7 +15,11 @@ import { targetSchemaOfJob } from "../../extracts/extract_binding";
 import { savedTargetPath } from "../../core/saved_target";
 import { extractTargetTableOf } from "../../extracts/extract_scan";
 import type { VersionContract } from "../../inputs/contract";
-import { heldByContract } from "../../inputs/contract_config";
+import {
+   asNamed,
+   dialectsIn,
+   heldByContract,
+} from "../../inputs/contract_config";
 import { upstreamTableKey } from "../../materialization/domain/upstream_schemas";
 import type {
    GivenConnection,
@@ -97,11 +101,7 @@ export function readsOfContract(
    /** The contract is known to lack some: what reads those is refused, and the rest compiles. */
    { isPart = false }: { isPart?: boolean } = {},
 ): VersionReads {
-   const dialects = new Map<string, string>();
-   for (const { connectionName, schema } of contract.inputs) {
-      const { dialect } = (schema ?? {}) as { dialect?: unknown };
-      if (typeof dialect === "string") dialects.set(connectionName, dialect);
-   }
+   const dialects = dialectsIn(contract);
    const heldFor = heldByContract(contract);
    const typesOf = (connectionName: string, schema: object) => {
       const { tablePath: table } = schema as TableSourceDef;
@@ -223,7 +223,3 @@ const given = (name: string, dialect: string | undefined): GivenConnection => ({
    name,
    ...(dialect !== undefined && { dialect }),
 });
-
-/** For a connection that is not looked up: only its name and dialect are asked of it. */
-const asNamed = (name: string, dialectName: string) =>
-   ({ name, dialectName }) as InfoConnection;

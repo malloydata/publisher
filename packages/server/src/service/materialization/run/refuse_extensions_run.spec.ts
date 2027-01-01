@@ -33,6 +33,7 @@ import {
 import { parsePackageName } from "../../core/identity";
 import { Environment } from "../../environment/environment";
 import { unrecordedAudit } from "../../governance/access_record";
+import { REFUSE_THROUGH_FILES_CODE } from "../plan/refuse_through_files";
 import { runStoreBindingResolverFor } from "./run_history";
 import { heldModel } from "../../../test_helpers/spec_environment";
 
@@ -427,4 +428,152 @@ source: plain_join is plain extend { join_one: s is strict on k = s.k }
          "a field with its name": "load-table-unbuilt",
       });
    });
+
+   // docs/freshness.md, 2.1: `a` declares the stored source, `b` extends it,
+   // and `c` imports only `b`, so it has no source by the stored one's name.
+   const through = (fallback: string): Record<string, string> => {
+      const keys = `freshness.window="1d" freshness.fallback="${fallback}"`;
+      return {
+         "a.malloy": `source: raw is warehouse.table('ev') extend { primary_key: id }
+#(materialize) ${keys}
+source: s is warehouse.table('ev') extend { primary_key: id; measure: n is count() }
+#(materialize) ${keys}
+source: sq is warehouse.table('ev') -> { group_by: k; aggregate: c is count() }
+source: sv is warehouse.table('ev') extend {
+  primary_key: id
+  #(materialize) ${keys}
+  view: v is { group_by: k; aggregate: c is count() }
+}
+`,
+         "b.malloy": `import "a.malloy"
+source: x is s extend { where: id > 0 }
+source: xq is sq extend { where: c > 0 }
+source: xj is raw extend { join_one: j is s on id = j.id }
+source: xr is s -> { group_by: k; aggregate: c is count() }
+source: xv is sv extend { where: id > 0 }
+source: plain is raw extend { where: id > 0 }
+`,
+         "c.malloy": `import "b.malloy"
+source: y is x extend { except: amount }
+source: yq is xq extend { dimension: up is upper(k) }
+source: yj is xj extend { where: id > 0 }
+source: y_rows is y -> { group_by: id }
+source: yr is xr extend { where: c > 0 }
+source: yjj is plain extend { join_one: j is x on id = j.id }
+source: yv is xv extend { dimension: up is upper(k) }
+source: mine is plain extend { dimension: up is upper(k) }
+`,
+         "d.malloy": `import "c.malloy"
+source: z is y extend { where: id > 1 }
+source: zq is yq extend { where: c > 0 }
+`,
+      };
+   };
+   const THROUGH: Record<string, string> = {
+      "an extension": "y -> { aggregate: n }",
+      "an extension of a query-shaped one": "yq -> { group_by: up }",
+      "what it imports": "x -> { aggregate: n }",
+      "a join": "yj -> { group_by: j.k }",
+      "a query over an extension": "y_rows -> { select: id }",
+      "an extension of a query over it": "yr -> { select: k }",
+      "a join to what it imports": "yjj -> { group_by: j.k }",
+      "an extension the query writes":
+         "y extend { where: id > 1 } -> { group_by: id }",
+      "an extension the query declares":
+         "source: z is y extend { where: id > 1 }\nrun: z -> { aggregate: n }",
+   };
+   const NOT_THROUGH: Record<string, string> = {
+      "a source over the same table": "mine -> { group_by: up }",
+   };
+
+   /** What answers each query of `c.malloy`. */
+   async function throughFiles(
+      queries: Record<string, string>,
+      file = "c.malloy",
+   ): Promise<Record<string, string>> {
+      const out: Record<string, string> = {};
+      for (const [shape, query] of Object.entries(queries)) {
+         try {
+            const served = await (await heldModel(await pkg(), file))!.runQuery(
+               unrecordedAudit(),
+               {
+                  query: query.includes("run:") ? query : `run: ${query}`,
+               },
+            );
+            out[shape] = served.servedFrom ?? "live";
+         } catch (error) {
+            if (!(error instanceof SourceRefusedError)) throw error;
+            // `c.malloy` has no source by the name of either stored one.
+            expect(error.sourceName).not.toBe("s");
+            expect(error.sourceName).not.toBe("sq");
+            expect(error.message).not.toMatch(/`sq?`/);
+            out[shape] = error.finding.code;
+         }
+      }
+      return out;
+   }
+   const each = (queries: Record<string, string>, answer: string) =>
+      Object.fromEntries(Object.keys(queries).map((shape) => [shape, answer]));
+
+   /** What the package warns of so. */
+   const warned = async () =>
+      ((await pkg()).getPackageMetadata().warnings ?? [])
+         .filter(({ code }) => code === REFUSE_THROUGH_FILES_CODE)
+         .flatMap(({ model, message }) =>
+            [...message!.matchAll(/`([^`]+)`/g)]
+               .slice(1)
+               .map(([, name]) => `${model} ${name}`),
+         );
+
+   it("is refused through a file that does not import the one that declares it, and answered from its table once built", async () => {
+      await load("refuse", through("refuse"));
+      expect(await warned()).toEqual(
+         expect.arrayContaining(["c.malloy y", "c.malloy yq", "d.malloy z"]),
+      );
+      expect(await warned()).not.toContain("c.malloy mine");
+      expect(await throughFiles(THROUGH)).toEqual(
+         each(THROUGH, "load-table-unbuilt"),
+      );
+      expect(await throughFiles(NOT_THROUGH)).toEqual(
+         each(NOT_THROUGH, "live"),
+      );
+      await build();
+      expect(await throughFiles(THROUGH)).toEqual({
+         ...each(THROUGH, "database"),
+         // As in a file that imports it: a good table does not answer a
+         // source that the query declares.
+         "an extension the query declares": "live",
+      });
+      setSystemTime(new Date(Date.now() + 3 * 86_400_000));
+      expect(await throughFiles(THROUGH)).toEqual(
+         each(THROUGH, "load-table-expired"),
+      );
+      expect(await throughFiles(NOT_THROUGH)).toEqual(
+         each(NOT_THROUGH, "live"),
+      );
+   }, 120_000);
+
+   it("is refused one file further", async () => {
+      const FURTHER = {
+         "an extension": "z -> { aggregate: n }",
+         "an extension of a query-shaped one": "zq -> { group_by: k }",
+      };
+      await load("refuse", through("refuse"));
+      expect(await throughFiles(FURTHER, "d.malloy")).toEqual(
+         each(FURTHER, "load-table-unbuilt"),
+      );
+      await build();
+      expect(await throughFiles(FURTHER, "d.malloy")).toEqual(
+         each(FURTHER, "database"),
+      );
+   }, 120_000);
+
+   it("answers live through such a file under a live fallback", async () => {
+      await load("live", through("live"));
+      expect(await warned()).toEqual([]);
+      expect(await throughFiles(THROUGH)).toEqual(each(THROUGH, "live"));
+      await build();
+      setSystemTime(new Date(Date.now() + 3 * 86_400_000));
+      expect(await throughFiles(THROUGH)).toEqual(each(THROUGH, "live"));
+   }, 120_000);
 });

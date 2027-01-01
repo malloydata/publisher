@@ -15,7 +15,10 @@ import {
    VersionLoadRefusedError,
    UnconfiguredConnectionError,
 } from "../../errors";
-import { trackBackgroundWork } from "../core/background_work";
+import {
+   trackBackgroundWork,
+   trackBackgroundWorkAfter,
+} from "../core/background_work";
 import { UNVERSIONED } from "../core/identity";
 import { logger } from "../../logger";
 import { recordRebind } from "../../materialization_metrics";
@@ -45,14 +48,20 @@ import {
    unreadError,
    type VersionAtStart,
    atStart,
+   toRun,
    versionAtStart,
 } from "./kept_contracts";
 import type { HeldChecks } from "./live_checks";
 import { runInputs, type ToRun } from "./run_inputs";
 import { Away } from "./away";
 import { OpenedOnce } from "./opened_once";
-import { NotMadeError } from "../compile/saves/kept_versions";
-import type { Make } from "../compile/saves/make_once";
+import {
+   type KeptFile,
+   madeAgain,
+   madeOf,
+   NotMadeError,
+} from "../compile/saves/kept_versions";
+import { LoadedAnewError, type Make } from "../compile/saves/make_once";
 import { connectionsLacked } from "../compile/saves/version_capture";
 import type { VersionMaker } from "../compile/saves/version_maker";
 import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
@@ -123,6 +132,8 @@ interface Entry {
    binding?: Promise<void>;
    /** Ends the try that runs now. */
    cancel?: AbortController;
+   /** Of {@link HeldVersions.bindEvery}: when it is next loaded again, in rounds. */
+   again?: { wait: number; waitsFor: number; isRunning?: boolean };
    /** Its last bind failed, and it answers from the one before: it is bound again. */
    stale?: Held["stale"];
 }
@@ -159,6 +170,9 @@ type LoadWith = Omit<
    "listed" | "settled" | "workers" | "hold"
 >;
 
+const fileOf = (version: HeldVersion): KeptFile | undefined =>
+   version.state === "loaded" ? version.record.current.compiled : undefined;
+
 /** The files that a version goes without: their text does not compile. */
 const failedIn = ({ files }: VersionFile): ToRun["leftOut"] =>
    files.flatMap((file) =>
@@ -178,6 +192,8 @@ export class HeldVersions implements VersionHolder {
    readonly #edited = new Map<string, Edited>();
    /** The first wait after a manifest could not be read, or a bind failed, in rounds. */
    #soon = 1;
+   /** Those whose lost saves got another key: loaded under it now, or why that failed. */
+   readonly #anew = new WeakMap<VersionRecord, Error>();
    /** Which connections answered the captures of the start. */
    readonly #opened = new OpenedOnce();
    /** What {@link captureFound} tried. */
@@ -559,13 +575,14 @@ export class HeldVersions implements VersionHolder {
             throw new Error("Its environment is not registered.");
          }
          const which = { environment, row };
-         return { ...which, write: this.#writerFor(which, true) };
+         const { compiled } = (held.record as VersionRecord).current;
+         return { ...which, write: this.#writerFor(which, compiled, true) };
       };
       return {
          version: toServe(
             held.record as VersionRecord,
             this.given.models,
-            () => this.#makeAgain(name, row),
+            () => this.#makeAgain(name, row, held.record as VersionRecord),
             (...of) => this.#whyRefused(held, ...of),
          ),
          ...(checks &&
@@ -632,9 +649,12 @@ export class HeldVersions implements VersionHolder {
       copies: readonly ManifestEntry[],
       signal = this.#stopped.signal,
    ): Promise<ToRun> {
-      const version = await this.#toMakeAgain(environment, row);
+      const compiled = (record as VersionRecord).current.compiled!;
+      const { version: file } = compiled;
+      const version = toRun(
+         await this.#toMakeAgain(environment, row, compiled),
+      );
       const { key, part, contract } = version;
-      const { version: file } = (record as VersionRecord).current.compiled!;
       // One without a version comes here for a simulated build, of what it answers from.
       if (isUnversioned(row)) return { version, file, leftOut: [] };
       const lacks =
@@ -782,7 +802,10 @@ export class HeldVersions implements VersionHolder {
          ({ version }) => version.environmentName === environmentName,
       );
       unbindOver(moved, entries);
-      for (const { tries } of entries) tries.mayBeginNow();
+      for (const entry of entries) {
+         entry.tries.mayBeginNow();
+         if (!entry.again?.isRunning) entry.again = undefined;
+      }
       const waiting = this.#edited.get(environmentName);
       if (waiting) {
          for (const entry of entries) waiting.entries.add(entry);
@@ -855,6 +878,7 @@ export class HeldVersions implements VersionHolder {
    /** Its contract is read only when a model is to be saved. */
    #writerFor(
       { environment, row }: { environment: StartingEnvironment; row: Version },
+      file: KeptFile | undefined,
       isWaitedFor: boolean,
    ): Parameters<BindAtStart>[0]["write"] {
       const { directory, maker } = this.given;
@@ -864,17 +888,27 @@ export class HeldVersions implements VersionHolder {
             environmentName,
             packageName: row.packageName,
             versionId: row.versionId,
-            toMake: async () => {
-               const version = await this.#toMakeAgain(environment, row);
-               return version.toMake();
-            },
+            toMake: async () =>
+               (await this.#toMakeAgain(environment, row, file)).toMake(),
          },
          { directory, maker, isWaitedFor, signal: this.#stopped.signal },
       );
    }
 
-   /** The version over its contract, or, while it has no whole one, over what it was compiled over. */
+   /**
+    * The version over its contract, or, while it has no whole one, over what it was
+    * compiled over. A job is given what `file`, its own, records.
+    */
    async #toMakeAgain(
+      environment: StartingEnvironment,
+      row: Version,
+      file: KeptFile | undefined,
+   ): Promise<VersionAtStart> {
+      const again = await this.#overItsContract(environment, row);
+      return { ...again, toMake: () => again.toMake(file) };
+   }
+
+   async #overItsContract(
       environment: StartingEnvironment,
       row: Version,
    ): Promise<VersionAtStart> {
@@ -900,22 +934,110 @@ export class HeldVersions implements VersionHolder {
    }
 
    /** Makes what the store lost of the saves of the version that `row` says. */
-   #makeAgain({ environmentName }: VersionName, row: Version): Make {
+   #makeAgain(name: VersionName, row: Version, record: VersionRecord): Make {
       return async () => {
+         const anew = this.#anew.get(record);
+         if (anew) throw anew;
+         const { environmentName } = name;
          const environment = this.given.environment(environmentName);
          if (!environment)
             throw new Error("Its environment is not registered.");
          const { maker } = this.given;
-         const version = await this.#toMakeAgain(environment, row);
+         const { compiled } = record.current;
+         const { key } = compiled!;
+         let version: VersionAtStart | undefined;
          // Every version that needs the save waits, so no load of one ends it.
-         const made = await outsideLoadSignal(async () =>
-            maker.make({
-               ...(await version.toMake()),
-               signal: this.#stopped.signal,
+         const made = await outsideLoadSignal(() =>
+            madeAgain(compiled, async (recorded) => {
+               version = await this.#toMakeAgain(environment, row, recorded);
+               try {
+                  const { signal } = this.#stopped;
+                  return await maker.make({
+                     ...(await version.toMake()),
+                     signal,
+                  });
+               } catch (error) {
+                  return { key: undefined, why: asError(error) };
+               }
             }),
          );
          if (made.key === undefined) throw made.why;
+         // One without a version is of its folder as it was: a reload loads it anew.
+         if (made.key === key || isUnversioned(row)) return;
+         // Only the version's hash may be another, and each save be there again.
+         const before = await new VersionFiles(this.given.directory).get(key);
+         if (before.found && before.gone.length === 0) return;
+         await version!.keep(madeOf(made));
+         if (!this.#isHeld(name, record)) return;
+         // A bind that runs may wait for the save, so whoever asks for it does not wait.
+         const told = new LoadedAnewError();
+         if (!this.#anew.has(record)) {
+            this.#anew.set(record, told);
+            trackBackgroundWorkAfter(Promise.resolve(), () =>
+               this.#loadAnew(name, record),
+            );
+         }
+         throw told;
       };
+   }
+
+   #isHeld(name: VersionName, record: VersionRecord): boolean {
+      const held = this.get(name);
+      return held?.state === "loaded" && held.record === record;
+   }
+
+   /**
+    * Holds the version from its row, in place of `record`: its saves have another key.
+    * Where that fails, {@link bindEvery} tries again.
+    */
+   async #loadAnew(name: VersionName, record: VersionRecord): Promise<void> {
+      try {
+         const found = await this.#inStore(name);
+         if (!found || !this.#isHeld(name, record)) return;
+         const { environmentName } = name;
+         const prepared = await this.prepare(environmentName, found.row, {
+            signal: this.#stopped.signal,
+         });
+         if (this.#isHeld(name, record)) await prepared.hold(found.row);
+         else prepared.drop();
+      } catch (error) {
+         // Each query would make it again.
+         this.#anew.set(record, asError(error));
+         throw error;
+      }
+   }
+
+   #isToLoadAgain({ version }: Entry): boolean {
+      if (version.state !== "loaded" || isUnversioned(version.row))
+         return false;
+      const anew = this.#anew.get(version.record);
+      // A version that is refused stays so.
+      const isRefused = anew instanceof NotMadeError && anew.isRefused;
+      return (
+         anew !== undefined && !isRefused && !(anew instanceof LoadedAnewError)
+      );
+   }
+
+   /** Never rejects. */
+   async #loadAgain(entry: Entry): Promise<void> {
+      const { version } = entry;
+      const again = entry.again!;
+      if (version.state !== "loaded") return;
+      const { record } = version;
+      again.isRunning = true;
+      try {
+         this.#anew.set(record, new LoadedAnewError());
+         await this.#loadAnew(nameOf(version), record);
+      } catch (error) {
+         logger.warn("Could not load a version again; it is tried again", {
+            ...nameOf(version),
+            error,
+         });
+      } finally {
+         again.isRunning = false;
+         again.wait = Math.min(again.wait * 2, LONGEST_WAIT);
+         again.waitsFor = again.wait;
+      }
    }
 
    release(name: VersionName): void {
@@ -1264,6 +1386,9 @@ export class HeldVersions implements VersionHolder {
     * whose manifest could not be read, or whose bind over an edited connection
     * failed, is bound again after `soonMs`, then after twice
     * as long each time, up to one interval.
+    *
+    * It also loads again each version whose lost saves could not be made under their new
+    * key: after `soonMs`, then after twice as long each time, up to 60 intervals.
     */
    bindEvery(intervalMs: number, soonMs = intervalMs): () => void {
       const step = soonMs / intervalMs;
@@ -1273,6 +1398,14 @@ export class HeldVersions implements VersionHolder {
       }
       let running = false;
       const timer = setInterval(() => {
+         for (const entry of this.#entries.values()) {
+            if (entry.running || !this.#isToLoadAgain(entry)) continue;
+            const again = (entry.again ??= { wait: step, waitsFor: step });
+            if (again.isRunning || (again.waitsFor -= step) >= step / 2) {
+               continue;
+            }
+            void trackBackgroundWork(() => this.#loadAgain(entry));
+         }
          if (running) return;
          const due = [...this.#entries.values()].filter(
             (entry) =>
@@ -1373,7 +1506,11 @@ export class HeldVersions implements VersionHolder {
                      land: lands[i],
                      unless: from?.unless,
                      lacked: from ? undefined : lacksOf(entry),
-                     write: this.#writerFor(at, from !== undefined),
+                     write: this.#writerFor(
+                        at,
+                        fileOf(entry.version),
+                        from !== undefined,
+                     ),
                   });
                } else if (at === "unread") {
                   errors[i] = new Error("Its row could not be read.");

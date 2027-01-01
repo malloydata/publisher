@@ -33,7 +33,7 @@
       "core/native_type_names.ts": "a66f7f0eca80ecf32affd1942ae3381c6037bc2fb6cfb740ece64e83b24d8b37",
       "model/author_sql_inventory.ts": "95bba814517ba1e2cf5514812052ee6aa41606a7b626badc162a20a2884a227d"
    },
-   "storedTables": "4a7d70c1b1c7e9efddac8926b3331259148fd81503b84758b0f6445d06fda399",
+   "storedTables": "8b999e5e72af4978fe7fb957c9f4e7c55ed71a86e0e14fd0e7bf2b3d21ee2c5f",
    "listings": "adb083f9c3604cf2a39f38d089ac62ba996096057239617de2fabfeb2117268b",
    "sqlRules": {
       "connections/managed_catalog_scope.ts": "d3ca117836bec0b5321480a00d43ed16b5146a6f6538be02f3f9bc34fdbc426e",

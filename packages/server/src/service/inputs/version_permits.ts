@@ -44,7 +44,8 @@ import {
    type ContractStanding,
 } from "./policy";
 import type { QueryWithGivens } from "./query_reads";
-import { changedDialect, type CompiledQuery, sourcesReached } from "./refusal";
+import { changedDialect, type CompiledQuery } from "./refusal";
+import { sourcesReached } from "../model/ir/reached_sources";
 
 type LoadFinding = components["schemas"]["LoadFinding"];
 type Refused = Extract<PermitAnswer, { refused: unknown }>["refused"];

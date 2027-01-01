@@ -175,6 +175,22 @@ source: over_gated is gated -> { group_by: again }
 source: in_parts is orders -> { group_by: id, category }
 `;
 
+/** Files that reach a table which must not be answered live, though they do not import it. */
+export const THROUGH_FILES = {
+   "refuse.malloy": `#(materialize) name="s.kept" freshness.window="24h" freshness.fallback="refuse"
+source: kept is wh.table('s.orders') extend { primary_key: id }
+`,
+   "over.malloy": `import "refuse.malloy"
+source: over_kept is kept extend { where: id > 0 }
+`,
+   "through.malloy": `import { over_kept } from "over.malloy"
+source: through is over_kept extend { except: amount }
+query: through_rows is through -> { group_by: id }
+`,
+   "named.malloy": `import { through } from "through.malloy"
+`,
+};
+
 /** The types a dialect's catalog names for the columns of {@link EVERY_KIND}'s tables. */
 export function nativeTypesOf(dialect: StoredDialect): Record<string, string> {
    const { decimal, text } = WAREHOUSES[dialect];

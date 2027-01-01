@@ -98,7 +98,10 @@ export class GivenSchemas {
       for (const input of inputs) {
          const text = input.kind === "table" ? input.name : input.sql;
          this.byId.set(inputId(input.kind, input.connection, text), input);
-         this.dialects.set(input.connection, input.dialect);
+         // One that was refused may be of before the connection became another kind.
+         if (input.schema !== null || !this.dialects.get(input.connection)) {
+            this.dialects.set(input.connection, input.dialect);
+         }
       }
    }
 

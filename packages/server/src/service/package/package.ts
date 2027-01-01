@@ -33,7 +33,12 @@ import {
    type LoadFinding,
    virtualTypeConflict,
 } from "../inputs/binding_check";
-import { contractAnswers, contractConfig } from "../inputs/contract_config";
+import {
+   asNamed,
+   contractAnswers,
+   contractConfig,
+   dialectsIn,
+} from "../inputs/contract_config";
 import { isToldByChecks } from "../inputs/input_state";
 import { READ_LIVE_UNRECORDED, type OnMiss } from "../inputs/schema_source";
 import { refusedToBuilds } from "../inputs/duckdb_release_reads";
@@ -7631,11 +7636,14 @@ export class Package implements LoadGatedPackage {
          connections,
          {
             packageName,
-            environment: withVersionExtracts(
-               environment,
-               { contract, check: "later" },
-               "error",
-            ),
+            environment: {
+               ...withVersionExtracts(
+                  environment,
+                  { contract, check: "later" },
+                  "error",
+               ),
+               standIn: originStandIns(environment, contract),
+            },
          },
       );
       try {
@@ -7646,6 +7654,11 @@ export class Package implements LoadGatedPackage {
             binder.viewsReRooted(),
             binder.ownQueries(),
          ]);
+         for (const [name, cause] of binder.awayFromTexts()) {
+            if (await binder.bindsConnection(name)) {
+               throw new ExtractConnectionAwayError(name, { cause });
+            }
+         }
          const answering = new Map<string, Connection>();
          for (const { name } of environment.connections?.() ?? []) {
             if (name && (await binder.bindsConnection(name))) {
@@ -7670,6 +7683,7 @@ export class Package implements LoadGatedPackage {
             queryTargets: () => binder.queryTargets(),
          };
       } catch (cause) {
+         if (cause instanceof ExtractConnectionAwayError) throw cause;
          // The scan opens it at several places, and does not say that it did.
          for (const { name, type } of environment.connections?.() ?? []) {
             if (!name || type !== "ducklake") continue;
@@ -7984,6 +7998,25 @@ function cellModelDef({
    cellQueryDef: query,
 }: NonNullable<CompiledFile["notebookCells"]>[number]) {
    return query && modelDef ? { ...modelDef, queryList: [query] } : modelDef;
+}
+
+/** See {@link ExtractEnvironment.standIn}. A managed database is opened: an extract is built there. */
+function originStandIns(
+   { connections }: ExtractEnvironment,
+   contract: VersionContract,
+): NonNullable<ExtractEnvironment["standIn"]> {
+   const dialects = dialectsIn(contract);
+   return (name) => {
+      const config = connections?.().find((one) => one.name === name);
+      const dialect = dialects.get(name);
+      if (!config?.type || config.type === "ducklake" || !dialect) return;
+      return recordConnectionType(
+         // A compile asks for no more.
+         asNamed(name, dialect) as Connection,
+         config.type,
+         { config },
+      );
+   };
 }
 
 /**

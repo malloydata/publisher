@@ -163,7 +163,10 @@ export class ModelKeys {
    ) {
       this.dialects = new Map(given.dialects);
       for (const input of given.inputs) {
-         this.dialects.set(input.connection, input.dialect);
+         // As in GivenSchemas: a refused one says it only where nothing else does.
+         if (input.schema !== null || !this.dialects.get(input.connection)) {
+            this.dialects.set(input.connection, input.dialect);
+         }
          if (input.kind === "sql")
             this.sql.set(idOf(input.connection, input.sql), input);
          else this.tables.set(idOf(input.connection, input.name), input);

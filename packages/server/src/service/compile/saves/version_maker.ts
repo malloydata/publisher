@@ -54,7 +54,7 @@ export interface VersionToMake
 }
 
 /** What came of a version. */
-type MadeVersion =
+export type MadeVersion =
    /** `key`: of its file. `inputsHash`: for its row, where a start finds it again. */
    | {
         key: string;
@@ -196,6 +196,7 @@ export class VersionMaker {
                ...saves,
                contentHash,
                listing,
+               job,
             },
          );
          return written === undefined
