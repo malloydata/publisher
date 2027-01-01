@@ -86,7 +86,7 @@ for (let i = 0; i < Number(stops); i++) {
       stopped++;
       if (judged) whileJudged++;
    });
-   // The file in hand is judged to its end.
+   // The text in hand is judged to its end.
    while (judging > 0) await new Promise((turn) => setTimeout(turn, 5));
 }
 listed = () => {};
