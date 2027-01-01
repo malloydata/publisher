@@ -269,6 +269,14 @@ export class LiveChecks {
          ?.asked(table);
    }
 
+   /** See {@link ConnectionFit.namesToTell}. */
+   namesToTell(version: VersionKey): ReturnType<ConnectionFit["namesToTell"]> {
+      return this.fit.namesToTell(
+         version.environmentId,
+         this.namesFor(version, undefined),
+      );
+   }
+
    /** Which edit of the environment's connections is the last. */
    editsOf(environmentId: string): number | undefined {
       return this.parts.connections(environmentId)?.edits();

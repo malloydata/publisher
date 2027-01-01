@@ -887,7 +887,7 @@ BigQuery, or another storage destination), no build of it runs until the connect
 version is published (a package with no version is reloaded instead): each fails with `load-table-resolves-elsewhere`
 ([When a connection no longer fits a version](inputs.md#when-a-connection-no-longer-fits-a-version)). Its readers, and
 those of each extract that copies it, answer 409 `SOURCE_REFUSED` with that code too, also where another version of the
-package built a copy at the address. The exception
+package built a copy at the address. So do they where the server cannot tell which table the extract reads, while another name on the connection leads elsewhere. The exception
 is a contract that holds the name under two projects ([One name under two projects](inputs.md#when-a-connection-no-longer-fits-a-version)). An environment
 whose `tableMoves` is `follow` has the extract planned for the new project instead: a build writes a copy of the table there
 ([When the versions follow a BigQuery project](inputs.md#when-the-versions-follow-a-bigquery-project)).

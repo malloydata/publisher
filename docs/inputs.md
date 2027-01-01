@@ -1128,7 +1128,8 @@ starts without the version's compiled files then reads the name in the project t
 if it is one of the two, and refuses nothing.
 An extract that reads such a name follows an edit of the project once its build plan is made again, also
 where the compiled files are in place: the next build then reads the table there. Publish a new version,
-whose contract holds the name under one project.
+whose contract holds the name under one project. Under `tableMoves: refuse` the log warns of each such name when the version is
+loaded, with the project that it is read in. In both modes it warns, at a load and after an edit, of each name that leads to another table than the version reads.
 
 ### When the versions follow a BigQuery project
 
@@ -1169,6 +1170,7 @@ the name is read, until a newer record heals it.
 - a name that the contract holds under two projects, where the connection names a third;
 - a name whose table in the new project the contract holds too, with other columns or types;
 - a name that a `.sql()` text reads through a source inside it (`%{ ... }`);
+- any name of a version that does not compile for the new project. The log says why, and what reads no such name answers;
 - another storage destination, and another kind of database.
 
 A name written in full, `project.dataset.table`, stays where it is. Where the connection names no project, or named none when
