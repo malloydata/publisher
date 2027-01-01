@@ -306,7 +306,8 @@ paths:
       description: |
         Every table of the catalog's schemas, in schema then name order, each
         with the bytes its live files hold, and how many data files and delete files
-        that is. The engine's own schemas are left out.
+        that is, and the ownership mark of the build that wrote it, when it
+        carries one. The engine's own schemas are left out.
       responses:
         "200":
           description: The tables
@@ -337,7 +338,7 @@ paths:
       tags: [tables]
       operationId: list-tables
       summary: List the tables in a schema
-      description: The schema's tables in name order, each with the bytes its live files hold and how many data files and delete files that is.
+      description: The schema's tables in name order, each with the bytes its live files hold, how many data files and delete files that is, and the ownership mark of the build that wrote it, when it carries one.
       responses:
         "200":
           description: The tables
@@ -369,7 +370,7 @@ paths:
       tags: [tables]
       operationId: get-table
       summary: Get a table
-      description: The table's columns, its partition spec, and its row count when the catalog's metadata gives it exactly.
+      description: The table's columns, its partition spec, its row count when the catalog's metadata gives it exactly, and the ownership mark of the build that wrote it, when it carries one.
       responses:
         "200":
           description: The table
@@ -1393,6 +1394,29 @@ components:
           type: integer
           format: int64
           description: Its live delete files, which a compaction folds into rewritten data files
+        ownedBy:
+          $ref: "#/components/schemas/OwnedBy"
+
+    OwnedBy:
+      type: string
+      maxLength: 4096
+      example: malloy-publisher:table owner=prod%2Forders table=sales.stage.orders_daily
+      description: |
+        From 0.32.1. The ownership mark a materialization build left on the
+        table, whole, as the catalog stores it. Its `owner` is the
+        `<environment>/<package>` that built the table, URL-encoded. Absent
+        when the table carries no mark: Publisher's builds did not write the
+        table, or could not or did not yet mark it. The rule: a comment that
+        starts as a mark does, with `malloy-publisher:table` after any
+        leading white space and one optional `"`, is answered whole and
+        untrimmed, whoever wrote it, and no other comment is answered. A mark
+        this release cannot read in full is answered as it is. A comment
+        longer than 4096 bytes of UTF-8 is left out, never cut. A table PUT's
+        answer, which reads the table after the write, can carry it too.
+        Compare it as one text, and do not take it apart: a later release may
+        add fields. No route of this release takes it back. Anyone who can
+        write to the catalog can write a mark, so it says who built the table
+        and proves no right to it: show it as untrusted text.
 
     Compaction:
       type: object
@@ -1438,6 +1462,8 @@ components:
           description: The table's partition spec in key order; empty when it is not partitioned
           items:
             $ref: "#/components/schemas/PartitionKey"
+        ownedBy:
+          $ref: "#/components/schemas/OwnedBy"
 
     PartitionKey:
       type: object

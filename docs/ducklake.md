@@ -678,6 +678,22 @@ after the transaction began fails a load with `409 LOAD_CONFLICT`, and a table P
 500. And a database-tier build writes its mark after it commits its table, best-effort, so a write in that
 unmarked stretch passes, and the build's late mark then names the written table as the package's.
 
+From 0.32.1 the table read and both table lists answer the mark as `ownedBy`, the comment whole, so an operator or
+a host can tell a build's table from any other before it writes or drops:
+
+```json
+{ "name": "orders_daily", "sizeBytes": 52311, "fileCount": 1, "deleteFileCount": 0,
+  "ownedBy": "malloy-publisher:table owner=prod%2Forders table=sales.stage.orders_daily" }
+```
+
+A table PUT's answer, which reads the table after the write, can carry it too. The field is absent when the
+table carries no mark. The rule: a comment that starts as a mark does, with `malloy-publisher:table` after any
+leading white space and one optional `"`, is answered whole, whoever wrote it, and no other comment is. One
+longer than 4096 bytes is left out, never cut. It comes with
+the read of the table's name, so a list costs the same with it. Keep it as one text: a later release may add
+fields. No route of this release takes it back. An absent `ownedBy` does not prove
+that no build wrote the table (see "Not covered" above), and a mark can be copied, so it proves no right.
+
 A connection's `readableSchemas` may not list a schema a storage destination of its environment builds
 into, when both name the same catalog (database and metadata schema; a connection that only shares a data
 path with the destination is warned about, not refused): a managed connection reads that schema already,

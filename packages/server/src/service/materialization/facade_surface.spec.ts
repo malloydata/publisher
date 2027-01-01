@@ -296,6 +296,7 @@ const ENTRY_EXPORTS = [
    "./run/run_plan:PackageToRun",
    "./run/live_upstream_types:readLiveUpstreamTypes",
    "./run/table_mark_sql:parseOwnedTableComment",
+   "./run/table_mark_sql:startsAsOwnedTableMark",
    "./run/table_metadata_read:ColumnCollations",
    "./run/table_metadata_read:TableStats",
    "./run/table_metadata_read:readColumnCollations",
