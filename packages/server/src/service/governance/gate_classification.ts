@@ -201,7 +201,7 @@ export interface GraftScope {
 export interface GateClassificationDeps {
    /**
     * Shape memo, keyed
-    * `${cacheScope}\u0000${route}\u0000${graftTarget}\u0000${filterText}`
+    * `${cacheScope}\u0000${route}\u0000${the lift target's sourceID, else its name}\u0000${filterText}\u0000${landing when lifted on the graft target}`
     * (see `Model.gateShapeCache` for why `cacheScope` is in the key).
     *
     * `route` is in the key because both routes synthesize the same
@@ -425,7 +425,20 @@ export async function resolveGateShape(
    // (scope, target, text); if classification ever read the route, a shared
    // entry would hand the lock the filter's answer (200, zero rows) instead
    // of a refusal.
-   const cacheKey = `${graftScope.cacheScope}\u0000${entry.route}\u0000${liftTarget}\u0000${filterText}`;
+   // One condition object per gate and the source it was declared on, however
+   // many sources it is grafted through, so finding it on a chain proves that
+   // source's rows are filtered. A base's gate that could only be lifted on the
+   // graft target is kept apart from that target's own gate of the same text.
+   // The source is keyed by its `sourceID`: a model that imports one source
+   // under two names holds it twice, and a join of it is held to both.
+   const liftedOnTarget = landing !== undefined && liftTarget === graftTarget;
+   const lifted = graftScope.modelDef.contents[liftTarget] as
+      | SourceDef
+      | undefined;
+   const liftSource = lifted?.sourceID
+      ? `id:${lifted.sourceID}`
+      : `name:${liftTarget}`;
+   const cacheKey = `${graftScope.cacheScope}\u0000${entry.route}\u0000${liftSource}\u0000${filterText}\u0000${liftedOnTarget ? JSON.stringify(landing) : ""}`;
 
    let cached = deps.gateShapeCache.get(cacheKey);
    if (!cached) {
@@ -579,8 +592,14 @@ export async function resolveGateShape(
             };
          }
       }
-      cached = { classification, condition };
-      deps.gateShapeCache.set(cacheKey, cached);
+      // First write wins: a concurrent request may have lifted the same gate
+      // meanwhile, and the graft and its proof match the condition by object
+      // identity, so every request must hold the same one.
+      cached = deps.gateShapeCache.get(cacheKey);
+      if (!cached) {
+         cached = { classification, condition };
+         deps.gateShapeCache.set(cacheKey, cached);
+      }
    }
 
    if (cached.classification.shape === "rejected") {

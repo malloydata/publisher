@@ -153,7 +153,9 @@ When the gate is an access boundary:
 A `->` derivation over a gated source carries the base's gate (see
 [authorize.md § The entry point](authorize.md#the-entry-point-and-only-the-entry-point)), and that
 gate filters the base's rows before the derivation runs. Everything the derivation computes, it
-computes over only the rows the gate admits for the caller.
+computes over only the rows the gate admits for the caller. This is about a derivation the model
+declares: a `source: … is … -> { … }` in query text whose output drops the gate's column is refused
+(see [discovery-and-access.md](discovery-and-access.md)).
 
 ```malloy
 ##! experimental.givens

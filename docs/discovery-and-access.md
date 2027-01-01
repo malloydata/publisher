@@ -138,9 +138,11 @@ because gates follow the derivation back to it: `#(authorize)` denies a caller i
 `#(access_filter)` scopes the rows by the caller's givens, and a caller who leaves a given the gate
 reads unset is denied. A hidden source with no gate runs with no givens. Gates follow a derivation,
 never a join, and a join still cannot name a hidden source: query text compiles without it. A
-derivation whose output drops the field an `#(access_filter)` reads (the query groups by `id` alone,
-say) leaves the filter nothing to land on, so it is denied with a **403**, never answered unfiltered;
-running the same query further is not, because the filter applies inside the query. Before 0.27.0,
+source the text declares over an output that drops the field an `#(access_filter)` reads (the query
+groups by `id` alone, say) cannot be checked against that filter, so it is denied with a **403**,
+never answered unfiltered. Running the same query further is not, because the filter applies inside
+the query, so write the steps in one `run:` instead; once the caller has sent every given the filter
+reads, the 403's message says so. Before 0.27.0,
 such a derivation answered the boundary's 404.
 
 Ad-hoc query text that does not compile follows the same boundary. When every `run:` statement in

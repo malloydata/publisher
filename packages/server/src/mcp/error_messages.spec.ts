@@ -27,6 +27,19 @@ describe("getMalloyErrorDetails — access-denied branch", () => {
       );
    });
 
+   it("does not ask for givens already sent when a declared source's output cannot be checked", () => {
+      const details = getMalloyErrorDetails(
+         "executeQuery",
+         "env/pkg/model.malloy",
+         AccessDeniedError.derivedOutput("hidden_base", "s"),
+      );
+      expect(details.message).toContain("Write the steps as one query");
+      expect(details.suggestions).toHaveLength(1);
+      expect(details.suggestions[0]).toContain("with the same givens");
+      expect(details.suggestions[0]).not.toMatch(/supply/i);
+      expect(JSON.stringify(details)).not.toContain("hidden_base");
+   });
+
    it("still falls back to generic suggestions for an unrecognized error", () => {
       const details = getMalloyErrorDetails(
          "executeQuery",
